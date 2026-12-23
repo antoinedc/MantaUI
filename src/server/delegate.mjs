@@ -100,6 +100,7 @@ import {
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitState.mjs";
+import { ensureParentFolder } from "./parentFolder.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
@@ -6109,7 +6110,7 @@ async function settleNeverCreated(job, deps) {
     }
     if (typeof deps.createChildSession !== "function") return;
     try {
-      await deps.createChildSession({ ...childSessionInput(live), signal: AbortSignal.timeout(READ_LIMIT_MS) }); // a hung create must not stall the pass
+      await createChildOf({ ...childSessionInput(live), signal: AbortSignal.timeout(READ_LIMIT_MS) }, folderWantedBy(live), deps); // a hung create must not stall the pass
     } catch (e) {
       if (isDefiniteRefusal(e)) await releaseLaunch(live, `The task's session was refused when it was asked for again (${String(e?.message ?? e)})`, deps);
       else logLostCreate(live, e);
@@ -7371,11 +7372,12 @@ export async function startCommandJob(input, deps = {}) {
 
 // Steps (b)–(c) of startCommandJob, for a job already registered.
 async function launchRegistered(job, { owner, parentSessionID, parentDirectory, agent, model, permissions, name }, deps) {
-  const { newWindow, stampOwner, createChildSession, now = () => Date.now() } = deps;
+  const { newWindow, stampOwner, now = () => Date.now() } = deps;
 
   // (b) the child session
+  let child;
   try {
-    await createChildSession({
+    child = await createChildOf({
       directory: parentDirectory,
       id: job.childSessionID,
       parentID: parentSessionID,
@@ -7383,7 +7385,7 @@ async function launchRegistered(job, { owner, parentSessionID, parentDirectory, 
       agent,
       model,
       permissions,
-    });
+    }, { wanted: parentDirectory }, deps);
   } catch (e) {
     if (isDefiniteRefusal(e)) {
       await removeJobRecord(job.id, deps);
@@ -7399,7 +7401,7 @@ async function launchRegistered(job, { owner, parentSessionID, parentDirectory, 
     const created = await newWindow({
       sessionName: owner.tmuxSession,
       windowName: windowNameFor(name),
-      cwd: parentDirectory,
+      cwd: child?.directory || parentDirectory, // (the parent chat's folder, moved when it had been deleted)
       chatMode: true,
       existingSessionId: job.childSessionID,
       oc: deps.oc,
@@ -8052,6 +8054,22 @@ function childSessionInput(job) {
   };
 }
 
+/**
+ * Every child session is created through here: a chat whose folder was deleted is moved first (parentFolder.mjs). Nowhere to move it is a
+ * definite refusal; a move that got no answer is thrown like a create that got none.
+ */
+async function createChildOf(input, { wanted, project }, deps) {
+  if (deps.parentFolders) {
+    const { readSession, listActiveIds, moveSession, sleep, moveWait } = deps;
+    const repaired = await ensureParentFolder({ sessionId: input.parentID, project, wanted }, { ...deps.parentFolders, readSession, listActiveIds, moveSession, sleep, moveWait });
+    if (repaired.error) throw Object.assign(new Error(repaired.error), { status: 400 });
+  }
+  return deps.createChildSession(input);
+}
+
+/** What a job's own folder is to the repair of its parent chat's. */
+const folderWantedBy = (job) => ({ wanted: job.parentDirectory, project: job.projectKey ?? null });
+
 function logLostCreate(job, e) {
   console.warn(`[delegate] ${job.id}: the create of its session got no answer (${e?.code ?? e?.cause?.code ?? e?.status ?? e?.name}): ${String(e?.message ?? e)}`);
 }
@@ -8512,7 +8530,7 @@ async function remoteWaiting(jobId, deps) {
  * reconciling it instead.
  */
 async function launchDelegate(job, deps, { reconciled = false } = {}) { // `reconciled`: no call is waiting, so a refusal ends the task
-  const { createChildSession, moveSession, newWindow, stampOwner, now = () => Date.now() } = deps;
+  const { moveSession, newWindow, stampOwner, now = () => Date.now() } = deps;
   const uncertain = async () => {
     const kept = (await patchJob(job.id, { launchState: "uncertain" }, deps, { onlyIf: (j) => !isTerminal(j) })) ?? job;
     return { ok: true, job: kept, uncertain: true };
@@ -8523,7 +8541,7 @@ async function launchDelegate(job, deps, { reconciled = false } = {}) { // `reco
   let created = null;
   for (let attempt = 1; created === null; attempt++) {
     try {
-      created = (await createChildSession(childSessionInput(job))) ?? {};
+      created = (await createChildOf(childSessionInput(job), folderWantedBy(job), deps)) ?? {};
     } catch (e) {
       if (isDefiniteRefusal(e)) {
         await abandonLaunch(job, String(e?.message ?? e), deps, { childExists: false, reconciled });

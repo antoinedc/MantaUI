@@ -1414,3 +1414,26 @@ test("finishV2Job race: two concurrent finishes → ONE terminal write, ONE N7 p
   assert.equal(w.job(job.id).completionDelivery, "delivered");
   assert.equal(w.calls.synth[0].body.metadata.state, w.job(job.id).status === "done" ? "completed" : "failed", "the one result matches the one winner");
 });
+
+test("startCommandJob in a chat whose folder was deleted: the chat is moved and the job's window opens in the folder it moved to", async () => {
+  const w = world();
+  w.sessions.set(PARENT, { ...w.sessions.get(PARENT), directory: "/gone-worktree" });
+  const missing = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  w.deps.moveSession = async (sid, directory) => void (w.sessions.get(sid).directory = directory);
+  w.deps.listActiveIds = async () => [];
+  w.deps.parentFolders = {
+    projectOf: async () => "app",
+    chatProjectOf: async () => "app",
+    projectFolders: async () => ["/repo"],
+    lstat: async () => { throw missing(); },
+    stat: async (p) => { if (p === "/gone-worktree") throw missing(); return { isDirectory: () => true }; },
+    unmountedDisks: async () => [],
+    env: {},
+  };
+  const create = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => ({ ...(await create(i)), directory: w.sessions.get(i.parentID).directory });
+  const res = await startCommandJob(startInput({ parentDirectory: undefined }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.sessions.get(PARENT).directory, "/repo");
+  assert.equal(w.calls.window[0].cwd, "/repo");
+});

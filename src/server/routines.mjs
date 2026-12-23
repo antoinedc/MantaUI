@@ -36,6 +36,7 @@ import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { BOX_ID } from "./knowledge/identity.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
+import { ensureParentFolder } from "./parentFolder.mjs";
 
 const STORE_PATH = statePath("routines.json");
 
@@ -2071,6 +2072,22 @@ export function createRoutinesEngine(deps) {
   }
 
 
+  /** The chat of a run whose folder was deleted is moved before the run starts under it (parentFolder.mjs). Throws when it has nowhere to go. */
+  async function repairChatFolder(sessionId, routine, project) {
+    if (!projectFolderOf) return;
+    const repaired = await ensureParentFolder(
+      { sessionId, project: project.slug, wanted: routine.directory },
+      {
+        readSession: (sid) => oc.readSession(sid),
+        listActiveIds: () => oc.listActiveSessionIds(),
+        moveSession: (sid, directory) => oc.moveSession(sid, directory),
+        projectOf: async (directory) => (await chats.projectOf(directory))?.slug ?? null,
+        projectFolders: async () => [await projectFolderOf(routine.directory)],
+      },
+    );
+    if (repaired.error) throw new Error(repaired.error);
+  }
+
   /**
    * A run in a project: a background job of the project's chat (the chat is picked now, made when there is none). The ids are minted and
    * written down BEFORE the launch (the child session is the run's own session, so `routine_report` finds the run from the first
@@ -2087,6 +2104,7 @@ export function createRoutinesEngine(deps) {
       } catch (e) {
         throw new Error(`Couldn't open the ${project.name ?? "project"} chat: ${humanError(e)}`);
       }
+      await repairChatFolder(chat.sessionId, routine, project);
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
       const jobId = `job_${randomBytes(16).toString("hex")}`;
       const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
