@@ -57,9 +57,9 @@ export default Plugin.define({
     // The file tools don't write in another project's folder or Manta's own (lib/fileGuard.ts), and write nothing when the box can't say.
     // Fail closed like the web guard: with no hook, `edit` / `write` / `patch` are replaced by refusals in the transform below.
     let fileGuardRegistered = false;
+    const fileGuard = createDefaultFileGuard(); // the event stream below tells it when a waiting call was interrupted
     try {
       if (typeof ctx?.tool?.hook === "function") {
-        const fileGuard = createDefaultFileGuard();
         await ctx.tool.hook("execute.before", (event: any) => fileGuard.beforeExecute(event));
         fileGuardRegistered = true;
       }
@@ -151,6 +151,7 @@ export default Plugin.define({
           onEvent: (ev: any) => {
             lead.onEvent(ev);
             toolScope.onEvent(ev);
+            fileGuard.onEvent(ev);
           },
           onSessionCreated: (data: any) => lead.onSessionCreated(data),
         });

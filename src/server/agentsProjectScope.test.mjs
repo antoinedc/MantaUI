@@ -360,7 +360,7 @@ async function localProject(f, name, { git: isRepo }) {
   await mkdir(folder, { recursive: true });
   if (isRepo) {
     git(folder, "init", "-q", "-b", "main");
-    git(folder, "commit", "-q", "--allow-empty", "-m", "first");
+    git(folder, "commit", "-q", "--allow-empty", "-m", `first of ${name}`); // two repositories never share a first commit
   }
   return realpath(folder);
 }
@@ -419,6 +419,37 @@ test("what is left of a removed worktree is not the chat's own project: the rule
     assert.equal(await f.engine.delegateScopeRefusal(chat), movedRefusal(started));
     assert.deepEqual(await handoff(f, {}, chat), { ok: false, error: movedRefusal(started) });
     assert.equal(f.calls.startJob.length, 0);
+  }));
+
+/** `folder` swapped for a link to `target`. */
+async function swapForLink(folder, target) {
+  await rename(folder, `${folder}-aside`);
+  await symlink(target, folder);
+}
+
+test("a folder swapped for a link to another repository without a remote is not the chat's project: its first commit differs", () =>
+  withFixture(async (f) => {
+    const folder = await localProject(f, "handbook", { git: true });
+    const other = await localProject(f, "diary", { git: true });
+    const chat = chatIn(f, "ses_swap", folder);
+    await ran(f, chat);
+    await f.registry.identify(other);
+    await swapForLink(folder, other);
+    assert.deepEqual(await works(f, chat, folder), [movedRefusal("handbook"), movedRefusal("handbook")]);
+    assert.deepEqual(await handoff(f, {}, chat), { ok: false, error: movedRefusal("handbook") });
+    assert.equal(f.calls.startJob.length, 0);
+  }));
+
+test("nor is a clone with a remote, though its first commit is the same: a moved folder's project has no remote", () =>
+  withFixture(async (f) => {
+    const folder = await localProject(f, "handbook", { git: true });
+    const chat = chatIn(f, "ses_swap_remote", folder);
+    await ran(f, chat);
+    const clone = join(f.base, "work", "published");
+    git(f.base, "clone", "-q", folder, clone);
+    git(clone, "remote", "set-url", "origin", "git@github.com:acme/published.git");
+    await swapForLink(folder, clone);
+    assert.deepEqual(await works(f, chat, folder), [movedRefusal("handbook"), movedRefusal("handbook")]);
   }));
 
 // ---- records from before a folder without git was a project (#1842) ------------------------------------------------------------

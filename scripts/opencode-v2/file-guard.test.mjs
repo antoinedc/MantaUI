@@ -3,24 +3,28 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { loadManta, pluginCtx, restoreFetchAfterEach } from "./manta-plugin-kit.mjs";
+import { createServer } from "node:http";
+import { loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
 
 const { tree, imp } = await loadManta("5e4f".repeat(8));
 after(() => tree.cleanup());
 restoreFetchAfterEach(afterEach);
 const pluginDef = (await imp("index.mjs")).default;
+const { createFileGuard, FILE_GUARD_TIMEOUT_MS } = await imp("lib/fileGuard.mjs");
+const { WEB_GUARD_TIMEOUT_MS } = await imp("lib/webGuard.mjs");
 const REFUSAL = "This chat works on own only, so nothing was written in other.";
 const PATCH = "*** Begin Patch\n*** Add File: a/new.txt\n+x\n*** Update File: b.txt\n*** Move to: c/d.txt\n@@\n-x\n+y\n*** Delete File: ../e.txt\n*** End Patch";
 
-async function plugin(box) {
+async function plugin(box, { events } = {}) {
   const asked = [];
   globalThis.fetch = async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (path !== "/api/agent/write-check") return new Response('{"text":""}');
     asked.push(JSON.parse(init.body));
-    return box();
+    return box(init);
   };
   const ctx = pluginCtx();
+  if (events) ctx.event.subscribe = events;
   const before = [];
   ctx.tool.hook = async (name, fn) => void (name === "execute.before" && before.push(fn));
   await pluginDef.setup(ctx);
@@ -54,11 +58,74 @@ describe("the file write guard", () => {
     await assert.rejects(p.call("patch", { patchText: PATCH }), { message: REFUSAL });
   });
 
-  test("no answer means nothing is written: unreachable, an error, an older server, nonsense", async () => {
-    for (const box of [() => new Response("{}", { status: 404 }), () => new Response("{}", { status: 500 }), () => new Response("nonsense"), () => new Response("{}"), () => { throw new Error("ECONNREFUSED"); }]) {
+  test("no verdict means nothing is written: an error, an older server, nonsense", async () => {
+    for (const box of [() => new Response("{}", { status: 404 }), () => new Response("{}", { status: 500 }), () => new Response("nonsense"), () => new Response("{}")]) {
       const p = await plugin(box);
       await assert.rejects(p.call("edit", { path: "a" }), { message: /couldn't check which project/ });
     }
+  });
+
+  test("a server that is restarting is waited for: refused, then dropped, then back after a few seconds, and the edit goes through", async () => {
+    const probe = createServer();
+    await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+    const { port } = probe.address();
+    await new Promise((r) => probe.close(r));
+    let requests = 0;
+    const server = createServer((req, res) => {
+      if (++requests === 1) return req.socket.destroy();
+      res.end(JSON.stringify({ refuse: null }));
+    });
+    const up = setTimeout(() => server.listen(port, "127.0.0.1"), 3000);
+    const before = process.env.MANTA_SERVER_URL;
+    process.env.MANTA_SERVER_URL = `http://127.0.0.1:${port}`;
+    try {
+      const guard = createFileGuard({ fetch });
+      await guard.beforeExecute({ tool: "edit", sessionID: "ses_x", input: { path: "a.txt" } });
+      assert.equal(requests, 2);
+    } finally {
+      process.env.MANTA_SERVER_URL = before;
+      clearTimeout(up);
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("the wait outlasts a restart (35 s was the longest seen) and the web guard's, and still ends in a refusal", async () => {
+    assert.ok(FILE_GUARD_TIMEOUT_MS > 35_200 && FILE_GUARD_TIMEOUT_MS >= WEB_GUARD_TIMEOUT_MS);
+    const down = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const silent = (url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+    for (const fetch of [down, silent]) {
+      const guard = createFileGuard({ fetch, timeoutMs: 100, retryMs: 10, log: () => {} });
+      // silent's only timer is AbortSignal.timeout's, which doesn't keep Node alive
+      const alive = setTimeout(() => {}, 5000);
+      await assert.rejects(guard.beforeExecute({ tool: "edit", sessionID: "ses_x", input: { path: "a" } }), { message: /couldn't check which project/ });
+      clearTimeout(alive);
+    }
+  });
+
+  test("an aborted tool call stops asking", async () => {
+    let interrupt;
+    const interrupted = new Promise((r) => (interrupt = r));
+    const events = () =>
+      (async function* () {
+        await interrupted;
+        yield { type: "session.execution.interrupted", data: { sessionID: "ses_x" } };
+      })();
+    const p = await plugin(
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      { events },
+    );
+    const call = assert.rejects(p.call("edit", { path: "a" }), { message: /couldn't check which project/ });
+    await sleep(20);
+    interrupt();
+    await call;
+    const asked = p.asked.length;
+    await sleep(1200);
+    assert.equal(p.asked.length, asked);
   });
 
   test("a write whose file can't be told is refused; other tools never ask", async () => {

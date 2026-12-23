@@ -79,17 +79,22 @@ const real = async (path) => {
  * @param {object} deps
  * @param {(sessionID: string) => Promise<{ kind: "all"|"project"|"unreadable", project?: string, name?: string, error?: string }>} deps.scope
  * @param {() => Promise<Array<{ slug: string, name: string, real: boolean }>>} deps.realProjects
- * @param {() => Promise<Array<{ slug: string, canonicalId: string, paths: string[] }>>} deps.projects the registry's records
+ * @param {() => Promise<Array<{ slug: string, canonicalId: string, paths: string[], rootCommit?: string }>>} deps.projects the registry's records
+ * @param {(folder: string) => Promise<string|null>} deps.rootCommitOf the first commit of the repository that folder is in today
  * @param {(sessionID: string) => Promise<string>} deps.sessionDirectory the folder relative file paths are resolved against
  * @param {string} deps.home
  */
-export function createProjectLock({ scope, realProjects, projects, sessionDirectory, home }) {
-  /** The folders of one project: what the registry recorded, and each one's linked worktrees. */
-  async function foldersOf(record) {
+export function createProjectLock({ scope, realProjects, projects, rootCommitOf, sessionDirectory, home }) {
+  /**
+   * The folders of one project: what the registry recorded, and each one's linked worktrees. With `firstCommit`, a recorded folder counts
+   * only while the repository there still starts with it: one swapped for a link to another repository is not this project's. Known
+   * limit: a project of plain folders without git has no commit to compare.
+   */
+  async function foldersOf(record, firstCommit) {
     const out = new Set();
     for (const path of record?.paths ?? []) {
       const main = await real(path);
-      if (!main) continue;
+      if (!main || (firstCommit && (await rootCommitOf(main)) !== firstCommit)) continue;
       out.add(main);
       for (const tree of await linkedWorktrees(main)) {
         const there = await real(tree);
@@ -115,7 +120,7 @@ export function createProjectLock({ scope, realProjects, projects, sessionDirect
     const protect = [];
     let mine = [];
     for (const record of records) {
-      if (record.slug === own) mine = await foldersOf(record);
+      if (record.slug === own) mine = await foldersOf(record, record.rootCommit);
       else if (realSlugs.has(record.slug) && record.canonicalId !== BOX_ID) {
         for (const path of await foldersOf(record)) if (!tooWide(path)) protect.push({ path, name: realSlugs.get(record.slug) });
       }

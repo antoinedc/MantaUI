@@ -2760,18 +2760,24 @@ export function createAgentsEngine({
       return memoryOrigins.get(sessionID);
     });
 
-  /** A project with no git remote: its identity IS its folder's real path (identity.mjs). */
-  const isPathProject = async (slug) => !!slug && !!(await registry?.get?.(slug))?.canonicalId?.startsWith("path:");
+  /** The record of a project with no git remote (its identity IS its folder's real path, identity.mjs), else null. */
+  const pathProject = async (slug) => {
+    const record = slug ? await registry?.get?.(slug) : null;
+    return record?.canonicalId?.startsWith("path:") ? record : null;
+  };
 
   /**
    * Is `project` what the chat's own folder leads to today? A project with no remote IS its folder's real path, so one moved to another
    * disk (a link left behind) counts as a new project while the chat stayed put. Only when BOTH the project the chat started in and the one
    * found there have no remote: the plain folder left of a removed worktree of a repository with a remote is no project of the chat's.
+   * The two must also have the same recorded first commit, or a folder swapped for a link to another repository would pass as a move. Known
+   * limit: plain folders without git have none to compare.
    * Asked of the folder it started in and of the folders recorded for its project (a chat whose starting worktree is gone).
    */
   async function ownFolderLeadsTo(origin, started, project) {
-    if (!(await isPathProject(started)) || !(await isPathProject(project))) return false;
-    const record = await registry.get(started);
+    const record = await pathProject(started);
+    const found = record && (await pathProject(project));
+    if (!found || found.rootCommit !== record.rootCommit) return false;
     for (const folder of [origin.directory, ...record.paths]) {
       if ((await folderScope(folder)).project === project) return true;
     }

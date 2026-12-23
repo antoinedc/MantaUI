@@ -3646,6 +3646,7 @@ const projectLock = createProjectLock({
     if (!registry) throw new Error("the project registry isn't ready yet");
     return registry.list();
   },
+  rootCommitOf: async (folder) => (await openedRegistry()).rootCommitOf(folder),
   sessionDirectory: async (sid) => {
     const found = await oc.readSession(sid);
     return found?.state === "found" ? found.session.directory : "";

@@ -10,14 +10,17 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { scopeRefusal, SCOPE_UNREADABLE } from "./projectScope.mjs";
+import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
+import { execGitRunner } from "./knowledge/testHelpers.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" });
 const CHAT = "ses_own";
+const firstCommit = (path) => String(git(path, "rev-list", "--max-parents=0", "HEAD")).trim();
 
 async function repo(path) {
   await mkdir(path, { recursive: true });
   git(path, "init", "-q", "-b", "main");
-  git(path, "commit", "-q", "--allow-empty", "-m", "first");
+  git(path, "commit", "-q", "--allow-empty", "-m", `first of ${path}`); // two repositories never share a first commit
   return path;
 }
 
@@ -44,7 +47,10 @@ async function withWorld(fn) {
   w.real = ["own-1", "other-1", "box-1"];
   w.reach = { kind: "project", project: "own-1", name: "own" };
   w.directory = w.own;
+  const resolver = createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home: w.home });
+  const registry = createProjectRegistry({ resolver, load: async () => emptyRegistry(), save: async () => {} });
   w.lock = createProjectLock({
+    rootCommitOf: (folder) => registry.rootCommitOf(folder),
     scope: async () => w.reach,
     realProjects: async () => w.records.map((r) => ({ slug: r.slug, name: r.slug.replace("-1", ""), real: w.real.includes(r.slug) })),
     projects: async () => w.records,
@@ -96,6 +102,34 @@ test("a project moved to another disk with a link left behind is still one proje
     await rename(w.other, join(disk, "other"));
     await symlink(join(disk, "other"), w.other);
     assert.equal(await w.check(join(disk, "other", "a.txt")), refused("other"));
+  }));
+
+test("a second clone swapped for a link to another project is not the chat's own: its first commit differs", () =>
+  withWorld(async (w) => {
+    const clone = join(w.base, "own-again");
+    git(w.base, "clone", "-q", w.own, clone);
+    w.records[0].paths.push(clone);
+    w.records[0].rootCommit = firstCommit(w.own);
+    assert.equal(await w.check(join(clone, "a.txt")), null);
+    await rm(clone, { recursive: true });
+    await symlink(w.other, clone);
+    for (const path of [join(clone, "a.txt"), join(w.other, "a.txt"), join(w.otherTree, "a.txt")]) assert.equal(await w.check(path), refused("other"), path);
+    assert.equal(await w.check(join(w.own, "a.txt")), null);
+  }));
+
+test("the chat's own folder wins when it sits inside another project", () =>
+  withWorld(async (w) => {
+    const nested = await repo(join(w.other, "nested"));
+    w.records[0].paths = [nested];
+    w.records[0].rootCommit = firstCommit(nested);
+    assert.equal(await w.check(join(nested, "a.txt")), null);
+    assert.equal(await w.check(join(w.other, "a.txt")), refused("other"));
+  }));
+
+test("the home folder is never locked, even when another project is recorded there", () =>
+  withWorld(async (w) => {
+    w.records[1].paths = [w.home];
+    assert.equal(await w.check(join(w.home, "notes.md")), null);
   }));
 
 test("Manta's own conversation writes anywhere; a project that can't be told writes nothing", () =>
