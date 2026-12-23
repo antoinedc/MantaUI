@@ -145,7 +145,6 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
   const inbound = new Map(); // job key → { stop, all: Set<Promise> }
   function deliver(action, key) {
     if (!key) return void perform(action);
-    if (jobs.get(key)?.status !== "running") return; // it ended while this was being written down
     if (!inbound.has(key)) inbound.set(key, { stop: new AbortController(), all: new Set() });
     const { stop, all } = inbound.get(key);
     const p = Promise.resolve(perform({ ...action, signal: stop.signal })).catch((e) => log("error", `task ${key}: ${action.op} threw: ${e?.message ?? e}`)).then(() => void all.delete(p));
