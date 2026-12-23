@@ -8,6 +8,7 @@
 //   - in Comment mode a click does not reach the page: its own handlers and its links never run (`click`, `mousedown`, `pointerdown`, … are stopped in the capture phase of `window`, before any listener the page
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
 //     first 120 characters of its text, a text quote (exact, prefix, suffix: at most 32 characters each) and the offset of the click inside the element.
+//   - in Comment mode the pointer over the page is a crosshair.
 //   - a marker pressed (or Enter on it) is `{ spot: { key, x, y } }`. `reveal` scrolls a mark into view and says the same.
 // Every message has this fixed shape, and the app accepts them only from this frame's own window (`work/pageView.ts`). The script lives in the page's own realm, so a page can fake a pin position: that only
 // misleads its own feedback, it reaches nothing of Manta.
@@ -24,6 +25,7 @@ export function pinFrame(window, document, parent) {
   var mode = false;
   var marks = [];
   var host = null;
+  var cross = null;
   var shadow = null;
   var lastReveal = 0;
   var timer = 0;
@@ -255,6 +257,18 @@ export function pinFrame(window, document, parent) {
     say({ spot: { key: key, x: round(r.left + 12), y: round(r.top + 12) } });
   }
 
+  // the pointer is a cross wherever a click places a pin, over the page's own cursors; the markers keep theirs (closed shadow root)
+  function pointer() {
+    if (mode && !cross) {
+      cross = document.createElement("style");
+      cross.textContent = "html,html *{cursor:crosshair!important}";
+      document.documentElement.appendChild(cross);
+    } else if (!mode && cross) {
+      cross.remove();
+      cross = null;
+    }
+  }
+
   function later() {
     if (timer) return;
     timer = window.setTimeout(function () { timer = 0; render(); }, 60);
@@ -336,6 +350,7 @@ export function pinFrame(window, document, parent) {
     if (!d || typeof d !== "object" || !d.mantaPins || typeof d.mantaPins !== "object") return;
     var p = d.mantaPins;
     mode = p.mode === true;
+    pointer();
     marks = [];
     if (Array.isArray(p.marks)) for (var j = 0; j < p.marks.length && marks.length < 200; j++) { var m = mark(p.marks[j]); if (m) marks.push(m); }
     watch();
