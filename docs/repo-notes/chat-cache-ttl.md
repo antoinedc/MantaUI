@@ -141,7 +141,7 @@ request and carried unchanged by the rest of the reply, whatever its fetches wou
 
 **`manta-claude-max/lib/fingerprint.ts`** appends one content-free JSON line per Anthropic / OpenAI request (called once from `exchange.ts` `onRequest`; `record` only queues, the hashing and the write run from `setImmediate`, in order, after the hook returned)
 to `~/.manta/request-fingerprints.jsonl` (0600, rotated at ~20 MB to `.jsonl.1`, ONE old file): time, session, provider, model, seat id / `live` / `none`,
-hashes of the tools and of each system block (as OpenCode built them, cache_control ignored), the message count, the cache ttls sent, and `diff` = the first
+hashes of the tools and of each system block (`sys`; as OpenCode built them, cache_control ignored; for OpenAI the leading `developer` message of `input`, not counted as a message; a WebSocket continuation sends none: `sys` is `[]` and the next full frame is compared with the last full one), the message count, the cache ttls sent, and `diff` = the first
 section that differs from the session's previous request of the same kind (`model`, `seat`, `tools`, `system[i]`, `billing`, `messages` + `at`, `none`,
 `start`). No text, no secret. `scripts/audit/tokens/runtime-report.mjs` section 7 joins it to the store's cache losses (`fingerprint-join.mjs`, session + time)
 and counts losses per section: run `runtime-scan.mjs` then `runtime-report.mjs scan.json` on the box. Tests: `scripts/opencode-v2/request-fingerprint.test.mjs`,

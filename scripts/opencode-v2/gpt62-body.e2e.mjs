@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// Sandbox proof for Brief R2 (docs/specs/token-optimisation.md F3): what the pinned OpenCode V2 sends for a
-// GPT-6.2 model, and (with --plugin) what `manta-claude-max` makes of it.
+// Guard on the pinned binary, run at every OpenCode version bump: what OpenCode V2 sends to OpenAI's Responses API. The system prompt is one
+// leading `developer` message of `input`, there is no `instructions` (GPT-6.2+ bills `instructions` as uncached input), the message is the
+// same from turn to turn, and (with --plugin) `manta-claude-max` leaves the body byte for byte as OpenCode built it.
 //
-//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2|off]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
+//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin] [--model gpt-6.2-sol] [--codex-model gpt-6.2-sol] [--out <dir>]
 //
-// Two sandboxes, each a real pinned OpenCode V2 server with a local recording server standing in for OpenAI:
+// Three sandboxes, each a real pinned OpenCode V2 server with a local recording server standing in for OpenAI, two turns in one session:
 //   (a) the ChatGPT Codex endpoint: an OAuth credential for `openai` (FAKE tokens). The request goes to
 //       https://chatgpt.com/backend-api/codex/responses, which a harness plugin re-points at the recorder;
-//   (b) an API-key OpenAI provider: `provider.openai.options.baseURL` = the recorder.
-// Defaults with --plugin and no --enable: the Codex leg is rewritten (gpt-6.2+), the API-key legs are NOT (that path is off until an explicit
-// --enable; see docs/repo-notes/release-box-runtime.md).
-// The capture plugin (zz-harness-capture) sees the FINAL request each plugin produced. With --plugin the real
-// `manta-claude-max` is loaded too (a fake manta-server answers its seat lookups: no seat → the live login).
+//   (b) an API-key OpenAI provider on a custom host: `provider.openai.options.baseURL` = the recorder;
+//   (c) an API-key OpenAI provider on the default api.openai.com URL, re-pointed like (a).
+// The capture plugin (zz-harness-capture) sees the FINAL request each plugin produced, the `000-` one the request before them. With --plugin
+// the real `manta-claude-max` is loaded too (a fake manta-server answers its seat lookups: no seat → the live login).
 //
 // SAFETY: sandbox only (sandbox.mjs); no real credential is read, copied or sent; the live opencode (:4096) and
 // manta-server (:8787) are never contacted. Prints bodies' shape, never a token.
@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
-import { OPENCODE_V2_VERSION } from "./version.mjs";
+import { firstInputText, hasNativeSystemShape } from "./openai-shape.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -34,15 +34,9 @@ const arg = (name, dflt) => {
   return i < 0 ? dflt : process.argv[i + 1];
 };
 const WITH_PLUGIN = process.argv.includes("--plugin");
-const ENABLE = arg("enable", null); // the plugin's allow-list override; absent = the plugin's own defaults (Codex: `gpt-6.2`, on; API key: off); `off` = switched off
-const CODEX_ON = ENABLE !== "off"; // Codex path: on by default and with any explicit value other than `off`
-const API_ON = ENABLE !== null && ENABLE !== "off"; // API-key path: only an explicit value turns it on
-const at62 = (m) => { const v = /^gpt-(\d+)(?:\.(\d+))?(?=$|-)/.exec(m); return !!v && (Number(v[1]) > 6 || (Number(v[1]) === 6 && Number(v[2] ?? 0) >= 2)); };
 const MODEL = arg("model", "gpt-6.2-sol");
-// The model id the Codex run asks for; it needs to be a 6.2+ id for the default-on check to run (pass an older one to see the nothing-moves branch).
 const CODEX_MODEL = arg("codex-model", "gpt-6.2-sol");
 const OUT = arg("out", null);
-const FIXTURE = arg("fixture", null);
 const TOKEN = "ab12".repeat(8);
 // A JWT-shaped FAKE ChatGPT access token (header.claims.signature, no real signature): OpenCode reads the claims to decide it is a plan login.
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -82,16 +76,19 @@ const binary = await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) });
 const fake = WITH_PLUGIN ? await startFakeMantaServer({ token: TOKEN }) : null;
 const captured = {};
 
-/** Boot a sandbox, send two prompts in one session, return the captured outgoing OpenAI requests. */
+/** Boot a sandbox, run two turns in one session, return the captured outgoing OpenAI requests. */
 async function run(label, { oauth, model, defaultUrl = false }) {
   const dir = await mkdtemp(join(tmpdir(), "gpt62-body-"));
   const captureFile = join(dir, "capture.jsonl");
+  const beforeFile = join(dir, "before.jsonl");
+  const jsonl = async (file) => (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const config = oauth
     ? { provider: { openai: { models: { [model]: {} } } }, agent: {} }
     : defaultUrl
       ? { provider: { openai: { models: { [model]: {} } } }, agent: {} } // the real api.openai.com URL (an env key): the redirect plugin re-points it at the recorder
       : { provider: { openai: { models: { [model]: {} }, options: { baseURL: `${recorderUrl}/v1`, apiKey: "sk-fake-sandbox-key" } } }, agent: {} };
   const plugins = [
+    { src: join(HERE, "harness-before-plugin.ts"), name: "000-harness-before.ts" },
     ...(WITH_PLUGIN ? [{ src: CLAUDE_MAX, name: "manta-claude-max" }] : []),
     { src: join(HERE, "harness-capture-plugin.ts"), name: "zz-harness-capture.ts" },
     { src: join(HERE, "harness-openai-redirect-plugin.ts"), name: "zzz-harness-openai-redirect.ts" },
@@ -102,6 +99,7 @@ async function run(label, { oauth, model, defaultUrl = false }) {
     plugins,
     env: {
       MANTA_CAPTURE_FILE: captureFile,
+      MANTA_BEFORE_FILE: beforeFile,
       // Nothing may leave the machine even if a transport ignores the redirect: every outbound connection but loopback goes to a dead proxy.
       HTTPS_PROXY: "http://127.0.0.1:9",
       HTTP_PROXY: "http://127.0.0.1:9",
@@ -110,7 +108,6 @@ async function run(label, { oauth, model, defaultUrl = false }) {
       ...(defaultUrl ? { OPENAI_API_KEY: "sk-fake-sandbox-key" } : {}),
       MANTA_OPENAI_REDIRECT: recorderUrl,
       MANTA_RAW_FILE: join(dir, "raw.jsonl"),
-      ...(WITH_PLUGIN && ENABLE ? { MANTA_OPENAI_SYSTEM_AS_DEVELOPER: ENABLE } : {}),
       ...(fake ? { MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN } : {}),
     },
   });
@@ -141,21 +138,16 @@ async function run(label, { oauth, model, defaultUrl = false }) {
     const session = (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "openai", id: model } })).data.id;
     for (const text of ["say ok", "say ok again"]) {
       await api("POST", `/api/session/${session}/prompt`, { text });
-      const deadline = Date.now() + 40_000;
-      let n = 0;
-      while (Date.now() < deadline) {
-        const lines = (await readFile(captureFile, "utf8").catch(() => "")).split("\n").filter(Boolean);
-        n = lines.filter((l) => JSON.parse(l).t === "response").length;
-        if (n >= (text === "say ok" ? 1 : 2)) break;
-        await new Promise((r) => setTimeout(r, 400));
-      }
+      await new Promise((r) => setTimeout(r, 500));
+      await api("POST", `/api/experimental/session/${session}/wait`);
+      await new Promise((r) => setTimeout(r, 1000));
     }
-    const lines = (await readFile(captureFile, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    // The Codex endpoint takes a zstd-compressed body: the capture plugin cannot read it, the redirect plugin decodes it.
-    const rawLines = (await readFile(join(dir, "raw.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const lines = await jsonl(captureFile);
+    // The redirect plugin records the bytes as they arrive after every plugin under test, and decodes a zstd body the capture plugin can't read.
+    const rawLines = await jsonl(join(dir, "raw.jsonl"));
     const reqs = lines.filter((l) => l.t === "request").map((l, i) => ({ ...l, body: l.body ?? rawLines[i]?.decoded ?? null, wire: rawLines[i] ? { contentEncoding: rawLines[i].contentEncoding, headers: rawLines[i].headers, decodeVia: rawLines[i].decodeVia, canCompress: rawLines[i].canCompress, runtime: rawLines[i].runtime } : undefined }));
     captured[label] = reqs;
-    return { requests: reqs, responses: lines.filter((l) => l.t === "response") };
+    return { requests: reqs, responses: lines.filter((l) => l.t === "response"), before: (await jsonl(beforeFile)).map((l) => l.sha256), after: rawLines.map((l) => l.sha256) };
   } finally {
     await sb.stop();
     await rm(dir, { recursive: true, force: true });
@@ -178,43 +170,19 @@ export function shape(b) {
 
 try {
   for (const [label, oauth, defaultUrl] of [["codex", true, false], ["apikey", false, false], ["apikey-default-url", false, true]]) {
-    const { requests, responses } = await run(label, { oauth, defaultUrl, model: oauth ? CODEX_MODEL : MODEL }).catch((e) => {
+    const { requests, responses, before, after } = await run(label, { oauth, defaultUrl, model: oauth ? CODEX_MODEL : MODEL }).catch((e) => {
       check(`${label}: sandbox ran`, false, e.message);
-      return { requests: [], responses: [] };
+      return { requests: [], responses: [], before: [], after: [] };
     });
-    check(`${label}: OpenCode sent at least one request`, requests.length >= 1, `${requests.length}`);
     for (const [i, r] of requests.entries()) console.log(`[${label}] request ${i + 1}: ${r.url.replace(recorderUrl, "<recorder>")} ${JSON.stringify(shape(r.body))}`);
     if (requests[0]?.wire) console.log(`[${label}] wire: ${JSON.stringify(requests[0].wire)}`);
-    if (WITH_PLUGIN) {
-      const primary = requests.filter((r) => r.body?.tools?.length);
-      const moved = (r) => r.body.input?.[0]?.role === "developer" && (r.body.input[0].content?.[0]?.text ?? "").length > 5_000;
-      const labelModel = oauth ? CODEX_MODEL : MODEL;
-      const listOn = oauth ? CODEX_ON : API_ON;
-      if (label === "apikey" && listOn) {
-        // a custom baseURL (a proxy, not api.openai.com): out of scope on purpose
-        check(`${label}: a custom host is left alone even with the allow-list on`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
-      } else if (listOn && at62(labelModel)) {
-        check(`${label}: with the allow-list on, every model request carries the system text as the first developer message`, primary.length >= 1 && primary.every(moved), primary.map((r) => JSON.stringify(shape(r.body))).join("\n"));
-        check(`${label}: the turn still completed (the provider answered 200)`, responses.length >= 1 && responses.every((r) => r.status === 200), responses.map((r) => r.status).join(","));
-        if (primary.length > 1) check(`${label}: the developer message is byte-identical across the session's requests`, new Set(primary.map((r) => JSON.stringify(r.body.input[0]))).size === 1);
-      } else {
-        check(`${label}: with the allow-list off for this path (the API-key default), or a model below 6.2, nothing moves`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
-      }
-    }
-    console.log(`[${label}] response statuses: ${responses.map((r) => r.status).join(",")}`);
-  }
-  if (FIXTURE) {
-    // The model requests (the ones with tools) only, minus anything session-shaped: what the rewrite's unit tests replay.
-    const fixture = { recordedWith: `opencode ${OPENCODE_V2_VERSION}, model ${MODEL}`, note: "bodies as the harness plugin saw them; the Codex ones were zstd-compressed on the wire and are shown decoded" };
-    for (const [label, reqs] of Object.entries(captured)) {
-      if (label === "apikey") continue; // a custom baseURL: same body as the default-URL run, plus a port
-      fixture[label] = reqs
-        .filter((r) => r.body?.tools?.length)
-        .map((r) => ({ url: r.url, contentEncoding: r.wire?.contentEncoding ?? null, body: { ...r.body, prompt_cache_key: "ses_FIXTURE" } }));
-    }
-    await mkdir(dirname(FIXTURE), { recursive: true });
-    await writeFile(FIXTURE, JSON.stringify(fixture, null, 2) + "\n");
-    console.log(`fixture written to ${FIXTURE}`);
+    const primary = requests.filter((r) => r.body?.tools?.length); // the title request has no tools
+    const shapes = primary.map((r) => JSON.stringify(shape(r.body))).join("\n");
+    check(`${label}: OpenCode sent a model request for each of the two turns`, primary.length >= 2, `${primary.length} of ${requests.length}`);
+    check(`${label}: each has the system prompt as its one leading developer message, and no \`instructions\``, primary.length >= 2 && primary.every((r) => hasNativeSystemShape(r.body)), shapes);
+    check(`${label}: that message is byte-identical across the session's requests`, primary.length >= 2 && firstInputText(primary[0].body) && new Set(primary.map((r) => JSON.stringify(r.body.input[0]))).size === 1, shapes);
+    if (WITH_PLUGIN) check(`${label}: the body after the plugin is byte-identical to the body before it`, before.length >= 2 && JSON.stringify([...before].sort()) === JSON.stringify([...after].sort()), JSON.stringify({ before, after }));
+    check(`${label}: the provider answered 200 to every request`, responses.length >= 2 && responses.every((r) => r.status === 200), responses.map((r) => r.status).join(","));
   }
   if (OUT) {
     await mkdir(OUT, { recursive: true });

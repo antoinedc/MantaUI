@@ -26,8 +26,11 @@
 //   cmp                compaction requests of the session since its previous primary line.
 //   par                other requests of the same session and kind still waiting for their response when this one was sent.
 //   from, mv           when the seat changed: the seat the session left and why (the server's reason, or limit / auth after a 429 / 401).
+//   sys                one hash per system block. For OpenAI that is the leading `developer` item of `input` (or `instructions`), which is
+//                      then not counted in `msgs` / `at`.
 //   inc                an OpenAI WebSocket frame that continues an earlier response (`previous_response_id`): it carries only the new
-//                      messages, so `msgs` counts those and the history is not compared. The hashes are of the request as
+//                      messages, so `msgs` counts those and the history is not compared. It carries no system prompt either: its
+//                      `sys` is [] and the next full frame is compared with the last full one. The hashes are of the request as
 // OpenCode built it (`incoming`: that is where the blocks Manta adds are still separate system blocks; the claude plugin later moves
 // them into the first user message), minus every cache_control (a breakpoint moving with the end of the history is not a change).
 //
@@ -93,7 +96,8 @@ interface Snapshot {
   seat: string;
   effort: string | null;
   tools: string;
-  system: string[];
+  /** null = not known: a continuation sends no system prompt, and none was seen earlier. */
+  system: string[] | null;
   billing: string | null;
   msgs: string[];
   /** msgs[i] is a tool output. */
@@ -133,8 +137,20 @@ function isToolOutput(m: any): boolean {
   return Array.isArray(m.content) && m.content.some((b: any) => b?.type === "tool_result");
 }
 
+/**
+ * The system prompt of an OpenAI body without `instructions`: the text of a leading `developer` item of `input` (what OpenCode 2.6.7
+ * sends), as a string or a list of text parts. null: the first item is something else.
+ */
+function developerPrompt(item: any): string | null {
+  if (item?.role !== "developer") return null;
+  const c = item.content;
+  if (typeof c === "string") return c;
+  if (Array.isArray(c) && c.every((p: any) => typeof p?.text === "string")) return c.map((p: any) => p.text).join("");
+  return withoutCacheControl(JSON.stringify(c) ?? "");
+}
+
 /** The section hashes of one request body; an unparseable or missing body is an empty request. */
-function analyse(incoming: string | null, outgoing: string | null): Pick<Snapshot, "tools" | "system" | "billing" | "msgs" | "toolOut" | "incremental" | "effort"> {
+function analyse(incoming: string | null, outgoing: string | null): Pick<Snapshot, "tools" | "billing" | "msgs" | "toolOut" | "incremental" | "effort"> & { system: string[] } {
   let parsed: any = null;
   try {
     parsed = incoming ? JSON.parse(incoming) : null;
@@ -142,20 +158,26 @@ function analyse(incoming: string | null, outgoing: string | null): Pick<Snapsho
     parsed = null;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) parsed = {};
-  const blocks: unknown[] = Array.isArray(parsed.system)
+  const incremental = typeof parsed.previous_response_id === "string" && parsed.previous_response_id !== "";
+  let history: unknown[] = Array.isArray(parsed.messages) ? parsed.messages : Array.isArray(parsed.input) ? parsed.input : [];
+  let blocks: unknown[] = Array.isArray(parsed.system)
     ? parsed.system
     : typeof parsed.system === "string" && parsed.system
       ? [parsed.system]
       : typeof parsed.instructions === "string" && parsed.instructions
-        ? [parsed.instructions] // the ChatGPT Codex endpoint's system prompt
+        ? [parsed.instructions]
         : [];
+  // in a continuation a developer item is just a new message: the system prompt was sent by an earlier frame
+  const prompt = !blocks.length && !incremental && Array.isArray(parsed.input) ? developerPrompt(history[0]) : null;
+  if (prompt !== null) {
+    blocks = [prompt];
+    history = history.slice(1); // it is the system prompt, not a message: `msgs` and `at` count what follows it
+  }
   const system = blocks.map((b: any) => hash(typeof b === "string" ? b : typeof b?.text === "string" ? b.text : withoutCacheControl(JSON.stringify(b) ?? "")));
-  const history: unknown[] = Array.isArray(parsed.messages) ? parsed.messages : Array.isArray(parsed.input) ? parsed.input : [];
   const msgs = history.map((m) => hash(withoutCacheControl(JSON.stringify(m) ?? "")));
   const toolOut = history.map(isToolOutput);
   const tools = Array.isArray(parsed.tools) ? hash(withoutCacheControl(JSON.stringify(parsed.tools))) : "-";
   const billing = outgoing?.match(BILLING)?.[1];
-  const incremental = typeof parsed.previous_response_id === "string" && parsed.previous_response_id !== "";
   return { tools, system, billing: billing ? hash(billing) : null, msgs, toolOut, incremental, effort: effortOf(parsed) };
 }
 
@@ -173,7 +195,9 @@ function firstDifference(prev: Snapshot | undefined, cur: Snapshot): { diff: str
   if (prev.model !== cur.model) return { diff: "model" };
   if (prev.seat !== cur.seat) return { diff: "seat" };
   if (prev.tools !== cur.tools) return { diff: "tools" };
-  for (let i = 0; i < Math.max(prev.system.length, cur.system.length); i++) if (prev.system[i] !== cur.system[i]) return { diff: `system[${i}]` };
+  if (prev.system && cur.system) {
+    for (let i = 0; i < Math.max(prev.system.length, cur.system.length); i++) if (prev.system[i] !== cur.system[i]) return { diff: `system[${i}]` };
+  }
   if (prev.billing !== cur.billing) return { diff: "billing" };
   // a changed thinking budget / effort invalidates the cached messages (not tools or system), so it comes after them
   if (prev.effort !== cur.effort) return { diff: "effort" };
@@ -315,11 +339,13 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   function processOne(r: FingerprintInput, t: number, id: string): void {
     try {
       const a = analyse(r.incoming, r.outgoing);
-      const cur: Snapshot = { model: r.model, seat: r.seat, ...a };
+      // a continuation without a system prompt did not send one: that is not an empty one
+      const cur: Snapshot = { model: r.model, seat: r.seat, ...a, system: a.incremental && !a.system.length ? null : a.system };
       const key = `${r.sessionID}\u0000${r.kind ?? ""}`;
       const prev = previous.get(key);
       previous.delete(key);
-      previous.set(key, cur);
+      // the last known system prompt is carried over a continuation, so the next full frame is compared with the last full one
+      previous.set(key, { ...cur, system: cur.system ?? prev?.system ?? null });
       if (previous.size > maxSessions) previous.delete(previous.keys().next().value as string);
       const { diff, at, tool } = firstDifference(prev, cur);
       // requests of this session and kind still waiting for their response (before this one joins them): they share its cache prefix

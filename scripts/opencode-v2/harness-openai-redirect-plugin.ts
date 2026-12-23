@@ -4,6 +4,7 @@
 // chatgpt.com) never leaves the machine. The path and body are kept; the authorization header
 // is dropped (a fake token must not even go to loopback).
 import { Plugin } from "@opencode/plugin"
+import { createHash } from "node:crypto"
 import { appendFileSync } from "node:fs"
 
 export default Plugin.define({
@@ -34,7 +35,7 @@ export default Plugin.define({
           } catch (e) {
             decodeVia = `failed: ${String((e as any)?.message ?? e)}`
           }
-          appendFileSync(raw, JSON.stringify({ decodeVia, canCompress: typeof (await import("node:zlib") as any).zstdCompressSync === "function", runtime: (globalThis as any).Bun ? "bun " + (globalThis as any).Bun.version : "node " + process.version, decoded, url: req.url, headers: [...req.headers.keys()].sort(), contentEncoding: req.headers.get("content-encoding"), contentType: req.headers.get("content-type"), bytes: buf.length, head: Buffer.from(buf.slice(0, 40)).toString("latin1") }) + "\n")
+          appendFileSync(raw, JSON.stringify({ decodeVia, canCompress: typeof (await import("node:zlib") as any).zstdCompressSync === "function", runtime: (globalThis as any).Bun ? "bun " + (globalThis as any).Bun.version : "node " + process.version, decoded, url: req.url, headers: [...req.headers.keys()].sort(), contentEncoding: req.headers.get("content-encoding"), contentType: req.headers.get("content-type"), bytes: buf.length, sha256: createHash("sha256").update(buf).digest("hex"), head: Buffer.from(buf.slice(0, 40)).toString("latin1") }) + "\n")
         }
         const headers = new Headers(req.headers)
         headers.delete("authorization")
