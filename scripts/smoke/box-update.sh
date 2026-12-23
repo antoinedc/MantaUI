@@ -4,8 +4,9 @@
 # A server release tested as the update it will be: install the published release the way a user does, update it with
 # the box's own update action to the release packed in <dist> (pack.mjs, this platform), then use it (#251).
 #
-# Fails on: the server not running the packed Node, no terminal, no chat answer (a fake model), no answer after a
-# restart. Only the AFTER checks decide; the published release's own failures are printed. Memory is printed, not judged.
+# Fails on: the server not running the packed Node, no chat answer (a fake model), no answer after a restart. The
+# terminal is probed but not judged: terminal mode is being retired (#353).
+# Only the AFTER checks decide; the published release's own failures are printed. Memory is printed, not judged.
 # The updater's exit status is not read: it reports failure after a successful update (#261).
 #
 # Linux: run as root; the box is installed for a new user `box`. macOS: run as the logged-in user.
@@ -49,10 +50,13 @@ if [ "$OS" = Darwin ]; then
 else
   ! id box >/dev/null 2>&1 || die "user 'box' exists: this is not a throwaway machine"
   block_gateway >>/etc/hosts || die "could not block the production gateway"
-  # GitHub's runner image puts XDG_CONFIG_HOME=/home/runner/.config in /etc/environment, which the box user's sessions
-  # and services read too: opencode then tries to write the runner's config and never starts.
-  unset XDG_CONFIG_HOME
-  sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment || die "could not remove XDG_CONFIG_HOME from /etc/environment"
+  # GitHub's runner image puts its own user's settings (XDG_CONFIG_HOME=/home/runner/.config, the session bus) in
+  # /etc/environment, which the box user's services read too: opencode then cannot write its config and the server's
+  # update cannot reach the box user's systemd.
+  runner_env='^(XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS)='
+  echo "removing from /etc/environment:"; grep -E "$runner_env" /etc/environment
+  sed -E -i "/$runner_env/d" /etc/environment || die "could not remove the runner's session settings from /etc/environment"
+  unset XDG_CONFIG_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
   apt-get update -qq >/dev/null && apt-get install -y -qq tmux git curl python3 dbus-user-session sudo >/dev/null || die "apt-get failed"
   # A stub tailscale selects the ingress path that needs no DNS or certificate.
   ip addr add 100.64.0.5/32 dev lo
@@ -106,13 +110,17 @@ wait_server() { # any HTTP status: an unpaired caller gets 401
 }
 server_pid() { pgrep -U "$BOX_UID" -f 'node .*src/server/index\.mjs' | head -1; }
 installed_sha() { sed -nE 's/.*"git_sha": "([^"]+)".*/\1/p' "$MH/RELEASE.json"; }
-# use <label> — a terminal and a chat answer; returns 1 if either is missing.
+# use <label> — probes a terminal (not judged) and a chat answer; returns 1 if the chat answer is missing.
 use() {
-  local label="$1" rc=0 w
-  for w in pty chat; do
-    as "'$NODE' '$WORK/box-update-client.mjs' $w" 2>&1 | sed "s/^/[$label] /" || rc=1
-  done
-  return $rc
+  local label="$1" out
+  if ! out="$(as "'$NODE' '$WORK/box-update-client.mjs' pty" 2>&1)"; then
+    case "$out" in
+      *pty.node*) echo "[$label] [terminal] skipped: pty prebuild missing (pending #353)" ;;
+      *) echo "[$label] [terminal] failed, not judged (pending #353)" ;;
+    esac
+  fi
+  printf '%s\n' "$out" | sed "s/^/[$label] /"
+  as "'$NODE' '$WORK/box-update-client.mjs' chat" 2>&1 | sed "s/^/[$label] /"
 }
 # memory <label> — server RSS 150 s after a fresh start.
 memory() {
@@ -137,9 +145,11 @@ memory before || die "the published release did not come back after a restart"
 OLD_PID="$(server_pid)"
 as "'$NODE' '$WORK/box-update-client.mjs' rpc server:update-apply" || die "the update action was refused"
 finished=""
+# On macOS the server restart also stops the updater before it can log "complete", so an updater that is gone counts too.
 for _ in $(seq 200); do
   sleep 3
   as 'grep -qE "self-update: complete|✗" ~/.manta/self-update.log' && { finished=1; break; }
+  pgrep -U "$BOX_UID" -f 'scripts/self-update\.sh' >/dev/null || { finished=1; break; }
 done
 [ -n "$finished" ] || { diagnostics; die "the update did not finish in 10 minutes"; }
 
@@ -151,9 +161,9 @@ echo "== after: release $(installed_sha), Node $(running_node "$NEW_PID")"
 [ "$NEW_PID" != "$OLD_PID" ] || fail "the server was not restarted by the update"
 [ "$(running_node "$NEW_PID")" = "$PACKED_NODE" ] || fail "the server runs Node $(running_node "$NEW_PID"), packed $PACKED_NODE"
 sleep 15
-use after || fail "no terminal or no chat answer after the update"
+use after || fail "no chat answer after the update"
 if memory after; then
-  use after-restart || fail "no terminal or no chat answer after a restart"
+  use after-restart || fail "no chat answer after a restart"
 else
   fail "no answer after a restart"
 fi
