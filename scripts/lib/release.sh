@@ -1029,6 +1029,27 @@ ensure_heap_snapshot_exec_text() {
   return 0
 }
 
+# reload_launch_agent <label> <plist> — bootout + bootstrap, the only way launchd re-reads a definition. bootout is
+# asynchronous: bootstrapping the same label while launchd is still tearing the job down fails with "Input/output error"
+# and leaves the agent unloaded (#251), so wait until it is gone (up to 30 s; launchd kills a slow job after 20 s).
+# 0 = loaded again; 1 = not, with launchd's reason printed.
+reload_launch_agent() {
+  local label="$1" plist="$2" uid waited=0 tries=0 err=""
+  uid="$(id -u)"
+  launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+  while [ "$waited" -lt 150 ] && launchctl print "gui/$uid/$label" >/dev/null 2>&1; do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  while [ "$tries" -lt 5 ]; do
+    if err="$(launchctl bootstrap "gui/$uid" "$plist" 2>&1)"; then return 0; fi
+    tries=$((tries + 1))
+    sleep 1
+  done
+  warn "reload_launch_agent: launchctl bootstrap $label failed: $err"
+  return 1
+}
+
 # ensure_server_heap_snapshots — patch the INSTALLED manta-server service
 # definition in place so the NEXT start runs with --diagnostic-dir (the server then arms the snapshot itself), on
 # both supervisors. self-update never re-renders units, so without this the
@@ -1100,21 +1121,9 @@ ensure_server_heap_snapshots() {
       warn "ensure_server_heap_snapshots: could not patch $plist"
       return 0
     fi
-    local uid label="com.mantaui.server" waited=0 tries=0 loaded=0
+    local uid label="com.mantaui.server"
     uid="$(id -u)"
-    launchctl bootout "gui/$uid/$label" 2>/dev/null || true
-    # bootout is asynchronous: bootstrapping the same label while launchd is
-    # still tearing the job down fails with "Input/output error" (see install.sh).
-    while [ "$waited" -lt 50 ] && launchctl print "gui/$uid/$label" >/dev/null 2>&1; do
-      sleep 0.2
-      waited=$((waited + 1))
-    done
-    while [ "$tries" -lt 5 ]; do
-      if launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null; then loaded=1; break; fi
-      tries=$((tries + 1))
-      sleep 1
-    done
-    if [ "$loaded" != "1" ]; then
+    if ! reload_launch_agent "$label" "$plist"; then
       warn "ensure_server_heap_snapshots: could not reload $label — start it with: launchctl bootstrap gui/$uid $plist"
       return 0
     fi
@@ -1307,11 +1316,12 @@ ensure_cli_version_text() {
 # $1 = version to claim, default resolve_anthropic_cli_version.
 # $2 = systemd unit path, default ~/.config/systemd/user/opencode-serve.service.
 # $3 = LaunchAgent plist path, default the com.mantaui.opencode agent.
+# $4 = PlistBuddy path (tests).
 ensure_opencode_cli_version() {
   local version="${1:-$(resolve_anthropic_cli_version)}"
   local unit="${2:-$HOME/.config/systemd/user/opencode-serve.service}"
   local plist="${3:-$HOME/Library/LaunchAgents/com.mantaui.opencode.plist}"
-  local current patched plistbuddy="/usr/libexec/PlistBuddy"
+  local current patched plistbuddy="${4:-/usr/libexec/PlistBuddy}"
 
   if [ -f "$unit" ]; then
     if ! current="$(cat "$unit")"; then
@@ -1352,10 +1362,8 @@ ensure_opencode_cli_version() {
     # not enough — the agent has to be booted out and back in for the new
     # environment to reach the process. `kickstart -k` alone would restart the
     # job with the STALE definition, i.e. silently do nothing here.
-    local uid; uid="$(id -u)"
-    launchctl bootout "gui/$uid/com.mantaui.opencode" 2>/dev/null || true
-    if ! launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null; then
-      warn "ensure_opencode_cli_version: could not reload com.mantaui.opencode"
+    if ! reload_launch_agent com.mantaui.opencode "$plist"; then
+      warn "ensure_opencode_cli_version: could not reload com.mantaui.opencode — start it with: launchctl bootstrap gui/$(id -u) $plist"
       return 0
     fi
     log "opencode LaunchAgent now claims Claude Code $version ($plist)"
