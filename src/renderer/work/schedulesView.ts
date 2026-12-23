@@ -162,9 +162,11 @@ export type ScheduleRow = {
   inChat: boolean;
   /** When the newest unread run of this routine ended, or null when it has none. */
   unreadAt: number | null;
+  /** That unread run, or null when it has none or the summary doesn't carry it. */
+  unreadRunId: string | null;
 };
 
-export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string, unreadAt: number | null = null): ScheduleRow {
+export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string, unreadAt: number | null = null, unreadRunId: string | null = null): ScheduleRow {
   const inChat = routine.destination.type === "session";
   const paused = isPausedRoutine(routine);
   const kind = lastRunKind(lastRun);
@@ -182,6 +184,7 @@ export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undef
     paused,
     inChat,
     unreadAt,
+    unreadRunId,
   };
 }
 
@@ -193,9 +196,16 @@ function unreadTimes(summary: RoutinesSummary): Record<string, number> {
   return out;
 }
 
+/** The newest unread run of a routine: from the unread runs the box lists (newest first, at most 20), else its last run when that is the unread one. */
+function unreadRunOf(summary: RoutinesSummary, id: string, unreadAt: number | null): string | null {
+  if (unreadAt == null) return null;
+  const last = summary.lastRuns[id];
+  return summary.findings.find((run) => run.routineId === id)?.id ?? (last?.endedAt === unreadAt ? last.id : null);
+}
+
 export function scheduleRows(summary: RoutinesSummary, now: number, locale?: string): ScheduleRow[] {
   const unread = unreadTimes(summary);
-  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale, unread[r.id] ?? null));
+  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale, unread[r.id] ?? null, unreadRunOf(summary, r.id, unread[r.id] ?? null)));
 }
 
 /** The routines with an unread run come first, the one with the newest unread run at the top; the rest keep the order they had (the project cards). */

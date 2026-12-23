@@ -63,5 +63,5 @@ export function SchedulesRoot({ view, setView, summary, error, reload, onShowWhe
     }
     return <SchedulePage key={view.id} routineId={view.id} onBack={() => setView({ page: "schedules" })} onOpenRun={(run) => setView(at(run))} onOpenSettings={() => setView(settings())} onChanged={() => void reload()} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
   }
-  return <SchedulesPage summary={summary} error={error} reload={reload} onOpen={(id) => setView({ page: "schedule", id })} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
+  return <SchedulesPage summary={summary} error={error} reload={reload} onOpen={(id, run) => setView({ page: "schedule", id, ...(run ? { run } : {}) })} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
 }
