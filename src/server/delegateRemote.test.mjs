@@ -1057,3 +1057,21 @@ test("a queued task being asked for can't be paused, and one sent back to the qu
   assert.equal(w.job(id), undefined);
   assert.deepEqual(texts(w), []);
 });
+
+test("a queued task with no base commit for a machine stays queued, and isn't worked out again at once", async () => {
+  const w = fullBox(placedRemote());
+  let asked = 0;
+  w.deps.resolveJobBase = async () => {
+    asked++;
+    throw new Error("no default branch");
+  };
+  const res = await ask(w);
+  assert.equal(res.queued, true);
+  await settled();
+  const before = asked;
+  await w.engine.startQueued();
+  await w.engine.startQueued();
+  assert.equal(asked, before);
+  assert.equal(w.job(res.job.id).status, "queued");
+  nothingOnTheBox(w);
+});

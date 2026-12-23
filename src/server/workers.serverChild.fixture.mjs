@@ -14,9 +14,11 @@ _setWorkerTestOverrides({
   config: { dir: test.dir },
   machines: { releaseRoot: test.releaseRoot, prefix: "dev-mantaui-e2e-" },
   started: ({ engine, registry }) => {
+    const autonomy = { load: async () => effectivePolicy({}), check: () => null };
+    // (a task that waited for a slot gets its checks back, as the agents engine gives them)
+    engine().setQueueRestorer((input) => ({ ...input, autonomy }));
     process.on("message", async ({ id, op, args }) => {
       try {
-        const autonomy = { load: async () => effectivePolicy({}), check: () => null };
         const ops = {
           start: () => engine().startJob({ ...args, specialist: true, autonomy }),
           records: () => engine().loadRecords(),

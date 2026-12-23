@@ -3056,6 +3056,8 @@ export async function startQueued(deps = {}) {
     }
     if (res?.stillQueued) {
       if (!full) break; // a slot was taken between the look and the start
+      // it could not be offered at all (no base commit for a machine): finding that out costs git calls, so not on every pass
+      machineRefused.set(next.id, now() + MACHINE_RETRY_MS);
       held.add(next.id);
       continue;
     }

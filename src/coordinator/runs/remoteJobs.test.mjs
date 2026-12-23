@@ -369,3 +369,17 @@ test("the definition goes with the pack as the machine's agent file, the box's h
     text: '---\n{"description":"Dev","mode":"all","permission":{"external_directory":{"/home/manta-worker/.manta/agents/dev/**":"allow"}}}\n---\nFile: /home/manta-worker/.manta/agents/dev/skills/x/SKILL.md\nHome is /home/manta-worker. Not /home/meadow/a or /srv/home/me.\n',
   });
 });
+
+test("room: whether a machine can take a queued task now, without submitting anything", async () => {
+  const ask = (over, task = job, extra) => setup(over, extra).remote.room(task);
+  assert.equal(await ask(), "yes");
+  assert.equal(await ask({ capacity: async () => ({ machines: 3, spentUsd: 0 }) }), "full");
+  assert.equal(await ask({ capacity: async () => ({ machines: 0, spentUsd: 30 }) }), "full");
+  assert.equal(await ask({ prepare: async () => ({ ready: false }) }), "no");
+  assert.equal(await ask({}, { ...job, agent: "agent-other" }), "no");
+  assert.equal(await ask({}, { ...job, tracker: { itemId: "i" } }), "no");
+  await assert.rejects(ask({ capacity: () => new Promise(() => {}) }, job, { launchMs: 30 }), /did not answer in time/);
+  const { remote, calls } = setup();
+  await remote.room(job);
+  assert.deepEqual(calls, []);
+});

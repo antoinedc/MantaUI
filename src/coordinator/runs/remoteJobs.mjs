@@ -274,7 +274,11 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const asTask = { ...job, launch: { model: { providerID: "anthropic" } }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true });
       if (listed.on !== "machine") return "no";
-      const [{ ready }, { machines, spentUsd }] = await Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
+      // the link's calls have no time limit of their own, and a launch waits for this answer
+      let timer;
+      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
+      const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the coordinator did not answer in time")), launchMs)));
+      const [{ ready }, { machines, spentUsd }] = await Promise.race([asked, late]).finally(() => clearTimeout(timer));
       if (!(machines < s.maxMachines) || !(spentUsd < s.dailyUsd)) return "full";
       return ready ? "yes" : "no";
     },
