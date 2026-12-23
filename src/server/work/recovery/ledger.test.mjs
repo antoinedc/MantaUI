@@ -116,7 +116,7 @@ function trackerStep(r, jobId, itemId, { stepOpen }) {
   h.run("INSERT OR IGNORE INTO label(id,project_slug,name,handlers,next) VALUES ('lab_build','orchard','needs build','[]','[]')");
   h.run("INSERT INTO item_label(item_id,label_id,round,added_at,removed_at) VALUES (?,'lab_build',1,1,?)", itemId, stepOpen ? null : 2);
   h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'work-ended','{}',?,?)", itemId, JSON.stringify({ label: "needs build", round: 1, jobId }), T0);
-  h.run("INSERT INTO dispatch (id,item_id,label_id,round,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES (?,?,'lab_build',1,'waiting','j','s','m','c',?)", `d_${jobId}`, itemId, T0);
+  h.run("INSERT INTO dispatch (id,item_id,label_id,round,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES (?,?,'lab_build',1,'waiting',?,?,?,?,?)", `d_${jobId}`, itemId, `next_${jobId}`, `ses_${jobId}`, `m_${jobId}`, `c_${jobId}`, T0);
 }
 
 test("tracker tasks that had left a commit and moved to their next step get no active row, at the end or by sweep", async () => {
