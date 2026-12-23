@@ -1621,7 +1621,7 @@ export function createTrackerEngine({
     if (!marks.owed || marks.settled) return { settled: false };
     const i = itemRow(d.item_id), lab = labelRow(d.label_id);
     const sessionId = marks.owed.sessionId || d.session_id;
-    let working = (job?.commandsAtEnd?.running?.length ?? 0) > 0;
+    let working = !job?.commandsAtEnd?.stopped && (job?.commandsAtEnd?.running?.length ?? 0) > 0; // (stopped ones are not running)
     if (!working && typeof sessionWorking === "function") {
       try { working = (await sessionWorking({ sessionId, jobId: d.job_id })) === true; } catch (e) {
         // not knowing is not "idle": nothing is held or sent on a read that failed; the next pass asks again

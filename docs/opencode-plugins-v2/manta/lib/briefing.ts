@@ -451,7 +451,7 @@ function closeError(e: unknown): void {
 // Every loaded folder has its own reader, and unfiltered each one is handed every event of every folder (each token of each reply). Asked for
 // these types only, OpenCode's bus hands a reader nothing else (2.6.7: bus.ts `typed`). A new `ev.type` below, or in an `onEvent` listener
 // (lib/lead.ts, lib/toolScope.ts), must be listed here.
-export const EVENT_TYPES = ["session.created", "session.deleted", "session.compaction.ended", "session.compaction.failed"] as const;
+export const EVENT_TYPES = ["session.created", "session.deleted", "session.compaction.ended", "session.compaction.failed", "session.execution.interrupted"] as const;
 
 /** Wire the briefing into a plugin context: the two hooks + the session event stream. */
 export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps> = {}, options: InstallOptions = {}) {

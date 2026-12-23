@@ -42,6 +42,7 @@ import {
   listJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
+  _resetLostRuns,
 } from "./delegate.mjs";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -4237,7 +4238,7 @@ test("ending gate: nothing to do for a task with no steered answer — no inbox 
   w.deps.listInbox = async () => { inboxReads++; return []; };
   const t = await gateTask(w, { say: false });
   await t.end();
-  assert.equal(inboxReads, 0);
+  assert.equal(inboxReads, 1, "the wait for its commands looks once for a notice on its way; the gate reads nothing");
   assert.equal(w.job(t.id).completionDelivery, "delivered");
   assert.equal(w.job(t.id).continueAfter, undefined);
   oneResult(w, t.id, "completed");
@@ -4269,7 +4270,8 @@ test("ending gate: an inbox read that fails leaves the round `ending` + `gateFai
   const log = [];
   const w = gateWorld(log);
   let inboxDown = true;
-  w.deps.listInbox = async () => { if (inboxDown) throw new Error("down"); return STEERED; };
+  let inboxReads = 0; // (the first read is the wait's look for a notice; an inbox unreadable to that one holds the task instead)
+  w.deps.listInbox = async () => { if (inboxDown && inboxReads++ > 0) throw new Error("down"); return STEERED; };
   w.deps.taskQuestions.sweep = async () => { log.push(["tq-sweep"]); };
   const t = await gateTask(w, { say: false });
   await t.end();
@@ -4976,7 +4978,8 @@ test("context report: the knowledge briefing, served later, is added to the task
 // ---------------------------------------------------------------------------
 
 const shell = (over = {}) => ({ id: "sh_1", status: "running", command: "sleep 360; echo long-finished", sessionID: null, startedAt: T0 - 12 * 60_000, ...over });
-const endedWorld = async (shells, { say = "All set, waiting on the gate.\nSecond line." } = {}) => {
+// (`outcome`: a turn that failed ends at once with its commands running; one that succeeded is held while they run: delegateCommandWait.test.mjs)
+const endedWorld = async (shells, { say = "All set, waiting on the gate.\nSecond line.", outcome = "succeeded" } = {}) => {
   const w = world();
   w.shellReads = [];
   w.deps.redactText = async (t) => t; // (a scanner that finds nothing; the tests below that need one set their own)
@@ -4988,19 +4991,19 @@ const endedWorld = async (shells, { say = "All set, waiting on the gate.\nSecond
   const id = await start(w);
   const child = w.job(id).childSessionID;
   w.say(child, say);
-  w.finish(child, "succeeded", T0 + 5);
+  w.finish(child, outcome, T0 + 5);
   return { w, id, child };
 };
 
-test("B1 a command the job's session started is still running when it ends: the job ends as it does today and the result says so", async () => {
-  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })]);
+test("B1 a command the job's session started is still running when its turn fails: the job ends at once and the result says so", async () => {
+  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })], { outcome: "failed" });
   await reconcileV2Jobs(w.deps);
   const j = w.job(id);
-  assert.equal(j.status, "done", "the end itself is unchanged");
+  assert.equal(j.status, "failed");
   assert.deepEqual(w.shellReads, [WT], "read for the folder the job ran in");
   assert.deepEqual(j.commandsAtEnd, { checked: true, running: [{ command: "sleep 360; echo long-finished", startedAt: T0 - 12 * 60_000 }] });
   const text = w.calls.synth[0].body.text;
-  assert.match(text, /^\[background job "[^"]+" ended\]/);
+  assert.match(text, /^\[background job "[^"]+" failed\]/);
   assert.match(text, /\nStill running when it ended: `sleep 360; echo long-finished` \(started 12 min before it ended\)\n/);
   assert.equal(w.calls.send.length, 1, "nothing is sent into the session about it: only the job's opening prompt");
   assert.equal(w.calls.synth.length, 1);
@@ -5011,7 +5014,7 @@ test("B7 a secret in a still-running command is redacted before it is stored or 
   const token = "sk-exampleSecret123";
   const cmd = (w) => [shell({ sessionID: w.jobs[0].childSessionID, command: `curl -H "Authorization: Bearer ${token}" https://api.example.com && STORE_KEY=abcd1234efgh5678 run` })];
   // the box's scanner redacts a value it knows (here a stored secret); the pattern pass covers the header it has no rule for
-  const a = await endedWorld(cmd);
+  const a = await endedWorld(cmd, { outcome: "failed" });
   a.w.deps.redactText = async (t) => t.replaceAll("abcd1234efgh5678", "[REDACTED]");
   await reconcileV2Jobs(a.w.deps);
   const stored = JSON.stringify(a.w.job(a.id));
@@ -5022,7 +5025,7 @@ test("B7 a secret in a still-running command is redacted before it is stored or 
   assert.match(sent, /Still running when it ended: `curl -H "Authorization: Bearer \[REDACTED\]"/);
   // no scanner, a scanner that can't run, a scanner that throws: the command is withheld, never shown
   for (const redactText of [undefined, async () => null, async () => { throw new Error("down"); }]) {
-    const b = await endedWorld(cmd);
+    const b = await endedWorld(cmd, { outcome: "failed" });
     if (redactText) b.w.deps.redactText = redactText;
     else delete b.w.deps.redactText;
     await reconcileV2Jobs(b.w.deps);
@@ -5034,7 +5037,7 @@ test("B7 a secret in a still-running command is redacted before it is stored or 
 test("B7b quoted secrets in a still-running command (--token 'x', API_TOKEN='x', --flag=\"x\") never reach the stored job or the lead's result", async () => {
   const T = "veryPrivateToken123456789";
   for (const command of [`deploy --token '${T}' --env prod`, `env API_TOKEN='${T}' sleep 90`, `deploy --api-key="${T} with spaces" now`, `deploy --secret='${T}'`]) {
-    const a = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID, command })]); // (a scanner that finds nothing: only the pattern pass can catch these)
+    const a = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID, command })], { outcome: "failed" }); // (a scanner that finds nothing: only the pattern pass can catch these)
     await reconcileV2Jobs(a.w.deps);
     const stored = JSON.stringify(a.w.job(a.id));
     const sent = a.w.calls.synth[0].body.text;
@@ -5057,10 +5060,10 @@ test("B1 a command another session started in the same folder, or one that names
   assert.doesNotMatch(w.calls.synth[0].body.text, /Still running/);
 });
 
-test("B3 the list can't be read: the job still ends at once and the result says it couldn't check", async () => {
-  const { w, id } = await endedWorld(new Error("opencode shell list 500"));
+test("B3 the list can't be read when a turn fails: the job still ends at once and the result says it couldn't check", async () => {
+  const { w, id } = await endedWorld(new Error("opencode shell list 500"), { outcome: "failed" });
   await reconcileV2Jobs(w.deps);
-  assert.equal(w.job(id).status, "done");
+  assert.equal(w.job(id).status, "failed");
   assert.deepEqual(w.job(id).commandsAtEnd, { checked: false, running: [] });
   assert.match(w.calls.synth[0].body.text, /\nCouldn't check for commands still running\n/);
 });
@@ -5076,7 +5079,7 @@ test("B1 a failed or stopped job says what was still running too", async () => {
 });
 
 test("B6 the late turn OpenCode starts when the command exits does not reopen or double-report the ended job", async () => {
-  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })]);
+  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })], { outcome: "failed" });
   await reconcileV2Jobs(w.deps);
   const before = structuredClone(w.job(id));
   assert.equal(w.calls.synth.length, 1);
@@ -5091,7 +5094,7 @@ test("B6 the late turn OpenCode starts when the command exits does not reopen or
   await settleV2Job(w.job(id), w.deps);
   assert.deepEqual(await finishV2Job(w.job(id), "done", null, w.deps), { ok: true, alreadyTerminal: true });
   const j = w.job(id);
-  assert.equal(j.status, "done");
+  assert.equal(j.status, "failed");
   assert.equal(j.finishedAt, before.finishedAt);
   assert.equal(j.result, before.result);
   assert.deepEqual(j.commandsAtEnd, before.commandsAtEnd, "the fact stays what it was at the end");
@@ -5116,13 +5119,16 @@ test("B4 the line is the label of the agent's last request_report; else the firs
 
 test("B4 a continuation's round never keeps the earlier round's line or still-running commands", async () => {
   const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })], { say: "Round one summary" });
+  w.state.now = T0 + 61 * 60_000; // (past its hour of waiting; this world has nothing that stops a command)
   await reconcileV2Jobs(w.deps);
+  await settled(() => w.calls.synth.length === 1);
   assert.equal(w.job(id).endLine, "Round one summary");
   assert.ok(w.job(id).commandsAtEnd);
   w.deps.listRunningShells = async () => [];
   const next = await continueJob(id, { prompt: "another round", sessionID: PARENT }, w.deps);
   assert.equal(next.ok, true, JSON.stringify(next));
-  w.finish(child, "succeeded", T0 + 10 * 60_000);
+  w.state.now = T0 + 70 * 60_000;
+  w.finish(child, "succeeded");
   // the round's own messages: after its launch message
   w.setMessages(child, [{ info: { id: next.job.launch.messageId, role: "user" }, parts: [] }, { info: { role: "assistant" }, parts: [{ type: "text", text: "Round two summary" }] }]);
   await reconcileV2Jobs(w.deps);
@@ -6147,7 +6153,7 @@ test("question right after a restart: a parent that can't be read leaves the que
 
 const runningWorld = async () => {
   const shells = [];
-  const t = await endedWorld(() => shells);
+  const t = await endedWorld(() => shells, { outcome: "failed" });
   t.w.deps.pathExists = () => true;
   shells.push(shell({ sessionID: t.w.job(t.id).childSessionID }));
   // (the settle itself, awaited to its cleanup; the settle pass leaves the cleanup running behind it)
@@ -6158,7 +6164,7 @@ const runningWorld = async () => {
 test("#275 a command still running when the job ends keeps its worktree and window: the result is delivered, nothing is removed", async () => {
   const { w, id, end } = await runningWorld();
   await end();
-  assert.equal(w.job(id).status, "done");
+  assert.equal(w.job(id).status, "failed");
   assert.equal(w.calls.synth.length, 1);
   assert.deepEqual(w.calls.rmWorktree, []);
   assert.deepEqual(w.calls.kill, []);
@@ -6195,7 +6201,7 @@ test("#275 the list can't be read when the job ends: the worktree is kept until 
     throw new Error("opencode shell list 500");
   };
   await end();
-  assert.equal(w.job(id).status, "done");
+  assert.equal(w.job(id).status, "failed");
   assert.deepEqual(w.calls.rmWorktree, []);
   w.deps.listRunningShells = read;
   await reconcileV2Jobs(w.deps);
@@ -6552,12 +6558,12 @@ test("B2 three tasks waiting for their commands: after the first pass, ten passe
     const child = w.job(id).childSessionID;
     shells.push(shell({ id: `sh_${name}`, sessionID: child }));
     w.say(child, "ok");
-    w.finish(child, "succeeded", T0 + 5);
+    w.finish(child, "failed", T0 + 5);
     ids.push(id);
   }
   await reconcileV2Jobs(w.deps);
   await reconcileV2Jobs(w.deps);
-  for (const id of ids) assert.deepEqual([w.job(id).status, w.job(id).cleanupReason], ["done", "commands-running"]);
+  for (const id of ids) assert.deepEqual([w.job(id).status, w.job(id).cleanupReason], ["failed", "commands-running"]);
   let saves = 0;
   let published = 0;
   const { save } = w.deps;
@@ -6565,6 +6571,393 @@ test("B2 three tasks waiting for their commands: after the first pass, ten passe
   w.deps.publish = () => published++;
   for (let i = 0; i < 10; i++) await reconcileV2Jobs(w.deps);
   assert.deepEqual([saves, published], [0, 0]);
+});
+
+// ---------------------------------------------------------------------------
+// A task waits for its own commands (docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md)
+// ---------------------------------------------------------------------------
+
+const MINUTE = 60_000;
+// (a settle pass leaves a job's tail running behind it)
+const settled = async (done) => {
+  for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 2));
+  assert.ok(done(), "the job's end did not finish");
+};
+// A task whose first turn ended well at T0+5 with `commands` still running. `w.shells` is OpenCode's list; removing a command takes it off the
+// list and wakes its session, which an interrupt puts back to idle. `w.down.list` makes the list fail (`"slow"`: it never answers).
+const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; echo gate" }], say = "Waiting on the gate.", extra = {} } = {}) => {
+  const w = world();
+  w.shells = [];
+  w.down = { list: false };
+  w.removed = [];
+  w.deps.redactText = async (t) => t;
+  w.deps.pathExists = () => true;
+  w.deps.listRunningShells = async () => {
+    // (as `listRunningShells` answers a loaded OpenCode: it gives up after its time limit)
+    if (w.down.list === "slow") return new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" })), 30));
+    if (w.down.list) throw new Error("opencode shell list 500");
+    return w.shells.map((s) => ({ ...s }));
+  };
+  w.deps.removeShell = async ({ id }) => {
+    const i = w.shells.findIndex((s) => s.id === id);
+    if (i === -1) return;
+    const [gone] = w.shells.splice(i, 1);
+    w.removed.push(id);
+    w.active.add(gone.sessionID);
+  };
+  w.deps.abortSession = async (sid) => {
+    w.calls.abort.push(sid);
+    w.active.delete(sid);
+  };
+  const id = await start(w, extra);
+  const child = w.job(id).childSessionID;
+  for (const c of commands) w.shells.push(shell({ sessionID: child, startedAt: T0, ...c }));
+  w.say(child, say);
+  w.finish(child, "succeeded", T0 + 5);
+  w.state.now = T0 + 6;
+  const at = (ms) => (w.state.now = T0 + ms);
+  const pass = () => reconcileV2Jobs(w.deps);
+  return { w, id, child, at, pass, job: () => w.job(id), text: () => w.calls.synth[0]?.body.text ?? "" };
+};
+// a foreground subagent of the task, over per the task's own timeline
+const addSubagent = ({ w, child }) => {
+  w.sessions.set("ses_kid", { id: "ses_kid", parentID: child });
+  w.timelines.set(child, [...w.timelines.get(child), { type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_kid" } } }] }]);
+};
+const opening = 1; // the job's own opening prompt is the first thing sent to its child
+
+test("wait: a task whose command runs is not done; it ends with its last message once the command ended and the woken turn is over", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  assert.equal(t.job().commandWait.idleSince, T0 + 5);
+  assert.deepEqual(t.job().commandWait.commands, [{ id: "sh_1", command: "sleep 360; echo gate", startedAt: T0 }]);
+  assert.equal(t.w.calls.synth.length, 0);
+  // the command ends: OpenCode puts its notice in the inbox, then runs a turn
+  t.w.shells.length = 0;
+  t.w.inboxes.set(t.child, [{ id: "msg_done", type: "synthetic" }]);
+  t.at(6 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().status, "running", "a notice on its way");
+  t.w.inboxes.set(t.child, []);
+  t.w.active.add(t.child);
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  assert.equal(t.job().commandWait, undefined, "awake again");
+  t.w.say(t.child, "The gate passed.");
+  t.w.finish(t.child, "succeeded", T0 + 7 * MINUTE);
+  t.at(7 * MINUTE + 1);
+  await t.pass();
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "The gate passed.");
+  assert.equal(t.w.calls.synth.length, 1);
+  assert.doesNotMatch(t.text(), /Still running|Stopped/);
+  assert.equal(t.w.removed.length, 0);
+});
+
+test("wait: waiting writes the record once, not at every pass", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  let saves = 0;
+  const { save } = t.w.deps;
+  t.w.deps.save = async (j) => (saves++, save(j));
+  for (let i = 0; i < 5; i++) await t.pass();
+  assert.equal(saves, 0);
+});
+
+test("wait: each wake starts a new hour: three turns with a command 50 minutes each are never stopped", async () => {
+  const t = await waitingWorld();
+  let endedAt = 5;
+  for (let round = 0; round < 3; round++) {
+    t.at(endedAt + 50 * MINUTE);
+    await t.pass();
+    assert.equal(t.job().status, "running");
+    endedAt += 50 * MINUTE;
+    t.w.finish(t.child, "succeeded", T0 + endedAt); // woken, then ended again with the next check running
+  }
+  assert.deepEqual(t.w.removed, []);
+});
+
+test("wait: at the hour it ends normally with its last message, the commands are stopped, one line names them and the session is left idle", async () => {
+  const t = await waitingWorld({ commands: [{ id: "sh_1", command: "npm run dev" }, { id: "sh_2", command: "sleep 100000" }] });
+  await t.pass();
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
+  assert.deepEqual(t.w.removed, ["sh_1", "sh_2"]);
+  assert.equal(t.w.active.size, 0, "the woken turn was interrupted");
+  assert.equal(t.job().result, "Waiting on the gate.");
+  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Waiting on the gate\.\nStopped after an hour's wait: `npm run dev` \(started 1 h before it ended\); `sleep 100000` \(started 1 h before it ended\)\n/);
+  assert.equal(t.w.calls.synth.length, 1);
+  assert.equal(t.job().commandsAtEnd.stopped, "wait");
+  assert.equal(t.job().stopOwed, undefined);
+  assert.equal(t.job().commandWait, undefined);
+});
+
+test("wait: a command of a subagent holds the task, and is stopped at the hour", async () => {
+  const t = await waitingWorld({ commands: [] });
+  addSubagent(t);
+  t.w.shells.push(shell({ id: "sh_kid", sessionID: "ses_kid", startedAt: T0, command: "make review" }), shell({ id: "sh_other", sessionID: "ses_other", command: "theirs" }));
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.deepEqual(t.w.removed, ["sh_kid"], "another session's command in the same folder stays");
+  assert.match(t.text(), /Stopped after an hour's wait: `make review`/);
+  assert.ok(t.w.calls.abort.includes("ses_kid"));
+});
+
+test("wait: the task's time limit coming while it waits ends it the same way, not as out of time", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  Object.assign(t.w.jobs[0], { ceilingMs: 30 * MINUTE, baseCeilingMs: 30 * MINUTE });
+  t.at(31 * MINUTE);
+  await sweepDelegateJobs(t.w.deps, { settle: false });
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
+  assert.match(t.text(), /Stopped after an hour's wait: `sleep 360; echo gate`/);
+});
+
+test("wait: a time limit while the task works stops its commands with it", async () => {
+  const t = await waitingWorld();
+  Object.assign(t.w.jobs[0], { ceilingMs: 30 * MINUTE, baseCeilingMs: 30 * MINUTE });
+  t.w.active.add(t.child);
+  t.at(31 * MINUTE);
+  await sweepDelegateJobs(t.w.deps, { settle: false });
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "failed");
+  assert.match(t.text(), /Stopped with it: `sleep 360; echo gate`/);
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+});
+
+for (const [what, working] of [["waiting", false], ["working", true]]) {
+  test(`wait: Stop while ${what} stops the task's commands and says so, before the result is posted`, async () => {
+    const t = await waitingWorld();
+    if (working) t.w.active.add(t.child);
+    await t.pass();
+    t.w.shells.push(shell({ id: "sh_theirs", sessionID: "ses_other" }));
+    assert.equal((await stopJob(t.id, t.w.deps)).ok, true);
+    assert.deepEqual(t.w.removed, ["sh_1"]);
+    assert.equal(t.job().status, "stopped");
+    assert.match(t.text(), /Stopped with it: `sleep 360; echo gate`/);
+    assert.equal(t.w.calls.synth.length, 1);
+    assert.equal(t.job().stopOwed, undefined);
+    assert.equal(t.job().commandWait, undefined);
+  });
+}
+
+test("wait: a failed turn ends at once and its commands are left for an hour, then stopped", async () => {
+  const t = await waitingWorld();
+  t.w.finish(t.child, "failed", T0 + 5);
+  await t.pass();
+  assert.equal(t.job().status, "failed");
+  assert.deepEqual(t.w.removed, []);
+  t.at(59 * MINUTE);
+  await t.pass();
+  assert.deepEqual(t.w.removed, []);
+  t.at(61 * MINUTE);
+  await t.pass();
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+  assert.equal(t.job().stopOwed, undefined);
+});
+
+test("wait: a command started after the task ended is not the task's to stop", async () => {
+  const t = await waitingWorld();
+  t.w.finish(t.child, "failed", T0 + 5);
+  await t.pass();
+  t.w.shells.push(shell({ id: "sh_later", sessionID: t.child, startedAt: T0 + 10 * MINUTE }));
+  t.at(61 * MINUTE);
+  await t.pass();
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+});
+
+test("wait: a task that was continued leaves the commands to the new round", async () => {
+  const t = await waitingWorld();
+  t.w.finish(t.child, "failed", T0 + 5);
+  await t.pass();
+  const next = await continueJob(t.id, { prompt: "carry on", sessionID: PARENT }, t.w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal(next.job.stopOwed, undefined);
+  t.at(61 * MINUTE);
+  await t.pass();
+  assert.deepEqual(t.w.removed, []);
+  assert.equal(t.w.jobs.find((j) => j.id === t.id).stopOwed, undefined);
+});
+
+test("wait: a box restart between the end and the stop: the settle pass stops them before the result is posted", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  const { removeShell } = t.w.deps;
+  t.w.deps.removeShell = async () => {
+    throw new Error("the box went down");
+  };
+  t.w.fail.synth.push("refuse"); // and the result did not get out either
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().stopOwed.why, "wait");
+  t.w.deps.removeShell = removeShell;
+  t.w.calls.synth.length = 0;
+  _resetLostRuns();
+  await retryPendingDeliveries(t.w.deps);
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+  assert.match(t.text(), /Stopped after an hour's wait: `sleep 360; echo gate`/);
+  assert.equal(t.job().stopOwed, undefined);
+});
+
+for (const [what, mode] of [["fails", true], ["does not answer in time", "slow"]]) {
+  test(`wait: a list that ${what} never ends the task before the hour; at the hour it ends, says it couldn't check, and the stop is tried again`, async () => {
+    const t = await waitingWorld();
+    await t.pass();
+    t.w.down.list = mode;
+    for (const m of [2, 30, 59]) {
+      t.at(m * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running", `${m} min`);
+    }
+    assert.equal(t.job().commandWait.commands.length, 1, "what was known is kept");
+    t.at(5 + 60 * MINUTE);
+    await t.pass();
+    await settled(() => t.w.calls.synth.length === 1);
+    assert.equal(t.job().status, "done");
+    assert.match(t.text(), /Couldn't check for commands still running/);
+    assert.deepEqual(t.w.removed, []);
+    assert.equal(t.job().stopOwed.why, "wait");
+    t.w.down.list = false;
+    await t.pass();
+    assert.deepEqual(t.w.removed, ["sh_1"]);
+    assert.equal(t.job().stopOwed, undefined);
+  });
+}
+
+test("wait: a list never readable while the command ran and ended: the task carries on and ends as usual", async () => {
+  const t = await waitingWorld();
+  t.w.down.list = true;
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  assert.equal(t.job().commandWait.commands, null);
+  t.w.shells.length = 0;
+  t.w.down.list = false;
+  t.w.finish(t.child, "succeeded", T0 + 2 * MINUTE);
+  t.at(2 * MINUTE + 1);
+  await t.pass();
+  assert.equal(t.job().status, "done");
+  assert.equal(t.w.calls.send.length, opening);
+});
+
+test("wait: commands that are gone without waking the task: after a second look 30 s later it is told once, and its last message is the result", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.w.shells.length = 0; // OpenCode restarted: the command died, the session was never told
+  t.at(MINUTE);
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  assert.equal(t.w.calls.send.length, opening, "one look is not enough");
+  t.at(MINUTE + 29_000);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening);
+  t.at(MINUTE + 30_000);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1);
+  const sent = t.w.calls.send.at(-1);
+  assert.equal(sent.sessionId, t.child);
+  assert.equal(sent.delivery, "steer");
+  assert.match(sent.messageID, /^msg_[0-9a-f]{32}$/);
+  assert.match(sent.text, /- sleep 360; echo gate\n\nBefore running a command again: check for partial output/);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1, "once");
+  assert.equal(t.job().status, "running");
+  t.w.say(t.child, "Ran it again: green.");
+  t.w.finish(t.child, "succeeded", T0 + 3 * MINUTE);
+  t.at(3 * MINUTE + 1);
+  await t.pass();
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Ran it again: green.");
+});
+
+test("wait: the same message sent again after a crash is the same id, and 'already there' counts as sent", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.w.shells.length = 0;
+  const ids = [];
+  t.w.deps.sendChildPrompt = async (i) => {
+    ids.push(i.messageID);
+    throw Object.assign(new Error("socket hang up"), {});
+  };
+  for (const m of [1, 2, 3]) {
+    t.at(m * MINUTE);
+    await t.pass();
+  }
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(t.job().status, "running", "a send that failed is tried again");
+  t.w.deps.sendChildPrompt = async () => {
+    throw Object.assign(new Error("already exists"), { status: 409 });
+  };
+  t.at(4 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().commandWait.nudged, true);
+});
+
+test("wait: commands gone at the hour (OpenCode's own unload won): no message, the line still names them", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.w.shells.length = 0;
+  t.at(5 + 60 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.w.calls.send.length, opening);
+  assert.match(t.text(), /Stopped after an hour's wait: `sleep 360; echo gate`/);
+});
+
+test("wait: a waiting task is not stalled after 16 minutes, and neither is one whose OpenCode can't be read", async () => {
+  const t = await waitingWorld();
+  t.w.deps.liveness = createJobLiveness({ now: () => t.w.state.now });
+  await t.pass();
+  await sweepDelegateJobs(t.w.deps, { settle: false });
+  t.at(17 * MINUTE);
+  await sweepDelegateJobs(t.w.deps, { settle: false });
+  assert.equal(t.job().status, "running");
+  const read = t.w.deps.readSession;
+  t.w.deps.readSession = async () => {
+    throw new Error("opencode 503");
+  };
+  t.at(35 * MINUTE);
+  await sweepDelegateJobs(t.w.deps, { settle: false });
+  assert.equal(t.job().status, "running");
+  t.w.deps.readSession = read;
+  // woken: its 15 minutes start now, not from before the wait
+  t.w.active.add(t.child);
+  await sweepDelegateJobs(t.w.deps, { settle: false });
+  assert.equal(t.job().status, "running");
+});
+
+test("wait: a message to a waiting task is sent at once, into the same round", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  const out = await deliverToTask(t.id, "also check the docs", {}, t.w.deps);
+  assert.deepEqual(out, { delivery: "steer" });
+  assert.equal(t.w.calls.send.at(-1).text, "also check the docs");
+  assert.equal(t.w.jobs.length, 1);
+  assert.equal(t.job().continueAfter, undefined);
+});
+
+test("wait: the waiting command is the task's live tool", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  const view = createJobViews({ now: () => t.w.state.now }).viewFor(t.job());
+  assert.equal(view.live.tool, "shell");
+  assert.equal(view.live.target, "sleep 360; echo gate");
+  assert.equal(view.live.startedAt, T0);
+});
+
+test("wait: a task that can run commands is told it is not done while one runs", () => {
+  const said = /If a command you started in the background is still running when your turn ends, you are not done yet/;
+  assert.match(buildJobPrompt({ prompt: "p", worktree: "/wt", branch: "b" }), said);
+  assert.match(buildJobPrompt({ prompt: "p", worktree: null, readOnly: true, canRun: true }), said);
+  assert.doesNotMatch(buildJobPrompt({ prompt: "p", worktree: null, readOnly: true }), said);
 });
 
 // ---- a folder that is verifiably gone is not asked about (68 records that never closed) ----
@@ -6617,7 +7010,7 @@ for (const [what, doubt] of [
   ["something is still at its path (a link to nowhere)", (deps) => (deps.lstat = async () => ({}))],
 ]) {
   test(`a task's missing folder is still asked about, and kept when that fails, while ${what}`, async () => {
-    const { w, id } = await endedWorld(new Error("The operation was aborted"));
+    const { w, id } = await endedWorld(new Error("The operation was aborted"), { outcome: "failed" });
     w.deps.env = {};
     w.deps.pathExists = (p) => p !== WT;
     doubt(w.deps);
@@ -6643,4 +7036,50 @@ test("a folder that comes back is asked about again before it is removed, and a 
   at(w, 18);
   await reconcileV2Jobs(w.deps);
   assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.rmWorktree.length], [[WT, WT], true, 1]);
+});
+
+test("wait: Stop on a task that posts no result stops its commands at once too, not at the next pass", async () => {
+  const t = await waitingWorld({ extra: { deliverResult: false } });
+  await t.pass();
+  assert.equal((await stopJob(t.id, t.w.deps)).ok, true);
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+  assert.equal(t.job().stopOwed, undefined);
+});
+
+test("wait: an OpenCode restart while a resumed task waits, with every slot taken, asks for no second resume and queues nothing", async () => {
+  const t = await waitingWorld();
+  const resumed = [];
+  t.w.deps.autoResume = async (job) => resumed.push(job.id);
+  Object.assign(t.w.jobs[0], { autoResumedFrom: "round_before", origin: "delegate" }); // the box's own resume of a cut round
+  for (let i = 1; i < MAX_RUNNING_JOBS; i++) t.w.jobs.push({ ...structuredClone(t.w.jobs[0]), id: `full_${i}`, childSessionID: `ses_full_${i}`, launchState: "creating-elsewhere", pauseRequested: false });
+  await t.pass();
+  t.w.shells.length = 0; // the restart: the command died, the session keeps its ended turn and runs nothing
+  for (const m of [1, 2, 3, 5, 10]) {
+    t.at(m * MINUTE);
+    await t.pass();
+  }
+  assert.equal(t.job().status, "running", "an ended turn is not a cut one");
+  assert.deepEqual(resumed, []);
+  assert.equal(t.w.jobs.filter((j) => j.status === "queued").length, 0);
+  assert.equal(t.w.calls.send.length, opening + 1, "told once");
+});
+
+test("wait: a subagent's turn in between keeps what was waited for, and the two looks are counted anew after it", async () => {
+  const t = await waitingWorld();
+  addSubagent(t);
+  await t.pass();
+  t.w.shells.length = 0;
+  t.at(MINUTE);
+  await t.pass(); // first look: gone
+  t.w.active.add("ses_kid");
+  t.at(2 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().commandWait.commands.length, 1);
+  t.w.active.delete("ses_kid");
+  t.at(3 * MINUTE);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening, "one look since the subagent's turn is not enough");
+  t.at(3 * MINUTE + 30_000);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1);
 });

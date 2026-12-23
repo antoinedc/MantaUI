@@ -13,6 +13,7 @@
 // the request store's own tables. The verdicts are made apart from any read, by `refresh()` (a poller of the box, over the indexed list of standing failures `candidates()` names); the click asks
 // again, live (`resume`, `rerun`), and a refusal is a sentence for the person (`WorkError`).
 import { WorkError } from "./statusRpc.mjs";
+import { BEFORE_RUNNING_AGAIN } from "../../shared/jobEndFacts.mjs";
 
 /** What a resumed run is told (the agent sees it as the follow-up message of its own session). */
 export function resumePrompt(job) {
@@ -30,7 +31,7 @@ export function restartPrompt(cut) {
     : cut.length
       ? `These commands of yours were killed before they finished:\n${cut.map((c) => `- ${c}`).join("\n")}`
       : "The box found no command of yours that was killed, but it can miss one: check what your last command did before going on.";
-  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\nBefore running a command again: check for partial output (files, logs, git state), then check whether anything it sends, publishes or deploys already took effect. Then pick up where you left off, from your branch's current state. Don't start over and don't redo what is already done. When you finish, report as you normally do.`;
+  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\n${BEFORE_RUNNING_AGAIN}`;
 }
 
 /**

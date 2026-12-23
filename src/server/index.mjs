@@ -1664,6 +1664,8 @@ const delegateEngine = createDelegateEngine({
   listChildSessions: (sid, opts) => oc.listChildSessions(sid, opts),
   // the commands a session started that are still running when its job ends (a fact on the job, never a reason to hold it)
   listRunningShells: (directory) => oc.listRunningShells({ directory }),
+  // what an ended task left running is stopped (delegate.finishOwedStop)
+  removeShell: (shell) => oc.removeShell(shell),
   // the same secret scanner the trials use: a still-running command is redacted before it is stored or shown
   redactText: async (text) => {
     const r = await trialScanner.redact(String(text ?? ""));

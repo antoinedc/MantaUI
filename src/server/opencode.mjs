@@ -1289,6 +1289,17 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   }));
 }
 
+/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone. */
+export async function removeShell({ id, directory, timeoutMs = 8000 }) {
+  await ocCall("removeShell", (c, o) => c.shell.remove({ id, location: { directory } }, o), {
+    signal: AbortSignal.timeout(timeoutMs),
+    ignoreBody: true,
+    onHttpError: (f) => {
+      if (f.status !== 404) throw plainError("removeShell", f);
+    },
+  });
+}
+
 // ---- loaded folders ("locations"): what the idle-folder unloader reads and does (locationUnload.mjs) ----
 
 const locationInput = (ref) => ({ location: { directory: ref.directory, ...(ref.workspaceID ? { workspace: ref.workspaceID } : {}) } });

@@ -141,10 +141,12 @@ describe("the file write guard", () => {
   test("an aborted tool call stops asking", async () => {
     let interrupt;
     const interrupted = new Promise((r) => (interrupt = r));
-    const events = () =>
+    // opencode hands a reader only the types it asked for
+    const events = ({ types } = {}) =>
       (async function* () {
         await interrupted;
-        yield { type: "session.execution.interrupted", data: { sessionID: "ses_x" } };
+        const event = { type: "session.execution.interrupted", data: { sessionID: "ses_x" } };
+        if (!types || types.includes(event.type)) yield event;
       })();
     const p = await plugin(
       () => {
