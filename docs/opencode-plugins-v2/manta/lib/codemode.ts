@@ -49,7 +49,7 @@ export function armOf(sessionID: string): Arm {
 // How OpenCode 2.6.7 prints the catalog (its codemode/catalog.ts; checked against the pinned binary by codemode.e2e.mjs): namespaces are
 // listed by name only, one line each (`- manta`, `- opencode // …`), in a list under "## Namespaces" that ends at a blank line. A line that
 // starts with two spaces belongs to the entry above it (its description, or a tool OpenCode pins under it).
-const NAMESPACES = "## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n\n";
+const NAMESPACES = "## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n";
 
 /** Where the entry of namespace `ns` is in the list: [start, end) of its lines, plus the bounds of the list. Null when it isn't listed. */
 function findGroup(text: string, ns: string): { start: number; end: number; listStart: number; listEnd: number } | null {
@@ -76,7 +76,7 @@ function findGroup(text: string, ns: string): { start: number; end: number; list
 export function cutGroup(text: string, ns: string = CODE_MODE_NAMESPACE): string | null {
   const g = findGroup(text, ns);
   if (!g) return null;
-  if (g.start === g.listStart && g.end === g.listEnd) return text.slice(0, g.listStart - NAMESPACES.length).replace(/\n\n$/, "") + text.slice(g.listEnd);
+  if (g.start === g.listStart && g.end === g.listEnd) return text.slice(0, g.listStart - NAMESPACES.length).replace(/\n+$/, "") + text.slice(g.listEnd);
   if (g.end === g.listEnd) return text.slice(0, g.start - 1) + text.slice(g.end); // the last entry: drop the line break before it
   return text.slice(0, g.start) + text.slice(g.end + 1);
 }

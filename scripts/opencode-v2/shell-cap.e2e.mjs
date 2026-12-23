@@ -114,7 +114,8 @@ try {
   for (const arm of ["off", null]) {
     const r = await run(arm, [BIG]);
     const got = r.lastRequest[0] ?? "";
-    check(`${arm ?? "no stamp"}: the long result goes through as OpenCode built it (not cut by this plugin)`, got.includes(FAIL_LINE) && !got.includes("Cut:") && got.length > 20_000, `${got.length} characters`);
+    // OpenCode 2.6.7 keeps the two ends of an over-long result (shell.ts, tool-output.ts) and says where the whole of it is
+    check(`${arm ?? "no stamp"}: the long result goes through as OpenCode built it (not cut by this plugin)`, got.includes("; full output saved to ") && !got.includes("Cut:") && got.length > 20_000, `${got.length} characters`);
   }
 } finally {
   await sb.stop().catch(() => {});

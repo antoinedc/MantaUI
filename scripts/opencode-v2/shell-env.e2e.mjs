@@ -17,6 +17,7 @@
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG, and the "live" store is a throwaway file). The real box's
 // opencode and manta-server are never contacted; the child's HOME and XDG are temp folders.
 
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -130,16 +131,22 @@ try {
     // environment (and so the store it opens). Each round gets its own port and stops its service, or the next round's child could not start.
     const port = await freePort();
     const childEnv_ = `${childEnv} HOME=$T/home XDG_CONFIG_HOME=$T/c XDG_DATA_HOME=$T/d XDG_CACHE_HOME=$T/ca XDG_STATE_HOME=$T/s OPENCODE_DISABLE_AUTOUPDATE=1`;
+    const T = join(sb.root, `child-${label}`); // chosen here, so the child's service can be stopped from here once the notices were looked for
     const childScript = [
-      `T=$(mktemp -d) && mkdir -p $T/home $T/c $T/d $T/ca $T/s && cd $T`,
+      `T=${T} && mkdir -p $T/home $T/c $T/d $T/ca $T/s && cd $T`,
       `env ${childEnv_} ${binary} service set port ${port} >$T/set.txt 2>&1`,
+      // OpenCode 2.6.7's `run` uses a private server when no service is running (commands/handlers/run.ts, `autostart: false`), and only
+      // the service resumes a store's sessions (2.0.30's `run` started one): the takeover now takes a child that starts it.
+      `env ${childEnv_} timeout ${CHILD_TIMEOUT} ${binary} service start >$T/start.txt 2>&1`,
       `env ${childEnv_} timeout ${CHILD_TIMEOUT} ${binary} run "ping" >$T/out.txt 2>&1`,
       `echo "child-exit=$? own-store=$(ls $T/d/opencode 2>/dev/null | tr '\\n' ' ')"; head -c 1200 $T/out.txt; head -c 300 $T/set.txt`,
-      `env ${childEnv_} timeout 20 ${binary} service stop >/dev/null 2>&1`,
     ].join("; ");
     const probe = await start(sb.dirs.other, `probe-${label}`, [COUNT, childScript]);
     await wait(probe);
-    await sleep(2500); // a hijack posts its notices within a second or two of the child's start
+    // A hijack posts its notices seconds after the child's service starts (2.6.7 takes longer than 2.0.30 did, and a service stopped
+    // right after `run` exits can be gone before it has): the service is left up while they are looked for, then stopped.
+    for (let i = 0; i < 20 && (await restartNotices(lead)).length === 0; i++) await sleep(500);
+    execFileSync("bash", ["-c", `T=${T}; env ${childEnv_} timeout 20 ${binary} service stop >/dev/null 2>&1 || true`]);
     // The foreign process fails its victim seconds after its notice (2026-12-17: 1.4 s) and by the next look the victim is off the serve's
     // running list. Here the serve's own long shell may still hold the lead, so for the hijack round the lead is aborted (the serve letting
     // go of it) and the check waits until it is off the list, the state the box finds it in. `victimStillRunning` says whether that held.

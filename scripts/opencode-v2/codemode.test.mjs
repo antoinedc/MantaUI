@@ -236,7 +236,7 @@ describe("the arm of a session", () => {
 // ------------------------------------------------------------------------------------------------------ the catalog text
 
 // What OpenCode 2.6.7 prints (its codemode/catalog.ts; the pinned binary's request is checked in codemode.e2e.mjs): namespaces by name only.
-const HEAD = "# Code Mode\n\nThe tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n\n";
+const HEAD = "# Code Mode\n\nThe tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n";
 const JOB_ENTRY = "- job // Wait for background work instead of waiting, sleeping or polling.";
 const MANTA_ENTRY = `- ${CODE_MODE_NAMESPACE}`;
 const OPENCODE_ENTRY = "- opencode // Tools for managing OpenCode itself.\n  // A second line of its description.";

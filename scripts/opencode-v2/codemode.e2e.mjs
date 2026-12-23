@@ -238,7 +238,7 @@ try {
   check("a record holds no text: only time, session id, arm and three facts", lines.every((l) => Object.keys(l).sort().join() === "applied,catalog,execute,intended,sid,t,v"));
 
   console.log("numbers:", JSON.stringify(numbers, null, 1));
-  if (process.env.CODEMODE_E2E_OUT) writeFileSync(process.env.CODEMODE_E2E_OUT, JSON.stringify({ numbers, cutGroupSample: cutGroup("x\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n\n- manta\n- other") }, null, 1));
+  if (process.env.CODEMODE_E2E_OUT) writeFileSync(process.env.CODEMODE_E2E_OUT, JSON.stringify({ numbers, cutGroupSample: cutGroup("x\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n- manta\n- other") }, null, 1));
 } finally {
   const failed = results.filter((x) => !x.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
