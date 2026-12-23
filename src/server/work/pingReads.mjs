@@ -1,6 +1,7 @@
 // What feeds the pings (work modes S3, round 9 §3) from the box's own stores: the decisions that wait in Needs you, and the runs that failed with nobody on them.
 // The rules (windows, wording, suppression) are `pings.mjs`; this file only finds the facts, each from one indexed, bounded read or from the Needs-you read the sidebar
 // already pays for (never a new scan of the job store, the routines or the opencode database).
+import { needsCountsOf } from "./needsCounts.mjs";
 import { FAILURE_WAIT_MS } from "./pings.mjs";
 
 /** A failure that ended longer ago than this when the box was down is not announced late (a restart after a long stop would otherwise ping the whole backlog). */
@@ -63,33 +64,59 @@ export function createFailureScan({ handle, failures, projectName = () => null, 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const num = (n) => (Number.isFinite(n) && n > 0 ? n : null);
 const first = (...texts) => texts.map(oneLine).find(Boolean) ?? "";
+/** A lone single-choice question of a stored question (`agents:question-answer`): what the phone can answer it with. */
+function questionExtras(q) {
+  const only = q.questions?.length === 1 ? q.questions[0] : null;
+  if (!only || only.multiple === true) return null;
+  const answers = (only.options ?? []).map((o) => o?.label).filter(Boolean);
+  return { ...(answers.length ? { answers } : {}), answerRef: { type: "question", id: q.id }, confirm: q.act?.confirm !== false };
+}
+/** A tracker hold (`agents:item-wait-answer`). One whose choices are sent as other values than their words (a project, an agent) is answered in the app. */
+function waitExtras(w) {
+  const stopped = w.next?.how === "round" ? { timeSensitive: true } : {}; // the task that asked was stopped on it
+  if (!w.waitId || !Number.isInteger(w.holdSeq) || w.optionValues) return Object.keys(stopped).length ? stopped : null;
+  return { ...(w.options?.length ? { answers: w.options } : {}), answerRef: { type: "wait", id: w.waitId, holdSeq: w.holdSeq }, confirm: w.act?.confirm !== false, ...stopped };
+}
 
 /**
  * The decisions that wait for the person, one per entry of the Needs-you read that Home draws as a card or a row: a question a task or a chat asked, a task that ended on a
  * decision, an agent asking in its own conversation, a hold of the tracker, a change the Architect proposes. `id` is stable while the ask is open; `cardKey` is the Home card's key
  * (only a question and a hold are cards); `project` is null when the read doesn't say (a chat's question: the caller places its session).
  * `at` is when it was asked, or null when the read doesn't say. `sessionId` is the chat it was asked in (a banner click lands there).
- * @returns {Array<{ id: string, project: string|null, text: string, sessionId: string|null, cardKey: string|null, at: number|null }>}
+ * `extras`, when there is any, rides on a lone ping: the answers, what they are sent back with, and `timeSensitive` when the asking run is stopped on it.
+ * @returns {Array<{ id: string, project: string|null, text: string, sessionId: string|null, cardKey: string|null, at: number|null, extras?: object }>}
  */
 export function decisionEntries(needs) {
   if (!needs) return [];
   const out = [];
   for (const q of needs.questions ?? []) {
     if (q?.state !== "open") continue;
-    out.push({ id: `question:${q.id}`, project: q.project ?? null, text: first(q.questions?.[0]?.question, q.taskName, "A question is waiting for you."), sessionId: q.parentSessionID || q.sessionID || null, cardKey: `question:${q.id}`, at: num(q.askedAt) });
+    out.push({ id: `question:${q.id}`, project: q.project ?? null, text: first(q.questions?.[0]?.question, q.taskName, "A question is waiting for you."), sessionId: q.parentSessionID || q.sessionID || null, cardKey: `question:${q.id}`, at: num(q.askedAt), ...(questionExtras(q) ? { extras: questionExtras(q) } : {}) });
   }
   for (const r of needs.reviews ?? []) {
     if (r?.endedBlocked !== true) continue;
-    out.push({ id: `review:${r.jobId}`, project: r.project ?? null, text: first(r.decision?.questions?.[0]?.question, r.name), sessionId: null, cardKey: null, at: num(r.finishedAt) });
+    out.push({ id: `review:${r.jobId}`, project: r.project ?? null, text: first(r.decision?.questions?.[0]?.question, r.name), sessionId: null, cardKey: null, at: num(r.finishedAt), extras: { timeSensitive: true } });
   }
   // (a chat's question carries no time of its own: the read stamps it with the moment it was read)
-  for (const q of needs.chatQuestions ?? []) out.push({ id: String(q.id), project: null, text: first(q.question), sessionId: q.sessionId ?? null, cardKey: null, at: null });
+  for (const q of needs.chatQuestions ?? []) out.push({ id: String(q.id), project: null, text: first(q.question), sessionId: q.sessionId ?? null, cardKey: null, at: null, extras: { timeSensitive: true } });
   for (const w of needs.itemWaits ?? []) {
     const card = w.waitId != null && Number.isInteger(w.holdSeq) ? `wait:${w.waitId}:${w.holdSeq}` : null; // (the key Home's card has)
-    out.push({ id: card ?? `wait:${w.reason}:${w.project ?? ""}:${w.since}`, project: w.project ?? null, text: first(w.question, w.text, w.title), sessionId: null, cardKey: card, at: num(w.since) });
+    out.push({ id: card ?? `wait:${w.reason}:${w.project ?? ""}:${w.since}`, project: w.project ?? null, text: first(w.question, w.text, w.title), sessionId: null, cardKey: card, at: num(w.since), ...(waitExtras(w) ? { extras: waitExtras(w) } : {}) });
   }
   for (const c of needs.changes ?? []) out.push({ id: `change:${c.id}`, project: needs.changeProjects?.[c.id] ?? null, text: first(c.title, c.summary, c.description, "A change is waiting for your OK."), sessionId: null, cardKey: null, at: num(c.createdAt) });
   return out;
+}
+
+const BADGE_KEY = "ping:badge-sent";
+/** The icon number the phones were last sent, kept across restarts (a `work_meta` row). */
+export function badgeStore(handle, now = Date.now) {
+  return {
+    load() {
+      const n = Number(handle.get(SQL.metaGet, BADGE_KEY)?.value ?? NaN);
+      return Number.isInteger(n) && n >= 0 ? n : null;
+    },
+    save(n) { handle.run(SQL.metaSet, BADGE_KEY, String(n), now()); },
+  };
 }
 
 const SEEN_KEY = "ping:decisions-seen";
@@ -121,11 +148,12 @@ export function seenStore(handle, now = Date.now) {
  *    of all only records them. The ids seen are only ever added to (the most recent 500), so a partial read can't make them look new later.
  * A read that fails changes nothing: the point is set by the first read that works.
  * `poke()` is told when the read may have moved (a hint); it reads once the burst is over.
- * @param {{ read: () => Promise<object>, decision: (d: object) => unknown, withdraw: (id: string) => unknown, placeSession?: (sessionId: string) => Promise<string|null>,
+ * `badge(count)` is told the desktop's Needs-you number at every read (the phone's icon number follows it).
+ * @param {{ badge?: (count: number) => unknown, read: () => Promise<object>, decision: (d: object) => unknown, withdraw: (id: string) => unknown, placeSession?: (sessionId: string) => Promise<string|null>,
  *   projectName?: (slug: string) => Promise<string|null>|string|null, store?: { load: () => { ids: string[], at: number }|null, save: (s: { ids: string[], at: number }) => void },
  *   now?: () => number, bootAt?: number, setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout, debounceMs?: number, warn?: (...a: any[]) => void }} deps
  */
-export function createDecisionWatch({ read, decision, withdraw, placeSession = async () => null, projectName = () => null, store = null, now = Date.now, bootAt = now(), setTimer = setTimeout, clearTimer = clearTimeout, debounceMs = 1500, warn = console.warn }) {
+export function createDecisionWatch({ read, decision, withdraw, badge = () => {}, placeSession = async () => null, projectName = () => null, store = null, now = Date.now, bootAt = now(), setTimer = setTimeout, clearTimer = clearTimeout, debounceMs = 1500, warn = console.warn }) {
   let known = null; // ids waiting at the last read; null before the first that worked
   let seen = undefined; // { ids: Set, at } once loaded (null: nothing seen yet, ever)
   let since; // the point an entry's time is compared with, set by the first read that works
@@ -155,7 +183,9 @@ export function createDecisionWatch({ read, decision, withdraw, placeSession = a
   }
 
   async function run() {
-    const entries = decisionEntries(await read());
+    const needs = await read();
+    const entries = decisionEntries(needs);
+    badge(needsCountsOf(needs).total);
     loadSeen();
     const t = now();
     const ids = new Set(entries.map((e) => e.id));
@@ -172,7 +202,7 @@ export function createDecisionWatch({ read, decision, withdraw, placeSession = a
       const slug = await projectOf(e);
       let name = null;
       try { name = slug ? await projectName(slug) : null; } catch (err) { warn("[pings] couldn't name a project:", err?.message ?? err); }
-      decision({ id: e.id, project: slug, projectName: name, text: e.text, sessionId: e.sessionId, cardKey: e.cardKey });
+      decision({ id: e.id, project: slug, projectName: name, text: e.text, sessionId: e.sessionId, cardKey: e.cardKey, ...(e.extras ? { extras: e.extras } : {}) });
     }
   }
 

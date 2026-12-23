@@ -350,3 +350,13 @@ test("a send that fails is warned about, never thrown, and the engine goes on", 
   w.pings.decision(ask("q2")); // (the engine goes on: a follow-up is held for the window as usual)
   assert.equal(w.pings.held().decisions, 1);
 });
+
+test("iPhone app C4: a group of decisions is time-sensitive when one of them is, and carries no answers", async () => {
+  const w = world();
+  w.pings.decision(ask("q1"));
+  w.pings.decision({ ...ask("q2"), extras: { answerRef: { type: "question", id: "q2" } } });
+  w.pings.decision({ ...ask("q3"), extras: { timeSensitive: true } });
+  await w.advance(DECISION_WINDOW_MS);
+  assert.equal(w.sent[1].timeSensitive, true);
+  assert.equal("answerRef" in w.sent[1], false);
+});

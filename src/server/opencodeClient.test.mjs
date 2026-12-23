@@ -321,6 +321,12 @@ const WIRE = [
     () => oc.sendPrompt({ sessionId: "ses_a", text: "now", messageID: "msg_2", delivery: "steer" }),
     [["POST", "/api/session/ses_a/prompt", {}, { text: "now", id: "msg_2", delivery: "steer" }]],
   ],
+  [
+    "sendPrompt (spoken: recorded as message metadata)",
+    { "POST /api/session/ses_a/prompt": { data: {} } },
+    () => oc.sendPrompt({ sessionId: "ses_a", text: "yes", messageID: "msg_3", delivery: "steer", spoken: { noteId: "n1", recordedAt: 5 } }),
+    [["POST", "/api/session/ses_a/prompt", {}, { text: "yes", id: "msg_3", delivery: "steer", metadata: { spoken: { noteId: "n1", recordedAt: 5 } } }]],
+  ],
   ["abortSession", { "POST /api/session/ses_a/interrupt": { data: {} } }, () => oc.abortSession("ses_a"), [["POST", "/api/session/ses_a/interrupt", { resume: "false" }]]],
   ["interruptSession (resume)", { "POST /api/session/ses_a/interrupt": { data: {} } }, () => oc.interruptSession("ses_a", { resume: true }), [["POST", "/api/session/ses_a/interrupt", { resume: "true" }]]],
   ["listInbox", { "GET /api/session/ses_a/inbox": { data: [] } }, () => oc.listInbox("ses_a"), [["GET", "/api/session/ses_a/inbox"]]],

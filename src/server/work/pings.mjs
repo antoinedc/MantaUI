@@ -93,7 +93,8 @@ export function createPings({ send, viewing = () => false, requestTitle = () => 
       kind: "decision", title: decisionTitle(state.name, items.length), body: items.slice(0, BODY_LINES).map((i) => i.text).join("\n"),
       sessionId: items[0].sessionId ?? null, tag: `decision-${key || "box"}`, project: proj, projectName: state.name,
       target: { kind: "decision", key: items[0].cardKey ?? null },
-      ...(one?.extras ?? {}), // a lone ask keeps what it can be answered with from the notification (requestId, actions, answers)
+      ...(one?.extras ?? {}), // a lone ask keeps what it can be answered with from the notification (requestId, actions, answers, answerRef, confirm)
+      ...(items.some((i) => i.extras?.timeSensitive) ? { timeSensitive: true } : {}),
     });
   }
 

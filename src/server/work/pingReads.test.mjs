@@ -299,3 +299,26 @@ test("a read that fails is warned about and the next one goes on from what was k
   await watch.check();
   assert.deepEqual(calls, ["question:sq_2"]);
 });
+
+// iPhone app C4
+test("C4: what a stored question and a tracker hold are answered with rides on their decision; several parts, several choices and renamed choices open the app", () => {
+  const q = (over = {}) => ({ id: "sq_1", state: "open", project: "p", askedAt: 1, questions: [{ question: "Deploy?", options: [{ label: "Yes" }, { label: "No" }], multiple: false }], act: { kind: "close-item", confirm: false }, ...over });
+  const extras = (needs) => decisionEntries(needs).map((e) => e.extras);
+  assert.deepEqual(extras({ questions: [q()] }), [{ answers: ["Yes", "No"], answerRef: { type: "question", id: "sq_1" }, confirm: false }]);
+  assert.deepEqual(extras({ questions: [q({ act: undefined })] })[0].confirm, true);
+  assert.deepEqual(extras({ questions: [q({ questions: [q().questions[0], q().questions[0]] })] }), [undefined]);
+  assert.deepEqual(extras({ questions: [q({ questions: [{ ...q().questions[0], multiple: true }] })] }), [undefined]);
+  const wait = { waitId: "itm_1", holdSeq: 7, since: 1, question: "Which?", options: ["A", "B"], act: { kind: "deploy", confirm: true }, next: { kind: "resume", how: "round" } };
+  assert.deepEqual(extras({ itemWaits: [wait] }), [{ answers: ["A", "B"], answerRef: { type: "wait", id: "itm_1", holdSeq: 7 }, confirm: true, timeSensitive: true }]);
+  assert.deepEqual(extras({ itemWaits: [{ ...wait, optionValues: ["a", "b"], next: { kind: "apply" } }] }), [undefined]);
+});
+
+test("C4: every read tells the icon number the desktop's Needs you, back to 0 once answered", async () => {
+  let needs = { questions: [{ id: "sq_1", state: "open", questions: [{ question: "?" }] }], chatPermissions: [{ project: null }] };
+  const counts = [];
+  const watch = createDecisionWatch({ read: async () => needs, decision: () => {}, withdraw: () => {}, badge: (n) => counts.push(n) });
+  await watch.check();
+  needs = { questions: [] };
+  await watch.check();
+  assert.deepEqual(counts, [2, 0]);
+});

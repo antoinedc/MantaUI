@@ -678,6 +678,9 @@ All ids live in `src/server/boxCapabilities.mjs` `BOX_CAPABILITIES`; format
 | `transcript-runs-1` | WS11 | D11 | D, WS11 | `BoxCapabilitiesStore` |
 | `work-reads-1` | work modes | S1: `work:counts` / `home` / `project` / `activity` / `item` / `looked`, `artifacts:ready` / `all` / `get` / `seen` / `dismiss` | UI P0 | accessor; unknown channel |
 | `needs-context-1` | work modes | S1 (W5b): `needs:context`, `contextKey` on Needs-you entries | UI P0 | accessor; unknown channel |
+| `question-act-1` | iPhone app | B2: `act` on questions and tracker holds, `via` / `confirmed` on the answer calls | A1 | part hidden; a voice answer needs a tap |
+| `question-push-1` | iPhone app | B2: answers, `answerRef`, `confirm`, `badge`, `timeSensitive` on the decision alert | A1 | part hidden |
+| `spoken-1` | iPhone app | B2: `spoken` on `opencode:prompt` | A1 | part hidden |
 
 ## Shared member registry
 

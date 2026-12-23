@@ -1053,7 +1053,7 @@ test("Needs you lists what the tracker asks, with names instead of slugs, the qu
   const needs = await f.engine.needsYou();
   const waits = needs.itemWaits;
   assert.equal(waits.length, 4);
-  assert.deepEqual(waits[0], { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000 });
+  assert.deepEqual(waits[0], { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000, act: { kind: null, confirm: true } });
   assert.equal(waits[1].subject, "Dev", "the agent that finished is named, not its slug");
   assert.deepEqual({ title: waits[2].title, agentNames: waits[2].agentNames, itemId: waits[2].itemId, duty: waits[2].duty }, { title: "Who should sort new items in Ronda?", agentNames: ["Dev", "Scout"], itemId: null, duty: "sort" });
   assert.equal(waits[3].project, null);

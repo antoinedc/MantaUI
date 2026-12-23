@@ -4543,6 +4543,29 @@ export interface TaskQuestion {
   error: string | null; // the last refusal, shown under the card
   /** The key `needs:context` reads this question's context text with (W5b; added to the Needs-you read). Absent on an older box. */
   contextKey?: string;
+  /** What answering would do, under the settings as they are now (capability `question-act-1`). Absent on an older box: a spoken answer then needs a tap. */
+  act?: QuestionAct;
+}
+/** `confirm`: a spoken answer must be confirmed by a tap. `kind`: an autonomy action kind or `close-item` / `wait` / `split` / `product` / `user-only`; null when nobody knows. */
+export interface QuestionAct {
+  kind: string | null;
+  confirm: boolean;
+}
+/** How an answer was given, on `agents:question-answer` and `agents:item-wait-answer`. Absent `via`: tapped or typed. */
+export interface AnswerVia {
+  via?: "voice";
+  confirmed?: true;
+}
+/** A spoken, unconfirmed answer to a question that needs a tap: nothing was changed. */
+export interface ConfirmRequired {
+  ok: false;
+  code: "CONFIRM_REQUIRED";
+  error: string;
+}
+/** On `opencode:prompt` (capability `spoken-1`): the message was spoken; `recordedAt` in ms. The box sends one prompt per `noteId`. */
+export interface SpokenNote {
+  noteId: string;
+  recordedAt: number;
 }
 export interface TaskQuestionEvent {
   id: string;
@@ -4931,6 +4954,8 @@ export interface NeedsYouItemWait {
   refreshes?: number;
   /** The key `needs:context` reads this question's context text with (W5b). Absent on an older box, and where nothing was raised for it. */
   contextKey?: string;
+  /** What answering would do (capability `question-act-1`); see `QuestionAct`. */
+  act?: QuestionAct;
 }
 /** Where an inline answer or dismissal goes (the box picks; the card words it). */
 export type ItemWaitRoute = "resume" | "manta-step" | "apply" | "sorter";

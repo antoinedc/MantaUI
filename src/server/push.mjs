@@ -627,9 +627,14 @@ async function dispatchNotification(payload, now = Date.now()) {
 
 let _projectOf = null; // sessionID → { slug, name } | null, injected by index.mjs (the registry lookup)
 let _requestTitleOf = null; // request key → the words of the request, for "Ready: 6 files for …"
+let _onAnswered = null; // an ask in a chat was answered: what waits has moved
 
-/** Inject what the pings need from the box: where a session works, and what a request was called. Either may be omitted. */
-export function setPingSources({ projectOfSession, requestTitle } = {}) {
+/** Inject what the pings need from the box: where a session works, what a request was called, the count behind the icon number (`badge`), where the number
+ * sent is kept (`badgeStore`) and who to tell when an ask in a chat was answered (`answered`). Any may be omitted. */
+export function setPingSources({ projectOfSession, requestTitle, badge, badgeStore, answered } = {}) {
+  _readBadge = typeof badge === "function" ? badge : null;
+  _badgeStore = badgeStore ?? null;
+  _onAnswered = typeof answered === "function" ? answered : null;
   _projectOf = typeof projectOfSession === "function" ? projectOfSession : null;
   _requestTitleOf = typeof requestTitle === "function" ? requestTitle : null;
 }
@@ -699,15 +704,77 @@ export async function fireNotify({ message, title, urgent, sessionID, tag, routi
   return { ok: true };
 }
 
+// ---------------------------------------------------------------------------
+// The icon number (iPhone app spec C4): the desktop's Needs-you count. Every alert carries it; when it falls, a push with the number alone follows.
+// ---------------------------------------------------------------------------
+
+/** An alert doesn't wait longer than this for the count: it goes out without one. */
+const BADGE_READ_MS = 3000;
+let _readBadge = null; // () → the count now, injected by index.mjs
+let _badgeStore = null; // { load, save }: the number the phones were last sent
+let _lastCount = null; // the count at the last observation
+let _badgeQueue = Promise.resolve();
+
+async function currentBadge() {
+  if (!_readBadge) return null;
+  let timer;
+  try {
+    const n = await Promise.race([
+      _readBadge(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("the read took too long")), BADGE_READ_MS); }),
+    ]);
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  } catch (e) {
+    console.warn("[push] couldn't count what waits for the icon number:", e?.message ?? e);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Keep what the phones were sent. A store that can't be written is logged: the alert itself has gone. */
+function noteBadgeSent(n) {
+  try {
+    _badgeStore?.save(n);
+  } catch (e) {
+    console.warn("[push] couldn't keep the icon number sent:", e?.message ?? e);
+  }
+}
+
+/** Is a number above zero on the phones' icon, as far as the box knows? */
+export function badgeShowing() {
+  try {
+    return (_badgeStore?.load() ?? 0) > 0;
+  } catch {
+    return true; // can't tell: look again
+  }
+}
+
+/** The count was read: when it has fallen (since the last reading, or below what the phones were sent), send the number alone. */
+export function syncBadge(count) {
+  const run = _badgeQueue.then(async () => {
+    const before = _lastCount;
+    _lastCount = count;
+    const sent = _badgeStore?.load() ?? null;
+    if (!((before != null && count < before) || (sent != null && count < sent))) return;
+    if (await sendApnsFanout({ badge: count })) noteBadgeSent(count); // (not sent: `sent` stays higher, so the next reading tries again)
+  });
+  _badgeQueue = run.catch((e) => console.warn("[push] couldn't send the icon number:", e?.message ?? e));
+  return _badgeQueue;
+}
+
 async function sendPush(payload) {
   // APNs is now the ONLY delivery leg (BET-559 removed the Web Push/VAPID leg
   // along with the retired PWA). Fire it and surface failures as warnings so a
   // gateway/HTTP error never throws out of the notification path.
   // A lone permission ask keeps the kind the hosted gateway gives the iOS permission buttons to ("MANTA_PERMISSION"); everything else goes as it is.
-  const apnsLeg = sendApnsFanout(payload.apnsKind ? { ...payload, kind: payload.apnsKind } : payload).catch((e) =>
-    console.warn("[push] apns fanout failed:", e?.message ?? e),
-  );
-  await apnsLeg;
+  const badge = await currentBadge();
+  const out = { ...payload, ...(payload.apnsKind ? { kind: payload.apnsKind } : {}), ...(badge != null ? { badge } : {}) };
+  try {
+    if ((await sendApnsFanout(out)) && badge != null) noteBadgeSent(badge);
+  } catch (e) {
+    console.warn("[push] apns fanout failed:", e?.message ?? e);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -781,6 +848,7 @@ export function _resetFanoutFakesForTest() {
  *
  * @param {object} payload
  * @param {object} [opts] reserved for forward-compat; ignored today
+ * @returns {Promise<true|undefined>} true when the gateway took it
  */
 export async function sendApnsFanout(payload, opts = {}) {
   const base = _gatewayBaseOverride ?? GATEWAY_BASE;
@@ -868,7 +936,14 @@ export async function sendApnsFanout(payload, opts = {}) {
     console.warn("[push] gateway send failed: malformed JSON:", e?.message ?? e);
     return;
   }
-  if (!Array.isArray(results)) return;
+  if (!Array.isArray(results)) return true;
+  for (const r of results) {
+    // Apple's word for a refusal (a newer gateway sends it). The token is never logged.
+    if (r?.ok === false && typeof r.reason === "string") {
+      const reason = typeof r.token === "string" && r.token ? r.reason.replaceAll(r.token, "…") : r.reason;
+      console.warn(`[push] a device was refused: ${reason.slice(0, 100)}`);
+    }
+  }
   const remove = _removeApnsTokenOverride ?? removeApnsToken;
   for (const r of results) {
     if (r?.prune === true && typeof r.token === "string") {
@@ -880,6 +955,7 @@ export async function sendApnsFanout(payload, opts = {}) {
       results.filter((r) => r?.prune === true).length
     }`,
   );
+  return true;
 }
 
 /**
@@ -919,6 +995,7 @@ export async function firePush(evt) {
       const askId = typeof props.requestID === "string" ? props.requestID : typeof props.id === "string" ? props.id : null;
       if (askId) _pings.withdraw(askId);
       if (sid) cancelDeferredMobileForSession(sid);
+      _onAnswered?.();
       return;
     }
 
@@ -954,7 +1031,8 @@ export async function firePush(evt) {
       projectName: placed?.name ?? (workspace || null),
       text: classifyPushEvent(evt, {})?.body, // (without the session label's "header — " prefix: the ping's title names the project)
       sessionId: sid,
-      extras: { ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}), ...(lonePermission ? { apnsKind: "permission" } : {}) },
+      // a question still pending as a form is one the run is stopped on
+      extras: { ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}), ...(lonePermission ? { apnsKind: "permission" } : {}), ...(payload.kind === "question" ? { timeSensitive: true } : {}) },
     });
   } catch (e) {
     console.warn("[push] firePush error:", e?.message ?? e);
@@ -970,4 +1048,9 @@ export function _resetPushState() {
   _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity, project: null };
   _pings.stop();
   _projectOf = null;
+  _readBadge = null;
+  _badgeStore = null;
+  _onAnswered = null;
+  _lastCount = null;
+  _badgeQueue = Promise.resolve();
 }
