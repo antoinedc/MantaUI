@@ -52,6 +52,7 @@ import {
   restoreFromBackup,
 } from "./claudeAuth.mjs";
 import { annotateView, annotateSingle } from "./transcriptView.mjs";
+import { readRecentOrAll } from "./recentMessages.mjs";
 import { hardenGitArgs } from "./gitHardening.mjs";
 // BET-418 §A removed the BET-380 background-job permission/question routing;
 // delegate.mjs ownership helpers (relatedSessionIds/jobNameForSession) are no
@@ -1826,13 +1827,18 @@ export async function generateText({ instruction, model, signal } = {}) {
  */
 export async function lastUsedModel(sessionId) {
   try {
-    const messages = await listMessages(sessionId, { slim: true });
-    for (let i = (Array.isArray(messages) ? messages.length : 0) - 1; i >= 0; i--) {
-      const info = messages[i]?.info;
-      if (info?.role === "assistant" && info.providerID && info.modelID) return { providerID: info.providerID, modelID: info.modelID };
-    }
+    return newestAnswerModel(await readRecentOrAll({ listMessages }, sessionId, newestAnswerModel));
   } catch {
     /* unreadable → no fallback */
+  }
+  return null;
+}
+
+/** @param {any[]} messages oldest first */
+function newestAnswerModel(messages) {
+  for (let i = (Array.isArray(messages) ? messages.length : 0) - 1; i >= 0; i--) {
+    const info = messages[i]?.info;
+    if (info?.role === "assistant" && info.providerID && info.modelID) return { providerID: info.providerID, modelID: info.modelID };
   }
   return null;
 }
