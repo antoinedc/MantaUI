@@ -410,22 +410,58 @@ describe("the per-reply note rides on the message being answered, never in the s
     assert.ok(a1);
   });
 
-  test("the notes remembered for one chat are bounded: the oldest is dropped (one re-cache), the newest are kept", async () => {
+  /** Requests whose messages are not a byte-for-byte extension of the request before them: a change to history the provider has already cached. */
+  function historyEdits(sent) {
+    const edits = [];
+    for (let i = 1; i < sent.length; i++) {
+      const prev = sent[i - 1].messages;
+      if (JSON.stringify(sent[i].messages.slice(0, prev.length)) !== JSON.stringify(prev)) edits.push(i);
+    }
+    return edits;
+  }
+  const carriersOf = (e) => e.messages.filter((m) => m.role === "user" && m.content[0]?.text?.startsWith?.(BOX_NOTE_START));
+
+  /** A lead whose topic turn-context is driven by `state.topic`, and a conversation on it — the shared setup for the note-cap tests. */
+  function capChat(sessionId) {
     const state = { notes: "", work: "", topic: "" };
     const { lead } = leadWith(
       { "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/topics/lead/turn-context": () => ({ body: { text: state.topic } }) },
       { topics: true },
     );
-    const c = conversation(lead, "ses_cap");
-    let last;
-    for (let i = 0; i < MAX_NOTES_PER_SESSION + 5; i++) {
-      state.topic = `state ${i}`;
-      [last] = await c.reply(`m${i}`);
+    return { state, c: conversation(lead, sessionId) };
+  }
+
+  test("past the per-chat cap the oldest half of the notes is dropped in ONE step: one history edit per half-cap of noted replies, never one per reply", async () => {
+    const { state, c } = capChat("ses_cap");
+    const half = MAX_NOTES_PER_SESSION / 2;
+    const replies = 2 * MAX_NOTES_PER_SESSION + 10;
+    const lasts = [];
+    for (let i = 0; i < replies; i++) {
+      state.topic = `state ${i}`; // every reply has a changed state, so every reply adds a note
+      lasts.push((await c.reply(`m${i}`))[0]);
     }
-    const carriers = last.messages.filter((m) => m.role === "user" && m.content[0]?.text?.startsWith?.(BOX_NOTE_START));
-    assert.equal(carriers.length, MAX_NOTES_PER_SESSION);
-    assert.equal(noteOn(last, 0), null, "the oldest note was dropped");
-    assert.equal(noteOn(last, last.messages.length - 1), noteFor(`state ${MAX_NOTES_PER_SESSION + 4}`), "the newest is there");
+    // the drops happen when the note count would pass the cap: at replies cap+1, cap+1+(half+1), cap+1+2(half+1) (1-based)
+    assert.deepEqual(historyEdits(c.sent), [MAX_NOTES_PER_SESSION, MAX_NOTES_PER_SESSION + half + 1, MAX_NOTES_PER_SESSION + 2 * (half + 1)]);
+    // right after the first drop: only the newest half is carried, the newest note is on the last message
+    const afterDrop = lasts[MAX_NOTES_PER_SESSION];
+    assert.equal(carriersOf(afterDrop).length, half);
+    assert.equal(noteOn(afterDrop, afterDrop.messages.length - 1), noteFor(`state ${MAX_NOTES_PER_SESSION}`));
+    assert.equal(noteOn(afterDrop, 0), null, "the oldest note was dropped");
+    // at the end: bounded, newest kept
+    const last = lasts[replies - 1];
+    assert.ok(carriersOf(last).length <= MAX_NOTES_PER_SESSION && carriersOf(last).length > half);
+    assert.equal(noteOn(last, last.messages.length - 1), noteFor(`state ${replies - 1}`));
+  });
+
+  test("right after a drop, a reply whose state equals the newest carried note still adds none", async () => {
+    const { state, c } = capChat("ses_cap_dedupe");
+    for (let i = 0; i <= MAX_NOTES_PER_SESSION; i++) {
+      state.topic = `state ${i}`;
+      await c.reply(`m${i}`); // the last of these is the one that drops the oldest half
+    }
+    const [same] = await c.reply("same state"); // state unchanged since the note on the newest message
+    assert.equal(noteOn(same, same.messages.length - 1), null);
+    assert.equal(carriersOf(same).length, MAX_NOTES_PER_SESSION / 2);
   });
 
   test("the marker says the note describes the state when that message arrived (it stays in later turns)", () => {

@@ -59,6 +59,7 @@ import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matc
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
+import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -141,7 +142,7 @@ import { createBoxWorkFeed } from "./work/feedWiring.mjs";
 import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
-import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
+import { createActiveAreas, scanHeldPaths, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
 import { startSnapshotGc } from "./snapshotGc.mjs";
@@ -210,7 +211,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -1552,7 +1553,10 @@ const projectActions = createProjectActions({
     }
   },
 });
+const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
 const delegateEngine = createDelegateEngine({
+  // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
+  autoResume: async (job, { cut }) => (await handedActionsLater).resumeAfterRestart(job.id, cut),
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
@@ -1592,7 +1596,8 @@ const delegateEngine = createDelegateEngine({
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
     // a task the tracker's dispatcher started: its end is recorded on the item (and a launch that threw is settled at the next sweep if this fails)
-    if (job?.tracker && trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
+    // every end, not only the tracker's own tasks: the slot it frees is what the tracker's waiting launches are held for
+    if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
     // a run that left commits while a PR is open for its branch records a link artifact (work modes W6). One forge question, never waited on: the
     // 10-minute catch-up pass finds what this misses.
     if (pullArtifactsSink) void pullArtifactsSink(job).catch((e) => console.warn("[pull-artifacts] couldn't record a PR for a finished task:", e?.message ?? e));
@@ -1607,6 +1612,8 @@ const delegateEngine = createDelegateEngine({
   // the engine removes only the worktrees of runs that ended: Manta's own lock on a running job's worktree is lifted for it
   gitRemoveWorktree: (input) => local.gitRemoveWorktree(input, { unlockManta: true }),
   gitRun: (args, opts) => gitRun(args, opts),
+  // a process still in a task's folder keeps it (the same /proc read the worktree sweep uses)
+  heldPaths: scanHeldPaths,
   // (`opts.signal`: the delegate engine's read limit aborts the request, so a timed-out transcript read does not keep its socket)
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
   // The plain-language title of a new task, written once when it starts (the same one-shot, on the same writer, as auto-rename): the
@@ -1799,7 +1806,7 @@ const sessionStatus = createSessionStatus({
   getSessionParent: (id) => oc.getSessionParent(id),
   readSession: (sid) => oc.readSession(sid),
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
-  isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid),
+  handoffSuccessors: () => handoffEngine.successorsStarting(),
   pendingAskSessionIds: () => streamInterp.knownSessionIds().filter((sid) => {
     const state = streamInterp.getState(sid);
     return state?.questions?.length > 0 || state?.permissions?.length > 0;
@@ -1925,6 +1932,8 @@ const { stop: stopWorktreeGc } = startWorktreeGc({
   }),
   projectFolders: async () => (await tmux.listProjects()).map((p) => p.defaultCwd),
   git: (args, opts) => gitRun(args, opts),
+  // (a folder whose record is gone is only looked for when the records can really be read)
+  loadJobsStrict: loadDelegateJobsStrictShared,
 });
 
 // Undo-copy GC (brief B1, src/server/snapshotGc.mjs): OpenCode's undo store of a folder that no longer exists is removed once it has been idle for
@@ -3077,6 +3086,7 @@ const agentsEngine = createAgentsEngine({
     return posted;
   },
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerItemsOfJobs: (jobIds) => trackerEngine.itemsOfJobs(jobIds),
   trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
   trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
   trackerItemDetail: (itemId) => trackerEngine.itemDetail(itemId), // View item
@@ -3473,6 +3483,7 @@ const trackerEngine = createTrackerEngine({
   capabilities: trackerHost.capabilities,
   instructionsFor: trackerHost.instructionsFor,
   launch: trackerHost.launch,
+  slotFree: () => delegateEngine.trackerSlotFree(),
   // one hidden, internal conversation per project: the parent of every task the dispatcher starts (never led, never tracked as a request)
   ensureTrackerSession: async (project, existing) => {
     if (existing) {
@@ -3636,6 +3647,22 @@ const workRealProjects = createRealProjects({
   workspaceFolders: async () => workspaceFoldersOf(await tmux.listProjects(), { agentsSession: AGENTS_TMUX_SESSION }),
   slugOfFolder: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory))?.slug ?? null,
 });
+// Writing files stays in the chat's project (projectLock.mjs): the file tools ask before each write.
+const projectLock = createProjectLock({
+  scope: (sid) => agentsEngine.projectScope(sid),
+  realProjects: workRealProjects,
+  projects: async () => {
+    const registry = await openedRegistry();
+    if (!registry) throw new Error("the project registry isn't ready yet");
+    return registry.list();
+  },
+  rootCommitOf: async (folder) => (await openedRegistry()).rootCommitOf(folder),
+  sessionDirectory: async (sid) => {
+    const found = await oc.readSession(sid);
+    return found?.state === "found" ? found.session.directory : "";
+  },
+  home: homedir(),
+});
 const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
@@ -3701,6 +3728,7 @@ const handedActions = createBoxHandedActions({
   delivery: requestDeliveryRegistration,
   touch: (projects) => workVersions.touch(projects),
 });
+handedActionsBuilt(handedActions);
 // the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
 startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
 const workFeed = createBoxWorkFeed({
@@ -5937,6 +5965,24 @@ const handleRequest = async (req, res) => {
     } catch (e) {
       // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // ---------- Writing files stays in the chat's project (projectLock.mjs) ----------
+  // POST /api/agent/write-check  body {sessionID, paths} → {refuse: string|null}       (the plugin, before edit / write / patch)
+  const lockCall = matchProjectLockPath(path);
+  if (lockCall) {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await projectLockResponse(lockCall.action, await readJsonBody(req), projectLock);
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin's hook; a failed write-check is a refused write.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;
   }

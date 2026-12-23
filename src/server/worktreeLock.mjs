@@ -10,6 +10,7 @@
 // Only locks WITH Manta's reason are ever lifted by Manta; a lock with any other reason is somebody else's and is never touched.
 // Everything here takes the git runner as an argument (`git(args) → Promise<{ stdout }>`), so tests run against real git or a fake.
 import { realpathSync } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 /** The reason Manta locks a job's worktree with. `jobLockJobId` reads the job id back out of it. */
@@ -78,6 +79,43 @@ export async function lockJobWorktree(git, repoDir, worktree, jobId) {
  * Lift Manta's lock on `worktree`, whichever job it names; any other lock is left alone. `true` when a lock was lifted.
  * A git failure rejects.
  */
+// The task a worktree was made for, with the folder and branch it was made as, written in the worktree's own git admin folder (git removes it with the worktree). It outlives the job
+// record: the hourly sweep removes a marked folder whose record is gone, and never touches one without the mark (worktreeGc.mjs).
+const TASK_MARK = "manta-task";
+// (a linked worktree's `.git` is a file naming its admin folder: read it, no git process needed)
+async function adminDirOf(worktree) {
+  const dir = /^gitdir: (.+)$/m.exec(await readFile(join(worktree, ".git"), "utf8"))?.[1];
+  if (!dir) throw new Error(`${worktree} is not a linked worktree`);
+  return resolve(worktree, dir.trim());
+}
+
+/** The branch checked out there (its admin folder's HEAD), or null when detached. */
+const branchIn = async (admin) => /^ref: refs\/heads\/(.+)$/m.exec(await readFile(join(admin, "HEAD"), "utf8"))?.[1] ?? null;
+
+export async function markTaskWorktree(worktree, jobId) {
+  const admin = await adminDirOf(worktree);
+  await writeFile(join(admin, TASK_MARK), `${JSON.stringify({ jobId, path: canonicalPath(worktree), branch: await branchIn(admin) })}\n`);
+}
+
+/**
+ * `{ jobId, at }` (`at`: when it was marked, ms) of a worktree that is still the folder, on the branch, the task had; null for one with no mark,
+ * or one since moved, copied or switched: that is somebody's own. A read failure rejects.
+ */
+export async function readTaskMark(worktree) {
+  const admin = await adminDirOf(worktree);
+  const path = join(admin, TASK_MARK);
+  let mark;
+  let st;
+  try {
+    [mark, st] = await Promise.all([readFile(path, "utf8").then(JSON.parse), stat(path)]);
+  } catch (e) {
+    if (e?.code === "ENOENT" || e instanceof SyntaxError) return null;
+    throw e;
+  }
+  if (!mark?.jobId || !mark.branch || mark.path !== canonicalPath(worktree) || mark.branch !== (await branchIn(admin))) return null;
+  return { jobId: mark.jobId, at: st.mtimeMs };
+}
+
 export async function unlockMantaWorktree(git, repoDir, worktree) {
   const current = await lockReasonOf(git, repoDir, worktree);
   if (current === null || jobLockJobId(current) === null) return false;

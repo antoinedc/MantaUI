@@ -44,6 +44,8 @@ import {
   CAP_ERROR,
 } from "./delegate.mjs";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readTaskMark } from "./worktreeLock.mjs";
 import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
@@ -127,6 +129,7 @@ function world({ jobs: seed = [], git = true } = {}) {
       if (args.includes("--verify") && state.git !== true) throw new Error(state.git === "unborn" ? "git exited 1: " : "git exited 128: fatal: not a git repository (or any of the parent directories): .git");
       if (args.includes("rev-parse")) return { stdout: "abc123\n" };
       if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
+      if (args.includes("--contains")) return { stdout: "refs/heads/main\n" }; // some branch holds HEAD
       return { stdout: "" };
     },
     readSession: async (sid) => {
@@ -6138,4 +6141,506 @@ test("question right after a restart: a parent that can't be read leaves the que
     assert.equal(await engine.takeQuestion(FORM("ses_kid")), false);
   }
   await closeTq(w);
+});
+
+// ---- the folder of an ended job whose command still runs (tracker #275) ----
+
+const runningWorld = async () => {
+  const shells = [];
+  const t = await endedWorld(() => shells);
+  t.w.deps.pathExists = () => true;
+  shells.push(shell({ sessionID: t.w.job(t.id).childSessionID }));
+  // (the settle itself, awaited to its cleanup; the settle pass leaves the cleanup running behind it)
+  const end = () => settleV2Job(t.w.job(t.id), t.w.deps);
+  return { ...t, shells, end };
+};
+
+test("#275 a command still running when the job ends keeps its worktree and window: the result is delivered, nothing is removed", async () => {
+  const { w, id, end } = await runningWorld();
+  await end();
+  assert.equal(w.job(id).status, "done");
+  assert.equal(w.calls.synth.length, 1);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  assert.deepEqual(w.calls.kill, []);
+  assert.equal(w.job(id).cleanedUp, false);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, [], "still running: still kept");
+});
+
+test("#275 the worktree goes once the commands have ended and the session has finished replying to them", async () => {
+  const { w, id, child, shells, end } = await runningWorld();
+  await end();
+  shells.length = 0;
+  w.active.add(child); // the turn OpenCode starts when the command exits
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, [], "the woken turn works in that folder");
+  w.active.delete(child);
+  w.inboxes.set(child, [{ id: "msg_shell_done", type: "synthetic" }]); // the command's end, not yet taken up
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  w.inboxes.set(child, []);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.calls.kill.length, 1);
+  assert.equal(w.job(id).cleanedUp, true);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1, "once");
+});
+
+test("#275 the list can't be read when the job ends: the worktree is kept until it can", async () => {
+  const { w, id, shells, end } = await runningWorld();
+  shells.length = 0;
+  const read = w.deps.listRunningShells;
+  w.deps.listRunningShells = async () => {
+    throw new Error("opencode shell list 500");
+  };
+  await end();
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(w.calls.rmWorktree, []);
+  w.deps.listRunningShells = read;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.job(id).cleanedUp, true);
+});
+
+test("#275 uncommitted work found once the commands have ended keeps the worktree as any dirty one, and it is not retried", async () => {
+  const { w, id, shells, end } = await runningWorld();
+  await end();
+  shells.length = 0;
+  w.fail.dirty = true;
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.job(id).cleanedUp, false);
+});
+
+// ---- every ended task not cleaned up is retried until its folder is gone (no-trash design, brief B2) ----
+
+const settleIt = async (t) => {
+  await settleV2Job(t.w.job(t.id), t.w.deps);
+};
+// an ended task whose folder was kept because it had unsaved work
+const keptDirty = async (extra = {}) => {
+  const t = await endedWorld(() => []);
+  t.w.deps.pathExists = () => true;
+  Object.assign(t.w.deps, extra);
+  t.w.fail.dirty = true;
+  await settleIt(t);
+  assert.equal(t.w.job(t.id).cleanedUp, false);
+  t.w.calls.rmWorktree.length = 0;
+  return t;
+};
+
+test("B2 a task kept for unsaved work that commits after it ended: the settle pass removes its folder and window", async () => {
+  const { w, id } = await keptDirty();
+  w.fail.dirty = false; // it woke up, committed, and really finished
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.calls.kill.length, 1);
+});
+
+test("B2 a folder that keeps refusing is tried again, but not at every pass", async () => {
+  const { w } = await keptDirty();
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  at(w, 12);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 2);
+});
+
+test("B2 a folder git says is dirty is not asked of OpenCode at all (no command list read for it)", async () => {
+  const { w } = await keptDirty();
+  const run = w.deps.gitRun;
+  w.deps.gitRun = async (args) => (args.includes("status") ? { stdout: " M a.txt\n" } : run(args));
+  w.shellReads.length = 0;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.shellReads, []);
+  assert.deepEqual(w.calls.rmWorktree, []);
+});
+
+for (const [what, block, unblock] of [
+  ["its session is replying", (t) => t.w.active.add(t.child), (t) => t.w.active.delete(t.child)],
+  ["a message waits in its inbox", (t) => t.w.inboxes.set(t.child, [{ id: "msg_x", type: "user" }]), (t) => t.w.inboxes.set(t.child, [])],
+  ["a command of one of its subagents runs", (t) => { t.w.sessions.set("ses_kid", { id: "ses_kid", parentID: t.child }); t.shells.push(shell({ sessionID: "ses_kid" })); }, (t) => (t.shells.length = 0)],
+  ["a subagent of it is replying", (t) => { t.w.sessions.set("ses_kid", { id: "ses_kid", parentID: t.child }); t.w.active.add("ses_kid"); }, (t) => t.w.active.delete("ses_kid")],
+  ["its command list cannot be read", (t) => (t.broken.list = true), (t) => (t.broken.list = false)],
+  ["its inbox cannot be read", (t) => (t.broken.inbox = true), (t) => (t.broken.inbox = false)],
+  ["a process of its own is still in the folder", (t) => t.held.add(WT), (t) => t.held.clear()],
+]) {
+  test(`B2 the folder stays while ${what}, and goes once it does not`, async () => {
+    const shells = [];
+    const t = await endedWorld(() => shells);
+    t.shells = shells;
+    t.broken = {};
+    t.held = new Set();
+    const { w, id } = t;
+    w.deps.pathExists = () => true;
+    w.deps.heldPaths = async () => ({ supported: true, paths: t.held });
+    const { listRunningShells, listInbox } = w.deps;
+    w.deps.listRunningShells = async (d) => {
+      if (t.broken.list) throw new Error("opencode shell list 500");
+      return listRunningShells(d);
+    };
+    w.deps.listInbox = async (sid) => {
+      if (t.broken.inbox) throw new Error("opencode inbox 500");
+      return listInbox(sid);
+    };
+    block(t);
+    await finishV2Job(w.job(id), "done", null, w.deps);
+    assert.deepEqual(w.calls.rmWorktree, []);
+    assert.equal(w.job(id).cleanedUp, false);
+    at(w, 6);
+    await reconcileV2Jobs(w.deps);
+    assert.deepEqual(w.calls.rmWorktree, []);
+    unblock(t);
+    at(w, 12);
+    await reconcileV2Jobs(w.deps);
+    assert.equal(w.job(id).cleanedUp, true);
+    assert.equal(w.calls.rmWorktree.length, 1);
+  });
+}
+
+test("B2 the folder stays while the task's result is still being delivered, and goes once it arrived", async () => {
+  const t = await endedWorld(() => []);
+  const { w, id } = t;
+  w.deps.pathExists = () => true;
+  w.fail.synth.push("refuse", "refuse");
+  await settleIt(t);
+  assert.equal(w.job(id).completionDelivery, "pending");
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  w.fail.synth.length = 0;
+  await retryPendingDeliveries(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+});
+
+// a task whose unsaved work was committed since, with a window a person opened on its session
+const keptWithPersonsWindow = async () => {
+  const t = await keptDirty();
+  t.w.fail.dirty = false;
+  t.w.windows.push({ index: 40, opencodeSessionId: t.w.job(t.id).childSessionID });
+  t.w.deps.getWindowOption = async (_s, i) => (i === 40 ? "user" : "job");
+  return t;
+};
+
+test("B2 a kept task a person opened a window on keeps its folder for the hourly cleanup", async () => {
+  const { w, id } = await keptWithPersonsWindow();
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, []);
+});
+
+test("B2 a routine run's task is retried like any other", async () => {
+  const { w, id } = await keptDirty();
+  w.jobs.find((j) => j.id === id).routine = { routineId: "r1", runId: "run1" };
+  w.fail.dirty = false;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+});
+
+test("B2 a stopped task whose command still runs keeps its folder until the command ends", async () => {
+  const shells = [];
+  const { w, id, child } = await endedWorld(() => shells);
+  w.deps.pathExists = () => true;
+  shells.push(shell({ sessionID: child }));
+  w.sessions.get(child).outcome = undefined;
+  w.active.add(child);
+  assert.equal((await stopJob(id, w.deps)).ok, true);
+  w.active.delete(child);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  shells.length = 0;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).status, "stopped");
+  assert.equal(w.job(id).cleanedUp, true);
+});
+
+test("B2 a launch that never started is cleaned up once its session is proven absent; an unreadable session keeps it", async () => {
+  const { w, id, child } = await endedWorld(() => []);
+  w.deps.pathExists = () => true;
+  Object.assign(w.jobs.find((j) => j.id === id), { status: "failed", launchState: "never_started", endReason: "never-started", cleanedUp: false, cleanupReason: "kept", completionDelivery: "delivered" });
+  const read = w.deps.readSession;
+  w.sessions.delete(child);
+  w.deps.listInbox = async () => {
+    throw new Error("opencode inbox 404");
+  };
+  w.deps.readSession = async () => {
+    throw new Error("opencode 500");
+  };
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  w.deps.readSession = read;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+  assert.equal(w.calls.rmWorktree.length, 1);
+});
+
+test("B2 a follow-up sent while the folder is being removed waits, then gets the folder back", async () => {
+  const { w, id } = await keptDirty();
+  w.fail.dirty = false;
+  const exists = new Set([WT, `${WT}/.git`, REPO]);
+  w.deps.pathExists = (p) => exists.has(p);
+  const git = w.deps.gitRun;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("add")) exists.add(WT).add(`${WT}/.git`);
+    return git(args);
+  };
+  let release;
+  let entered;
+  const removing = new Promise((r) => (entered = r));
+  w.deps.gitRemoveWorktree = async () => {
+    entered();
+    await new Promise((r) => (release = r));
+    exists.delete(WT);
+    return { removed: true };
+  };
+  at(w, 6);
+  const pass = reconcileV2Jobs(w.deps);
+  await removing;
+  const follow = continueJob(id, { prompt: "one more thing", sessionID: PARENT }, w.deps);
+  release();
+  await pass;
+  const res = await follow;
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.ok(exists.has(WT), "put back for the new round");
+});
+
+test("B2 a folder removed by hand after its task ended: its window is closed and the record marked, no git removal", async () => {
+  const { w, id } = await keptDirty();
+  w.deps.env = {};
+  w.deps.pathExists = (p) => p !== WT;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+  assert.equal(w.calls.kill.length, 1);
+  assert.deepEqual(w.calls.rmWorktree, []);
+});
+
+test("B2 a new task's worktree carries its id in git's own folder for that worktree", async () => {
+  const root = await mkdtemp(joinPath(tmpdir(), "nt-mark-"));
+  try {
+    const run = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "pipe" });
+    const repo = joinPath(root, "repo");
+    run("init", "-q", repo);
+    run("-C", repo, "commit", "-q", "--allow-empty", "-m", "i");
+    const w = world();
+    w.deps.gitAddWorktree = async ({ name }) => {
+      const path = joinPath(root, `repo-${name}`);
+      run("-C", repo, "worktree", "add", "-q", "-b", name, path);
+      return { path, branch: name };
+    };
+    const id = await start(w);
+    assert.equal((await readTaskMark(w.job(id).worktree))?.jobId, id);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("B2 with brief 3: a cut-off round waiting to be resumed (result deferred) keeps its folder", async () => {
+  const { w, id } = await endedWorld(() => []);
+  w.deps.pathExists = () => true;
+  Object.assign(w.jobs.find((j) => j.id === id), { status: "failed", cleanedUp: null, completionDelivery: "deferred" });
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, []);
+});
+
+test("B2 a folder a process still sits in is not asked of OpenCode again (asking loads it and keeps those processes alive)", async () => {
+  const held = new Set([WT]);
+  const t = await endedWorld(() => []);
+  const { w, id } = t;
+  w.deps.pathExists = () => true;
+  w.deps.heldPaths = async () => ({ supported: true, paths: held });
+  await settleIt(t);
+  assert.equal(w.job(id).cleanupReason, "in-use");
+  w.shellReads.length = 0;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.shellReads, []);
+  held.clear();
+  at(w, 12);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+});
+
+test("B2 a leftover folder that is no checkout any more keeps its record as it is: nothing is asked or rewritten", async () => {
+  const { w, id } = await keptDirty();
+  w.fail.dirty = false;
+  w.deps.pathExists = (p) => !p.endsWith(".git");
+  w.shellReads.length = 0;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([w.shellReads, w.calls.rmWorktree, w.job(id).cleanupReason], [[], [], "dirty"]);
+});
+
+test("B2 a kept task with a person's window is not put to git again at every pass", async () => {
+  const { w } = await keptWithPersonsWindow();
+  const run = w.deps.gitRun;
+  let asked = 0;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("status")) asked++;
+    return run(args);
+  };
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(asked, 1);
+});
+
+// ---- a missing folder, and a pass with nothing to do (owner review of B2) ----
+
+// an ended task kept for unsaved work whose folder then vanished, with git still listing it (`rm -rf`)
+const keptThenGone = async () => {
+  const t = await keptDirty();
+  t.w.deps.pathExists = (p) => p !== WT;
+  t.w.deps.env = {};
+  t.lists = 0;
+  const run = t.w.deps.gitRun;
+  t.w.deps.gitRun = async (args) => {
+    if (args.includes("list") && args.includes("--porcelain")) {
+      t.lists++;
+      return { stdout: `worktree ${REPO}\n\nworktree ${WT}\n` };
+    }
+    return run(args);
+  };
+  return t;
+};
+for (const [what, breakIt] of [
+  ["git still lists it", () => {}],
+  ["its command list cannot be read", (t) => (t.w.deps.listRunningShells = async () => { throw new Error("opencode 500"); })],
+  ["git cannot be asked", (t) => (t.w.deps.gitRun = async () => { t.lists++; throw new Error("git exited 128"); })],
+]) {
+  test(`B2 a missing folder that is kept because ${what} is asked about again after 5 minutes, not at every pass`, async () => {
+    const t = await keptThenGone();
+    breakIt(t);
+    const { w, id } = t;
+    let reads = 0;
+    const session = w.deps.readSession;
+    w.deps.readSession = async (sid) => (reads++, session(sid));
+    // what one pass asks: of git (worktree lists) and of OpenCode (session reads)
+    const pass = async () => {
+      const before = [t.lists, reads];
+      await reconcileV2Jobs(w.deps);
+      return [t.lists - before[0], reads - before[1]];
+    };
+    at(w, 6);
+    const tried = await pass();
+    for (let i = 0; i < 9; i++) assert.deepEqual(await pass(), [1, 0], "only the worktree-lock check's own list, once per repository");
+    assert.equal(w.job(id).cleanedUp, false);
+    at(w, 12);
+    assert.deepEqual(await pass(), tried);
+    assert.ok(tried[0] + tried[1] > 1);
+  });
+}
+
+test("B2 three tasks waiting for their commands: after the first pass, ten passes save nothing and publish nothing", async () => {
+  const shells = [];
+  const w = world();
+  w.deps.redactText = async (t) => t;
+  w.deps.listRunningShells = async () => shells;
+  w.deps.pathExists = () => true;
+  const ids = [];
+  for (const name of ["one", "two", "three"]) {
+    const id = await start(w, { name, prompt: `do ${name}` });
+    const child = w.job(id).childSessionID;
+    shells.push(shell({ id: `sh_${name}`, sessionID: child }));
+    w.say(child, "ok");
+    w.finish(child, "succeeded", T0 + 5);
+    ids.push(id);
+  }
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  for (const id of ids) assert.deepEqual([w.job(id).status, w.job(id).cleanupReason], ["done", "commands-running"]);
+  let saves = 0;
+  let published = 0;
+  const { save } = w.deps;
+  w.deps.save = async (j) => (saves++, save(j));
+  w.deps.publish = () => published++;
+  for (let i = 0; i < 10; i++) await reconcileV2Jobs(w.deps);
+  assert.deepEqual([saves, published], [0, 0]);
+});
+
+// ---- a folder that is verifiably gone is not asked about (68 records that never closed) ----
+
+// an ended task whose folder was removed by someone else, git no longer listing it, on a box where OpenCode's command list times out
+const goneAndSlow = async () => {
+  const t = await keptDirty();
+  t.w.deps.env = {};
+  t.w.deps.pathExists = (p) => p !== WT;
+  const run = t.w.deps.gitRun;
+  t.w.deps.gitRun = async (args) => (args.includes("list") && args.includes("--porcelain") ? { stdout: `worktree ${REPO}\n` } : run(args));
+  t.asked = [];
+  t.w.deps.listRunningShells = async (dir) => {
+    t.asked.push(dir);
+    throw new Error("The operation was aborted");
+  };
+  t.w.calls.kill.length = 0;
+  return t;
+};
+
+test("a finished task whose folder is gone closes without asking OpenCode about the folder, and later passes ask nothing", async () => {
+  const t = await goneAndSlow();
+  const { w, id } = t;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[], true, 1, 0]);
+  let reads = 0;
+  for (const name of ["readSession", "listChildSessions", "listInbox", "listActiveIds"]) {
+    const read = w.deps[name];
+    w.deps[name] = async (...a) => (reads++, read(...a));
+  }
+  for (let i = 1; i <= 10; i++) {
+    at(w, 6 + i * 6);
+    await reconcileV2Jobs(w.deps);
+  }
+  assert.deepEqual([t.asked, reads], [[], 0]);
+});
+
+test("a task whose folder is gone still keeps its window while a message waits in its session's inbox", async () => {
+  const t = await goneAndSlow();
+  t.w.inboxes.set(t.child, [{ id: "msg_x", type: "user" }]);
+  at(t.w, 6);
+  await reconcileV2Jobs(t.w.deps);
+  assert.deepEqual([t.w.job(t.id).cleanedUp, t.w.calls.kill.length], [false, 0]);
+});
+
+for (const [what, doubt] of [
+  ["its parent folder is missing too (a disk that is not mounted)", (deps) => (deps.pathExists = (p) => p !== WT && p !== "/wt")],
+  ["its path cannot be read", (deps) => (deps.lstat = async () => { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); })],
+  ["something is still at its path (a link to nowhere)", (deps) => (deps.lstat = async () => ({}))],
+]) {
+  test(`a task's missing folder is still asked about, and kept when that fails, while ${what}`, async () => {
+    const { w, id } = await endedWorld(new Error("The operation was aborted"));
+    w.deps.env = {};
+    w.deps.pathExists = (p) => p !== WT;
+    doubt(w.deps);
+    await settleV2Job(w.job(id), w.deps);
+    assert.ok(w.shellReads.includes(WT), "asked, as before");
+    assert.deepEqual([w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [false, 0, 0]);
+  });
+}
+
+test("a folder that comes back is asked about again before it is removed, and a failed read keeps it", async () => {
+  const t = await goneAndSlow();
+  const { w, id, child } = t;
+  w.inboxes.set(child, [{ id: "msg_x", type: "user" }]); // not over yet while the folder was away
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  w.inboxes.set(child, []);
+  w.deps.pathExists = () => true;
+  w.fail.dirty = false;
+  at(w, 12);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[WT], false, 0, 0]);
+  w.deps.listRunningShells = async (dir) => (t.asked.push(dir), []);
+  at(w, 18);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.rmWorktree.length], [[WT, WT], true, 1]);
 });
