@@ -58,7 +58,7 @@ import {
 import { extractSubagentInfo } from "../shared/streamInterpretation.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { jobModelOf } from "./jobModel.mjs";
-import { backgroundResultText } from "../shared/opencodeV2.mjs";
+import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
@@ -5391,7 +5391,7 @@ async function descendantEvidence(job, active, deps) {
   for (const n of nodes) {
     const block = toolBlockFor(assistants.get(n.parent), n.id);
     const st = block?.state;
-    const background = st?.input?.background === true || st?.metadata?.background === true;
+    const background = isBackgroundSubagent(st?.input, st?.metadata);
     if (block && !background) {
       if (st?.status !== "completed" && st?.status !== "error") return { complete: false, newestSyntheticAt: null };
       continue;
@@ -8353,7 +8353,7 @@ export function createActiveSessionReconciler(deps = {}) {
       }
       const block = toolBlockFor(timeline, sid);
       if (block) {
-        const background = block.state?.input?.background === true || block.state?.metadata?.background === true;
+        const background = isBackgroundSubagent(block.state?.input, block.state?.metadata);
         if (!background) return skip(sid);
         backgroundChild = true;
       }

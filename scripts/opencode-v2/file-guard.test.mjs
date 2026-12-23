@@ -141,10 +141,12 @@ describe("the file write guard", () => {
   test("an aborted tool call stops asking", async () => {
     let interrupt;
     const interrupted = new Promise((r) => (interrupt = r));
-    const events = () =>
+    // opencode hands a reader only the types it asked for
+    const events = ({ types } = {}) =>
       (async function* () {
         await interrupted;
-        yield { type: "session.execution.interrupted", data: { sessionID: "ses_x" } };
+        const event = { type: "session.execution.interrupted", data: { sessionID: "ses_x" } };
+        if (!types || types.includes(event.type)) yield event;
       })();
     const p = await plugin(
       () => {
@@ -155,7 +157,9 @@ describe("the file write guard", () => {
     const call = assert.rejects(p.call("edit", { path: "a" }), { message: /couldn't check which project/ });
     await sleep(20);
     interrupt();
+    const from = Date.now();
     await call;
+    assert.ok(Date.now() - from < 5000, "the interrupt ended the wait, not the time limit");
     const asked = p.asked.length;
     await sleep(1200);
     assert.equal(p.asked.length, asked);

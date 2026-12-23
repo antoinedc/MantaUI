@@ -251,7 +251,8 @@ const WIRE = [
           model: { providerID: "p", id: "m", variant: "v" },
           title: "t",
           permissions: [{ action: permissionKeyToV2("bash"), resource: "*", effect: "deny" }],
-          metadata: { k: 1 },
+          // OpenCode 2.6.7 reports an unmarked child's reply into its parent: a child Manta creates carries the quiet mark.
+          metadata: { k: 1, codemodeAgent: { childID: "ses_x", structured: false, kind: "agent" } },
         },
       ],
     ],
@@ -370,9 +371,9 @@ const WIRE = [
   ["deleteSessionRaw", { "DELETE /api/session/ses_a": null }, () => oc.deleteSessionRaw("ses_a"), [["DELETE", "/api/session/ses_a"]]],
   [
     "generateText",
-    { "POST /api/experimental/generate": { data: { text: "ok" } } },
+    { "POST /api/experimental/generate/text": { data: { text: "ok" } } },
     () => oc.generateText({ instruction: "name it", model: { providerID: "p", modelID: "m" } }),
-    [["POST", "/api/experimental/generate", {}, { prompt: "name it", model: { providerID: "p", id: "m" } }]],
+    [["POST", "/api/experimental/generate/text", {}, { prompt: "name it", model: { providerID: "p", id: "m" } }]],
   ],
   [
     "generateInSession (auto-handoff)",

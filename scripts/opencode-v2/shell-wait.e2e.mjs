@@ -76,7 +76,7 @@ try {
   // ---- the limit still applies to a command moved to the background ----
   console.log("  … waiting out a 301 s limit");
   started = await start("limit", true, { command: "sleep 900; echo NEVER-$((1+1))", timeout: 301_000 });
-  const killed = await until((r) => r.text.includes("Command exceeded timeout of 301000 ms"), 360_000);
+  const killed = await until((r) => r.text.includes("Command timed out after 301 seconds"), 360_000);
   check("led: a command moved to the background is still ended by the limit it asked for", killed && killed.at - started >= 300_000 && !killed.text.includes("NEVER-2"), killed ? `${killed.at - started} ms` : "still running after 360 s");
 } finally {
   await sb.stop().catch(() => {});

@@ -11,6 +11,7 @@ import {
   parseSseFrame,
   createSseFramer,
   createSession,
+  quietChildSession,
   sendPrompt,
   setPromptOrigins,
   setRequestObserver,
@@ -2381,21 +2382,22 @@ test("listModels returns [] when nothing is connected and on a transport throw",
 // one-shot text (auto-rename / constraint extraction)
 // ---------------------------------------------------------------------------
 
-test("generateSessionTitle uses POST /api/experimental/generate on the GIVEN model — no session is created", async () => {
+test("generateSessionTitle uses POST /api/experimental/generate/text on the GIVEN model — no session is created", async () => {
+  // OpenCode 2.6.7 moved the route to /generate/text (protocol/groups/generate.ts); the client calls the new one.
   const calls = await withV2(
-    { ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "Fix login bug" } } },
+    { ...PROVIDER_ROUTES(), "POST /api/experimental/generate/text": { data: { text: "Fix login bug" } } },
     async () => {
       assert.equal(await generateSessionTitle({ directory: "/w", instruction: "title this", model: { providerID: "google", modelID: "gemini-flash" } }), "Fix login bug");
     },
   );
-  const gen = only(calls, "POST", "/api/experimental/generate")[0];
+  const gen = only(calls, "POST", "/api/experimental/generate/text")[0];
   assert.equal(gen.body.prompt, "title this");
   assert.deepEqual(gen.body.model, { providerID: "google", id: "gemini-flash" });
   assert.equal(calls.some((c) => c.path === "/api/session"), false);
   assert.equal("format" in gen.body, false, "never a structured-output field");
 });
 
-// Root cause of "project summaries never get written": POST /api/experimental/generate calls the model client directly, so the
+// Root cause of "project summaries never get written": POST /api/experimental/generate/text calls the model client directly, so the
 // manta-claude-max plugin's http.request hook (seat routing + Claude Code identity) never sees it and OpenCode signs with its OWN
 // stored Anthropic credential — which on a seat box is revoked ("OAuth access token has been revoked"). A session-scoped generate
 // goes through the same hooks as a chat turn, so an Anthropic one-shot runs on a hidden, tool-less, empty session.
@@ -2410,7 +2412,7 @@ test("generateTextStrict on an Anthropic model runs through a hidden tool-less s
       assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }), "pong");
     },
   );
-  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0, "the session-less endpoint bypasses the plugin's hooks");
+  assert.equal(only(calls, "POST", "/api/experimental/generate/text").length, 0, "the session-less endpoint bypasses the plugin's hooks");
   const create = only(calls, "POST", "/api/session")[0].body;
   assert.deepEqual(create.model, { providerID: "anthropic", id: "claude-haiku-4-5" });
   assert.equal(create.metadata?.manta?.internal, true, "marked internal so no job / window adopts it");
@@ -2430,7 +2432,7 @@ test("generateTextStrict on an OpenAI model goes through the hidden session too 
       assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "openai", modelID: "gpt-5-mini" } }), "pong");
     },
   );
-  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+  assert.equal(only(calls, "POST", "/api/experimental/generate/text").length, 0);
   assert.deepEqual(only(calls, "POST", "/api/session")[0].body.model, { providerID: "openai", id: "gpt-5-mini" });
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_oa/generate", "DELETE /api/session/ses_oa"]);
 });
@@ -2457,19 +2459,19 @@ test("generateTextStrict via a session: a session that cannot be created is a re
 });
 
 test("generateText without a model makes NO request and returns '' — opencode never chooses", async () => {
-  const calls = await withV2({ ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "x" } } }, async () => {
+  const calls = await withV2({ ...PROVIDER_ROUTES(), "POST /api/experimental/generate/text": { data: { text: "x" } } }, async () => {
     assert.equal(await generateText({ instruction: "x" }), "");
     assert.equal(await generateText({ instruction: "x", model: null }), "");
     assert.equal(await generateSessionTitle({ directory: "/w", instruction: "x" }), "");
   });
-  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+  assert.equal(only(calls, "POST", "/api/experimental/generate/text").length, 0);
 });
 
 test("generateText returns '' on any failure; an explicit model is used as given; runThrowawayAgent delegates its model", async () => {
-  await withV2({ "POST /api/experimental/generate": () => new Response("x", { status: 503 }) }, async () => {
+  await withV2({ "POST /api/experimental/generate/text": () => new Response("x", { status: 503 }) }, async () => {
     assert.equal(await generateText({ instruction: "x", model: { providerID: "p", id: "m" } }), "");
   });
-  const calls = await withV2({ "POST /api/experimental/generate": { data: { text: "ok" } } }, async () => {
+  const calls = await withV2({ "POST /api/experimental/generate/text": { data: { text: "ok" } } }, async () => {
     assert.equal(await generateText({ instruction: "x", model: { providerID: "p", modelID: "m" } }), "ok");
     assert.equal(await runThrowawayAgent({ directory: "/w", instruction: "y", agent: "title", model: { providerID: "p", modelID: "m" } }), "ok");
   });
@@ -2478,11 +2480,11 @@ test("generateText returns '' on any failure; an explicit model is used as given
 });
 
 test("generateTextStrict throws with the HTTP status instead of returning '', and refuses a call with no model", async () => {
-  await withV2({ "POST /api/experimental/generate": () => new Response("slow down", { status: 429 }) }, async () => {
+  await withV2({ "POST /api/experimental/generate/text": () => new Response("slow down", { status: 429 }) }, async () => {
     await assert.rejects(() => generateTextStrict({ instruction: "x", model: { providerID: "p", modelID: "m" } }), (e) => e.status === 429);
   });
   await assert.rejects(() => generateTextStrict({ instruction: "x" }), (e) => e.status === 400);
-  await withV2({ "POST /api/experimental/generate": { data: { text: "fine" } } }, async () => {
+  await withV2({ "POST /api/experimental/generate/text": { data: { text: "fine" } } }, async () => {
     assert.equal(await generateTextStrict({ instruction: "x", model: { providerID: "p", modelID: "m" } }), "fine");
   });
 });
@@ -3455,7 +3457,10 @@ test("claudeCliStatus prefers ~/.local/bin/claude over /usr/local/bin/claude", (
 
 test("createSession sends a client-minted id, parentID, agent, model and a V2 ruleset verbatim", async () => {
   const rules = [{ action: "*", resource: "*", effect: "deny" }, { action: "shell", resource: "git *", effect: "allow" }];
-  const calls = await withV2({ "POST /api/session": ({ body }) => ({ data: SESSION({ id: body.id, location: { directory: "/repo" } }) }) }, async () => {
+  const calls = await withV2({
+    "GET /api/session/ses_parent": { data: SESSION({ id: "ses_parent", metadata: { manta: { tracker: "p" } } }) },
+    "POST /api/session": ({ body }) => ({ data: SESSION({ id: body.id, location: { directory: "/repo" } }) }),
+  }, async () => {
     const s = await createSession({
       directory: "/repo",
       id: "ses_mine",
@@ -3467,7 +3472,10 @@ test("createSession sends a client-minted id, parentID, agent, model and a V2 ru
     });
     assert.equal(s.id, "ses_mine");
   });
-  assert.deepEqual(calls[0].body, {
+  // OpenCode 2.6.7 reports every unmarked child's reply into its parent: a child Manta creates carries the quiet mark beside what it
+  // would have inherited from its parent.
+  assert.deepEqual(calls[1].body, {
+    metadata: { manta: { tracker: "p" }, codemodeAgent: { childID: "ses_mine", structured: false, kind: "agent" } },
     location: { directory: "/repo" },
     id: "ses_mine",
     parentID: "ses_parent",
@@ -3490,7 +3498,7 @@ test("createSession: an empty V2 ruleset sends no permissions; the Manta-spelled
 });
 
 test("createSession / runCommand carry err.status so a definite 4xx is told from an unknown outcome", async () => {
-  await withV2({ "POST /api/session": () => new Response("bad", { status: 400 }) }, async () => {
+  await withV2({ "GET /api/session/ses_p": { data: SESSION({ id: "ses_p" }) }, "POST /api/session": () => new Response("bad", { status: 400 }) }, async () => {
     await assert.rejects(createSession({ directory: "/repo", id: "ses_x", parentID: "ses_p" }), (e) => e.status === 400);
   });
 });
@@ -3622,4 +3630,55 @@ test("sessionUsage sums what the assistant messages recorded (tokens by kind, op
     { input: 110, output: 22, reasoning: 5, cacheRead: 1000, cacheWrite: 50, usd: 0.012 },
   );
   assert.deepEqual(sessionUsage([{ info: { role: "assistant", tokens: { input: 1, output: 1 }, cost: 0 } }]), { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test("a child with its own metadata keeps it and is marked quiet; a root session is not; a child without an id gets one for the mark", async () => {
+  const calls = await withV2({ "GET /api/session/ses_p": { data: SESSION({ id: "ses_p" }) }, "POST /api/session": { data: SESSION() } }, async () => {
+    await createSession({ directory: "/repo", id: "ses_c", parentID: "ses_p", metadata: { manta: { shellCap: "on" } } });
+    await createSession({ directory: "/repo" });
+    await createSession({ directory: "/repo", parentID: "ses_p" });
+  });
+  const posts = calls.filter((c) => c.method === "POST");
+  assert.deepEqual(posts[0].body.metadata, { manta: { shellCap: "on" }, codemodeAgent: { childID: "ses_c", structured: false, kind: "agent" } });
+  assert.equal("metadata" in posts[1].body, false);
+  assert.equal(posts[2].body.metadata.codemodeAgent.childID, posts[2].body.id);
+});
+
+test("quietChildSession marks an unmarked child, keeping its metadata; skips a root, a marked and a deleted one", async () => {
+  const child = (over) => ({ data: SESSION({ parentID: "ses_p", ...over }) });
+  const results = [];
+  const calls = await withV2({
+    "GET /api/session/ses_old": child({ id: "ses_old", metadata: { manta: { routineId: "r" } } }),
+    "GET /api/session/ses_done": child({ id: "ses_done", metadata: { codemodeAgent: { childID: "ses_done" } } }),
+    "GET /api/session/ses_root": { data: SESSION({ id: "ses_root" }) },
+    "GET /api/session/ses_gone": () => new Response("{}", { status: 404 }),
+    "PATCH /api/session/ses_old": () => new Response(null, { status: 204 }),
+  }, async () => {
+    for (const id of ["ses_old", "ses_done", "ses_root", "ses_gone"]) results.push(await quietChildSession(id));
+  });
+  assert.deepEqual(results, ["marked", "skipped", "skipped", "skipped"]);
+  const patches = calls.filter((c) => c.method === "PATCH");
+  assert.deepEqual(patches.map((c) => c.body), [{ metadata: { manta: { routineId: "r" }, codemodeAgent: { childID: "ses_old", structured: false, kind: "agent" } } }]);
+});
+
+// OpenCode 2.6.7 reads the quiet mark as a script worker's: another OpenCode service opening the history mid-turn rewrites it to `closed`,
+// and every later message is refused. A task is marked again before it is sent to; nothing else that was closed is reopened.
+test("a message to a task OpenCode closed marks it quiet again and is sent; another closed session stays refused", async () => {
+  const mark = (childID, extra) => ({ codemodeAgent: { childID, structured: false, ...extra } });
+  const refusal = () => new Response('{"message":"Session is closed and read-only"}', { status: 409 });
+  let reopened = false;
+  const calls = await withV2({
+    "GET /api/session/ses_task": { data: SESSION({ id: "ses_task", parentID: "ses_p", metadata: { manta: { routineId: "r" }, ...mark("ses_task", { closed: true }) } }) },
+    "GET /api/session/ses_script": { data: SESSION({ id: "ses_script", parentID: "ses_p", metadata: mark("ses_script", { closed: true }) }) },
+    "PATCH /api/session/ses_task": () => ((reopened = true), new Response(null, { status: 204 })),
+    "POST /api/session/ses_task/prompt": () => (reopened ? new Response("{}", { status: 200, headers: { "content-type": "application/json" } }) : refusal()),
+    "POST /api/session/ses_script/prompt": refusal,
+  }, async () => {
+    await sendPrompt({ sessionId: "ses_task", text: "carry on", delivery: "steer" });
+    await assert.rejects(sendPrompt({ sessionId: "ses_script", text: "carry on", delivery: "steer" }), { status: 409 });
+  });
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH").map((c) => c.body), [{ metadata: { manta: { routineId: "r" }, codemodeAgent: { childID: "ses_task", structured: false, kind: "agent" } } }]);
+  const sent = calls.filter((c) => c.method === "POST" && c.path.endsWith("ses_task/prompt"));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].body.id, sent[0].body.id);
 });

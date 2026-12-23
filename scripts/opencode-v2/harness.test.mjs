@@ -16,7 +16,7 @@ import { startFakeMantaServer } from "./fake-manta-server.mjs";
 
 describe("version pin", () => {
   test("is the spec'd opencode V2 release", () => {
-    assert.equal(OPENCODE_V2_VERSION, "2.0.30");
+    assert.equal(OPENCODE_V2_VERSION, "2.6.7");
   });
 });
 

@@ -112,6 +112,8 @@ function serialise(frames) {
 }
 
 for (const name of corpus) {
+// The corpus is opencode 2.0.30's, read as the pinned 2.6.7 means it: in 04-task-subagent the frame of a still-running subagent says
+// `background: true`, because 2.6.7 starts every subagent in the background and takes no input saying so (tool/plugin/subagent.ts).
   test(`golden: ${name}`, async () => {
     const frames = await replay(readEvents(name));
     const goldenPath = join(DIR, `${name}.frames.json`);

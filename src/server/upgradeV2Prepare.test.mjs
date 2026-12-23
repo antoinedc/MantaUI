@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,6 +22,7 @@ import {
   newPassword,
   parseMajor,
   prepareOpencodeV2,
+  resolveV1DbPath,
   restoreV1Assets,
   retireV1Assets,
 } from "./upgradeV2Prepare.mjs";
@@ -186,6 +187,25 @@ describe("mergeV2Config", () => {
     assert.equal(b.permission, "allow");
     assert.deepEqual(b.instructions, ["docs/x.md", "CLAUDE.md"]);
   });
+  test("a task still can't start helpers of its own (2.6.7 raised the default nesting from 1 to 2), unless the user chose otherwise", () => {
+    assert.equal(JSON.parse(mergeV2Config("").text).experimental.subagent_depth, 1);
+    const own = mergeV2Config('{"experimental":{"mcp_timeout":5}}');
+    assert.equal(JSON.parse(own.text).experimental.subagent_depth, 1);
+    assert.equal(mergeV2Config(own.text).changed, false);
+    assert.equal(JSON.parse(mergeV2Config('{"experimental":{"subagent_depth":3}}').text).experimental.subagent_depth, 3);
+  });
+  test("OpenCode 2.6.7 keeps writing replies where Manta (and 2.0.30) read them, unless the user chose otherwise", () => {
+    assert.equal(JSON.parse(mergeV2Config("").text).experimental.part_rows, false);
+    const own = mergeV2Config('{"experimental":{"mcp_timeout":5}}');
+    assert.deepEqual(JSON.parse(own.text).experimental, { mcp_timeout: 5, part_rows: false, subagent_depth: 1 });
+    assert.equal(mergeV2Config(own.text).changed, false);
+    assert.equal(JSON.parse(mergeV2Config('{"experimental":{"part_rows":true}}').text).experimental.part_rows, true);
+  });
+  test("undo copies are turned off, unless the user's config says something about them", () => {
+    assert.equal(JSON.parse(mergeV2Config("").text).snapshots, false);
+    assert.equal(JSON.parse(mergeV2Config('{"snapshots":true}').text).snapshots, true);
+    assert.equal("snapshots" in JSON.parse(mergeV2Config('{"snapshot":true}').text), false);
+  });
   test("empty input → a fresh config; garbage is reported corrupt and left alone", () => {
     assert.equal(JSON.parse(mergeV2Config("").text).permission.external_directory, "ask");
     const bad = mergeV2Config("{ not json");
@@ -290,9 +310,11 @@ describe("prepareOpencodeV2 (the whole decision)", () => {
   }
   // The service controller is faked: what it was told is the assertion (its own behaviour is
   // covered in upgradeV2Service.test.mjs).
-  const run = (b) => {
+  const run = (b, over = {}) => {
     b.configured = [];
     return prepareOpencodeV2({
+      freeSpace: async () => 100 * 1024 ** 3,
+      ...over,
       mantaHome: b.mantaHome, home: b.home, env: b.env, exec: b.exec,
       service: { configure: async (variant, args) => (b.configured.push([variant, args?.db ?? null]), true) },
     });
@@ -363,6 +385,47 @@ describe("prepareOpencodeV2 (the whole decision)", () => {
     assert.ok(existsSync(join(b.cfg, "tools", "schedule.ts")));
     assert.ok(!existsSync(join(b.cfg, "plugins")) || readdirSync(join(b.cfg, "plugins")).length === 0);
     assert.deepEqual(b.configured, [], "service untouched");
+  });
+
+  test("a newer OpenCode replacing an older one keeps the old binary; a second run doesn't overwrite it with the new one", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const b = box({ v1Bin: false, state: { state: "completed", mode: "in-place" } });
+    writeFileSync(join(b.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    await run(b);
+    await run(b);
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode"), "utf8"), "V2-BINARY");
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode-previous"), "utf8"), "OLDER-V2");
+  });
+
+  test("too little free disk for the upgrade: refused with the sizes, and OpenCode's binary, plugins and config are left as they were", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const b = box({ v1Bin: false, state: { state: "completed", mode: "in-place" } });
+    writeFileSync(join(b.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    const config = readFileSync(join(b.cfg, "opencode.jsonc"), "utf8");
+    await assert.rejects(run(b, { freeSpace: async () => 0.5 * 1024 ** 3 }), /was not upgraded: .*has 0\.5 GB free and the upgrade needs 1\.0 GB.*free up space, then update again/);
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode"), "utf8"), "OLDER-V2");
+    assert.ok(!existsSync(join(b.cfg, "plugins", "manta")));
+    assert.equal(readFileSync(join(b.cfg, "opencode.jsonc"), "utf8"), config);
+    assert.deepEqual(b.configured, []);
+  });
+
+  test("no history file, or an unchanged binary: no room is asked for", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const full = { freeSpace: async () => 0 };
+    const noDb = box({ v1Bin: false, db: false });
+    writeFileSync(join(noDb.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    await run(noDb, full);
+    await run(noDb, full); // same binary now
+    assert.equal(readFileSync(join(noDb.home, ".opencode", "bin", "opencode"), "utf8"), "V2-BINARY");
+  });
+
+  test("about 1 GB free is enough, whatever the size of the history", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const b = box({ v1Bin: false, state: { state: "completed", mode: "in-place" } });
+    writeFileSync(join(b.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    truncateSync(resolveV1DbPath({ env: b.env, home: b.home }), 20 * 1024 ** 3); // sparse
+    await run(b, { freeSpace: async () => 1024 ** 3 });
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode"), "utf8"), "V2-BINARY");
   });
 
   test("a completed migration is final: later runs only refresh binary/plugins and retire leftovers", async () => {

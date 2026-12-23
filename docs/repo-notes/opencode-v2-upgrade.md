@@ -157,3 +157,23 @@ injected I/O (`upgradeV2.test.mjs`); real runs use the sandbox harness
 control stubbed. Never point a test at `:4096` / `~/.config/opencode` /
 `~/.local/share/opencode`.
 
+
+## 2.0.30 → 2.6.7 (what a box depends on)
+
+- The config Manta merges (`upgradeV2Prepare.mjs` `mergeV2Config`) sets `experimental.part_rows: false`: without it replies go to a new
+  `session_part` table that neither Manta's history readers nor 2.0.30 read. A project config with its own `experimental` block and no
+  `part_rows` turns it back on for that project. Recheck it at the next version bump (`scripts/opencode-v2/db-readers.e2e.mjs`).
+- Every child session reports into its parent since 2.6.x: a child Manta creates carries the quiet mark (`opencode.mjs` `createSession`,
+  `quietChildren.mjs` for older ones; `child-report.e2e.mjs`).
+- OpenCode takes that mark for a script worker's: another service opening the history mid-turn closes the session (409). A message to a task
+  marks it again first (`opencode.mjs` `reopenClosedTask`; `resume-across-upgrade.e2e.mjs … --other-service`).
+- The merged config sets `experimental.subagent_depth: 1` (2.6.7's default is 2): a task starts no subagent of its own. A task is done only
+  when its commands are (`task-finishes-once.e2e.mjs`).
+- A newer binary replacing an older one needs 1 GB free (`assertRoomToUpgrade`) and keeps the old one as `~/.opencode/bin/opencode-previous`.
+  `upgrade-measure.mjs` measures a migration and tries the old binary on the migrated file (run it on a throwaway VM).
+  A refused (or otherwise failed) preparation leaves `~/.manta/opencode-prepare-unfinished`: the next `self-update.sh` run finishes it and
+  restarts both services instead of reporting "already at".
+- 2.6.7 writes no `recent` on a compaction record and 2.0.30 cannot open a chat without it. `self-update.sh` fills it just before every
+  OpenCode restart (`compactionRecent.mjs`, read before the release swap so a rollback to a release without it still runs it). After a
+  rollback the older OpenCode no longer sends the messages kept at compaction to the model (the chat still shows them), and earlier
+  thinking is sent as plain text, without its signature.

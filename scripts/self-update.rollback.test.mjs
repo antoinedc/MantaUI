@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REAL_SCRIPT = join(HERE, "self-update.sh");
@@ -425,4 +426,84 @@ describe("packaged box: the new release's Node", () => {
     assert.equal(readFileSync(ran, "utf8").split("\n")[0], join(b.mantaHome, "runtime.new", "node", "bin", "node"));
     assert.equal(existsSync(join(b.mantaHome, "runtime.new")), false);
   });
+});
+
+// -------------------------------------------------- refused update, then retry
+
+/** Publish 1.0.0 with the REAL OpenCode preparation and a pinned "2.6.7" binary, onto a box whose OpenCode says 2.0.30. */
+function withNewerOpencode(b) {
+  const fakeOpencode = (v) => `#!/bin/sh\necho "opencode v${v}"\n`;
+  const stage = join(b.host, "stage", "manta-1.0.0");
+  const put = (rel, text, mode) => {
+    mkdirSync(dirname(join(stage, rel)), { recursive: true });
+    writeFileSync(join(stage, rel), text, { mode });
+  };
+  for (const rel of ["src/server/upgradeV2Prepare.mjs", "src/server/upgradeV2Service.mjs", "src/shared/paths.mjs"]) {
+    put(rel, readFileSync(join(HERE, "..", rel), "utf8"));
+  }
+  symlinkSync(join(HERE, "..", "node_modules", "jsonc-parser"), join(stage, "node_modules", "jsonc-parser"));
+  const bin = fakeOpencode("2.6.7");
+  put("vendor/opencode/opencode", bin, 0o755);
+  put("vendor/opencode/opencode.sha256", `${createHash("sha256").update(bin).digest("hex")}  opencode\n`);
+  const releaseJson = JSON.parse(readFileSync(join(stage, "RELEASE.json"), "utf8"));
+  writeFileSync(join(stage, "RELEASE.json"), JSON.stringify({ ...releaseJson, includes: [...releaseJson.includes, "vendor"] }));
+  const rel = join(b.host, "releases");
+  const tgz = `manta-1.0.0-${ARCH_KEY.replace("_", "-")}.tar.gz`;
+  execFileSync("tar", ["-czf", join(rel, tgz), "-C", join(b.host, "stage"), "manta-1.0.0"]);
+  const digest = createHash("sha256").update(readFileSync(join(rel, tgz))).digest("hex");
+  writeFileSync(join(rel, "manta-latest.txt"), `version=1.0.0\ngit_sha=${SHA_NEW}\nfile_${ARCH_KEY}=${tgz}\nsha256_${ARCH_KEY}=${digest}\n`);
+  const installed = join(b.sb.home, ".opencode", "bin", "opencode");
+  mkdirSync(dirname(installed), { recursive: true });
+  writeFileSync(installed, fakeOpencode("2.0.30"), { mode: 0o755 });
+  mkdirSync(join(b.sb.state, ".manta"), { recursive: true });
+  writeFileSync(join(b.sb.state, ".manta", "v2-migration.json"), JSON.stringify({ version: 1, state: "completed", mode: "in-place" }));
+  return { opencode: () => execFileSync(installed, { encoding: "utf8" }).trim(), installed };
+}
+
+// /proc has no free space at all, which is how the first run gets a full disk.
+test("refused for lack of disk, then run again: the update is finished and both services restart", { skip: process.platform !== "linux" }, () => {
+  const b = packagedBox();
+  const oc = withNewerOpencode(b);
+  const restarts = () => readFileSync(b.sb.calls, "utf8").split("\n").filter((l) => l.includes("restart")).join("\n");
+
+  writeFileSync(b.sb.calls, "");
+  const refused = run(b.sb, b.mantaHome, [], { ...b.env, MANTA_OPENCODE_DB: "/proc/version" });
+  assert.notEqual(refused.code, 0, refused.log);
+  assert.match(refused.log, /OpenCode was not upgraded/);
+  assert.equal(oc.opencode(), "opencode v2.0.30");
+  assert.equal(restarts(), "");
+
+  const retry = run(b.sb, b.mantaHome, [], b.env);
+  assert.equal(retry.code, 0, retry.log);
+  assert.equal(oc.opencode(), "opencode v2.6.7");
+  assert.match(restarts(), /restart opencode-serve[\s\S]*restart manta-server/);
+  assert.doesNotMatch(readFileSync(b.sb.calls, "utf8"), /npm /, "the dependencies of the release already on disk are left alone");
+
+  writeFileSync(b.sb.calls, "");
+  const again = run(b.sb, b.mantaHome, [], b.env);
+  assert.match(again.log, /already at 1\.0\.0/);
+  assert.equal(restarts(), "", "finished once, not on every later run");
+});
+
+test("rolling back to a release without the fix still fills `recent` on compaction records before OpenCode restarts", () => {
+  const b = packagedBox();
+  for (const rel of ["src/server/compactionRecent.mjs", "src/server/upgradeV2Prepare.mjs", "src/server/upgradeV2Service.mjs", "src/shared/paths.mjs"]) {
+    mkdirSync(dirname(join(b.mantaHome, rel)), { recursive: true });
+    copyFileSync(join(HERE, "..", rel), join(b.mantaHome, rel));
+  }
+  mkdirSync(join(b.mantaHome, "node_modules"), { recursive: true });
+  symlinkSync(join(HERE, "..", "node_modules", "jsonc-parser"), join(b.mantaHome, "node_modules", "jsonc-parser"));
+  writeFileSync(join(b.mantaHome, "RELEASE.json"), JSON.stringify({ name: "manta", version: "1.0.0", git_sha: SHA_NEW, includes: ["src", "node_modules"] }));
+  const history = join(b.sb.root, "history.db");
+  const db = new DatabaseSync(history);
+  db.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT)");
+  db.exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'compaction', '{"summary":"s"}')`);
+
+  const r = run(b.sb, b.mantaHome, ["--to", SHA_OLD, "--version", "0.9.0"], { ...b.env, MANTA_OPENCODE_DB: history });
+
+  assert.equal(r.code, 0, r.log);
+  assert.equal(existsSync(join(b.mantaHome, "src", "server", "compactionRecent.mjs")), false, "the old release is installed");
+  assert.deepEqual(JSON.parse(db.prepare("SELECT data FROM session_message").get().data), { summary: "s", recent: "" });
+  db.close();
+  assert.match(readFileSync(b.sb.calls, "utf8"), /restart opencode-serve/);
 });

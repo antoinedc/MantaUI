@@ -146,6 +146,14 @@ export function contentText(content) {
 
 const SUBAGENT_WRAP = /^\s*<subagent\b[^>]*>\n?([\s\S]*?)\n?<\/subagent>\s*$/;
 
+/**
+ * Whether a `subagent` call runs in the background: it was asked to (`input.background`, OpenCode 2.0.30), or its result says the child is
+ * still running (`metadata.status`; OpenCode 2.6.7 starts EVERY subagent in the background and takes no `background` input).
+ */
+export function isBackgroundSubagent(input, metadata) {
+  return input?.background === true || metadata?.background === true || metadata?.status === "running";
+}
+
 /** The text a tool part shows as its output (a subagent's `<subagent>` wrapper is unwrapped). */
 export function toolOutputText(v2Name, content) {
   const text = contentText(content);
@@ -160,7 +168,7 @@ export function toolOutputText(v2Name, content) {
 export function normalizeToolMetadata(v2Name, metadata, input) {
   const md = metadata && typeof metadata === "object" ? { ...metadata } : {};
   if (typeof md.sessionID === "string" && md.sessionId === undefined) md.sessionId = md.sessionID;
-  if (v2Name === "subagent" && md.background === undefined && input && input.background === true) md.background = true;
+  if (v2Name === "subagent" && md.background === undefined && isBackgroundSubagent(input, md)) md.background = true;
   const files = Array.isArray(md.files) ? md.files : null;
   if (files && files.length > 0 && md.diff === undefined) {
     const patches = files.map((f) => f?.patch).filter((p) => typeof p === "string");
@@ -324,7 +332,8 @@ function mapUser(m, { sessionID }) {
  * A background child's result, posted into its parent as a `synthetic` record
  * (metadata.source "subagent"; opencode posts it for V2-native background
  * commands and `task` subagents, Manta posts it for runs it wrapped). The text
- * is `<subagent sessionID="…" state="…" description="…">\n…\n</subagent>` —
+ * is `<background-result kind="subagent" sessionID="…" state="…" description="…">\n…\n</background-result>`
+ * from OpenCode 2.6.7, and `<subagent sessionID="…" state="…" description="…">\n…\n</subagent>` from 2.0.30 and Manta.
  * V2 does NOT entity-encode either the attributes or the body (recorded: a
  * body containing `</subagent>` and a description containing `<`/`>`/`"` come
  * back raw), so the envelope is peeled by exact prefix/suffix, never by
@@ -332,8 +341,10 @@ function mapUser(m, { sessionID }) {
  */
 export function backgroundResultText(raw, { childID, state, description }) {
   const text = typeof raw === "string" ? raw : "";
-  if (!text.startsWith("<subagent")) return text;
-  const attrs = (d) => `<subagent sessionID="${childID}" state="${state}"${d === undefined ? "" : ` description="${d}"`}>`;
+  const tag = text.startsWith('<background-result kind="subagent"') ? "background-result" : text.startsWith("<subagent") ? "subagent" : null;
+  if (!tag) return text;
+  const head = tag === "background-result" ? '<background-result kind="subagent"' : "<subagent";
+  const attrs = (d) => `${head} sessionID="${childID}" state="${state}"${d === undefined ? "" : ` description="${d}"`}>`;
   const candidates = [];
   if (childID && state) {
     if (typeof description === "string") candidates.push(attrs(description));
@@ -343,12 +354,13 @@ export function backgroundResultText(raw, { childID, state, description }) {
   if (open === undefined) {
     // Metadata missing: the envelope's own attributes (description is the one
     // unescaped free-text attribute, so it ends at the first `">`).
-    const m = text.match(/^<subagent\s+sessionID="[^"]*"\s+state="[^"]*"(?:\s+description="[\s\S]*?")?>/);
+    const m = text.match(new RegExp(`^${head}\\s+sessionID="[^"]*"\\s+state="[^"]*"(?:\\s+description="[\\s\\S]*?")?>`));
     if (!m) return text;
     open = m[0];
   }
   let inner = text.slice(open.length);
-  if (inner.endsWith("</subagent>")) inner = inner.slice(0, -"</subagent>".length);
+  const close = `</${tag}>`;
+  if (inner.endsWith(close)) inner = inner.slice(0, -close.length);
   else return text;
   if (inner.startsWith("\n")) inner = inner.slice(1);
   if (inner.endsWith("\n")) inner = inner.slice(0, -1);
@@ -721,7 +733,7 @@ export function createLifecycleAdapter() {
           const known = tools.get(d.id) ?? {};
           return [
             toolPart(sid, d, "running", {
-              metadata: { sessionId: md.sessionID, background: known.input?.background === true },
+              metadata: { sessionId: md.sessionID, background: isBackgroundSubagent(known.input, md) },
             }),
           ];
         }

@@ -16,6 +16,9 @@ const pluginDef = (await imp("index.mjs")).default;
 const user = (text, id = "msg_r1") => ({ id, role: "user", content: [{ type: "text", text }] });
 const SHELL = '<shell id="sh_1" state="completed" command="sleep 1">\nok\n</shell>';
 const TASK = '<subagent sessionID="ses_c" state="completed" description="d">\nok\n</subagent>';
+// What OpenCode 2.6.7 sends for the same results (its session/background-result.ts).
+const SHELL_267 = '<background-result kind="shell" id="sh_1" state="completed" command="sleep 1">\nok\n</background-result>';
+const TASK_267 = '<background-result kind="subagent" sessionID="ses_c" state="completed" description="d">\nok\n</background-result>';
 const request = (...messages) => ({ sessionID: "ses_old", system: [], messages, tools: {} });
 
 /** A guard over a fake box that answers `answers` in turn (the last one repeats): a verdict, "down", or an HTTP status. The clock only moves when the guard sleeps. */
@@ -42,7 +45,7 @@ function guard(...answers) {
 
 describe("which requests are asked about", () => {
   test("only a request answering a background result (shell or task), naming the session and that message", async () => {
-    for (const text of [SHELL, TASK]) {
+    for (const text of [SHELL, TASK, SHELL_267, TASK_267]) {
       const { g, asked } = guard("run");
       await g.onContext(request(user("go", "msg_u"), user(text)));
       assert.equal(asked.length, 1);

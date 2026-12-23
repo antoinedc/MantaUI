@@ -61,7 +61,7 @@
     "@headless-tree/core": "^1.8.0",
     "@headless-tree/react": "^1.8.0",
     "@lezer/highlight": "^1.2.5",
-    "@opencode/client": "2.0.30",
+    "@opencode/client": "2.6.7",
     "@secretlint/core": "14.0.1",
     "@uiw/react-codemirror": "^4.25.12",
     "ajv": "8.20.0",

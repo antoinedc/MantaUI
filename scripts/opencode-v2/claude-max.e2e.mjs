@@ -235,8 +235,14 @@ try {
 
   // ================================================================ 1. loads
   console.log("\n[1] plugins load; provider usable with NO API key");
-  const models = (await call("GET", "/api/model")).data ?? [];
-  const anth = models.filter((m) => m.providerID === "anthropic");
+  // OpenCode 2.6.7 answers before its plugins have loaded, with nothing in the list; 2.0.30 kept the request waiting
+  const once = async (path, ready) => {
+    for (const until = Date.now() + 30_000; ; await new Promise((r) => setTimeout(r, 250))) {
+      const data = (await call("GET", path)).data ?? [];
+      if (ready(data) || Date.now() > until) return data;
+    }
+  };
+  const anth = (await once("/api/model", (l) => l.some((m) => m.providerID === "anthropic"))).filter((m) => m.providerID === "anthropic");
   check(
     "anthropic models are selectable with no ANTHROPIC_API_KEY (ctx.provider.transform, no config apiKey sentinel)",
     anth.length > 0 && !process.env.ANTHROPIC_API_KEY && anth.some((m) => m.id === HAIKU) && anth.some((m) => m.id === OPUS),
@@ -247,7 +253,7 @@ try {
   console.log("\n[2] Haiku turn on the subscription");
   const sHaiku = await newSession(sb, { providerID: "anthropic", id: HAIKU });
   // plugin instances load per location, lazily — list once a session exists there
-  const plugs = (await call("GET", `/api/plugin?location[directory]=${encodeURIComponent(sb.projectDir)}`)).data ?? [];
+  const plugs = await once(`/api/plugin?location[directory]=${encodeURIComponent(sb.projectDir)}`, (l) => l.some((p) => p.id === "manta.optimizer" && p.state?.status === "active"));
   const byId = (id) => plugs.find((p) => p.id === id);
   check("manta.claude-max is loaded and active", byId("manta.claude-max")?.state?.status === "active", j(plugs.filter((p) => !String(p.id).startsWith("opencode."))));
   check("manta.optimizer is loaded and active", byId("manta.optimizer")?.state?.status === "active", j(plugs.filter((p) => !String(p.id).startsWith("opencode."))));

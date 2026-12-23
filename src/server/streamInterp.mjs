@@ -60,8 +60,7 @@ import {
   questionFromForm,
   toolNameFromV2,
   toolOutputText,
-  toolTitle,
-} from "../shared/opencodeV2.mjs";
+  toolTitle, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { activityTarget, activityTimeoutMs } from "./jobLiveness.mjs";
 import { createRunLedger } from "./runLedger.mjs";
@@ -644,7 +643,7 @@ export function createStreamInterpreter({
       state: {
         status,
         input,
-        metadata: { sessionId: tool.childSessionId, background: input.background === true },
+        metadata: { sessionId: tool.childSessionId, background: isBackgroundSubagent(input, tool.metadata) },
         ...(output != null ? { output } : {}),
         title: typeof input.description === "string" ? input.description : undefined,
       },
@@ -675,6 +674,7 @@ export function createStreamInterpreter({
     const tool = ensureTool(sid, st, d);
     if (!tool) return;
     stopShellPoll(tool);
+    if (d.metadata) tool.metadata = d.metadata;
     if (ok) {
       const output = toolOutputText(tool.v2Name, d.content);
       if (output.length > tool.sent && !tool.truncated) emitToolText(sid, tool, output.slice(tool.sent));
@@ -1099,6 +1099,7 @@ export function createStreamInterpreter({
         if (!tool) return;
         emitActivity({ type: "toolProgress", sessionId: sid, callID: tool.callID });
         const md = d.metadata ?? {};
+        tool.metadata = md;
         if (typeof md.shellID === "string") {
           tool.shellID = md.shellID;
           startShellPoll(sid, tool, md.shellID, evt.location?.directory);

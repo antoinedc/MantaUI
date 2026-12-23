@@ -124,6 +124,33 @@ try {
   await evict(folders.loaded);
   await sweep(TOMORROW);
   check("once OpenCode drops the folder, its store goes", !existsSync(made.get(folders.loaded)));
+
+  // ---- undo copies turned off, as Manta's config now does: nothing new is made, and the pass still clears what was made before
+  const { mergeV2Config } = await import("../../src/server/upgradeV2Prepare.mjs");
+  const off = await startSandbox({
+    binary: await ensureBinary({}),
+    config: { snapshots: JSON.parse(mergeV2Config("").text).snapshots, provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { shell: "allow", external_directory: "allow" } },
+    env: { ANTHROPIC_API_KEY: "mock" },
+  });
+  try {
+    const offApi = sandboxApi(off);
+    const offDir = join(off.root, "xdg", "data", "opencode", "snapshot");
+    const work = repo(join(off.root, "dirs", "projects", "work"));
+    const sid = (await offApi("POST", "/api/session", { location: { directory: work }, model: { providerID: "anthropic", id: "claude-haiku-4-5" } })).data.id;
+    await offApi("POST", `/api/session/${sid}/prompt`, { text: "Run exactly this shell command and nothing else: echo changed > file.txt . Then reply with the single word done" });
+    await offApi("POST", `/api/experimental/session/${sid}/wait`);
+    const found = () => (existsSync(offDir) ? readdirSync(offDir).flatMap((p) => readdirSync(join(offDir, p)).map((h) => join(offDir, p, h))) : []);
+    check("undo copies off: a turn that edits a file works and makes no store", readFileSync(join(work, "file.txt"), "utf8") === "changed\n" && found().length === 0, j(found()));
+    // a store left from before the upgrade, of a folder that is gone
+    const old = join(offDir, "old-project", "0123456789abcdef");
+    mkdirSync(old, { recursive: true });
+    execFileSync("git", ["init", "-q", "--bare", old]);
+    execFileSync("git", ["config", "-f", join(old, "config"), "core.worktree", join(off.root, "dirs", "projects", "gone")]);
+    const res = await sweepSnapshotStores({ snapshotDir: offDir, git, loadedDirs: async () => [], activeAreas: async () => [], now: () => Date.now() + TOMORROW });
+    check("undo copies off: a store made before the upgrade still goes once its folder is gone", !existsSync(old) && res.removed === 1, res.line);
+  } finally {
+    await off.stop();
+  }
 } finally {
   await sb?.stop();
   await mock.close();

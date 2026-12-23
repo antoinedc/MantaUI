@@ -28,6 +28,7 @@ import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from 
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { isAgentHomeDir, sessionRole } from "../shared/sessionRail.mjs";
+import { isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { MANTA_WORKSPACE, decideWorkspaceConversation } from "./workspaceConversation.mjs";
 
 export { sessionRole };
@@ -249,7 +250,7 @@ export function taskBlocksOf(assistantRecords) {
       const md = block.state?.metadata;
       const id = md?.sessionID ?? md?.sessionId;
       if (typeof id !== "string" || !id || out.has(id)) continue;
-      out.set(id, block.state?.input?.background === true || md?.background === true ? "bg" : "fg");
+      out.set(id, isBackgroundSubagent(block.state?.input, md) ? "bg" : "fg");
     }
   }
   return out;

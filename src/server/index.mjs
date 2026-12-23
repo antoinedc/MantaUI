@@ -37,6 +37,7 @@ import {
 } from "./optimizer/compaction.mjs";
 import { createConstraintStore, createConstraintExtractor } from "./optimizer/constraints.mjs";
 import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
+import { startQuietChildren } from "./quietChildren.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
 import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
@@ -1859,6 +1860,7 @@ delegateEngine
   .then(() => delegateEngine.reconcileJobsOnBoot())
   .catch((e) => console.warn("[delegate] boot reconciliation failed:", e?.message ?? e));
 onCommandWindowClosed = (w) => delegateEngine.windowClosed(w);
+startQuietChildren({ loadJobs: loadDelegateJobsShared, quiet: (id) => oc.quietChildSession(id) }); // tasks made before OpenCode 2.6.7 must not report twice
 // Boot recovery, in order — each step's failure is logged and the chain goes on:
 //   1. auto-handoff (§5.5): finish or roll back every start a restart interrupted, drain
 //      anything held, prune dead history/links (fences and held admissions were already in

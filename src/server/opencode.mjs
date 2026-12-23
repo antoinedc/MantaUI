@@ -14,7 +14,7 @@
 import { spawn as cpSpawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { readFileSync, existsSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import http from "node:http";
 import { expandTilde, patchPath } from "../shared/paths.mjs";
@@ -444,6 +444,42 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
 // Session CRUD
 // ---------------------------------------------------------------------------
 
+// OpenCode 2.6.7 posts EVERY child session's reply into its parent as a `<background-result kind="subagent">` message, and wakes the parent
+// (its session/execution/subagent-report.ts; 2.0.30 reported only the children its own `subagent` tool started). Manta's child sessions are
+// tasks whose result the box posts itself, so each one carries OpenCode's own "quiet child" mark (its Code Mode agent marker, which names the
+// session it is on: a subagent below that session inherits the metadata but not the mark, and still reports).
+const QUIET_CHILD_KEY = "codemodeAgent";
+const quietChildMark = (sessionId) => ({ childID: sessionId, structured: false, kind: "agent" });
+
+/**
+ * Give an existing Manta child session the quiet mark (tasks made before the upgrade). `marked`, or `skipped` (gone, not a child, already marked).
+ * Throws when it can't be read or written.
+ */
+export async function quietChildSession(sessionId) {
+  const read = await readSession(sessionId);
+  if (read.state === "unknown") throw new Error(`could not read session ${sessionId}`);
+  const s = /** @type {any} */ (read.state === "found" ? read.session : null);
+  if (!s?.parentID || s.metadata?.[QUIET_CHILD_KEY]?.childID === sessionId) return "skipped";
+  await writeQuietMark(s);
+  return "marked";
+}
+
+// 2.6.7 takes a marked session for a script's worker: when another OpenCode service opens the history while a task is mid-turn, it rewrites
+// the mark to `closed` and refuses every later message (409). The metadata write has no such check, so a Manta task (`metadata.manta`) is
+// marked again. Returns false for anything else.
+async function reopenClosedTask(sessionId) {
+  const s = /** @type {any} */ (await readSession(sessionId)).session;
+  const mark = s?.metadata?.[QUIET_CHILD_KEY];
+  if (!s?.metadata?.manta || mark?.childID !== sessionId || !mark.closed) return false;
+  await writeQuietMark(s);
+  console.log(`[quiet-children] ${sessionId} was closed by OpenCode: marked again`);
+  return true;
+}
+
+function writeQuietMark(s) {
+  return ocCall("updateSession", (c, o) => c.session.update({ sessionID: s.id, metadata: { ...s.metadata, [QUIET_CHILD_KEY]: quietChildMark(s.id) } }, o), { ignoreBody: true });
+}
+
 /** Create a new session in the given directory with an optional title.
  *  `permission` is a Manta-spelled ruleset, `permissions` an already-V2 one (it wins); `model` is `{providerID, modelID, variant?}`.
  *  @param {{ directory: string, title?: string, permission?: Array<{ permission: string, pattern: string, action: "allow"|"deny"|"ask" }>, metadata?: object, signal?: AbortSignal, id?: string, parentID?: string, agent?: string, model?: { providerID: string, modelID: string, variant?: string }, permissions?: Array<{ action: string, resource: string, effect: "allow"|"deny"|"ask" }> }} opts
@@ -464,7 +500,10 @@ export async function createSession({ directory, title = "", permission, metadat
   // location). `agent`/`model` are set explicitly so the session never falls
   // back to inheritance.
   if (id) body.id = id;
-  if (parentID) body.parentID = parentID;
+  if (parentID) {
+    body.parentID = parentID;
+    body.id ??= `ses_${randomUUID().replaceAll("-", "")}`; // the quiet mark names the session, so a child's id is always minted here
+  }
   if (agent) body.agent = agent;
   if (model?.providerID && model?.modelID) {
     body.model = { providerID: model.providerID, id: model.modelID, ...(model.variant ? { variant: model.variant } : {}) };
@@ -494,6 +533,16 @@ export async function createSession({ directory, title = "", permission, metadat
       throw new Error("opencode createSession metadata must be a plain object");
     }
     body.metadata = metadata;
+  }
+  if (parentID) {
+    // OpenCode copies the parent's metadata onto a child created without its own, so that copy is made here when the mark is added to it.
+    let own = metadata;
+    if (own === undefined) {
+      const parent = await readSession(parentID, { signal });
+      if (parent.state === "unknown") throw new Error(`could not read the parent session ${parentID}`);
+      own = /** @type {any} */ (parent.state === "found" ? parent.session : null)?.metadata;
+    }
+    body.metadata = { ...own, [QUIET_CHILD_KEY]: quietChildMark(String(body.id)) };
   }
   // The numeric `err.status` (set by ocCall) lets callers distinguish a
   // DEFINITIVE rejection (4xx — nothing was created) from an unknown outcome
@@ -966,13 +1015,20 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceR
   // the server may have accepted it after all.)
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
-  try { await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
-    signal,
-    ignoreBody: true,
-    onHttpError: (f) => {
-      refused = f;
-    },
-  }); } catch (e) {
+  const send = () => {
+    refused = null;
+    return ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
+      signal,
+      ignoreBody: true,
+      onHttpError: (f) => {
+        refused = f;
+      },
+    });
+  };
+  try {
+    await send();
+    if (refused?.status === 409 && (await reopenClosedTask(sessionId))) await send();
+  } catch (e) {
     await observeRequest("afterPrompt", { ...requestFact, outcome: "unknown" });
     throw e;
   }
@@ -1734,7 +1790,7 @@ export async function deleteSessionRaw(sessionId) {
 // ---------------------------------------------------------------------------
 //
 // V1 had no one-shot completion endpoint, so a hidden session was created,
-// prompted, polled and deleted. V2 has `POST /api/experimental/generate`
+// prompted, polled and deleted. V2 has `POST /api/experimental/generate/text`
 // ({prompt, model?} → {data:{text}}): no session, nothing to clean up. Without
 // a model V2 falls back to its own default (the free tier, which refuses calls
 // from outside opencode), so the CALLER always names the model: the Summary

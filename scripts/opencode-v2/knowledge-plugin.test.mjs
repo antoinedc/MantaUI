@@ -651,3 +651,14 @@ describe("knowledge_read", () => {
     assert.match(await t.execute({ ref: " " }, CTX), /^Read failed: give the ref/);
   });
 });
+
+test("the event reader asks OpenCode for the events the plugin acts on, not for every event of every folder", async () => {
+  const asked = [];
+  const ctx = pluginCtx();
+  ctx.event.subscribe = (input) => (asked.push(input), (async function* () {})());
+  const { installBriefing } = await imp("lib/briefing.mjs");
+  await installBriefing(ctx);
+  await sleep(10);
+  const types = [...(asked[0]?.types ?? [])].sort();
+  assert.deepEqual(types, ["session.compaction.ended", "session.compaction.failed", "session.created", "session.deleted", "session.execution.interrupted"]);
+});
