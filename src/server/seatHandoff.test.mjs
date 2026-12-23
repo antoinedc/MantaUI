@@ -1,9 +1,10 @@
-// A handoff successor starts on its predecessor's organisation: the REAL handoff
+// A handoff successor starts on its predecessor's organisation, and a chat back
+// after idling returns to its last one: the REAL handoff
 // engine (over its fake opencode/tmux) wired to the REAL seat assigner.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSeatAssigner } from "./seatAssignment.mjs";
-import { createWorld, readyRecord } from "./handoff/testWorld.mjs";
+import { FULL_BODY, createWorld, readyRecord, settle } from "./handoff/testWorld.mjs";
 
 const HOUR = 60 * 60_000;
 const quiet = { warn() {}, log() {} };
@@ -159,12 +160,111 @@ test("a new-session handoff (a branch) starts on the organisation too", async ()
   assert.equal(await b.ask(await b.handoff("ses_p", { how: "new-session" })), "seat-1");
 });
 
-test("a conversation that is not a successor is placed as before", async () => {
+test("a brand-new conversation is placed as before", async () => {
   const b = await onOrgA();
   await b.handoff("ses_p");
   assert.equal(await b.ask("ses_other"), "seat-3");
+});
+
+/** Seven idle hours with the cleanup really run: saved, then loaded again. */
+async function idle(b) {
+  await b.seatSvc.flush();
   b.t += 7 * HOUR;
-  assert.equal(await b.ask("ses_p"), "seat-3", "an idle conversation that returns is placed from scratch");
+  b.restart();
+}
+
+test("back after the idle cleanup: the normal choice, within the last organisation", async () => {
+  const b = await onOrgA();
+  await idle(b);
+  b.load(60, 20, 5, 10);
+  assert.equal(await b.ask("ses_p"), "seat-2", "load is spread inside org-a");
+});
+
+test("back after idling, before any cleanup ran: the same", async () => {
+  const b = await onOrgA();
+  b.t += 7 * HOUR;
+  b.load(60, 20, 5, 10);
+  assert.equal(await b.ask("ses_p"), "seat-2");
+});
+
+test("back after idling with no seat of the organisation usable: any seat", async () => {
+  const b = await onOrgA();
+  await idle(b);
+  b.load(100, 100, 5, 10);
+  assert.equal(await b.ask("ses_p"), "seat-3");
+});
+
+test("after an automatic cross-organisation move, the new organisation is the last one", async () => {
+  const b = await onOrgA();
+  b.load(100, 100, 5, 10);
+  assert.equal(await b.ask("ses_p"), "seat-3");
+  await idle(b);
+  b.load(5, 10, 60, 30);
+  assert.equal(await b.ask("ses_p"), "seat-4");
+});
+
+test("an idle chat that writes its own handoff summary: it and its successor stay on the organisation", async () => {
+  const b = await onOrgA();
+  await idle(b);
+  let writer = null;
+  b.w.generateText = async (sid) => {
+    writer = await b.ask(sid); // the summary is a model request of the chat itself
+    return FULL_BODY;
+  };
+  const card = await b.engine.create({ sessionId: "ses_p", trigger: "user" });
+  await settle();
+  const done = await b.engine.start(card.id, { how: "clear", disposition: "send" });
+  assert.equal(writer, "seat-1");
+  assert.equal(await b.ask(done.successorId), "seat-1");
+});
+
+test("through the cleanup, a successor keeps the exact seat and an idle chat only the organisation", async () => {
+  const b = box();
+  b.load(5, 20, 30, 30);
+  assert.equal(await b.ask("ses_p"), "seat-1");
+  assert.equal(await b.ask("ses_q"), "seat-1");
+  await idle(b);
+  const succ = await b.handoff("ses_p", { disposition: "draft" });
+  await idle(b);
+  b.load(60, 20, 5, 10);
+  assert.equal(await b.ask(succ), "seat-1");
+  assert.equal(await b.ask("ses_q"), "seat-2");
+});
+
+/** seat-1 is removed and its number goes to a new, idle seat of org-b. */
+async function reuseSeat1(b) {
+  await b.change(() => b.seats.seats.shift());
+  b.seatSvc.forgetSeat("claude", "seat-1");
+  await b.change(() => b.seats.seats.unshift({ ...seat(1), accountId: "acct-b", orgId: "org-b" }));
+  b.load(5, 60, 30, 30);
+}
+
+test("a removed seat's number reused by another organisation is not the remembered seat", async () => {
+  const b = await onOrgA();
+  await reuseSeat1(b);
+  assert.equal(await b.ask(await b.handoff("ses_p")), "seat-2");
+});
+
+test("a seat saved before organisations were stored gets one on its next request", async () => {
+  const b = box();
+  b.disk = JSON.stringify({ providers: { claude: { ses_p: { seatId: "seat-1", assignedAt: b.t, lastUsedAt: b.t } } } });
+  b.restart();
+  assert.equal(await b.ask("ses_p"), "seat-1");
+  await reuseSeat1(b);
+  assert.equal(await b.ask(await b.handoff("ses_p")), "seat-2");
+});
+
+test("failing to record the predecessor's seat does not fail the handoff", async () => {
+  const b = await onOrgA();
+  const warned = [];
+  b.engine = b.w.build({
+    inheritSeat: async () => {
+      throw new Error("seat store broken");
+    },
+    warn: (...a) => warned.push(a.join(" ")),
+  });
+  await b.handoff("ses_p");
+  assert.ok(warned.some((line) => /seat store broken/.test(line)));
 });
 
 test("a second provider inherits its own predecessor seat", async () => {
