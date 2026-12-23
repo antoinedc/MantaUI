@@ -1462,7 +1462,7 @@ test("a damaged research sources file: research_search is refused with its sente
     assert.match(web.error, /damaged, so research is paused/);
     assert.equal(f.calls.length, 0);
     // fixed: the next save (the user's own) keeps the bad file aside and the same engine works again
-    assert.deepEqual(await store.save({ sources: DEFAULT_ORDER.map((id) => ({ id, enabled: true })) }), { ok: true });
+    assert.deepEqual(await store.save({ sources: DEFAULT_ORDER.map((id) => ({ id, enabled: true })) }), { ok: true, version: (await store.list()).version });
     assert.equal((await engine.search(call({ source: "hn", query: "agents" }))).ok, true);
   } finally {
     await f.cleanup();

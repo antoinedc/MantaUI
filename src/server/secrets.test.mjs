@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, stat, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
@@ -21,6 +21,10 @@ import {
   listSecrets,
   sortSecretMetas,
   provideSecret,
+  saveSecrets,
+  loadSecretsStrict,
+  findShareable,
+  shareSecret,
 } from "./secrets.mjs";
 
 // ----------------------------------------------------------------------------
@@ -795,3 +799,82 @@ function listFromFile(path) {
 async function saveToFile(path, secrets) {
   await writeFileP(path, JSON.stringify({ secrets }, null, 2));
 }
+
+// ---- sharing a project or conversation secret (the `secret_share` tool) ------------------------------------------------------------
+
+const VALUE = "ghp_the-secret-value-0123456789";
+const narrow = (over = {}) => ({ id: "p1", key: "YC_TOKEN", value: VALUE, scope: "project", sessionID: null, project: "leases", hint: "YC", createdAt: 1, updatedAt: 1, ...over });
+
+async function store(secrets) {
+  const dir = await mkdtemp(join(tmpdir(), "secrets-share-"));
+  const path = join(dir, "secrets.json");
+  await saveSecrets(secrets, path);
+  const events = [];
+  const deps = { load: () => loadSecretsStrict(path), save: (s) => saveSecrets(s, path), publish: (e) => events.push(e), dir: join(dir, "files") };
+  return { dir, path, events, deps, list: () => loadSecretsStrict(path), cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+test("shareSecret moves a project secret to shared: same value and hint, the project copy and its file gone", async () => {
+  const s = await store([narrow()]);
+  try {
+    const old = (await provideSecret({ key: "YC_TOKEN", project: "leases", dir: s.deps.dir }, s.deps)).path;
+    const found = findShareable(s.list(), { key: "YC_TOKEN" });
+    assert.equal(found.entry.id, "p1");
+    const r = await shareSecret(found.entry.id, { key: "YC_TOKEN" }, s.deps);
+    assert.equal(r.ok, true);
+    assert.deepEqual(s.list().map((e) => [e.id, e.scope, e.project, e.sessionID, e.value, e.hint]), [["p1", "shared", null, null, VALUE, "YC"]]);
+    assert.equal(existsSync(old), false);
+    assert.deepEqual(s.events, [{ kind: "secrets.updated", payload: { sessionID: null, project: "leases" } }]);
+    assert.equal(JSON.stringify(r).includes(VALUE), false);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("shareSecret never overwrites a shared secret of the same name", async () => {
+  const s = await store([narrow(), narrow({ id: "g1", scope: "shared", project: null, value: "other-value" })]);
+  try {
+    const found = findShareable(s.list(), { key: "YC_TOKEN" });
+    assert.match(found.error, /shared secret named YC_TOKEN already exists/);
+    const r = await shareSecret("p1", { key: "YC_TOKEN" }, s.deps);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /already exists/);
+    assert.deepEqual(s.list().map((e) => [e.id, e.scope, e.value]), [["p1", "project", VALUE], ["g1", "shared", "other-value"]]);
+    assert.equal(JSON.stringify([found, r]).includes(VALUE), false);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("findShareable asks for the project when the name is in several, and finds a conversation secret", () => {
+  const list = [narrow(), narrow({ id: "p2", project: "billing" }), narrow({ id: "s1", key: "OTHER", scope: "session", sessionID: "ses_a", project: null })];
+  const many = findShareable(list, { key: "YC_TOKEN" });
+  assert.match(many.error, /leases.*billing|billing.*leases/);
+  assert.equal(findShareable(list, { key: "YC_TOKEN", project: "billing" }).entry.id, "p2");
+  assert.equal(findShareable(list, { key: "OTHER" }).entry.id, "s1");
+  assert.match(findShareable(list, { key: "NOPE" }).error, /No project or conversation secret named NOPE/);
+  assert.match(findShareable(list, { key: "YC_TOKEN", project: "nope" }).error, /No project/);
+  // several conversations hold the name: only this conversation's own one can be picked
+  const two = [list[2], narrow({ id: "s2", key: "OTHER", scope: "session", sessionID: "ses_b", project: null })];
+  assert.equal(findShareable(two, { key: "OTHER", sessionID: "ses_b" }).entry.id, "s2");
+  assert.match(findShareable(two, { key: "OTHER", sessionID: "ses_c" }).error, /conversations/);
+  assert.equal(JSON.stringify(many).includes(VALUE), false);
+});
+
+test("shareSecret: two moves at once both land, and an unreadable store is not saved over", async () => {
+  const s = await store([narrow(), narrow({ id: "p2", key: "OTHER" })]);
+  try {
+    const slow = { ...s.deps, save: async (x) => { await new Promise((r) => setTimeout(r, 20)); await s.deps.save(x); } };
+    const rs = await Promise.all([shareSecret("p1", { key: "YC_TOKEN" }, slow), shareSecret("p2", { key: "OTHER" }, slow)]);
+    assert.deepEqual(rs.map((r) => r.ok), [true, true]);
+    assert.deepEqual(s.list().map((e) => e.scope), ["shared", "shared"]);
+    await writeFile(s.path, `{"secrets":[{"value":"${VALUE}"`);
+    const logged = [];
+    const r = await shareSecret("p1", { key: "YC_TOKEN" }, { ...s.deps, log: { warn: (m) => logged.push(m) } });
+    assert.equal(r.ok, false);
+    assert.equal(JSON.stringify([r, logged]).includes(VALUE), false, "a parse error quotes the file: it must not be passed on");
+    assert.match(await readFile(s.path, "utf-8"), /^\{"secrets"/);
+  } finally {
+    await s.cleanup();
+  }
+});

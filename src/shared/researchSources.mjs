@@ -28,4 +28,4 @@ export const builtinSource = (id) => BUILTIN_SOURCES.find((s) => s.id === id) ??
 /** The refusal of a save that left a built-in out. */
 export const BUILTIN_NOT_REMOVABLE = "Built-in sources can be turned off, not removed";
 /** The refusal of a draft that carries `sources` (agent_change / agent_propose). */
-export const SOURCES_IN_SETTINGS = "Research sources are set in Settings → Research sources";
+export const SOURCES_IN_SETTINGS = "Research sources aren't part of an agent: they are changed with the research_source tool (Manta, in a chat it leads) or in Settings → Research sources";

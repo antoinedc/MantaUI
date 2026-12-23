@@ -292,7 +292,8 @@ import {
   createPendingMediaStore,
   createMediaSweep,
 } from "./media.mjs";
-import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict } from "./secrets.mjs";
+import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict, findShareable, shareSecret } from "./secrets.mjs";
+import { createChatSettings } from "./chatSettings.mjs";
 import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
@@ -3538,6 +3539,21 @@ const agentMerger = createAgentMerger({
 });
 taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
 startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
+// `research_source` / `secret_share` (chatSettings.mjs): a change Manta makes to one research source, or a secret it shares, in a chat it
+// leads; on Ask the card holds the change, and the user's yes makes it.
+const chatSettings = createChatSettings({
+  bind: (b, tool, opts) => agentsEngine.bindSettingsTool(b, tool, opts),
+  policy: autonomyPolicy,
+  sources: researchSources,
+  outsideCheck: (req) => researchEngine.outsideCheck(req),
+  secrets: { load: () => loadSecretsStrict(), find: findShareable, share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
+  questions: { raise: (card) => taskQuestions.raise(card) },
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Settings", metadata: { source: "settings" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
+});
+taskQuestions.onBoxAnswer("settings", (question, reply) => chatSettings.answered(question, reply));
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
   identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
@@ -5313,6 +5329,24 @@ const handleRequest = async (req, res) => {
       respondJson(res, 200, await agentsEngine.projectRemove((await readJsonBody(req)) ?? {}));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (project_remove tool) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/agents/research-source body {sessionID, messageID, callID, input} → {ok:true, message} | {ok:false, error}
+  // POST /api/agents/secret-share    body {sessionID, messageID, callID, input} → the same shape (no value in either)
+  // A refusal is HTTP 200 (the tool relays the sentence). Consumer is the `manta` plugin (research_source / secret_share). Engine: chatSettings.mjs.
+  if (path === "/api/agents/research-source" || path === "/api/agents/secret-share") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const body = (await readJsonBody(req)) ?? {};
+      respondJson(res, 200, await (path === "/api/agents/research-source" ? chatSettings.researchSource(body) : chatSettings.secretShare(body)));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (research_source / secret_share tools) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;

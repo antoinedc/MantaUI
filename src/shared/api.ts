@@ -1594,7 +1594,7 @@ export interface Api {
   /** Settings → Research sources: the box-wide ordered list (built-ins and the user's own) and the migration's notices. */
   researchSourcesList(): Promise<ResearchSourcesList>;
   /** Save the WHOLE ordered list. A refusal is returned (`{ ok:false, error, id? }`), never thrown. */
-  researchSourcesSave(input: { sources: ResearchSourceInput[] }): Promise<ResearchSourcesSaveResult>;
+  researchSourcesSave(input: { sources: ResearchSourceInput[]; version?: string }): Promise<ResearchSourcesSaveResult>;
   /** Try a saved source (`id`) or the add form's unsaved one (`source`) with `query` (default "test"). Nothing is stored. */
   researchSourcesTest(input: { id?: string; source?: ResearchSourceInput; query?: string }): Promise<ResearchSourcesTestResult>;
   /** Bus kind `taskQuestion`: a question was asked, answered, dismissed or lost (a hint: refetch). */

@@ -118,6 +118,8 @@ export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "research_library_find",
   "research_read",
   "research_search",
+  "research_source",
+  "secret_share",
   "tracker_duty",
   "tracker_file",
   "tracker_set",
