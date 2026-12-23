@@ -3,9 +3,12 @@
 // OpenCode's version: the real binaries (one history, one address), delegate engine, job store and Resume; a scripted model, no API spend.
 //
 //   node scripts/opencode-v2/resume-across-upgrade.e2e.mjs [from] [to]     (default: 2.0.30, the previous release, to the pinned one)
+//   …mjs 2.6.7 2.6.7 --other-service     meanwhile another OpenCode service opens the same history: 2.6.7 closes the task's session to every
+//                                        later message, and the box marks it again before resuming it
 //
 // Takes about two minutes: the judge waits out its grace in real time. SAFETY: sandbox only (own port, random password, own HOME/XDG).
 
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +22,9 @@ import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { ocReadDeps } from "./oc-read-deps.mjs";
 import { MODES } from "../../src/server/autonomy.mjs";
 
-const [FROM = "2.0.30", TO = OPENCODE_V2_VERSION] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const OTHER_SERVICE = args.includes("--other-service");
+const [FROM = "2.0.30", TO = OPENCODE_V2_VERSION] = args.filter((a) => !a.startsWith("--"));
 const { results, check } = createCheck({ max: 1500 });
 const root = mkdtempSync(join(tmpdir(), "resume-up-"));
 const password = randomBytes(16).toString("hex");
@@ -150,7 +155,17 @@ try {
   for (let i = 0; i < 100 && !(await running()); i++) await sleep(200);
   check("its background and foreground commands are running", await running());
   await kill();
+  if (OTHER_SERVICE) {
+    const bin = await ensureBinary({ version: TO });
+    execFileSync(bin, ["service", "start"], { env, cwd: repo, timeout: 30_000 });
+    await sleep(9000);
+    execFileSync(bin, ["service", "stop"], { env, cwd: repo, timeout: 30_000 });
+  }
   await serve(TO);
+  if (OTHER_SERVICE) {
+    const mark = (await oc.readSession(sid)).session?.metadata?.codemodeAgent;
+    check("the other service closed the task's session", mark?.closed === true, JSON.stringify(mark));
+  }
   engine = makeEngine(); // manta-server restarted by the update too
   await engine.reconcileV2();
   await sleep(delegateMod.LOST_RUN_GRACE_MS + 1000); // the judge's grace, in real time (a moved clock would date the resumed round in the future)

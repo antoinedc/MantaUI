@@ -460,8 +460,24 @@ export async function quietChildSession(sessionId) {
   if (read.state === "unknown") throw new Error(`could not read session ${sessionId}`);
   const s = /** @type {any} */ (read.state === "found" ? read.session : null);
   if (!s?.parentID || s.metadata?.[QUIET_CHILD_KEY]?.childID === sessionId) return "skipped";
-  await ocCall("updateSession", (c, o) => c.session.update({ sessionID: sessionId, metadata: { ...s.metadata, [QUIET_CHILD_KEY]: quietChildMark(sessionId) } }, o), { ignoreBody: true });
+  await writeQuietMark(s);
   return "marked";
+}
+
+// 2.6.7 takes a marked session for a script's worker: when another OpenCode service opens the history while a task is mid-turn, it rewrites
+// the mark to `closed` and refuses every later message (409). The metadata write has no such check, so a Manta task (`metadata.manta`) is
+// marked again. Returns false for anything else.
+async function reopenClosedTask(sessionId) {
+  const s = /** @type {any} */ ((await readSession(sessionId)).session);
+  const mark = s?.metadata?.[QUIET_CHILD_KEY];
+  if (!s?.metadata?.manta || mark?.childID !== sessionId || !mark.closed) return false;
+  await writeQuietMark(s);
+  console.log(`[quiet-children] ${sessionId} was closed by OpenCode: marked again`);
+  return true;
+}
+
+function writeQuietMark(s) {
+  return ocCall("updateSession", (c, o) => c.session.update({ sessionID: s.id, metadata: { ...s.metadata, [QUIET_CHILD_KEY]: quietChildMark(s.id) } }, o), { ignoreBody: true });
 }
 
 /** Create a new session in the given directory with an optional title.
@@ -999,13 +1015,20 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceR
   // the server may have accepted it after all.)
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
-  try { await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
-    signal,
-    ignoreBody: true,
-    onHttpError: (f) => {
-      refused = f;
-    },
-  }); } catch (e) {
+  const send = () => {
+    refused = null;
+    return ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
+      signal,
+      ignoreBody: true,
+      onHttpError: (f) => {
+        refused = f;
+      },
+    });
+  };
+  try {
+    await send();
+    if (refused?.status === 409 && (await reopenClosedTask(sessionId))) await send();
+  } catch (e) {
     await observeRequest("afterPrompt", { ...requestFact, outcome: "unknown" });
     throw e;
   }

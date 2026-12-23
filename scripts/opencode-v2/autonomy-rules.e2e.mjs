@@ -25,6 +25,7 @@
 // manta-server (:8787) are never contacted.
 
 import { mkdir, readFile, writeFile, chmod } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
@@ -68,6 +69,13 @@ const OWN_ID = mintSessionId();
 const OTHER_ID = mintSessionId();
 
 const mock = await startMockAnthropic({ decideFn });
+// Manta's server, as far as these rules go: before a file is written the plugin asks it whether the file is in the chat's project
+// (lib/fileGuard.ts; with no answer nothing is written). Every other call fails.
+const manta = createServer((req, res) => {
+  const guard = req.url === "/api/agent/write-check";
+  res.writeHead(guard ? 200 : 500, { "content-type": "application/json" }).end(JSON.stringify(guard ? { refuse: null } : { error: "no server here" }));
+});
+await new Promise((resolve) => manta.listen(0, "127.0.0.1", resolve));
 const oc = await import("../../src/server/opencode.mjs");
 let sb;
 
@@ -116,7 +124,7 @@ try {
       sbFiles.push({ path: "home/.manta/agents/architect/skills/x/SKILL.md", content: "ARCH-FOLDER-OK\n" });
     },
     plugins: [PLUGIN_DIR],
-    env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: "http://127.0.0.1:9", MANTA_BOX_TOKEN: "ef12".repeat(8) },
+    env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: `http://127.0.0.1:${manta.address().port}`, MANTA_BOX_TOKEN: "ef12".repeat(8) },
     files: sbFiles, // (onRoot adds the Architect's skill file to this same array before anything is written)
   });
   process.env.MANTA_OPENCODE_PASSWORD = sb.password;
@@ -181,8 +189,9 @@ try {
   check("`cd x && gh pr merge 4` (a subcommand) is blocked", compound, outcome(parts[1]));
   check("…with no side effect", !log.some((l) => l === "gh pr merge 4"), j(log));
   check("a neighbouring allowed command runs (`gh pr list`)", parts[2]?.state?.status === "completed" && log.includes("gh pr list"), `${outcome(parts[2])} ${j(log)}`);
-  check("`fly deploy` is blocked at Ask, with no side effect", denied(parts[3]) && !log.some((l) => l === "fly deploy"), `${outcome(parts[3])} ${j(log)}`);
-  check("`echo hi; fly deploy …` is blocked, with no side effect", denied(parts[4]) && !log.some((l) => l.startsWith("fly deploy --app z")), `${outcome(parts[4])} ${j(log)}`);
+  // #1841 removed the built-in deploy commands: a deploy is held only when the project's Actions page lists it (checked below)
+  check("`fly deploy`, on no Actions page, runs even with deploy at Ask (#1841)", !denied(parts[3]) && log.includes("fly deploy"), `${outcome(parts[3])} ${j(log)}`);
+  check("…also after `;`", !denied(parts[4]) && log.some((l) => l.startsWith("fly deploy --app z")), `${outcome(parts[4])} ${j(log)}`);
   check("`fly status` runs", log.includes("fly status"), j(log));
   check("`git tag -l`, `git push origin feat/x`, `cat deploy.sh` are not blocked", [6, 7, 8].every((i) => !denied(parts[i])), [6, 7, 8].map((i) => outcome(parts[i])).join(" | "));
   console.log(`  [info] honest limit — \`sh -c "fly deploy"\`: ${denied(parts[9]) ? "blocked" : "NOT blocked"}; side effect: ${log.some((l) => l.startsWith("fly deploy --app viash"))}`);
@@ -251,7 +260,7 @@ try {
   const tellParts = await serve({ ...MODES.autonomous });
   const tellOffered = offered.filter((n) => /serve_page$/.test(n));
   console.log(`  [info] serve_page at Tell → offered: ${j(tellOffered)}; call: ${outcome(tellParts[0])}`);
-  check("…and at Tell it is offered and runs (the dead fake server answers, no denial)", tellOffered.length === 1 && tellParts.length === 1 && !denied(tellParts[0]), outcome(tellParts[0]));
+  check("…and at Tell it is offered and runs (the fake server answers with an error, no denial)", tellOffered.length === 1 && tellParts.length === 1 && !denied(tellParts[0]), outcome(tellParts[0]));
 
   // ===== the project's own commands (Phase 3c) =====
   await mkdir(join(cwd, "scripts"), { recursive: true });
@@ -388,6 +397,7 @@ try {
 } finally {
   await sb?.stop();
   await mock.close();
+  manta.close();
 }
 
 const failed = results.filter((r) => !r.ok);

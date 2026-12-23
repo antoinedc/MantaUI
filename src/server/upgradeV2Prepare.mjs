@@ -124,6 +124,7 @@ export function computeMigrationNeeded({ dbExists, state, installedMajor, v1Bina
  *   * `instructions` gets `CLAUDE.md` (V2 only reads AGENTS.md by itself)
  *   * `experimental.part_rows: false`: OpenCode 2.6.7 would otherwise write replies into a new `session_part` table, where neither
  *     Manta's history readers (search, usage) nor the previous release's OpenCode (a rollback) look
+ *   * `experimental.subagent_depth: 1`: a task still can't start helpers of its own (2.6.7 raised the default from 1 to 2)
  *   * `snapshots: false`: no undo copies of project folders (Manta never reads them; they cost CPU and disk)
  * Returns { text, changed, corrupt }. Empty input → a fresh minimal config.
  */
@@ -154,8 +155,11 @@ export function mergeV2Config(existingText) {
   } else if (Array.isArray(cfg.instructions) && !cfg.instructions.includes("CLAUDE.md")) {
     edit(["instructions"], [...cfg.instructions, "CLAUDE.md"]);
   }
-  if (cfg.experimental === undefined) edit(["experimental"], { part_rows: false });
-  else if (cfg.experimental && typeof cfg.experimental === "object" && cfg.experimental.part_rows === undefined) edit(["experimental", "part_rows"], false);
+  const experimental = { part_rows: false, subagent_depth: 1 };
+  if (cfg.experimental === undefined) edit(["experimental"], experimental);
+  else if (cfg.experimental && typeof cfg.experimental === "object") {
+    for (const [key, value] of Object.entries(experimental)) if (cfg.experimental[key] === undefined) edit(["experimental", key], value);
+  }
   if (cfg.snapshots === undefined && cfg.snapshot === undefined) edit(["snapshots"], false);
   const out = text.endsWith("\n") ? text : `${text}\n`;
   return { text: out, changed: out !== raw, corrupt: false };

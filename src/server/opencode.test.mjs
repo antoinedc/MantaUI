@@ -3660,3 +3660,25 @@ test("quietChildSession marks an unmarked child, keeping its metadata; skips a r
   const patches = calls.filter((c) => c.method === "PATCH");
   assert.deepEqual(patches.map((c) => c.body), [{ metadata: { manta: { routineId: "r" }, codemodeAgent: { childID: "ses_old", structured: false, kind: "agent" } } }]);
 });
+
+// OpenCode 2.6.7 reads the quiet mark as a script worker's: another OpenCode service opening the history mid-turn rewrites it to `closed`,
+// and every later message is refused. A task is marked again before it is sent to; nothing else that was closed is reopened.
+test("a message to a task OpenCode closed marks it quiet again and is sent; another closed session stays refused", async () => {
+  const mark = (childID, extra) => ({ codemodeAgent: { childID, structured: false, ...extra } });
+  const refusal = () => new Response('{"message":"Session is closed and read-only"}', { status: 409 });
+  let reopened = false;
+  const calls = await withV2({
+    "GET /api/session/ses_task": { data: SESSION({ id: "ses_task", parentID: "ses_p", metadata: { manta: { routineId: "r" }, ...mark("ses_task", { closed: true }) } }) },
+    "GET /api/session/ses_script": { data: SESSION({ id: "ses_script", parentID: "ses_p", metadata: mark("ses_script", { closed: true }) }) },
+    "PATCH /api/session/ses_task": () => ((reopened = true), new Response(null, { status: 204 })),
+    "POST /api/session/ses_task/prompt": () => (reopened ? new Response("{}", { status: 200, headers: { "content-type": "application/json" } }) : refusal()),
+    "POST /api/session/ses_script/prompt": refusal,
+  }, async () => {
+    await sendPrompt({ sessionId: "ses_task", text: "carry on", delivery: "steer" });
+    await assert.rejects(sendPrompt({ sessionId: "ses_script", text: "carry on", delivery: "steer" }), { status: 409 });
+  });
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH").map((c) => c.body), [{ metadata: { manta: { routineId: "r" }, codemodeAgent: { childID: "ses_task", structured: false, kind: "agent" } } }]);
+  const sent = calls.filter((c) => c.method === "POST" && c.path.endsWith("ses_task/prompt"));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].body.id, sent[0].body.id);
+});

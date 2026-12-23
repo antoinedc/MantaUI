@@ -165,5 +165,9 @@ control stubbed. Never point a test at `:4096` / `~/.config/opencode` /
   `part_rows` turns it back on for that project. Recheck it at the next version bump (`scripts/opencode-v2/db-readers.e2e.mjs`).
 - Every child session reports into its parent since 2.6.x: a child Manta creates carries the quiet mark (`opencode.mjs` `createSession`,
   `quietChildren.mjs` for older ones; `child-report.e2e.mjs`).
+- OpenCode takes that mark for a script worker's: another service opening the history mid-turn closes the session (409). A message to a task
+  marks it again first (`opencode.mjs` `reopenClosedTask`; `resume-across-upgrade.e2e.mjs … --other-service`).
+- The merged config sets `experimental.subagent_depth: 1` (2.6.7's default is 2): a task starts no subagent of its own. A task is done only
+  when its commands are (`task-finishes-once.e2e.mjs`).
 - A newer binary replacing an older one needs free room (`assertRoomToUpgrade`) and keeps the old one as `~/.opencode/bin/opencode-previous`.
   `upgrade-measure.mjs` measures a migration and tries the old binary on the migrated file (run it on a throwaway VM).

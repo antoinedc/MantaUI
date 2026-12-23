@@ -187,10 +187,17 @@ describe("mergeV2Config", () => {
     assert.equal(b.permission, "allow");
     assert.deepEqual(b.instructions, ["docs/x.md", "CLAUDE.md"]);
   });
+  test("a task still can't start helpers of its own (2.6.7 raised the default nesting from 1 to 2), unless the user chose otherwise", () => {
+    assert.equal(JSON.parse(mergeV2Config("").text).experimental.subagent_depth, 1);
+    const own = mergeV2Config('{"experimental":{"mcp_timeout":5}}');
+    assert.equal(JSON.parse(own.text).experimental.subagent_depth, 1);
+    assert.equal(mergeV2Config(own.text).changed, false);
+    assert.equal(JSON.parse(mergeV2Config('{"experimental":{"subagent_depth":3}}').text).experimental.subagent_depth, 3);
+  });
   test("OpenCode 2.6.7 keeps writing replies where Manta (and 2.0.30) read them, unless the user chose otherwise", () => {
     assert.equal(JSON.parse(mergeV2Config("").text).experimental.part_rows, false);
     const own = mergeV2Config('{"experimental":{"mcp_timeout":5}}');
-    assert.deepEqual(JSON.parse(own.text).experimental, { mcp_timeout: 5, part_rows: false });
+    assert.deepEqual(JSON.parse(own.text).experimental, { mcp_timeout: 5, part_rows: false, subagent_depth: 1 });
     assert.equal(mergeV2Config(own.text).changed, false);
     assert.equal(JSON.parse(mergeV2Config('{"experimental":{"part_rows":true}}').text).experimental.part_rows, true);
   });
