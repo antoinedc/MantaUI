@@ -185,6 +185,12 @@ export async function simulate(seed, { steps = 250 } = {}) {
     const q = wires[w][dir];
     const type = (i) => decode(q[i]).frame.type;
     if (faults && q.length > 1 && chance(0.1) && [0, 1].every((i) => !type(i).startsWith("conv.") && !["welcome", "hello", "tool.call"].includes(type(i)))) [q[0], q[1]] = [q[1], q[0]];
+    if (dir === "up" && faults && q.length > 2 && chance(0.3)) { // what a busy link has ready goes into one transaction
+      const frames = q.splice(0, 2 + Math.floor(rnd() * 6)).map((t) => decode(t).frame);
+      C.onFrames(conns[w], frames);
+      await settle();
+      return true;
+    }
     const text = q.shift();
     if (faults && chance(0.04)) q.unshift(text);
     const r = decode(text, { requireAck: dir === "down" });

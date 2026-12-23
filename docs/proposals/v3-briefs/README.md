@@ -9,7 +9,8 @@ Plan: `../2026-12-23-manta-workers-rev3.md`. Contract: `src/shared/workerProtoco
 |---|---|---|---|
 | A | `M1-A-daemon.md` link, git, agent tools on the machine | `src/worker/{index,link,loopback,git,pack}.mjs` | 1 |
 | B | `M1-B-engine-runner.md` OpenCode adapter, running a task, "is it over" | `src/worker/{engine,runner}.mjs`, `src/shared/jobEnd.mjs` | 1 |
-| C | `M1-C-store-gateway.md` SQLite store, worker endpoint, bundles, tools allowlist | `src/coordinator/store/`, `src/coordinator/workers/` | 1 |
+| C | `M1-C-store-gateway.md` SQLite store, worker endpoint, bundles, tools allowlist; then the process they run in and its link | `src/coordinator/{store,workers,link}/`, `src/coordinator/main.mjs` | 1, process in its second round |
+| Join | `R1-fix-round.md`, last section: A, B, C, D on one branch and a first real task | branch `v3/m1-join` | after their second round |
 | D | `M1-D-machines.md` Freestyle machines, snapshot, model login at the edge, spend | `src/coordinator/machines/`, `scripts/worker/` | 1 |
 | E | `M1-E-session-host.md` the server reads and steers a remote conversation like a local one | `src/coordinator/sessions/`, one seam in `src/server/opencode.mjs` | 2 (can start in wave 1 if a slot is free) |
 | F | `M1-F-job-seam.md` placement, the setting, wiring into the job engine | `src/coordinator/runs/`, `src/server/delegate.mjs`, `src/server/index.mjs` | 2, after #2158 and #2159 are merged |

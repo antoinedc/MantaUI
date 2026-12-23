@@ -332,10 +332,34 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     try {
       apply(workerId, l, f, s);
     } catch (e) {
-      if (e instanceof BadPart) return bad(workerId, l, e.message);
+      if (e instanceof BadPart && !tx) return bad(workerId, l, e.message);
       throw e;
     }
     ackSoon(workerId, l);
+  }
+
+  /**
+   * Frames that came together, stored in one transaction: with a store that waits for the disk, one wait for all of them instead of one
+   * each. Same rules and same order; nothing is answered before all are stored. Only durable frames share one.
+   */
+  function onFrames(conn, frames) {
+    for (let i = 0; i < frames.length; ) {
+      let n = i;
+      while (n < frames.length && FRAME_TYPES[frames[n].type]?.durable) n += 1;
+      if (n - i < 2) {
+        onFrame(conn, frames[i++]);
+        continue;
+      }
+      const batch = frames.slice(i, n);
+      try {
+        unit(() => batch.forEach((f) => onFrame(conn, f)));
+      } catch (e) {
+        if (!(e instanceof BadPart)) throw e;
+        link(conn.workerId).tracker = createAckTracker(store.getWorker(conn.workerId).applied); // nothing of it was stored: one by one, up to the bad one
+        batch.forEach((f) => onFrame(conn, f));
+      }
+      i = n;
+    }
   }
 
   function apply(workerId, l, f, s) {
@@ -367,6 +391,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
   }
 
   function ackSoon(workerId, l) {
+    if (tx) return void tx.after.push(() => ackSoon(workerId, l)); // in a batch: not before it is stored
     l.applied += 1;
     if (l.applied >= ACK_AFTER_FRAMES) sendNow(workerId, draft("ack", {}));
     else if (l.applied === 1) setTimer(`ack/${workerId}`, ACK_AFTER_MS, () => sendNow(workerId, draft("ack", {})));
@@ -429,9 +454,10 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
       });
       for (const r of store.undelivered()) deliver(r.key);
     },
-    /** `jobId`: the one task (all its attempts) a task machine is for. */
+    /** `jobId`: the one task (all its attempts) a task machine is for. Called by whoever makes the machine; again: nothing changes. */
     addWorker({ id, kind, jobId = null, lostAfterMs, status = "booting" }) {
       if (kind === "freestyle-task" && !jobId) throw new BadInput("invalid", "a task machine is made for one task: its jobId is needed");
+      if (store.getWorker(id)) return; // whoever comes second (an enrol code, a retry) never resets what is known
       store.tx(() => store.putWorker({ id, jobId, link: initialWorker({ workerId: id, kind, status, ...(lostAfterMs ? { lostAfterMs } : {}) }), applied: 0, records: null, build: null }));
     },
     /**
@@ -451,6 +477,8 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     },
     /** A decoded frame, also of a type `decode` calls unknown. */
     onFrame,
+    /** The same for all that a link has ready (in its order): the cheap way for a store on a disk. */
+    onFrames,
     /** What `decode` (or the gateway's own checks) refused: closes the link, or revokes. */
     bad(conn, why) {
       const l = link(conn.workerId);

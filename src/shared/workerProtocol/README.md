@@ -19,7 +19,7 @@ An exception out of the coordinator core's `onFrame` (a store that cannot write;
 - **D3 Explicit `ack`.** Sent after 1 s or 64 frames when nothing else went out. The ack is read from the store after the transaction.
 - **D4 A full journal waits, it never drops.** 64 MiB, 4 MiB of it reserved for `accept`, `decline` and `job.*`. A conversation frame without room keeps its `emit` open, so the daemon stops reading the engine until the coordinator catches up.
 - **D5 Agent tools go through the coordinator** (`tool.call`), once per `callId`. A `callId` names one request: a new one for each, never the engine's id of the tool call. An answer may be empty (`body: null`). A lost answer is asked again. If the coordinator died in the middle: `outcome_unknown` for anything but a GET. Nothing hangs: 60 s.
-- **D6 A worker speaks only about what it was given.** Every run epoch and conversation remembers its holders. A frame about someone else's revokes the credential. About something the store doesn't know: skipped.
+- **D6 A worker speaks only about what it was given.** A reply reference (`re`) is allowed only on the answer to a request of the coordinator; anything else carrying one is a bad frame. Every run epoch and conversation remembers its holders. A frame about someone else's revokes the credential. About something the store doesn't know: skipped.
 - **D7 A deleted machine ends its task at once** (`worker(id, "gone")`), without waiting for the time limit plus 30 minutes.
 - **D8 No forge login on a worker.** Commits travel as git bundles over HTTPS (`HTTP.base`, `HTTP.work`); the coordinator moves only this run's branch, forward only.
 - **D9 Ids come from the coordinator** (session, first message). Machines cloned from one snapshot share their random state: measured on 23 Dec, three clones, one engine password and one machine id.
@@ -53,6 +53,17 @@ Parts are keyed by (conversation, part, revision), not by part alone.
 - Messages are taken only while `running`. Earlier ones wait; later ones stay on the conversation and go to the next round. Whoever runs tasks starts it: `core.waitingMessages(convId)` after a result, and when a message comes for a task that has ended.
 - Before looking whether a task is over, read `messageVersion(convId)` and pass it with the outcome. The core refuses the outcome if a message came in between.
 - The daemon died, the engine lives: everything goes on. The engine died: a running task ends `engine-lost`; one still preparing doesn't notice.
+
+## Beside the socket (HTTPS)
+Paths: `HTTP` in `constants.mjs`; every one needs the credential of the machine that holds that live run now, else 403.
+| Route | Agreed |
+|---|---|
+| `base`, `latest` | `?have=<sha>,…`; 200 with a bundle, **204 when nothing is missing** |
+| `work` | header **`x-manta-head`** (`HEAD_HEADER`): the head commit. The bundle holds **exactly one ref** (`HEAD` or the run's branch) at that commit. 200 `{ headSha, commits }`; **409 when it is not a forward move** (nothing changed, don't retry); 413 over 200 MiB |
+| `tool.call` (on the socket) | `path` is the path **with its query string** |
+
+## Many frames at once
+`onFrames(conn, frames)` stores what a link has ready in one transaction. A store on a disk needs it: unit C measured 13–18 ms per stored frame on this box, so one by one is about 60 frames a second for all machines together. `addWorker` a second time changes nothing.
 
 ## The store
 `memStore.mjs` is the contract. `putPart` gets the `era` in its writer, orders by it, never mixes chunks of two workers, and lets `BadPart` through (its transaction rolls back). `memStore.test.mjs` has the cases.

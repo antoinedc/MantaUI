@@ -57,6 +57,7 @@ export const MUTATIONS = [
   ['uncommitted-work-deleted', 'D16', 'runReducer.mjs', ' || git.uncommitted?.count !== 0', ''],
   ['pause-without-a-way-out', 'user intent', 'workerJobReducer.mjs', 'if (!LIMITS[ev.which] || !["preparing", "launching", "running", "pausing"]', 'if (!LIMITS[ev.which] || !["preparing", "launching", "running"]'],
   ['finished-turn-called-paused', 'user intent', 'workerJobReducer.mjs', 'if (!["preparing", "launching", "running", "pausing"].includes(s.status)) return;\n      toFinishing', 'if (!["preparing", "launching", "running"].includes(s.status)) return;\n      toFinishing'],
+  ['reply-reference-skips-the-check', 'D6', 'coordinatorCore.mjs', 'if (f.re ? !(kind.rpc && kind.dir === "C2W") : kind.dir === "C2W") return bad', 'if (false) return bad'],
   ['old-socket-deafens-the-new', 'D16', 'coordinatorCore.mjs', 'if (l?.conn === conn) hangUp(l);', 'if (l) hangUp(l);'],
   ['task-machine-takes-any-task', 'D16', 'coordinatorCore.mjs', 'if (jobId && jobId !== row.run.jobId) {', 'if (false) {'],
   // defects the reviewer planted and the suite had not seen

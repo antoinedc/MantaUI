@@ -28,6 +28,8 @@ Author: @tech-lead. Builds on v3 rev. 2 (2026-12-14); where they differ, this wi
 ## 3. The seam that makes M1 small
 Everything in the server reaches the engine through one HTTP client, by session id. For a task on a machine, that client is answered from the coordinator's store, in the engine's own format. The chat screen, stop, messages, questions, results and Fleet stay as they are and don't know. In M3 the box's own worker plugs into the same seam.
 
+**The coordinator is its own process from M1 on** (lead's decision, 23 Dec). Unit C measured it on this box: storing one frame safely blocks a thread 13–18 ms (median), up to 1.4 s. In the server that would be felt in every chat. The server starts the process only when workers are on and talks to it over loopback; the outside endpoint is passed through unread. M3 makes the same process a service of its own.
+
 What M1 does not do: files handed to the user, secrets, ChatGPT and Kimi models, routines, the Architect. Those tasks stay on the box.
 
 ## 4. What changed since 14 December
@@ -56,6 +58,7 @@ Bold = the user may want to reverse it in the morning.
 | 2 | **Daily limit of $30, then tasks run on the box again** | Nobody approved an open-ended bill; $30 is about 113 machine-hours |
 | 3 | **A finished machine is paused for 24 h, then deleted** | A follow-up continues the same conversation; paused costs about $0.07 a day (E: 32 GB of disk) |
 | 3b | **A machine with uncommitted files is kept paused 7 days and the result names them** | Work must never vanish silently, and committing for the agent could publish junk (the first real task had a file rewritten by the tests). About $0.50 per kept machine at the row above's rate |
+| 3c | **The agent can read its machine's worker credential (accepted for M1)** | Agent and daemon are one user. Separating them needs a privileged daemon or shared file rights on the clone: not cheap. What the credential opens the agent already has through its tools: this one task's code, tools and transcript, only while the task runs, within quotas; it dies with the machine. What it adds: if copied out, someone elsewhere could act as that task until it ends, including publishing its branch. Look again before M2's default on |
 | 4 | **M1 is Claude models only** | ChatGPT over WebSocket fails through the edge (M: 6 of 6 connections closed); over plain HTTP it passed against a stand-in only |
 | 5 | **Secrets stay off machines; a task that needs one runs on the box** | "No login or master key on a worker" |
 | 6 | **On its machine a task runs builds and tests directly** | The machine is already a Freestyle VM. A stand-in `fs-run.sh` in this box's own recipe keeps the user's rule true; Manta itself stays unaware |

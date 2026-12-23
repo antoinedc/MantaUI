@@ -15,9 +15,18 @@ Common rules: `_common.md`. Branch `v3/m1-c-store-gateway`. Runs beside A, B, D.
 5. `tools.mjs`: `callTool({ runKey, convId, method, path, payload })`. Allowlist per route, deny by default. The session, project and job in the payload are **overwritten** from the run, never believed. M1 list: progress, request context/report, tracker (as today's task rights), knowledge read, research, deliver (text, report, link), git publish/fetch/merge, optimizer and briefing reads, seat *names*. Refused with a plain sentence: secrets, files, media, pages, delegate, routines, box control. A refusal is an answer, not an error.
 6. Quotas per attempt, kept in the store so a restart doesn't reset them: 5,000 tool calls, 1 GiB of frames and uploads, 64 questions, 200 subagents. Over the call cap: a sentence. Over the others: revoked. (First real task: 107 add-on requests in 20 min.)
 
+7. **Its own process, `src/coordinator/main.mjs`** (lead's decision, 23 Dec: a stored frame blocks a thread 13–18 ms, up to 1.4 s). It holds the core, store, endpoint, bundles, packs, D's machines and E's session answers. The server starts it as a child only when workers are on, and again with back-off when it dies; it ends with the server. A restart of either loses nothing (I6).
+   - **Link, loopback HTTP on a random port,** nothing else shared. A fresh random secret per start goes in on standard input; the port comes back on standard output. The process never reads Manta's files or credentials.
+   - Server → process (`src/coordinator/link/serve.mjs`): `POST /runs` (params, login, limits; answers accepted or refused with why), `POST /runs/:key/{stop,pause,limits}`, `POST /settings`, `POST /login` (a refreshed seat token), `/engine/*` (E), `/worker/v1/*` (the outside endpoint, piped through unread).
+   - Process → server: one event stream the server opens, `GET /events?after=<n>`: result, run state, progress, usage, conversation event, question, message waiting. Results and usage come again until `POST /events/ack`; the rest is live only. Tool calls the allowlist lets through go to the server's own loopback API, with a token that server mints at start for exactly those routes.
+   - `src/coordinator/link/client.mjs`: the server's half, the only file F and E import from here.
+8. Endpoint: hand all queued frames of a link (at most 64 or 256 KiB) to `core.onFrames` in one turn.
+
 **Out of bounds:** wiring in `index.mjs` (unit F), Freestyle, the chat screens.
 
 **Accept**
+- With 3 links each streaming 20 parts a second for a minute: the server's own main thread gets no stall over 20 ms from it; frames stored per second before and after batching are in the report.
+- Process killed -9 during a run, and the server restarted during a run: one result, nothing lost; without the secret every link route answers 401; off = no process, no port, no file.
 - Store contract green on both; 100,000 parts: reading one page of a conversation < 50 ms; no full scan on a request path (query plans asserted); kill -9 during writes, then `restore()` loses no acknowledged frame.
 - The conformance suite passes with this store in place of `memStore`.
 - A second run's credential: 403 on bundles, packs, tools and frames, and it is revoked.

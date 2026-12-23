@@ -80,7 +80,8 @@ const limitsShape = { ceilingMs: int, stallMs: int, waitMs: int, maxTokens: int,
 // "bundle" = commits fetched from the coordinator over HTTPS; "remote" = clone from repoUrl with the machine's own login.
 const workdir = shape(
   { source: oneOf("local", "bundle", "remote") },
-  { localPath: str, repoUrl: str, branch: str, baseSha: str, setup: str },
+  // author: who commits are made as (the box's own setting for this project); set in the clone, so work from a machine looks like work from the box
+  { localPath: str, repoUrl: str, branch: str, baseSha: str, setup: str, author: shape({ name: str, email: str }) },
 );
 const offerParams = shape(
   {
@@ -202,7 +203,7 @@ const DEFS = {
   // an agent's Manta tool: run by the coordinator, for this conversation only, from its allowlist. Not answered before every D-frame up
   // to `afterSeq` is applied (the coordinator checks the call against the stored conversation). Idempotent by
   // callId, which names ONE request: a new one for every request, also when one tool of the agent makes several. `run`: the attempt the
-  // agent works for (the worker core adds it), so a call left over from an earlier attempt is refused.
+  // agent works for (the worker core adds it), so a call left over from an earlier attempt is refused. `path`: with its query string.
   "tool.call": def(
     "W2C",
     "r",
