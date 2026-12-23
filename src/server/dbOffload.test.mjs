@@ -206,7 +206,17 @@ function appSearch() {
   const made = fakeWorkers();
   const syncState = { everSucceeded: () => true, snapshot: () => ({ projects: [{ tmuxSession: "p", windows: [{ index: 0, name: "w", opencodeSessionId: "ses_0" }] }] }) };
   const search = buildHandlers({ syncState })["opencode:search-messages"];
-  return { made, search, jobs: () => made.flatMap((w) => w.jobs) };
+  // Answers every job a worker holds until all the searches have been answered.
+  const finish = async (searches) => {
+    let ended = false;
+    const all = Promise.all(searches).then(() => (ended = true));
+    for (let i = 0; i < 400 && !ended; i++) {
+      for (const w of made) if (w.jobs.length) w.emit("message", { id: w.jobs.at(-1).id, ok: true, result: { rows: [], complete: true } });
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await all;
+  };
+  return { made, search, jobs: () => made.flatMap((w) => w.jobs), finish };
 }
 
 test("a person's read answers while several app searches are still running and queued", async () =>
@@ -231,7 +241,7 @@ test("a person's read answers while several app searches are still running and q
 
 test("a newer search from a screen drops that screen's queued searches, and no one else's", async () =>
   withDb(async () => {
-    const { made, search, jobs } = appSearch();
+    const { search, jobs, finish } = appSearch();
     const answers = new Map();
     const ask = async (query, screenId, screenSeq) => {
       const before = jobs().length + _stats().queued;
@@ -251,17 +261,13 @@ test("a newer search from a screen drops that screen's queued searches, and no o
     assert.equal(_stats().queued, 4, "b1, old1, old2, a4 still waiting");
 
     // Every remaining search gets to run.
-    for (let i = 0; i < 400 && answers.size < 7; i++) {
-      for (const w of made) if (w.jobs.length) w.emit("message", { id: w.jobs.at(-1).id, ok: true, result: { rows: [], complete: true } });
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    await Promise.all(all);
+    await finish(all);
     assert.deepEqual(jobs().map((j) => j.args.pattern).sort(), ["%a1%", "%a2%", "%a4%", "%b1%", "%old1%", "%old2%"], "a3 never reached a worker");
   }));
 
 test("an older search that arrives after a newer one does not drop it", async () =>
   withDb(async () => {
-    const { made, search, jobs } = appSearch();
+    const { search, jobs, finish } = appSearch();
     const ask = (query, screenSeq) => search({ query, scope: "all", screenId: "A", screenSeq });
     const asked = async (n) => {
       for (let i = 0; i < 400 && jobs().length + _stats().queued < n; i++) await new Promise((r) => setTimeout(r, 5));
@@ -275,13 +281,7 @@ test("an older search that arrives after a newer one does not drop it", async ()
     await asked(4);
     assert.equal(newestAnswer, undefined, "the newest search was not dropped");
 
-    let ended = false;
-    const all = Promise.all([...busy, newest, older]).then(() => (ended = true));
-    for (let i = 0; i < 400 && !ended; i++) {
-      for (const w of made) if (w.jobs.length) w.emit("message", { id: w.jobs.at(-1).id, ok: true, result: { rows: [], complete: true } });
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    await all;
+    await finish([...busy, newest, older]);
     assert.ok(jobs().some((j) => j.args.pattern === "%newest%"), "the newest search reached a worker");
     assert.equal(newestAnswer.degraded, undefined);
   }));
