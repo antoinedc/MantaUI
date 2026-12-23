@@ -1075,3 +1075,35 @@ test("a queued task with no base commit for a machine stays queued, and isn't wo
   assert.equal(w.job(res.job.id).status, "queued");
   nothingOnTheBox(w);
 });
+
+test("a task launched on a free slot that goes back to the queue is still the same task", async () => {
+  const w = world({ remote: placedRemote() });
+  const job = w.job((await ask(w)).job.id);
+  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => boxTask(i)));
+  await report(w, job, { outcome: "failed", endCode: "prepare-failed", git: undefined });
+  const [waiting] = w.jobs.filter((j) => j.status === "queued");
+  const ids = (j) => [j.id, j.rootJobId, j.childSessionID, j.completionMessageId, j.launch.messageId];
+  assert.deepEqual(ids(waiting), ids(job));
+  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+});
+
+test("a queued task pinned to a code version keeps the pin when its machine refuses and the box starts it", async () => {
+  const PIN = "c".repeat(40);
+  const queued = {
+    id: "pinned01", name: "pinned", prompt: "Review it", status: "queued", queuedAt: T0, launchState: "request-reserved", agent: "agent-dev",
+    parentSessionID: PARENT, parentDirectory: REPO, childSessionID: "ses_pinned", completionMessageId: "msg_result", launch: { messageId: "msg_open" },
+    requestTracking: { operationId: "op", attemptId: "att" }, requestCheckout: { commitSha: PIN },
+    queued: { input: { parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", name: "pinned" } },
+  };
+  const remote = placedRemote();
+  remote.refuse = "no machine";
+  const w = world({ remote, jobs: [queued] });
+  const bases = [];
+  const add = w.deps.gitAddWorktree;
+  w.deps.gitAddWorktree = async (i) => (bases.push(i.base), add(i));
+  w.deps.requestDelivery = { jobPrepared: async () => {}, queuedStarted: () => {} };
+  w.engine = w.newEngine();
+  await w.engine.startQueued();
+  assert.equal(w.job("pinned01").status, "running");
+  assert.deepEqual(bases, [PIN]);
+});

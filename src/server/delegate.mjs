@@ -1013,7 +1013,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -3002,6 +3002,11 @@ const startingQueued = new Set(); // queued records a pass is starting right now
  * @returns {Promise<number>} how many records it started
  */
 export async function startQueued(deps = {}) {
+  // (a pass is often set off from inside a launch: a queued record it starts must not take that launch's request identity)
+  return outsideRequestLaunch(() => queuePass(deps));
+}
+
+async function queuePass(deps) {
   const { load = loadJobs, now = () => Date.now() } = deps;
   const held = new Set(); // refused by the gate in this pass: asked again at the next one
   let started = 0;
@@ -3165,6 +3170,12 @@ async function cancelQueuedJob(id, deps) {
     const jobs = (await load()) ?? [];
     const job = jobs.find((j) => j.id === id && isQueued(j));
     if (!job) return null;
+    if (job.reportedStarted) {
+      const { queued: _input, waitReason: _w, waitDetail: _d, reportedStarted: _r, ...rest } = job;
+      const ended = { ...rest, status: "stopped", error: "stopped by user", launchState: "never_started", finishedAt: (deps.now ?? Date.now)(), completionDelivery: resultDeliveryFor(rest, true), cleanedUp: true };
+      await save(jobs.map((j) => (j.id === id ? ended : j)));
+      return { ...ended, reportedStarted: true };
+    }
     // a queued round of an existing task: the task's last round is listed again
     await save(jobs.filter((j) => j.id !== id).map((j) => {
       if (j.id !== job.continues || j.supersededBy !== id) return j;
@@ -3175,6 +3186,12 @@ async function cancelQueuedJob(id, deps) {
     return job;
   });
   if (!removed) return null;
+  if (removed.reportedStarted) {
+    publish?.({ kind: "delegate.updated", payload: { id, status: removed.status, launchState: removed.launchState } });
+    await notifyJobEnded(removed, deps, { kickQueue: false });
+    if (removed.completionDelivery === "pending") await deliverJobResult(id, deps);
+    return removed;
+  }
   try {
     deps.dropRun?.(id); // it never started: nothing of it stays on the item
   } catch (e) {
@@ -3277,7 +3294,8 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
     now = () => Date.now(),
   } = deps;
   // A queued task never started: stopping it takes the record away and posts nothing.
-  if (await cancelQueuedJob(id, deps)) return { ok: true, queued: true };
+  const cancelled = await cancelQueuedJob(id, deps);
+  if (cancelled) return cancelled.reportedStarted ? { ok: true } : { ok: true, queued: true };
   // Cancel a handoff pending on the job's session BEFORE the abort below ends its turn: the
   // turn end would otherwise find the handoff and carry on with it.
   await cancelPendingHandoffOf(id, ["running", "paused"], deps);
@@ -3412,7 +3430,12 @@ export async function deleteJob(id, deps = {}, opts = {}) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const peek = (await load()).find((j) => j.id === id);
     if (!peek) return { ok: false, error: "not found" };
-    if (isQueued(peek)) return (await cancelQueuedJob(id, deps)) ? { ok: true } : { ok: false, error: "not found" };
+    if (isQueued(peek)) {
+      const gone = await cancelQueuedJob(id, deps);
+      if (!gone) return { ok: false, error: "not found" };
+      if (!gone.reportedStarted) return { ok: true };
+      continue; // it was ended, not taken away: now it is deleted as any ended job
+    }
     const outcome = await withSessionResources(peek.childSessionID, () => deleteJobLocked(id, peek.childSessionID, deps, opts));
     if (!outcome.moved) return outcome;
   }
@@ -7974,6 +7997,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       contextReport,
       ...livenessFieldsAtLaunch(ceilingMs),
     };
+    // (the copy it may go back to the queue as is this very task: an untracked one's ids were made just above, not by the queued record)
+    if (job.requeue) Object.assign(job.requeue, { id: job.id, rootJobId: job.rootJobId, childSessionID: job.childSessionID, completionMessageId: job.completionMessageId, launch: { messageId: job.launch.messageId } });
     inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
     let recordingRequest = false;
     try {
@@ -8036,7 +8061,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
   }
   titleLater(reg.job, titleSourceText(input, prompt), deps);
   try {
-    if (reg.job.launchState === "placing") return await placeTask(reg.job, deps, { input, checkout: launchTicket?.checkout });
+    if (reg.job.launchState === "placing") return await placeTask(reg.job, deps, { input });
     return await launchDelegate(reg.job, deps);
   } finally {
     inLaunch.delete(reg.job.id);
@@ -8255,7 +8280,8 @@ async function showWindow(job, deps) {
 }
 
 /** Today's launch for a record written before any worktree: make it, then launch as any local task. */
-async function startOnBox(job, deps, { input, checkout } = {}) {
+async function startOnBox(job, deps, { input } = {}) {
+  const checkout = job.requestCheckout; // the code version it is pinned to: a queued start has no launch ticket to read it from
   // (after a restart there is no call any more: the record has the commit and the isolation the worktree is made from)
   const from = input ?? { base: job.baseSha, isolation: job.isolation };
   const fail = async (refusal) => {
@@ -8350,6 +8376,8 @@ async function takeLocalSlot(id, deps) {
       ...job.requeue,
       prompt: job.prompt,
       ...JSON.parse(JSON.stringify({ item, itemPending, itemPendingAt, itemSkip })),
+      // a machine had accepted it, so its chat was told it started: stopping it now ends it with a result (`cancelQueuedJob`)
+      ...(job.launchState === "box-fallback" ? { reportedStarted: true, baseSha: job.baseSha, ...(job.requestTracking ? { executionDirectory: job.executionDirectory } : {}) } : {}),
       placeAttempt: (job.place?.tried ?? firstAttempt(job)) + 1,
     };
     jobs[at] = waiting;

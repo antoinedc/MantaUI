@@ -742,7 +742,7 @@ test("the waiting words", () => {
 
 // ---- a request-bound handoff keeps its reservation while it waits ----
 
-async function trackedWorld(t) {
+async function trackedWorld(t, { running = MAX_RUNNING_JOBS, extra = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), "delegate-queue-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -761,7 +761,7 @@ async function trackedWorld(t) {
     readPrompt: async (sid, mid) => ({ state: (await w.deps.listRawTimeline(sid)).some((m) => m.id === mid) ? "found" : "missing" }), isLed: async (sid) => sid === PARENT, snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
   t.after(() => { delivery.close(); store.close(); });
   store.classify({ sessionId: PARENT, messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 14, quote: source.quote }, title: "Fix the parser" }] });
-  const w = world({ running: MAX_RUNNING_JOBS, requestDelivery: delivery, extra: { gitAddWorktree: async () => ({ path: repo, branch: "job/x" }) } });
+  const w = world({ running, requestDelivery: delivery, extra: { gitAddWorktree: async () => ({ path: repo, branch: "job/x" }), ...extra } });
   w.sessions.get(PARENT).directory = repo;
   const launch = (input) => startJob(chatInput({ parentDirectory: repo, taskBrief: input.brief, prompt: input.brief, name: "fix", title: input.title }), w.deps);
   return { w, store, delivery, body, launch, repo, messages, args };
@@ -1230,4 +1230,76 @@ test("effort the worktree's own default model doesn't have is refused, and no se
   assert.match(res.error, /openai\/gpt-flat.*no effort levels/);
   assert.equal(w.calls.create.length, 0);
   assert.equal(w.jobs.length, 0);
+});
+
+// ---- a queue pass set off from inside a request-bound launch starts other chats' tasks as themselves ----
+
+/** Machines on: what `trackedWorld` needs for a task to be asked for. `takes` says which tasks a machine can take. */
+function machines(takes) {
+  const remote = { room: async (job) => (takes(job) ? "yes" : "no"), launch: async (job) => ({ accepted: true, sessionId: job.childSessionID }), stop: async () => {}, remove: async () => {} };
+  const gitRun = async (args) => ({ stdout: execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }) });
+  const extra = { remote, gitRun, resolveJobBase: async ({ repoRoot }) => ({ ref: "HEAD", sha: execFileSync("git", ["-C", repoRoot.trim(), "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), source: "local" }) };
+  return { remote, extra };
+}
+const untracked = (repo) => chatInput({ parentSessionID: OTHER, parentDirectory: repo, taskBrief: "Other work", prompt: "Other work", name: "other work", title: "Other work", targetProject: "work" });
+/** Both tasks are there, each once and as itself. */
+async function bothIntact(w, delivery, reply, otherId) {
+  await until(() => w.job(otherId)?.status === "running" && (w.job(otherId).launchState === "running" || w.job(otherId).place));
+  const tracked = w.jobs.filter((j) => j.requestTracking?.operationId === reply.operationId);
+  assert.equal(tracked.length, 1);
+  assert.equal(tracked[0].title, "Fix the parser");
+  const others = w.jobs.filter((j) => j.title === "Other work");
+  assert.deepEqual(others.map((j) => j.id), [otherId]);
+  assert.equal(others[0].requestTracking, undefined);
+  assert.equal(delivery.journal.get("job", otherId), null);
+}
+
+test("a tracked task accepted by a machine holding the last slot: the queued task that takes the slot stays its own", async (t) => {
+  let answer;
+  const { remote, extra } = machines((job) => job.parentSessionID === PARENT);
+  remote.launch = async (job) => {
+    if (job.parentSessionID !== PARENT) return { accepted: false, why: "not this one" };
+    return new Promise((resolve) => (answer = () => resolve({ accepted: true, sessionId: job.childSessionID })));
+  };
+  const { w, delivery, body, launch, repo } = await trackedWorld(t, { running: MAX_RUNNING_JOBS - 1, extra });
+  const pending = delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  await until(() => answer);
+  const other = await startJob(untracked(repo), w.deps);
+  assert.equal(other.queued, true);
+  answer();
+  await bothIntact(w, delivery, await pending, other.job.id);
+});
+
+test("a full box: a tracked launch leaves an older task a machine can take as itself", async (t) => {
+  let open = false;
+  const { extra } = machines(() => open);
+  const { w, delivery, body, launch, repo } = await trackedWorld(t, { extra });
+  const other = await startJob(untracked(repo), w.deps);
+  open = true;
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  await bothIntact(w, delivery, reply, other.job.id);
+});
+
+test("machines off: a slot just freed goes to the older queued task as itself, not as the tracked launch", async (t) => {
+  const { w, delivery, body, launch, repo } = await trackedWorld(t);
+  const other = await startJob(untracked(repo), w.deps);
+  w.jobs.find((j) => j.status === "running").status = "done";
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  await bothIntact(w, delivery, reply, other.job.id);
+});
+
+test("a tracked task sent back to the queue after it was reported started ends stopped, with one result", async (t) => {
+  const { extra } = machines(() => true);
+  const { w, store, delivery, body, launch } = await trackedWorld(t, { running: 0, extra });
+  const engine = createDelegateEngine(w.deps);
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  assert.equal(reply.status, "started");
+  const job = w.jobs.find((j) => j.requestTracking);
+  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
+  await engine.remoteResult(job.rootJobId, 1, { outcome: "failed", endCode: "prepare-failed" });
+  assert.equal(w.job(job.id).status, "queued");
+  assert.deepEqual(await stopJob(job.id, w.deps), { ok: true });
+  assert.equal(w.job(job.id).status, "stopped");
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT).length, 1);
+  assert.equal(store.resolvePending(reply.operationId).status, "terminal");
 });
