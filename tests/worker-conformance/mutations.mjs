@@ -38,7 +38,7 @@ export const MUTATIONS = [
   ['result-not-asked-again', 'I2', 'runReducer.mjs', 'if (reported.state === "retained") return "report";', ''],
   // the review of 23 Dec 2026: 1 nothing stored that throws again
   ['bad-worker-sends-for-ever', 'D15', 'coordinatorCore.mjs', 'if (l.badAt === at) return', 'if (false) return'],
-  ['bad-chunks-throw', 'D15', 'coordinatorCore.mjs', 'if (e instanceof BadPart) return bad(workerId, l, e.message);', ''],
+  ['bad-chunks-throw', 'D15', 'coordinatorCore.mjs', 'if (e instanceof BadPart && !tx) return bad(workerId, l, e.message);', ''],
   ['message-stored-unchecked', 'D15', 'coordinatorCore.mjs', 'must(draft("conv.prompt", { convId, ...args }));', ''],
   ['offer-stored-unchecked', 'D15', 'coordinatorCore.mjs', 'must(draft("offer", { jobId, attempt, epoch: 1, params }));', ''],
   ['result-text-uncut', 'D15', 'workerJobReducer.mjs', 'if (typeof text !== "string" || size(text) <= max) return text;', 'return text;'],
