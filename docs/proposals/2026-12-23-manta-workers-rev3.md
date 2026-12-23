@@ -13,6 +13,8 @@ Author: @tech-lead. Builds on v3 rev. 2 (2026-12-14); where they differ, this wi
 4. **Safety:** a machine holds one credential, good for one task. Model sign-ins are added outside the machine; it has no GitHub login at all.
 5. **Cost (E):** $0.26 per machine-hour. Yesterday's 219 task-hours would have cost about **$58**. So there is a daily limit, $30 by default.
 
+**Proof of the frozen part (23 Dec, Freestyle):** 78 scenarios with 200 random fault patterns each; 23 planted defects, all caught; 2,000 simulated runs with crashes in the middle of disk writes. 7 scenarios need the real worker, terminals or commands and wait for M1 and M3. The app contract suite passes against today's server: 91 % of what the apps use, 588 lines of recordings instead of 82,000.
+
 ## 2. Order, with a stop/go after each step
 | | What exists at the end | Go if | Stop if |
 |---|---|---|---|
