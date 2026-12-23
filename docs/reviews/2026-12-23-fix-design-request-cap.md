@@ -88,7 +88,7 @@ To: @dev. Goal: a chat's tracking never stops because of its size or one message
 
 ## Decisions for the user (recommendation first; none blocks the build)
 
-1. **Leave the roughly 650 older messages unread** (recommended). They stay in the chat; only their tracking is missing. Reading them would cost about twice as many message questions, or more, and fill Fleet with old requests.
+1. **Leave the roughly 650 older messages unread** (recommended). They stay in the chat; only their tracking is missing. Reading them would mean 949 messages instead of 300 and would fill Fleet with old requests.
 
 ## Accepted limits
 
