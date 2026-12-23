@@ -190,6 +190,13 @@ jobs:
         if: matrix.arch != 'darwin-arm64'
         run: bash scripts/release/check-bare-node.sh dist/manta-*.tar.gz
 
+      # v3 U13: the packed tarball must work on the target it was built for — bin/manta matches
+      # the manifest hash, and `manta`, `manta coordinator` and `manta worker` all answer
+      # --version under the tarball's own vendored Node (plus the reducers conformance smoke
+      # once tests/worker-conformance exists). A red step here stops the release.
+      - name: smoke the packed tarball (${{ matrix.arch }})
+        run: bash scripts/release/smoke-packed.sh dist
+
       - name: Upload tarball + manifest artifacts
         uses: actions/upload-artifact@v4
         with:

@@ -30,7 +30,9 @@ export default defineConfig({
       // vitest tests in the same dir stay collected. Only the .mjs ones.
       "src/shared/**/*.test.mjs",
       "src/gateway/**",
+      "src/cli/**", // node:test (the manta entry point)
       "scripts/**",
+      "tests/worker-conformance/**", // node:test and its own runner
       ".claude/**",
       "video/**",
     ],

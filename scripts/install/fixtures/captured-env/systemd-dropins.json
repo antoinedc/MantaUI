@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "source": { "kind": "systemd", "unit": "opencode-serve.service", "capturedAt": "2026-12-14T10:00:00Z" },
+  "home": "/home/fixture",
+  "path": "/home/fixture/.local/bin:/home/fixture/.opencode/bin:/usr/local/bin:/usr/bin:/bin",
+  "environment": {
+    "OPENCODE_PASSWORD": "fixture-secret-password-do-not-print",
+    "OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS": "true",
+    "OPENCODE_DISABLE_AUTOUPDATE": "true",
+    "DISABLE_TELEMETRY": "1",
+    "TZ": "Europe/Paris",
+    "FS_SETTING": "value with \"quotes\", a 100% sign and a back\\slash"
+  },
+  "privateTmp": true,
+  "limits": { "MemoryHigh": "6G", "MemoryMax": "8G" },
+  "dropIns": [
+    { "name": "10-env.conf", "content": "[Service]\nEnvironment=\"FIXTURE_DROPIN_SECRET=fixture-dropin-secret\"\n" },
+    { "name": "20-limits.conf", "content": "[Service]\nTasksMax=4096\nMemorySwapMax=0\n" }
+  ]
+}

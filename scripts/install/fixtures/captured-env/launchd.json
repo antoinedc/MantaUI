@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "source": { "kind": "launchd", "unit": "com.mantaui.opencode" },
+  "home": "/Users/fixture",
+  "path": "/Users/fixture/.local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+  "environment": {
+    "OPENCODE_PASSWORD": "fixture-secret-password-do-not-print",
+    "OPENCODE_DISABLE_AUTOUPDATE": "true",
+    "XML_SPECIAL": "a<b&c>d"
+  },
+  "privateTmp": false,
+  "limits": {},
+  "dropIns": []
+}

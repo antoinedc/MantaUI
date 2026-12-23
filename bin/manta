@@ -1,0 +1,15 @@
+#!/bin/sh
+# manta — the release's one entry point (coordinator | worker | migrate | --version).
+# Runs src/cli/manta.mjs under the vendored Node when the release carries one
+# (runtime/node/bin/node), else the node on PATH. Follows symlinks so a link in
+# ~/.local/bin still finds its release.
+src="$0"
+while [ -L "$src" ]; do
+  dir="$(cd "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+root="$(cd "$(dirname "$src")/.." && pwd)"
+node="$root/runtime/node/bin/node"
+[ -x "$node" ] || node=node
+exec "$node" "$root/src/cli/manta.mjs" "$@"
