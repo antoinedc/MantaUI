@@ -1,0 +1,388 @@
+// Seam 1 of docs/proposals/v3-briefs/M1-F-split.md, asked over the link as the server does, of the coordinator's real process.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { createBox, until } from "./rig.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LONG = { timeout: 60_000 };
+const running = (box) => until(() => box.events.some((e) => e.type === "run" && e.status === "running"));
+/** A box with a ready snapshot and `j1` submitted. → the box, and the answer */
+async function submittedBox(t) {
+  const box = await createBox(t);
+  await box.ready();
+  return { box, first: await box.submit() };
+}
+/** The task's turn ends and the server has its `count`th result. */
+async function endRound(box, attempt = 1, { count = attempt, ...how } = {}) {
+  await (await box.worker()).end("j1", attempt, how);
+  await until(() => box.results.length === count);
+}
+/** Freestyle stops answering `op`; `start` gets as far as that. → `{ pending }`: what `start` will end with */
+async function heldAt(box, op, start) {
+  box.control({ hold: op });
+  const pending = start().catch((e) => e);
+  await until(() => box.machineLog().some((l) => l.op === "held"));
+  return { pending };
+}
+
+test("prepare answers at once and builds in the background; capacity counts the machines and the day's spend", LONG, async (t) => {
+  const box = await createBox(t);
+  const source = { projectId: "proj-1", repoDir: box.repo };
+  assert.deepEqual(await box.link.prepare(source), { ready: false });
+  assert.deepEqual(await box.link.prepare(source), { ready: false });
+  await box.ready();
+  assert.equal(box.account().creates.length, 1, "one build, no task machine");
+  assert.equal(box.vms().length, 0);
+  const before = await box.link.capacity();
+  assert.equal(before.machines, 0);
+  assert.equal((await box.submit()).ok, true);
+  const after = await box.link.capacity();
+  assert.equal(after.machines, 1);
+  assert.ok(after.spentUsd >= before.spentUsd && after.spentUsd < 1, `${after.spentUsd}`);
+});
+
+test("submit without a snapshot: refused, nothing stored, nothing built", LONG, async (t) => {
+  const box = await createBox(t);
+  assert.deepEqual(await box.submit(), { ok: false, code: "no-snapshot", error: "no snapshot of the project is ready" });
+  assert.deepEqual((await box.engine("/_remote/sessions")).body, { sessions: [] });
+  assert.deepEqual(box.account().creates, []);
+});
+
+test("submit: a fresh machine; the same key again is the same answer, no second machine, and a finished run is not started again", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const [first, again] = await Promise.all([box.submit(), box.submit()]);
+  assert.deepEqual(first, { ok: true, key: "j1:1", fresh: true });
+  assert.deepEqual(again, first);
+  assert.equal(box.vms().length, 1);
+  const worker = await box.worker();
+  await worker.end("j1", 1);
+  await until(() => box.results.length === 1);
+  await until(() => box.vms()[0].state === "paused");
+  assert.deepEqual(await box.submit(), first);
+  await sleep(300);
+  assert.equal(box.vms()[0].state, "paused", "not woken for a finished run");
+  assert.equal(box.results.length, 1);
+});
+
+test("attempt 2 wakes the kept machine", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  assert.deepEqual(await box.submit("j1", 2), { ok: true, key: "j1:2", fresh: false });
+  assert.deepEqual(box.vms().map((v) => [v.id, v.state]), [[vm.id, "running"]]);
+  await endRound(box, 2);
+  assert.deepEqual(box.results.map((r) => [r.key, r.outcome]), [["j1:1", "done"], ["j1:2", "done"]]);
+});
+
+test("attempt 2 when the kept machine is gone: a new one, and the answer says so", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  box.control({ gone: [vm.id] });
+  assert.deepEqual(await box.submit("j1", 2), { ok: true, key: "j1:2", fresh: true });
+  const [next] = box.vms();
+  assert.notEqual(next.id, vm.id);
+  await (await box.worker(next.id)).end("j1", 2);
+  await until(() => box.results.length === 2);
+});
+
+test("input the core refuses leaves no machine", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const params = { ...box.params("j1"), limits: {} };
+  const refused = await box.link.submit({ jobId: "j1", attempt: 1, params, login: { token: "MARKER-t" } });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /offer/);
+  assert.equal(box.vms().length, 0);
+});
+
+test("the process killed between submit and result: the same key is the same answer, one machine, one result", LONG, async (t) => {
+  const { box, first } = await submittedBox(t);
+  const worker = await box.worker();
+  await running(box);
+  await box.kill();
+  assert.deepEqual(await box.submit(), first);
+  assert.equal(box.vms().length, 1);
+  await worker.end("j1", 1);
+  await until(() => box.results.length >= 1, 20_000);
+  await sleep(300);
+  assert.equal(box.results.length, 1);
+  assert.equal(box.account().creates.length, 2, "one build, one task machine");
+});
+
+test("the process killed while the machine was being made: the same key makes exactly one machine", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const { pending: lost } = await heldAt(box, "exec", () => box.submit()); // made, not yet enrolled
+  await box.kill();
+  await lost;
+  box.control({});
+  assert.deepEqual(await box.submit(), { ok: true, key: "j1:1", fresh: true });
+  assert.equal(box.vms().length, 1);
+  await endRound(box);
+});
+
+test("the process killed while the kept machine was being woken: the same key wakes it", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  const { pending: lost } = await heldAt(box, "startVm", () => box.submit("j1", 2));
+  await box.kill();
+  await lost;
+  box.control({});
+  assert.deepEqual(await box.submit("j1", 2), { ok: true, key: "j1:2", fresh: false });
+  assert.deepEqual(box.vms().map((v) => v.id), [vm.id]);
+  await endRound(box, 2);
+});
+
+test("no login reaches the process's files or logs", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  assert.doesNotMatch(`${readFileSync(join(box.dir, "machines.json"), "utf8")}${readFileSync(join(box.dir, "c.sqlite"), "latin1")}${box.logs.join("\n")}`, /MARKER/);
+});
+
+const gone404 = async (box, sessionId) => {
+  const sessions = (await box.engine("/_remote/sessions")).body.sessions.map((s) => s.id);
+  assert.ok(!sessions.includes(sessionId), `listed: ${sessions}`);
+  assert.equal((await box.engine(`/api/session/${sessionId}`)).status, 404);
+  assert.equal((await box.engine(`/api/session/${sessionId}/message`)).status, 404);
+};
+/** Gone for good: nothing of the run reaches the server, also after a restart. */
+async function abandoned(box, key, sessionId) {
+  await until(() => box.vms().length === 0);
+  await gone404(box, sessionId);
+  // the run is stopped, and its ending is not owed to anybody
+  await until(() => box.sql("SELECT status FROM run WHERE key = ?", key)[0].status === "terminal");
+  await until(() => box.sql("SELECT key FROM result WHERE delivered = 0").length === 0);
+  await box.kill();
+  await gone404(box, sessionId);
+  await sleep(1500);
+  assert.deepEqual(box.results, []);
+  assert.deepEqual(box.events.filter((e) => e.type === "waiting" || (e.type === "run" && e.key === key && e.status === "terminal")), []);
+  assert.equal(box.vms().length, 0);
+}
+
+test("abandon a running task: stopped, machine deleted, no result, session gone, also after a restart; repeatable", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  await running(box);
+  assert.equal((await box.engine("/api/session/ses_j1")).status, 200);
+  assert.deepEqual(await box.link.abandon("j1:1"), { ok: true });
+  await abandoned(box, "j1:1", "ses_j1");
+  assert.deepEqual(await box.link.abandon("j1:1"), { ok: true });
+  assert.equal((await box.submit()).code, "abandoned", "the task runs on the box: never started here again");
+  assert.equal(box.vms().length, 0);
+});
+
+test("abandon after a submit that failed: its 'cancelled before start' is swallowed", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  box.control({ fail: { createVm: "no capacity" } });
+  await assert.rejects(box.submit());
+  box.control({});
+  assert.deepEqual(await box.link.abandon("j1:1"), { ok: true });
+  await abandoned(box, "j1:1", "ses_j1");
+});
+
+test("abandon a key nobody submitted: ok, and it is never started", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  assert.deepEqual(await box.link.abandon("j9:1"), { ok: true });
+  assert.deepEqual(await box.link.abandon("j9:1"), { ok: true });
+  await box.kill();
+  assert.equal((await box.submit("j9")).code, "abandoned");
+  assert.equal(box.vms().length, 0);
+});
+
+test("abandon while the machine is being made: none is left", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const { pending: submitted } = await heldAt(box, "exec", () => box.submit());
+  const answer = box.link.abandon("j1:1");
+  await sleep(300);
+  box.control({});
+  assert.deepEqual(await answer, { ok: true });
+  await submitted;
+  await abandoned(box, "j1:1", "ses_j1");
+});
+
+test("abandon after the result kept the machine for unsaved files: it is deleted all the same", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  await endRound(box, 1, { left: ["website/og.png"] });
+  assert.equal(box.vms()[0].state, "paused");
+  assert.deepEqual(await box.link.abandon("j1:1"), { ok: true });
+  await until(() => box.vms().length === 0);
+  await gone404(box, "ses_j1");
+});
+
+test("the process killed during abandon: the machine is deleted after the restart and nothing is sent", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  await running(box);
+  const { pending: lost } = await heldAt(box, "deleteVm", () => box.link.abandon("j1:1"));
+  box.control({ hold: "getVm" }); // the restarted process can't finish before the next line
+  await box.kill();
+  await lost;
+  box.control({});
+  await abandoned(box, "j1:1", "ses_j1");
+});
+
+test("abandon while the server has not taken the result yet: it is not sent again", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  box.refusing = true;
+  await box.submit();
+  await endRound(box);
+  await box.link.abandon("j1:1");
+  box.refusing = false;
+  await sleep(6000); // past the resend
+  assert.equal(box.results.length, 1);
+  assert.equal(box.sql("SELECT key FROM result WHERE delivered = 0").length, 0);
+});
+
+test("the process killed while abandon waited for the machine: it is deleted after the restart", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  await running(box);
+  const { pending: refresh } = await heldAt(box, "updateRule", () => box.link.login({ key: "j1:1", token: "MARKER-next" })); // a login is being applied: the machine is busy
+  const lost = box.link.abandon("j1:1").catch((e) => e);
+  await until(() => box.sql("SELECT data FROM run WHERE key = 'j1:1'")[0].data.includes("abandoned"));
+  (await box.worker()).down(); // and its machine says nothing that would end the run
+  await box.kill();
+  await Promise.all([refresh, lost]);
+  box.control({});
+  await abandoned(box, "j1:1", "ses_j1");
+});
+
+/** Round 1 ends with a file in no commit: its machine is kept. → the machine */
+async function keptRound(box) {
+  await box.ready();
+  await box.submit();
+  await endRound(box, 1, { left: ["website/og.png"] });
+  return box.vms()[0];
+}
+const record = (box) => Object.values(JSON.parse(readFileSync(join(box.dir, "machines.json"), "utf8")).machines);
+/** The machine is still there, paused, with its files noted; the next attempt wakes it. */
+async function stillKept(box, vm, next) {
+  await until(() => box.vms()[0]?.state === "paused" && record(box)[0].state === "paused");
+  const [rec] = record(box);
+  assert.equal(rec.keep, true);
+  assert.match(rec.why, /website\/og\.png/);
+  assert.ok(rec.deleteAt > Date.now() + 6 * 86_400_000);
+  assert.deepEqual(await box.submit("j1", next), { ok: true, key: `j1:${next}`, fresh: false });
+  assert.deepEqual(box.vms().map((v) => [v.id, v.state]), [[vm.id, "running"]]);
+}
+
+test("abandon a failed follow-up: the machine with uncommitted files stays, and the next attempt wakes it", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  box.control({ fail: { startVm: "freestyle is down" } });
+  await assert.rejects(box.submit("j1", 2));
+  box.control({});
+  assert.deepEqual(await box.link.abandon("j1:2"), { ok: true });
+  await stillKept(box, vm, 3);
+});
+
+test("abandon in the middle of the wake: the machine is paused again, not deleted", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  const { pending: submitted } = await heldAt(box, "startVm", () => box.submit("j1", 2));
+  const answer = box.link.abandon("j1:2");
+  await sleep(300);
+  box.control({});
+  assert.deepEqual(await answer, { ok: true });
+  await submitted;
+  await stillKept(box, vm, 3);
+});
+
+test("abandon a follow-up that is running: stopped, then the machine is paused again", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  await box.submit("j1", 2);
+  await until(() => box.sql("SELECT status FROM run WHERE key = 'j1:2'")[0].status === "running");
+  assert.deepEqual(await box.link.abandon("j1:2"), { ok: true });
+  await until(() => box.sql("SELECT status FROM run WHERE key = 'j1:2'")[0].status === "terminal");
+  await stillKept(box, vm, 3);
+  assert.equal(box.results.length, 1);
+});
+
+test("the process killed during a wake that is then abandoned: the machine is still the job's", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  const { pending: lost } = await heldAt(box, "startVm", () => box.submit("j1", 2));
+  const abandon = box.link.abandon("j1:2").catch((e) => e);
+  await until(() => box.sql("SELECT data FROM run WHERE key = 'j1:2'")[0].data.includes('"abandoned"'));
+  await box.kill();
+  await Promise.all([lost, abandon]);
+  box.control({});
+  await stillKept(box, vm, 3);
+});
+
+test("remove with an older key acts on the job's machine, whichever attempt it last ran", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  await endRound(box);
+  await box.submit("j1", 2);
+  await endRound(box, 2);
+  assert.equal(box.vms().length, 1);
+  assert.deepEqual(await box.link.remove("j1:1"), { ok: true });
+  assert.equal(box.vms().length, 0);
+});
+
+test("remove stops a live run first: its result arrives, then its machine is deleted", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  await running(box);
+  assert.deepEqual(await box.link.remove("j1:1"), { ok: true });
+  await until(() => box.results.length === 1 && box.vms().length === 0);
+  assert.equal(box.results[0].outcome, "stopped");
+});
+
+test("remove of a run that never reached its worker leaves no machine", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const { pending: submitted } = await heldAt(box, "exec", () => box.submit());
+  assert.deepEqual(await box.link.remove("j1:1"), { ok: true });
+  box.control({});
+  await submitted;
+  await until(() => box.results.length === 1 && box.vms().length === 0);
+  assert.equal(box.results[0].note, undefined);
+});
+
+test("remove keeps a machine that holds files in no commit, and says so", LONG, async (t) => {
+  const box = await createBox(t);
+  const vm = await keptRound(box);
+  const answer = await box.link.remove("j1:1");
+  assert.match(answer.note, /website\/og\.png/);
+  assert.deepEqual(box.vms().map((v) => v.id), [vm.id]);
+});
+
+const tokens = (box) => box.account().rules.map((r) => r.transform[0].headers.authorization);
+
+test("a refreshed login refused because the machine is busy is tried again, and the newest one stays", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const { pending: submitted } = await heldAt(box, "exec", () => box.submit()); // the machine is still being made
+  const first = box.link.login({ key: "j1:1", token: "MARKER-second" });
+  await sleep(100);
+  const second = box.link.login({ key: "j1:1", token: "MARKER-third" });
+  await sleep(300);
+  box.control({});
+  await submitted;
+  assert.deepEqual(await Promise.all([first, second]), [{ ok: true }, { ok: true }]);
+  assert.deepEqual(tokens(box), ["Bearer MARKER-third"]);
+  assert.doesNotMatch(`${readFileSync(join(box.dir, "machines.json"), "utf8")}${box.logs.join("\n")}`, /MARKER/);
+});
+
+test("abandon when the delete fails: ok at once, the machine still counts, and the sweep deletes it, one kept for unsaved files too", LONG, async (t) => {
+  for (const left of [[], ["website/og.png"]]) {
+    const { box } = await submittedBox(t);
+    await endRound(box, 1, { left });
+    box.control({ fail: { deleteVm: "freestyle is down" } });
+    assert.deepEqual(await box.link.abandon("j1:1"), { ok: true });
+    await until(() => box.logs.some((l) => l.includes("freestyle is down")));
+    assert.equal(box.vms().length, 1);
+    assert.equal((await box.link.capacity()).machines, 1);
+    box.control({});
+    await box.sweep();
+    assert.equal(box.vms().length, 0);
+    assert.equal((await box.link.capacity()).machines, 0);
+  }
+});

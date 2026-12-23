@@ -1,0 +1,64 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installPack } from "./pack.mjs";
+
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+const entry = (path, content) => ({ path, sha256: sha(content), bytes: Buffer.byteLength(content) });
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(), "manta-worker-pack-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  mkdirSync(home);
+  const contents = new Map();
+  const fetched = [];
+  const fetchFile = async (s) => (fetched.push(s), Buffer.from(contents.get(s) ?? "?"));
+  const install = (files) => installPack({ files, home, fetchFile });
+  const add = (path, content) => (contents.set(sha(content), content), entry(path, content));
+  return { root, home, contents, fetched, install, add };
+}
+
+test("installs files by hash under the three allowed folders", async (t) => {
+  const { home, install, add } = setup(t);
+  await install([add(".config/opencode/AGENTS.md", "a"), add(".agents/skills/x/SKILL.md", "b"), add(".manta/agents/dev/brief.md", "c")]);
+  assert.equal(readFileSync(join(home, ".config/opencode/AGENTS.md"), "utf8"), "a");
+  assert.equal(readFileSync(join(home, ".agents/skills/x/SKILL.md"), "utf8"), "b");
+  assert.equal(readFileSync(join(home, ".manta/agents/dev/brief.md"), "utf8"), "c");
+  // again (a restarted daemon prepares twice)
+  await install([add(".agents/skills/x/SKILL.md", "b")]);
+});
+
+test("refuses every path outside the allowed folders, and '..', before writing anything", async (t) => {
+  const { home, fetched, install, add } = setup(t);
+  const bad = [".ssh/authorized_keys", "/etc/passwd", ".config/opencode/../../.bashrc", ".agents/../.profile", ".config/opencodex/a", ".manta/auth.json", ".manta/agents", "", ".agents//x", ".agents/./x", ".agents\\x"];
+  for (const path of bad) {
+    await assert.rejects(install([add(".agents/ok", "ok"), add(path, "evil")]), /not allowed/, path);
+  }
+  assert.equal(existsSync(join(home, ".agents/ok")), false);
+  assert.equal(fetched.length, 0);
+});
+
+test("refuses links: in a folder on the way, and as the file itself", async (t) => {
+  const { root, home, install, add } = setup(t);
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "target"), "keep");
+  mkdirSync(join(home, ".agents"), { recursive: true });
+  symlinkSync(outside, join(home, ".agents", "dir"));
+  symlinkSync(join(outside, "target"), join(home, ".agents", "file"));
+  symlinkSync(outside, join(home, ".config"));
+  for (const path of [".agents/dir/x", ".agents/file", ".config/opencode/x"]) await assert.rejects(install([add(path, "evil")]), /link/, path);
+  assert.equal(readFileSync(join(outside, "target"), "utf8"), "keep");
+  assert.equal(existsSync(join(outside, "x")), false);
+  assert.equal(existsSync(join(outside, "opencode")), false);
+});
+
+test("a file that is not what its hash says is refused", async (t) => {
+  const { home, contents, install } = setup(t);
+  contents.set(sha("right"), "wrong");
+  await assert.rejects(install([entry(".agents/a", "right")]), /hash/);
+  assert.equal(existsSync(join(home, ".agents/a")), false);
+});

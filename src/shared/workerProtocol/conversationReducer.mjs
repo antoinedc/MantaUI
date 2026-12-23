@@ -7,6 +7,9 @@
 //   open(worker) ↔ busy        open|busy ─worker lost→ detached (readable)
 //   detached ─next prompt→ needsRehome; `rehome` re-homes it on a worker with an imported or summarised session
 //
+// A stop (`abort`) is stored until the turn is reported over, and sent again after every welcome: between the messages sent before it and the
+// ones sent after it. Over: the worker says the conversation is idle or failed, reports a message sent after the stop, or is gone.
+//
 // I8: a prompt the coordinator accepted stays `pending` until the worker reports its message
 // (a `conv.part` carrying that messageId), and is re-sent, in order after `conv.open`, on every
 // `resync` (= after every welcome).
@@ -44,11 +47,24 @@ function answerFrame(s, a) {
   return { send: draft("conv.answer", { convId: s.convId, askId: a.askId, answer: a.answer }) };
 }
 
+/** What is still owed to the worker, in the order it was said: messages, the stop, messages sent after it; then answers. */
+function sendOwed(s, fx) {
+  const owed = s.prompts.filter((p) => !p.reported);
+  for (const p of owed) if (!p.afterStop) fx.push(promptFrame(s, p));
+  if (s.stop) fx.push({ send: draft("conv.abort", { convId: s.convId }) });
+  for (const p of owed) if (p.afterStop) fx.push(promptFrame(s, p));
+  for (const a of s.asks) if (a.answered) fx.push(answerFrame(s, a));
+}
+function stopOver(s) {
+  delete s.stop;
+  for (const p of s.prompts) delete p.afterStop;
+}
+
 function onCmd(s, fx, ev) {
   switch (ev.name) {
     case "prompt":
       if (s.prompts.some((p) => p.messageId === ev.messageId)) return; // idempotent by messageId
-      s.prompts.push({ messageId: ev.messageId, parts: ev.parts, ...(ev.attachments ? { attachments: ev.attachments } : {}), reported: false });
+      s.prompts.push({ messageId: ev.messageId, parts: ev.parts, ...(ev.attachments ? { attachments: ev.attachments } : {}), reported: false, ...(s.stop ? { afterStop: true } : {}) });
       if (attached(s)) fx.push(promptFrame(s, s.prompts[s.prompts.length - 1]));
       else {
         s.needsRehome = true;
@@ -64,15 +80,19 @@ function onCmd(s, fx, ev) {
       return;
     }
     case "abort":
-      if (attached(s)) fx.push({ send: draft("conv.abort", { convId: s.convId }) });
+      // (detached: nothing is running anywhere)
+      if (!attached(s)) return;
+      stopOver(s); // every message so far is from before this one
+      s.stop = true;
+      fx.push({ send: draft("conv.abort", { convId: s.convId }) });
       return;
     case "resync":
       if (!attached(s)) return;
       fx.push(openFrame(s));
-      for (const p of s.prompts) if (!p.reported) fx.push(promptFrame(s, p));
-      for (const a of s.asks) if (a.answered) fx.push(answerFrame(s, a));
+      sendOwed(s, fx);
       return;
     case "workerLost":
+      stopOver(s); // the turn went with the machine
       if (attached(s)) s.status = "detached";
       return;
     case "rehome":
@@ -84,8 +104,7 @@ function onCmd(s, fx, ev) {
       if (ev.sessionId) s.open = { ...s.open, sessionId: ev.sessionId };
       if (s.eras.at(-1)?.workerId !== s.workerId || s.eras.at(-1).sessionId !== s.open.sessionId) s.eras = [...s.eras, { workerId: s.workerId, sessionId: s.open.sessionId }];
       fx.push(openFrame(s));
-      for (const p of s.prompts) if (!p.reported) fx.push(promptFrame(s, p));
-      for (const a of s.asks) if (a.answered) fx.push(answerFrame(s, a));
+      sendOwed(s, fx);
       return;
     default:
       fx.push(log("warn", `conv ${s.convId}: unknown cmd ${ev.name}`));
@@ -103,12 +122,14 @@ function onFrame(s, fx, ev) {
       if (b.state === "busy" || b.state === "retry") s.status = "busy";
       else {
         s.status = "open";
+        stopOver(s);
         if (b.state === "idle") s.asks = s.asks.filter((a) => !a.answered);
       }
       return;
     case "conv.part": {
       const p = s.prompts.find((x) => x.messageId === b.messageId);
       if (p) p.reported = true;
+      if (p?.afterStop) stopOver(s); // frames arrive in order: the worker had the stop before this message
       // what is reported is in the store for good; the list only has to outlive a client that sends the same prompt twice
       while (s.prompts.length > KEEP && s.prompts[0].reported) s.prompts.shift();
       return;

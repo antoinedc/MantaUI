@@ -1,0 +1,375 @@
+// `manta worker run | status`: the worker daemon (protocol: src/shared/workerProtocol/README.md).
+//
+// Start order: enrol → journal → engine → `core.recover({ engine })` → connect. The rules of what happens and in which order are the
+// worker core's; this file does the I/O around it. The engine and the runner are unit B's and are injected:
+//   createEngine({ binary, env, cwd, logFile }) → { info: { version, records }, start() → info, attach(info) → bool, alive(), events(fn), … }
+//     `info` is what `attach` needs to find a surviving engine again; it is kept in the profile.
+//   createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine })
+//     → { perform(action), onEvent(event), flush(convId), conversationOf(sessionId), publishDelivery(convId) }
+//   The runner owns a dead engine: it notices and decides, and calls `startEngine()` where it would call `engine.start()`.
+//   `conversationOf` announces a subagent's session (`core.child`) if it isn't yet, and answers its conversation id, or null.
+//
+// Profile folder `~/.manta-worker/<profile>/` (0700): enroll.json (dropped by the provider), credential.json (0600, the only place
+// the credential is), attachments/, journal-<workerId>/, engine.json, engine.log, state.json (what `status` prints).
+import { createHash } from "node:crypto";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { describeBuild } from "../cli/manta.mjs";
+import { createJournal, createUlid, createWorkerCore, FRAME_TYPES, HTTP, jobKey, nodeFs, PROTOCOL } from "../shared/workerProtocol/index.mjs";
+import { createAttachments } from "./attachments.mjs";
+import { createGit, runPath } from "./git.mjs";
+import { createApi, createLink } from "./link.mjs";
+import { createLoopback } from "./loopback.mjs";
+import { installPack } from "./pack.mjs";
+
+const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
+const ENROL_POLL_MS = 200;
+const TASKS_POLL_MS = 2000;
+/** Statuses of the enrol call that say the code is no good. Anything else is tried again. */
+const CODE_REFUSED = [400, 401, 403, 404, 409, 410];
+const KINDS = ["freestyle-home", "freestyle-task", "byo", "local"];
+
+export function profileDir(env = process.env) {
+  const name = env.MANTA_WORKER_PROFILE || "default";
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error("MANTA_WORKER_PROFILE may hold only letters, digits, - and _");
+  return join(env.MANTA_WORKER_HOME || join(homedir(), ".manta-worker"), name);
+}
+
+async function readJson(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    // never the parser's message: it quotes the file, and the file may be the credential's
+    throw new Error(`${path} can't be read (${e.code ?? "not JSON"})`);
+  }
+}
+
+async function writeJson(path, value) {
+  const temp = `${path}.${process.pid}.tmp`;
+  await writeFile(temp, JSON.stringify(value), { mode: 0o600 });
+  await rename(temp, path);
+}
+
+/**
+ * @returns {{ done: Promise<number>, stop(): Promise<number> }} `done`: the daemon's exit code.
+ */
+export function startWorker({ dir, createEngine, createRunner, env = process.env, home = homedir(), now = Date.now, log = console.log, loopbackPort = LOOPBACK_PORT, pollMs = TASKS_POLL_MS, random, tickMs }) {
+  const say = (level, msg) => log(`${new Date(now()).toISOString()} ${level} ${msg}`);
+  const file = (name) => join(dir, name);
+  const stopping = new AbortController();
+  const timers = new Map();
+  let exit;
+  const done = new Promise((resolve) => (exit = resolve));
+  let link = null;
+  let loopback = null;
+  let supervisor = null;
+  let core = null;
+
+  // ---- what `status` prints: states and since when, never a secret ----
+  const state = { pid: process.pid, startedAt: now() };
+  let writing = Promise.resolve();
+  function note(part, value, extra = {}) {
+    if (state[part]?.state === value && !Object.keys(extra).length) return;
+    state[part] = { state: value, since: now(), ...extra };
+    writing = writing.then(() => writeJson(file("state.json"), state)).catch((e) => say("warn", `state.json: ${e.code ?? e.message}`));
+  }
+
+  const pause = (ms) =>
+    new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        stopping.signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      stopping.signal.addEventListener("abort", finish);
+    });
+
+  /** Wait for `enroll.json` and turn its single-use code into this worker's own credential. null when told to stop. */
+  async function enrol() {
+    note("link", "waiting-for-enrolment");
+    let wait = 1000;
+    while (!stopping.signal.aborted) {
+      let ask;
+      try {
+        ask = await readJson(file("enroll.json"));
+      } catch (e) {
+        say("warn", e.message); // possibly still being written
+      }
+      if (!ask?.url || !ask.code) {
+        await pause(ENROL_POLL_MS);
+        continue;
+      }
+      let res;
+      try {
+        res = await fetch(`${ask.url.replace(/\/+$/, "")}${HTTP.enroll}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: ask.code }), redirect: "error", signal: stopping.signal });
+      } catch (e) {
+        say("warn", `enrolment: the server could not be reached (${e.cause?.code ?? e.name})`);
+      }
+      if (res?.ok) {
+        const got = (await res.json().catch(() => null)) ?? {}; // the parser's message would quote the answer
+        const kind = ask.kind ?? "freestyle-task";
+        if (!/^[A-Za-z0-9_.-]+$/.test(got.workerId ?? "") || typeof got.credential !== "string" || !KINDS.includes(kind)) throw new Error("enrolment: the server's answer can't be used");
+        const cred = { url: ask.url, kind, workerId: got.workerId, credential: got.credential, ...(ask.vmId ? { vmId: ask.vmId } : {}) };
+        await writeJson(file("credential.json"), cred);
+        await unlink(file("enroll.json"));
+        say("info", `enrolled as ${cred.workerId}`);
+        return cred;
+      }
+      if (res && CODE_REFUSED.includes(res.status)) {
+        say("warn", `enrolment: the code was refused (HTTP ${res.status}), waiting for another`);
+        const current = await readJson(file("enroll.json"));
+        if (current?.code === ask.code) await unlink(file("enroll.json"));
+        continue;
+      }
+      if (res) say("warn", `enrolment: HTTP ${res.status}, trying again`);
+      await pause(wait);
+      wait = Math.min(wait * 2, 30000);
+    }
+    return null;
+  }
+
+  async function stop(code = 0) {
+    if (stopping.signal.aborted) return done;
+    stopping.abort();
+    clearInterval(supervisor);
+    for (const t of timers.values()) clearTimeout(t);
+    link?.stop();
+    await loopback?.close();
+    await core?.settled().catch(() => {});
+    note("link", "stopped");
+    await writing;
+    exit(code); // the engine keeps running; the next daemon takes it over
+    return done;
+  }
+
+  async function run() {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await chmod(dir, 0o700);
+    let cred = (await readJson(file("credential.json"))) ?? (await enrol());
+    if (!cred) return;
+    const workerId = cred.workerId;
+    let ids = saltedUlid(cred);
+    function saltedUlid(of) {
+      return createUlid({ now, salt: createHash("sha256").update(of.credential).digest() });
+    }
+    const ulid = () => ids();
+    state.worker = { id: workerId, kind: cred.kind };
+
+    const journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
+    await journal.load();
+
+    let runner = null;
+    let engine = null;
+    let ready;
+    const isReady = new Promise((resolve) => (ready = resolve));
+    const checkpoints = (kind) => Object.entries(journal.state()).filter(([k]) => k.startsWith(`${kind}:`)).map(([k, v]) => [k.slice(kind.length + 1), v]);
+    const api = createApi({ url: () => cred.url, credential: () => cred.credential });
+    const git = createGit({ repo: env.MANTA_WORKER_CLONE ?? join(home, "manta-work", "repo"), api, tmp: file("tmp"), log: say });
+    const { fetchAttachment, sendLog } = createAttachments({ api, dir: file("attachments") });
+
+    loopback = createLoopback({
+      core: { toolCall: (call) => core.toolCall(call) },
+      ready: isReady,
+      ulid,
+      log: say,
+      // a subagent's session is a conversation of its own; one the core doesn't know yet, the runner announces
+      async conversationOf(sessionId) {
+        const own = checkpoints("conv").find(([, c]) => c.state.open?.sessionId === sessionId);
+        // the runner throws for a session that is no conversation's: that is "none", which the add-on is told as such
+        return own?.[0] ?? (await runner.conversationOf(sessionId).catch((e) => (say("warn", e.message), null)));
+      },
+      rootConversation: () => checkpoints("params").at(-1)?.[1].convId ?? null, // a machine has one task
+      flush: (convId) => runner.flush(convId),
+      deliver: (convId) => runner.publishDelivery(convId),
+      fetchCopy(convId) {
+        const root = convId.split("/")[0]; // a subagent works for its root conversation's run
+        const key = checkpoints("params").find(([, p]) => p.convId === root)?.[0];
+        if (!key) return Promise.reject(new Error("no task runs in this conversation"));
+        const [jobId, attempt] = [key.split(":").slice(0, -2).join(":"), Number(key.split(":").at(-2))];
+        return git.fetchCopy({ jobId, attempt });
+      },
+    });
+    const address = await loopback.listen(loopbackPort);
+    if (stopping.signal.aborted) return loopback.close();
+
+    const engineEnv = { ...env, HOME: home, MANTA_SERVER_URL: address };
+    delete engineEnv.MANTA_BOX_TOKEN;
+    engine = createEngine({ binary: env.MANTA_OPENCODE_BIN || "opencode", env: engineEnv, cwd: home, logFile: file("engine.log") });
+
+    async function launchEngine() {
+      note("engine", "starting");
+      await writeJson(file("engine.json"), (await engine.start()) ?? {});
+      note("engine", "up");
+    }
+    let subscription;
+    function subscribe() {
+      subscription?.stop?.(); // a stream that reconnects by itself must not be doubled
+      subscription = engine.events((e) => runner.onEvent(e));
+      subscription?.catch?.((e) => say("error", `engine events: ${e?.message}`));
+    }
+    /** For the runner, which owns a dead engine. */
+    async function startEngine() {
+      await launchEngine();
+      subscribe();
+    }
+    note("engine", "starting");
+    const saved = await readJson(file("engine.json"));
+    const survived = !!saved && !!(await engine.attach(saved));
+    if (survived) note("engine", "up");
+    else await launchEngine();
+    if (stopping.signal.aborted) return;
+
+    async function perform(action) {
+      if (action.step === "prepare" && action.params?.pack?.length) {
+        try {
+          await installPack({
+            files: action.params.pack,
+            home,
+            signal: action.signal,
+            async fetchFile(sha, { signal }) {
+              const res = await api(`${runPath(HTTP.pack, action).replace(":sha256", sha)}`, { signal });
+              if (!res.ok) throw new Error(`a file of the pack could not be fetched (HTTP ${res.status})`);
+              return Buffer.from(await res.arrayBuffer());
+            },
+          });
+        } catch (e) {
+          if (action.signal.aborted) return;
+          say("error", `prepare: ${e.message}`);
+          return void (await core.job(jobKey(action), "outcome", { outcome: "failed", endCode: "prepare-failed", endReason: e.message }));
+        }
+      }
+      return runner.perform(action);
+    }
+
+    core = createWorkerCore({
+      journal,
+      slots: 1,
+      now,
+      ulid,
+      identity: {
+        protocol: PROTOCOL,
+        build: (await describeBuild()).version,
+        workerId,
+        kind: cred.kind,
+        credMode: cred.kind.startsWith("freestyle") ? "edge" : "local",
+        os: process.platform,
+        arch: process.arch,
+        ...(cred.vmId ? { vmId: cred.vmId } : {}),
+        capacity: { ptys: 0 },
+        opencode: { version: "2.0.30", records: "opencode-2.0", ...engine.info },
+      },
+      transmit: (frame) => link?.transmit(frame),
+      perform: (action) => perform(action).catch((e) => say("error", `${action.step ?? action.op}: ${e?.stack ?? e}`)),
+      // commands and terminals come with M3; a request never stays unanswered
+      request(frame) {
+        if (FRAME_TYPES[frame.type]?.rpc) core.reply(frame.id, frame.type, { error: "unsupported" });
+        else say("warn", `${frame.type} ignored`);
+      },
+      fatal(e) {
+        say("error", `the journal can't be written: ${e?.message}`);
+        void stop(1);
+      },
+      setTimer(key, ms, fn) {
+        clearTimeout(timers.get(key));
+        timers.set(key, setTimeout(fn, ms));
+      },
+      clearTimer: (key) => clearTimeout(timers.get(key)),
+      log: say,
+    });
+    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine });
+    await core.recover({ engine: survived ? "alive" : "lost" });
+    subscribe();
+    ready();
+    if (stopping.signal.aborted) return;
+
+    function dial() {
+      link = createLink({
+        url: cred.url,
+        credential: cred.credential,
+        core,
+        ulid,
+        now,
+        random,
+        tickMs,
+        log: say,
+        onState: (s) => note("link", s),
+        onRefused: (reason) => void rejoin(reason).catch((e) => (say("error", e.message), stop(1))),
+      });
+      link.start();
+    }
+    /** Refused: dial no more until there is a new enrolment. */
+    async function rejoin(reason) {
+      say("warn", `the server refused this worker (${reason})`);
+      link = null;
+      if (reason !== "version") await unlink(file("credential.json")).catch((e) => e.code === "ENOENT" || Promise.reject(e));
+      const next = await enrol();
+      if (!next) return;
+      // another worker's journal is its own: start over, as that worker (the service manager restarts the daemon)
+      if (next.workerId !== workerId) return void stop(1);
+      cred = next;
+      ids = saltedUlid(cred);
+      dial();
+    }
+    dial();
+
+    let tasks = "";
+    supervisor = setInterval(() => {
+      const held = Object.entries(core.jobs()).map(([key, j]) => ({ key, state: j.status }));
+      if (JSON.stringify(held) === tasks) return;
+      tasks = JSON.stringify(held);
+      note("tasks", `${held.length}`, { list: held });
+    }, pollMs);
+  }
+
+  run().catch((e) => {
+    say("error", e?.stack ?? String(e));
+    void stop(1);
+  });
+  return { done, stop: () => stop(0) };
+}
+
+const age = (ms) => (ms < 90000 ? `${Math.round(ms / 1000)} s` : ms < 5400000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 3600000)} h`);
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+/** The lines `manta worker status` prints. */
+export async function statusLines(dir, now = Date.now()) {
+  const s = await readJson(join(dir, "state.json"));
+  if (!s) return ["daemon: never started"];
+  const part = (name, p) => (p ? [`${name}: ${p.state} (${age(now - p.since)})`] : []);
+  return [
+    alive(s.pid) && s.link?.state !== "stopped" ? `daemon: running (${age(now - s.startedAt)})` : "daemon: not running",
+    ...(s.worker ? [`worker: ${s.worker.id} (${s.worker.kind})`] : []),
+    ...part("link", s.link),
+    ...part("engine", s.engine),
+    ...(s.tasks?.list ?? []).map((t) => `task ${t.key}: ${t.state}`),
+  ];
+}
+
+export async function main(argv) {
+  if (argv[0] === "status") {
+    console.log((await statusLines(profileDir())).join("\n"));
+    return 0;
+  }
+  if (argv[0] !== "run") {
+    console.error("usage: manta worker <run|status>");
+    return 2;
+  }
+  const [{ createEngine }, { createRunner }] = await Promise.all([import("./engine.mjs"), import("./runner.mjs")]);
+  const port = Number(process.env.MANTA_WORKER_LOOPBACK_PORT) || LOOPBACK_PORT;
+  const worker = startWorker({ dir: profileDir(), createEngine, createRunner, loopbackPort: port });
+  for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => void worker.stop());
+  const code = await worker.done;
+  setTimeout(() => process.exit(code), 2000).unref(); // whatever still holds the loop must not hold the service
+  return code;
+}

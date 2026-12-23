@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createFakeFreestyle } from "./fakeFreestyle.mjs";
+import { createSnapshots } from "./snapshot.mjs";
+import { openState } from "./state.mjs";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "d-s-"));
+const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+function repo(files) {
+  const dir = tmp();
+  git(dir, "init", "-q", "-b", "main");
+  commit(dir, files);
+  return dir;
+}
+function commit(dir, files) {
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "c");
+}
+function release(sha = "a".repeat(40)) {
+  const dir = tmp();
+  for (const d of ["src", "bin", "scripts", "docs/opencode-plugins-v2", "docs/opencode-tools"]) mkdirSync(join(dir, d), { recursive: true });
+  writeFileSync(join(dir, "package.json"), '{"version":"1.0.0"}');
+  writeFileSync(join(dir, "RELEASE.json"), JSON.stringify({ git_sha: sha }));
+  return dir;
+}
+function world(options = {}) {
+  const w = { f: createFakeFreestyle(), file: join(tmp(), "m.json"), release: release(), settings: { dailyUsd: 30, projects: { proj: { setup: "npm ci", cpu: 8, memoryGiB: 16 } } }, logs: [] };
+  w.repo = repo({ "package-lock.json": "{}" });
+  w.boot = () => {
+    w.state = openState(w.file);
+    w.s = createSnapshots({ client: w.f.client, state: w.state, box: "box-1", releaseRoot: () => w.release, settings: () => w.settings, log: (l, m) => w.logs.push(`${l} ${m}`), ...options });
+    return w.s;
+  };
+  w.boot();
+  w.ensure = () => w.s.ensure("proj", { repoDir: w.repo, ref: "main" });
+  w.creates = () => w.f.calls.filter(([n]) => n === "createVm").map(([, spec]) => spec);
+  return w;
+}
+
+test("a project's snapshot is built on a throwaway machine with no login, from a bundle and the recipe, and the machine is deleted", async () => {
+  const w = world();
+  let builder;
+  w.f.hooks.exec = (id) => (builder = w.f.vms.get(id));
+  const snap = await w.ensure();
+  const [spec] = w.creates();
+  assert.match(spec.slug, /^manta-build-/);
+  assert.equal(spec.autoDeleteSeconds, 0);
+  assert.equal(spec.ttlSeconds, 3600);
+  assert.equal(spec.tls, undefined);
+  assert.equal(spec.snapshotId, "freestyle/ubuntu-lg");
+  assert.deepEqual(Object.keys(builder.files).map((p) => p.split("/").at(-1)).sort(), ["manta-worker.service", "project.bundle", "provision.sh", "release.tgz", "setup.sh"]);
+  assert.equal(builder.files["/root/manta-in/setup.sh"].toString(), "npm ci");
+  assert.match(builder.execs.at(-1).command, /NODE_VERSION='\d+\.\d+\.\d+' BASE_REF='refs\/heads\/main' BRANCH='main' bash \/root\/manta-in\/provision\.sh/);
+  assert.equal(w.f.vms.size, 0);
+  assert.deepEqual([snap.cpu, snap.memoryGiB], [8, 16]);
+  assert.match(w.f.snapshots.get(snap.id).slug, /^manta-snap-[0-9a-f]{8}-proj-/);
+  assert.deepEqual(w.s.ready("proj"), snap);
+});
+
+test("rebuilt when the lock file, the release or the recipe changes, and only then", async () => {
+  const w = world();
+  const first = await w.ensure();
+  commit(w.repo, { "readme.md": "x" });
+  assert.equal((await w.ensure()).id, first.id);
+  const seen = [first.id];
+  for (const change of [() => commit(w.repo, { "package-lock.json": '{"a":1}' }), () => (w.release = release("b".repeat(40))), () => (w.settings.projects.proj.setup = "npm ci --force")]) {
+    change();
+    const next = await w.ensure();
+    assert.ok(!seen.includes(next.id));
+    seen.push(next.id);
+  }
+});
+
+test("another package manager's lock file counts too", async () => {
+  const w = world();
+  w.repo = repo({ "pnpm-lock.yaml": "a: 1" });
+  w.settings.projects.proj.setup = "pnpm install --frozen-lockfile";
+  const first = await w.ensure();
+  commit(w.repo, { "pnpm-lock.yaml": "a: 2" });
+  assert.notEqual((await w.ensure()).id, first.id);
+});
+
+test("the old snapshot is deleted only after the new one has started a machine", async () => {
+  const w = world();
+  const first = await w.ensure();
+  w.settings.projects.proj.setup = "make";
+  const second = await w.ensure();
+  assert.equal(w.f.snapshots.size, 2);
+  await w.s.started("proj", first.id);
+  assert.equal(w.f.snapshots.size, 2);
+  await w.s.sweep();
+  assert.equal(w.f.snapshots.size, 2);
+  await w.s.started("proj", second.id);
+  assert.deepEqual([...w.f.snapshots.keys()], [second.id]);
+});
+
+test("a snapshot deleted at Freestyle is built again", async () => {
+  const w = world();
+  const first = await w.ensure();
+  w.f.snapshots.clear();
+  assert.notEqual((await w.ensure()).id, first.id);
+});
+
+test("a build that fails leaves no machine and no snapshot", async () => {
+  const w = world();
+  w.f.hooks.exec = () => { throw new Error("npm ci failed"); };
+  await assert.rejects(w.ensure(), /npm ci failed/);
+  assert.equal(w.f.vms.size, 0);
+  assert.equal(w.f.snapshots.size, 0);
+  assert.equal(w.s.ready("proj"), null);
+});
+
+test("two requests at once build once", async () => {
+  const w = world();
+  const [a, b] = await Promise.all([w.ensure(), w.ensure()]);
+  assert.equal(a.id, b.id);
+  assert.equal(w.creates().length, 1);
+});
+
+test("a build counts against the daily limit", async () => {
+  const w = world();
+  w.settings.dailyUsd = 0.1;
+  await assert.rejects(w.ensure(), /daily limit/);
+  assert.equal(w.creates().length, 0);
+});
+
+test("sweep: the builder and snapshot a dead server left behind are deleted; another box's and unprefixed ones are not", async () => {
+  const w = world();
+  w.f.client.snapshotVm = async (id, o) => {
+    await w.f.api.snapshotVm(id, o);
+    return new Promise(() => {}); // this process dies here
+  };
+  w.ensure().catch(() => {});
+  while (!w.f.snapshots.size) await new Promise((r) => setTimeout(r, 10));
+  w.f.snapshots.set("sh-other", { id: "sh-other", slug: "manta-snap-00000000-proj-x" });
+  w.f.snapshots.set("sh-ronda", { id: "sh-ronda", slug: "ronda-base-1" });
+  w.f.snapshots.set("sh-none", { id: "sh-none", slug: "" });
+  await w.boot().sweep();
+  assert.equal(w.f.vms.size, 0);
+  assert.deepEqual([...w.f.snapshots.keys()], ["sh-other", "sh-ronda", "sh-none"]);
+});
+
+test("a recorded old snapshot whose name isn't this box's is left alone", async () => {
+  const w = world();
+  const first = await w.ensure();
+  w.f.snapshots.get(first.id).slug = "ronda-base-1";
+  first.slug = "ronda-base-1";
+  w.settings.projects.proj.setup = "make";
+  const second = await w.ensure();
+  await w.s.started("proj", second.id);
+  assert.ok(w.f.snapshots.has(first.id));
+});

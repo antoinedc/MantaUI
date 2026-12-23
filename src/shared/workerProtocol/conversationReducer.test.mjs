@@ -83,6 +83,20 @@ test("asks: recorded once, answered once, answer re-sent on resync until the con
   assert.deepEqual(types(step(out.state, cmd("resync")).effects), ["conv.open"]);
 });
 
+test("a stop is stored until the turn is reported over, and sent again between the messages before and after it", () => {
+  let s = step(fresh(), cmd("prompt", { messageId: "m1", parts: [] })).state;
+  s = step(s, cmd("abort")).state;
+  s = step(s, cmd("prompt", { messageId: "m2", parts: [] })).state;
+  const said = (effects) => sends(effects).map((f) => f.body.messageId ?? f.type);
+  assert.deepEqual(said(step(s, cmd("resync")).effects), ["conv.open", "m1", "conv.abort", "m2"]);
+  for (const over of [status("idle"), status("error"), part("m2")]) {
+    assert.ok(!said(step(step(s, over).state, cmd("resync")).effects).includes("conv.abort"), over.frame.body.state ?? "a later message's report");
+  }
+  for (const not of [status("busy"), part("m1")]) assert.ok(said(step(step(s, not).state, cmd("resync")).effects).includes("conv.abort"));
+  const moved = step(step(s, cmd("workerLost")).state, cmd("rehome", { workerId: "w2" }));
+  assert.ok(!said(moved.effects).includes("conv.abort"), "another machine runs nothing of that turn");
+});
+
 test("abort goes to the worker only while attached", () => {
   assert.deepEqual(types(step(fresh(), cmd("abort")).effects), ["conv.abort"]);
   const d = step(fresh(), cmd("workerLost")).state;

@@ -611,7 +611,7 @@ export function createStreamInterpreter({
     const tick = async () => {
       if (stopped) return;
       try {
-        const r = await fetchShellOutput({ shellID, cursor, directory });
+        const r = await fetchShellOutput({ shellID, cursor, directory, sessionId: sid });
         // null: opencode doesn't know the shell (a restart killed it, and no event ends it here). A few in a row, and it is not coming back.
         gone = r === null ? gone + 1 : 0;
         if (gone >= SHELL_GONE_READS) stopped = true;

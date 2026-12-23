@@ -1,0 +1,176 @@
+// The process's half of the link: what the server may ask (runs, settings, logins, the engine answers, the worker endpoint piped through)
+// and the one event stream it opens. Results and usage are sent again until the server says it took them; everything else is live only.
+import { createHash, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { BadInput } from "../../shared/workerProtocol/frames.mjs";
+import { LINK_HEADER, MAX_SUBMIT_BYTES, readJson } from "./common.mjs";
+
+const RESEND_MS = 5000;
+const FORGE_WAIT_MS = 90_000;
+const digest = (s) => createHash("sha256").update(String(s ?? "")).digest();
+
+export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), log }) {
+  let stream = null;
+  let seq = 0;
+  const waiting = new Map(); // result key → { row, resolve }
+  const forges = new Map(); // id → { resolve, reject }
+
+  /** Its task runs on the box: the server hears nothing more of it. */
+  const abandoned = (key) => Boolean(key && pluginOf().abandoned?.(key));
+  function emit(type, body) {
+    if (!stream || abandoned(body.key)) return false;
+    stream.write(`${JSON.stringify({ seq: ++seq, type, ...body })}\n`);
+    return true;
+  }
+  function resend() {
+    if (!stream) return;
+    for (const [key, w] of waiting) emit("result", { id: `result:${key}`, key, result: w.row });
+    for (const u of store.usageOwed()) emit("usage", { id: `usage:${u.id}`, usage: u });
+  }
+  let told = 0; // the newest usage row sent on this stream
+  function usage() {
+    if (!stream) return;
+    for (const u of store.usageOwed()) if (u.id > told) emit("usage", { id: `usage:${(told = u.id)}`, usage: u });
+  }
+  const timer = setInterval(resend, RESEND_MS);
+  timer.unref();
+
+  /** → resolves once the server has taken it: the core marks it delivered only then. */
+  const result = (row) =>
+    new Promise((resolve) => {
+      if (abandoned(row.key)) return resolve();
+      waiting.set(row.key, { row, resolve });
+      emit("result", { id: `result:${row.key}`, key: row.key, result: row });
+    });
+
+  /** Ask the server to fetch the forge with the owner's login. → { repo, branch } */
+  const fetchForge = (directory) =>
+    new Promise((resolve, reject) => {
+      const id = `forge:${++seq}`;
+      const give = setTimeout(() => (forges.delete(id), reject(new Error("the server didn't answer the forge fetch"))), FORGE_WAIT_MS);
+      give.unref();
+      forges.set(id, { resolve: (v) => (clearTimeout(give), resolve(v)), reject: (e) => (clearTimeout(give), reject(e)) });
+      if (!emit("forge-fetch", { id, directory })) forges.get(id).reject(new Error("the server isn't listening"));
+    });
+
+  function ack(ids) {
+    for (const id of ids) {
+      const [kind, ...rest] = String(id).split(":");
+      const name = rest.join(":");
+      if (kind === "usage") store.tx(() => store.takeUsage(Number(name)));
+      else if (kind === "result") {
+        waiting.get(name)?.resolve();
+        waiting.delete(name);
+      }
+    }
+  }
+
+  const send = (res, status, body) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+
+  async function submit(req, res) {
+    const { jobId, attempt, params, blobs = {}, login } = await readJson(req, MAX_SUBMIT_BYTES);
+    const refused = pluginOf().admit?.({ jobId, attempt, params });
+    if (refused) return send(res, 200, { ok: false, ...refused });
+    try {
+      store.tx(() => {
+        for (const [sha, data] of Object.entries(blobs)) store.putBlob(sha, Buffer.from(data, "base64"));
+      });
+      const key = coreOf().submit({ jobId, attempt, params });
+      const more = await pluginOf().submitted?.(key, login);
+      send(res, 200, { ok: true, key, ...more });
+    } catch (e) {
+      if (!(e instanceof BadInput)) throw e;
+      send(res, 200, { ok: false, code: e.code, error: e.message });
+    }
+  }
+
+  /** A route only a plugin can answer. */
+  const ofPlugin = (name, answer) => async (req, res) => {
+    const plugin = pluginOf();
+    if (!plugin[name]) return send(res, 404, { error: `nothing here does ${name}` });
+    send(res, 200, await answer(plugin, req));
+  };
+
+  const routes = {
+    "POST /runs": submit,
+    "POST /prepare": ofPlugin("prepare", async (plugin, req) => plugin.prepare(await readJson(req))),
+    "GET /capacity": ofPlugin("capacity", (plugin) => plugin.capacity()),
+    "POST /settings": async (req, res) => (await pluginOf().settings?.(await readJson(req)), send(res, 200, { ok: true })),
+    // a login nobody applied must not look applied: the server's call fails
+    "POST /login": async (req, res) => {
+      const plugin = pluginOf();
+      if (!plugin.login) return send(res, 404, { error: "nothing here takes a login" });
+      if ((await plugin.login(await readJson(req))) === false) return send(res, 404, { error: "no running machine for that task" });
+      send(res, 200, { ok: true });
+    },
+    "POST /events/ack": async (req, res) => (ack((await readJson(req)).ids ?? []), send(res, 200, { ok: true })),
+    "POST /forge-fetched": async (req, res) => {
+      const { id, ok, repo, branch, error } = await readJson(req);
+      const w = forges.get(id);
+      forges.delete(id);
+      if (w) ok ? w.resolve({ repo, branch }) : w.reject(new Error(String(error)));
+      send(res, 200, { ok: true });
+    },
+    "GET /events": (req, res) => {
+      stream?.end();
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.flushHeaders();
+      stream = res;
+      seq = Math.max(seq, Number(new URL(req.url, "http://x").searchParams.get("after")) || 0);
+      told = 0;
+      res.on("close", () => stream === res && (stream = null));
+      for (const [key, w] of waiting) emit("result", { id: `result:${key}`, key, result: w.row });
+      usage();
+    },
+  };
+
+  const allowed = (req) => timingSafeEqual(digest(req.headers[LINK_HEADER]), digest(secret));
+
+  async function handle(req, res) {
+    if (!allowed(req)) return send(res, 401, { error: "unauthorized" });
+    delete req.headers[LINK_HEADER];
+    const { pathname } = new URL(req.url, "http://x");
+    if (await gatewayOf().handleHttp(req, res, pathname)) return;
+    const run = /^\/runs\/([^/]+)\/(stop|pause|limits|remove|abandon)$/.exec(pathname);
+    if (run && req.method === "POST") {
+      const key = decodeURIComponent(run[1]);
+      if (run[2] === "abandon") {
+        if (!pluginOf().abandon) return send(res, 404, { error: "nothing here does abandon" });
+        const done = await pluginOf().abandon(key);
+        // a result that was on its way is not sent again
+        waiting.get(key)?.resolve();
+        waiting.delete(key);
+        return send(res, 200, done);
+      }
+      if (run[2] === "remove" && pluginOf().remove) return send(res, 200, { ok: true, ...(await pluginOf().remove(key)) });
+      if (run[2] === "remove") return send(res, 404, { error: "nothing here removes machines" });
+      if (run[2] === "limits") return send(res, 200, { ok: coreOf().limits(key, await readJson(req)) });
+      coreOf().command(key, run[2]);
+      return send(res, 200, { ok: true });
+    }
+    if (pathname.startsWith("/engine/") && pluginOf().engine) return pluginOf().engine(req, res);
+    const route = routes[`${req.method} ${pathname}`];
+    if (route) return route(req, res);
+    send(res, 404, { error: "not found" });
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      log("error", `link ${req.method} ${req.url?.split("?")[0]}: ${e?.message ?? e}`);
+      if (res.headersSent) res.destroy();
+      else send(res, 500, { error: "the coordinator could not do that" });
+    });
+  });
+  server.requestTimeout = 0; // the event stream and a slow upload stay open; the endpoint has its own deadlines
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    if (!allowed(req)) return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    delete req.headers[LINK_HEADER];
+    if (!gatewayOf().handleUpgrade(req, socket, head)) socket.destroy();
+  });
+
+  return { server, emit, usage, result, fetchForge };
+}

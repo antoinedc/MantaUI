@@ -1,0 +1,60 @@
+// Test fixture: `plugin.mjs` in the coordinator's process over the fake Freestyle. The account outlives the process (it is a file), as the
+// real one does; `control.json` breaks or holds one of its operations, and every enrolment, stop and start of a machine is written to
+// `machines.log` for the test, which plays the machines.
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createFakeFreestyle } from "../machines/fakeFreestyle.mjs";
+import { createPlugin as createRunsPlugin } from "./plugin.mjs";
+
+const read = (file, otherwise) => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return otherwise;
+  }
+};
+
+export function createPlugin(deps) {
+  const { dir } = deps.config;
+  const account = join(dir, "account.json");
+  const control = join(dir, "control.json");
+  const note = (o) => appendFileSync(join(dir, "machines.log"), `${JSON.stringify(o)}\n`);
+  const fake = createFakeFreestyle();
+  const saved = read(account, { vms: [], snapshots: [], rules: [], made: 0, deleted: [], creates: [] });
+  for (let i = 0; i < saved.made; i++) void fake.api.createVm({ slug: `spent-${i}` }); // the ids go on from where they were
+  fake.vms.clear();
+  for (const [key, map] of [["vms", fake.vms], ["snapshots", fake.snapshots], ["rules", fake.rules]]) for (const v of saved[key]) map.set(v.id, v);
+  const save = () => writeFileSync(account, JSON.stringify({ ...saved, vms: [...fake.vms.values()], snapshots: [...fake.snapshots.values()], rules: [...fake.rules.values()] }));
+
+  const client = {};
+  for (const [name, op] of Object.entries(fake.client)) {
+    client[name] = async (...args) => {
+      for (;;) {
+        const { hold, fail, gone = [] } = read(control, {});
+        for (const id of gone) fake.vms.delete(id); // Freestyle lost it
+        if (fail?.[name]) throw new Error(fail[name]);
+        if (hold !== name) break;
+        note({ op: "held", name });
+        while (read(control, {}).hold === name) await new Promise((r) => setTimeout(r, 20));
+      }
+      const made = name === "createVm";
+      if (made) saved.made += 1;
+      const value = await op(...args);
+      if (made) saved.creates.push(args[0].slug);
+      save();
+      if (name === "exec" && args[2]?.stdin) note({ op: "enrol", vmId: args[0], ...JSON.parse(args[2].stdin) });
+      else if (name === "exec" && /systemctl (start|stop) manta-worker/.test(args[1])) note({ op: /systemctl start/.test(args[1]) ? "start" : "stop", vmId: args[0] });
+      else if (name === "deleteVm") note({ op: "delete", vmId: args[0] });
+      return value;
+    };
+  }
+  const plugin = createRunsPlugin({ ...deps, client, log: (level, msg) => process.stderr.write(`${level} ${msg}\n`) });
+  let asked = read(join(dir, "sweep"), 0);
+  setInterval(() => {
+    const n = read(join(dir, "sweep"), 0);
+    if (n === asked) return;
+    asked = n;
+    plugin.machines.sweep().catch((e) => process.stderr.write(`warn sweep: ${e.message}\n`)).finally(() => note({ op: "swept" }));
+  }, 20).unref();
+  return plugin;
+}

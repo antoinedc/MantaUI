@@ -1,0 +1,32 @@
+// Preloaded into a real server start by workers.e2e.mjs: points it at the sandbox's OpenCode and the fake Freestyle, and lets the test
+// start a task through the server's own engine (a specialist is otherwise started by the lead's tool call).
+import { fileURLToPath } from "node:url";
+import { effectivePolicy } from "./autonomy.mjs";
+import * as oc from "./opencode.mjs";
+import { _setWorkerTestOverrides } from "./workers.mjs";
+
+const test = JSON.parse(process.env.WORKERS_E2E);
+oc._setApiBase(test.opencodeUrl);
+_setWorkerTestOverrides({
+  publicUrl: test.publicUrl,
+  plugin: fileURLToPath(new URL("../coordinator/runs/plugin.fixture.mjs", import.meta.url)),
+  allowLocalRemotes: true,
+  config: { dir: test.dir },
+  machines: { releaseRoot: test.releaseRoot, prefix: "dev-mantaui-e2e-" },
+  started: ({ engine, registry }) => {
+    process.on("message", async ({ id, op, args }) => {
+      try {
+        const autonomy = { load: async () => effectivePolicy({}), check: () => null };
+        const ops = {
+          start: () => engine().startJob({ ...args, specialist: true, autonomy }),
+          records: () => engine().loadRecords(),
+          slug: async () => (await (await registry()).identify(args.directory, { userOpened: true }))?.slug ?? null,
+        };
+        process.send({ id, value: await ops[op]() });
+      } catch (e) {
+        process.send({ id, error: String(e?.stack ?? e) });
+      }
+    });
+    process.send({ ready: true });
+  },
+});
