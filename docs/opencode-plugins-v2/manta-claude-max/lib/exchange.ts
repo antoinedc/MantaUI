@@ -39,6 +39,7 @@ import {
   systemAsDeveloperRules,
 } from "./codex.ts";
 import type { CacheResult, FingerprintInput } from "./fingerprint.ts";
+import type { CodexReasoning } from "./codexReasoning.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
 import { LATE_RESOLVE_BUDGET_MS, RESOLVE_TIMEOUT_MS, type LimitReason, type RequestIds, type Resolved, type SeatResolver } from "./seats.ts";
 import { unprefixResponse } from "./sse.ts";
@@ -174,6 +175,8 @@ export interface ExchangeDeps {
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   env?: Record<string, string | undefined>;
+  /** OpenAI reasoning refused after an account change: left out of a request body that was built before the refusal. */
+  codexReasoning?: CodexReasoning;
   log?: (tag: string, fields: Record<string, unknown>) => void;
   /**
    * Called once per request that has a session, with what OpenCode built and what is sent (lib/fingerprint.ts). Diagnostics only.
@@ -383,9 +386,32 @@ export function createExchange(deps: ExchangeDeps) {
     log("unsigned", { provider: base.provider, sessionID: base.ids.sessionID, kind, seatsExist: base.seatsExist });
   }
 
+  /**
+   * Leave refused OpenAI reasoning out of a body that is already built: compaction resends its request as it is (lib/codexReasoning.ts).
+   * Never throws; anything it cannot read goes out unchanged.
+   */
+  async function dropRefusedReasoning(event: any): Promise<void> {
+    try {
+      const req: Request = event.request;
+      if (!deps.codexReasoning || typeof event.sessionID !== "string" || !req.body) return;
+      if (matchTarget(req.url, req.method) !== "codex" && !isOpenAIResponses(req.url, req.method)) return;
+      const encoding = req.headers.get("content-encoding");
+      const text = await decodeBody(new Uint8Array(await req.clone().arrayBuffer()), encoding);
+      const next = text === null ? null : deps.codexReasoning.filterBody(event.sessionID, text);
+      const bytes = next === null ? null : await encodeBody(next, encoding);
+      if (!bytes) return;
+      const headers = new Headers(req.headers);
+      headers.delete("content-length"); // the body length changed
+      event.request = new Request(req.url, { method: req.method, headers, body: bytes as BodyInit, signal: req.signal });
+    } catch (e) {
+      log("codex_reasoning_error", { name: "http.request", msg: String((e as any)?.message ?? e) });
+    }
+  }
+
   async function onRequest(event: any): Promise<void> {
     let fpId: string | null = null;
     try {
+      await dropRefusedReasoning(event);
       const req: Request = event.request;
       const provider = matchTarget(req.url, req.method);
       if (!provider) return await systemAsDeveloperForApiKey(event, req);
@@ -861,7 +887,7 @@ export function createExchange(deps: ExchangeDeps) {
   //
   // A frame is the same JSON body (`response.create`); a frame with `previous_response_id` carries only the messages added since
   // the last response. `onWsSend` / `onWsReceive` never change a frame, never throw, and `onWsReceive` does nothing for the many
-  // text-delta frames of a response.
+  // text-delta frames of a response (an error frame about a usage limit drops the cached seat placement).
   const wsOpen = new Map<string, string>(); // session id -> fingerprint id of the request waiting for its response
   const wsSeat = new Map<string, string>(); // session id -> the seat its last handshake was signed with (absent: the live login)
   const MANAGED_WS_HEADERS = ["authorization", "chatgpt-account-id", "x-openai-internal-codex-residency"];
@@ -872,13 +898,13 @@ export function createExchange(deps: ExchangeDeps) {
       if (!isCodexSocket(event?.url)) return;
       const sessionID = event.sessionID;
       if (typeof sessionID !== "string" || !sessionID || !event.headers || typeof event.headers !== "object") return;
+      wsSeat.delete(sessionID); // before anything can fail: the log must never name an earlier handshake's seat
       const ids: RequestIds = {
         sessionID,
         parentSessionID: await parentOf(sessionID),
         model: typeof event.model?.id === "string" && event.model.id ? event.model.id : null,
       };
       const identity = (await pickDecision("codex", ids)).identity;
-      wsSeat.delete(sessionID);
       if (!identity?.creds) return; // the live login (or no answer): OpenCode's headers go out untouched
       const signed = codexHeaders(new Headers(event.headers), identity.creds);
       const headers: Record<string, string> = {};
@@ -936,13 +962,28 @@ export function createExchange(deps: ExchangeDeps) {
     }
   }
 
-  function onWsReceive(event: any): void {
+  /** A usage-limit error frame: the cached placement is stale (the server moves the conversation), so the next request asks again. */
+  async function forgetAfterLimit(sessionID: string, text: string): Promise<void> {
+    if (!/usage_limit_(reached|exceeded)|"status(_code)?":429\b/.test(text)) return;
+    resolver.forget("codex", { sessionID, parentSessionID: await parentOf(sessionID), model: null });
+  }
+
+  /** An error frame is awaited (the next request must not beat the forget); every other frame is handled synchronously. */
+  function onWsReceive(event: any): void | Promise<void> {
+    const sid = event?.sessionID;
+    const frame = event?.frame;
+    if (typeof sid !== "string" || !sid) return;
+    recordResult(sid, frame);
+    if (typeof frame !== "string" || !frame.startsWith('{"type":"error"')) return;
+    return forgetAfterLimit(sid, frame).catch((e) => log("ws_receive_error", { msg: String((e as any)?.message ?? e) }));
+  }
+
+  function recordResult(sid: string, frame: unknown): void {
     try {
-      const sid = event?.sessionID;
-      if (typeof sid !== "string" || !deps.fingerprintResult) return;
+      if (!deps.fingerprintResult) return;
       const id = wsOpen.get(sid);
       if (!id) return;
-      const text = frameText(event.frame);
+      const text = frameText(frame);
       if (text === null) return;
       const done = text.includes('"response.completed"');
       if (!done && !text.includes('"response.failed"') && !text.includes('"response.incomplete"') && !text.startsWith('{"type":"error"')) return;

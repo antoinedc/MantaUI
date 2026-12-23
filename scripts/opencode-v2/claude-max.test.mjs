@@ -19,6 +19,7 @@ const creds = await load("creds");
 const codex = await load("codex");
 const exchange = await load("exchange");
 const foreignReasoning = await load("foreignReasoning");
+const codexReasoning = await load("codexReasoning");
 
 const scratch = mkdtempSync(join(tmpdir(), "manta-cm-test-"));
 after(async () => {
@@ -977,6 +978,133 @@ describe("exchange (request + response hooks)", () => {
       ex.onWsSend({ ...ctx, sessionID: "other", frame: '{"type":"response.create"}' });
       assert.deepEqual(logged, ["seat-w", "live"]);
       assert.ok(!lines.join("\n").includes("WS-SEAT-TOKEN"));
+    });
+  });
+
+  describe("codex account change (tracker #63 round 2)", () => {
+    const WS = "wss://chatgpt.com/backend-api/codex/responses";
+    const limitFrame = '{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}';
+
+    test("a usage-limit error frame forgets the cached placement; another error or a normal frame does not", async () => {
+      const resolver = fakeResolver();
+      const ex = make(resolver, undefined, { parentOf: async () => "parent-s" });
+      for (const frame of ['{"type":"error","status":400,"error":{"code":"invalid_encrypted_content"}}', '{"type":"response.output_text.delta","delta":"usage_limit_reached"}']) {
+        await ex.onWsReceive({ sessionID: "s-l", frame });
+      }
+      assert.deepEqual(resolver.calls, []);
+      await ex.onWsReceive({ sessionID: "s-l", frame: limitFrame });
+      assert.deepEqual(resolver.calls, [["forget", "codex", { sessionID: "s-l", parentSessionID: "parent-s", model: null }]]);
+    });
+
+    test("a seat decision that fails leaves no earlier seat in the log", async () => {
+      const file = join(stateRoot, ".manta-secrets", "accounts", "codex", "seat-f", "auth.json");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: "T-f", accountId: "f", expires: Date.now() + 9e6 } }));
+      let broken = false;
+      const logged = [];
+      const seatFor = async () => {
+        if (broken) throw new Error("boom");
+        return { seatId: "seat-f", live: false, credentialFile: file };
+      };
+      const ex = make(fakeResolver({ seatFor }), undefined, { fingerprint: (input) => void logged.push(input.seat) });
+      const handshake = () => ({ url: WS, headers: {}, sessionID: "s-f", model: { id: "gpt-6.2-sol" } });
+      await ex.onWsHandshake(handshake());
+      ex.onWsSend({ sessionID: "s-f", frame: "{}" });
+      broken = true;
+      await ex.onWsHandshake(handshake());
+      ex.onWsSend({ sessionID: "s-f", frame: "{}" });
+      assert.deepEqual(logged, ["seat-f", "live"]);
+    });
+
+    // one assistant turn as OpenCode hands it to a hook: reasoning (two parts of one item, the blob on one), text, a tool call
+    const turn = (n, blob) => ({
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "a", providerMetadata: { openai: { itemId: `rs_${n}`, reasoningEncryptedContent: null } } },
+        { type: "reasoning", text: "b", providerMetadata: { openai: { itemId: `rs_${n}`, reasoningEncryptedContent: blob } } },
+        { type: "text", text: `answer ${n}`, providerMetadata: { openai: { itemId: `msg_${n}` } } },
+        { type: "tool-call", id: `call_${n}`, name: "read", input: {}, providerMetadata: { openai: { itemId: `fc_${n}` } } },
+      ],
+    });
+    const history = (...turns) => structuredClone([{ role: "user", content: [{ type: "text", text: "hi" }] }, ...turns]);
+    const refusal = (error = { code: "invalid_encrypted_content", message: "nope" }, sessionID = "s") => ({
+      sessionID,
+      error: { type: "provider.invalid-request", message: error.message, response: { body: JSON.stringify({ type: "error", status: 400, error }) } },
+      decision: { retry: false },
+    });
+
+    test("nothing is removed until OpenAI refuses", () => {
+      const r = codexReasoning.createCodexReasoning();
+      const messages = history(turn(1, "X1"));
+      assert.equal(r.filter("s", messages, "context"), 0);
+      assert.deepEqual(messages, history(turn(1, "X1")));
+    });
+
+    test("after a refusal the turn is retried once without the carried reasoning; messages and tool calls stay, newer reasoning is kept", () => {
+      const r = codexReasoning.createCodexReasoning();
+      r.filter("s", history(turn(1, "X1")), "context");
+      const event = refusal();
+      assert.equal(r.onRetry(event), 1);
+      assert.deepEqual(event.decision, { retry: true, delay: 0 });
+      const messages = history(turn(1, "X1"), turn(2, "Y2"));
+      assert.equal(r.filter("s", messages, "context"), 2);
+      assert.deepEqual(messages[1].content.map((p) => [p.type, p.providerMetadata.openai.itemId]), [["text", undefined], ["tool-call", undefined]]);
+      assert.deepEqual([messages[1].content[0].text, messages[1].content[1].id], ["answer 1", "call_1"]);
+      assert.deepEqual(messages[2], turn(2, "Y2"));
+      assert.equal(r.filter("other", history(turn(1, "X1")), "context"), 0, "per conversation");
+    });
+
+    test("a second refusal with nothing left to remove ends the turn", () => {
+      const r = codexReasoning.createCodexReasoning();
+      r.filter("s", history(turn(1, "X1")), "context");
+      r.onRetry(refusal());
+      r.filter("s", history(turn(1, "X1")), "context");
+      const again = { ...refusal(), decision: { retry: true, delay: 5 } };
+      assert.equal(r.onRetry(again), 0);
+      assert.deepEqual(again.decision, { retry: false });
+    });
+
+    test("recognised by the code, or by the message when there is no code; any other invalid request is left as it was", () => {
+      const text = "The encrypted content gAAA could not be verified.";
+      for (const [error, expected] of [
+        [{ code: "invalid_encrypted_content", message: "x" }, true],
+        [{ code: null, message: text }, true],
+        [{ message: text }, true],
+        [{ code: "string_above_max_length", message: text }, false],
+        [{ code: null, message: "Invalid value for input" }, false],
+      ]) {
+        const r = codexReasoning.createCodexReasoning();
+        r.filter("s", history(turn(1, "X1")), "context");
+        const event = refusal(error);
+        const before = event.decision;
+        r.onRetry(event);
+        assert.equal(event.decision.retry, expected, JSON.stringify(error));
+        if (!expected) assert.equal(event.decision, before);
+      }
+      assert.equal(codexReasoning.isForeignReasoningRefusal({ message: text }), true, "no body at all");
+      const failed = { type: "response.failed", response: { error: { code: "invalid_encrypted_content" } } };
+      assert.equal(codexReasoning.isForeignReasoningRefusal({ response: { body: JSON.stringify(failed) } }), true);
+    });
+
+    test("a compaction request already built loses the refused items on its way out, over HTTP (zstd)", async () => {
+      const r = codexReasoning.createCodexReasoning();
+      r.filter("s-c", history(turn(1, "X1")), "compaction");
+      r.onRetry(refusal(undefined, "s-c"));
+      const input = [
+        { type: "message", role: "user", content: "hi", id: "u1" },
+        { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "X1" },
+        { type: "message", role: "assistant", id: "msg_1", content: [] },
+        { type: "function_call", id: "fc_1", call_id: "call_1" },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
+        { type: "reasoning", id: "rs_2", summary: [], encrypted_content: "Y2" },
+        { type: "message", role: "assistant", id: "msg_2", content: [] },
+      ];
+      const body = await codex.encodeBody(JSON.stringify({ model: "gpt-6.2-sol", input }), "zstd");
+      const url = "https://chatgpt.com/backend-api/codex/responses";
+      const event = { sessionID: "s-c", request: new Request(url, { method: "POST", headers: { "content-encoding": "zstd" }, body }) };
+      await make(fakeResolver(), undefined, { codexReasoning: r }).onRequest(event);
+      const sentBody = JSON.parse(await codex.decodeBody(new Uint8Array(await event.request.arrayBuffer()), "zstd"));
+      assert.deepEqual(sentBody.input.map((i) => i.id ?? i.type), ["u1", "message", "function_call", "function_call_output", "rs_2", "msg_2"]);
     });
   });
 

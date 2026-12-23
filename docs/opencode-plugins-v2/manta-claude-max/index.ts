@@ -22,6 +22,7 @@ import { Plugin } from "@opencode/plugin";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { SYSTEM_IDENTITY } from "./lib/body.ts";
+import { processCodexReasoning } from "./lib/codexReasoning.ts";
 import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
 import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
@@ -69,7 +70,9 @@ export default Plugin.define({
     // window in which OpenCode sees none and signs with its own stored key; the
     // earlier they are registered, the smaller that window is.
     const fingerprints = processFingerprinter({ log }); // one content-free line per request; ONE recorder for the process (lib/fingerprint.ts)
+    const codexReasoning = processCodexReasoning();
     const exchange = createExchange({
+      codexReasoning,
       resolver: createSeatResolver({ fetch: (...args) => fetch(...args), base: () => serverBase() }),
       credentials: createCredentialReader(),
       parentOf: createParentLookup((sessionID) => ctx.session.get({ sessionID })),
@@ -128,6 +131,35 @@ export default Plugin.define({
         },
         { providerID: "anthropic" },
       );
+    }
+
+    // OpenAI reasoning another account refused is left out, and the refused turn is retried once (lib/codexReasoning.ts). Each hook
+    // is registered on its own: one this OpenCode does not know must never stop the plugin.
+    const reasoningHooks: Record<string, (event: any) => void> = {
+      retry: (event) => {
+        const added = codexReasoning.onRetry(event);
+        if (added !== null) log("foreign_reasoning_refused", { sessionID: event.sessionID, items: added, retry: added > 0 });
+      },
+    };
+    for (const kind of ["context", "compaction", "generate"]) {
+      reasoningHooks[kind] = (event) => void codexReasoning.filter(event.sessionID, event.messages, kind);
+    }
+    for (const [name, handler] of Object.entries(reasoningHooks)) {
+      try {
+        await ctx.session.hook(
+          name,
+          (event: any) => {
+            try {
+              handler(event);
+            } catch (e) {
+              log("codex_reasoning_error", { name, msg: String((e as any)?.message ?? e) });
+            }
+          },
+          { providerID: "openai" },
+        );
+      } catch (e) {
+        log("reasoning_hook_error", { name, msg: String((e as any)?.message ?? e) });
+      }
     }
 
     // OpenAI's primary requests travel over a WebSocket, which the http hooks never see: the handshake (run before every request)

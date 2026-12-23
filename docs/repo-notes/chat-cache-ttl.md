@@ -160,4 +160,6 @@ that is why only compaction / title requests were logged. The plugin registers t
 stop the plugin) and, before them, `experimental.ws.handshake` (run before every request; tracker #63): it signs the Codex socket with the conversation's
 assigned seat (same decision as the HTTP hook; the live login or no answer leaves the headers untouched, so the socket and its continuation are kept), and
 the line names that seat, `live` when nothing was signed.
+OpenAI's hidden reasoning is tied to the account that made it: when it is refused after an account change, `lib/codexReasoning.ts` leaves
+the refused items out and has OpenCode retry the turn once; a usage-limit error frame drops the cached seat placement.
 `runtime-report.mjs` section 7b counts the losses under a minute by cause label (`causeOf` in `fingerprint-join.mjs`).
