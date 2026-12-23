@@ -18,6 +18,7 @@ import {
   installPinnedBinary,
   installV2Plugins,
   mergeV2Config,
+  upgradeSpaceNeeded,
   migrationStatePath,
   newPassword,
   parseMajor,
@@ -302,9 +303,11 @@ describe("prepareOpencodeV2 (the whole decision)", () => {
   }
   // The service controller is faked: what it was told is the assertion (its own behaviour is
   // covered in upgradeV2Service.test.mjs).
-  const run = (b) => {
+  const run = (b, over = {}) => {
     b.configured = [];
     return prepareOpencodeV2({
+      freeSpace: async () => 100 * 1024 ** 3,
+      ...over,
       mantaHome: b.mantaHome, home: b.home, env: b.env, exec: b.exec,
       service: { configure: async (variant, args) => (b.configured.push([variant, args?.db ?? null]), true) },
     });
@@ -375,6 +378,43 @@ describe("prepareOpencodeV2 (the whole decision)", () => {
     assert.ok(existsSync(join(b.cfg, "tools", "schedule.ts")));
     assert.ok(!existsSync(join(b.cfg, "plugins")) || readdirSync(join(b.cfg, "plugins")).length === 0);
     assert.deepEqual(b.configured, [], "service untouched");
+  });
+
+  test("a newer OpenCode replacing an older one keeps the old binary; a second run doesn't overwrite it with the new one", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const b = box({ v1Bin: false, state: { state: "completed", mode: "in-place" } });
+    writeFileSync(join(b.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    await run(b);
+    await run(b);
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode"), "utf8"), "V2-BINARY");
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode-previous"), "utf8"), "OLDER-V2");
+  });
+
+  test("too little free disk for the upgrade: refused with the sizes, and OpenCode's binary, plugins and config are left as they were", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const b = box({ v1Bin: false, state: { state: "completed", mode: "in-place" } });
+    writeFileSync(join(b.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    const config = readFileSync(join(b.cfg, "opencode.jsonc"), "utf8");
+    await assert.rejects(run(b, { freeSpace: async () => 4 * 1024 ** 3 }), /was not upgraded: .*has 4\.0 GB free and the upgrade needs 5\.0 GB.*free up space, then update again/);
+    assert.equal(readFileSync(join(b.home, ".opencode", "bin", "opencode"), "utf8"), "OLDER-V2");
+    assert.ok(!existsSync(join(b.cfg, "plugins", "manta")));
+    assert.equal(readFileSync(join(b.cfg, "opencode.jsonc"), "utf8"), config);
+    assert.deepEqual(b.configured, []);
+  });
+
+  test("no history file, or an unchanged binary: no room is asked for", async () => {
+    mkdirSync(join(root, "state", ".manta"), { recursive: true });
+    const full = { freeSpace: async () => 0 };
+    const noDb = box({ v1Bin: false, db: false });
+    writeFileSync(join(noDb.home, ".opencode", "bin", "opencode"), "OLDER-V2");
+    await run(noDb, full);
+    await run(noDb, full); // same binary now
+    assert.equal(readFileSync(join(noDb.home, ".opencode", "bin", "opencode"), "utf8"), "V2-BINARY");
+  });
+
+  test("the room asked for: 5 GB at least, 40% of a big history", () => {
+    assert.equal(upgradeSpaceNeeded(100), 5 * 1024 ** 3);
+    assert.equal(upgradeSpaceNeeded(20 * 1024 ** 3), 8 * 1024 ** 3);
   });
 
   test("a completed migration is final: later runs only refresh binary/plugins and retire leftovers", async () => {

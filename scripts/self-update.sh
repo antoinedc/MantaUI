@@ -475,13 +475,22 @@ MIGRATION_NEEDED=0
 OPENCODE_BINARY_CHANGED=0
 OPENCODE_PLUGINS_CHANGED=0
 if [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" ]; then
-  if PREPARE_OUT="$("$NODE_CMD" "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" prepare --home "$MANTA_HOME")"; then
+  PREPARE_ERR="$(mktemp)"
+  if PREPARE_OUT="$("$NODE_CMD" "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" prepare --home "$MANTA_HOME" 2>"$PREPARE_ERR")"; then
+    cat "$PREPARE_ERR" >&2; rm -f "$PREPARE_ERR"
     eval "$PREPARE_OUT"
     log "self-update: OpenCode prepared (migration needed: $MIGRATION_NEEDED, binary changed: $OPENCODE_BINARY_CHANGED, plugins changed: $OPENCODE_PLUGINS_CHANGED)"
-  elif [ "$PAYLOAD_REPLACED" = "1" ]; then
-    die "self-update: preparing OpenCode V2 failed (see above) — the new release is on disk; re-run the update"
   else
-    warn "self-update: preparing OpenCode V2 failed — continuing"
+    # The reason (not enough free disk, a failed integrity check) is the last line: it is what the update reports to the user.
+    cat "$PREPARE_ERR" >&2
+    PREPARE_WHY="$(grep -v '^[[:space:]]*$' "$PREPARE_ERR" | tail -n 1)"; rm -f "$PREPARE_ERR"
+    if [ "$PAYLOAD_REPLACED" = "1" ]; then
+      die "self-update: preparing OpenCode failed, so the update is not finished: ${PREPARE_WHY:-see above}"
+    elif grep -q "OpenCode was not upgraded" <<<"$PREPARE_WHY"; then
+      die "self-update: $PREPARE_WHY" # running the update again must not report success while OpenCode stays old
+    else
+      warn "self-update: preparing OpenCode failed — continuing"
+    fi
   fi
 else
   warn "self-update: node or upgradeV2Prepare.mjs unavailable — skipping OpenCode preparation"

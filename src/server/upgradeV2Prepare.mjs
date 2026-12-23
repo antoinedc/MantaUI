@@ -38,6 +38,7 @@ import {
   rename,
   rm,
   stat,
+  statfs,
   writeFile,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -158,6 +159,31 @@ export function mergeV2Config(existingText) {
   if (cfg.snapshots === undefined && cfg.snapshot === undefined) edit(["snapshots"], false);
   const out = text.endsWith("\n") ? text : `${text}\n`;
   return { text: out, changed: out !== raw, corrupt: false };
+}
+
+/**
+ * Free space asked for before a newer OpenCode opens the history the older one wrote: at least 5 GB, and on a big history 40% of its size
+ * (about a quarter of a history is inline images; 1.5 times that, should a version move them out).
+ */
+export function upgradeSpaceNeeded(dbBytes) {
+  return Math.max(5 * 1024 ** 3, Math.ceil(Number(dbBytes) * 0.4));
+}
+
+const gigabytes = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`;
+
+/** Throws, before anything is changed, when the disk holding `db` has not the room to upgrade. No history file: nothing to check. */
+export async function assertRoomToUpgrade({ db, fs = nodeFs, freeSpace = defaultFreeSpace }) {
+  if (!(await exists(fs, db))) return;
+  const need = upgradeSpaceNeeded((await fs.stat(db)).size);
+  const free = await freeSpace(dirname(db));
+  if (free < need) {
+    throw new Error(`OpenCode was not upgraded: the disk holding its history has ${gigabytes(free)} free and the upgrade needs ${gigabytes(need)}. Nothing about OpenCode was changed: free up space, then update again.`);
+  }
+}
+
+async function defaultFreeSpace(dir) {
+  const s = await statfs(dir);
+  return s.bavail * s.bsize;
 }
 
 // --------------------------------------------------------------- default I/O
@@ -358,6 +384,7 @@ export async function prepareOpencodeV2({
   // `service` default reads `log` — declared after it, every call that did not inject a service
   // (i.e. the real CLI, on every box) died with "Cannot access 'log' before initialization".
   log = () => {},
+  freeSpace,
   service = createOpencodeService({ home, exec: (c, a) => exec(c, a).then((stdout) => ({ stdout, stderr: "" })), log }),
   readState = () => readJson(nodeFs, migrationStatePath()),
   writeState = (s) => nodeFs.writeFile(migrationStatePath(), `${JSON.stringify(s, null, 2)}\n`, { mode: 0o600 }),
@@ -387,6 +414,15 @@ export async function prepareOpencodeV2({
   const v1BinaryKept = await exists(fs, v1Bin);
   const dbExists = await exists(fs, resolveV1DbPath({ env, home }));
   const migrationNeeded = computeMigrationNeeded({ dbExists, state, installedMajor, v1BinaryKept });
+
+  // A newer OpenCode 2 replacing an older one: check the room for it first, and keep the old binary as the way back.
+  const upgradingV2 = installedMajor === 2 && (await sha256Of(fs, v2Bin)) !== (await sha256Of(fs, vendorSrc));
+  if (upgradingV2) {
+    const db = state?.state === "completed" && state?.mode === "copy" && state.targetDb ? state.targetDb : resolveV1DbPath({ env, home });
+    await assertRoomToUpgrade({ db, fs, freeSpace });
+    await fs.copyFile(v2Bin, `${v2Bin}-previous`);
+    await fs.chmod(`${v2Bin}-previous`, 0o755);
+  }
 
   // Keep the V1 binary (rollback target) and pin the service to it, THEN swap in V2.
   if (migrationNeeded && installedMajor === 1 && !v1BinaryKept) {
