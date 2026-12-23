@@ -3,7 +3,7 @@
 // Another branch is checked out in the project folder throughout: none of it may ever reach the forge.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -130,5 +130,16 @@ test("a task with no commits of its own has nothing to publish", async (t) => {
   const w = await world(t);
   const r = await (await w.machine(1, w.base)).publish();
   assert.equal(r.error, "nothing_to_publish");
+  assert.deepEqual(w.onForge(), { main: w.base });
+});
+
+test("#113: a task on a machine that changes a workflow is refused, and nothing reaches the forge", async (t) => {
+  const w = await world(t);
+  const m = await w.machine(1, w.base);
+  mkdirSync(join(m.repo, ".github", "workflows"), { recursive: true });
+  commit(m.repo, ".github/workflows/x.yml", "on: push\n");
+  const r = await m.publish();
+  assert.equal(r.error, "ci_config_changed", r.message);
+  assert.deepEqual(r.paths, [".github/workflows/x.yml"]);
   assert.deepEqual(w.onForge(), { main: w.base });
 });

@@ -9,6 +9,7 @@
 //   - it is new on the remote, or this route created it for this project earlier (the allow-list, recorded in `store`);
 //   - the push is a fast-forward and there is something new;
 //   - never a force, a tag or a deletion;
+//   - never a change to CI configuration (CI_PATHS): CI runs a pushed branch's own workflow files with the repository's secrets (#113);
 //   - the pull request it opens is a DRAFT, and only when the job may open pull requests.
 // Fetch is the other half: Manta fetches the remote into the copy with the owner's credentials; the agent then fetches from the copy's
 // path, which needs no credential.
@@ -36,6 +37,13 @@ import { normalizeRemote } from "./knowledge/identity.mjs";
 
 const NET_TIMEOUT_MS = 120_000;
 const NET_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: "0" });
+// Where the forges look for the CI configuration a pushed branch runs with secrets (spec 2026-12-19-agent-publish-ci-config, FR-102). Exact,
+// case-sensitive paths: a folder entry also covers everything below it, and a link or file by that name. Adding a service is one line here.
+const CI_PATHS = Object.freeze([
+  ".github", ".gitlab-ci.yml", ".gitlab", ".gitea", ".forgejo", ".circleci", ".buildkite", ".woodpecker", ".woodpecker.yml", ".drone.yml", ".travis.yml",
+  "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml",
+]);
+const CI_PATHS_LISTED = 20; // the refusal names this many paths, then "…and N more"
 const OUTCOME_CAP = 200; // refusals and outcomes kept for the weekly count; the oldest go first
 const emptyState = () => ({ version: 1, projects: {}, outcomes: [] });
 
@@ -50,6 +58,8 @@ const MESSAGES = Object.freeze({
   no_remote: "This project has no remote Manta can publish to.",
   remote_changed: "This project's remote now points at a different repository than the one Manta published to before. Manta won't publish there; the owner decides.",
   repository_changed: "This folder's git repository is not the project's own repository. Manta won't publish from it; the owner decides.",
+  ci_config_changed: (_b, paths) => `Manta won't publish changes to CI configuration (${paths}): CI runs a pushed branch's own configuration with the repository's secrets. Undo those changes to publish the rest, and tell the user which CI change you need; they push it themselves.`,
+  ci_check_failed: (_b, detail) => `Manta couldn't check the branch for CI configuration changes, so it didn't push: ${detail}`,
   push_failed: (_b, detail) => `The push failed: ${detail}`,
   pr_failed: (b, detail) => `Pushed ${b}, but the draft pull request couldn't be opened: ${detail}`,
   fetch_failed: (_b, detail) => `Manta couldn't fetch the remote: ${detail}`,
@@ -115,6 +125,25 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   };
   const out = async (args, opts) => String((await git(args, opts))?.stdout ?? "").trim();
   const fail = (error, branch, detail) => ({ ok: false, error, message: messageFor(error, branch, detail) });
+
+  /**
+   * The CI paths (CI_PATHS) in which `sha` differs from the commit it builds on: the merge base with the default branch's fetched tip, or the tip
+   * itself when they share no history. Run in Manta's copy. Content, mode, type (file / link / folder), added and removed all count; the commits
+   * in between don't (a push runs the tip's workflows). Returns the paths as git prints them.
+   */
+  async function changedCiPaths(ctx, sha, defaultBranch) {
+    const tip = `refs/remotes/origin/${defaultBranch}`;
+    let base = tip;
+    try {
+      // no commit-graph: the copy would read the one in the shared objects, which the agent writes and could use to move the merge base
+      base = await gitCopy(ctx, ["-c", "core.commitGraph=false", "merge-base", sha, tip]);
+    } catch (e) {
+      if (!/^git exited 1:/.test(String(e?.message ?? e))) throw e; // exit 1 is "no merge base"; anything else is a failure
+    }
+    // not `out`: its trim() would eat a leading space of the first path
+    const raw = String((await git(["--git-dir", ctx.copy, "diff-tree", "-r", "--name-only", "-z", "--no-renames", base, sha, "--", ...CI_PATHS.map((p) => `:(literal)${p}`)]))?.stdout ?? "");
+    return raw.split("\0").filter(Boolean);
+  }
 
   async function record(entry) {
     try {
@@ -243,16 +272,29 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
       return { result: fail("not_a_git_project", branch, lastLines(e)), branch };
     }
     try {
-      if (remoteSha) {
-        if (remoteSha === sha) return { result: fail("nothing_to_publish", branch), branch };
-        // (whether it is a fast-forward is the remote's call below: a push without `+` is refused otherwise)
-      } else {
-        await gitRemote(ctx, ["fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]);
+      // (whether it is a fast-forward is the remote's call below: a push without `+` is refused otherwise)
+      if (remoteSha === sha) return { result: fail("nothing_to_publish", branch), branch };
+      // the default branch is fetched on every publish: the CI check below compares against it as it is now
+      await gitRemote(ctx, ["fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]);
+      if (!remoteSha) {
         const ahead = Number(await gitCopy(ctx, ["rev-list", "--count", sha, `^refs/remotes/origin/${defaultBranch}`]));
         if (!(ahead > 0)) return { result: fail("nothing_to_publish", branch), branch };
       }
     } catch (e) {
       return { result: fail("fetch_failed", branch, lastLines(e)), branch };
+    }
+
+    // #113: CI runs a pushed branch's own workflow files with the repository's secrets, so a branch that changes them is not pushed
+    let ciPaths;
+    try {
+      ciPaths = await changedCiPaths(ctx, sha, defaultBranch);
+    } catch (e) {
+      return { result: fail("ci_check_failed", branch, lastLines(e)), branch };
+    }
+    if (ciPaths.length) {
+      const listed = ciPaths.length > CI_PATHS_LISTED ? [...ciPaths.slice(0, CI_PATHS_LISTED), `…and ${ciPaths.length - CI_PATHS_LISTED} more`] : ciPaths;
+      await gitCopy(ctx, ["update-ref", "-d", agentRef]).catch((e) => log("[agent-publish] couldn't drop the temporary ref:", e?.message ?? e));
+      return { result: { ...fail("ci_config_changed", branch, listed.join(", ")), paths: listed }, branch };
     }
 
     try {
