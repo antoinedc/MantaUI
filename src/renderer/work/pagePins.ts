@@ -1,10 +1,11 @@
 // What a page's frame may say about pins, and what the app says to it (HTML artifacts step 4, spec §4.D). Pure.
 //
-// The frame's script (`src/server/pinScript.mjs`) runs in the PAGE's realm, so every message is a claim a page can fake: it is accepted only from this frame's own window (`PageFrame.tsx`), only in one of three
+// The frame's script (`src/server/pinScript.mjs`) runs in the PAGE's realm, so every message is a claim a page can fake: it is accepted only from this frame's own window (`PageFrame.tsx`), only in one of four
 // fixed shapes, and only when every field is what the script sends and within its bounds. Anything else is nothing (dropped without a word, as for a link or a height). A page can fake a pin for itself and nothing more:
 // the worst a made-up message does is put a pin of the page's own making in the person's notes.
 //   { pin:   { x, y, rect: { x, y, w, h }, anchor } }   a real click in Comment mode: where, the element's box, and the element
 //   { spot:  { key, x, y } }                            a marker pressed (or revealed): which mark, and where it is on screen
+//   { esc: true }                                       the person pressed Esc inside the page while their notes were open
 //   { placed: { results: [{ key, how, x?, y? }] } }     where each mark the app sent was found in this document ("none": not placed)
 
 export type PinQuote = { exact: string; prefix: string; suffix: string };
@@ -16,6 +17,7 @@ export type Placement = "id" | "path" | "quote" | "none";
 export type FrameMessage =
   | { kind: "pin"; pin: FramePin }
   | { kind: "spot"; key: string; x: number; y: number }
+  | { kind: "esc" }
   | { kind: "placed"; results: Array<{ key: string; how: Placement; x?: number; y?: number }> };
 
 export const PIN_TEXT_MAX = 120;
@@ -73,6 +75,7 @@ export function pinMessageFromFrame(data: unknown): FrameMessage | null {
     const s = data.spot;
     return shaped(s, ["key", "x", "y"]) && plain(s.key, KEY_MAX, 1) && num(s.x) && num(s.y) ? { kind: "spot", key: s.key, x: s.x, y: s.y } : null;
   }
+  if (keys[0] === "esc") return data.esc === true ? { kind: "esc" } : null;
   if (keys[0] === "placed") {
     const r = isObject(data.placed) && shaped(data.placed, ["results"]) ? data.placed.results : null;
     if (!Array.isArray(r) || r.length > RESULTS_MAX) return null;
@@ -98,7 +101,8 @@ export function pinMessageFromFrame(data: unknown): FrameMessage | null {
 export type MarkState = "ask" | "draft" | "sent" | "resolved";
 /** One spot to find and draw. `fresh`: made on the version on screen (its path is still good). `label` names the button for a screen reader. */
 export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
-export type FramePinsMessage = { mantaPins: { mode: boolean; marks: FrameMark[]; reveal?: { key: string; seq: number } } };
+/** `mode`: a note is being added (the page's clicks are off). `show`: the markers are drawn (adding, or the person's notes are open). */
+export type FramePinsMessage = { mantaPins: { mode: boolean; show: boolean; marks: FrameMark[]; reveal?: { key: string; seq: number } } };
 
 // ---- room at the page's end ----------------------------------------------------------------------------------------------------------------------------------------
 // The composer floats over the foot of the page, and a sandboxed document can't be styled from the app: the box's script (`src/server/pageEndScript.mjs`) leaves that much room at the page's end.

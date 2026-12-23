@@ -260,7 +260,7 @@ describe("PageFrame", () => {
       h = mount(<PageFrame ref={ref} src={SRC} title="Onboarding" />);
       await h.flush();
       const spy = vi.spyOn(frame().contentWindow!, "postMessage");
-      const message = { mantaPins: { mode: true, marks: [] } };
+      const message = { mantaPins: { mode: true, show: true, marks: [] } };
       ref.current!.post(message);
       expect(spy).toHaveBeenCalledExactlyOnceWith(message, "*");
     });
@@ -282,7 +282,7 @@ describe("PageFrame", () => {
       await post({ open: "https://example.org/other" });
       expect(openPageLink).not.toHaveBeenCalled();
       expect(openExternal).not.toHaveBeenCalled();
-      expect(toasts()).toEqual(["The page asked to open a link while Comment is on, so it was blocked.", "The page asked to open a link while Comment is on, so it was blocked."]);
+      expect(toasts()).toEqual(["The page asked to open a link while you were adding a note, so it was blocked.", "The page asked to open a link while you were adding a note, so it was blocked."]);
       h.rerender(<PageFrame src={SRC} title="Onboarding" linksOff={false} />);
       await post({ open: "https://example.com/setup" });
       expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/setup");

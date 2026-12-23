@@ -91,6 +91,13 @@ describe("placed", () => {
   });
 });
 
+describe("Esc from inside the page", () => {
+  it("is accepted as exactly { esc: true }, and nothing else with it", () => {
+    expect(pinMessageFromFrame({ esc: true })).toEqual({ kind: "esc" });
+    for (const bad of [{ esc: false }, { esc: 1 }, { esc: "true" }, { esc: {} }, { esc: true, open: "https://x.test" }]) expect(pinMessageFromFrame(bad), JSON.stringify(bad)).toBeNull();
+  });
+});
+
 describe("anything else", () => {
   it("is nothing: not an object, an array, no key, two keys, an unknown key, the other messages of a frame", () => {
     for (const bad of [null, undefined, 5, "pin", true, [], [{ pin: {} }], {}, { other: 1 }, { height: 120 }, { open: "https://x.test" }, { pin: null }, { pin: 5 }, { spot: null }, { placed: null }]) {

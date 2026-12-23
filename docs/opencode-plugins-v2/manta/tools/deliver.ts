@@ -23,7 +23,7 @@ export const createTools = (call = serverCall) => ({
       "only when the person asks for a public link. A research write-up (what you found, with its sources) is a 'report', or a 'page' when a table or chart says it better: never a loose .md file in the worktree",
       "and not only in the chat. If you researched it, call research_library_save first: when this task saved a library entry, the box links the report to it (the row reads 'Research · N sources', and the",
       "Read panel shows the entry's findings, quotes and age). kind 'file' stays for real files (a CSV, a zip, an image, a build), not for write-ups. To ask for feedback on a spot of a page, mark its element with `data-feedback=\"<stable id>\"` and",
-      "`data-feedback-ask=\"<the question>\"`: in Comment mode the person sees each marked spot dashed and numbered, with your question over the box where they write, and they can pin notes anywhere else too, typed or spoken.",
+      "`data-feedback-ask=\"<the question>\"`: in the page's notes the person sees each marked spot dashed and numbered, with your question over the box where they write, and they can add a note anywhere else too, typed or spoken.",
       "Their notes reach you as ONE message (a new round, or a steer while you run) that lists each note with its spot id and your question (or 'free pin'), the element, their words (or the transcript of a voice note with its audio link),",
       "under the page's title, version and artifact id. Keep the same ids on the same elements when you deliver a new version (the same title): that is how their notes find their spot again;",
       "a note whose id and text are gone shows as 'not placed'. Deliver the next version with the same title.",

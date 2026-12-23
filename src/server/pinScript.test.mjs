@@ -23,6 +23,7 @@ function boot(html, { top = false, link = false } = {}) {
   const implOf = (e) => e[Object.getOwnPropertySymbols(e).find((s) => String(s) === "Symbol(impl)")];
   let trustNext = false;
   window.addEventListener("click", (e) => { if (trustNext) implOf(e).isTrusted = true; }, true);
+  window.addEventListener("keydown", (e) => { if (trustNext) implOf(e).isTrusted = true; }, true);
   const told = [];
   const app = { postMessage: (message, target) => told.push({ message, target }) };
   const shown = top ? window : app;
@@ -42,9 +43,11 @@ function boot(html, { top = false, link = false } = {}) {
     trustNext = false;
     return e;
   };
-  const key = (el, k, type = "keydown") => {
-    const e = new window.KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, composed: true });
+  const key = (el, k, type = "keydown", { trusted = false, isComposing = false } = {}) => {
+    const e = new window.KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, composed: true, isComposing });
+    trustNext = trusted;
     el.dispatchEvent(e);
+    trustNext = false;
     return e;
   };
   const box = (el, left, top, width, height) => { el.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }); };
@@ -128,7 +131,7 @@ test("Comment mode on: Enter and Space on the page don't activate anything; othe
   assert.equal(f.key(go, "Enter").defaultPrevented, true);
   assert.equal(f.key(go, " ", "keyup").defaultPrevented, true);
   assert.equal(f.key(go, "Tab").defaultPrevented, false);
-  assert.equal(f.key(go, "Escape").defaultPrevented, false);
+  assert.equal(f.key(go, "Escape").defaultPrevented, false, "a script's Esc is the page's");
   assert.equal(ran, 2, "only Tab and Escape got through");
   f.mode(false);
   assert.equal(f.key(go, "Enter").defaultPrevented, false);
@@ -313,6 +316,65 @@ test("reveal scrolls the mark's element into view once, and says where it is: a 
   assert.equal(f.pins()[0].anchor.id, "headline");
   f.mode(true, marks, { key: "note:99", seq: 3 });
   assert.equal(f.pins().length, 1, "a key nobody has: nothing");
+});
+
+test("notes open but not adding (`show`): the marks are drawn and the page stays the page's (handlers, links, keys, cursor); a marker still opens its note", () => {
+  const f = boot(PAGE, { link: true });
+  let ran = 0;
+  const go = f.document.getElementById("go");
+  go.addEventListener("click", () => ran++);
+  f.box(f.document.querySelector("h1"), 50, 40, 300, 30);
+  const marks = [mark({ key: "note:7", n: 7, anchor: { id: "headline", path: "", ox: 0, oy: 0, quote: null } })];
+  f.send({ mantaPins: { mode: false, show: true, marks } });
+  assert.equal(f.buttons().length, 1);
+  const e = f.click(go);
+  assert.equal(ran, 1);
+  assert.equal(e.defaultPrevented, false);
+  assert.equal(f.key(go, "Enter").defaultPrevented, false);
+  f.click(f.document.getElementById("help"));
+  assert.deepEqual(f.told.at(-1).message, { open: "https://example.com/help" });
+  assert.notEqual(f.window.getComputedStyle(go).cursor, "crosshair");
+  assert.deepEqual(f.pins(), []);
+  f.click(f.buttons()[0]);
+  assert.ok(f.told.at(-1).message.spot);
+  f.send({ mantaPins: { mode: false, show: false, marks } });
+  assert.deepEqual(f.buttons(), [], "notes closed: gone");
+});
+
+/** A key pressed by the person (jsdom's own events are untrusted): the same stand-in as `click`. */
+const escapes = (f) => f.told.filter((t) => "esc" in t.message).map((t) => t.message);
+
+test("Esc inside the page reaches the app while notes are open (adding or showing), and the page does not get it; a marker's Esc too", () => {
+  for (const state of [{ mode: true, show: true }, { mode: false, show: true }]) {
+    const f = boot(PAGE);
+    let got = 0;
+    const go = f.document.getElementById("go");
+    go.addEventListener("keydown", () => got++);
+    f.document.addEventListener("keydown", () => got++, true);
+    f.box(f.document.querySelector("h1"), 50, 40, 300, 30);
+    f.send({ mantaPins: { ...state, marks: [mark({ anchor: { id: "headline", path: "", ox: 0, oy: 0, quote: null } })] } });
+    const e = f.key(go, "Escape", "keydown", { trusted: true });
+    assert.equal(e.defaultPrevented, true);
+    assert.equal(got, 0);
+    assert.deepEqual(escapes(f), [{ esc: true }]);
+    f.key(f.buttons()[0], "Escape", "keydown", { trusted: true });
+    assert.equal(escapes(f).length, 2);
+  }
+});
+
+test("Esc is the page's when no notes are open, when a script made it, and when it only ends a text composition", () => {
+  const f = boot(PAGE);
+  let got = 0;
+  const go = f.document.getElementById("go");
+  go.addEventListener("keydown", () => got++);
+  assert.equal(f.key(go, "Escape", "keydown", { trusted: true }).defaultPrevented, false, "before the app said anything");
+  f.send({ mantaPins: { mode: false, show: false, marks: [] } });
+  assert.equal(f.key(go, "Escape", "keydown", { trusted: true }).defaultPrevented, false);
+  f.send({ mantaPins: { mode: true, show: true, marks: [] } });
+  assert.equal(f.key(go, "Escape").defaultPrevented, false, "untrusted");
+  assert.equal(f.key(go, "Escape", "keydown", { trusted: true, isComposing: true }).defaultPrevented, false);
+  assert.equal(got, 4);
+  assert.deepEqual(escapes(f), []);
 });
 
 test("a malformed mark is skipped, never thrown on", () => {

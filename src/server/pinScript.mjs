@@ -2,9 +2,11 @@
 // (`/artifact-pages/<id>`, never to a widget and never to the shared public copy), as the FIRST thing in <head>, so that its listeners are the first in line.
 //
 // What it does, and nothing else:
-//   - `{ mantaPins: { mode, marks, reveal } }` from the app (accepted only from `parent`) turns Comment mode on or off and says which spots to draw. The script resolves each mark in THIS document (the agent's
+//   - `{ mantaPins: { mode, show, marks, reveal } }` from the app (accepted only from `parent`) turns adding a note (`mode`) on or off, says whether the person's notes are open (`show`: the markers are drawn, the page
+//     works as usual) and which spots to draw. The script resolves each mark in THIS document (the agent's
 //     marked id, else, on the version the pin was made on, its path, else its text quote) and draws numbered markers (buttons, in a closed shadow root, so they are in the tab order and the page's CSS can't reach them)
 //     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", or "none" = not placed).
+//   - while the markers are drawn, the person's Esc is `{ esc: true }` and does not reach the page: the app goes back one step (note, then adding or the list). With no notes open Esc is the page's.
 //   - in Comment mode a click does not reach the page: its own handlers and its links never run (`click`, `mousedown`, `pointerdown`, … are stopped in the capture phase of `window`, before any listener the page
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
 //     first 120 characters of its text, a text quote (exact, prefix, suffix: at most 32 characters each) and the offset of the click inside the element.
@@ -23,6 +25,7 @@ export function pinFrame(window, document, parent) {
   var MAXTEXT = 120;
   var MAXQUOTE = 32;
   var mode = false;
+  var show = false;
   var marks = [];
   var host = null;
   var cross = null;
@@ -202,12 +205,12 @@ export function pinFrame(window, document, parent) {
     while (shadow.lastChild && shadow.childNodes.length > 1) shadow.removeChild(shadow.lastChild);
   }
 
-  /** Resolve every mark and (in Comment mode) draw them. Returns where each one is, for the app. */
+  /** Resolve every mark and (while adding, or with the notes open) draw them. Returns where each one is, for the app. */
   function render() {
     cache = null;
     var sx = window.pageXOffset || 0;
     var sy = window.pageYOffset || 0;
-    if (mode) ensureHost();
+    if (show) ensureHost();
     clear();
     var results = [];
     for (var i = 0; i < marks.length; i++) {
@@ -219,7 +222,7 @@ export function pinFrame(window, document, parent) {
       }
       var at = placeOf(m, hit);
       results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
-      if (!mode) continue;
+      if (!show) continue;
       if (m.anchor.id || m.state === "ask") {
         var box = document.createElement("div");
         box.className = "box";
@@ -312,6 +315,13 @@ export function pinFrame(window, document, parent) {
       say({ pin: describe(el, e.clientX, e.clientY) });
     }
   }
+  // Esc goes back one step in the app while the notes are open (a marker focused too); a script's own, and the one that ends a text composition, are the page's
+  function escape(e) {
+    if (!show || e.key !== "Escape" || !e.isTrusted || e.isComposing) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) say({ esc: true });
+  }
   function keys(e) {
     if (!mode || ours(e)) return;
     if (e.key === "Enter" || e.key === " ") {
@@ -321,6 +331,7 @@ export function pinFrame(window, document, parent) {
   }
   var i;
   for (i = 0; i < STOPPED.length; i++) window.addEventListener(STOPPED[i], block, true);
+  window.addEventListener("keydown", escape, true);
   window.addEventListener("keydown", keys, true);
   window.addEventListener("keyup", keys, true);
   window.addEventListener("keypress", keys, true);
@@ -350,6 +361,7 @@ export function pinFrame(window, document, parent) {
     if (!d || typeof d !== "object" || !d.mantaPins || typeof d.mantaPins !== "object") return;
     var p = d.mantaPins;
     mode = p.mode === true;
+    show = mode || p.show === true;
     pointer();
     marks = [];
     if (Array.isArray(p.marks)) for (var j = 0; j < p.marks.length && marks.length < 200; j++) { var m = mark(p.marks[j]); if (m) marks.push(m); }

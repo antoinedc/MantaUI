@@ -12,15 +12,12 @@ dialog.wm-sheet[data-wide][data-expanded] > .wm-sheet-head[data-row] { padding-l
 .wm-sheet-head[data-row] .wm-sheet-title { flex: 1 1 0; min-width: 0; margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wm-sheet-head[data-row] .wm-sheet-bar { flex: none; }
 dialog.wm-sheet[data-wide] .wm-sheet-head[data-row] .wm-sheet-tools { position: static; float: none; flex: none; }
-.wm-nicon { display: none; }
 /* a narrow panel (collapsed to the side, or a narrow window): the buttons keep their icons and names, and drop their words. Not a container query on the head: with the bar's popovers inside a query container, the
    desktop's Chromium (126) kills the renderer when the version changes (`wm-pins-electron.cjs`). */
 dialog.wm-sheet:not([data-expanded]) .wm-pbar .wm-blabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-dialog.wm-sheet:not([data-expanded]) .wm-pbar .wm-nicon { display: block; }
 dialog.wm-sheet:not([data-expanded]) .wm-pbar .wm-btn { position: relative; padding-inline: 8px; }
 @media (max-width: 620px) {
   .wm-pbar .wm-blabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .wm-pbar .wm-nicon { display: block; }
   .wm-pbar .wm-btn { position: relative; padding-inline: 8px; }
 }
 /* (the expanded rule above centres every child with auto side margins, which in a column shrinks a child to its content: a page's column takes the whole panel) */
@@ -75,6 +72,7 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
   background: none;
   color: inherit;
   font: inherit;
+  align-items: stretch;
   text-align: left;
   cursor: pointer;
 }
@@ -139,10 +137,12 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 .wm-inl-less { display: flex; justify-content: center; padding: 6px 0 10px; background: #fff; }
 .wm-inl-fail { display: grid; place-items: center; padding: 16px; text-align: center; color: var(--tx2); font-size: 13px; background: var(--card); }
 
-/* Pinned feedback (HTML artifacts step 4; mockup feedback.html). The Comment toggle and the Notes button sit in the bar; the list is a popover under the button (the page keeps its width); a note is written in a popover at the spot. */
-.wm-pbar .wm-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+/* Pinned feedback (HTML artifacts step 4; mockup feedback.html). The one Notes button sits in the bar; the list is a popover under the button (the page keeps its width); a note is written in a popover at the spot. */
+.wm-pbar .wm-pnotes-btn:is([data-adding], [aria-expanded="true"]) { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
 .wm-pn-cnum { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: var(--on-accent); font: 700 11px var(--font-sans); }
-.wm-pn-cnum[data-zero] { background: var(--sunk); color: var(--tx3); }
+.wm-pn-cnum[data-ask] { background: var(--card); color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+.wm-pn-add { flex: none; justify-content: center; margin: 4px 12px 6px; border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+.wm-plive { display: contents; }
 .wm-phint { margin: 0; padding: 4px 12px; border: 1px solid var(--line2); border-radius: 99px; background: var(--card); color: var(--tx2); font-size: 12px; box-shadow: 0 6px 16px -10px rgb(16 40 80 / 0.4); }
 .wm-phint[role="alert"] { color: var(--danger); }
 

@@ -7,10 +7,10 @@
 // with the REAL preload the app ships, the real main-process frame guard, link gate and Comment-mode handler (`createPageCommentModeHandler` of src/main/windowSecurity.ts). Input is the browser's own (DevTools
 // `Input.dispatchMouseEvent`: trusted events, routed to the frame under the pointer like a mouse).
 //
-// Checks, in light and dark: the marked spots are drawn dashed with a hollow number in Comment mode and not otherwise; in Comment mode a real click on a link and on a button reaches nothing of the page (its handlers,
-// the link, its own navigation) and opens the note popover instead; a link request that a page (or the renderer) makes while Comment mode is on opens NOTHING, the main process's gate refusing it; a free pin and a
+// Checks, in light and dark: the marked spots are drawn dashed with a hollow number in adding mode and not otherwise; in adding mode a real click on a link and on a button reaches nothing of the page (its handlers,
+// the link, its own navigation) and opens the note popover instead; a link request that a page (or the renderer) makes while adding mode is on opens NOTHING, the main process's gate refusing it; a free pin and a
 // marked spot (with the agent's question); the voice-note button is there; Send makes ONE message with the notes, the page's words in a fenced page-provided block; a new version arrives, the Notes list opens by
-// itself, and on it one note is RESOLVED (found by its marked id), one found by its text, one NOT PLACED; fetch() is still blocked; and a real click on a link outside Comment mode still reaches the (stubbed)
+// itself, and on it one note is RESOLVED (found by its marked id), one found by its text, one NOT PLACED; fetch() is still blocked; and a real click on a link outside adding mode still reaches the (stubbed)
 // system browser. Exits 1 on a failed check.
 
 const { app, BrowserWindow, ipcMain, nativeTheme } = require("electron");
@@ -53,6 +53,7 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
   const attach = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function (init) { return (window.__pinShadow = attach.call(this, { ...init, mode: "open" })); };
   window.__clicks = { any: 0, ext: 0, nav: 0, intro: 0 };
+  window.__esc = 0;
 </script></head><body>
 <h1 data-feedback="headline" data-feedback-ask="Does this say what Envie does?">${v === "v4" ? "Get paid on time, every month (v4)" : `Welcome to Envie (${v})`}</h1>
 ${v === "v4" ? "<p id=\"intro\">An all new opening paragraph, nothing like the old one.</p>" : "<p id=\"intro\">Five short steps and your first invoice goes out on its own.</p>"}
@@ -63,6 +64,7 @@ ${v === "v4" ? "<p id=\"intro\">An all new opening paragraph, nothing like the o
 <script>
   document.addEventListener("click", (e) => { window.__clicks.any++; if (e.target.id === "ext") window.__clicks.ext++; if (e.target.id === "intro") window.__clicks.intro++; });
   document.getElementById("nav").addEventListener("click", () => window.__clicks.nav++);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") window.__esc++; });
   const out = document.getElementById("out"); const say = (t) => { out.textContent += " | " + t; };
   fetch("\${BASE}/beacon/fetch").then(() => say("fetch:ALLOWED")).catch(() => say("fetch:blocked"));
 </script></body></html>`;
@@ -167,33 +169,65 @@ app.whenReady().then(async () => {
     const type = (sel, text) => js(`(() => { const t = document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(text)}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     const addNote = async (text) => { await type(`${P} dialog.wm-pnote-pop textarea`, text); await sleep(150); await js(`[...document.querySelectorAll('${P} dialog.wm-pnote-pop button')].find((b) => /^Add note$/.test(b.textContent)).click()`); await sleep(400); };
 
-    // ---- before Comment: nothing drawn, the page is the page's; the Notes button is there ----
-    check(`${scheme}: the Notes button and its count are in the bar with Comment off`, (await js(`document.querySelector('${P} .wm-pnotes-btn').textContent`)) === "Notes0" && (await js(`document.querySelector('${P} .wm-pbar [aria-pressed="false"]').textContent`)) === "Comment");
-    check(`${scheme}: with Comment off no marker is drawn on the page`, !(await markers())?.length);
+    const BTN = `${P} .wm-pnotes-btn`;
+    const button = () => js(`(() => { const b = document.querySelector('${BTN}'); return { text: b.textContent, name: b.getAttribute('aria-label'), expanded: b.getAttribute('aria-expanded') }; })()`);
+    const listOpen = () => js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open')`);
+    const focused = () => js(`document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent || document.activeElement?.tagName`);
+    const escape = async () => {
+      const key = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
+      await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyDown", ...key });
+      await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+      await sleep(600);
+    };
+    const panelOpen = () => js(`document.querySelector('${P}').open`);
 
-    // ---- Comment on: the marked spots ----
-    await press(`${P} .wm-pbar [aria-pressed]`);
+    // ---- notes closed: nothing drawn, the page is the page's; only the agent's questions wait ----
+    let bar = await button();
+    check(`${scheme}: one button, "Notes" with a hollow number while only the agent's questions wait; no Comment`, bar.text === "Notes2" && bar.name === "Notes, 2 questions from the agent" && bar.expanded === "false" && (await js(`!/Comment/.test(document.querySelector('${P} .wm-pbar').textContent) && !!document.querySelector('${BTN} [data-ask]')`)), JSON.stringify(bar));
+    check(`${scheme}: with notes closed no marker is drawn on the page`, !(await markers())?.length);
+
+    // ---- the list: pins are drawn and the page keeps working ----
+    await press(BTN);
     await sleep(700);
+    check(`${scheme}: the list opens with focus on "Add a note", and draws the pins`, (await listOpen()) && (await focused()) === "Add a note" && (await markers())?.length === 2, JSON.stringify({ focus: await focused(), markers: await markers() }));
+    await realClick("#intro");
+    let c = await inFrame("window.__clicks");
+    check(`${scheme}: with the list open a click in the page is the page's own, and the list stays`, c.intro === 1 && (await listOpen()) && (await editor()) === null, JSON.stringify(c));
+    // Esc pressed inside the page closes the list, not the panel
+    await escape();
+    check(`${scheme}: Esc inside the page closes the list; the panel stays, and the page did not get the key`, !(await listOpen()) && (await panelOpen()) && (await inFrame("window.__esc")) === 0, JSON.stringify({ esc: await inFrame("window.__esc") }));
+    await realClick("#intro");
+    await escape();
+    check(`${scheme}: with nothing open, Esc inside the page is the page's`, (await inFrame("window.__esc")) === 1 && (await panelOpen()));
+    await inFrame("window.__clicks = { any: 0, ext: 0, nav: 0, intro: 0 }");
+
+    // ---- adding: the marked spots ----
+    await press(BTN);
+    await sleep(500);
+    await press(`${P} .wm-pn-add`);
+    await sleep(700);
+    bar = await button();
+    check(`${scheme}: "Add a note" closes the list and turns the crosshair on; the button says Done and has the focus`, !(await listOpen()) && bar.text === "Done" && bar.name === "Done adding notes" && (await focused()) === "Done adding notes" && (await inFrame("getComputedStyle(document.body).cursor")) === "crosshair", JSON.stringify(bar));
     const ms = await markers();
-    check(`${scheme}: Comment on draws the marked spots: a numbered button each, named by what it asks`, !!ms && ms.length === 2 && ms[0].text === "1" && ms[1].text === "2" && /Asked for feedback 1: headline/.test(ms[0].label), JSON.stringify(ms));
+    check(`${scheme}: adding draws the marked spots: a numbered button each, named by what it asks`, !!ms && ms.length === 2 && ms[0].text === "1" && ms[1].text === "2" && /Asked for feedback 1: headline/.test(ms[0].label), JSON.stringify(ms));
     check(`${scheme}: each marked spot has a dashed outline`, (await boxes())?.length === 2 && (await boxes()).every((s) => s === "dashed"), JSON.stringify(await boxes()));
     await shot("marked-spots");
 
-    // ---- in Comment mode a real click reaches nothing of the page ----
+    // ---- in adding mode a real click reaches nothing of the page ----
     const navsBefore = navs.length;
     await realClick("#ext");
-    let c = await inFrame("window.__clicks");
+    c = await inFrame("window.__clicks");
     let ed = await editor();
-    check(`${scheme}: a real click on a LINK in Comment mode does not reach the page (no handler ran), opens no link and does not navigate`, c.any === 0 && c.ext === 0 && systemOpened.length === 0 && navs.length === navsBefore, JSON.stringify({ c, systemOpened, navs: navs.length - navsBefore }));
+    check(`${scheme}: a real click on a LINK in adding mode does not reach the page (no handler ran), opens no link and does not navigate`, c.any === 0 && c.ext === 0 && systemOpened.length === 0 && navs.length === navsBefore, JSON.stringify({ c, systemOpened, navs: navs.length - navsBefore }));
     check(`${scheme}: ... and it opens the note popover for the spot instead`, !!ed && ed.open && /Free pin · near “Read the setup guide”/.test(ed.title ?? ""), JSON.stringify(ed));
-    // a link request while Comment mode is on opens NOTHING: a page forging { open } with a user gesture, and the renderer itself asking the main process, right after a real click on the link
-    // (the preload reported that click to the gate; in Comment mode the gate remembers none and authorizes none)
+    // a link request while adding mode is on opens NOTHING: a page forging { open } with a user gesture, and the renderer itself asking the main process, right after a real click on the link
+    // (the preload reported that click to the gate; in adding mode the gate remembers none and authorizes none)
     systemOpened.length = 0;
     await realClick("#ext");
     await inFrame(`parent.postMessage({ open: "https://example.com/setup" }, "*")`);
     await sleep(400);
     const direct = await js(`window.__mantaPreload.openPageLink("https://example.com/setup")`);
-    check(`${scheme}: with Comment on, a link request opens NOTHING: a forged one from the page (refused in the app), and one asked of the main process right after a real click on that link (refused by its gate)`, systemOpened.length === 0 && direct.opened === false, JSON.stringify({ systemOpened, direct }));
+    check(`${scheme}: while adding, a link request opens NOTHING: a forged one from the page (refused in the app), and one asked of the main process right after a real click on that link (refused by its gate)`, systemOpened.length === 0 && direct.opened === false, JSON.stringify({ systemOpened, direct }));
     await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
     await sleep(300);
     await realClick("#nav");
@@ -217,10 +251,33 @@ app.whenReady().then(async () => {
     await addNote("Welcome is generic. Say we get you paid.");
     await realClick("#tail");
     await addNote("Nice closing line.");
-    check(`${scheme}: three notes are drafts (the count says so) and the frame has them as filled markers`, (await js(`document.querySelector('${P} .wm-pnotes-btn').textContent`)) === "Notes3" && (await markers()).filter((m) => /^Note \d$/.test(m.label)).length === 3, JSON.stringify(await markers()));
+    check(`${scheme}: three notes are drafts (the count says so) and the frame has them as filled markers`, (await button()).text === "Done" && (await markers()).filter((m) => /^Note \d$/.test(m.label)).length === 3, JSON.stringify(await markers()));
+
+    // Esc inside the page: the note, then adding
+    await realClick("#intro");
+    await js(`document.querySelector('${P} iframe').focus()`);
+    await inFrame("window.focus()");
+    await escape();
+    check(`${scheme}: Esc inside the page closes the note and stays adding`, (await editor()) === null && (await button()).text === "Done" && (await panelOpen()));
+    await inFrame("window.focus()");
+    await escape();
+    bar = await button();
+    check(`${scheme}: a second Esc stops adding: the button says Notes 3, the panel stays`, bar.text === "Notes3" && bar.name === "Notes, 3 notes" && (await panelOpen()) && !(await markers())?.length, JSON.stringify(bar));
+
+    // ---- a note opened from the list goes back to the list ----
+    await press(BTN);
+    await sleep(500);
+    await js(`[...document.querySelectorAll('${P} dialog.wm-pnotes .wm-pn-i')][0].click()`);
+    await sleep(900);
+    ed = await editor();
+    check(`${scheme}: a note pressed in the list opens at its pin, and the page's clicks stay on`, !!ed && ed.open && !(await listOpen()) && (await inFrame("getComputedStyle(document.body).cursor")) !== "crosshair", JSON.stringify(ed));
+    await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
+    await sleep(600);
+    check(`${scheme}: closing it returns to the list, on "Add a note", not adding`, (await listOpen()) && (await focused()) === "Add a note" && (await button()).text === "Notes3");
+    await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
     // ---- the Notes list ----
-    await press(`${P} .wm-pnotes-btn`);
+    await press(BTN);
     await sleep(500);
     const list = await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); return { open: l.matches(':popover-open'), heads: [...l.querySelectorAll('.wm-pn-sec')].map((h) => h.textContent), items: [...l.querySelectorAll('.wm-pn-tx')].map((t) => t.textContent), w: l.getBoundingClientRect().width }; })()`);
     check(`${scheme}: the Notes button opens the list as a popover: your notes in order, then what the agent asked`, list.open && list.heads[0] === "Your notes" && list.heads[1] === "Asked for feedback" && list.items.slice(0, 3).join("|") === "Welcome is generic. Say we get you paid.|Too wordy for a first screen.|Nice closing line.", JSON.stringify(list));
@@ -268,13 +325,14 @@ app.whenReady().then(async () => {
     await js(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi')[0].click()`);
     await until(`document.querySelector('${P} iframe').src.endsWith('${IDS.v4}')`, "v4 in the frame");
     await sleep(1200);
+    // (the markers are drawn while the notes are open)
+    await press(`${P} .wm-pnotes-btn`);
+    await sleep(700);
     const after = await markers();
     check(`${scheme}: on v4 the note on the headline is RESOLVED (a check, found by its marked id) and the one on the closing line too (found by its text)`, !!after && after.some((m) => m.text === "\u2713" && /Note 1, resolved/.test(m.label)) && after.some((m) => m.text === "\u2713" && /Note 4, resolved/.test(m.label)), JSON.stringify(after));
     check(`${scheme}: the note on the paragraph that is gone is NOT drawn (not placed), and the waiting spot is a hollow number`, !!after && !after.some((m) => /Note 3/.test(m.label)) && after.some((m) => /Asked for feedback \d: steps/.test(m.label)), JSON.stringify(after));
-    await press(`${P} .wm-pnotes-btn`);
-    await sleep(500);
     const l2 = await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); const sec = (re) => [...l.querySelectorAll('.wm-pn-sec')].find((h) => re.test(h.textContent)); return { heads: [...l.querySelectorAll('.wm-pn-sec')].map((h) => h.textContent.replace(/(Hide|Show)$/, '')), notPlaced: sec(/Not placed/)?.nextElementSibling.textContent ?? null, attach: !!sec(/Not placed/)?.nextElementSibling.querySelector('button.wm-pn-link'), earlier: [...(sec(/Earlier/)?.nextElementSibling.querySelectorAll('.wm-pn-n') ?? [])].map((n) => n.getAttribute('data-tone')), count: document.querySelector('${P} .wm-pnotes-btn').textContent }; })()`);
-    check(`${scheme}: the list shows: asked for feedback, NOT PLACED (the words and Attach to a spot), and Earlier notes (resolved, with a check)`, l2.heads.includes("Not placed") && /Too wordy/.test(l2.notPlaced) && l2.attach && l2.earlier.length === 2 && l2.earlier.every((t) => t === "resolved") && l2.count === "Notes0", JSON.stringify(l2));
+    check(`${scheme}: the list shows: asked for feedback, NOT PLACED (the words and Attach to a spot), and Earlier notes (resolved, with a check)`, l2.heads.includes("Not placed") && /Too wordy/.test(l2.notPlaced) && l2.attach && l2.earlier.length === 2 && l2.earlier.every((t) => t === "resolved") && l2.count === "Notes1", JSON.stringify(l2));
     await shot("new-version");
     // remove a pin from its row: the row and its marker go at once, and the spot the agent asked about is asked again
     await press(`${P} dialog.wm-pnotes button[aria-label="Remove note 1"]`);
@@ -284,20 +342,19 @@ app.whenReady().then(async () => {
     check(`${scheme}: Remove takes a sent note off the list and the page, and its spot is asked again`, gone.open && !gone.left && gone.asks && !!marks && !marks.some((m) => /^Note 1\b/.test(m.label)) && marks.some((m) => /Asked for feedback \d+: headline/.test(m.label)), JSON.stringify({ gone, marks }));
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
-    // ---- the lock still holds, and links work on a real click outside Comment mode ----
+    // ---- the lock still holds, and links work on a real click outside adding mode ----
     const out = await inFrame("document.getElementById('out').textContent");
     check(`${scheme}: fetch() inside the page is still blocked, and nothing reached the box's beacon`, /fetch:blocked/.test(out) && !/fetch:ALLOWED/.test(out) && !hits.beacon.includes("/beacon/fetch"), `${out} · ${JSON.stringify(hits.beacon)}`);
-    // a page forging a pin while Comment is off is not acted on
-    await press(`${P} .wm-pbar [aria-pressed="true"]`);
+    // a page forging a pin while notes are closed is not acted on
     await sleep(400);
     await inFrame(`parent.postMessage({ pin: { x: 5, y: 5, rect: { x: 0, y: 0, w: 10, h: 10 }, anchor: { tag: "p", path: "html > p", text: "forged", quote: { exact: "", prefix: "", suffix: "" }, ox: 0, oy: 0 } } }, "*")`);
     await sleep(500);
-    check(`${scheme}: a pin a page makes up with Comment off opens nothing`, (await editor()) === null);
-    check(`${scheme}: with Comment off the markers are gone and the page's own handlers run again`, !(await markers())?.length);
+    check(`${scheme}: a pin a page makes up with notes closed opens nothing`, (await editor()) === null);
+    check(`${scheme}: with notes closed the markers are gone and the page's own handlers run again`, !(await markers())?.length);
     await realClick("#ext");
     c = await inFrame("window.__clicks");
-    check(`${scheme}: outside Comment mode a real click on a link reaches the page and the system browser, once`, c.ext === 1 && systemOpened.length === 1 && systemOpened[0] === "https://example.com/setup", JSON.stringify({ c, systemOpened }));
-    await shot("comment-off");
+    check(`${scheme}: not adding, a real click on a link reaches the page and the system browser, once`, c.ext === 1 && systemOpened.length === 1 && systemOpened[0] === "https://example.com/setup", JSON.stringify({ c, systemOpened }));
+    await shot("notes-closed");
 
     win.destroy();
   }
