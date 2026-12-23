@@ -6523,7 +6523,7 @@ for (const [what, breakIt] of [
     const { w, id } = t;
     let reads = 0;
     const session = w.deps.readSession;
-    w.deps.readSession = async (sid) => (reads++, console.log("DBGR", sid, new Error().stack.split("\n").slice(2,6).join("|")), session(sid));
+    w.deps.readSession = async (sid) => (reads++, session(sid));
     // what one pass asks: of git (worktree lists) and of OpenCode (session reads)
     const pass = async () => {
       const before = [t.lists, reads];
