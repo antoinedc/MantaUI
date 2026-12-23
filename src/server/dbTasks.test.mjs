@@ -203,3 +203,30 @@ test("runOnHandle: a handle that is not the shared one runs inline against THAT 
   assert.equal(r.rows.length, 6);
   db.close();
 });
+
+test("sessionPaused: more than 5 minutes between two assistant steps of that session, and nothing else", { skip: !sqlite }, () => {
+  const db = new sqlite.DatabaseSync(":memory:");
+  db.exec(SCHEMA);
+  const add = db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?,'{}')");
+  let n = 0;
+  const put = (sid, type, at) => add.run(`msg_${++n}`, sid, type, n, at, at);
+  const MIN = 60_000;
+  put("exactly", "assistant", 0);
+  put("exactly", "assistant", 5 * MIN);
+  put("over", "assistant", 0);
+  put("over", "assistant", 5 * MIN + 1);
+  put("over", "assistant", 5 * MIN + 2);
+  put("user", "assistant", 0);
+  put("user", "user", 4 * MIN);
+  put("user", "assistant", 8 * MIN); // only assistant steps are model requests: 8 minutes apart
+  put("quiet", "assistant", 0);
+  put("quiet", "user", 30 * MIN); // a late user message is no model request
+  put("quiet", "assistant", MIN);
+  const paused = (sessionId) => TASKS.sessionPaused(db, { sessionId }).paused;
+  assert.equal(paused("exactly"), false);
+  assert.equal(paused("over"), true);
+  assert.equal(paused("user"), true);
+  assert.equal(paused("quiet"), false);
+  assert.equal(paused("missing"), false);
+  db.close();
+});

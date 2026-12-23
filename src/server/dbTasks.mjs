@@ -15,6 +15,7 @@
 // degrades to "the newest part of the answer" instead of "nothing" or "a frozen
 // server".
 
+import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
@@ -438,4 +439,17 @@ function topicHistory(db, args) {
   }
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
+/**
+ * Has a session paused: two consecutive assistant steps created more than 5 minutes apart (`sessionHasPaused`, over the whole history). Only the creation
+ * times are read, on the (session, time) index, and the walk stops at the first pause — the transcript over HTTP costs seconds for the same answer (#300).
+ */
+function sessionPaused(db, { sessionId }) {
+  let previous = null;
+  for (const r of db.prepare("SELECT time_created AS t FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY time_created").iterate(sessionId)) {
+    if (isPauseGap(previous, r.t)) return { paused: true };
+    previous = r.t;
+  }
+  return { paused: false };
+}
+
+export const TASKS = { sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };

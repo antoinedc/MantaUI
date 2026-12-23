@@ -28,7 +28,7 @@ every session exactly as described below. While nothing is chosen the lifetime d
   cache writes). The plugin stamps EVERY Anthropic request's start in a module-level, LRU-bounded (2,000) history (`createRequestHistory` in `cachePolicy.ts`), before and whatever the
   decision is, so a plugin reload (a config edit re-runs setup) keeps a switched session on 1 hour; only a process restart forgets it (the next pause switches it again). A
   stored choice and conversations are untouched; an unknown session or setting stays null. The box's copy follows: `streamInterp.mjs` marks a session paused at a step start more than 5
-  minutes after the previous one, `opencode:cache` reads the gap from the transcript's assistant message times (`isPauseGap` / `sessionHasPaused` in `cacheTtlPolicy.mjs`).
+  minutes after the previous one, `opencode:cache` asks the box's history store whether the session ever paused (`sessionPaused` in `dbTasks.mjs`: assistant step times only), and judges it from the transcript (`sessionHasPaused` in `cacheTtlPolicy.mjs`) only if that read fails.
   Check it with `scripts/audit/tokens/runtime-report.mjs` section 8 (pause rewrites per 1,000 requests, weighted cost per request, sessions switched). Keep the 5-minute constant in step in `cachePolicy.ts` and `cacheTtlPolicy.mjs`.
 
 How it is applied: the `manta-claude-max` plugin (`createExchange({ cacheTtlFor })`) asks `cacheTtlFor(sessionID)` on every Anthropic request.
