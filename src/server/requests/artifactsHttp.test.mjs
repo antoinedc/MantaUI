@@ -66,10 +66,13 @@ async function world(t) {
     store: createDeliverables({ root: join(root, "deliveries"), now: () => time }), readJsonBody, respondJson,
     pushFile: (path, sid, opts) => pushArtifact(path, sid, { ...opts, root: join(root, "outbox") }) });
   const upgradeRoutes = createUpgradeRoutes({ isUpgradeMode: () => upgrade });
+  const handling = new Map();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://isolated.invalid");
     res.setHeader("Access-Control-Allow-Origin", "*");
-    if (await finishEarlyRequest({ req, res, url, artifacts, authEngine, upgradeRoutes, respondJson })) return;
+    const early = finishEarlyRequest({ req, res, url, artifacts, authEngine, upgradeRoutes, respondJson });
+    handling.set(req.url, early);
+    if (await early) return;
     if (url.pathname.startsWith("/rpc/")) {
       const channel = decodeURIComponent(url.pathname.slice(5));
       if (await artifacts.proxyRpc(req, res, channel, handlers)) return;
@@ -102,7 +105,9 @@ async function world(t) {
   };
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); await service.idle(); service.stop(); artifacts.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
   await service.track("lead");
-  return { root, service, store, artifacts, rows, oc, authEngine, base, owner, rpc, deliver, start, finish, advance: (ms) => { time += ms; }, setUpgrade: (v) => { upgrade = v; } };
+  // The client can finish reading a response before the server has finished handling it.
+  const settled = (path) => handling.get(path);
+  return { settled, root, service, store, artifacts, rows, oc, authEngine, base, owner, rpc, deliver, start, finish, advance: (ms) => { time += ms; }, setUpgrade: (v) => { upgrade = v; } };
 }
 
 test("registered HTTP file tool capture reaches core answer association and exact authenticated content", async (t) => {
@@ -262,6 +267,7 @@ test("registered private tickets bypass only exact GET auth and upgrade gates wi
   assert.equal(preflight.status, 404); assert.equal(preflight.headers.get("access-control-allow-origin"), null);
   const frame = await fetch(w.base + path);
   assert.equal(frame.status, 200); assert.equal(await frame.text(), HTML1);
+  await w.settled(path);
   assert.equal(frame.headers.get("access-control-allow-origin"), null);
   assert.equal(frame.headers.get("set-cookie"), null);
   assert.match(frame.headers.get("content-security-policy"), /sandbox allow-scripts/);
