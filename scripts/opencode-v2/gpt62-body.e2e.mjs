@@ -16,6 +16,7 @@
 // SAFETY: sandbox only (sandbox.mjs); no real credential is read, copied or sent; the live opencode (:4096) and
 // manta-server (:8787) are never contacted. Prints bodies' shape, never a token.
 
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -59,8 +60,12 @@ const reply = (res) => {
     ]),
   );
 };
+// sha256 of each body as it arrived, i.e. after every plugin (all three legs end here)
+const received = [];
 const recorder = createServer(async (req, res) => {
-  for await (const _ of req) void _;
+  const hash = createHash("sha256");
+  for await (const chunk of req) hash.update(chunk);
+  if (req.method === "POST") received.push(hash.digest("hex")); // a GET (model listing) has no body to compare
   reply(res);
 });
 await new Promise((r) => recorder.listen(0, "127.0.0.1", r));
@@ -80,6 +85,7 @@ const captured = {};
 async function run(label, { oauth, model, defaultUrl = false }) {
   const dir = await mkdtemp(join(tmpdir(), "gpt62-body-"));
   const captureFile = join(dir, "capture.jsonl");
+  received.length = 0;
   const beforeFile = join(dir, "before.jsonl");
   const jsonl = async (file) => (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const config = oauth
@@ -142,12 +148,14 @@ async function run(label, { oauth, model, defaultUrl = false }) {
       await api("POST", `/api/experimental/session/${session}/wait`);
       await new Promise((r) => setTimeout(r, 1000));
     }
+    const errors = ((await api("GET", `/api/session/${session}/message?limit=20`)).data ?? []).map((m) => m.error?.message).filter(Boolean);
+    if (errors.length) console.log(`[${label}] session errors: ${errors.join(" | ").slice(0, 600)}`);
     const lines = await jsonl(captureFile);
-    // The redirect plugin records the bytes as they arrive after every plugin under test, and decodes a zstd body the capture plugin can't read.
+    // The Codex endpoint may take a zstd-compressed body: the capture plugin cannot read it, the redirect plugin decodes it.
     const rawLines = await jsonl(join(dir, "raw.jsonl"));
     const reqs = lines.filter((l) => l.t === "request").map((l, i) => ({ ...l, body: l.body ?? rawLines[i]?.decoded ?? null, wire: rawLines[i] ? { contentEncoding: rawLines[i].contentEncoding, headers: rawLines[i].headers, decodeVia: rawLines[i].decodeVia, canCompress: rawLines[i].canCompress, runtime: rawLines[i].runtime } : undefined }));
     captured[label] = reqs;
-    return { requests: reqs, responses: lines.filter((l) => l.t === "response"), before: (await jsonl(beforeFile)).map((l) => l.sha256), after: rawLines.map((l) => l.sha256) };
+    return { requests: reqs, responses: lines.filter((l) => l.t === "response"), before: (await jsonl(beforeFile)).map((l) => l.sha256), after: [...received] };
   } finally {
     await sb.stop();
     await rm(dir, { recursive: true, force: true });
