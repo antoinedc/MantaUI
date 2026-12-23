@@ -249,6 +249,7 @@ export function createHandoffEngine(deps = {}) {
   const releasing = new Set(); // targets whose held queue must drain before anything posts directly
   const draining = new Set();
   const running = new Set(); // record ids with a runStart in flight
+  const writing = new Map(); // session -> id of the automatic handoff being written for it: results that arrive meanwhile are held
   const stepCtx = new Map(); // session -> { tokens, providerID, modelID, at }
   const turns = new Map(); // session -> { busy, errored }
   const chains = new Map();
@@ -573,7 +574,11 @@ export function createHandoffEngine(deps = {}) {
   async function admit(kind, sessionId, rawArgs) {
     const { target, fenced } = resolveAdmissionTarget(sessionId); // sync, before any await
     const cont = state.continuations[target];
-    const queued = queueLen(target) > 0 || releasing.has(target) || Boolean(cont?.claim);
+    // An automatic handoff is being written: a result waits for the successor instead of starting a turn that throws the
+    // paid text away. A prompt is never kept waiting: it ends the hold, and whatever was held goes out in front of it.
+    const holdResult = kind === "synthetic" && writing.has(target);
+    const endsHold = kind === "prompt" && writing.delete(target);
+    const queued = holdResult || queueLen(target) > 0 || releasing.has(target) || Boolean(cont?.claim);
     if (!fenced && !queued && !cont?.preamble) {
       // The ordinary case: nothing is in the way. Reserve, post, bump the revision.
       reservations.set(target, (reservations.get(target) ?? 0) + 1);
@@ -593,7 +598,9 @@ export function createHandoffEngine(deps = {}) {
       return { deliveredTo, held: true, messageId: id };
     }
     if (queued) {
+      if (endsHold) releasing.add(target); // the start must see it before the save below finishes
       await enqueue(target, kind, args, id);
+      if (endsHold) detach(`drain:${target}`, () => drainHeld(target));
       return { deliveredTo: target, held: true, messageId: id };
     }
     // First admission to an armed successor: it claims the preamble. Its own
@@ -662,6 +669,7 @@ export function createHandoffEngine(deps = {}) {
   /** A slash command is never held: while a handoff owns the session it is refused with a reason the user can act on. */
   function guardCommand(sessionId) {
     const { target } = resolveAdmissionTarget(sessionId);
+    if (writing.has(target) && !state.fences[target] && !releasing.has(target)) return { target }; // only results are held: the command runs as it would without them
     if (holdActive(target)) throw new HandoffError("busy", "A handoff is starting — try again in a moment.");
     return { target };
   }
@@ -955,6 +963,13 @@ export function createHandoffEngine(deps = {}) {
       rec.state = "cancelled";
       touch(rec); // clients drop the card
       delete state.records[rec.id];
+      // The finished card this attempt replaced comes back: nothing was written to replace it with.
+      for (const id of j.superseded ?? []) {
+        const old = state.records[id];
+        if (old?.state !== "cancelled") continue;
+        old.state = "ready";
+        touch(old);
+      }
       log("[handoff] automatic attempt skipped: the conversation is busy");
       await persist();
       if (j.plan?.disposition === "send") onPendingSendCleared(sid);
@@ -1160,6 +1175,19 @@ export function createHandoffEngine(deps = {}) {
 
   // ---- turn end --------------------------------------------------------------------
   async function processRequested(rec, success) {
+    const sid = rec.fromSessionId;
+    if (!success || rec.internal.plan?.disposition !== "send") return await writeAndStart(rec, success);
+    writing.set(sid, rec.id);
+    try {
+      await writeAndStart(rec, success);
+    } finally {
+      if (writing.get(sid) === rec.id) writing.delete(sid);
+      // No handoff took what was held (a commit moves it to the successor): the conversation gets it back, in order.
+      if (queueLen(sid) > 0 && !state.fences[sid]) detach(`drain:${sid}`, () => drainHeld(sid));
+    }
+  }
+
+  async function writeAndStart(rec, success) {
     const j = rec.internal;
     const sid = rec.fromSessionId;
     const planned = j.plan;
@@ -1243,6 +1271,7 @@ export function createHandoffEngine(deps = {}) {
     for (const old of recordsFor(sid)) {
       if (old !== rec && old.trigger === "auto" && old.state === "ready") {
         old.state = "cancelled";
+        (rec.internal.superseded ??= []).push(old.id);
         touch(old);
       }
     }
@@ -1415,6 +1444,8 @@ export function createHandoffEngine(deps = {}) {
   function tryFence(rec, { recovering }) {
     const sid = rec.fromSessionId;
     if ((reservations.get(sid) ?? 0) !== 0) return "you kept working";
+    if (recovering) releasing.delete(sid); // held before the restart: the fence keeps it until the commit moves it
+    else if (releasing.has(sid)) return "you kept working"; // held messages are going out to it right now
     if (!recovering && (userRev.get(sid) ?? 0) !== rec.internal.baselineRevision) return "you kept working";
     const other = opKind(sid);
     if (other && other !== OP_START) return "another operation is running on this conversation";
