@@ -5716,7 +5716,8 @@ async function settleUnadmitted(job, deps) {
  *   - a RUNNING job's worktree that is gone from disk (something removed it behind the run's back) is put back from the job's branch,
  *     locked, and the job says so (`restoreRemovedWorktree`); one whose disk may only be unmounted is left alone (`restoreWorktree`);
  *   - a worktree that carries Manta's lock but belongs to no running job (a crash between the end and the unlock) is unlocked.
- * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on.
+ * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on. A repository folder that is
+ * verifiably gone (`folderIsGone`) is not asked (the command could never succeed) and is reported once per process, not every pass.
  */
 export async function reconcileWorktreeLocks(deps = {}) {
   if (typeof deps.gitRun !== "function") return;
@@ -5735,6 +5736,11 @@ export async function reconcileWorktreeLocks(deps = {}) {
   const locksOf = new Map(); // repository directory → { locks } | { error }
   const locksIn = async (dir) => {
     if (!locksOf.has(dir)) {
+      if (await folderIsGone(dir, deps)) {
+        warnOnce(`worktree-locks-gone:${dir}`, `[delegate] ${dir} no longer exists: the worktree locks of its tasks can't be checked`);
+        locksOf.set(dir, {});
+        return null;
+      }
       try {
         locksOf.set(dir, { locks: parseWorktreeLocks((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout) });
       } catch (e) {

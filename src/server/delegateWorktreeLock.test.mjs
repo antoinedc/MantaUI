@@ -13,7 +13,7 @@ import { gitRun } from "./gitExec.mjs";
 import { lockReasonOf } from "./worktreeLock.mjs";
 import { initRepo } from "./fixtures/worktreeRepo.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, buildCompletionText, reclaimStaleWorktree } from "./delegate.mjs";
+import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, reconcileWorktreeLocks, buildCompletionText, reclaimStaleWorktree } from "./delegate.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -391,6 +391,27 @@ test("reconcile: a removed worktree whose branch is gone is reported on the job 
   // a directory that can't be reached is not a removed one: the note claims only that it is missing
   assert.match(after.jobProgress.milestones.map((m) => m.text).join("\n"), /Worktree is missing and could not be put back: fatal: invalid reference/);
   assert.equal(lines.filter((m) => m.includes("could not be restored")).length, 1);
+});
+
+test("reconcile: a folder that no longer exists is not asked for its worktrees, and is reported once, not every pass", async () => {
+  const w = world();
+  const dir = "/projects/removed-checkout";
+  w.onDisk.add("/projects"); // the disk is there; only the folder was removed
+  const record = { engine: "v2", launchState: "running", completionOwner: "manta", parentDirectory: dir, childSessionID: "ses_x" };
+  w.jobs.push(
+    { ...record, id: "gone0001", status: "done", cleanedUp: false, worktree: "/wt/one" },
+    { ...record, id: "gone0002", status: "running", worktree: "/wt/two" },
+  );
+  const lines = await warned(async () => {
+    await reconcileWorktreeLocks(w.deps);
+    await reconcileWorktreeLocks(w.deps);
+  });
+  assert.deepEqual(w.calls.git.filter((a) => a.includes(dir)), []);
+  assert.equal(lines.filter((m) => m.includes(dir)).length, 1, lines.join("\n"));
+  // the folder is back: its locks are checked again
+  w.onDisk.add(dir);
+  await reconcileWorktreeLocks(w.deps);
+  assert.ok(w.calls.git.some((a) => a.includes(dir) && a.includes("list")));
 });
 
 test("reconcile: a job in a folder with no worktree, and a session Manta only observes, are never locked or restored", async () => {
