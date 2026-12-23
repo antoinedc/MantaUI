@@ -496,8 +496,8 @@ test("rolling back to a release without the fix still fills `recent` on compacti
   writeFileSync(join(b.mantaHome, "RELEASE.json"), JSON.stringify({ name: "manta", version: "1.0.0", git_sha: SHA_NEW, includes: ["src", "node_modules"] }));
   const history = join(b.sb.root, "history.db");
   const db = new DatabaseSync(history);
-  db.exec("CREATE TABLE session_message (session_id TEXT, type TEXT, data TEXT)");
-  db.exec(`INSERT INTO session_message VALUES ('ses_a', 'compaction', '{"summary":"s"}')`);
+  db.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT)");
+  db.exec(`INSERT INTO session_message VALUES ('msg_a', 'ses_a', 'compaction', '{"summary":"s"}')`);
 
   const r = run(b.sb, b.mantaHome, ["--to", SHA_OLD, "--version", "0.9.0"], { ...b.env, MANTA_OPENCODE_DB: history });
 
