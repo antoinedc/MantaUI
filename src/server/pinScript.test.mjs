@@ -134,6 +134,18 @@ test("Comment mode on: Enter and Space on the page don't activate anything; othe
   assert.equal(f.key(go, "Enter").defaultPrevented, false);
 });
 
+test("Comment mode on: the pointer is a crosshair everywhere on the page, over the page's own cursors; off: the page's cursors are back", () => {
+  const f = boot(PAGE.replace("</head>", "<style>#go{cursor:pointer}</style></head>"));
+  const cursor = (sel) => f.window.getComputedStyle(f.document.querySelector(sel)).cursor;
+  f.mode(true);
+  f.mode(true, [mark()]);
+  assert.deepEqual(["html", "p", "#go"].map(cursor), ["crosshair", "crosshair", "crosshair"]);
+  f.mode(false);
+  assert.equal(cursor("#go"), "pointer");
+  assert.notEqual(cursor("p"), "crosshair");
+  assert.equal(f.document.querySelectorAll("style").length, 1);
+});
+
 test("a real click in Comment mode is ONE pin of a fixed shape: where, the element's box, and its tag, path, text, quote and the offset inside it", () => {
   const f = boot(PAGE);
   const p = f.document.querySelector("main > p");
