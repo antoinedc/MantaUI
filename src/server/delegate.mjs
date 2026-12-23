@@ -4390,6 +4390,11 @@ async function sendNoWake(job, wait, deps) {
   });
 }
 
+/** A subagent is working: what the task waits for is kept, as the rule answers for a turn that is running. */
+async function keepWaiting(job, deps) {
+  if (job.commandWait) await noteCommandWait(job, decideEnd({ active: true, waiting: job.commandWait }).waiting, deps);
+}
+
 /**
  * A turn of a Manta task ended well, and nothing is running a turn. `{ hold: true }`: the task is not done (the settle step leaves it running).
  * Otherwise `owed` is the stop its end owes (null: nothing is left to stop). `idleSince`: when that turn ended (opencode's own clock).
@@ -5642,9 +5647,10 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
       console.warn(`[delegate] could not read the descendants of ${job.id}:`, e?.message ?? e);
       return { settled: false, reason: "unknown" };
     }
-    if (!tree.complete) return { settled: false, reason: "descendants" };
-    if (tree.newestSyntheticAt != null && !(idleAt != null && idleAt > tree.newestSyntheticAt)) {
-      return { settled: false, reason: "reply-pending" };
+    const replyPending = tree.newestSyntheticAt != null && !(idleAt != null && idleAt > tree.newestSyntheticAt);
+    if (!tree.complete || replyPending) {
+      await keepWaiting(job, deps);
+      return { settled: false, reason: tree.complete ? "reply-pending" : "descendants" };
     }
   }
   let t = outcomeToTerminal(outcome, { error: hint?.error });

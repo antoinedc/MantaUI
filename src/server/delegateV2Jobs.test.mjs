@@ -7060,3 +7060,24 @@ test("wait: an OpenCode restart while a resumed task waits, with every slot take
   assert.equal(t.w.jobs.filter((j) => j.status === "queued").length, 0);
   assert.equal(t.w.calls.send.length, opening + 1, "told once");
 });
+
+test("wait: a subagent's turn in between keeps what was waited for, and the two looks are counted anew after it", async () => {
+  const t = await waitingWorld();
+  t.w.sessions.set("ses_kid", { id: "ses_kid", parentID: t.child });
+  t.w.timelines.set(t.child, [...t.w.timelines.get(t.child), { type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_kid" } } }] }]);
+  await t.pass();
+  t.w.shells.length = 0;
+  t.at(MINUTE);
+  await t.pass(); // first look: gone
+  t.w.active.add("ses_kid");
+  t.at(2 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().commandWait.commands.length, 1);
+  t.w.active.delete("ses_kid");
+  t.at(3 * MINUTE);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening, "one look since the subagent's turn is not enough");
+  t.at(3 * MINUTE + 30_000);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1);
+});
