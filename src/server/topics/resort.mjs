@@ -12,7 +12,7 @@
 import { chmodSync, existsSync, renameSync, rmSync, statSync, statfsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname } from "node:path";
-import { applyUnitRows, journalWriter } from "./store.mjs";
+import { applyUnitRows, journalWriter, bumpThreads } from "./store.mjs";
 import { topicIdOf } from "./unitPlan.mjs";
 
 /** The undo journal of a re-sort is kept this long; after that the copy made before it is the last resort. */
@@ -293,6 +293,7 @@ export function createResort({ store, live, now = Date.now }) {
             derive(h, j, { runId: run.runId, plan: u.plan, topics: u.plan?.topics ?? [], at });
           }
           h.run("UPDATE topic_migration_unit SET state = 'applied', error = NULL, plan = ? WHERE run_id = ? AND unit_key = ?", JSON.stringify(res.plan), run.runId, u.unitKey);
+          bumpThreads(h);
           return res;
         });
         if (old) swapped.add(old.unitKey);

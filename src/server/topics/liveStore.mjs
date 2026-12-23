@@ -83,6 +83,8 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     threads: () => rd((h) => h.all("SELECT * FROM project_thread ORDER BY project_slug").map(threadRow)),
     threadByKey: (key) => rd((h) => threadRow(h.get("SELECT * FROM project_thread WHERE key = ?", key))),
     revisionOf: (key) => rd((h) => Number(h.get("SELECT n FROM thread_revision WHERE key = ?", key)?.n ?? 0)),
+    /** Moves when ANOTHER connection (another process) commits to the file: its writes are not known to bump a revision. */
+    dataVersion: () => rd((h) => Number(h.get("PRAGMA data_version").data_version)),
     /** Make `key` the project chat of `project`. Never replaces one that exists (decision 3). Returns the thread that stands. */
     createThread({ project, key, liveSessionId, createdBy }) {
       return mutate((h) => {
@@ -161,7 +163,10 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     },
     note: (id) => rd((h) => h.get("SELECT * FROM topic_note WHERE topic_id = ?", id) ?? null),
     saveNote(id, { asked, whereItStood }) {
-      wr((h) => h.run("INSERT INTO topic_note (topic_id, asked, where_it_stood) VALUES (?,?,?) ON CONFLICT(topic_id) DO UPDATE SET asked = COALESCE(excluded.asked, asked), where_it_stood = COALESCE(excluded.where_it_stood, where_it_stood)", id, asked ? clip(asked, 240) : null, whereItStood ? clip(whereItStood, 600) : null));
+      mutate((h) => {
+        h.run("INSERT INTO topic_note (topic_id, asked, where_it_stood) VALUES (?,?,?) ON CONFLICT(topic_id) DO UPDATE SET asked = COALESCE(excluded.asked, asked), where_it_stood = COALESCE(excluded.where_it_stood, where_it_stood)", id, asked ? clip(asked, 240) : null, whereItStood ? clip(whereItStood, 600) : null);
+        bump(h, keyOfTopic(h, id));
+      });
     },
 
     // ---------- membership ----------
@@ -230,6 +235,9 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
         const r = h.get("SELECT * FROM topic_undo WHERE token = ? AND used_at IS NULL", token);
         if (!r) return false;
         const p = JSON.parse(r.prev);
+        // the topic the message is in NOW loses it, also when it moved on since the move being taken back
+        const current = h.get("SELECT topic_id FROM topic_message WHERE session_id = ? AND message_id = ?", p.sessionId, p.messageId)?.topic_id;
+        if (current) bump(h, keyOfTopic(h, current));
         if (p.row) {
           h.run(
             "INSERT INTO topic_message (session_id, message_id, topic_id, reason, at, run_id) VALUES (?,?,?,?,?,?) ON CONFLICT(session_id, message_id) DO UPDATE SET topic_id=excluded.topic_id, reason=excluded.reason, at=excluded.at, run_id=excluded.run_id",
@@ -356,7 +364,10 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     },
     /** Insert a membership row of the migration's own (never over a row a person wrote). */
     addMigrationRow({ sessionId, messageId, topicId, at, runId }) {
-      wr((h) => h.run("INSERT INTO topic_message (session_id, message_id, topic_id, reason, at, run_id) VALUES (?,?,?,'migration',?,?) ON CONFLICT(session_id, message_id) DO NOTHING", sessionId, messageId, topicId, at, runId));
+      mutate((h) => {
+        const r = h.run("INSERT INTO topic_message (session_id, message_id, topic_id, reason, at, run_id) VALUES (?,?,?,'migration',?,?) ON CONFLICT(session_id, message_id) DO NOTHING", sessionId, messageId, topicId, at, runId);
+        if (Number(r.changes) > 0) bump(h, keyOfTopic(h, topicId));
+      });
     },
   };
 }
