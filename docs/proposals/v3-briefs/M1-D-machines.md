@@ -19,7 +19,7 @@ Common rules: `_common.md`. Branch `v3/m1-d-machines`. Runs beside A, B, C. New 
 **First step:** read the account's plan and limits (running and saved VMs, snapshots, size). The account is shared with ronda's production: leave 10 running VMs free. Put the numbers in the report.
 
 **Accept**
-- On real Freestyle: 20 starts, p50 and p95 from `acquire` to the daemon's hello (trial: 1.1 s and 2.2 s with a warm engine); all removed after; the account's other objects listed before and after are identical.
+- On real Freestyle: 20 starts, p50 and p95 from `acquire` to the daemon's hello (trial: 1.5 s and 2.2 s); all removed after; the account's other objects listed before and after are identical.
 - A machine asked for a path other than `/v1/messages` gets no login (stand-in service).
 - **Secret search** on a machine after a task, on a fresh one and on the snapshot: raw disk, process memory, environment. Exact planted values, not token-shaped patterns (the trial's pattern search drowned in library symbol names). A planted control must be found.
 - Create fails, times out, answers twice; the server dies between create and record: the sweep ends clean.

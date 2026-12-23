@@ -9,6 +9,8 @@ A change to `index.mjs`'s exports, a frame, a store key or a rule below goes thr
 | The worker daemon | `createWorkerCore`, `createJournal`, `nodeFs`, `splitRecord`, `chunkPart` | the socket (`transmit`), the engine, git, commands (`perform`, `request`), timers |
 | The server side | `createCoordinatorCore`, the store contract in `memStore.mjs` | the socket, a SQLite store, the tools allowlist (`host.callTool`), placement (`host.pick`), the parent (`host.onResult`) |
 
+An exception out of the coordinator core (a store that cannot write) or a `fatal` from the worker core ends the process: its memory is ahead of its disk. The restart recovers.
+
 **Never write the order of things again.** Both cores own it: *reduce → store → send → act*. A builder who calls a reducer directly is doing it wrong.
 
 ## Rules (R1 decisions D1–D14)

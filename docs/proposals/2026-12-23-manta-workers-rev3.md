@@ -8,7 +8,8 @@ Author: @tech-lead. Builds on v3 rev. 2 (2026-12-14); where they differ, this wi
 
 1. **What is frozen:** the language between the server and a worker, and the two pieces of code that apply it (one per side). Later milestones reuse both unchanged.
 2. **Why it adds capacity:** the box's limits are two busy threads, not the machine. A task on Freestyle runs its engine, git and commands elsewhere. The box only stores what comes back.
-3. **Speed (M, trial):** first model message 2.8 s after the launch on a warm machine, 3.4–4.3 s with the safer start chosen here (3 warm samples). Stop takes 1.2 s. The server can restart and the task doesn't stop.
+3. **Speed (M, trial):** first model message 3.8 s after the launch (p95 5.8 s), with the safer start chosen here. Stop takes 1.2 s. The server can restart and the task doesn't stop.
+   **Room (M, trial):** 60 machines at once, every task ended right; a bare server spent 0.09–0.14 % of a core per task. Real tasks and the real server will cost more; M1 measures it.
 4. **Safety:** a machine holds one credential, good for one task. Model sign-ins are added outside the machine; it has no GitHub login at all.
 5. **Cost (E):** $0.26 per machine-hour. Yesterday's 219 task-hours would have cost about **$58**. So there is a daily limit, $30 by default.
 
@@ -55,10 +56,10 @@ Bold = the user may want to reverse it in the morning.
 | 4 | **M1 is Claude models only** | ChatGPT over WebSocket fails through the edge (M: 6 of 6 connections closed); over plain HTTP it passed against a stand-in only |
 | 5 | **Secrets stay off machines; a task that needs one runs on the box** | "No login or master key on a worker" |
 | 6 | **On its machine a task runs builds and tests directly** | The machine is already a Freestyle VM. A stand-in `fs-run.sh` in this box's own recipe keeps the user's rule true; Manta itself stays unaware |
-| 7 | The engine starts after enrolment, not inside the snapshot | Clones shared one password and random state (M). Costs about 0.6–1.5 s |
+| 7 | The engine starts after enrolment, not inside the snapshot | Clones shared one password and random state (M). Costs about 1 s (first message p50 3.8 against 2.8 s) |
 | 8 | Same engine version as the box in M1 | One change at a time |
 | 9 | The model login is limited to `POST /v1/messages` | It is the one path a turn needs |
-| 10 | The server and worker cores are part of the frozen package | The order "store, send, act" is where crashes lose work; it should exist once |
+| 10 | The server and worker cores are part of the frozen package | The order "store, send, act" is where crashes lose work; it should exist once. Writing it found four defects in the Wave 0 contract that no scenario had shown |
 | 11 | Machines have their own limit (3 in M1), beside the box's ten slots | That is the added capacity |
 | 12 | A launch that can't get a machine in 20 s runs on the box | The user never waits on Freestyle |
 | 13 | `freestyle` SDK 0.2.26 as a server dependency, pinned | 3 small dependencies; hand-writing its command streaming is worse |
@@ -83,4 +84,5 @@ Bold = the user may want to reverse it in the morning.
 3. **The box's public address** carries every worker link. Its speed for large bundles is unmeasured.
 4. **A task machine can reach the internet**, as today's tasks can. It can spend the model plan while it lives, not take the login.
 5. **Two copies of the settle rules** until M3, reduced to one shared decision plus two callers.
-6. **Freestyle account limits**: the plan of the account and its VM limit, shared with ronda's production, were not checked. M1-D reads them first.
+6. **Freestyle account limits**: 60 machines ran at once, so there is room, but the account is shared with ronda's production. M1-D reads the exact limit first.
+7. **The frozen code was written and reviewed by the same person.** It needs an independent review before it is merged.
