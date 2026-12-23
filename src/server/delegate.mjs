@@ -8630,6 +8630,8 @@ export function createDelegateEngine(baseDeps) {
     .catch((e) => console.warn("[delegate] couldn't prime the live index of running jobs:", e?.message ?? e));
   const activeReconciler = createActiveSessionReconciler(deps);
 
+  const parentCache = new Map(); // session id -> parent id | null (a session's parent never changes)
+
   /**
    * Is this a running job's session, or one below it? Asks opencode for the parents of a session the live index doesn't know: after a restart or a stream
    * reconnect it holds each job's own session only, until the next sweep rebuilds the tree. A chain that reaches a job is indexed.
@@ -8639,14 +8641,21 @@ export function createDelegateEngine(baseDeps) {
     const chain = []; // [parent, child], nearest the asking session first
     let id = sessionId;
     while (liveness.jobIdOf(id) == null && chain.length < TREE_MAX_DEPTH) {
-      let rs = null;
-      try {
-        rs = await deps.readSession?.(id);
-      } catch (e) {
-        rs = { state: "unknown", error: e };
+      let parent = parentCache.get(id);
+      if (parent === undefined) {
+        let rs = null;
+        try {
+          rs = await deps.readSession?.(id);
+        } catch (e) {
+          rs = { state: "unknown", error: e };
+        }
+        if (rs?.state === "unknown") console.warn(`[delegate] couldn't read ${id} to find the job above ${sessionId}:`, rs.error?.message ?? rs.error ?? "unknown");
+        parent = rs?.state === "found" ? (rs.session?.parentID ?? null) : null;
+        if (rs?.state === "found") {
+          parentCache.set(id, parent);
+          boundMap(parentCache, TREE_INDEX_MAX);
+        }
       }
-      if (rs?.state === "unknown") console.warn(`[delegate] couldn't read ${id} to find the job above ${sessionId}:`, rs.error?.message ?? rs.error ?? "unknown");
-      const parent = rs?.state === "found" ? rs.session?.parentID : null;
       if (!parent) break;
       chain.push([parent, id]);
       id = parent;
@@ -8967,6 +8976,8 @@ export function createDelegateEngine(baseDeps) {
     handleQuestion: (form) => handleQuestion(form, deps),
     /** The pump's entry for a question form: handled as a job's when its session is, or sits below, a running job's (`true`). */
     takeQuestion,
+    /** `ownsSession` for a permission ask: reads the parents first when the live index doesn't know the session (right after a restart or reconnect). */
+    claimSession,
     /** A running, Manta-owned `delegate` job's own session or one below it: no question or permission can wait there (A5). */
     ownsSession: (sessionId) => liveness.ownsSession(sessionId),
     /** The pump's backstop: answer a question / permission ask in an owned session with a rejection (queued for a retry on failure). */
