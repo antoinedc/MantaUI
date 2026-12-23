@@ -56,7 +56,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     const l = links.get(workerId);
     if (!l?.connected) return false;
     if (!l.welcomed && !["welcome", "refuse", "revoke", "pong"].includes(d.type)) return false; // re-sent from desired state after the welcome
-    const v = validate(d, { draft: true });
+    const v = validate(extra.re ? { ...d, re: extra.re } : d, { draft: true }); // an answer has its own shape
     if (!v.ok) throw new TypeError(`coordinator: ${v.error}`);
     l.applied = 0;
     clearTimer(`ack/${workerId}`);
@@ -241,7 +241,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
       l.waiters.delete(f.re);
     } else if (f.type === "claim") offer(workerId, f.body.free);
     else if (f.type === "conv.event") host.onEvent?.(f.body);
-    else if (f.type === "tool.call") toolCall(workerId, l, f, s);
+    else if (f.type === "tool.call") toolCall(workerId, l, f, s).catch((e) => log("error", `tool call ${f.body.path}: ${e?.stack ?? e}`));
   }
 
   function durable(workerId, l, f, s) {

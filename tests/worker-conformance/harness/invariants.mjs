@@ -11,8 +11,8 @@ export function check(s, { slots, forged = false }) {
   const submitted = s.attempts().map(attempt).sort()
   assert.deepEqual(s.results().map(attempt).sort(), submitted, 'I2 parent deliveries')
   // Every frame a worker put on the wire was applied, and once; the only exception is one that a later frame made pointless.
-  // (Nothing a revoked worker says counts any more: its runs already ended.)
-  const cutOff = new Set(s.events().filter(e => e.kind === 'revoke').map(e => e.workerId))
+  // (Nothing a revoked worker or a deleted machine says counts any more: its runs already ended.)
+  const cutOff = new Set(s.events().filter(e => e.kind === 'revoke' || e.kind === 'gone').map(e => e.workerId))
   const applied = s.appliedFrames().map(durable)
   assert.equal(new Set(applied).size, applied.length, 'I3 applied twice')
   for (const f of s.journalled().filter(f => !applied.includes(durable(f)) && !cutOff.has(f.workerId) && !(forged && f.workerId === 'w2'))) {

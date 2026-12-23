@@ -9,6 +9,7 @@
 //   transmit(frame)     put a frame on the socket (the core only calls it while online, after `welcome`)
 //   perform(action)     { step, jobId, attempt, epoch, params } for a task, { op, convId, … } for a conversation. Not awaited: the daemon
 //                       answers with `job(key, cmd)` / `delivered(convId, …)`. Every action may come twice and must be idempotent.
+//                       { op: "resync", convId, after }: read the engine's records with a place > after and emit their parts again.
 //   request(frame)      an RPC of the coordinator (exec, fs.*, pty.*) or a frame the core has no rule for
 //   fatal(error)        the journal can't be written: exit; the service manager restarts the daemon and `recover` takes over
 import { TIMERS } from "./constants.mjs";
@@ -31,10 +32,10 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
   /** @type {Map<string, {frame:any, sent:boolean, done:(r:any)=>void}>} */
   const calls = new Map();
   // Conversation frames that found the journal full wait here, in order, and their `emit` stays unresolved: the daemon reads the engine at
-  // the pace the coordinator takes it, and nothing is dropped. `behind` (stored) only matters if the daemon dies while they wait: the
-  // conversations it names are then read from the engine again.
+  // the pace the coordinator takes it, and nothing is dropped.
   let waiting = [];
-  let behind = {};
+  let boot = 0; // how many times this profile's daemon started: see `nextRev`
+  let rev = 0;
   let online = false;
   let dead = null; // the error that made the journal unusable: nothing is accepted after it
 
@@ -83,11 +84,13 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
         frames: stamped,
         state: (seqs) => {
           list.forEach((f, i) => f.onSeq?.(seqs[i]));
+          for (const f of list) readThrough(f.draft);
           return tx.dirty.size ? Object.fromEntries([...tx.dirty].map((k) => [k, checkpoint(k)])) : null;
         },
       });
     };
     let frames;
+    const before = new Map(convs);
     try {
       frames = await write(tx.frames);
     } catch (e) {
@@ -97,15 +100,34 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       const late = tx.frames.filter((f) => f.draft.type.startsWith("conv."));
       late.forEach((f) => (f.late = true));
       waiting.push(...late);
-      behind = Object.fromEntries(waiting.map((f) => [f.draft.body.convId, true]));
-      tx.dirty.add("behind");
+      for (const [id, c] of before) convs.set(id, c); // the attempt had counted them as read
       frames = await write(kept);
     }
     if (online) for (const f of frames) transmit(f);
   }
 
+  /**
+   * How far a conversation is safely journalled (`through`): the last record before which nothing is unfinished. A record is finished
+   * when its head (ordinal 0) went in as final; the daemon sends its blocks first, and starts records in their order. One still being
+   * written holds the mark back even when a later one is finished (a message steered into a running turn). After a restart the daemon
+   * reads the engine from the mark on.
+   */
+  const closesRecord = (b) => b.ordinal === 0 && b.final && (b.of ?? 1) === (b.chunk ?? 0) + 1;
+  function readThrough({ type, body: b }) {
+    const c = type === "conv.part" && convs.get(b.convId);
+    if (!c || b.messageSeq <= (c.through ?? -1)) return;
+    const unfinished = (c.unfinished ?? []).filter((n) => n !== b.messageSeq);
+    if (!closesRecord(b)) unfinished.push(b.messageSeq);
+    const top = Math.max(c.top ?? -1, b.messageSeq);
+    convs.set(b.convId, { ...c, top, unfinished, through: unfinished.length ? Math.min(...unfinished) - 1 : top });
+  }
+  const push = (tx, f) => {
+    tx.frames.push(f);
+    if (f.draft.type === "conv.part" && convs.has(f.draft.body.convId)) tx.dirty.add(`conv:${f.draft.body.convId}`);
+  };
+
   function checkpoint(k) {
-    if (k === "behind") return Object.keys(behind).length ? behind : null;
+    if (k === "boot") return boot;
     const i = k.indexOf(":");
     const id = k.slice(i + 1);
     const v = { job: jobs, conv: convs, params }[k.slice(0, i)].get(id);
@@ -159,7 +181,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     for (const e of effects) {
       if (e.toOpencode) {
         const skip = !ready(next) || (next.job && e.toOpencode.op === "open"); // a task's session is opened by its launch step
-        if (!skip) tx.after.push(() => perform(e.toOpencode));
+        if (!skip) tx.after.push(() => perform(e.toOpencode.op === "resync" ? { ...e.toOpencode, after: -1 } : e.toOpencode));
       } else if (e.log) log(e.log.level, e.log.msg);
     }
   }
@@ -250,10 +272,9 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     const next = [];
     while (waiting.length && (room -= Buffer.byteLength(JSON.stringify(waiting[0].draft)) + 200) > 0) next.push(waiting.shift());
     if (!next.length) return;
-    // ahead of anything this batch may already carry: these are older
-    tx.frames.unshift(...next.map((f) => ({ ...f, late: false })));
-    behind = Object.fromEntries(waiting.map((f) => [f.draft.body.convId, true]));
-    tx.dirty.add("behind");
+    const newer = tx.frames.splice(0);
+    for (const f of next) push(tx, f); // ahead of anything this batch already carries: these are older
+    tx.frames.push(...newer);
     tx.after.push(() => next.forEach((f) => f.taken()));
   }
 
@@ -261,7 +282,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     /** After `journal.load()`, before connecting. `engine`: did the engine survive ("alive": the daemon found it and attached) or not? */
     recover({ engine }) {
       for (const [k, v] of Object.entries(journal.state())) {
-        if (k === "behind") behind = v;
+        if (k === "boot") boot = v;
         else {
           const i = k.indexOf(":");
           ({ job: jobs, conv: convs, params })[k.slice(0, i)].set(k.slice(i + 1), v);
@@ -270,10 +291,11 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       return op((tx) => {
         for (const key of [...jobs.keys()]) job(tx, key, { kind: "cmd", name: "recover", engine });
         for (const id of [...convs.keys()]) conv(tx, id, { kind: "cmd", name: "recover" });
-        const unread = Object.keys(behind);
-        behind = {};
-        if (unread.length) tx.dirty.add("behind");
-        tx.after.push(() => unread.forEach((convId) => perform({ op: "resync", convId })));
+        boot += 1;
+        rev = boot * 1e6;
+        tx.dirty.add("boot");
+        // what the engine wrote while nobody was reading, or was read and lost with the process
+        for (const [convId, c] of convs) if (c.state.open && ready(c)) tx.after.push(() => perform({ op: "resync", convId, after: c.through ?? -1 }));
       });
     },
     /** The first frame of a new connection. Until its `welcome` nothing else is sent. */
@@ -316,10 +338,8 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
         // never overtake a frame of the same kind that is still waiting
         if (waiting.length && type.startsWith("conv.")) {
           waiting.push(f);
-          behind = { ...behind, [body.convId]: true };
-          tx.dirty.add("behind");
           f.late = true;
-        } else tx.frames.push(f);
+        } else push(tx, f);
       }).then(() => f.late || resolve(true), reject);
     }),
     /** An engine event, sent only while someone watches; never stored. */
@@ -351,6 +371,11 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       });
     },
     free,
+    /**
+     * The revision for the next conversation part this daemon sends, whatever the part. Always higher than any used before, in this process
+     * or an earlier one, so what is sent last wins, also when it is sent again.
+     */
+    nextRev: () => (rev += 1),
     /** Frames that found no room yet. */
     backlog: () => waiting.length,
     jobs: () => Object.fromEntries(jobs),

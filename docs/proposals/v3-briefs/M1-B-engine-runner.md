@@ -13,7 +13,7 @@ Common rules: `_common.md`. Branch `v3/m1-b-engine-runner`. Runs beside A, C, D.
    - finish: flush everything, deliver, `finished`. Three delivery attempts, then `delivered: false` and the machine is kept.
    - On every finished tool step: flush, and deliver when the branch moved. A lost machine then costs at most uncommitted edits.
    - Send: `conv.part` for changed parts (`splitRecord`, `chunkPart`), `conv.status` with outcome and running commands, `conv.event` while watched, `job.usage` per step, `job.progress` at most every 5 s. Await each `emit`.
-   - Revisions must grow across daemon restarts: keep them in the journal's state or start above the last boot's.
+   - Take revisions from `core.nextRev()`. Send a record's blocks before its final head. On `resync`, read the engine's records after `after` and send them again.
 3. `src/shared/jobEnd.mjs`: **pure** `decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ceilingAt, readable })` → `settle | hold | nudge | stop`, exactly rules 1–8 of `docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md`. The box's job engine will call the same function (#323): no import from `src/worker` or `src/server`.
 4. Limits on the machine: time limit, 15 min without progress (a running command counts as progress as in `jobLiveness.mjs`), tokens.
 5. Read `core.messageVersion` before judging and pass it with the outcome; a refused outcome means judge again.

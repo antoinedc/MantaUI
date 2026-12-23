@@ -15,6 +15,12 @@ const count = Number(values.seeds)
 if (!Number.isSafeInteger(count) || count < 1 || !/^[a-z0-9-]+$/.test(values.adapter)) throw Error('invalid adapter or seeds')
 const selected = scenarios.filter(s => !values.only || s.name === values.only)
 if (!selected.length) throw Error(`unknown scenario: ${values.only}`)
+let finished = false
+process.on('exit', () => {
+  if (finished) return
+  console.error('the run did not reach its end: a scenario is waiting for something that never comes')
+  process.exitCode = 1
+})
 const adapter = await import(`./adapters/${values.adapter}.mjs`)
 for (const spec of selected) {
   if (spec.needs && !adapter.capabilities[spec.needs]) {
@@ -33,3 +39,5 @@ for (const spec of selected) {
   }
   console.log(`${spec.name}: ${count - failed} passed / ${failed} failed`)
 }
+finished = true
+console.log(process.exitCode ? 'FAILED' : 'all scenarios passed')

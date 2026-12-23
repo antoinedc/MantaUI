@@ -38,7 +38,9 @@ export async function create({ workers, slots, seed, capBytes }) {
       assert.ok(++steps < 20000, 'clock did not converge')
       const task = queue.shift()
       now = Math.max(now, task.at)
-      await task.fn()
+      try { await task.fn() } catch (e) {
+        if (e.name !== 'CrashError' || ![...fleet.values()].some(w => w.dead)) throw e // a daemon whose disk died drops what it was doing
+      }
       if (!task.light) await quiet()
     }
     if (Number.isFinite(until) && !stop()) now = until
@@ -133,7 +135,7 @@ export async function create({ workers, slots, seed, capBytes }) {
       journal: w.journal, slots, now: () => now, ulid: uid, setTimer: w.timers.setTimer, clearTimer: w.timers.clearTimer,
       identity: { workerId: w.id, kind: 'local', credMode: 'local', protocol: 1, build: '1.0.0', os: 'linux', arch: 'x64', opencode: { version: '1', records: 'opencode-2.0' } },
       transmit: f => { if (w.boot === boot) send(w, 'W2C', f) },
-      fatal: () => { w.dead = true },
+      fatal: e => { if (w.boot !== boot) return; w.dead = true; trail.push(`${now}:${w.id} died: ${e.message}`) },
       perform: a => { if (w.boot === boot) perform(w, a) },
     })
     await w.core.recover({ engine })
@@ -152,8 +154,9 @@ export async function create({ workers, slots, seed, capBytes }) {
       }
       await w.core.delivered(a.convId, { messageId: a.messageId })
     })
-    if (a.op === 'resync') return later(1, async () => {
-      for (const b of exported.filter(b => b.convId === a.convId && b.workerId === w.id)) await w.core.emit('conv.part', strip(b))
+    if (a.op === 'resync') return later(1, () => {
+      // the daemon reads on only as fast as there is room; the clock must not wait for it
+      void (async () => { for (const b of exported.filter(b => b.convId === a.convId && b.workerId === w.id && b.messageSeq > a.after)) await w.core.emit('conv.part', strip(b)) })().catch(() => {})
     })
     if (!a.step) return
     const key = p.jobKey(a), run = p.runKey(a), ceiling = a.params.limits.ceilingMs
@@ -314,7 +317,7 @@ export async function create({ workers, slots, seed, capBytes }) {
     },
     armCrash: (id, writes) => fleet.get(id).fs.armCrash(writes),
     isDead: id => fleet.get(id).dead,
-    machineGone: async id => { const w = fleet.get(id); w.refused = true; wire.cut(id); C.worker(id, 'gone', { reason: 'machine deleted' }) },
+    machineGone: async id => { const w = fleet.get(id); w.refused = true; record('gone', { workerId: id }); wire.cut(id); C.worker(id, 'gone', { reason: 'machine deleted' }) },
     toolCall: (id, call) => fleet.get(id).core.toolCall({ method: 'POST', path: '/api/progress', ...call }),
     say: (id, type, body) => fleet.get(id).core.emit(type, body),
     toolEffects: () => effects,

@@ -108,12 +108,13 @@ export async function simulate(seed, { steps = 250 } = {}) {
     const x = W[w];
     for (const s of x.engine.sessions.values()) {
       for (const [i, r] of s.records.entries()) {
-        for (const p of splitRecord(r, i)) {
+        if (i <= (x.after?.get(s.convId) ?? -1)) continue;
+        for (const p of [...splitRecord(r, i)].reverse()) {
           const final = !r.content || !!r.done;
           const text = JSON.stringify(p.part) + final;
           const was = x.sent.get(p.partId);
           if (was?.text === text) continue;
-          const rev = (was?.rev ?? 0) + 1;
+          const rev = x.core.nextRev();
           x.sent.set(p.partId, { rev, text });
           await x.core.emit("conv.part", { convId: s.convId, sessionId: "s", ...p, rev, final });
         }
@@ -124,10 +125,9 @@ export async function simulate(seed, { steps = 250 } = {}) {
     const x = (W[w] ??= { fs: memFs(), engine: newEngine(), acts: [] });
     x.dead = false;
     x.clock = clock();
+    x.after = new Map();
     x.acts = []; // steps the daemon was performing
-    // After a restart the daemon doesn't know which revisions it had sent: it starts above anything it can have used and sends again.
-    x.boot = (x.boot ?? 0) + 1;
-    x.sent = { m: new Map(), get(k) { return this.m.get(k) ?? { rev: x.boot * 1000 }; }, set(k, v) { this.m.set(k, v); } };
+    x.sent = new Map(); // what this process has sent; after a restart it is told where to read from
     x.journal = createJournal({ fs: x.fs, dir: `/${w}`, segmentBytes: 2000 });
     await x.journal.load();
     x.core = createWorkerCore({
@@ -141,6 +141,11 @@ export async function simulate(seed, { steps = 250 } = {}) {
           const k = `${a.jobId}:${a.attempt}`;
           assert.ok(!workedOn.has(k) || workedOn.get(k) === w, `I1: ${k} worked on by ${workedOn.get(k)} and ${w}`);
           workedOn.set(k, w);
+        }
+        if (a.op === "resync") {
+          x.after.set(a.convId, a.after); // records up to here are safe: a daemon that sends less than this loses parts
+          x.sent = new Map([...x.sent].filter(([k]) => !x.engine.sessions.values().some((s) => s.convId === a.convId && s.records.some((r) => k.startsWith(`${r.id}:`)))));
+          return;
         }
         x.acts.push(a);
       },
@@ -210,7 +215,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
         } else if (a.step === "abort") await c.job(k, "aborted");
         else if (a.step === "pauseAtBoundary") await c.job(k, "boundary");
         else if (a.step === "finish") {
-          for (const r of x.engine.sessions.get(p.session.id)?.records ?? []) r.done = true;
+          for (const r of x.engine.sessions.get(p.session.id)?.records ?? []) if (r.content) r.done = true;
           await flush(w);
           await c.job(k, "finished", { git: GIT, complete: true });
         }
@@ -220,7 +225,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
     }
     const live = Object.entries(c.jobs()).filter(([, j]) => j.status === "running");
     if (!live.length) {
-      if (!x.acts.length) for (const s of x.engine.sessions.values()) for (const r of s.records) if (!r.done && s.convId === "chat") {
+      if (!x.acts.length) for (const s of x.engine.sessions.values()) for (const r of s.records) if (r.content && !r.done && s.convId === "chat") {
         r.done = true;
         await flush(w);
         return true;
