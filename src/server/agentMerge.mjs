@@ -30,6 +30,8 @@ import { mergeCommands } from "./mergeCommand.mjs";
 import { normalizeRemote } from "./knowledge/identity.mjs";
 
 const WAIT_LIMIT_MS = 6 * 3_600_000; // "when checks pass" gives up after this
+// two passes are 30 s apart; a little under, so a timer that fires early still counts
+const OTHER_RULE_CONFIRM_MS = 25_000;
 const ASK_LIMIT_MS = 7 * 24 * 3_600_000; // as long as a question card lives
 const NOTIFY_LIMIT_MS = 24 * 3_600_000; // a result that can't be posted is kept this long
 const NO_CHECK_WAIT_MS = 2 * 60_000; // how long "no check reported" still counts as pending
@@ -94,12 +96,16 @@ function assess(gate, sha, base, method, now) {
   if (pr.mergeable === false) return { verdict: "fail", why: pr.mergeBlockedReason ?? "the forge says it can't be merged (conflicts?)" };
   // only once the checks have passed: until then the forge's "blocked" may be about them
   if (otherRule && !approvalOnly) {
-    return { verdict: "fail", why: `another rule of ${pr.baseRef} isn't met (the branch asks for ${otherRule}) and Manta can't confirm that a missing approval is all of it, so the user has to merge it on GitHub` };
+    const why = `another rule of ${pr.baseRef} isn't met (the branch asks for ${otherRule}) and Manta can't confirm that a missing approval is all of it`;
+    return { verdict: "fail", otherRule: why, why: `${why}, so the user has to merge it on GitHub` };
   }
   // the owner's login would go past the branch's merge methods too
   if (approvalOnly?.methods && !approvalOnly.methods.includes(method)) return { verdict: "fail", why: `${pr.baseRef} allows only ${approvalOnly.methods.join(" or ")} merges` };
   return { verdict: "ready" };
 }
+
+/** No answer to the merge itself (a dropped connection, a 5xx): it may or may not have merged. */
+const lostAnswer = (done) => done.error === "network" || /^http_5/.test(done.error ?? "");
 
 /** The forge's refusal of a merge, in one clause. */
 function refusedBy(done, passed) {
@@ -163,6 +169,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       .join(" ");
   }
   const notMerged = (e, why) => `Manta has not merged ${nameOf(e)}: ${why}.`;
+  const unknownMerge = (e, done) => `Manta couldn't tell whether it merged ${nameOf(e)}: ${done.message.replace(/\.$/, "")}. Call git_merge again to check.`;
 
   // ---- finishing a kept request -------------------------------------------------------------------------------------
 
@@ -326,11 +333,14 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       return { ok: true, status: "merged", message: `${nameOf(fresh)} is already merged.` };
     }
     if (state.verdict === "fail") {
-      if (entry && assess(gate, entry.sha, entry.base, entry.method, now()).verdict === "fail") {
+      const kept = entry && assess(gate, entry.sha, entry.base, entry.method, now());
+      // a kept request ends on an unmet rule only once two passes saw it (step)
+      if (kept?.verdict === "fail" && !kept.otherRule) {
         await withdraw(entry, "The pull request can't be merged any more.");
         await finish(entry, notMerged(entry, state.why), sessionID);
       }
-      return refuse("blocked", notMerged(fresh, state.why));
+      // asked directly: the forge can say a rule is unmet for a moment after the checks passed
+      return refuse("blocked", notMerged(fresh, state.otherRule ? `${state.otherRule}. Try again in a minute; if it says the same, the user has to merge it on GitHub` : state.why));
     }
     // another commit than the one kept: its card and its approval are for that commit only
     let waiters = [sessionID];
@@ -371,7 +381,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     if (again === "never") return refuse("never", NEVER);
     if (again === "ask" && !saidYes(next, passed)) return askHere();
     const done = await forge.merge(remoteUrl, { number, sha: next.sha, method });
-    if (!done.ok) return refuse(done.error, notMerged(next, refusedBy(done, passed)));
+    if (!done.ok) return refuse(done.error, lostAnswer(done) ? unknownMerge(next, done) : notMerged(next, refusedBy(done, passed)));
     const merged = { ...next, passed };
     if (entry) {
       await withdraw(entry, "It was merged.");
@@ -412,7 +422,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const expired = now() - entry.createdAt > WAIT_LIMIT_MS;
     const read = await forge.gate(entry.remoteUrl, entry.number);
     if (!read.ok) {
-      if (expired) return finish(entry, notMerged(entry, `Manta couldn't read it for 6 hours (${read.message})`));
+      if (expired) return finish(entry, entry.merging ? unknownMerge(entry, read) : notMerged(entry, `Manta couldn't read it for 6 hours (${read.message})`));
       return;
     }
     const state = assess(read.gate, entry.sha, entry.base, entry.method, now());
@@ -422,6 +432,14 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const lvl = await level();
     if (state.verdict === "merged") return finish(current, current.merging ? mergedText(current, lvl) : `${nameOf(current)} is already merged.`);
     if (lvl === "never") return finish(current, notMerged(current, "merging was turned off in the autonomy settings"));
+    if (state.otherRule) {
+      // only two passes in a row end it: just after the checks pass, the forge can still say blocked
+      if (!current.otherRuleAt) return save({ ...current, otherRuleAt: now() });
+      if (now() - current.otherRuleAt < OTHER_RULE_CONFIRM_MS) return;
+    } else if (current.otherRuleAt) {
+      current.otherRuleAt = null;
+      await save(current);
+    }
     if (state.verdict === "fail") return finish(current, notMerged(current, state.why));
     if (lvl === null || state.verdict === "wait") {
       const why = lvl === null ? "the autonomy settings couldn't be read" : state.why;
@@ -441,8 +459,8 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     await save(merging);
     const done = await forge.merge(current.remoteUrl, { number: current.number, sha: current.sha, method: current.method });
     if (done.ok) return finish(merging, mergedText(merging, lvl));
-    if (done.error === "network" && !expired) return;
-    return finish(merging, notMerged(merging, refusedBy(done, passed)));
+    if (!lostAnswer(done)) return finish(merging, notMerged(merging, refusedBy(done, passed)));
+    // the next pass reads the pull request again: merged, or merged now
   }
 
   async function tick() {

@@ -4,6 +4,9 @@
 
 export const SCOPE_UNREADABLE = "Couldn't tell which project this chat works on, so nothing was changed. Try again";
 
+/** A chat whose folder isn't there any more: trying again never brings it back. */
+export const SCOPE_FOLDER_GONE = "This chat's folder is gone, so nothing was changed. Tell the user in one line. They should start a new chat.";
+
 /** A tool call that names no session: the box was updated and OpenCode still runs the tools from before. */
 export const SCOPE_AFTER_UPDATE = "Manta was just updated, so nothing was changed. This works again once OpenCode has restarted";
 

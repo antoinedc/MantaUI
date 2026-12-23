@@ -765,9 +765,12 @@ export function actionLines({ toldActions, blockedActions, exceededActions, self
   return lines;
 }
 
-/** Is `path` inside one of Manta's own folders (`~/.manta`, `~/.manta-secrets`, `~/.config/opencode`)? */
+/** Manta's own folders: `~/.manta`, `~/.manta-secrets`, `~/.config/opencode`. */
+export const mantaFolders = (home) => [join(home, ".manta"), join(home, ".manta-secrets"), join(home, ".config", "opencode")];
+
+/** Is `path` inside one of Manta's own folders? */
 export function isInsideMantaFolders(path, home) {
   if (typeof path !== "string" || !path || !home) return false;
   const p = path.replace(/\/+$/, "");
-  return [join(home, ".manta"), join(home, ".manta-secrets"), join(home, ".config", "opencode")].some((d) => p === d || p.startsWith(`${d}/`));
+  return mantaFolders(home).some((d) => p === d || p.startsWith(`${d}/`));
 }

@@ -33,6 +33,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { currentRequestLaunch, currentUntrackedLaunch, outsideRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
@@ -4197,14 +4198,30 @@ function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = n
 /**
  * The commands those sessions (default: the job's own) started that OpenCode lists as running. The list is per folder, so it is read for the folder
  * the job ran in (its worktree) and filtered by session. `null`: nothing can be read (no reader, no session, no folder). Throws on a failed read.
+ * `skipGone`: a folder that is verifiably gone is not asked about.
  */
-async function listJobShells(job, deps, sessions = new Set([job.childSessionID])) {
+async function listJobShells(job, deps, sessions = new Set([job.childSessionID]), { skipGone = false } = {}) {
   if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return null;
   const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
   if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
   if (dirs.length === 0) return null;
-  const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+  const asked = await Promise.all(dirs.map(async (d) => (skipGone && (await folderIsGone(d, deps)) ? [] : deps.listRunningShells(d))));
+  const shells = asked.flat();
   return shells.filter((x) => x?.status === "running" && sessions.has(x.sessionID));
+}
+
+/**
+ * Nothing is at the folder's path, on a disk that is there. Any doubt (the parent missing too, a path that can't be read, a link that points
+ * nowhere) is "no".
+ */
+async function folderIsGone(dir, deps) {
+  if ((await pathExistsVia(deps, dir)) || (await volumeInDoubt(dir, deps))) return false;
+  try {
+    await (deps.lstat ?? lstat)(dir);
+    return false;
+  } catch (e) {
+    return e?.code === "ENOENT";
+  }
 }
 
 /**
@@ -4220,7 +4237,8 @@ async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
     if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
     const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
     const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
-    if ((await listJobShells(job, deps, sessions))?.length) return COMMANDS_RUNNING;
+    // (nothing can be removed from a folder that is gone, and a failed read about it, a loaded OpenCode's time limit, would keep the record for ever)
+    if ((await listJobShells(job, deps, sessions, { skipGone: true }))?.length) return COMMANDS_RUNNING;
     if (state === "missing" || commandsOnly) return null; // nothing can reply or wait in a session that is not there
     asking = SESSION_BUSY;
     if (typeof deps.listInbox === "function") {

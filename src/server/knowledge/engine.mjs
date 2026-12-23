@@ -419,13 +419,14 @@ export function createKnowledgeEngine(deps = {}) {
   }
 
   // ---- where a conversation started (projectScope.mjs); independent of the layer's switch ----
+  // the registry alone: every tool call of a chat asks this, and `ready()` also waits for the notes refresh, which takes many seconds after a restart
   async function chatOrigin(sessionID, directory) {
-    await ready();
+    await registryOpened();
     if (!c) throw new Error("the project registry isn't ready");
     return c.sessionMap.origin(sessionID, directory);
   }
   async function inheritChatOrigin(fromId, toId, directory) {
-    await ready();
+    await registryOpened();
     // no store: every project check refuses while it is down, and there is nowhere to write
     if (!c) return log("[knowledge] couldn't carry a chat's project over to its new session: the store isn't available");
     await c.sessionMap.inheritOrigin(fromId, toId, directory);
