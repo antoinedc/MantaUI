@@ -245,6 +245,9 @@ export async function restartOpencode(exec = execFileAsync) {
  * killed us in a sibling process) we resolve `{ ok:true }`. The promise always
  * settles within `timeoutMs` regardless of the child's eventual fate.
  *
+ * With `publish`, progress reporting outlives that answer: the log is read until
+ * the child exits (or the restart kills this process).
+ *
  * `spawnFile` is injectable for tests; defaults to the real execFileCb (the
  * callback variant, since we DON'T want the promisified form — we need the
  * raw ChildProcess to unref + attach exit listeners). Tests inject a stub
@@ -283,43 +286,47 @@ export async function runServerSelfUpdate(
       // determinate progress bar. Optional — no `publish`, no polling. Every
       // read is defensive: a missing/unreadable log must never throw.
       let highestStep = 0;
+      const publishNewSteps = () => {
+        try {
+          const text = readFileSync(logPath, "utf8");
+          for (const line of text.split(/\r?\n/)) {
+            const p = parseProgressLine(line);
+            if (p && p.step > highestStep) {
+              highestStep = p.step;
+              publish({
+                kind: "serverUpdateProgress",
+                payload: { step: p.step, total: p.total, label: p.label },
+              });
+            }
+          }
+        } catch {
+          // Log not yet written / unreadable — try again next tick.
+        }
+      };
       let pollTimer = null;
       if (typeof publish === "function") {
-        pollTimer = setInterval(() => {
-          try {
-            const text = readFileSync(logPath, "utf8");
-            for (const line of text.split(/\r?\n/)) {
-              const p = parseProgressLine(line);
-              if (p && p.step > highestStep) {
-                highestStep = p.step;
-                publish({
-                  kind: "serverUpdateProgress",
-                  payload: { step: p.step, total: p.total, label: p.label },
-                });
-              }
-            }
-          } catch {
-            // Log not yet written / unreadable — try again next tick.
-          }
-        }, 500);
+        pollTimer = setInterval(publishNewSteps, 500);
         if (typeof pollTimer.unref === "function") pollTimer.unref();
       }
-      const clearPoll = () => {
-        if (pollTimer) clearInterval(pollTimer);
+      // One last read, for steps written since the previous tick.
+      const stopPoll = () => {
+        if (!pollTimer) return;
+        clearInterval(pollTimer);
         pollTimer = null;
+        publishNewSteps();
       };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        clearPoll();
-        // Still running at the watch window → it reached the server restart.
+        // Still running at the watch window: a normal slow update. Answer now,
+        // but keep reading progress until the child exits.
         resolve({ ok: true });
       }, timeoutMs);
       const finish = (ok, err) => {
+        stopPoll();
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        clearPoll();
         resolve(ok ? { ok: true } : { ok: false, error: lastLogLine(logPath, err) });
       };
       if (typeof child.once === "function") {

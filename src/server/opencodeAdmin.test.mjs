@@ -5,7 +5,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, appendFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   restartOpencode,
@@ -290,6 +290,46 @@ describe("runServerSelfUpdate", () => {
       total: 7,
       label: "Downloading update",
     });
+  });
+
+  // A slow update outlives the watch window: the RPC answers ok, the script
+  // keeps going, and the steps it reaches afterwards must still be published.
+  function slowUpdate() {
+    const logPath = statePath("self-update.log");
+    mkdirSync(dirname(logPath), { recursive: true });
+    writeFileSync(logPath, "MANTA_PROGRESS 1/7 Checking for updates\n");
+    const child = new EventEmitter();
+    child.pid = 4242;
+    child.unref = () => {};
+    const steps = [];
+    const run = () =>
+      runServerSelfUpdate("/abs/scripts/self-update.sh", () => child, {
+        timeoutMs: 20,
+        publish: (e) => steps.push(e.payload.step),
+      });
+    const reach = (line) => appendFileSync(logPath, `${line}\n`);
+    return { child, steps, run, reach };
+  }
+  const pollTicks = () => new Promise((r) => setTimeout(r, 1100));
+
+  it("keeps publishing steps reached after it has answered ok", async () => {
+    const { child, steps, run, reach } = slowUpdate();
+    assert.deepEqual(await run(), { ok: true });
+    reach("MANTA_PROGRESS 4/7 Installing dependencies");
+    await pollTicks();
+    assert.deepEqual(steps, [1, 4]);
+    child.emit("exit", 0);
+  });
+
+  it("publishes a step written just before the script exits, then stops reading", async () => {
+    const { child, steps, run, reach } = slowUpdate();
+    await run();
+    reach("MANTA_PROGRESS 6/7 Restarting opencode");
+    child.emit("exit", 0);
+    assert.deepEqual(steps, [1, 6]);
+    reach("MANTA_PROGRESS 7/7 Restarting box server");
+    await pollTicks();
+    assert.deepEqual(steps, [1, 6]);
   });
 
   it("does not throw when publish is omitted (no polling)", async () => {
