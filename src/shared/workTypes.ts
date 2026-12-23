@@ -204,7 +204,9 @@ export type ArtifactPage = {
   lineage: string;
   version: number;
   latestId: string;
-  versions: Array<{ id: string; version: number; createdAt: number }>;
+  versions: Array<{ id: string; version: number; createdAt: number; changes?: string }>;
+  /** What the agent said is different from the previous version, for this one: plain text. Absent on v1, and from a box that predates it. */
+  changes?: string;
   feedback: Array<{ id: string; ask?: string }>;
 };
 

@@ -20,7 +20,7 @@ describe("the deliver tool", () => {
   test("is registered once, with a closed schema whose required arguments are kind and title", () => {
     assert.equal(allTools.filter((t) => t.name === "deliver").length, 1);
     assert.equal(deliver.input.additionalProperties, false);
-    assert.deepEqual(Object.keys(deliver.input.properties), ["kind", "title", "body", "url", "path", "for_user"]);
+    assert.deepEqual(Object.keys(deliver.input.properties), ["kind", "title", "body", "url", "path", "for_user", "changes"]);
     assert.deepEqual(deliver.input.required, ["kind", "title"]);
     assert.deepEqual(deliver.input.properties.kind.enum, ["text", "report", "link", "file", "page"]);
     assert.equal(deliver.input.properties.for_user.type, "boolean");
@@ -85,6 +85,22 @@ describe("the deliver tool", () => {
     calls = serveJson(200, { ok: true, id: "art_1", title: "t" });
     await deliver.execute({ kind: "link", title: "t", url: "https://example.com", for_user: false }, CTX);
     assert.equal(calls[0].body.for_user, false);
+  });
+
+  test("its description says to fill `changes` when the same title is delivered again, naming the places, not inside the page", () => {
+    assert.match(deliver.description, /`changes`.*whenever you deliver the same title again/);
+    assert.match(deliver.description, /name the places that changed, in words the person reading the page would use/);
+    assert.match(deliver.description, /Don't write it inside the page/);
+  });
+
+  test("posts `changes`, and says in one sentence when the person sees no \"what changed\" for this version", async () => {
+    let calls = serveJson(200, { ok: true, id: "art_1", title: "Mock" });
+    const given = await deliver.execute({ kind: "page", title: "Mock", path: "mock.html", changes: "New headline." }, CTX);
+    assert.equal(calls[0].body.changes, "New headline.");
+    assert.doesNotMatch(given, /what changed/);
+    calls = serveJson(200, { ok: true, id: "art_2", title: "Mock", noChanges: true });
+    const missing = await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX);
+    assert.match(missing, /The person sees no "what changed" for this version: pass `changes` next time\./);
   });
 
   test("the box's refusal is the error the model reads, word for word", async () => {
