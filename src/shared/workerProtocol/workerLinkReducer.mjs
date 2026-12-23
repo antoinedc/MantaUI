@@ -53,6 +53,7 @@ function goUnreachable(s, fx, now) {
 function onFrame(s, fx, ev) {
   const f = ev.frame;
   const now = typeof ev.now === "number" ? ev.now : s.lastFrameAt;
+  if (s.status === "lost" && f.type !== "hello") return;
   if (s.status === "revoked") {
     // I5: a revoked credential gets nothing but a refusal.
     if (f.type === "hello") {
@@ -116,6 +117,18 @@ function onCmd(s, fx, ev) {
       if (s.status !== "paused") return void fx.push(log("warn", `worker ${s.workerId}: wake in ${s.status}`));
       s.status = "waking";
       setTimer(s, fx, "wake", WAKE_TIMEOUT_MS);
+      return;
+    case "gone":
+      // the machine's provider says it no longer exists: no reason to wait for it (R1 D7)
+      if (s.status === "revoked" || s.status === "lost") return;
+      s.status = "lost";
+      s.timers = [];
+      fx.push({ ...evt(s, "lost"), reason: ev.reason });
+      return;
+    case "restore":
+      // the coordinator restarted: no socket survived, and its silence starts now
+      s.lastFrameAt = null;
+      s.lastPingAt = null;
       return;
     case "revoke":
       if (s.status === "revoked") return;

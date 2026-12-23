@@ -1,14 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { initialConv, initialWorkerConv as initialWorkerConvImpl, reduceConv, reduceWorkerConv } from "./index.mjs";
-import { frame, only, sends, stepWith } from "./testkit.mjs";
+import { frame as bare, only, sends, stepWith } from "./testkit.mjs";
 
+const frame = (type, body) => ({ ...bare(type, body), workerId: "w1" });
 const step = stepWith(reduceConv);
 const wstep = stepWith(reduceWorkerConv);
-const OPEN = { convId: "c1", sessionId: "s1", projectId: "p1", workdir: { localPath: "/w" }, agent: "build", model: "m", ruleset: [] };
+const OPEN = { convId: "c1", sessionId: "s1", projectId: "p1", workdir: { source: "local", localPath: "/w" }, agent: "build", model: "m", ruleset: [] };
 const cmd = (name, extra = {}) => ({ kind: "cmd", name, ...extra });
 const fresh = () => initialConv({ ...OPEN, workerId: "w1" });
-const part = (messageId, extra = {}) => frame("conv.part", { convId: "c1", sessionId: "s1", messageId, partId: "prt", rev: 0, final: true, part: {}, ...extra });
+const part = (messageId, extra = {}) => frame("conv.part", { convId: "c1", sessionId: "s1", messageId, messageSeq: 1, ordinal: 0, partId: "prt", rev: 0, final: true, part: {}, ...extra });
 const status = (state) => frame("conv.status", { convId: "c1", state, at: 1 });
 const types = (effects) => sends(effects).map((f) => f.type);
 
@@ -45,7 +46,7 @@ test("I8: a prompt is sent when issued, stays pending until the worker reports i
   assert.equal(out.effects.length, 0, "same messageId again: nothing new to send");
   // a part of another message, or another conversation, does not clear it
   assert.equal(step(s, part("other")).state.prompts[0].reported, false);
-  assert.equal(step(s, frame("conv.part", { convId: "zzz", sessionId: "s", messageId: "m1", partId: "p", rev: 0, final: true, part: {} })).state.prompts[0].reported, false);
+  assert.equal(step(s, frame("conv.part", { convId: "zzz", sessionId: "s", messageId: "m1", messageSeq: 1, ordinal: 0, partId: "p", rev: 0, final: true, part: {} })).state.prompts[0].reported, false);
   assert.equal(step(s, part("m1", { rev: 0, final: false })).state.prompts[0].reported, true, "any part of the message proves it arrived");
 });
 
@@ -107,7 +108,7 @@ test("worker side: a prompt before conv.open is ignored (the coordinator re-send
   let out = wstep(s, frame("conv.prompt", { convId: "c1", messageId: "m1", parts: [] }));
   assert.equal(only(out.effects, "toOpencode").length, 0);
   assert.ok(out.effects[0].log);
-  assert.deepEqual(out.state.seenPrompts, [], "not marked as seen, so the re-send is delivered");
+  assert.deepEqual(out.state.prompts, [], "not marked as seen, so the re-send is delivered");
   s = wstep(s, frame("conv.open", OPEN)).state;
   out = wstep(s, frame("conv.prompt", { convId: "c1", messageId: "m1", parts: [] }));
   assert.equal(only(out.effects, "toOpencode").length, 1);
@@ -117,4 +118,21 @@ test("worker side: a prompt before conv.open is ignored (the coordinator re-send
   assert.equal(only(wstep(a1.state, ans).effects, "toOpencode").length, 0);
   assert.equal(only(wstep(s, frame("conv.prompt", { convId: "zzz", messageId: "m9", parts: [] })).effects, "toOpencode").length, 0);
   assert.deepEqual(only(wstep(s, frame("conv.abort", { convId: "c1" })).effects, "toOpencode"), [{ op: "abort", convId: "c1" }]);
+});
+
+test("a former holder's traffic changes nothing; a stranger's is an error", () => {
+  let s = step(step(fresh(), cmd("workerLost")).state, cmd("rehome", { workerId: "w2" })).state;
+  assert.deepEqual(s.holders, ["w1", "w2"]);
+  assert.equal(step(s, status("busy")).state.status, "open", "w1 no longer has it");
+  s = step(s, { ...status("busy"), workerId: "w2" }).state;
+  assert.equal(s.status, "busy");
+  assert.equal(step(s, { ...status("idle"), workerId: "w9" }).effects[0].log.level, "error");
+});
+
+test("worker side: a message stored but not yet taken is performed again after a crash, one that was taken is not", () => {
+  let s = wstep(initialWorkerConvImpl({ convId: "c1" }), frame("conv.open", OPEN)).state;
+  for (const id of ["m1", "m2"]) s = wstep(s, frame("conv.prompt", { convId: "c1", messageId: id, parts: [{ text: id }] })).state;
+  s = wstep(s, cmd("delivered", { messageId: "m1" })).state;
+  assert.deepEqual(only(wstep(s, cmd("recover")).effects, "toOpencode").map((x) => x.op + (x.messageId ?? "")), ["open", "promptm2"]);
+  assert.equal(s.prompts[0].parts, undefined, "the text is not kept once the engine has it");
 });

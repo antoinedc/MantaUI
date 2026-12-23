@@ -4,11 +4,18 @@
 //   job.cancel(stop)  → stopping ─aborted→ finishing(stopped)
 //   job.cancel(pause) → pausing  ─boundary→ finishing(paused)       (next tool boundary)
 //   no `start` within 120 s of a welcome that doesn't list it → discarded
-//   opencode restarted mid-run → finishing(failed "cut off")
+//   the engine died under a running task → finishing(failed, engine-lost); under one being stopped or paused → that stop or pause
+//
+// Stopping has one road, whoever asks (coordinator, time limit, budget): `stopping` with the outcome already decided, the abort, then
+// `finishing`. So the branch is never delivered while the engine still writes to it.
+//
+// RECOVERY (R1 D1). The caller stores the state a reducer returns in the SAME journal commit as the frames it emits, and only then
+// performs `run` steps. After a restart it loads the states and sends each a `recover` event; every step may therefore run twice and
+// must be idempotent (same folder, same session id, same message id, same branch).
 //
 // Pure. The daemon performs the real work named by `{ run: { step } }` effects and feeds
 // the answer back as a `cmd` event (prepared, launched, outcome, limit, aborted, boundary,
-// opencodeLost, finished). Every event may carry `now` (ms) which stamps `at` on emitted frames.
+// opencodeLost, recover, finished). Every event may carry `now` (ms) which stamps `at` on emitted frames.
 // Durable frames (accept, decline, job.state, job.result) are journalled by the caller before sending.
 
 import { JOB_RETAIN_MS, TIMERS } from "./constants.mjs";
@@ -16,7 +23,7 @@ import { draft } from "./frames.mjs";
 
 export const HELD_STATUSES = ["accepted", "preparing", "launching", "running", "pausing", "stopping", "finishing"];
 const ACTIVE = ["preparing", "launching", "running", "pausing", "stopping"];
-const EMPTY_GIT = { branch: null, baseSha: null, headSha: null, pushed: false, commits: 0 };
+const EMPTY_GIT = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
 
 export const jobKey = (b) => `${b.jobId}:${b.attempt}:${b.epoch}`;
 
@@ -30,7 +37,7 @@ export function helloEntry(state) {
 }
 
 export function initialJob({ jobId, attempt, epoch }) {
-  return { jobId, attempt, epoch, status: "accepted", cancelMode: null, pending: null, resultSeq: null, timers: [] };
+  return { jobId, attempt, epoch, status: "accepted", pending: null, result: null, resultSeq: null, timers: [] };
 }
 
 /**
@@ -78,18 +85,28 @@ function toFinishing(s, fx, ev, pending) {
   fx.push({ run: { step: "finish", ...ids(s) } }); // push the branch, flush the last parts
 }
 
-function report(s, fx, ev, { outcome, endReason, resultText, git }) {
+function report(s, fx, ev, { outcome, endCode, endReason, resultText, git, complete, stoppedCommands }) {
   s.status = "reported";
-  fx.push({
-    send: draft("job.result", {
-      ...ids(s),
-      outcome,
-      ...(endReason ? { endReason } : {}),
-      resultText: resultText ?? "",
-      git: git ?? EMPTY_GIT,
-      at: nowOf(ev),
-    }),
-  });
+  s.pending = null;
+  s.result = {
+    outcome,
+    endCode,
+    ...(endReason ? { endReason } : {}),
+    resultText: resultText ?? "",
+    git: git ?? EMPTY_GIT,
+    at: nowOf(ev),
+    ...(complete === false ? { complete } : {}),
+    ...(stoppedCommands?.length ? { stoppedCommands } : {}),
+  };
+  fx.push({ send: draft("job.result", { ...ids(s), ...s.result }) });
+}
+
+/** Stop the engine first; what the attempt will end as is decided now. */
+function toStopping(s, fx, ev, pending) {
+  s.status = "stopping";
+  s.pending = pending;
+  stateFrame(s, fx, ev);
+  fx.push({ run: { step: "abort", ...ids(s) } });
 }
 
 function onFrame(s, fx, ev) {
@@ -100,6 +117,12 @@ function onFrame(s, fx, ev) {
     if (s.status !== "accepted") {
       // Anything past `accepted` only cares about being told to stop.
       if (entry && entry.action === "cancel") cancelJob(s, fx, ev, "stop");
+      if (entry && entry.action === "report" && s.status === "retained") {
+        clearTimer(s, fx, "gc");
+        s.status = "reported";
+        s.resultSeq = null;
+        fx.push({ send: draft("job.result", { ...ids(s), ...s.result }) });
+      }
       return;
     }
     if (!entry) {
@@ -144,21 +167,34 @@ function cancelJob(s, fx, ev, mode) {
     clearTimer(s, fx, "start");
     report(s, fx, ev, {
       outcome: mode === "pause" ? "paused" : "stopped",
-      endReason: "cancelled before start",
-      resultText: "",
+      endCode: "cancelled-before-start",
     });
     return;
   }
   if (!ACTIVE.includes(s.status)) return; // finishing, reported, …: already on its way out
-  if (mode === "stop" && s.status !== "stopping") {
-    s.status = "stopping";
-    stateFrame(s, fx, ev);
-    fx.push({ run: { step: "abort", ...ids(s) } });
-  } else if (mode === "pause" && (s.status === "preparing" || s.status === "launching" || s.status === "running")) {
+  if (mode === "stop" && s.status !== "stopping") toStopping(s, fx, ev, { outcome: "stopped", endCode: "stopped" });
+  else if (mode === "pause" && (s.status === "launching" || s.status === "running")) {
     s.status = "pausing";
+    s.pending = { outcome: "paused", endCode: "paused" };
     stateFrame(s, fx, ev);
     fx.push({ run: { step: "pauseAtBoundary", ...ids(s) } });
-  }
+  } else if (mode === "pause" && s.status === "preparing") toStopping(s, fx, ev, { outcome: "paused", endCode: "paused" }); // no tool boundary to wait for
+}
+
+const LIMITS = {
+  ceiling: { outcome: "timed_out", endCode: "time-limit" },
+  stall: { outcome: "timed_out", endCode: "stalled" },
+  tokens: { outcome: "stopped", endCode: "token-limit" },
+  usd: { outcome: "stopped", endCode: "usd-limit" },
+};
+const DEFAULT_CODE = { done: "completed", failed: "agent-failed", blocked: "question" };
+/** What each status owes after the daemon restarted while the engine kept running. */
+const RESUME_STEP = { preparing: "prepare", launching: "launch", running: "observe", pausing: "pauseAtBoundary", stopping: "abort", finishing: "finish" };
+
+function engineLost(s, fx, ev) {
+  if (s.status === "launching" || s.status === "running") toFinishing(s, fx, ev, { outcome: "failed", endCode: "engine-lost", endReason: "cut off" });
+  else if (s.status === "stopping" || s.status === "pausing") toFinishing(s, fx, ev, s.pending);
+  // accepted, preparing: the engine had no part in it yet; finishing and later: it is no longer needed
 }
 
 function onCmd(s, fx, ev) {
@@ -175,40 +211,35 @@ function onCmd(s, fx, ev) {
       stateFrame(s, fx, ev);
       return;
     case "outcome":
-      // opencode finished (or preparation/launch failed) on its own.
+      // The turn ended and nothing it started still runs (or preparation / launch failed): the daemon decided the task is over.
       if (s.status !== "preparing" && s.status !== "launching" && s.status !== "running") return;
-      toFinishing(s, fx, ev, { outcome: ev.outcome, endReason: ev.endReason ?? null, resultText: ev.resultText ?? "" });
+      toFinishing(s, fx, ev, { outcome: ev.outcome, endCode: ev.endCode ?? DEFAULT_CODE[ev.outcome], endReason: ev.endReason ?? null, resultText: ev.resultText ?? "" });
       return;
-    case "limit": {
+    case "limit":
       if (s.status !== "preparing" && s.status !== "launching" && s.status !== "running") return;
-      const timeBound = ev.which === "ceiling" || ev.which === "stall";
-      fx.push({ run: { step: "abort", ...ids(s) } });
-      toFinishing(s, fx, ev, {
-        outcome: timeBound ? "timed_out" : "stopped",
-        endReason: `limit:${ev.which}`,
-        resultText: ev.resultText ?? "",
-      });
+      toStopping(s, fx, ev, { ...LIMITS[ev.which], endReason: `limit:${ev.which}` });
       return;
-    }
     case "aborted":
-      if (s.status !== "stopping") return;
-      toFinishing(s, fx, ev, { outcome: "stopped", endReason: "stopped", resultText: ev.resultText ?? "" });
-      return;
     case "boundary":
-      if (s.status !== "pausing") return;
-      toFinishing(s, fx, ev, { outcome: "paused", endReason: "paused", resultText: ev.resultText ?? "" });
+      if (s.status !== (ev.name === "aborted" ? "stopping" : "pausing")) return;
+      toFinishing(s, fx, ev, { ...s.pending, resultText: ev.resultText ?? "", ...(ev.stoppedCommands ? { stoppedCommands: ev.stoppedCommands } : {}) });
       return;
     case "opencodeLost":
-      if (!ACTIVE.includes(s.status)) return;
-      toFinishing(s, fx, ev, { outcome: "failed", endReason: "cut off", resultText: "" });
+      engineLost(s, fx, ev);
+      return;
+    case "recover":
+      if (ev.engine === "lost") engineLost(s, fx, ev);
+      if (s.status === "retained") setTimer(s, fx, "gc", JOB_RETAIN_MS);
+      // (a lost engine moved a running job to finishing, which already asked for its step)
+      if (RESUME_STEP[s.status] && !fx.some((e) => e.run)) fx.push({ run: { step: RESUME_STEP[s.status], ...ids(s) } });
       return;
     case "finished":
       if (s.status !== "finishing") return;
       report(s, fx, ev, {
-        outcome: s.pending.outcome,
-        endReason: s.pending.endReason,
+        ...s.pending,
         resultText: ev.resultText ?? s.pending.resultText,
         git: ev.git,
+        complete: ev.complete,
       });
       return;
     case "journaled":
@@ -229,7 +260,10 @@ function onTimer(s, fx, ev) {
   if (!s.timers.includes(ev.name)) return;
   s.timers = s.timers.filter((t) => t !== ev.name);
   if (ev.name === "start" && s.status === "accepted") discard(s, fx, "no start after welcome");
-  else if (ev.name === "gc" && s.status === "retained") s.status = "gone";
+  else if (ev.name === "gc" && s.status === "retained") {
+    s.status = "gone";
+    s.result = null;
+  }
 }
 
 /** @param {ReturnType<typeof initialJob>} state */

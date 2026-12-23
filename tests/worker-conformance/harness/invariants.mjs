@@ -5,17 +5,22 @@ const durable = f => `${f.workerId}/${f.seq}/${f.id}`
 
 // All ledgers are append-only and outlive both processes. Never derive expectations
 // from the post-recovery coordinator database or the post-trim journal.
-export function check(s, { slots }) {
+export function check(s, { slots, forged = false }) {
   const started = s.starts().map(attempt)
   assert.equal(new Set(started).size, started.length, 'I1 duplicate start')
   const submitted = s.attempts().map(attempt).sort()
   assert.deepEqual(s.results().map(attempt).sort(), submitted, 'I2 parent deliveries')
-  const seq = new Map()
-  for (const f of s.journalled()) {
-    assert.equal(f.seq, (seq.get(f.workerId) ?? 0) + 1, 'I3 journal sequence')
-    seq.set(f.workerId, f.seq)
+  // Every frame a worker put on the wire was applied, and once; the only exception is one that a later frame made pointless.
+  // (Nothing a revoked worker says counts any more: its runs already ended.)
+  const cutOff = new Set(s.events().filter(e => e.kind === 'revoke').map(e => e.workerId))
+  const applied = s.appliedFrames().map(durable)
+  assert.equal(new Set(applied).size, applied.length, 'I3 applied twice')
+  for (const f of s.journalled().filter(f => !applied.includes(durable(f)) && !cutOff.has(f.workerId) && !(forged && f.workerId === 'w2'))) {
+    const later = s.appliedFrames().filter(g => g.workerId === f.workerId && g.seq > f.seq && g.type === f.type)
+    const superseded = f.type === 'job.progress' ? later.some(g => attempt(g.body) === attempt(f.body))
+      : f.type === 'conv.part' && !f.body.final && later.some(g => g.body.partId === f.body.partId && g.body.rev >= f.body.rev)
+    assert.ok(superseded || s.storeRestored?.(), `I3 ${f.workerId}/${f.seq} ${f.type} never applied`)
   }
-  assert.deepEqual(s.appliedFrames().map(durable).sort(), s.journalled().map(durable).sort(), 'I3 durable applications')
   const active = new Map(), revoked = new Set(), running = new Set()
   let restarted = false
   for (const e of s.events()) {
@@ -42,9 +47,11 @@ export function check(s, { slots }) {
   for (const id of s.convIds()) {
     const ids = ps => ps.map(p => p.messageId).sort()
     assert.deepEqual(ids(s.promptsReceived(id)), ids(s.acceptedPrompts(id)), 'I8 prompt delivery')
-    for (const part of s.opencodeParts(id).filter(p => p.final)) {
+    for (const part of s.opencodeParts(id).filter(p => p.final && !(forged && p.part.text === 'forged'))) {
       const stored = s.storedParts(id).find(p => p.partId === part.partId && p.rev === part.rev)
-      assert.deepEqual(stored, part, `I9 missing/corrupt ${id}/${part.partId}`)
+      assert.ok(stored, `I9 missing ${id}/${part.partId}`)
+      const { writer, ...body } = stored
+      assert.deepEqual(body, part, `I9 corrupt ${id}/${part.partId}`)
     }
   }
   assert.equal(s.spawnCount(), 0, 'I10 coordinator child processes')

@@ -274,7 +274,7 @@ export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, reserveBy
     if (toAck > seq) throw new RangeError(`journal: ack ${toAck} is beyond the last seq ${seq}`);
     ack = toAck;
     frames = frames.filter((e) => e.frame.seq > ack);
-    return freeSegments();
+    return freeSegments(size() > (capBytes - reserveBytes) / 2); // normally the open segment stays; when room is short it goes too
   }
 
   /** The i-th pending frame as it goes on the wire. */
@@ -302,6 +302,8 @@ export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, reserveBy
     /** Forget everything up to `ack`; resolves to the number of segments deleted. */
     trim: (toAck) => serial(() => doTrim(toAck)),
     sizeBytes: size,
+    /** Bytes a conversation frame may still take. */
+    room: () => capBytes - reserveBytes - size(),
     compact: () => serial(doCompact),
     lastSeq: () => seq,
     ackedSeq: () => ack,

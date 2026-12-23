@@ -9,6 +9,9 @@
 //   terminal ─late result→ storeLate only
 //   queued ─wake→ waking ─offer→ offered | ─5 min→ queued
 //
+// `state.holders` remembers which worker each epoch was offered to. A frame counts only from the holder of its epoch: a worker can never
+// report on, end or even disturb a task it was not given (R1 D6).
+//
 // Pure: state in, event in, { state, effects } out. State is JSON-serialisable.
 //
 // `state.epoch` is the epoch the NEXT or CURRENT offer uses. Leaving `offered` for `queued`
@@ -30,7 +33,8 @@ export function initialRun({ jobId, attempt }) {
     workerId: null,
     params: null,
     cancelRequested: null,
-    usageSeqs: [],
+    holders: {},
+    usageSeq: 0, // highest usage booked: frames arrive in order, so everything up to it is booked
     timers: [],
     unreachable: false,
     lastActivityAt: null,
@@ -63,8 +67,8 @@ function cancelFrame(s, epoch, mode, reason) {
 }
 
 function bookUsage(s, fx, b) {
-  if (s.usageSeqs.includes(b.usageSeq)) return;
-  s.usageSeqs.push(b.usageSeq);
+  if (b.usageSeq <= s.usageSeq) return;
+  s.usageSeq = b.usageSeq;
   fx.push({
     bookUsage: {
       jobId: s.jobId,
@@ -80,7 +84,7 @@ function bookUsage(s, fx, b) {
 }
 
 /** Move to terminal and deliver the one result of this attempt. */
-function finish(s, fx, { outcome, endReason = null, resultText = "", git = null, at: when = null, synthetic = false }) {
+function finish(s, fx, { outcome, endCode, endReason = null, resultText = "", git = null, at: when = null, synthetic = false, complete = !synthetic, stoppedCommands = [] }) {
   clearAllTimers(s, fx);
   s.status = "terminal";
   s.outcome = outcome;
@@ -94,11 +98,14 @@ function finish(s, fx, { outcome, endReason = null, resultText = "", git = null,
       epoch: s.epoch,
       workerId: s.workerId,
       outcome,
+      endCode,
       endReason,
       resultText,
       git,
       at: when,
-      synthetic,
+      synthetic, // made by the coordinator: the worker never said how it ended
+      complete,
+      stoppedCommands,
     },
   });
 }
@@ -125,6 +132,11 @@ function onFrame(s, fx, ev) {
     return;
   }
 
+  if (!ev.workerId || s.holders[b.epoch] !== ev.workerId) {
+    fx.push(log("error", `run ${s.jobId}#${s.attempt}: ${f.type} for epoch ${b.epoch} from ${ev.workerId}, which never held it`));
+    return;
+  }
+
   // A result after the attempt ended is kept as a late report and never delivered.
   if (f.type === "job.result" && s.status === "terminal") {
     s.lateReports += 1;
@@ -135,14 +147,6 @@ function onFrame(s, fx, ev) {
   if (b.epoch < s.epoch) {
     fx.push(cancelFrame(s, b.epoch, "stop", "stale epoch"));
     fx.push(log("info", `run ${s.jobId}#${s.attempt}: ignored ${f.type} for stale epoch ${b.epoch} (current ${s.epoch})`));
-    return;
-  }
-  if (b.epoch > s.epoch) {
-    fx.push(log("error", `run ${s.jobId}#${s.attempt}: ${f.type} for epoch ${b.epoch} from the future (current ${s.epoch})`));
-    return;
-  }
-  if (ev.workerId && s.workerId && ev.workerId !== s.workerId) {
-    fx.push(log("error", `run ${s.jobId}#${s.attempt}: ${f.type} for epoch ${b.epoch} from ${ev.workerId}, offered to ${s.workerId}`));
     return;
   }
 
@@ -179,13 +183,14 @@ function onFrame(s, fx, ev) {
           if (s.lastProgressAt === null || b.at >= s.lastProgressAt) {
             s.lastProgressAt = b.at;
             s.lastActivityAt = Math.max(s.lastActivityAt ?? 0, b.lastActivityAt);
+            fx.push({ progress: b });
           }
           return;
         case "job.usage":
           bookUsage(s, fx, b);
           return;
         case "job.result":
-          finish(s, fx, { outcome: b.outcome, endReason: b.endReason ?? null, resultText: b.resultText, git: b.git, at: b.at });
+          finish(s, fx, { outcome: b.outcome, endCode: b.endCode, endReason: b.endReason ?? null, resultText: b.resultText, git: b.git, at: b.at, complete: b.complete ?? true, stoppedCommands: b.stoppedCommands ?? [] });
           return;
       }
   }
@@ -204,6 +209,7 @@ function onCmd(s, fx, ev) {
       clearTimer(s, fx, "wake");
       s.status = "offered";
       s.workerId = ev.workerId;
+      s.holders = { ...s.holders, [s.epoch]: ev.workerId };
       s.params = ev.params;
       fx.push({ send: draft("offer", { ...idsOf(s), params: ev.params }) });
       setTimer(s, fx, "offer", TIMERS.offerTimeoutMs);
@@ -214,10 +220,10 @@ function onCmd(s, fx, ev) {
       const outcome = mode === "stop" ? "stopped" : "paused";
       if (s.status === "terminal") return;
       if (s.status === "queued" || s.status === "waking") {
-        finish(s, fx, { outcome, endReason: `${mode} before start`, at: at(ev), synthetic: true });
+        finish(s, fx, { outcome, endCode: "cancelled-before-start", endReason: `${mode} before start`, at: at(ev), synthetic: true });
       } else if (s.status === "offered") {
         fx.push({ send: draft("withdraw", idsOf(s)) });
-        finish(s, fx, { outcome, endReason: `${mode} before start`, at: at(ev), synthetic: true });
+        finish(s, fx, { outcome, endCode: "cancelled-before-start", endReason: `${mode} before start`, at: at(ev), synthetic: true });
       } else if (s.cancelRequested !== "stop" && s.cancelRequested !== mode) {
         s.cancelRequested = mode;
         fx.push(cancelFrame(s, s.epoch, mode, "requested"));
@@ -230,16 +236,25 @@ function onCmd(s, fx, ev) {
         backToQueued(s, fx, { withdraw: false });
       } else if (s.status === "assigned" || s.status === "running") {
         if (ev.name === "workerGone") {
-          finish(s, fx, { outcome: "failed", endReason: `worker ${ev.reason ?? "lost"}`, at: at(ev), synthetic: true });
+          // A stop or pause the user asked for is what they get, also when the machine went before it could answer.
+          const asked = { stop: "stopped", pause: "paused" }[s.cancelRequested];
+          finish(s, fx, { outcome: asked ?? "failed", endCode: ev.reason === "revoked" ? "worker-revoked" : "machine-lost", endReason: `worker ${ev.reason ?? "lost"}`, at: at(ev), synthetic: true });
         } else {
           s.unreachable = true;
-          setTimer(s, fx, "unreachable", (ev.remainingCeilingMs ?? 0) + UNREACHABLE_GRACE_MS);
+          s.unreachableMs = (ev.remainingCeilingMs ?? 0) + UNREACHABLE_GRACE_MS;
+          setTimer(s, fx, "unreachable", s.unreachableMs);
         }
       }
       return;
     case "workerReachable":
       s.unreachable = false;
       clearTimer(s, fx, "unreachable");
+      return;
+    case "restore":
+      // The coordinator restarted: timers lived in memory. Each starts over in full, so a restart can only make it more patient.
+      for (const name of s.timers) {
+        fx.push({ setTimer: { name, ms: name === "offer" ? TIMERS.offerTimeoutMs : name === "wake" ? WAKE_TIMEOUT_MS : (s.unreachableMs ?? UNREACHABLE_GRACE_MS) } });
+      }
       return;
     case "resync":
       // The worker said hello and got its welcome: re-send commands from desired state.
@@ -253,7 +268,7 @@ function onCmd(s, fx, ev) {
       // `reported` is what the worker's hello.runs said about this run, or null.
       if (ev.reported) return;
       if (s.status === "running") {
-        finish(s, fx, { outcome: "failed", endReason: "job lost on worker", at: at(ev), synthetic: true });
+        finish(s, fx, { outcome: "failed", endCode: "worker-forgot", endReason: "job lost on worker", at: at(ev), synthetic: true });
       } else if (s.status === "assigned") {
         // Never reached running and the worker has no record of it: safe to offer again.
         clearAllTimers(s, fx);
@@ -278,7 +293,7 @@ function onTimer(s, fx, ev) {
     s.workerId = null;
     fx.push(log("warn", `run ${s.jobId}#${s.attempt}: worker did not come up in time, back to queued`));
   } else if (ev.name === "unreachable" && (s.status === "assigned" || s.status === "running")) {
-    finish(s, fx, { outcome: "failed", endReason: "machine unreachable", at: at(ev), synthetic: true });
+    finish(s, fx, { outcome: "failed", endCode: "machine-lost", endReason: "machine unreachable", at: at(ev), synthetic: true });
   }
 }
 
@@ -287,7 +302,7 @@ function onTimer(s, fx, ev) {
  * @param {{kind:"frame",frame:any,workerId?:string,now?:number}|{kind:"timer",name:string,now?:number}|{kind:"cmd",name:string,[k:string]:any}|{kind:"tick",now:number}} event
  */
 export function reduceRun(state, event) {
-  const s = { ...state, timers: [...state.timers], usageSeqs: [...state.usageSeqs] };
+  const s = { ...state, timers: [...state.timers] };
   const fx = [];
   switch (event.kind) {
     case "frame":
@@ -311,13 +326,16 @@ export function reduceRun(state, event) {
  * What `welcome.reconcile` should say about one run the worker listed in `hello.runs`.
  * @param {ReturnType<typeof initialRun>} run
  * @param {{epoch:number,state:string}} reported
- * @returns {"continue"|"start"|"cancel"|"withdraw"}
+ * "report": it ended and forgot nothing, but this store never got the result (it was restored from an older copy, or lost its last
+ * writes in a power cut): the worker sends the result again.
+ * @returns {"continue"|"start"|"cancel"|"withdraw"|"report"}
  */
 export function reconcileAction(run, reported) {
   const pendingResult = reported.state === "reported" || reported.state === "retained";
   if (run.status === "terminal") return pendingResult ? "continue" : "cancel";
   if (reported.epoch < run.epoch) return pendingResult ? "continue" : reported.state === "accepted" ? "withdraw" : "cancel";
   if (reported.epoch > run.epoch) return "cancel";
+  if (reported.state === "retained") return "report";
   if (run.status === "assigned" && reported.state === "accepted") return "start";
   if (run.status === "offered" || run.status === "assigned" || run.status === "running") return "continue";
   return "cancel";

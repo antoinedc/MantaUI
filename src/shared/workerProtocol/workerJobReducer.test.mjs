@@ -62,18 +62,20 @@ test("running ─outcome→ finishing(push, last parts) ─finished→ reported 
   assert.deepEqual(only(r.effects, "run"), [{ step: "finish", ...K }]);
   r = step(r.state, cmd("finished", { git: GIT }));
   assert.equal(r.state.status, "reported");
-  assert.deepEqual(r.effects, [{ send: { v: 1, type: "job.result", body: { ...K, outcome: "done", resultText: "all green", git: GIT, at: 100 } } }]);
+  assert.deepEqual(r.effects, [{ send: { v: 1, type: "job.result", body: { ...K, outcome: "done", endCode: "completed", resultText: "all green", git: GIT, at: 100 } } }]);
   assert.equal(holdsSlot(r.state), false, "the slot is free once the result is reported");
 });
 
-test("running ─limit→ finishing: ceiling and stall are timed_out; budget limits are stopped", () => {
-  for (const [which, outcome] of [["ceiling", "timed_out"], ["stall", "timed_out"], ["tokens", "stopped"], ["usd", "stopped"]]) {
-    const r = step(to.running().state, cmd("limit", { which }));
+test("running ─limit→ stopping (abort first) → finishing: time limits are timed_out, budgets stopped", () => {
+  for (const [which, outcome, endCode] of [["ceiling", "timed_out", "time-limit"], ["stall", "timed_out", "stalled"], ["tokens", "stopped", "token-limit"], ["usd", "stopped", "usd-limit"]]) {
+    let r = step(to.running().state, cmd("limit", { which }));
+    assert.equal(r.state.status, "stopping");
+    assert.deepEqual(only(r.effects, "run").map((x) => x.step), ["abort"], "nothing is delivered while the engine still writes");
+    assert.equal(step(r.state, fr("job.cancel", { ...K, mode: "stop" })).effects.length, 0);
+    r = step(r.state, cmd("aborted", { stoppedCommands: [{ id: "s", command: "npm test", startedAt: 1 }] }));
     assert.equal(r.state.status, "finishing");
-    assert.deepEqual(only(r.effects, "run").map((x) => x.step), ["abort", "finish"]);
-    const f = step(r.state, cmd("finished", { git: GIT }));
-    assert.equal(sends(f.effects)[0].body.outcome, outcome);
-    assert.equal(sends(f.effects)[0].body.endReason, `limit:${which}`);
+    const f = sends(step(r.state, cmd("finished", { git: GIT })).effects)[0].body;
+    assert.deepEqual([f.outcome, f.endCode, f.stoppedCommands.length], [outcome, endCode, 1]);
   }
 });
 
@@ -117,22 +119,38 @@ test("job.cancel before start: reports stopped/paused at once with an empty git 
     const r = step(initialJob(K), fr("job.cancel", { ...K, mode }));
     assert.equal(r.state.status, "reported");
     assert.deepEqual(sends(r.effects)[0].body, {
-      ...K, outcome, endReason: "cancelled before start", resultText: "", git: { branch: null, baseSha: null, headSha: null, pushed: false, commits: 0 }, at: 100,
+      ...K, outcome, endCode: "cancelled-before-start", resultText: "", git: { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 }, at: 100,
     });
   }
 });
 
-test("opencode restarted mid-run → finishing(failed 'cut off')", () => {
-  for (const mk of [to.preparing, to.launching, to.running]) {
-    let r = step(mk().state, cmd("opencodeLost"));
-    assert.equal(r.state.status, "finishing");
-    r = step(r.state, cmd("finished", { git: GIT }));
-    assert.equal(sends(r.effects)[0].body.outcome, "failed");
-    assert.equal(sends(r.effects)[0].body.endReason, "cut off");
-  }
+test("the engine died: a running task is cut off; one being stopped or paused ends as asked; before launch it doesn't matter", () => {
+  const end = (state) => sends(step(step(state, cmd("opencodeLost")).state, cmd("finished", { git: GIT })).effects)[0]?.body;
+  for (const mk of [to.launching, to.running]) assert.deepEqual([end(mk().state).outcome, end(mk().state).endCode], ["failed", "engine-lost"]);
+  assert.equal(end(step(to.running().state, fr("job.cancel", { ...K, mode: "stop" })).state).outcome, "stopped");
+  assert.equal(end(step(to.running().state, fr("job.cancel", { ...K, mode: "pause" })).state).outcome, "paused");
+  assert.equal(step(to.preparing().state, cmd("opencodeLost")).state.status, "preparing");
+  assert.equal(step(initialJob(K), cmd("opencodeLost")).state.status, "accepted");
+});
+
+test("recover: every state asks again for the step it owes; with the engine lost a running task ends", () => {
+  const steps = (state, engine) => only(step(state, cmd("recover", { engine })).effects, "run").map((x) => x.step);
   const stopping = step(to.running().state, fr("job.cancel", { ...K, mode: "stop" })).state;
-  assert.equal(step(stopping, cmd("opencodeLost")).state.status, "finishing");
-  assert.equal(step(initialJob(K), cmd("opencodeLost")).state.status, "accepted", "an accepted job has no opencode to lose");
+  const pausing = step(to.running().state, fr("job.cancel", { ...K, mode: "pause" })).state;
+  const finishing = step(to.running().state, cmd("outcome", { outcome: "done" })).state;
+  assert.deepEqual([to.preparing().state, to.launching().state, to.running().state, stopping, pausing, finishing].map((x) => steps(x, "alive")[0]), ["prepare", "launch", "observe", "abort", "pauseAtBoundary", "finish"]);
+  assert.deepEqual([to.preparing().state, to.launching().state, to.running().state, stopping, pausing, finishing].map((x) => steps(x, "lost")), [["prepare"], ["finish"], ["finish"], ["finish"], ["finish"], ["finish"]]);
+  assert.deepEqual(steps(initialJob(K), "lost"), []);
+});
+
+test("report: a worker that kept its ended task sends the result again", () => {
+  let r = drive(fr("start"), cmd("prepared"), cmd("launched"), cmd("outcome", { outcome: "done", resultText: "x" }), cmd("finished", { git: GIT }));
+  const first = sends(r.effects)[0];
+  r = step(step(r.state, cmd("journaled", { frameType: "job.result", seq: 12 })).state, cmd("ack", { ack: 12 }));
+  assert.equal(r.state.status, "retained");
+  r = step(r.state, fr("welcome", { reconcile: [{ ...K, action: "report" }] }));
+  assert.equal(r.state.status, "reported");
+  assert.deepEqual(sends(r.effects), [first]);
 });
 
 test("reported ─ack→ retained ─GC→ gone", () => {

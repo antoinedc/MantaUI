@@ -5,11 +5,17 @@
 //
 // I8: a prompt the coordinator accepted stays `pending` until the worker reports its message
 // (a `conv.part` carrying that messageId), and is re-sent, in order after `conv.open`, on every
-// `resync` (= after every welcome). The worker side (`reduceWorkerConv`) delivers a messageId to
+// `resync` (= after every welcome).
+// `holders` are the workers that ever had the conversation: a former one may still deliver the parts it owes (they are history), but only
+// the present one changes its state (R1 D6). A prompt that was with a worker when it was lost may have run there: `rehome` sends it again,
+// so the caller tells the new session that its last step's outcome is unknown.
+// The worker side (`reduceWorkerConv`) delivers a messageId to
 // opencode at most once. Both sides are pure; frames are drafts.
 
 import { draft } from "./frames.mjs";
 
+const KEEP = 50;
+const WORKER_KEEP = 500; // far more than a coordinator can have un-reported after a welcome
 const log = (level, msg) => ({ log: { level, msg } });
 const attached = (s) => s.status === "open" || s.status === "busy";
 
@@ -17,7 +23,8 @@ const attached = (s) => s.status === "open" || s.status === "busy";
  * @param {{convId:string, sessionId:string, projectId:string, workdir:object, agent:string, model:any, ruleset:any, env?:object, workerId:string}} p
  */
 export function initialConv({ workerId, ...open }) {
-  return { convId: open.convId, status: "open", workerId, open, prompts: [], asks: [], needsRehome: false };
+  // Without a worker yet (a task still queued) it is `detached`: prompts wait, and the first `rehome` places it.
+  return { convId: open.convId, status: workerId ? "open" : "detached", workerId: workerId ?? null, holders: workerId ? [workerId] : [], open, prompts: [], asks: [], needsRehome: false };
 }
 
 function openFrame(s) {
@@ -65,6 +72,7 @@ function onCmd(s, fx, ev) {
       if (s.status !== "detached") return void fx.push(log("warn", `conv ${s.convId}: rehome while ${s.status}`));
       s.status = "open";
       s.workerId = ev.workerId;
+      if (!s.holders.includes(ev.workerId)) s.holders = [...s.holders, ev.workerId];
       s.needsRehome = false;
       if (ev.sessionId) s.open = { ...s.open, sessionId: ev.sessionId };
       fx.push(openFrame(s));
@@ -80,7 +88,8 @@ function onFrame(s, fx, ev) {
   const f = ev.frame;
   const b = f.body ?? {};
   if (b.convId !== s.convId) return;
-  if (s.status === "detached") return; // stale traffic from the lost worker is not applied here
+  if (!s.holders.includes(ev.workerId)) return void fx.push(log("error", `conv ${s.convId}: ${f.type} from ${ev.workerId}, which never held it`));
+  if (s.status === "detached" || ev.workerId !== s.workerId) return; // a former holder's traffic: stored by the caller, no longer news
   switch (f.type) {
     case "conv.status":
       if (b.state === "busy" || b.state === "retry") s.status = "busy";
@@ -92,6 +101,8 @@ function onFrame(s, fx, ev) {
     case "conv.part": {
       const p = s.prompts.find((x) => x.messageId === b.messageId);
       if (p) p.reported = true;
+      // what is reported is in the store for good; the list only has to outlive a client that sends the same prompt twice
+      while (s.prompts.length > KEEP && s.prompts[0].reported) s.prompts.shift();
       return;
     }
     case "conv.ask":
@@ -114,44 +125,73 @@ export function reduceConv(state, event) {
 // ---- worker side ----------------------------------------------------------------------------
 
 export function initialWorkerConv({ convId }) {
-  return { convId, opened: false, seenPrompts: [], seenAnswers: [] };
+  return { convId, open: null, prompts: [], answers: [] };
 }
 
 /**
- * Worker side of one conversation. Effects `{ toOpencode: { op, ... } }` are what the daemon
- * must perform; each messageId / askId produces one at most once, however often it is re-sent.
+ * Worker side of one conversation. Effects `{ toOpencode: { op, … } }` are what the daemon must perform.
+ *
+ * Exactly once (I8), also through a crash: the state (`sent: false`) is stored before the effect is performed, `delivered` marks it
+ * after the engine took it, and `recover` performs again whatever was stored but not marked. The engine drops a message id it already
+ * has, so performing twice delivers once; a crash can't lose it because it was stored first.
  */
 export function reduceWorkerConv(state, event) {
-  const s = { ...state, seenPrompts: [...state.seenPrompts], seenAnswers: [...state.seenAnswers] };
+  const s = { ...state, prompts: state.prompts.map((p) => ({ ...p })), answers: state.answers.map((a) => ({ ...a })) };
   const fx = [];
-  if (event.kind !== "frame") return { state: s, effects: fx };
+  const out = { state: s, effects: fx };
+  const prompt = (p) => fx.push({ toOpencode: { op: "prompt", convId: s.convId, messageId: p.messageId, parts: p.parts } });
+  const answer = (a) => fx.push({ toOpencode: { op: "answer", convId: s.convId, askId: a.askId, answer: a.answer } });
+  const trim = (list) => {
+    while (list.length > WORKER_KEEP && list[0].sent) list.shift();
+  };
+  if (event.kind === "cmd") {
+    if (event.name === "delivered") {
+      const p = s.prompts.find((x) => x.messageId === event.messageId) ?? s.answers.find((x) => x.askId === event.askId);
+      if (p) {
+        p.sent = true;
+        delete p.parts;
+        delete p.answer;
+      }
+    } else if (event.name === "recover") {
+      if (s.open) fx.push({ toOpencode: { op: "open", ...s.open } });
+      s.prompts.filter((p) => !p.sent).forEach(prompt);
+      s.answers.filter((a) => !a.sent).forEach(answer);
+    } else fx.push(log("warn", `conv ${s.convId}: unknown cmd ${event.name}`));
+    return out;
+  }
+  if (event.kind !== "frame") return out;
   const f = event.frame;
   const b = f.body ?? {};
-  if (b.convId !== s.convId) return { state: s, effects: fx };
+  if (b.convId !== s.convId) return out;
   switch (f.type) {
     case "conv.open":
-      if (!s.opened) {
-        s.opened = true;
+      if (!s.open) {
+        s.open = b;
         fx.push({ toOpencode: { op: "open", ...b } });
       }
       break;
     case "conv.prompt":
-      if (!s.opened) fx.push(log("warn", `conv ${s.convId}: prompt ${b.messageId} before conv.open, ignored (coordinator re-sends after welcome)`));
-      else if (!s.seenPrompts.includes(b.messageId)) {
-        s.seenPrompts.push(b.messageId);
-        fx.push({ toOpencode: { op: "prompt", convId: s.convId, messageId: b.messageId, parts: b.parts } });
+      if (!s.open) fx.push(log("warn", `conv ${s.convId}: prompt ${b.messageId} before conv.open, ignored (coordinator re-sends after welcome)`));
+      else if (!s.prompts.some((p) => p.messageId === b.messageId)) {
+        s.prompts.push({ messageId: b.messageId, parts: b.parts, sent: false });
+        prompt(s.prompts.at(-1));
+        trim(s.prompts);
       }
       break;
     case "conv.answer":
-      if (s.opened && !s.seenAnswers.includes(b.askId)) {
-        s.seenAnswers.push(b.askId);
-        fx.push({ toOpencode: { op: "answer", convId: s.convId, askId: b.askId, answer: b.answer } });
+      if (s.open && !s.answers.some((a) => a.askId === b.askId)) {
+        s.answers.push({ askId: b.askId, answer: b.answer, sent: false });
+        answer(s.answers.at(-1));
+        trim(s.answers);
       }
       break;
     case "conv.abort":
-      if (s.opened) fx.push({ toOpencode: { op: "abort", convId: s.convId } });
+      if (s.open) fx.push({ toOpencode: { op: "abort", convId: s.convId } });
+      break;
+    case "conv.resync":
+      if (s.open) fx.push({ toOpencode: { op: "resync", convId: s.convId } });
       break;
     default:
   }
-  return { state: s, effects: fx };
+  return out;
 }

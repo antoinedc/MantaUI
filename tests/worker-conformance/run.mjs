@@ -9,6 +9,7 @@ import './scenarios/services.test.mjs'
 const { values } = parseArgs({ options: {
   adapter: { type: 'string', default: 'reducers' }, seeds: { type: 'string', default: '50' },
   only: { type: 'string' }, list: { type: 'boolean' },
+  bail: { type: 'boolean' }, // the first failing seed of a scenario is enough (mutations.mjs)
 } })
 const count = Number(values.seeds)
 if (!Number.isSafeInteger(count) || count < 1 || !/^[a-z0-9-]+$/.test(values.adapter)) throw Error('invalid adapter or seeds')
@@ -27,6 +28,7 @@ for (const spec of selected) {
     catch (error) {
       if (!failed++) console.error(error.message)
       process.exitCode = 1
+      if (values.bail) break
     }
   }
   console.log(`${spec.name}: ${count - failed} passed / ${failed} failed`)

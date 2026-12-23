@@ -13,8 +13,8 @@ const APPENDIX_A = [
   "hello", "welcome", "refuse", "ping", "pong", "claim", "offer", "accept", "decline", "start", "withdraw",
   "job.state", "job.progress", "job.usage", "job.result", "job.cancel", "job.limits",
   "conv.open", "conv.prompt", "conv.abort", "conv.answer", "conv.status", "conv.part", "conv.ask",
-  "watch", "unwatch", "conv.delta", "exec", "fs.read", "fs.list", "fs.grep",
-  "pty.open", "pty.in", "pty.resize", "pty.close", "pty.out", "pty.attach", "worker.idle", "prepare", "revoke",
+  "watch", "unwatch", "conv.event", "conv.resync", "ack", "tool.call", "exec", "fs.read", "fs.list", "fs.grep",
+  "pty.open", "pty.in", "pty.resize", "pty.close", "pty.out", "pty.attach", "worker.idle", "revoke",
 ];
 
 test("the table has exactly the frame types of Appendix A, with the documented flags", () => {
@@ -22,9 +22,9 @@ test("the table has exactly the frame types of Appendix A, with the documented f
   const durable = Object.entries(FRAME_TYPES).filter(([, t]) => t.durable).map(([k]) => k).sort();
   assert.deepEqual(durable, ["accept", "conv.ask", "conv.part", "conv.status", "decline", "job.progress", "job.result", "job.state", "job.usage", "worker.idle"]);
   const ephemeral = Object.entries(FRAME_TYPES).filter(([, t]) => t.ephemeral).map(([k]) => k).sort();
-  assert.deepEqual(ephemeral, ["conv.delta", "pty.out"]);
+  assert.deepEqual(ephemeral, ["conv.event", "pty.out"]);
   const rpc = Object.entries(FRAME_TYPES).filter(([, t]) => t.rpc).map(([k]) => k).sort();
-  assert.deepEqual(rpc, ["exec", "fs.grep", "fs.list", "fs.read", "prepare", "pty.attach", "pty.open"]);
+  assert.deepEqual(rpc, ["exec", "fs.grep", "fs.list", "fs.read", "pty.attach", "pty.open", "tool.call"]);
   assert.equal(FRAME_TYPES.hello.dir, "W2C");
   assert.equal(FRAME_TYPES.welcome.dir, "C2W");
   assert.equal(FRAME_TYPES.ping.dir, "both");
@@ -72,9 +72,9 @@ test("a null in a required field counts as missing, except where null is meaning
   f.body.state = null;
   assert.equal(validate(f).ok, false);
   const r = clone(valid["job.result"]);
-  r.body.git = { branch: null, baseSha: null, headSha: null, pushed: false, commits: 0 }; // attempt that never produced a branch
+  r.body.git = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 }; // attempt that never produced a branch
   assert.equal(validate(r).ok, true);
-  delete r.body.git.pushed;
+  delete r.body.git.delivered;
   assert.equal(validate(r).ok, false);
 });
 
@@ -106,6 +106,7 @@ test("envelope: v, type, id, body, seq on D-frames, ack when required", () => {
     [(x) => delete x.seq, "seq on a D-frame"],
     [(x) => (x.seq = 0), "seq 0"],
     [(x) => (x.seq = 1.5), "seq fraction"],
+    [(x) => (x.prev = x.seq), "prev not before seq"],
   ]) {
     const g = clone(f);
     mut(g);
@@ -154,6 +155,10 @@ test("all kinds and both credModes are valid here; refusing them is the gateway'
 test("enum and limit checks", () => {
   const cases = [
     ["job.result", (b) => (b.outcome = "exploded")],
+    ["job.result", (b) => (b.endCode = "because")],
+    ["tool.call", (b) => (b.method = "PATCH")],
+    ["job.limits", (b) => (b.limits.ceilingMs = "long")],
+    ["conv.open", (b) => (b.workdir = { localPath: "/w" })],
     ["job.state", (b) => (b.state = "queued")],
     ["welcome", (b) => (b.reconcile[0].action = "restart")],
     ["refuse", (b) => (b.reason = "because")],
@@ -181,8 +186,10 @@ test("RPC responses carry `re` and a documented result, or an error", () => {
       assert.equal(validate(g).ok, false, `${type} response needs ${field}`);
     }
     const err = clone(f);
-    err.body = { error: "path escapes the workdir" };
+    err.body = { error: "denied", message: "path escapes the workdir" };
     assert.equal(validate(err).ok, true, `${type} error response`);
+    err.body = { error: "something went wrong" };
+    assert.equal(validate(err).ok, false, `${type}: an error is one of the typed answers`);
   }
   const killed = clone(responses.exec);
   killed.body.exitCode = null; // killed by a signal
@@ -190,15 +197,16 @@ test("RPC responses carry `re` and a documented result, or an error", () => {
 });
 
 test("size limit: encode throws FrameTooLarge over 1 MiB; decode refuses it with 4400", () => {
-  const big = clone(valid["conv.delta"]);
-  big.body.text = "x".repeat(MAX_FRAME_BYTES);
+  const big = clone(valid["conv.event"]);
+  big.body.event.text = "x".repeat(MAX_FRAME_BYTES);
   assert.throws(() => encode(big), FrameTooLarge);
   const r = decode(JSON.stringify(big));
   assert.equal(r.ok, false);
   assert.equal(r.close, 4400);
-  const edge = clone(valid["conv.delta"]);
-  const overhead = Buffer.byteLength(JSON.stringify(edge)) - edge.body.text.length;
-  edge.body.text = "y".repeat(MAX_FRAME_BYTES - overhead);
+  const edge = clone(valid["conv.event"]);
+  edge.body.event.text = "";
+  const overhead = Buffer.byteLength(JSON.stringify(edge));
+  edge.body.event.text = "y".repeat(MAX_FRAME_BYTES - overhead);
   assert.equal(Buffer.byteLength(encode(edge)), MAX_FRAME_BYTES);
   assert.equal(decode(encode(edge)).ok, true);
 });

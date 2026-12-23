@@ -1,324 +1,271 @@
+// The contract under test: the real coordinator core, worker cores and journal (src/shared/workerProtocol), a fake engine, a simulated
+// clock and the seeded faulty wire. The daemon and the server add only I/O to these cores, so what holds here holds for them until U14
+// runs the same scenarios on real processes.
+//
+// Everything `observations` return is recorded OUTSIDE both cores (on the wire, at the engine, at the parent), never read back from them.
 import assert from 'node:assert/strict'
 import { faultTransport } from '../harness/faultTransport.mjs'
 
-export const capabilities = { realProcesses: false, pty: false, exec: false, opencode: false, wake: false, separateContainer: false }
+export const capabilities = { realProcesses: false, pty: false, exec: false, opencode: true, wake: false, separateContainer: false, tools: true, provider: true, storeCopy: true }
 const unsupported = () => { throw Error('real worker required (U14)') }
-const cmd = (name, args) => ({ kind: 'cmd', name, ...args })
-const incoming = frame => ({ kind: 'frame', frame })
 const ids = ({ jobId, attempt, epoch }) => ({ jobId, attempt, epoch })
-const git = { branch: 'test', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), pushed: true, commits: 1 }
+const git = { branch: 'test', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), delivered: true, commits: 1 }
+const build = { min: '1.0.0', max: '1.0.0' }
+const LONG_TOOL_MS = 90000
 
-// Only load U1 when executing, so the catalogue is available before contract freeze.
+// Load the package only when executing: `--list` needs no protocol. MANTA_PROTOCOL_DIR: the mutation runner's broken copy.
 export async function create({ workers, slots, seed, capBytes }) {
-  const p = await import('../../../src/shared/workerProtocol/index.mjs')
-  const queue = [], trail = [], events = [], sent = [], journalled = [], applied = []
-  const gaps = [], duplicates = [], attempts = [], results = [], accepted = [], received = [], exported = []
-  const fleet = new Map(), runs = new Map(), chats = new Map(), store = new Map()
-  let now = 0, spawns = 0
+  const p = await import(process.env.MANTA_PROTOCOL_DIR ? `${process.env.MANTA_PROTOCOL_DIR}/index.mjs` : '../../../src/shared/workerProtocol/index.mjs')
+  const queue = [], trail = [], events = [], sent = [], journalled = [], applied = [], arrived = []
+  const gaps = [], duplicates = [], attempts = [], results = [], accepted = [], received = [], exported = [], effects = []
+  const fleet = new Map(), store = p.memStore(), targets = new Map(), last = new Map()
+  let now = 0, spawns = 0, C, cTimers, restored = false
   const onSpawn = () => { spawns++ }
   const record = (kind, data) => events.push({ ...data, kind, at: now })
+  let order = 0
   function schedule(ms, fn) {
-    queue.push({ at: now + ms, fn })
-    queue.sort((a, b) => a.at - b.at)
+    const task = { at: now + ms, order: order++, fn }
+    queue.push(task)
+    queue.sort((a, b) => a.at - b.at || a.order - b.order)
+    return task
   }
+  const drop = task => { const i = queue.indexOf(task); if (i >= 0) queue.splice(i, 1) }
+  const quiet = async () => { for (const w of fleet.values()) if (!w.dead) await w.core.settled(); await new Promise(r => setImmediate(r)) }
   async function pump(until, stop = () => false) {
     let steps = 0
+    await quiet()
     while (queue.length && queue[0].at <= until && !stop()) {
-      assert.ok(++steps < 5000, 'clock did not converge')
+      assert.ok(++steps < 20000, 'clock did not converge')
       const task = queue.shift()
-      now = task.at
+      now = Math.max(now, task.at)
       await task.fn()
+      if (!task.light) await quiet()
     }
-    if (Number.isFinite(until)) now = until
+    if (Number.isFinite(until) && !stop()) now = until
   }
-  const wire = faultTransport({ seed, schedule, onCut: id => { fleet.get(id).offline = true } })
+  const wire = faultTransport({ seed, schedule, onCut: id => {
+    const w = fleet.get(id)
+    w.offline = true
+    w.core?.offline()
+    C.disconnected(id)
+  } })
   const uid = p.createUlid({ now: () => now, random: wire.random })
-  const frame = (type, body) => ({ type, body, v: 1, id: uid() })
-  const allRuns = () => [...runs.values()]
-  const latest = id => allRuns().findLast(r => r.jobId === id)
-  const runKey = b => `${b.jobId}:${b.attempt}`
-  const jobKey = b => `${runKey(b)}:${b.epoch}`
-  const status = m => m?.state.status
-  const machine = (reduce, state) => ({ reduce, state, timers: new Map() })
-
-  async function step(m, event, w) {
-    const result = m.reduce(m.state, { workerId: w.id, now, ...event })
-    m.state = result.state
-    await apply(m, result.effects, w)
-  }
-  async function apply(m, effects, w) {
-    for (const effect of effects) {
-      if (effect.send) {
-        const packet = p.stamp(effect.send, { id: uid() })
-        if (p.isDurableType(packet.type)) {
-          const seq = await append(w, packet)
-          // The journal, not the pure reducer, assigns the result sequence.
-          if (packet.type === 'job.result') await step(m, cmd('journaled', { frameType: packet.type, seq }), w)
-        } else send(w, 'C2W', packet)
-      } else if (effect.toOpencode?.op === 'prompt') {
-        const b = effect.toOpencode
-        received.push({ ...b, text: b.parts[0].text })
-        await producePart(b.convId, b.parts[0].text, true, b.messageId)
-      } else if (effect.deliverResult) results.push({ jobId: m.jobId, attempt: m.attempt, ...effect.deliverResult })
-      else if (effect.setTimer) {
-        const { name, ms } = effect.setTimer
-        m.timers.set(name, effect)
-        schedule(ms, async () => {
-          if (m.timers.get(name) !== effect) return
-          await step(m, { kind: 'timer', name }, w)
-          if (status(m) === 'queued') schedule(0, place)
-        })
-      } else if (effect.clearTimer) m.timers.delete(effect.clearTimer)
-      else trail.push(`${now}:${Object.keys(effect)[0]}`)
+  const timers = () => {
+    const live = new Map()
+    return {
+      setTimer: (k, ms, fn) => { drop(live.get(k)); live.set(k, schedule(ms, () => { live.delete(k); return fn() })) },
+      clearTimer: k => { drop(live.get(k)); live.delete(k) },
+      clear: () => { for (const t of live.values()) drop(t) },
     }
   }
+  const latest = id => attempts.findLast(a => a.jobId === id)
+  const keyOf = id => p.runKey(latest(id))
+  const runs = () => attempts.map(a => store.getRun(p.runKey(a))).filter(Boolean)
 
   function send(w, dir, f) {
     if (w.offline) return
-    const packet = dir === 'C2W' ? { ...f, ack: w.ack.ack() } : f
-    const decoded = p.decode(p.encode(packet), { requireAck: dir === 'C2W' })
-    assert.ok(decoded.ok && decoded.frame, `${packet.type}: ${decoded.error}`)
-    const entry = { ...packet, workerId: w.id, dir }
-    sent.push(entry)
-    if (packet.type === 'offer') record('offer', { ...ids(packet.body), workerId: w.id })
-    const label = `${w.id}/${packet.type}/${packet.seq ?? packet.ack ?? '-'}`
+    const decoded = p.decode(p.encode(f), { requireAck: dir === 'C2W' })
+    assert.ok(decoded.ok && decoded.frame, `${f.type}: ${decoded.error}`)
+    sent.push({ ...f, workerId: w.id, dir })
+    if (f.type === 'offer') record('offer', { ...ids(f.body), workerId: w.id })
+    if (dir === 'W2C' && p.isDurableType(f.type) && !journalled.some(j => j.workerId === w.id && j.seq === f.seq)) journalled.push({ ...f, workerId: w.id })
+    const label = `${w.id}/${f.type}/${f.seq ?? f.ack ?? '-'}`
     trail.push(`${now}:>${label}`)
-    wire.send(w.id, dir, packet.type, () => {
+    wire.send(w.id, dir, f.type, async () => {
       trail.push(`${now}:<${label}`)
-      return dir === 'W2C' ? coordinator(w, decoded.frame) : worker(w, decoded.frame)
+      if (dir === 'C2W') return w.dead ? undefined : w.core.onFrame(decoded.frame)
+      if (p.isDurableType(f.type)) arrived.push({ ...f, workerId: w.id })
+      const before = store.getWorker(w.id)?.applied ?? 0
+      C.onFrame(w.id, decoded.frame)
+      if (!p.isDurableType(f.type)) return
+      const after = store.getWorker(w.id).applied
+      if (after === f.seq && before < f.seq) applied.push({ ...f, workerId: w.id })
+      else (f.seq <= before ? duplicates : gaps).push(f)
     })
-  }
-  async function append(w, f) {
-    const seq = await w.journal.append(f)
-    const packet = { ...f, seq }
-    journalled.push({ ...packet, workerId: w.id })
-    send(w, 'W2C', packet)
-    return seq
-  }
-  async function coordinator(w, f) {
-    const b = f.body
-    await step(w.link, incoming(f), w)
-    if (f.type === 'hello') {
-      if (status(w.link) !== 'online') return
-      const reconcile = b.runs.map(entry => ({ ...ids(entry),
-        action: p.reconcileAction(runs.get(runKey(entry)).state, entry) }))
-      send(w, 'C2W', frame('welcome', { ack: w.ack.ack(), serverTime: now, reconcile,
-        timers: p.TIMERS, accept: { min: '1.0.0', max: '1.0.0' },
-        desired: { build: '1.0.0', sha256: 'a'.repeat(64), url: 'https://example.invalid/build' } }))
-      for (const r of allRuns().filter(r => r.workerId === w.id)) {
-        await step(r, cmd('workerReachable'), w)
-        const reported = b.runs.some(entry => jobKey(entry) === jobKey(r.state))
-        await step(r, cmd('helloReport', { reported }), w)
-        await step(r, cmd('resync'), w)
-      }
-      for (const c of chats.values()) if (c.state.workerId === w.id) await step(c, cmd('resync'), w)
-      await place()
-      return
-    }
-    const decision = w.ack.offer(f.seq)
-    if (decision === 'gap') return gaps.push(f)
-    if (decision === 'duplicate') return duplicates.push(f)
-    assert.equal(decision, 'apply')
-    applied.push({ ...f, workerId: w.id })
-    if (b.jobId) {
-      const r = runs.get(runKey(b))
-      await step(r, incoming(f), w)
-      if (status(r) === 'terminal') schedule(0, place)
-    } else if (b.convId) {
-      await step(chats.get(b.convId), incoming(f), w)
-      if (f.type === 'conv.part') store.set(b.partId, b)
-    }
-    send(w, 'C2W', frame('pong', { t: now }))
-  }
-  async function worker(w, f) {
-    await w.journal.trim(f.ack)
-    w.lastAck = Math.max(w.lastAck, f.ack)
-    // Backpressure: retry only rejected appends from the independent worker
-    // export after trim. Never reconstruct a frame lost by compaction.
-    if (w.id === 'w1' && !w.journal.pending().length) {
-      for (const body of exported.filter(part => deferred.has(part.partId))) {
-        await append(w, frame('conv.part', body))
-        deferred.delete(body.partId)
-      }
-    }
-    for (const j of w.jobs.values()) {
-      if (status(j) === 'reported') await step(j, cmd('ack', { ack: f.ack }), w)
-    }
-    const b = f.body
-    if (f.type === 'welcome') {
-      for (const packet of w.journal.pending()) send(w, 'W2C', packet)
-      for (const j of w.jobs.values()) {
-        const before = status(j)
-        await step(j, incoming(f), w)
-        if (before !== status(j)) drive(w, j)
-      }
-      return
-    }
-    if (b.convId) {
-      if (!w.convs.has(b.convId)) w.convs.set(b.convId, machine(p.reduceWorkerConv, p.initialWorkerConv(b)))
-      return step(w.convs.get(b.convId), incoming(f), w)
-    }
-    if (!b.jobId) return
-    const key = jobKey(b)
-    if (!w.jobs.has(key) && f.type === 'offer') {
-      const free = slots - [...w.jobs.values()].filter(j => p.holdsSlot(j.state)).length
-      const { state, effects } = p.respondToOffer(b, { free })
-      const job = machine(p.reduceJob, state)
-      if (state) w.jobs.set(key, Object.assign(job, ids(b), { params: b.params }))
-      return apply(job, effects, w)
-    }
-    const j = w.jobs.get(key)
-    if (!j) return
-    const before = status(j)
-    await step(j, incoming(f), w)
-    if (before !== status(j)) drive(w, j)
   }
 
-  // Simulate external work completing, not its state transitions. A long tool
-  // call leaves time for the dead-link and offline-cancellation scenarios.
-  function drive(w, j) {
-    const phase = status(j)
-    if (phase === 'preparing') record('start', { ...ids(j), workerId: w.id, continuation: j.params.continuation })
-    if (phase === 'reported') {
-      record('end', { ...ids(j), workerId: w.id })
-    }
-    const ceiling = j.params.limits.ceilingMs
-    const next = {
-      preparing: cmd('prepared'), launching: cmd('launched'),
-      running: ceiling <= 90000 ? cmd('limit', { which: 'ceiling' }) : cmd('outcome', { outcome: 'done' }),
-      pausing: cmd('boundary'), stopping: cmd('aborted'), finishing: cmd('finished', { git, resultText: 'ok' }),
-    }[phase]
-    if (!next) return
-    schedule(phase === 'running' ? Math.min(ceiling, 90000) : 1 + Math.floor(wire.random() * 10), async () => {
-      if (w.jobs.get(jobKey(j)) !== j || status(j) !== phase) return
-      await step(j, next, w)
-      assert.notEqual(status(j), phase, `worker ignored ${next.name}`)
-      drive(w, j)
+  function startCoordinator() {
+    cTimers?.clear()
+    cTimers = timers()
+    C = p.createCoordinatorCore({
+      store, now: () => now, ulid: uid, setTimer: cTimers.setTimer, clearTimer: cTimers.clearTimer, accept: build, kinds: ['local', 'freestyle-task'],
+      desired: { build: '1.0.0', sha256: 'a'.repeat(64), url: 'https://example.invalid/build' },
+      transmit: (id, f) => send(fleet.get(id), 'C2W', f),
+      close: (id, code, reason) => {
+        trail.push(`${now}:close ${id} ${code} ${reason}`)
+        const w = fleet.get(id)
+        if (w.offline) return
+        wire.cut(id)
+        if (code !== p.CLOSE.refused) schedule(1, () => connect(w)) // the daemon dials again
+        else w.refused = true
+      },
+      log: (level, msg) => trail.push(`${now}:${level} ${msg}`),
+      host: {
+        pick: (workerId) => runs().filter(r => r.run.status === 'queued' && (targets.get(r.key) ?? workerId) === workerId && last.get(r.key) !== workerId).map(r => r.key),
+        onRun: (key, status) => { if (status === 'queued') schedule(0, place) }, // a run that comes back is placed at once, not at the next claim
+        onResult: ({ key, ...r }) => { if (!results.some(x => x.key === key)) results.push({ key, jobId: r.jobId, attempt: r.attempt, ...r }) ; else record('redelivered', { key }) },
+        callTool: async c => { effects.push(c); await new Promise(resolve => schedule(20, resolve)); return { status: 200, body: { n: effects.length } } },
+      },
     })
   }
-  async function place() {
-    // Race one extra offer against an outstanding claim. The worker must
-    // decline when full; retry queued jobs only after a slot frees up.
-    for (const r of allRuns().filter(r => status(r) === 'queued')) {
-      const w = [...fleet.values()].find(x => !x.offline && status(x.link) === 'online' &&
-        (!r.target || x.id === r.target) && (workers === 1 || r.workerId !== x.id) &&
-        allRuns().filter(a => a.workerId === x.id && !['queued', 'terminal'].includes(status(a))).length <= slots)
-      if (!w) continue
-      r.workerId = w.id
-      await step(r, cmd('offer', { workerId: w.id, params: r.params }), w)
-    }
+  // the gateway's second hand; it stops when nothing else is left to happen, so the clock can come to rest
+  let ticking = false
+  function wakeTick() {
+    if (ticking) return
+    ticking = true
+    schedule(1000, () => {
+      ticking = false
+      C.tick()
+      if (queue.length) wakeTick()
+    }).light = true
   }
-  function submitJob({ workerId, ceilingMs = 180000, previous } = {}) {
-    const jobId = previous?.jobId ?? uid(), attempt = (previous?.attempt ?? 0) + 1
-    const params = { kind: 'job', convId: jobId, project: 'project', workdir: { branch: 'test' }, credMode: 'local',
-      session: { id: uid(), agent: 'dev', model: 'test', ruleset: 'job', prompt: { messageId: uid(), text: 'test' } },
-      limits: { ceilingMs, stallMs: ceilingMs } }
-    if (previous) params.continuation = { previousAttempt: previous.attempt, previousWorkerId: previous.workerId,
-      branchHeadSha: results.find(x => runKey(x) === runKey(previous)).git.headSha }
-    const key = { jobId, attempt }
-    attempts.push(key)
-    runs.set(runKey(key), { ...machine(p.reduceRun, p.initialRun(key)), ...key, params, created: now, target: workerId })
-    schedule(0, place)
-    return jobId
-  }
-  const deferred = new Set()
-  async function producePart(convId, text, final, messageId = uid(), partId = uid(), rev = 1) {
-    const body = { convId, sessionId: convId, messageId, partId, rev, final, part: { type: 'text', text } }
-    exported.push(structuredClone(body))
-    try {
-      await append(fleet.get('w1'), frame('conv.part', body))
-    } catch (error) {
-      if (error instanceof p.JournalFull && final) deferred.add(partId)
-      throw error
-    }
-    return body
-  }
-  async function prompt(convId, text) {
-    const w = fleet.get('w1')
-    if (!chats.has(convId)) {
-      chats.set(convId, machine(p.reduceConv, p.initialConv({ convId, workerId: w.id, sessionId: convId,
-        projectId: 'project', workdir: { branch: 'test' }, agent: 'dev', model: 'test', ruleset: 'job' })))
-      await step(chats.get(convId), cmd('resync'), w)
-    }
-    const body = { convId, messageId: uid(), parts: [{ type: 'text', text }] }
-    accepted.push(body)
-    await step(chats.get(convId), cmd('prompt', body), w)
-  }
-  async function load(w) {
+
+  // ---- a worker: core + journal on a memory disk, and an engine that is its own process ----
+  async function startWorker(w, engine) {
+    w.timers?.clear()
+    w.timers = timers()
+    w.dead = false
+    w.boot = (w.boot ?? 0) + 1
     w.journal = p.createJournal({ fs: w.fs, dir: '/journal', capBytes })
     await w.journal.load()
+    const boot = w.boot
+    w.core = p.createWorkerCore({
+      journal: w.journal, slots, now: () => now, ulid: uid, setTimer: w.timers.setTimer, clearTimer: w.timers.clearTimer,
+      identity: { workerId: w.id, kind: 'local', credMode: 'local', protocol: 1, build: '1.0.0', os: 'linux', arch: 'x64', opencode: { version: '1', records: 'opencode-2.0' } },
+      transmit: f => { if (w.boot === boot) send(w, 'W2C', f) },
+      fatal: () => { w.dead = true },
+      perform: a => { if (w.boot === boot) perform(w, a) },
+    })
+    await w.core.recover({ engine })
+  }
+  const runningOn = new Map()
+  function perform(w, a) {
+    const boot = w.boot
+    const later = (ms, fn) => schedule(ms, () => (w.boot === boot && !w.dead ? fn() : undefined))
+    const soon = () => 1 + Math.floor(wire.random() * 10)
+    if (a.op === 'prompt') return later(1, async () => {
+      const session = `${w.id}/${a.convId}`
+      if (!w.engine.has(`${session}/${a.messageId}`)) { // the engine drops a message id it has
+        w.engine.add(`${session}/${a.messageId}`)
+        received.push({ convId: a.convId, messageId: a.messageId, text: a.parts[0].text, workerId: w.id })
+        await producePart(a.convId, a.parts[0].text, true, a.messageId, undefined, 1, w.id)
+      }
+      await w.core.delivered(a.convId, { messageId: a.messageId })
+    })
+    if (a.op === 'resync') return later(1, async () => {
+      for (const b of exported.filter(b => b.convId === a.convId && b.workerId === w.id)) await w.core.emit('conv.part', strip(b))
+    })
+    if (!a.step) return
+    const key = p.jobKey(a), run = p.runKey(a), ceiling = a.params.limits.ceilingMs
+    if (a.step === 'prepare') {
+      if (!runningOn.has(run)) record('start', { ...ids(a), workerId: w.id, continuation: a.params.continuation })
+      else if (runningOn.get(run) !== w.id) record('start', { ...ids(a), workerId: w.id })
+      runningOn.set(run, w.id)
+      later(soon(), () => w.core.job(key, 'prepared'))
+    } else if (a.step === 'launch') later(soon(), async () => {
+      await w.core.job(key, 'launched')
+      perform(w, { ...a, step: 'observe' })
+    })
+    else if (a.step === 'observe') later(Math.min(ceiling, LONG_TOOL_MS), async () => {
+      if (ceiling <= LONG_TOOL_MS) return w.core.job(key, 'limit', { which: 'ceiling' })
+      const version = w.core.messageVersion(a.params.convId)
+      if (!(await w.core.job(key, 'outcome', { outcome: 'done', version }))) perform(w, a)
+    })
+    else if (a.step === 'abort') later(soon(), () => w.core.job(key, 'aborted'))
+    else if (a.step === 'pauseAtBoundary') later(soon(), () => w.core.job(key, 'boundary'))
+    else if (a.step === 'finish') later(soon(), async () => {
+      await w.core.job(key, 'finished', { git, resultText: 'ok' })
+      record('end', { ...ids(a), workerId: w.id })
+    })
+  }
+  const strip = ({ workerId, ...body }) => body
+  let position = 0
+  async function producePart(convId, text, final, messageId = uid(), partId = `${messageId}:${uid()}`, rev = 1, workerId = 'w1') {
+    const w = fleet.get(workerId)
+    const body = { convId, sessionId: convId, messageId, messageSeq: position++, partId, ordinal: 0, rev, final, part: { type: 'text', text } }
+    exported.push({ ...body, workerId })
+    // not awaited: with a full journal this lasts until the coordinator is back, and the engine's reader simply waits
+    w.core.emit('conv.part', body).catch(() => {})
+    return body
   }
   async function connect(w) {
+    if (w.dead || !w.offline || w.refused) return
     w.offline = false
-    const hello = frame('hello', { workerId: w.id, kind: 'local', credMode: 'local', protocol: 1,
-      build: '1.0.0', os: 'linux', arch: 'x64', capacity: { slots, ptys: 0 }, opencode: { version: '1' },
-      lastAck: w.lastAck, runs: [...w.jobs.values()].map(j => p.helloEntry(j.state)).filter(Boolean), convs: [], ptys: [] })
-    assert.ok(p.checkHello(hello.body, { protocol: 1, accept: { min: '1.0.0', max: '1.0.0' } }).ok)
-    send(w, 'W2C', hello)
+    wakeTick()
+    C.connected(w.id)
+    send(w, 'W2C', w.core.hello())
   }
-  function disconnect(id, ms) {
-    const w = fleet.get(id)
+  async function disconnect(id, ms) {
     wire.cut(id)
-    schedule(45000, async () => {
-      if (!w.offline) return
-      await step(w.link, { kind: 'tick', now }, w)
-      if (status(w.link) === 'unreachable') {
-        for (const r of allRuns().filter(r => r.workerId === id)) {
-          await step(r, cmd('workerUnreachable', { remainingCeilingMs: Math.max(0, r.params.limits.ceilingMs - now + r.created) }), w)
-        }
-      }
-    })
-    schedule(ms, () => connect(w))
+    schedule(ms, () => connect(fleet.get(id)))
   }
-  async function kill(id) {
+  async function kill(id, { engine = 'lost', midWrite = false } = {}) {
     const w = fleet.get(id)
+    if (!midWrite) w.fs.crash()
+    w.fs.restart()
     wire.cut(id)
-    const pending = [...w.jobs.values()].filter(j => !['gone', 'discarded'].includes(status(j)))
-    w.convs.clear()
-    w.jobs.clear()
-    await load(w)
-    for (const j of pending) {
-      j.timers.clear()
-      const restored = { ...j, state: structuredClone(j.state), timers: new Map() }
-      w.jobs.set(jobKey(j), restored)
-      if (!['reported', 'retained', 'accepted'].includes(status(restored))) {
-        // Lost execution is cut off; a checkpointed finish can resume the push.
-        if (status(restored) !== 'finishing') await step(restored, cmd('opencodeLost'), w)
-        assert.equal(status(restored), 'finishing')
-        drive(w, restored)
-      }
-    }
+    const held = Object.entries(w.core.jobs()).filter(([, j]) => p.holdsSlot(j))
+    await startWorker(w, engine)
+    for (const [k] of held) if (!Object.hasOwn(w.core.jobs(), k)) trail.push(`${now}:forgot ${k}`)
     schedule(1, () => connect(w))
   }
   async function restartCoordinator() {
     record('restart')
-    for (const m of [...runs.values(), ...chats.values()]) {
-      m.state = structuredClone(m.state)
-      m.timers.clear()
+    for (const w of fleet.values()) wire.cut(w.id)
+    startCoordinator()
+    C.restore()
+    for (const w of fleet.values()) schedule(1, () => connect(w))
+  }
+  async function submitJob({ workerId, ceilingMs = 180000, previous } = {}) {
+    const jobId = previous?.jobId ?? uid(), attempt = (previous?.attempt ?? 0) + 1
+    const params = { kind: 'job', convId: jobId, projectId: 'project', workdir: { source: 'bundle', branch: 'test' }, credMode: 'local',
+      session: { id: `ses_${uid()}`, agent: 'dev', model: 'test', ruleset: 'job', prompt: { messageId: uid(), text: 'test' } },
+      limits: { ceilingMs, stallMs: ceilingMs } }
+    if (previous) params.continuation = { previousAttempt: previous.attempt, previousWorkerId: store.getRun(p.runKey(previous)).workerId, branchHeadSha: results.find(x => x.key === p.runKey(previous)).git?.headSha ?? null }
+    attempts.push({ jobId, attempt })
+    const key = C.submit({ jobId, attempt, params })
+    if (workerId) targets.set(key, workerId)
+    schedule(0, place)
+    return jobId
+  }
+  const pushed = new Set()
+  let placing = false
+  /** The scheduler: also offers past the free slots (its view is always a little old); the worker must refuse. */
+  function place() {
+    wakeTick()
+    for (const r of runs().filter(r => r.run.status === 'queued')) {
+      const w = [...fleet.values()].find(w => !w.offline && C.linkState(w.id) === 'online' && (targets.get(r.key) ?? w.id) === w.id && (workers === 1 || last.get(r.key) !== w.id) &&
+        runs().filter(x => x.run.workerId === w.id && x.run.status !== 'terminal').length < slots + (pushed.has(`${r.key}/${w.id}`) ? 0 : 1))
+      if (!w) continue
+      pushed.add(`${r.key}/${w.id}`)
+      last.set(r.key, w.id)
+      C.offer(r.key, w.id)
     }
-    for (const [id, part] of store) store.set(id, structuredClone(part))
-    for (const w of fleet.values()) {
-      wire.cut(w.id)
-      w.ack = p.createAckTracker(w.ack.ack())
-      await connect(w)
+    if (!placing && runs().some(r => r.run.status === 'queued')) {
+      placing = true
+      schedule(500, () => { placing = false; place() })
     }
   }
   async function reach(id, scope, expected) {
     const current = () => {
-      const r = latest(id)
-      if (scope === 'run') return status(r)
-      return status(fleet.get(r.workerId)?.jobs.get(jobKey(r.state)))
+      const r = store.getRun(keyOf(id))
+      if (scope === 'run') return r.run.status
+      return fleet.get(r.workerId)?.core.jobs()[p.jobKey(r.run)]?.status
     }
-    await pump(Infinity, () => current() === expected)
+    await pump(now + 3600000 * 3, () => current() === expected)
     assert.equal(current(), expected, `${scope} checkpoint ${expected}`)
   }
-  const cancel = (name, id) => step(latest(id), cmd(name), fleet.get(latest(id).workerId))
+  async function openChat(convId) {
+    if (store.getConv(convId)) return
+    C.openConv({ convId, workerId: 'w1', sessionId: convId, projectId: 'project', workdir: { source: 'local', localPath: '/w' }, agent: 'dev', model: 'test', ruleset: 'job' })
+  }
+
+  startCoordinator()
   for (let i = 1; i <= workers; i++) {
-    const id = `w${i}`
-    const w = { id, fs: p.memFs(), lastAck: 0, ack: p.createAckTracker(), jobs: new Map(), convs: new Map(),
-      link: machine(p.reduceWorker, p.initialWorker({ workerId: id, kind: 'local' })) }
-    fleet.set(id, w)
-    await load(w)
+    const w = { id: `w${i}`, fs: p.memFs(), engine: new Set(), offline: true }
+    fleet.set(w.id, w)
+    C.addWorker({ id: w.id, kind: 'local' })
+    await startWorker(w, 'alive')
     await connect(w)
   }
   await pump(now)
@@ -327,38 +274,65 @@ export async function create({ workers, slots, seed, capBytes }) {
   spawn.subscribe(onSpawn)
   const byConv = rows => id => rows.filter(x => x.convId === id)
   return {
-    capabilities, submitJob, prompt, producePart, restartCoordinator, disconnect, kill, reach,
-    fault: wire.fault, advance: ms => pump(now + ms), flush: () => pump(now), settle: () => pump(Infinity),
-    stop: id => cancel('stop', id), pause: id => cancel('pause', id),
+    capabilities, submitJob, producePart, restartCoordinator, disconnect, kill, reach,
+    fault: wire.fault, advance: ms => { wakeTick(); return pump(now + ms) }, flush: () => pump(now),
+    async settle() {
+      const owed = () => runs().some(r => !results.some(x => x.key === r.key)) || [...fleet.values()].some(w => !w.refused && (w.offline || w.journal.pending().length || w.core.backlog()))
+      for (let i = 0; i < 2000 && (i < 3 || owed()); i++) { wakeTick(); await pump(now + 5000) }
+      assert.ok(!owed(), 'did not settle')
+    },
+    async prompt(convId, text) {
+      await openChat(convId)
+      const body = { convId, messageId: uid(), parts: [{ type: 'text', text }] }
+      accepted.push(body)
+      C.conv(convId, 'prompt', body)
+    },
+    stop: async id => { record('asked', { jobId: id, outcome: 'stopped' }); C.command(keyOf(id), 'stop') },
+    pause: async id => C.command(keyOf(id), 'pause'),
     continue: (id, workerId) => submitJob({ previous: latest(id), workerId }),
     compact: id => fleet.get(id).journal.compact(),
-    injectResult: (offer, outcome) => append(fleet.get(offer.workerId), frame('job.result', {
-      ...ids(offer.body), outcome, git, resultText: 'old', at: now,
-    })),
+    // a durable report of an attempt the worker was once offered, as if it had worked on it all along
+    injectResult: (offer, outcome, workerId = offer.workerId) => fleet.get(workerId).core.emit('job.result', { ...ids(offer.body), outcome, endCode: 'completed', resultText: 'old', git, at: now }),
     async revoke(id) {
       record('revoke', { workerId: id })
-      const w = fleet.get(id)
-      await step(w.link, cmd('revoke'), w)
-      for (const r of allRuns().filter(r => r.workerId === id && status(r) !== 'terminal')) await step(r, cmd('workerGone'), w)
+      C.worker(id, 'revoke')
     },
     async probe(id) {
       const w = fleet.get(id)
-      const hello = sent.find(f => f.type === 'hello' && f.workerId === id)
+      w.refused = false
+      w.offline = true
       const start = sent.length
-      send(w, 'W2C', frame('hello', hello.body))
+      await connect(w)
       await pump(now)
       const refusal = sent.slice(start).find(f => f.workerId === id && f.type === 'refuse')
       if (refusal) record('refused', { workerId: id })
       return refusal?.body.reason
     },
-    killOpencode: unsupported, openPty: unsupported, ptyWrite: unsupported, ptyRead: unsupported, exec: unsupported,
-    linkState: id => status(fleet.get(id).link), sent: type => sent.filter(f => f.type === type),
+    async killOpencode(id) {
+      const w = fleet.get(id)
+      for (const k of Object.keys(w.core.jobs())) await w.core.job(k, 'opencodeLost')
+    },
+    armCrash: (id, writes) => fleet.get(id).fs.armCrash(writes),
+    isDead: id => fleet.get(id).dead,
+    machineGone: async id => { const w = fleet.get(id); w.refused = true; wire.cut(id); C.worker(id, 'gone', { reason: 'machine deleted' }) },
+    toolCall: (id, call) => fleet.get(id).core.toolCall({ method: 'POST', path: '/api/progress', ...call }),
+    say: (id, type, body) => fleet.get(id).core.emit(type, body),
+    toolEffects: () => effects,
+    copyStore: () => store.dump(),
+    async restoreStore(copy) { restored = true; store.load(copy); await restartCoordinator() },
+    backlog: id => fleet.get(id).core.backlog(),
+    pendingFrames: id => fleet.get(id).journal.pending().length,
+    openPty: unsupported, ptyWrite: unsupported, ptyRead: unsupported, exec: unsupported,
+    linkState: id => C.linkState(id), sent: type => sent.filter(f => f.type === type),
     trail: () => trail, events: () => events, starts: () => events.filter(e => e.kind === 'start'),
-    gaps: () => gaps, duplicates: () => duplicates, journalled: () => journalled, appliedFrames: () => applied,
-    attempts: () => attempts, persistedRuns: () => allRuns().map(r => r.state), results: () => results,
+    gaps: () => gaps, duplicates: () => duplicates, journalled: () => {
+      for (const w of fleet.values()) for (const f of w.journal.pending()) if (!journalled.some(j => j.workerId === w.id && j.seq === f.seq)) journalled.push({ ...f, workerId: w.id })
+      return journalled
+    }, appliedFrames: () => applied, storeRestored: () => restored,
+    attempts: () => attempts, persistedRuns: () => runs().map(r => r.run), results: () => results,
     convIds: () => [...new Set([...accepted, ...exported].map(x => x.convId))],
-    acceptedPrompts: byConv(accepted), promptsReceived: byConv(received), opencodeParts: byConv(exported),
-    storedParts: id => byConv([...store.values()])(id), spawnCount: () => spawns,
+    acceptedPrompts: byConv(accepted), promptsReceived: byConv(received), opencodeParts: id => byConv(exported)(id).map(strip),
+    storedParts: id => store.parts(id), spawnCount: () => spawns,
     close: () => spawn.unsubscribe(onSpawn),
   }
 }

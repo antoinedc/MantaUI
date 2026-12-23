@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CLOSE, PROTOCOL, SUBPROTOCOL, TIMERS, createAckTracker, checkHello, compareSemver, createUlid, isUlid, ulid } from "./index.mjs";
+import { randomBytes } from "node:crypto";
+import { CLOSE, PROTOCOL, SUBPROTOCOL, TIMERS, createAckTracker, checkHello, compareSemver, createUlid, isUlid, ulid, admitCall, chunkPart, finishCall, joinChunks, joinRecords, splitRecord } from "./index.mjs";
 
 test("constants match Appendix A", () => {
   assert.equal(PROTOCOL, 1);
   assert.equal(SUBPROTOCOL, "manta-worker.1");
   assert.deepEqual({ ...TIMERS }, { heartbeatMs: 15000, deadAfterMs: 45000, idleAfterMs: 600000, offerTimeoutMs: 30000, startAfterWelcomeMs: 120000, rpcTimeoutMs: 30000 });
-  assert.deepEqual({ ...CLOSE }, { badFrame: 4400, refused: 4401, version: 4426 });
+  assert.deepEqual({ ...CLOSE }, { badFrame: 4400, refused: 4401, foreign: 4403, gap: 4409, version: 4426 });
 });
 
 test("ulid: 26 Crockford chars, time-ordered, deterministic with injected clock and randomness", () => {
@@ -96,4 +97,50 @@ test("ackTracker: apply, duplicate, gap; ack is the highest contiguous seq", () 
   assert.equal(r.offer(11), "apply");
   assert.throws(() => t.offer(0), TypeError);
   assert.throws(() => t.offer(1.5), TypeError);
+});
+
+test("ackTracker: a hole the worker declares is not a gap; an undeclared one is", () => {
+  const t = createAckTracker(4);
+  assert.equal(t.offer(8, 5), "gap", "5 is still owed");
+  assert.equal(t.offer(8, 4), "apply");
+  assert.equal(t.offer(6, 4), "duplicate");
+  assert.equal(t.ack(), 8);
+});
+
+test("ulid: two machines cloned from one memory snapshot never mint the same id", () => {
+  // the clones share the clock and the random generator's state; only the credential differs
+  const clone = (credential) => createUlid({ now: () => 5000, random: () => 0.5, salt: credential });
+  const a = clone(randomBytes(32));
+  const b = clone(randomBytes(32));
+  const ids = new Set(Array.from({ length: 100 }, () => [a(), b()]).flat());
+  assert.equal(ids.size, 200);
+  assert.ok([...ids].every(isUlid));
+});
+
+test("records: any record comes back exactly as it was, from parts in any order; big parts survive chunking", () => {
+  const recs = [
+    { id: "m1", type: "user", text: "hi", files: [1] },
+    { id: "m2", type: "assistant", time: { created: 1 }, content: [{ type: "text", text: "a" }, { type: "tool", state: { x: null } }], finish: "stop" },
+    { id: "m3", type: "assistant", content: [] },
+    { id: "m4", type: "idle" },
+  ];
+  const parts = recs.flatMap((r, i) => splitRecord(r, i));
+  assert.deepEqual(joinRecords([...parts].reverse()), recs);
+  assert.equal(JSON.stringify(joinRecords(parts)), JSON.stringify(recs), "key order too");
+  const body = { convId: "c", part: { text: 'é"\\😀'.repeat(150000) } };
+  const chunks = chunkPart(body);
+  assert.ok(chunks.length > 1 && chunks.every((c) => Buffer.byteLength(JSON.stringify(c)) < 900 * 1024));
+  assert.deepEqual(joinChunks(chunks.map((c) => c.part)), body.part);
+  assert.deepEqual(chunkPart({ part: 1 }), [{ part: 1 }]);
+});
+
+test("callLedger: one effect per call id, whatever is asked again", () => {
+  const ask = { callId: "k", convId: "c", readOnly: false, live: false, now: 1 };
+  const first = admitCall(null, ask);
+  assert.equal(first.do, "run");
+  assert.equal(admitCall(first.row, { ...ask, live: true }).do, "wait");
+  assert.deepEqual(admitCall(finishCall(first.row, { status: 200, body: 1 }), ask), { do: "answer", response: { status: 200, body: 1 } });
+  assert.equal(admitCall(first.row, ask).response.error, "outcome_unknown", "the coordinator restarted in the middle");
+  assert.equal(admitCall({ ...first.row, readOnly: true }, ask).do, "run", "a read is simply read again");
+  assert.equal(admitCall(first.row, { ...ask, convId: "other" }).response.error, "denied");
 });

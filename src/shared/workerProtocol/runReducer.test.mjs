@@ -22,7 +22,7 @@ function run(...events) {
 const offered = () => run(cmd("offer", { workerId: "w1", params: OFFER_PARAMS }));
 const assigned = () => run(cmd("offer", { workerId: "w1", params: OFFER_PARAMS }), fromW("accept", ids(1)));
 const running = () => run(cmd("offer", { workerId: "w1", params: OFFER_PARAMS }), fromW("accept", ids(1)), fromW("job.state", { ...ids(1), state: "running", at: 5 }));
-const resultBody = (epoch, outcome = "done") => ({ ...ids(epoch), outcome, resultText: "ok", git: GIT, at: 9 });
+const resultBody = (epoch, outcome = "done") => ({ ...ids(epoch), outcome, endCode: "completed", resultText: "ok", git: GIT, at: 9 });
 
 test("queued ─offer→ offered(w,e): sends the offer and arms the 30 s timer", () => {
   const { state, last } = offered();
@@ -113,7 +113,7 @@ test("assigned|running ─job.result(e)→ terminal with exactly one deliverResu
     assert.equal(out.state.status, "terminal");
     assert.equal(out.state.outcome, "done");
     assert.deepEqual(out.effects, [
-      { deliverResult: { jobId: "job-1", attempt: 1, epoch: 1, workerId: "w1", outcome: "done", endReason: null, resultText: "ok", git: GIT, at: 9, synthetic: false } },
+      { deliverResult: { jobId: "job-1", attempt: 1, epoch: 1, workerId: "w1", outcome: "done", endCode: "completed", endReason: null, resultText: "ok", git: GIT, at: 9, synthetic: false, complete: true, stoppedCommands: [] } },
     ]);
   }
 });
@@ -145,9 +145,10 @@ test("terminal ─late result→ storeLate only (never a second delivery)", () =
   assert.deepEqual(late.effects.map((e) => Object.keys(e)[0]), ["storeLate"]);
   assert.equal(late.effects[0].storeLate.outcome, "failed");
   assert.equal(late.effects[0].storeLate.workerId, "w1");
-  // also when the result is from a stale epoch
-  const stale = step(done.state, fromW("job.result", resultBody(7, "done")));
-  assert.deepEqual(stale.effects.map((e) => Object.keys(e)[0]), ["storeLate"]);
+    // but not from a worker that never had it
+  const foreign = step(done.state, fromW("job.result", resultBody(1), "w2"));
+  assert.deepEqual(foreign.effects.map((e) => Object.keys(e)[0]), ["log"]);
+  assert.equal(foreign.state.lateReports, 0);
 });
 
 test("a result for a stale epoch while the run is live is ignored and answered with job.cancel", () => {
@@ -222,7 +223,7 @@ test("assigned|running ─stop/pause→ same state + cancelRequested, job.cancel
 test("stop/pause before the run started: terminal at once, synthetic result, offer withdrawn", () => {
   let out = step(initialRun(J), cmd("stop", { now: 77 }));
   assert.equal(out.state.status, "terminal");
-  assert.deepEqual(out.effects, [{ deliverResult: { jobId: "job-1", attempt: 1, epoch: 1, workerId: null, outcome: "stopped", endReason: "stop before start", resultText: "", git: null, at: 77, synthetic: true } }]);
+  assert.deepEqual(out.effects, [{ deliverResult: { jobId: "job-1", attempt: 1, epoch: 1, workerId: null, outcome: "stopped", endCode: "cancelled-before-start", endReason: "stop before start", resultText: "", git: null, at: 77, synthetic: true, complete: false, stoppedCommands: [] } }]);
   out = step(offered().state, cmd("pause"));
   assert.equal(out.state.status, "terminal");
   assert.deepEqual(out.effects.map((e) => Object.keys(e)[0]), ["send", "clearTimer", "deliverResult"]);
@@ -322,17 +323,42 @@ test("reconcileAction: continue / start / cancel / withdraw", () => {
   assert.equal(reconcileAction(live("queued", 2), rep(1, "running")), "cancel");
   assert.equal(reconcileAction(live("assigned", 2), rep(1, "preparing")), "cancel", "stale epoch");
   assert.equal(reconcileAction(live("assigned", 2), rep(1, "reported")), "continue", "its result will arrive as a late/ignored report");
+  assert.equal(reconcileAction(live("running"), rep(1, "retained")), "report", "it ended, and this store never got the result");
+  assert.equal(reconcileAction(live("terminal"), rep(1, "retained")), "continue");
   assert.equal(reconcileAction(live("assigned"), rep(2, "running")), "cancel", "from the future");
   assert.equal(reconcileAction(live("terminal"), rep(1, "running")), "cancel");
   assert.equal(reconcileAction(live("terminal"), rep(1, "reported")), "continue");
 });
 
 test("reducer is pure: input state untouched, unknown cmd logs", () => {
-  const s = Object.freeze({ ...initialRun(J), timers: Object.freeze([]), usageSeqs: Object.freeze([]) });
+  const s = Object.freeze({ ...initialRun(J), timers: Object.freeze([]), holders: Object.freeze({}) });
   const out = step(s, cmd("offer", { workerId: "w1", params: OFFER_PARAMS }));
   assert.equal(s.status, "queued");
   assert.equal(out.state.status, "offered");
   assert.ok(step(s, cmd("dance")).effects[0].log);
   assert.ok(step(s, { kind: "bogus" }).effects[0].log);
   assert.equal(step(s, { kind: "tick", now: 1 }).effects.length, 0);
+});
+
+test("a frame counts only from the worker its epoch was offered to", () => {
+  const before = running().state;
+  for (const f of [fromW("job.result", resultBody(1), "w2"), fromW("job.usage", { ...ids(1), usageSeq: 1, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }, "w2"), { ...frame("job.result", resultBody(1)) }]) {
+    const out = step(before, f);
+    assert.deepEqual(out.state, before);
+    assert.deepEqual(out.effects.map((e) => Object.keys(e)[0]), ["log"]);
+  }
+});
+
+test("a machine that is gone ends the run at once; a stop or pause that was asked for is still what the user gets", () => {
+  const gone = (state) => only(step(state, cmd("workerGone", { reason: "machine deleted" })).effects, "deliverResult")[0];
+  assert.deepEqual([gone(running().state).outcome, gone(running().state).endCode], ["failed", "machine-lost"]);
+  assert.equal(gone(step(running().state, cmd("stop")).state).outcome, "stopped");
+  assert.equal(gone(step(running().state, cmd("pause")).state).outcome, "paused");
+});
+
+test("restore after a coordinator restart arms the timers the state says were running", () => {
+  assert.deepEqual(step(offered().state, cmd("restore")).effects, [{ setTimer: { name: "offer", ms: TIMERS.offerTimeoutMs } }]);
+  const u = step(running().state, cmd("workerUnreachable", { remainingCeilingMs: 1000 })).state;
+  assert.deepEqual(step(u, cmd("restore")).effects, [{ setTimer: { name: "unreachable", ms: 1000 + UNREACHABLE_GRACE_MS } }]);
+  assert.deepEqual(step(running().state, cmd("restore")).effects, []);
 });

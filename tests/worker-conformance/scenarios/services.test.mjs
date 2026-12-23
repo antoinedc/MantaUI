@@ -48,3 +48,70 @@ scenario('no-shared-paths', async s => {
   assert.equal(s.results()[0].outcome, 'done')
   assert.deepEqual(s.coordinatorWorkerPathReads(), [])
 }, { needs: 'separateContainer' })
+
+// ---- what a worker may do, and what an agent's tool may do ----
+
+for (const [name, act] of Object.entries({
+  result: (s, offer) => s.injectResult(offer, 'done', 'w2'),
+  part: s => s.producePart(s.offer.body.jobId, 'forged', true, undefined, undefined, 1, 'w2'),
+  tool: s => { s.toolCall('w2', { callId: 'x', convId: s.offer.body.jobId }) },
+})) {
+  scenario(`foreign-${name}`, async s => {
+    const id = await s.submitJob({ workerId: 'w1' })
+    await s.reach(id, 'run', 'running')
+    const offer = s.offer = s.sent('offer')[0]
+    await act(s, offer)
+    await s.flush()
+    assert.equal(s.results().length, 0, 'another machine decided the task')
+    assert.equal(s.toolEffects().length, 0)
+    assert.equal(s.storedParts(id).some(p => p.part.text === 'forged'), false)
+    assert.equal(s.linkState('w2'), 'revoked')
+    assert.equal(await s.probe('w2'), 'revoked')
+    await s.settle()
+    assert.deepEqual(s.results().map(r => [r.outcome, r.workerId]), [['done', 'w1']])
+    s.forged = true
+  }, { workers: 2, needs: 'tools', forged: true })
+}
+
+for (const fault of ['lost-answer', 'lost-call', 'duplicate']) {
+  scenario(`tool-call-${fault}`, async s => {
+    const id = await s.submitJob()
+    await s.reach(id, 'run', 'running')
+    if (fault === 'duplicate') s.fault({ type: 'tool.call', dir: 'W2C', action: 'duplicate' })
+    else s.fault({ type: 'tool.call', dir: fault === 'lost-answer' ? 'C2W' : 'W2C', action: 'cut' })
+    let answer
+    s.toolCall('w1', { callId: 'once', convId: id }).then(r => { answer = r })
+    await s.advance(100)
+    await s.disconnect('w1', 1000)
+    await s.advance(3000)
+    assert.deepEqual(answer, { status: 200, body: { n: 1 } })
+    assert.equal(s.toolEffects().length, 1)
+    await s.settle()
+  }, { needs: 'tools' })
+}
+
+scenario('tool-call-coordinator-dies', async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'run', 'running')
+  let answer
+  s.toolCall('w1', { callId: 'once', convId: id }).then(r => { answer = r })
+  await s.advance(10) // it has started; its answer would come after 20 ms
+  assert.equal(s.toolEffects().length, 1)
+  await s.restartCoordinator()
+  await s.advance(5000)
+  assert.equal(answer.error, 'outcome_unknown', 'the agent is told, the effect is not repeated')
+  assert.equal(s.toolEffects().length, 1)
+  await s.settle()
+}, { needs: 'tools' })
+
+scenario('tool-call-deadline', async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'run', 'running')
+  await s.disconnect('w1', 200000)
+  let answer
+  s.toolCall('w1', { callId: 'never', convId: id }).then(r => { answer = r })
+  await s.advance(61000)
+  assert.deepEqual(answer, { error: 'unreachable' })
+  await s.settle()
+  assert.equal(s.toolEffects().length, 0, 'given up means given up')
+}, { needs: 'tools' })

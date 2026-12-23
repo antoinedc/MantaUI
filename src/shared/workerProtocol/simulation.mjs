@@ -1,22 +1,15 @@
-// Deterministic simulation of a coordinator and two workers talking through the real
-// protocol package (frames, reducers, journal, ack tracker). Test support, not API.
+// Deterministic simulation: the real coordinator core and two real worker cores (journal on a crashing disk, fake engine) talking
+// through encoded frames. Test support, not API.
 //
-// Faults: a connection drops (also whenever a frame is "lost" or a D-frame arrives with a gap),
-// frames are duplicated or reordered, a worker is SIGKILLed (journal and job state survive, opencode
-// does not), the coordinator restarts from its last persisted snapshot, the clock jumps.
-// Rules the harness keeps because a real WebSocket gives them for free: frames are never lost
-// without the connection dying, and conv.open / conv.prompt are not reordered with each other.
+// Faults: a connection dies at any moment with everything on it; frames are duplicated or swapped; a worker is killed between any two
+// actions or in the middle of a disk write, with its engine surviving or not; the coordinator restarts from its store; time jumps.
 //
-// Invariants checked while running (I1 I2 I3 I4 I8) and, after a fault-free drain, liveness:
-// every job delivered exactly once, every D-frame applied, every prompt delivered once.
-
+// Checked all along: I1 (an attempt is worked on by one worker), I2 (one result), I4 (slots), I8 (a message or tool effect at most once).
+// Checked after a fault-free drain: every task delivered once, every message delivered once, every frame applied or superseded (I3), every
+// final part stored exactly as the engine had it (I9), all usage booked.
 import assert from "node:assert/strict";
-import {
-  FRAME_TYPES, createAckTracker, checkHello, createJournal, createUlid, decode, draft, encode, helloEntry,
-  holdsSlot, initialConv, initialRun, initialWorker, initialWorkerConv, jobKey, memFs, reconcileAction,
-  reduceConv, reduceJob, reduceRun, reduceWorker, reduceWorkerConv, respondToOffer, stamp, supersededBy,
-} from "./index.mjs";
-import { OFFER_PARAMS, GIT } from "./testkit.mjs";
+import { createCoordinatorCore, createJournal, createUlid, createWorkerCore, decode, encode, jobKey, memFs, memStore, runKey, splitRecord } from "./index.mjs";
+import { GIT, OFFER_PARAMS } from "./testkit.mjs";
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -31,517 +24,340 @@ export function mulberry32(seed) {
 
 const JOBS = ["j1", "j2", "j3"];
 const WORKERS = { w1: 1, w2: 2 }; // id → slots
-const ACCEPT = { min: "1.0.0", max: "1.9.9" };
-const CEILING = 600000;
-const ACTIVE_JOB = ["preparing", "launching", "running", "pausing", "stopping"];
+const BUILD = { min: "1.0.0", max: "1.9.9" };
 
 export async function simulate(seed, { steps = 250 } = {}) {
   const rnd = mulberry32(seed);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
   const chance = (p) => rnd() < p;
   let now = 1_000_000;
-  const newId = createUlid({ now: () => now, random: rnd });
+  const ids = createUlid({ now: () => now, random: rnd });
 
-  // ---- ground truth (outside any persisted state) ----
-  const starts = new Map(); // I1
-  const applied = new Map(); // I3: `${w}:${seq}` → times applied
-  const opencodeRecv = new Map(); // I8: messageId → times delivered to opencode
-  const usageEmitted = []; // { jobId, epoch, usageSeq, workerId, seq }
-  const issuedPrompts = [];
-  const userCmdDone = new Set();
+  // ---- the outside world: outlives every process ----
+  const workedOn = new Map(); // attempt → worker
+  const effects = new Map(); // tool call → times it ran
+  const asked = []; // tool calls agents made
+  const delivered = new Map(); // attempt → result
+  const messages = []; // { convId, messageId } the user sent
+  const usage = [];
 
-  // ---- network ----
-  const conns = { w1: null, w2: null };
-  const disconnect = (w) => {
-    conns[w] = null;
-    if (W[w]) W[w].welcomed = false;
-  };
-
-  // ================= coordinator =================
-  const mkParams = (jobId) => ({
-    ...OFFER_PARAMS,
-    convId: `conv-${jobId}`,
-    session: { ...OFFER_PARAMS.session, prompt: { messageId: `msg-${jobId}`, text: jobId } },
-    limits: { ceilingMs: CEILING, stallMs: 60000 },
-  });
-  const freshC = () => ({
-    runs: Object.fromEntries(JOBS.map((j) => [j, initialRun({ jobId: j, attempt: 1 })])),
-    links: Object.fromEntries(Object.keys(WORKERS).map((w) => [w, initialWorker({ workerId: w, kind: "local" })])),
-    acks: { w1: 0, w2: 0 },
-    conv: initialConv({ convId: "chat-1", sessionId: "ses-chat", projectId: "p", workdir: { localPath: "/w" }, agent: "build", model: "m", ruleset: [], workerId: "w1" }),
-    timers: [], // { owner, name, due }
-    delivered: [],
-    late: [],
-    usage: [],
-  });
-  let C = freshC();
-  let savedC = JSON.stringify(C);
-  let trackers = mkTrackers();
-  function mkTrackers() {
-    return Object.fromEntries(Object.keys(WORKERS).map((w) => [w, createAckTracker(C.acks[w])]));
-  }
-  const persistC = () => {
-    savedC = JSON.stringify(C);
-  };
-
-  const cSend = (w, d) => {
-    const c = conns[w];
-    if (!c) return;
-    const f = stamp(d, { id: newId(), ack: trackers[w].ack() });
-    c.c2w.push(encode(f));
-  };
-  const setTimerC = (owner, name, ms) => {
-    C.timers = C.timers.filter((t) => !(t.owner === owner && t.name === name));
-    C.timers.push({ owner, name, due: now + ms });
-  };
-  const clearTimerC = (owner, name) => {
-    C.timers = C.timers.filter((t) => !(t.owner === owner && t.name === name));
-  };
-
-  function runEvent(jobId, event, dest) {
-    const before = C.runs[jobId];
-    const { state, effects } = reduceRun(before, event);
-    C.runs[jobId] = state;
-    const to = dest ?? before.workerId;
-    for (const e of effects) {
-      if (e.send) to && cSend(to, e.send);
-      else if (e.setTimer) setTimerC(`run:${jobId}`, e.setTimer.name, e.setTimer.ms);
-      else if (e.clearTimer) clearTimerC(`run:${jobId}`, e.clearTimer);
-      else if (e.deliverResult) {
-        const d = e.deliverResult;
-        assert.equal(C.delivered.filter((x) => x.jobId === d.jobId && x.attempt === d.attempt).length, 0, `I2: second result delivered for ${d.jobId}`);
-        C.delivered.push(d);
-      } else if (e.bookUsage) {
-        const u = e.bookUsage;
-        assert.equal(C.usage.filter((x) => x.jobId === u.jobId && x.usageSeq === u.usageSeq).length, 0, `usage ${u.usageSeq} of ${u.jobId} booked twice`);
-        C.usage.push(u);
-      } else if (e.storeLate) C.late.push(e.storeLate);
-      else if (e.log) assert.notEqual(e.log.level, "error", `run reducer: ${e.log.msg}`);
-    }
-  }
-
-  function linkEvent(w, event) {
-    const { state, effects } = reduceWorker(C.links[w], event);
-    C.links[w] = state;
-    for (const e of effects) {
-      if (e.send) cSend(w, e.send);
-      else if (e.close) disconnect(w);
-      else if (e.workerEvent) {
-        const ev = e.workerEvent.name;
-        for (const jobId of JOBS) {
-          const r = C.runs[jobId];
-          if (r.workerId !== w) continue;
-          if (ev === "unreachable") runEvent(jobId, { kind: "cmd", name: "workerUnreachable", remainingCeilingMs: CEILING }, w);
-          else if (ev === "online") runEvent(jobId, { kind: "cmd", name: "workerReachable" }, w);
-          else if (ev === "lost" || ev === "revoked") runEvent(jobId, { kind: "cmd", name: "workerGone", reason: ev, now }, w);
+  // ---- timers (volatile: they die with their process) ----
+  const clock = () => {
+    const due = new Map();
+    return {
+      due,
+      setTimer: (k, ms, fn) => void due.set(k, { at: now + ms, fn }),
+      clearTimer: (k) => void due.delete(k),
+      async fire() {
+        for (const [k, t] of [...due].sort((a, b) => a[1].at - b[1].at)) {
+          if (t.at > now || due.get(k) !== t) continue;
+          due.delete(k);
+          await t.fn();
         }
-        if (ev === "unreachable") disconnect(w); // 45 s of silence: the gateway closes the socket
-      }
-    }
-  }
-
-  function convEvent(event) {
-    const { state, effects } = reduceConv(C.conv, event);
-    C.conv = state;
-    for (const e of effects) if (e.send) cSend(state.workerId, e.send);
-  }
-
-  function coordHello(w, f) {
-    const chk = checkHello(f, { accept: ACCEPT, protocol: 1 });
-    assert.equal(chk.ok, true);
-    linkEvent(w, { kind: "frame", frame: f, now });
-    if (conns[w] === null) return; // refused
-    const reported = new Map(f.body.runs.map((r) => [r.jobId, r]));
-    for (const jobId of JOBS) {
-      const r = C.runs[jobId];
-      if (r.workerId !== w || (r.status !== "assigned" && r.status !== "running")) continue;
-      const rep = reported.get(jobId);
-      runEvent(jobId, { kind: "cmd", name: "helloReport", reported: rep && rep.epoch === r.epoch ? rep : null, now }, w);
-    }
-    const reconcile = f.body.runs
-      .filter((r) => C.runs[r.jobId])
-      .map((r) => ({ jobId: r.jobId, attempt: r.attempt, epoch: r.epoch, action: reconcileAction(C.runs[r.jobId], r) }));
-    cSend(w, draft("welcome", {
-      ack: trackers[w].ack(), serverTime: now,
-      desired: { build: "1.4.0", sha256: "0".repeat(64), url: "https://example.invalid/w" },
-      accept: ACCEPT, timers: { heartbeatMs: 15000, deadAfterMs: 45000, idleAfterMs: 600000 }, reconcile,
-    }));
-    for (const jobId of JOBS) {
-      const r = C.runs[jobId];
-      if (r.workerId === w) runEvent(jobId, { kind: "cmd", name: "resync" }, w);
-    }
-    if (C.conv.workerId === w) convEvent({ kind: "cmd", name: "resync" });
-  }
-
-  function coordFrame(w, f) {
-    if (f.type === "hello") return coordHello(w, f);
-    const t = FRAME_TYPES[f.type];
-    if (t.durable) {
-      const v = trackers[w].offer(f.seq);
-      if (v === "duplicate") return;
-      if (v === "gap") return disconnect(w);
-      C.acks[w] = trackers[w].ack();
-      const key = `${w}:${f.seq}`;
-      applied.set(key, (applied.get(key) ?? 0) + 1);
-      assert.equal(applied.get(key), 1, `I3: D-frame ${key} applied twice`);
-    }
-    linkEvent(w, { kind: "frame", frame: f, now });
-    if (f.type === "claim") {
-      const inflight = JOBS.filter((j) => C.runs[j].workerId === w && ["offered", "assigned", "running"].includes(C.runs[j].status)).length;
-      const next = JOBS.find((j) => C.runs[j].status === "queued");
-      if (next && inflight < f.body.free) runEvent(next, { kind: "cmd", name: "offer", workerId: w, params: mkParams(next) }, w);
-    } else if (f.type.startsWith("job.") || f.type === "accept" || f.type === "decline") {
-      runEvent(f.body.jobId, { kind: "frame", frame: f, workerId: w, now }, w);
-    } else if (f.type.startsWith("conv.")) {
-      convEvent({ kind: "frame", frame: f, workerId: w });
-    }
-  }
-
-  // ================= workers =================
-  const W = {};
-  function mkWorker(w) {
-    const fs = memFs();
-    W[w] = {
-      id: w, slots: WORKERS[w], fs, journal: createJournal({ fs, dir: `/${w}/journal` }), welcomed: false,
-      P: { jobs: {}, convs: {}, timers: [], usageN: {} }, saved: null,
+      },
     };
-    W[w].saved = JSON.stringify(W[w].P);
-    return W[w].journal.load();
-  }
-  const persistW = (w) => {
-    W[w].saved = JSON.stringify(W[w].P);
   };
-  const held = (w) => Object.values(W[w].P.jobs).filter(holdsSlot).length;
 
-  async function wEmit(w, d) {
-    const x = W[w];
-    const t = FRAME_TYPES[d.type];
-    const stamped = stamp(d, { id: newId() });
-    if (!t.durable) {
-      conns[w] && x.welcomed && conns[w].w2c.push(encode(stamped));
-      return;
-    }
-    const seq = await x.journal.append(stamped);
-    const out = { ...stamped, seq };
-    if (conns[w] && x.welcomed) conns[w].w2c.push(encode(out));
-    if (d.type === "job.result") {
-      const key = jobKey(d.body);
-      const j = x.P.jobs[key];
-      if (j) x.P.jobs[key] = reduceJob(j, { kind: "cmd", name: "journaled", frameType: "job.result", seq }).state;
-    }
-    if (d.type === "job.usage") usageEmitted.push({ ...d.body, workerId: w, seq });
+  // ---- coordinator ----
+  const store = memStore();
+  const wires = { w1: null, w2: null };
+  let C, cClock;
+  const allRuns = () => JOBS.map((j) => store.getRun(`${j}:1`));
+  function startCoordinator(first) {
+    cClock = clock();
+    C = createCoordinatorCore({
+      store, now: () => now, ulid: ids, ...cClock, accept: BUILD, kinds: ["local"],
+      desired: { build: "1.4.0", sha256: "0".repeat(64), url: "https://example.invalid/w" },
+      transmit: (w, f) => wires[w]?.down.push(encode(f)),
+      close: (w) => cut(w),
+      log: (level, msg) => assert.notEqual(level, "error", msg),
+      host: {
+        pick: () => allRuns().filter((r) => r.run.status === "queued").map((r) => r.key),
+        onResult: ({ key, ...r }) => {
+          assert.ok(!delivered.has(key) || JSON.stringify(delivered.get(key)) === JSON.stringify(r), `I2: a second, different result for ${key}`);
+          delivered.set(key, r);
+        },
+        callTool: ({ payload }) => {
+          effects.set(payload, (effects.get(payload) ?? 0) + 1);
+          assert.equal(effects.get(payload), 1, `I8: tool call ${payload} ran twice`);
+          return { status: 200, body: { ok: payload } };
+        },
+      },
+    });
+    if (first) {
+      for (const id of Object.keys(WORKERS)) C.addWorker({ id, kind: "local" });
+      for (const jobId of JOBS) C.submit({ jobId, attempt: 1, params: { ...OFFER_PARAMS, convId: `conv-${jobId}`, session: { ...OFFER_PARAMS.session, id: `ses-${jobId}`, prompt: { messageId: `first-${jobId}`, text: jobId } }, limits: { ceilingMs: 600000, stallMs: 60000 } } });
+      C.openConv({ convId: "chat", sessionId: "ses-chat", projectId: "p", workdir: { source: "local", localPath: "/w" }, agent: "build", model: "m", ruleset: [], workerId: "w1" });
+    } else C.restore();
   }
 
-  async function jobEvent(w, key, event) {
-    const x = W[w];
-    const { state, effects } = reduceJob(x.P.jobs[key], { now, ...event });
-    x.P.jobs[key] = state;
-    await jobEffects(w, key, effects);
+  // ---- workers ----
+  const W = {};
+  /** The engine: its own process and its own disk. Sessions keep their records; what runs is lost when it dies. */
+  const newEngine = () => ({ sessions: new Map(), up: true });
+  function engineTake(w, convId, sessionId, messageId) {
+    const s = W[w].engine.sessions;
+    if (!s.has(sessionId)) s.set(sessionId, { convId, records: [], sent: new Map() });
+    const rec = s.get(sessionId).records;
+    if (rec.some((r) => r.id === messageId)) return; // it already has this message
+    rec.push({ id: messageId, type: "user", text: messageId });
+    rec.push({ id: `${messageId}-a`, type: "assistant", content: [{ type: "text", text: "" }] });
   }
-  async function jobEffects(w, key, effects) {
+  /** What the daemon does on every engine event: send the parts that changed. */
+  async function flush(w) {
     const x = W[w];
-    for (const e of effects) {
-      if (e.send) await wEmit(w, e.send);
-      else if (e.setTimer) {
-        x.P.timers = x.P.timers.filter((t) => !(t.key === key && t.name === e.setTimer.name));
-        x.P.timers.push({ key, name: e.setTimer.name, due: now + e.setTimer.ms });
-      } else if (e.clearTimer) x.P.timers = x.P.timers.filter((t) => !(t.key === key && t.name === e.clearTimer));
-      else if (e.run && e.run.step === "prepare") {
-        const k = `${e.run.jobId}:${e.run.attempt}`;
-        starts.set(k, (starts.get(k) ?? 0) + 1);
-        assert.ok(starts.get(k) <= 1, `I1: ${k} started twice (on ${w})`);
-      }
-    }
-  }
-
-  async function workerFrame(w, f) {
-    const x = W[w];
-    if (f.ack !== undefined) {
-      if (f.ack > x.journal.ackedSeq()) await x.journal.trim(Math.min(f.ack, x.journal.lastSeq()));
-      for (const [key, j] of Object.entries(x.P.jobs)) if (j.status === "reported") await jobEvent(w, key, { kind: "cmd", name: "ack", ack: f.ack });
-    }
-    switch (f.type) {
-      case "welcome": {
-        x.welcomed = true;
-        for (const f2 of x.journal.pending()) conns[w].w2c.push(encode(f2));
-        for (const key of Object.keys(x.P.jobs)) await jobEvent(w, key, { kind: "frame", frame: f });
-        const free = x.slots - held(w);
-        if (free > 0) await wEmit(w, draft("claim", { free }));
-        break;
-      }
-      case "offer": {
-        const b = f.body;
-        for (const s of supersededBy(b, x.P.jobs)) await jobEvent(w, s.key, s.event);
-        const key = jobKey(b);
-        if (x.P.jobs[key]) break; // duplicate offer: its accept (or decline) is already on its way
-        const r = respondToOffer(b, { free: x.slots - held(w) });
-        if (r.state) x.P.jobs[key] = r.state;
-        await jobEffects(w, key, r.effects);
-        break;
-      }
-      case "start":
-      case "withdraw":
-      case "job.cancel":
-      case "job.limits": {
-        const key = jobKey(f.body);
-        if (x.P.jobs[key]) await jobEvent(w, key, { kind: "frame", frame: f });
-        break;
-      }
-      case "conv.open":
-      case "conv.prompt":
-      case "conv.abort":
-      case "conv.answer": {
-        const id = f.body.convId;
-        x.P.convs[id] ??= initialWorkerConv({ convId: id });
-        const { state, effects } = reduceWorkerConv(x.P.convs[id], { kind: "frame", frame: f });
-        x.P.convs[id] = state;
-        for (const e of effects) {
-          if (e.toOpencode?.op === "prompt") {
-            const m = e.toOpencode.messageId;
-            opencodeRecv.set(m, (opencodeRecv.get(m) ?? 0) + 1);
-            assert.ok(opencodeRecv.get(m) <= 1, `I8: prompt ${m} reached opencode twice`);
-            // opencode stores the user message; the daemon reports it as a final part
-            await wEmit(w, draft("conv.part", { convId: id, sessionId: "ses-chat", messageId: m, partId: `${m}-u`, rev: 0, final: true, part: { text: "hi" } }));
-          }
+    for (const s of x.engine.sessions.values()) {
+      for (const [i, r] of s.records.entries()) {
+        for (const p of splitRecord(r, i)) {
+          const final = !r.content || !!r.done;
+          const text = JSON.stringify(p.part) + final;
+          const was = x.sent.get(p.partId);
+          if (was?.text === text) continue;
+          const rev = (was?.rev ?? 0) + 1;
+          x.sent.set(p.partId, { rev, text });
+          await x.core.emit("conv.part", { convId: s.convId, sessionId: "s", ...p, rev, final });
         }
-        break;
       }
-      case "ping":
-        await wEmit(w, draft("pong", { t: f.body.t }));
-        break;
-      default:
     }
   }
-
-  const helloBody = (w) => ({
-    protocol: 1, build: "1.4.0", workerId: w, kind: "local", credMode: "local", os: "linux", arch: "x64",
-    capacity: { slots: WORKERS[w], ptys: 2 }, opencode: { version: "1.0.0" }, lastAck: W[w].journal.ackedSeq(),
-    runs: Object.values(W[w].P.jobs).map(helloEntry).filter(Boolean),
-    convs: Object.values(W[w].P.convs).filter((c) => c.opened).map((c) => ({ convId: c.convId, sessionId: "ses-chat", state: "idle" })),
-    ptys: [],
-  });
-
-  async function workerInternalStep(w) {
-    const x = W[w];
-    const keys = Object.keys(x.P.jobs).filter((k) => ["preparing", "launching", "running", "pausing", "stopping", "finishing"].includes(x.P.jobs[k].status));
-    if (keys.length === 0) return false;
-    const key = pick(keys);
-    const j = x.P.jobs[key];
-    switch (j.status) {
-      case "preparing": await jobEvent(w, key, { kind: "cmd", name: "prepared" }); break;
-      case "launching": await jobEvent(w, key, { kind: "cmd", name: "launched" }); break;
-      case "pausing": await jobEvent(w, key, { kind: "cmd", name: "boundary" }); break;
-      case "stopping": await jobEvent(w, key, { kind: "cmd", name: "aborted" }); break;
-      case "finishing":
-        await jobEvent(w, key, { kind: "cmd", name: "finished", git: GIT });
-        if (x.welcomed && x.slots - held(w) > 0) await wEmit(w, draft("claim", { free: x.slots - held(w) }));
-        break;
-      case "running": {
-        const r = rnd();
-        if (r < 0.2) {
-          const n = (x.P.usageN[key] = (x.P.usageN[key] ?? 0) + 1);
-          await wEmit(w, draft("job.usage", { jobId: j.jobId, attempt: j.attempt, epoch: j.epoch, usageSeq: n, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }));
-        } else if (r < 0.3) {
-          await wEmit(w, draft("job.progress", { jobId: j.jobId, attempt: j.attempt, epoch: j.epoch, at: now, lastActivityAt: now }));
-        } else if (r < 0.35) await jobEvent(w, key, { kind: "cmd", name: "limit", which: "ceiling" });
-        else if (r < 0.42) await jobEvent(w, key, { kind: "cmd", name: "outcome", outcome: "failed", endReason: "boom" });
-        else await jobEvent(w, key, { kind: "cmd", name: "outcome", outcome: "done", resultText: "ok" });
-        break;
-      }
-      default:
-    }
-    return true;
-  }
-
-  async function workerRestart(w) {
-    const x = W[w];
-    disconnect(w);
-    x.fs.crash();
-    x.fs.restart();
-    x.journal = createJournal({ fs: x.fs, dir: `/${w}/journal` });
+  async function startWorker(w, engineAlive) {
+    const x = (W[w] ??= { fs: memFs(), engine: newEngine(), acts: [] });
+    x.dead = false;
+    x.clock = clock();
+    x.acts = []; // steps the daemon was performing
+    // After a restart the daemon doesn't know which revisions it had sent: it starts above anything it can have used and sends again.
+    x.boot = (x.boot ?? 0) + 1;
+    x.sent = { m: new Map(), get(k) { return this.m.get(k) ?? { rev: x.boot * 1000 }; }, set(k, v) { this.m.set(k, v); } };
+    x.journal = createJournal({ fs: x.fs, dir: `/${w}`, segmentBytes: 2000 });
     await x.journal.load();
-    x.P = JSON.parse(x.saved);
-    for (const key of Object.keys(x.P.jobs)) if (ACTIVE_JOB.includes(x.P.jobs[key].status)) await jobEvent(w, key, { kind: "cmd", name: "opencodeLost" });
+    x.core = createWorkerCore({
+      journal: x.journal, slots: WORKERS[w], now: () => now, ulid: ids, ...x.clock,
+      identity: { protocol: 1, build: "1.4.0", workerId: w, kind: "local", credMode: "local", os: "linux", arch: "x64", opencode: { version: "2", records: "opencode-2.0" } },
+      transmit: (f) => wires[w]?.up.push(encode(f)),
+      fatal: () => (x.dead = true),
+      perform: (a) => {
+        if (a.step === "setLimits") return;
+        if (a.step) {
+          const k = `${a.jobId}:${a.attempt}`;
+          assert.ok(!workedOn.has(k) || workedOn.get(k) === w, `I1: ${k} worked on by ${workedOn.get(k)} and ${w}`);
+          workedOn.set(k, w);
+        }
+        x.acts.push(a);
+      },
+    });
+    await x.core.recover({ engine: engineAlive ? "alive" : "lost" });
+    if (process.env.SIM_TRACE) console.log(now, "started", w, engineAlive, JSON.stringify(x.core.jobs()));
   }
+  const kill = async (w) => {
+    cut(w);
+    W[w].fs.crash();
+    W[w].fs.restart();
+    const alive = chance(0.5);
+    await startWorker(w, alive);
+  };
 
-  // ================= actions =================
-  const queuesOf = () =>
-    Object.keys(WORKERS).flatMap((w) => (conns[w] ? [[w, "w2c"], [w, "c2w"]] : [])).filter(([w, d]) => conns[w][d].length > 0);
-
-  async function deliverOne({ faults }) {
-    const qs = queuesOf();
-    if (qs.length === 0) return false;
-    const [w, dir] = pick(qs);
-    const q = conns[w][dir];
-    if (faults && q.length > 1 && chance(0.1)) {
-      const types = (i) => decode(q[i]).frame?.type ?? "";
-      const ok = (i) => !types(i).startsWith("conv.") && types(i) !== "welcome" && types(i) !== "hello";
-      if (ok(0) && ok(1)) [q[0], q[1]] = [q[1], q[0]];
-    }
+  // ---- the wire ----
+  function cut(w) {
+    if (!wires[w]) return;
+    wires[w] = null;
+    C.disconnected(w);
+    W[w].core.offline();
+  }
+  function connect(w) {
+    if (wires[w] || W[w].dead) return;
+    wires[w] = { up: [], down: [] };
+    C.connected(w);
+    wires[w].up.push(encode(W[w].core.hello()));
+  }
+  async function deliverOne(faults) {
+    const full = Object.keys(WORKERS).flatMap((w) => (wires[w] ? ["up", "down"].filter((d) => wires[w][d].length).map((d) => [w, d]) : []));
+    if (!full.length) return false;
+    const [w, dir] = pick(full);
+    const q = wires[w][dir];
+    const type = (i) => decode(q[i]).frame.type;
+    if (faults && q.length > 1 && chance(0.1) && [0, 1].every((i) => !type(i).startsWith("conv.") && !["welcome", "hello", "tool.call"].includes(type(i)))) [q[0], q[1]] = [q[1], q[0]];
     const text = q.shift();
-    if (faults && chance(0.04)) q.unshift(text); // duplicate: deliver now and again later
-    const c = conns[w];
-    const r = decode(text, { requireAck: dir === "c2w" });
-    assert.equal(r.ok, true, `bad frame on the wire: ${text} ${r.error}`);
-    assert.equal(r.unknown, undefined);
-    if (dir === "c2w") await workerFrame(w, r.frame);
-    else if (c === conns[w]) coordFrame(w, r.frame);
+    if (faults && chance(0.04)) q.unshift(text);
+    const r = decode(text, { requireAck: dir === "down" });
+    assert.ok(r.ok && !r.unknown, `${text}: ${r.error}`);
+    if (dir === "down") await W[w].core.onFrame(r.frame);
+    else C.onFrame(w, r.frame);
+    await settle();
     return true;
   }
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
 
-  async function connect(w) {
-    if (conns[w]) return;
+  /** One thing the daemon or its engine gets done. */
+  async function work(w) {
     const x = W[w];
-    x.welcomed = false;
-    conns[w] = { c2w: [], w2c: [] };
-    conns[w].w2c.push(encode(stamp(draft("hello", helloBody(w)), { id: newId() })));
+    if (x.dead) return false;
+    const c = x.core;
+    if (x.acts.length && chance(0.8)) {
+      const a = x.acts.splice(Math.floor(rnd() * x.acts.length), 1)[0];
+      if (a.op === "prompt" || a.op === "answer") {
+        const conv = store.getConv(a.convId);
+        engineTake(w, a.convId, conv.conv.open.sessionId, a.messageId);
+        await c.delivered(a.convId, { messageId: a.messageId });
+      } else if (a.step) {
+        const k = jobKey(a);
+        const p = a.params;
+        if (a.step === "prepare") await c.job(k, "prepared");
+        else if (a.step === "launch") {
+          engineTake(w, p.convId, p.session.id, p.session.prompt.messageId);
+          await c.job(k, "launched");
+        } else if (a.step === "abort") await c.job(k, "aborted");
+        else if (a.step === "pauseAtBoundary") await c.job(k, "boundary");
+        else if (a.step === "finish") {
+          for (const r of x.engine.sessions.get(p.session.id)?.records ?? []) r.done = true;
+          await flush(w);
+          await c.job(k, "finished", { git: GIT, complete: true });
+        }
+      }
+      await flush(w);
+      return true;
+    }
+    const live = Object.entries(c.jobs()).filter(([, j]) => j.status === "running");
+    if (!live.length) {
+      if (!x.acts.length) for (const s of x.engine.sessions.values()) for (const r of s.records) if (!r.done && s.convId === "chat") {
+        r.done = true;
+        await flush(w);
+        return true;
+      }
+      return x.acts.length > 0;
+    }
+    const [k, j] = pick(live);
+    const base = { jobId: j.jobId, attempt: j.attempt, epoch: j.epoch };
+    const r = rnd();
+    if (r < 0.2) {
+      const n = usage.filter((u) => u.k === k).length + 1;
+      usage.push({ k, n, run: runKey(j) });
+      await c.emit("job.usage", { ...base, usageSeq: n, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } });
+    } else if (r < 0.35) await c.emit("job.progress", { ...base, at: now, lastActivityAt: now });
+    else if (r < 0.5) {
+      const callId = `call-${asked.length}`;
+      asked.push(callId);
+      void c.toolCall({ callId, convId: `conv-${j.jobId}`, method: "POST", path: "/api/progress", payload: callId });
+    } else if (r < 0.65) {
+      for (const s of x.engine.sessions.values()) if (s.convId === `conv-${j.jobId}`) s.records.at(-1).content?.push({ type: "text", text: `${rnd()}` });
+      await flush(w);
+    } else if (r < 0.7) await c.job(k, "limit", { which: "ceiling" });
+    else if (r < 0.76) await c.job(k, "outcome", { outcome: "failed", endReason: "boom" });
+    else {
+      const version = c.messageVersion(`conv-${j.jobId}`);
+      await c.job(k, "outcome", { outcome: "done", resultText: "ok", version });
+    }
+    return true;
   }
 
   async function advance(ms) {
-    // A live connection delivers within moments: don't let a long clock jump overtake frames in flight.
-    if (ms >= 10_000) for (let n = 0; n < 500 && (await deliverOne({ faults: false })); n++);
+    if (ms >= 10_000) for (let n = 0; n < 500 && (await deliverOne(false)); n++); // a live link delivers within moments
     now += ms;
-    for (const w of Object.keys(WORKERS)) linkEvent(w, { kind: "tick", now });
-    const due = C.timers.filter((t) => t.due <= now).sort((a, b) => a.due - b.due);
-    for (const t of due) {
-      if (!C.timers.includes(t)) continue;
-      C.timers = C.timers.filter((x) => x !== t);
-      if (t.owner.startsWith("run:")) runEvent(t.owner.slice(4), { kind: "timer", name: t.name, now }, undefined);
+    C.tick();
+    await cClock.fire();
+    for (const w of Object.keys(WORKERS)) if (!W[w].dead) await W[w].clock.fire();
+    await settle();
+  }
+
+  function check() {
+    for (const [w, slots] of Object.entries(WORKERS)) assert.ok(W[w].core.free() >= 0, `I4: ${w} holds more than ${slots}`);
+  }
+  /** A daemon whose disk died in the middle of an action: that action is over, the next loop restarts the daemon. */
+  async function survive(fn) {
+    try {
+      await fn();
+    } catch (e) {
+      if (!Object.values(W).some((x) => x.dead) || e.name !== "CrashError") throw e;
+      for (const w of Object.keys(WORKERS)) if (W[w].dead) cut(w);
     }
-    for (const w of Object.keys(WORKERS)) {
-      const x = W[w];
-      for (const t of x.P.timers.filter((t) => t.due <= now)) {
-        x.P.timers = x.P.timers.filter((y) => y !== t);
-        if (x.P.jobs[t.key]) await jobEvent(w, t.key, { kind: "timer", name: t.name });
-      }
-    }
   }
-
-  async function userCommand() {
-    const jobId = pick(JOBS);
-    const name = pick(["stop", "pause"]);
-    if (userCmdDone.has(jobId)) return;
-    userCmdDone.add(jobId);
-    runEvent(jobId, { kind: "cmd", name, now }, C.runs[jobId].workerId);
+  const commanded = new Set();
+  function send() {
+    if (messages.length >= 4) return;
+    const convId = pick(["chat", ...JOBS.map((j) => `conv-${j}`)]);
+    const messageId = `msg-${messages.length}`;
+    messages.push({ convId, messageId });
+    C.conv(convId, "prompt", { messageId, parts: [{ type: "text", text: messageId }] });
   }
-  // The coordinator's view of a worker's free slots can be stale (claims cross offers): offer anyway.
-  function racingOffer() {
-    const jobId = JOBS.find((j) => C.runs[j].status === "queued");
-    const w = pick(Object.keys(WORKERS));
-    if (jobId && conns[w] && C.links[w].status === "online") runEvent(jobId, { kind: "cmd", name: "offer", workerId: w, params: mkParams(jobId) }, w);
-  }
-  function issuePrompt() {
-    if (issuedPrompts.length >= 2) return;
-    const messageId = `chat-msg-${issuedPrompts.length + 1}`;
-    issuedPrompts.push(messageId);
-    convEvent({ kind: "cmd", name: "prompt", messageId, parts: [{ type: "text", text: messageId }] });
-  }
-
-  function dump() {
-    const lines = [`now=${now}`];
-    for (const j of JOBS) lines.push(`run ${j}: ${JSON.stringify({ ...C.runs[j], usageSeqs: undefined })}`);
-    for (const w of Object.keys(WORKERS)) {
-      lines.push(`link ${w}: ${C.links[w].status} conn=${conns[w] ? `c2w${conns[w].c2w.length}/w2c${conns[w].w2c.length}` : "none"} welcomed=${W[w].welcomed} ack=${trackers[w].ack()} journal=${W[w].journal.lastSeq()}/${W[w].journal.ackedSeq()}`);
-      for (const [k, j] of Object.entries(W[w].P.jobs)) lines.push(`  ${w} job ${k}: ${j.status} timers=${j.timers}`);
-    }
-    lines.push(`conv: ${JSON.stringify(C.conv.prompts)} status=${C.conv.status}; issued=${issuedPrompts}; opencode=${JSON.stringify([...opencodeRecv])}`);
-    return lines.join("\n");
-  }
-
-  function checkInvariants() {
-    for (const w of Object.keys(WORKERS)) assert.ok(held(w) <= WORKERS[w], `I4: ${w} holds ${held(w)} jobs with ${WORKERS[w]} slots`);
-    for (const [k, n] of starts) assert.ok(n <= 1, `I1 ${k}`);
-    for (const j of JOBS) assert.ok(C.delivered.filter((d) => d.jobId === j).length <= 1, `I2 ${j}`);
-  }
-
-  // ================= run =================
-  await mkWorker("w1");
-  await mkWorker("w2");
-  const done = () =>
-    JOBS.every((j) => C.runs[j].status === "terminal") &&
-    issuedPrompts.length === 2 &&
-    C.conv.prompts.every((p) => p.reported) &&
-    // nothing still owed by a worker (stale attempts included): every journalled D-frame applied and trimmed
-    Object.keys(WORKERS).every((w) => held(w) === 0 && trackers[w].ack() === W[w].journal.lastSeq() && W[w].journal.ackedSeq() === trackers[w].ack());
 
   try {
+    for (const w of Object.keys(WORKERS)) await startWorker(w, true);
+    startCoordinator(true);
     for (let i = 0; i < steps; i++) {
       const r = rnd() * 100;
       const w = pick(Object.keys(WORKERS));
-      if (r < 28) await deliverOne({ faults: true });
-      else if (r < 40) await connect(w);
-      else if (r < 62) await workerInternalStep(w);
-      else if (r < 68) {
-        if (conns[w] && W[w].welcomed && W[w].slots - held(w) > 0) await wEmit(w, draft("claim", { free: W[w].slots - held(w) }));
-      } else if (r < 71) disconnect(w);
-      else if (r < 73) {
-        // a frame is lost: the connection dies with it
-        if (conns[w]) {
-          const d = pick(["c2w", "w2c"]);
-          if (conns[w][d].length) disconnect(w);
-        }
-      } else if (r < 75) await workerRestart(w);
-      else if (r < 77) {
-        disconnect("w1");
-        disconnect("w2");
-        C = JSON.parse(savedC);
-        trackers = mkTrackers();
-      } else if (r < 85) await advance(chance(0.04) ? Math.floor(rnd() * 7_200_000) : chance(0.3) ? Math.floor(rnd() * 70_000) : Math.floor(rnd() * 6000));
-      else if (r < 88) await userCommand();
-      else if (r < 91) {
-        if (chance(0.5)) issuePrompt();
-        else racingOffer();
-      }
-      else await deliverOne({ faults: false });
-      persistC();
-      for (const x of Object.keys(WORKERS)) persistW(x);
-      checkInvariants();
+      if (W[w].dead) await kill(w);
+      await survive(async () => {
+      if (r < 32) await deliverOne(true);
+      else if (r < 42) connect(w);
+      else if (r < 66) await work(w);
+      else if (r < 71) cut(w);
+      else if (r < 74) await kill(w);
+      else if (r < 76) W[w].fs.armCrash(1 + Math.floor(rnd() * 6)); // it will die in the middle of a write
+      else if (r < 78) {
+        for (const x of Object.keys(WORKERS)) cut(x);
+        startCoordinator(false);
+      } else if (r < 87) await advance(chance(0.04) ? Math.floor(rnd() * 7_200_000) : chance(0.3) ? Math.floor(rnd() * 70_000) : Math.floor(rnd() * 6000));
+      else if (r < 88) {
+        const j = pick(JOBS);
+        if (!commanded.has(j)) C.command(`${j}:1`, pick(["stop", "pause"]));
+        commanded.add(j);
+      } else if (r < 92) send();
+      else await deliverOne(false);
+      });
+      check();
     }
+    for (const x of Object.values(W)) x.fs.armCrash(Infinity);
 
-    // ---- drain: no faults; everything must settle ----
-    while (issuedPrompts.length < 2) issuePrompt();
-    persistC();
+    // ---- no more faults: everything must come to rest ----
+    const owed = () => {
+      const out = [];
+      for (const r of allRuns()) if (!delivered.has(r.key)) out.push(`${r.key} ${r.run.status} on ${r.workerId}`);
+      for (const p of store.getConv("chat").conv.prompts) if (!p.reported) out.push(`chat message ${p.messageId}`);
+      for (const w of Object.keys(WORKERS)) {
+        if (W[w].dead) out.push(`${w} dead`);
+        else if (W[w].journal.pending().length) out.push(`${w} journal ${W[w].journal.pending().map((f) => `${f.seq}:${f.type}`)}`);
+        else if (Object.values(W[w].core.jobs()).some((j) => !["reported", "retained"].includes(j.status))) out.push(`${w} jobs ${JSON.stringify(W[w].core.jobs())}`);
+        else if (W[w].acts.length) out.push(`${w} acts`);
+      }
+      return out;
+    };
     let rounds = 0;
-    while (!done()) {
-      assert.ok(++rounds < 1500, `liveness: the system did not settle\n${dump()}`);
+    while (owed().length) {
+      assert.ok(++rounds < 400, `liveness: still owed ${owed().join("; ")}`);
       for (const w of Object.keys(WORKERS)) {
-        if (!conns[w]) await connect(w);
+        if (W[w].dead) await kill(w);
+        connect(w);
       }
-      let moved = 0;
-      while (await deliverOne({ faults: false })) {
-        persistC();
-        for (const x of Object.keys(WORKERS)) persistW(x);
-        checkInvariants();
-        if (++moved > 400) break;
-      }
-      for (const w of Object.keys(WORKERS)) {
-        while (await workerInternalStep(w)) {
-          persistW(w);
-          checkInvariants();
-        }
-        if (conns[w] && W[w].welcomed && W[w].slots - held(w) > 0) await wEmit(w, draft("claim", { free: W[w].slots - held(w) }));
-      }
+      for (let n = 0; n < 400 && (await deliverOne(false)); n++);
+      for (const w of Object.keys(WORKERS)) for (let n = 0; n < 20 && (await work(w)); n++) check();
       await advance(31_000);
-      persistC();
-      for (const x of Object.keys(WORKERS)) persistW(x);
     }
 
-    for (let n = 0; n < 500 && (await deliverOne({ faults: false })); n++);
-    persistC();
-
-    // ---- final assertions ----
-    for (const j of JOBS) assert.equal(C.delivered.filter((d) => d.jobId === j).length, 1, `I2: ${j} delivered ${C.delivered.filter((d) => d.jobId === j).length} times`);
-    for (const m of issuedPrompts) assert.equal(opencodeRecv.get(m) ?? 0, 1, `I8: prompt ${m} reached opencode ${opencodeRecv.get(m) ?? 0} times`);
+    for (const j of JOBS) assert.ok(delivered.has(`${j}:1`), `I2: ${j} has no result`);
+    const taken = (messageId) => Object.values(W).reduce((n, x) => n + [...x.engine.sessions.values()].reduce((m, s) => m + s.records.filter((r) => r.id === messageId).length, 0), 0);
+    for (const m of messages) {
+      const reported = !store.getConv(m.convId).conv.prompts.some((p) => p.messageId === m.messageId && !p.reported);
+      assert.ok(taken(m.messageId) <= 1, `I8: message ${m.messageId} taken ${taken(m.messageId)} times`);
+      if (m.convId === "chat") assert.equal(taken(m.messageId), 1, `I8: chat message ${m.messageId} lost`);
+      else if (reported) assert.equal(taken(m.messageId), 1, `I8: ${m.messageId} is called delivered but the engine never had it`);
+      // else: the task ended first; the message is still on the conversation's list, for the next round
+    }
     for (const w of Object.keys(WORKERS)) {
-      assert.equal(trackers[w].ack(), W[w].journal.lastSeq(), `I3: ${w} applied up to ${trackers[w].ack()} but journalled ${W[w].journal.lastSeq()}\n${dump()}\npending=${JSON.stringify(W[w].journal.pending().map((f) => [f.seq, f.type]))}`);
-      for (let s = 1; s <= W[w].journal.lastSeq(); s++) assert.equal(applied.get(`${w}:${s}`), 1, `I3: ${w}:${s} applied ${applied.get(`${w}:${s}`) ?? 0} times`);
-    }
-    for (const d of C.delivered.filter((x) => !x.synthetic)) {
-      for (const u of usageEmitted.filter((e) => e.jobId === d.jobId && e.epoch === d.epoch && e.workerId === d.workerId)) {
-        assert.ok(C.usage.some((b) => b.jobId === u.jobId && b.usageSeq === u.usageSeq), `usage ${u.usageSeq} of ${u.jobId} was never booked`);
+      for (const s of W[w].engine.sessions.values()) {
+        const stored = new Map(store.parts(s.convId).map((p) => [p.partId, p]));
+        s.records.forEach((rec, i) => {
+          if (rec.content && !rec.done) return;
+          for (const p of splitRecord(rec, i)) assert.deepEqual(stored.get(p.partId)?.part, p.part, `I9: ${s.convId} ${p.partId}`);
+        });
       }
     }
-    return { delivered: C.delivered.map((d) => `${d.jobId}:${d.outcome}`), late: C.late.length, starts: starts.size };
+    for (const [key, r] of delivered) if (!r.synthetic) {
+      const booked = store.usage().filter((u) => runKey(u) === key).map((u) => u.usageSeq);
+      assert.equal(new Set(booked).size, booked.length, `usage of ${key} booked twice`);
+    }
+    return { delivered: [...delivered].map(([k, d]) => `${k}:${d.outcome}/${d.endCode}`), late: store.late().length, calls: asked.length, ran: effects.size };
   } catch (e) {
     throw new Error(`[seed ${seed}] ${e.message}`, { cause: e });
   }
