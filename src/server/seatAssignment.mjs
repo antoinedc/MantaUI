@@ -27,6 +27,9 @@
 //      (`rememberedSeats`). After that it is a conversation like any other.
 //   BACK AFTER IDLING. A conversation whose pin idled out keeps its last ORGANISATION,
 //      not its seat: the normal placement over that org's free seats, else over any.
+//   A TASK'S OWN ACCOUNT (failed-tasks spec §7). `chooseForTask` makes a task's session its own conversation (`own`): its helpers
+//     follow it, the chat that started it stays where it is, and it moves only between seats of the chosen ORGANISATION. Manual mode
+//     sets aside a choice the box made (not one the user made). No usable seat of that organisation: the task follows its chat again.
 //   2. A conversation STAYS on its seat; its sub-agents use the same seat (they
 //      share its cached prefix). Only a seat that no longer exists or can no
 //      longer serve (signed out / no readable credentials) releases it …
@@ -111,7 +114,8 @@
 // file would let either writer clobber the other. No credential is stored here,
 // only session id → seat id (and the seat's org key). `home` holds, per provider,
 // the seat of a conversation that has no pin: what a successor inherited (`heir`)
-// and the last seat of an idled-out pin, for its return or a later handoff.
+// and the last seat of an idled-out pin, for its return or a later handoff. `own`
+// holds the account chosen for a task's session.
 
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { statePath } from "../shared/paths.mjs";
@@ -140,6 +144,8 @@ export const PIN_IDLE_TTL_MS = 6 * 60 * 60_000;
 /** Size caps: beyond these the least recently used entries go first. */
 export const MAX_PINS_PER_PROVIDER = 5_000;
 export const MAX_CHILD_LINKS = 10_000;
+/** A task's own account is forgotten after this long without a request (a task can be resumed days later). */
+export const OWN_IDLE_TTL_MS = 30 * 24 * 60 * 60_000;
 /** Saves are write-behind: this long after the last change… */
 export const SAVE_DEBOUNCE_MS = 2_000;
 /** …and at the latest this long after the first unsaved one. */
@@ -183,7 +189,7 @@ const MAX_ID_LEN = 200;
 // ---------------------------------------------------------------------------
 
 export function emptyAssignments() {
-  return { version: STORE_VERSION, providers: { claude: {}, codex: {} }, children: {}, home: { claude: {}, codex: {} } };
+  return { version: STORE_VERSION, providers: { claude: {}, codex: {} }, children: {}, home: { claude: {}, codex: {} }, own: {} };
 }
 
 const isId = (v) => typeof v === "string" && v.length > 0 && v.length <= MAX_ID_LEN;
@@ -229,6 +235,10 @@ export function normalizeAssignments(raw) {
       if (isId(conv) && isId(h?.seatId)) out.home[provider][conv] = homeRecord(h, Number.isFinite(h.at) ? h.at : 0, h.heir === true);
     }
   }
+  for (const [sid, o] of Object.entries(raw?.own ?? {})) {
+    if (!isId(sid) || !ACCOUNT_PROVIDERS.includes(o?.provider) || !isId(o.seatId) || !isId(o.org)) continue;
+    out.own[sid] = { provider: o.provider, seatId: o.seatId, org: o.org, at: Number.isFinite(o.at) ? o.at : 0, ...(o.byUser === true ? { byUser: true } : {}) };
+  }
   for (const [child, c] of Object.entries(raw?.children ?? {})) {
     if (isId(child) && isId(c?.root)) out.children[child] = { root: c.root, at: Number.isFinite(c.at) ? c.at : 0 };
   }
@@ -238,14 +248,16 @@ export function normalizeAssignments(raw) {
 /**
  * The conversation (root session) a request belongs to, and the link to record.
  * `parentSessionID` wins (it is the sender's own statement); a known child maps
- * to its root; a parent that is itself a known child maps to ITS root.
+ * to its root; a parent that is itself a known child maps to ITS root. A session
+ * with its own account (`own`) is a conversation of its own, whatever its parent.
  *
- * @param {{sessionID: string, parentSessionID?: string|null, children: Record<string,{root:string}>}} args
+ * @param {{sessionID: string, parentSessionID?: string|null, children: Record<string,{root:string}>, own?: Record<string, unknown>}} args
  * @returns {{root: string, link: {child: string, root: string}|null}}
  */
-export function resolveRoot({ sessionID, parentSessionID = null, children }) {
+export function resolveRoot({ sessionID, parentSessionID = null, children, own = {} }) {
+  if (own[sessionID]) return { root: sessionID, link: null };
   if (parentSessionID && parentSessionID !== sessionID) {
-    const root = children[parentSessionID]?.root ?? parentSessionID;
+    const root = own[parentSessionID] ? parentSessionID : (children[parentSessionID]?.root ?? parentSessionID);
     return { root, link: children[sessionID]?.root === root ? null : { child: sessionID, root } };
   }
   return { root: children[sessionID]?.root ?? sessionID, link: null };
@@ -289,6 +301,10 @@ export function pruneAssignments(store, nowMs, ttlMs = PIN_IDLE_TTL_MS, { maxPin
   const keptChildren = keepNewest(aliveChildren, maxChildren, (c) => c.at);
   if (keptChildren.length !== children.length) changed = true;
   next.children = Object.fromEntries(keptChildren);
+  const own = Object.entries(store.own);
+  const keptOwn = keepNewest(own.filter(([, o]) => o.at >= nowMs - OWN_IDLE_TTL_MS), maxPins, (o) => o.at);
+  if (keptOwn.length !== own.length) changed = true;
+  next.own = Object.fromEntries(keptOwn);
   return changed ? next : store;
 }
 
@@ -905,7 +921,8 @@ export function createSeatAssigner({
   /** The conversation root for the paths that never reach `place` (no store write). */
   function rootOf(sessionID, parentSessionID) {
     try {
-      return resolveRoot({ sessionID, parentSessionID, children: ensure().children }).root;
+      const { children, own } = ensure();
+      return resolveRoot({ sessionID, parentSessionID, children, own }).root;
     } catch {
       return sessionID;
     }
@@ -1166,7 +1183,22 @@ export function createSeatAssigner({
   function place(provider, states, sessionID, parentSessionID, { onlyMove = false, model: requestModel = null } = {}) {
     const s = ensure();
     const t = now();
-    const { root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children });
+    let { root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children, own: s.own });
+    // The account chosen for this task, and the seats of its organisation that can serve it.
+    let choice = s.own[root] ?? null;
+    let orgSeats = null;
+    const ownTouched = !!choice && choice.at !== t;
+    if (choice) {
+      choice.at = t;
+      if (choice.provider === provider && (choice.byUser || states.mode === "auto")) {
+        orgSeats = states.seats.filter((x) => x.usable && seatOrgKey(x) === choice.org);
+        if (orgSeats.length === 0) {
+          log.warn?.(`[accounts] the account chosen for ${root} can't serve; the task follows its chat again`);
+          ({ root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children }));
+          choice = orgSeats = null;
+        } else delete s.children[root]; // a link left by a time the choice was set aside
+      }
+    }
     let existing = s.providers[provider][root] ?? null;
     // A pin idle past its TTL is as good as gone (the prune only runs every so often).
     if (existing && t - existing.lastUsedAt > PIN_IDLE_TTL_MS) existing = null;
@@ -1182,12 +1214,16 @@ export function createSeatAssigner({
     const seatSnapshots = snapshotsFor(provider, { exceptSeatId: existing?.seatId ?? null });
     // No pin, but a seat is remembered (a successor, or back after idling — the
     // stale pin when the prune has not run yet). Manual mode: the active seat, as ever.
-    const memory = !existing && states.mode === "auto" ? (s.home[provider][root] ?? s.providers[provider][root]) : null;
+    // A task's own account starts on the chosen seat, like a successor on its predecessor's.
+    const memory = orgSeats
+      ? (!existing ? { seatId: choice.seatId, org: choice.org, heir: true } : null)
+      : !existing && states.mode === "auto" ? (s.home[provider][root] ?? s.providers[provider][root]) : null;
+    const seats = orgSeats ?? states.seats;
     const decision = decideSeat({
       existing,
       mode: states.mode,
-      activeSeatId: states.activeSeatId,
-      seats: memory ? rememberedSeats(memory, { seats: states.seats, seatSnapshots, model }) : states.seats,
+      activeSeatId: orgSeats && states.mode === "manual" ? choice.seatId : states.activeSeatId,
+      seats: memory ? rememberedSeats(memory, { seats, seatSnapshots, model }) : seats,
       seatSnapshots,
       nowMs: t,
       model,
@@ -1195,7 +1231,7 @@ export function createSeatAssigner({
     });
     if (onlyMove && decision.reason !== "moved") return untouched;
     let changed = false;
-    let touched = false;
+    let touched = ownTouched;
     if (link) {
       s.children[link.child] = { root: link.root, at: t };
       changed = true;
@@ -1387,6 +1423,51 @@ export function createSeatAssigner({
     await flush();
   }
 
+  /**
+   * Give a task's session its own account, from its next request (failed-tasks spec §7): the chat that started it is not touched, and
+   * the task's helpers follow. Saved before returning. `byUser`: the user picked it, so it holds in manual mode too.
+   * @returns {Promise<{ok: true} | {ok: false, error: "warming"|"unknown-seat"|"unusable"|"full"|"manual"}>}
+   */
+  async function chooseForTask(sessionId, { provider, seatId, byUser = false }) {
+    if (!isId(sessionId)) throw new Error("invalid sessionID");
+    if (!ACCOUNT_PROVIDERS.includes(provider)) throw new Error("unknown provider");
+    if (!(await tableReady(provider))) return { ok: false, error: "warming" };
+    const view = accountsFor(provider);
+    const seat = view?.seats.find((x) => x.seatId === seatId);
+    if (!seat) return { ok: false, error: "unknown-seat" };
+    if (!seat.usable) return { ok: false, error: "unusable" };
+    if (seat.full) return { ok: false, error: "full" };
+    if (!byUser && view.mode !== "auto") return { ok: false, error: "manual" };
+    const s = ensure();
+    s.own[sessionId] = { provider, seatId, org: seat.org, at: now(), ...(byUser ? { byUser: true } : {}) };
+    delete s.children[sessionId];
+    delete s.providers[provider][sessionId];
+    delete s.home[provider][sessionId];
+    markDirty();
+    await flush();
+    tell(() => onChange?.(provider));
+    return { ok: true };
+  }
+
+  /**
+   * A provider's seats as a choice between accounts needs them: organisation, whether each can serve now, least loaded first.
+   * `null` = no seats. No credential, no file. Synchronous.
+   */
+  function accountsFor(provider) {
+    const states = statesFor(provider);
+    if (!states) return null;
+    const snaps = new Map(snapshotsFor(provider).map((x) => [x.seatId, x]));
+    const seats = states.seats.map((x) => ({
+      seatId: x.seatId,
+      label: x.label ?? x.seatId,
+      org: seatOrgKey(x),
+      usable: x.usable === true,
+      full: isSeatFull(snaps.get(x.seatId), {}),
+      load: seatLoad(snaps.get(x.seatId), {}) ?? 100,
+    }));
+    return { mode: states.mode, activeSeatId: states.activeSeatId, seats: seats.sort((a, b) => a.load - b.load) };
+  }
+
   /** A seat was removed: its conversations lose the assignment (the next request
    *  places them again, rule 1). Synchronous. */
   function forgetSeat(provider, seatId) {
@@ -1520,6 +1601,12 @@ export function createSeatAssigner({
     sessionAssignment,
     forgetSeat,
     inherit,
+    chooseForTask,
+    accountsFor,
+    /** A provider's table is built (the first build after a start is waited for). */
+    ready: tableReady,
+    assignmentOf,
+    ownsAccount: (sessionId) => !!ensure().own[sessionId],
     noteRefreshOutcome,
     isLiveServed,
     /** Rebuild the seat table now and wait for it (a forced rebuild; the table never does this on a request). */

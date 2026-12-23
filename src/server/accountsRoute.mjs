@@ -72,8 +72,8 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
   // conversation is the ROOT: a sub-agent's id (or, for a child not linked yet,
   // its parent's) resolves to it, because assignments are per conversation.
   async function handleLimit(provider, sessionID, parentSessionID, model, reason = "limit") {
-    const children = seatAssigner._store?.()?.children ?? {};
-    const { root } = resolveRoot({ sessionID, parentSessionID, children });
+    const { children = {}, own } = seatAssigner._store?.() ?? {};
+    const { root } = resolveRoot({ sessionID, parentSessionID, children, own });
     if (reason === "auth") {
       // Dead credentials, not a full seat: the seat is unusable for a few minutes
       // (the assigner also rebuilds the table and retries a refresh of it itself).

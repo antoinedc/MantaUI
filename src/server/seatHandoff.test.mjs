@@ -276,3 +276,10 @@ test("a second provider inherits its own predecessor seat", async () => {
   assert.equal(await b.ask(succ, { provider: "codex" }), "seat-4");
   assert.equal(await b.ask(succ), "seat-1", "the other provider had nothing to inherit");
 });
+
+test("a chat idle on organisation A comes back on the seat of organisation B that manual mode was set to meanwhile", async () => {
+  const b = await onOrgA();
+  b.t += 7 * HOUR;
+  await b.change(() => Object.assign(b.seats, { mode: "manual", activeSeatId: "seat-3" }));
+  assert.equal(await b.ask("ses_p"), "seat-3");
+});
