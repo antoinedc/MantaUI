@@ -6924,6 +6924,25 @@ test("wait: commands gone at the hour (OpenCode's own unload won): no message, t
   assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
 });
 
+test("wait: an OpenCode restart just before the hour: the task is told and goes on, not closed as done", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.w.shells.length = 0;
+  t.at(59 * MINUTE);
+  await t.pass();
+  t.at(61 * MINUTE);
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  assert.equal(t.w.calls.send.length, opening + 1);
+  assert.match(t.w.calls.send.at(-1).text, /no longer running/);
+  t.w.say(t.child, "Ran it again: green.");
+  t.w.finish(t.child, "succeeded", T0 + 62 * MINUTE);
+  t.at(62 * MINUTE + 1);
+  await t.pass();
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "Ran it again: green.");
+});
+
 test("wait: a waiting task is not stalled after 16 minutes, and neither is one whose OpenCode can't be read", async () => {
   const t = await waitingWorld();
   t.w.deps.liveness = createJobLiveness({ now: () => t.w.state.now });

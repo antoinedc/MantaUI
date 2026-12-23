@@ -1,7 +1,7 @@
 // One table per rule of docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md (rules 1–8).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decideEnd, ownCommands, stoppedLine, WAIT_MS, WAKE_CHECK_MS } from "./jobEnd.mjs";
+import { decideEnd, GONE_GRACE_MS, ownCommands, stoppedLine, WAIT_MS, WAKE_CHECK_MS } from "./jobEnd.mjs";
 
 const T = 1_000_000_000; // the last turn ended
 const cmd = (id, command = "npm test", startedAt = T - 60_000) => ({ id, command, startedAt });
@@ -88,8 +88,23 @@ describe("rule 6: the wake never comes", () => {
     like(onWay.waiting, { commands: [cmd("a")], goneAt: null });
   });
 
-  it("past the hour it is not sent: the task ends and the commands are named", () => {
+  it("commands gone minutes before the hour: the task is still told, and ends only if it stays silent", () => {
+    const gone = T + WAIT_MS - 10_000;
+    const first = decide({ waiting: held(), now: gone });
+    const atHour = decide({ waiting: first.waiting, now: T + WAIT_MS });
+    assert.equal(atHour.action, "hold");
+    const told = decide({ waiting: atHour.waiting, now: gone + WAKE_CHECK_MS });
+    assert.equal(told.action, "nudge");
+    assert.equal(decide({ waiting: told.waiting, now: gone + GONE_GRACE_MS - 1 }).action, "hold");
+    like(decide({ waiting: told.waiting, now: gone + GONE_GRACE_MS }), { action: "stop", reason: "wait-over", commands: [cmd("a")] });
+  });
+
+  it("gone only at the hour it is not sent: the task ends and the commands are named", () => {
     like(decide({ waiting: held(), now: T + WAIT_MS }), { action: "stop", commands: [cmd("a")] });
+  });
+
+  it("the time limit gives no such extra time", () => {
+    like(decide({ waiting: held(), now: T + 5000, ceilingAt: T + 4000 }), { action: "stop", reason: "time-limit" });
   });
 });
 

@@ -16,6 +16,9 @@ import { firstLine, redactCommandSecrets, stillRunningText } from "./jobEndFacts
 
 export const WAIT_MS = 3_600_000;
 export const WAKE_CHECK_MS = 30_000;
+// Commands that are gone without a word (OpenCode restarted): the task is told, and has this long to answer when they
+// went before its hour was over. Gone at the hour is the end of the wait (OpenCode unloads an idle folder then).
+export const GONE_GRACE_MS = 300_000;
 
 /**
  * @typedef {{ id: string|null, command: string, startedAt: number|null }} Command
@@ -49,7 +52,9 @@ export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ce
   const unwoken = gone && !!same?.commands?.length; // rule 6
   if (gone && !unwoken) return answer("settle", "done");
 
-  const limit = now >= ceilingAt ? "time-limit" : idleSince !== null && now - idleSince >= waitMs ? "wait-over" : null;
+  const hour = idleSince + waitMs;
+  const waitEnds = unwoken && same.goneAt !== null && same.goneAt < hour ? Math.max(hour, same.goneAt + GONE_GRACE_MS) : hour;
+  const limit = now >= ceilingAt ? "time-limit" : idleSince !== null && now >= waitEnds ? "wait-over" : null;
   const seen = running.length ? running : (same?.commands ?? null);
   if (limit) return answer("stop", limit, null, { commands: seen ?? [], checked: readable }); // rule 3
 
