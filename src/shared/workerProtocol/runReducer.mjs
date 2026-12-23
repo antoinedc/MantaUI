@@ -20,6 +20,7 @@
 // Frames emitted are drafts (see frames.mjs `draft`): the sender stamps id and ack.
 
 import { TIMERS, UNREACHABLE_GRACE_MS, WAKE_TIMEOUT_MS } from "./constants.mjs";
+import { clearTimer, log, setTimer } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 /** @typedef {"queued"|"waking"|"offered"|"assigned"|"running"|"terminal"} RunStatus */
@@ -46,18 +47,8 @@ export function initialRun({ jobId, attempt }) {
 }
 
 const idsOf = (s, epoch = s.epoch) => ({ jobId: s.jobId, attempt: s.attempt, epoch });
-const log = (level, msg) => ({ log: { level, msg } });
 const at = (ev) => (typeof ev.now === "number" ? ev.now : null);
 
-function setTimer(s, fx, name, ms) {
-  if (!s.timers.includes(name)) s.timers.push(name);
-  fx.push({ setTimer: { name, ms } });
-}
-function clearTimer(s, fx, name) {
-  if (!s.timers.includes(name)) return;
-  s.timers = s.timers.filter((t) => t !== name);
-  fx.push({ clearTimer: name });
-}
 function clearAllTimers(s, fx) {
   for (const t of [...s.timers]) clearTimer(s, fx, t);
 }

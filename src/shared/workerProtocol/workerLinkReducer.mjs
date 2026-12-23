@@ -13,6 +13,7 @@
 // The `welcome` itself is built by the gateway (it needs ack, desired build and reconcile list).
 
 import { CLOSE, LOST_AFTER_MS, TIMERS, WAKE_TIMEOUT_MS } from "./constants.mjs";
+import { clearTimer, log, setTimer } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 export function initialWorker({ workerId, kind, status = "creating", lostAfterMs = LOST_AFTER_MS }) {
@@ -30,19 +31,8 @@ export function initialWorker({ workerId, kind, status = "creating", lostAfterMs
   };
 }
 
-const log = (level, msg) => ({ log: { level, msg } });
 const evt = (s, name) => ({ workerEvent: { name, workerId: s.workerId } });
 const LIVE = ["online", "idle"];
-
-function setTimer(s, fx, name, ms) {
-  if (!s.timers.includes(name)) s.timers.push(name);
-  fx.push({ setTimer: { name, ms } });
-}
-function clearTimer(s, fx, name) {
-  if (!s.timers.includes(name)) return;
-  s.timers = s.timers.filter((t) => t !== name);
-  fx.push({ clearTimer: name });
-}
 
 function goUnreachable(s, fx, now) {
   s.status = "unreachable";

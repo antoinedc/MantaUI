@@ -19,6 +19,7 @@
 // Durable frames (accept, decline, job.state, job.result) are journalled by the caller before sending.
 
 import { JOB_RETAIN_MS, TIMERS } from "./constants.mjs";
+import { clearTimer, log, setTimer } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 export const HELD_STATUSES = ["accepted", "preparing", "launching", "running", "pausing", "stopping", "finishing"];
@@ -61,18 +62,7 @@ export function supersededBy(offerBody, jobs) {
 }
 
 const ids = (s) => ({ jobId: s.jobId, attempt: s.attempt, epoch: s.epoch });
-const log = (level, msg) => ({ log: { level, msg } });
 const nowOf = (ev) => (typeof ev.now === "number" ? ev.now : 0);
-
-function setTimer(s, fx, name, ms) {
-  if (!s.timers.includes(name)) s.timers.push(name);
-  fx.push({ setTimer: { name, ms } });
-}
-function clearTimer(s, fx, name) {
-  if (!s.timers.includes(name)) return;
-  s.timers = s.timers.filter((t) => t !== name);
-  fx.push({ clearTimer: name });
-}
 
 function stateFrame(s, fx, ev) {
   fx.push({ send: draft("job.state", { ...ids(s), state: s.status, at: nowOf(ev) }) });
