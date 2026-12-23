@@ -353,8 +353,8 @@ struct VoiceKeeping: ViewModifier {
     @ObservedObject var recorder: VoiceRecorder
     @ObservedObject var outbox: VoiceOutbox
     let sessionId: String
-    let onCapped: (String) -> Void
-    let onError: (String) -> Void
+    let onCapped: @MainActor (String) -> Void
+    let onError: @MainActor (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
