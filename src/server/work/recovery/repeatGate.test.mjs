@@ -323,3 +323,84 @@ test("a folder that can't be listed: no file access", async () => {
   assert.equal(w.asked[0].directory, null);
   assert.deepEqual(w.asked[0].permissions.filter((r) => r.effect === "allow"), []);
 });
+
+// an invented key: 25 lines of 64, every line recognisable
+const KEY_LINES = Array.from({ length: 25 }, (_, i) => `FAKEKEYLINE${String(i).padStart(2, "0")}${"A".repeat(51)}`);
+const pem = (lines = KEY_LINES, nl = "\n") => ["-----BEGIN RSA PRIVATE KEY-----", ...lines, "-----END RSA PRIVATE KEY-----"].join(nl);
+const noKey = (prompt) => assert.doesNotMatch(prompt, /FAKEKEYLINE/);
+
+for (const [what, before, after] of [["its start is shown", 700, 30_000], ["its end is shown", 30_000, 700]]) {
+  test(`a private key in a long command or written file is removed whole: ${what}`, async () => {
+    const text = `${"x ".repeat(before / 2)}\n${pem()}\n${"y ".repeat(after / 2)}`;
+    noKey(await inputOf({ command: text }));
+    noKey(await inputOf({ filePath: "k", content: text }));
+    noKey(await inputOf({ command: "cat k" }, text));
+  });
+}
+
+for (const [what, input] of [
+  ["a service-account file written", { filePath: "sa.json", content: JSON.stringify({ type: "service_account", private_key: pem(KEY_LINES.slice(0, 3)) }) }],
+  ["written as pretty JSON inside JSON", { content: JSON.stringify(JSON.stringify({ private_key: pem(KEY_LINES.slice(0, 3)) })) }],
+  ["exported with written-out newlines", { command: `export K="${pem(KEY_LINES.slice(0, 3), "\\n")}"` }],
+  ["half a key, no end line", { command: `echo "${pem().slice(0, 500)}` }],
+  ["half a key, no begin line", { command: "tail -4 k", content: pem().slice(-300) }],
+  ["an encrypted key with headers", { content: pem(["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00", "", ...KEY_LINES.slice(0, 3)]) }],
+  ["a PGP block", { content: `-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n${KEY_LINES[0]}\n-----END PGP PRIVATE KEY BLOCK-----` }],
+]) {
+  test(`a private key is removed: ${what}`, async () => {
+    noKey(await inputOf(input));
+  });
+}
+
+test("what comes after a whole key block stays", async () => {
+  assert.match(await inputOf({ command: "send" }, `${pem()}\nsent 14 of 20`), /sent 14 of 20/);
+});
+
+for (const [what, command] of [
+  ["spaces around = , quoted", 'password = "fake-one two-words"'],
+  ["spaces around = , bare", "api_key = fake-one"],
+  ["Go assignment", 'token := "fake-one"'],
+  ["a name ending in _key", "ENCRYPTION_KEY=fake-one PRIVATE_KEY=fake-two ./run"],
+  ["PASS=", "PASS=fake-one ./run"],
+  ["pass:", "  pass: fake-one"],
+  ["_auth=", "//r.example.org/:_auth=fake-one"],
+  ["a URL with an empty user", "redis-cli -u redis://:fake-one@cache.example.org:6379"],
+  ["a URL with only a user part", "git clone https://fake-one@example.org/x.git"],
+  ["a YAML block", "cat <<X > c.yml\npassword: |\n  fake-one\n\n  fake-two\nuser: bo\nX"],
+  ["a folded YAML block in read output", "1: db:\n2:   client_secret: >-\n3:     fake-one\n4:     fake-two"],
+  ["a YAML block with Windows line ends", "password: |\r\n  fake-one\r\n  fake-two\r\n"],
+  ["sshpass -p", "sshpass -p fake-one ssh host"],
+  ["docker login -p", "docker login -u bo -p fake-one r.example.org"],
+]) {
+  test(`secrets are removed: ${what}`, async () => {
+    for (const prompt of [await inputOf({ command }), await inputOf({ command: "cat log" }, command)]) assert.doesNotMatch(prompt, /fake-(one|two)|two-words/);
+  });
+}
+
+test("secret fields of structured input are removed: names ending in _key and _auth", async () => {
+  assert.doesNotMatch(await inputOf({ env: { ENCRYPTION_KEY: 'a" fake-one' }, _auth: 'b" fake-two' }), /fake-(one|two)/);
+});
+
+test("ordinary output survives", async () => {
+  const kept = "sent 14 of 20; see https://example.org/a?to=bo@example.org; docker run -p 80:80 img; mkdir -p dist; bypass: no; keys: 3; primary keyboard=us";
+  const got = await inputOf({ url: "x" }, `${kept}\nnotes: |\n  sent 15 of 20`);
+  assert.ok(got.includes(kept), got);
+  assert.match(got, /sent 15 of 20/);
+});
+
+test("secret files under their usual names are not readable", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "gate-"));
+  try {
+    await mkdir(join(folder, "sub"));
+    const secret = [".npmrc", ".netrc", ".git-credentials", ".pgpass", "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "server.pem", "sub/TLS.KEY", "sub/credentials", "terraform.tfvars"];
+    const plain = ["id_rsa.pub", "keys.md", "monkey", "credentials.test.js", "sub/send.log"];
+    for (const f of [...secret, ...plain]) await writeFile(join(folder, f), "x");
+    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder });
+    await w.verdict();
+    const denied = new Set(w.asked[0].permissions.filter((r) => r.action === "read" && r.effect === "deny").map((r) => r.resource));
+    for (const f of secret) assert.ok(denied.has(f), f);
+    for (const f of plain) assert.ok(!denied.has(f), f);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

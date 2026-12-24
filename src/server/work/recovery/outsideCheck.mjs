@@ -35,22 +35,74 @@ function noResult(state = {}) {
   return true;
 }
 
-const SECRET_KEY = /token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization|^auth$|^pass(phrase)?$|sshpass|[_-](pass|pwd)$/i;
+const SECRET_KEY = /token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization|^auth$|^pass(phrase)?$|sshpass|[_-](pass|pwd|key|auth)$/i;
 
 // What the check also removes, beyond the forms every command line is cleaned of. Only the check's copy of a call: these would blank
 // ordinary words ("token: refreshed") in what a person reads.
-const NAMED = String.raw`[\w.-]*(?:token(?!s)|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|sshpass|[_-](?:pass|pwd)(?![a-z]))[\w.-]*`;
-// `name: value` (a header, a YAML line) and `NAME=value`
-const NAMED_VALUE = new RegExp(String.raw`((?<![\w.-])${NAMED}(?:\\*["'])?(?:=|[ \t]*:[ \t]*)(?:(?:bearer|basic|token)[ \t]+)?)(?!\[REDACTED\])(?:${VALUE})`, "gi");
+const WORDS = String.raw`(?:token(?!s)|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|sshpass|(?<![a-z])pass(?![a-z])|[_-](?:pwd|key|auth)(?![a-z]))`;
+// a whole word holding one of them (looked for once per word: the search stays linear on a long one)
+const NAMED = String.raw`(?=[\w.-]*${WORDS})[\w.-]+`;
+// `name: value` (a header, a YAML line), `NAME=value`, `name = value`, `name := value`
+const NAMED_VALUE = new RegExp(String.raw`((?<![\w.-])${NAMED}(?:\\*["'])?[ \t]*(?:=>|[:=]{1,3})[ \t]*(?:(?:bearer|basic|token)[ \t]+)?)(?!\[REDACTED\])(?:${VALUE})`, "gi");
 // "Authorization": "Basic …" and "auth": "…" as JSON writes them
 const JSON_AUTH = /(\\*["'](?:proxy-)?(?:authorization|auth)\\*["']\s*:\s*\\*["'](?:(?:basic|bearer|token)\s+)?)(?!\[REDACTED\]|(?:basic|bearer|token)\s)[^"'\\\s]+/gi;
 // curl -u / --user / -U user:password
 const CURL_USER = new RegExp(String.raw`((?<!\S)(?:-[A-Za-z]*?[uU]|--(?:proxy-)?user)(?:=|[ \t]+)?)(${VALUE})`, "g");
+// the user part of a URL with no password after it (`https://token@host`), and the password of one with no user (`redis://:pw@host`)
+const URL_USER = /(:\/\/:?)[^\s/:@?#"'`<>]+(?=@)/g;
+const SSHPASS = new RegExp(String.raw`(\bsshpass[ \t]+-p[ \t]*)(?:${VALUE})`, "g");
+const DOCKER_LOGIN = new RegExp(String.raw`(\bdocker[ \t]+login\b[^\n|;&]{0,200}?[ \t]-p[ \t]*)(?:${VALUE})`, "g");
+
+// A private key: from its BEGIN line to its END line. Half a key takes the rest of its text with it (no begin line: everything before).
+// The project's scanner only knows a whole block with nothing but base64 in it, so it can't do this.
+const KEY_MARK = /-----(BEGIN|END)[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
+function cutKeys(text) {
+  let out = "";
+  let kept = 0;
+  let open = false;
+  for (const m of text.matchAll(KEY_MARK)) {
+    if (m[1] === "BEGIN") {
+      if (!open) out += text.slice(kept, m.index) + REDACTED;
+      open = true;
+    } else {
+      if (!open) out = REDACTED;
+      open = false;
+      kept = m.index + m[0].length;
+    }
+  }
+  return open ? out : out + text.slice(kept);
+}
+
+// A YAML block (`password: |`): the value is the deeper-indented lines that follow. Looked for by line, in the text or in a numbered read of it.
+const BLOCK_HEAD = /:[ \t]*[|>][-+0-9]*[ \t]*(?:#[^]*)?$/;
+const BLOCK_NAME = new RegExp(String.raw`${WORDS}[\w.-]*["']?[ \t]*$`, "i");
+const LINE_NUMBER = /^[ \t]*\d+(?::|\||\t) ?/;
+function cutBlocks(text) {
+  let under = null; // the indent of the open block's head line
+  return text.split("\n").map((line) => {
+    const body = line.replace(LINE_NUMBER, "");
+    const indent = body.length - body.trimStart().length;
+    if (under !== null) {
+      if (!body.trim()) return line;
+      if (indent > under) return REDACTED;
+      under = null;
+    }
+    const head = BLOCK_HEAD.exec(body.trimEnd());
+    // (only the end of the line is searched for the name: the search is slow on a long one)
+    if (head && BLOCK_NAME.test(body.slice(Math.max(0, head.index - 100), head.index))) under = indent;
+    return line;
+  }).join("\n");
+}
+
+// What spans more than a line's worth is removed from each whole value: before it is cut (half a key is not recognised) and before it is
+// turned into JSON (the line breaks would be hidden).
+const cutSpans = (text) => cutBlocks(cutKeys(text));
 
 const scrub = (text) => {
   let out = redactCommandSecrets(text);
   if (/\bcurl\b/.test(out)) out = out.replace(CURL_USER, (all, flag, value) => (value.includes(":") && !/^\W*(\+|\d+:\d+\W*$)/.test(value) ? `${flag}${REDACTED}` : all));
-  return out.replace(NAMED_VALUE, `$1${REDACTED}`).replace(JSON_AUTH, `$1${REDACTED}`);
+  for (const re of [URL_USER, SSHPASS, DOCKER_LOGIN, NAMED_VALUE, JSON_AUTH]) out = out.replace(re, `$1${REDACTED}`);
+  return out;
 };
 
 // A long text is cut BEFORE it is cleaned (the patterns are slow on a huge one): each end is cleaned with a margin, then cut to half of `max`.
@@ -60,7 +112,7 @@ const ends = (t, max) => {
 };
 const join2 = (parts, max) => `${parts[0].slice(0, max / 2)}\n…\n${parts.at(-1).slice(-max / 2)}`;
 const scrubLong = (t, max) => {
-  const parts = ends(t, max).map(scrub);
+  const parts = ends(cutSpans(t), max).map(scrub);
   return parts.length === 1 ? parts[0] : join2(parts, max);
 };
 
@@ -92,6 +144,7 @@ export const canActOutside = (calls) => calls.some((c) => !HARMLESS_TOOLS.has(c.
 /** The calls as the check reads them: secrets removed, each cut to size, the newest kept when there are too many. */
 export async function describeCalls(calls, redact = async (t) => t) {
   const clean = async (t, max) => {
+    t = cutSpans(t);
     const parts = [];
     for (const part of ends(t, max)) parts.push(await redact(scrub(part)));
     if (parts.includes(null)) return "[not shown: it couldn't be checked for secrets]";
@@ -181,7 +234,7 @@ export async function readAnswer(text, { calls, folder }) {
   return { effect: a.effect, kind: OUTSIDE_KINDS.includes(a.kind) ? a.kind : null, done: both ? done : null, total: both ? total : null, evidence: evidence.map((e) => e.quote), files };
 }
 
-const SECRET_FILE = /^(\.env(rc)?(\..*)?|.*\.env(\..*)?|secrets\.(json|ya?ml|toml))$/i;
+const SECRET_FILE = /^(\.env(rc)?(\..*)?|.*\.env(\..*)?|secrets\.(json|ya?ml|toml)|\.(npmrc|netrc|git-credentials|pgpass)|id_(rsa|dsa|ecdsa|ed25519|xmss)(_sk)?|.*\.(pem|key)|credentials|terraform\.tfvars)$/i;
 const UNWALKED = new Set([".git", "node_modules"]); // hidden whole: no logs there, and .git/config can hold a token
 
 /**
