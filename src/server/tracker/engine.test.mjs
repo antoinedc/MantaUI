@@ -4927,3 +4927,16 @@ test("a stuck own-task item goes to the lead, not settled by a priority the sort
   assert.ok(item.held.manta.leadAt);
   assert.deepEqual(item.labels, []);
 });
+
+test("itemFacts says what a waiting question needs: state, when it closed, and what it was merged into", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "First thing");
+  const other = await idOf(w, "Second thing");
+  assert.deepEqual(w.engine.itemFacts({ itemId: id }), { id, number: 1, project: P, state: "open", mergedInto: null, closedAt: null });
+  assert.equal(w.engine.itemFacts({ project: P, number: 2 }).id, other);
+  w.now += 1000;
+  await w.engine.set(you, { item: id, mergeInto: other });
+  assert.deepEqual(w.engine.itemFacts({ itemId: id }), { id, number: 1, project: P, state: "dropped", mergedInto: 2, closedAt: w.now });
+  assert.equal(w.engine.itemFacts({ itemId: "itm_nope" }), null);
+  assert.equal(w.engine.itemFacts({ project: P, number: 99 }), null);
+});
