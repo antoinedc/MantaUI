@@ -4,7 +4,9 @@ import { strict as assert } from "node:assert/strict";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFixtureSessions, createFixtureDb, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
-import { archivePath } from "./historyArchiveFile.mjs";
+import { archivePath, attachArchive } from "./historyArchiveFile.mjs";
+import { TASKS } from "./dbTasks.mjs";
+import { USER_MESSAGES_SQL } from "./knowledge/corrections.mjs";
 import { _getDbHandle, getDb, getDbOpenFailure, suspendDb, resumeDb } from "./opencodeDb.mjs";
 import { runDbTask, _setOffloadMode, _shutdownOffload } from "./dbOffload.mjs";
 
@@ -105,3 +107,31 @@ test("the reader handle can write neither file, and suspending closes it", () =>
     resumeDb();
     assert.ok(existsSync(archivePath(fx.dbPath)));
   }));
+
+test("a per-conversation read ordered by seq or time stays an indexed walk over both files", async () => {
+  const messages = Array.from({ length: 6 }, (_, i) => ({ id: `msg_${i}`, sessionId: "ses_a", timeCreated: 10 + i, data: { role: i % 2 ? "assistant" : "user", text: `t${i}`, content: [{ type: "text", text: `a${i}` }] } }));
+  const fx = await createFixtureDb({ sessions: [{ id: "ses_a" }], messages });
+  try {
+    await archiveFixtureSessions(fx.dbPath);
+    const db = new DatabaseSync(fx.dbPath, { readOnly: true });
+    attachArchive(db, fx.dbPath);
+    const asked = [];
+    const spy = { prepare: (sql) => (asked.push(sql), db.prepare(sql)) };
+    const sid = "ses_a";
+    for (const args of [{ op: "humansBefore", at: 99 }, { op: "assistantAfter", messageId: "msg_0" }, { op: "userBefore", messageId: "msg_1" }, { op: "lastAnswer" }, { op: "lastExchanges" }, { op: "firstAfter", sessionIds: [sid], at: 0 }]) {
+      TASKS.topicHistory(spy, { sessionId: sid, ...args });
+    }
+    TASKS.topicUnitMessages(spy, { sessionIds: [sid] });
+    TASKS.sessionPaused(spy, { sessionId: sid });
+    asked.push(USER_MESSAGES_SQL);
+    const ordered = asked.filter((sql) => /ORDER BY (a\.)?(seq|time_created)\b[^)]*LIMIT|ORDER BY (seq|time_created)$/.test(sql.trim()) || /ORDER BY seq/.test(sql));
+    assert.ok(ordered.length >= 9, `${ordered.length} ordered reads seen`);
+    for (const sql of ordered) {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(sql.split("?").length - 1).fill(1)).map((r) => r.detail);
+      assert.ok(plan.includes("MERGE (UNION ALL)"), `${sql}\n${plan.join("\n")}`);
+    }
+    db.close();
+  } finally {
+    fx.close();
+  }
+});

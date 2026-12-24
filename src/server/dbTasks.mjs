@@ -438,6 +438,8 @@ function topicSessionFacts(db, { ids = [], scanHomes = false }) {
  * @returns {{ sessions: Record<string, { id: string, at: number, text: string, answer: string }[]>, complete: boolean }}
  */
 const ANSWER_ROWS = 4;
+// Over the conversation archive a query on `session_message` is a UNION of both files. It stays an indexed walk only when the column it is
+// ORDERED BY is also selected (otherwise SQLite reads the whole conversation first): hence the `seq` in the selects below.
 function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 240, answersFor = 400, budgetMs = 10_000 }) {
   const deadlineAt = Date.now() + intOr(budgetMs, 10_000);
   const users = db.prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq");
@@ -445,7 +447,7 @@ function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 
   // and reading them all for one line of excerpt made a 2,800-message conversation take half a minute cold.
   const answer = db.prepare(
     `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
-       (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq LIMIT ${ANSWER_ROWS}) m,
+       (SELECT data, seq FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq LIMIT ${ANSWER_ROWS}) m,
        json_each(m.data, '$.content') j
      WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
   );
@@ -493,7 +495,7 @@ function topicHistory(db, args) {
     }
     case "humansBefore": {
       const rows = db
-        .prepare("SELECT id, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created <= ? ORDER BY seq DESC LIMIT ?")
+        .prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created <= ? ORDER BY seq DESC LIMIT ?")
         .all(cut, args.sessionId, intOr(args.at, 0), Math.min(20, intOr(args.limit, 8)));
       return { rows: rows.map((r) => ({ id: String(r.id), at: r.time_created, text: typeof r.text === "string" ? r.text : "" })) };
     }
@@ -509,20 +511,20 @@ function topicHistory(db, args) {
     case "assistantAfter": {
       const seq = seqOf(args.sessionId, args.messageId);
       if (seq === undefined) return { id: null };
-      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? ORDER BY seq LIMIT 1").get(args.sessionId, seq);
+      const r = db.prepare("SELECT id, seq FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? ORDER BY seq LIMIT 1").get(args.sessionId, seq);
       return { id: r ? String(r.id) : null };
     }
     case "userBefore": {
       const seq = seqOf(args.sessionId, args.messageId);
       if (seq === undefined) return { id: null };
-      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1").get(args.sessionId, seq);
+      const r = db.prepare("SELECT id, seq FROM session_message WHERE session_id = ? AND type = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1").get(args.sessionId, seq);
       return { id: r ? String(r.id) : null };
     }
     case "lastAnswer": {
       const r = db
         .prepare(
           `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
-             (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 4) m,
+             (SELECT data, seq FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 4) m,
              json_each(m.data, '$.content') j
            WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
         )
@@ -531,7 +533,7 @@ function topicHistory(db, args) {
     }
     case "lastExchanges": {
       const rows = db
-        .prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC LIMIT ?")
+        .prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text, seq FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC LIMIT ?")
         .all(cut, args.sessionId, Math.min(6, intOr(args.n, 3)));
       return { lines: rows.reverse().map((r) => String(r.text ?? "").split("\n")[0].trim()).filter(Boolean) };
     }
