@@ -91,9 +91,12 @@ export function acceptsFreeText(form) {
  * The message that delivers the user's answer to the task: one line per question, `answers[i]` being the labels and typed
  * text the card sent for question i (joined with ", "). Pure.
  */
-export function answerText(questions, answers) {
-  return eachAnswer(questions, answers, (q, picked) => `Answer from the user to your question "${echo(q?.question)}": ${picked}`);
+export function answerText(questions, answers, { fromTask } = {}) {
+  return eachAnswer(questions, answers, (q, picked) => `Answer from the user to ${askedBy(q, fromTask)}: ${picked}`);
 }
+
+/** "your question "…"", or, for a card moved to a chat from a task whose record is gone, the question named with that task. */
+const askedBy = (q, fromTask) => (fromTask ? `the question "${echo(q?.question)}" from your earlier task “${echo(fromTask)}”` : `your question "${echo(q?.question)}"`);
 
 /** One line per question: `line(question, "the picked labels and typed text, joined with ', '")`. */
 function eachAnswer(questions, answers, line) {
@@ -128,8 +131,8 @@ export function settledText({ kind, level, option }) {
 }
 
 /** The message sent to a running task when the user dismisses its question. Pure. */
-export function dismissText(question) {
-  return `The user dismissed your question "${echo(question?.question)}". Decide yourself, or say what is left undecided.`;
+export function dismissText(question, { fromTask } = {}) {
+  return `The user dismissed ${askedBy(question, fromTask)}. Decide yourself, or say what is left undecided.`;
 }
 
 /** The line a result carries for a task that ended while its question was still open (the answer will continue it). Pure. */
