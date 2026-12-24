@@ -927,7 +927,7 @@ let routinePagesSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
-// poller reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
+// poller (started further down) reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
 // queue); the opencode pump feeds the engine raw + lifecycle events (observeRaw /
 // observeLifecycle below); `routines:*` rpc channels and /api/routines* serve the UI and the AI.
 const routinesEngine = createRoutinesEngine({
@@ -1011,9 +1011,6 @@ const routinesEngine = createRoutinesEngine({
 });
 // A store written by an older release is brought down to what the retention rules keep today before anything else reads it (never throws).
 compactRoutinesStore(routinesEngine).catch((e) => console.warn("[routines] boot compaction failed:", e?.message ?? e));
-// eslint-disable-next-line no-unused-vars
-const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine);
-
 // Deferred mobile-push deliveries (BET-1044): every 30s, resolve notifications
 // parked by the router (deferMobile) against the live desktop state and deliver
 // the ones whose user has gone away. See push.mjs / startDeferredMobilePoller.
@@ -3774,6 +3771,9 @@ routineReportSink = (a) => artifactWork.routineReports.deliver(a);
 routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
 routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
+// The routines poller starts here, not beside its engine: its first tick reads the engines and sinks built since, and the project
+// registry, which the knowledge layer is still opening.
+const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine, { ready: () => knowledgeEngine.ready() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle" });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
