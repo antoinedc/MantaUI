@@ -68,11 +68,10 @@ StatementSync.prototype.get = function (...args) {
   await submit("lost");
   // a run for a machine waits for its machine
   await submit("machine", "bundle");
-  // still queued when the worker is removed: ended with it, and taking it back again says the same
+  // still queued when the worker is removed: ended with it, so the next one is not offered it. Taking a run back again says the same
   await submit("left");
   const before = await coordinator.addLocalWorker();
   await coordinator.localWorkerGone(before.workerId);
-  assert.deepEqual(await coordinator.withdraw("left:1"), { withdrawn: true });
   assert.deepEqual(await coordinator.withdraw("early:1"), { withdrawn: true });
 
   const { workerId, code } = await coordinator.addLocalWorker();
@@ -107,14 +106,15 @@ StatementSync.prototype.get = function (...args) {
   assert.equal(results.get("work:1").length, 1);
   assert.equal(results.get("early:1")[0].endCode, "cancelled-before-start");
   assert.equal(results.has("machine:1"), false);
+  assert.equal(results.get("left:1")[0].endCode, "cancelled-before-start");
   assert.deepEqual(readFileSync(bought, "utf8").split("\n").filter((l) => l && !l.includes("machine")), [], "the machines' plugin heard only of the machine's run");
 
   // a listing and every streamed piece ask whether the run is a folder's: from its summary, never from the whole record
   const to = coordinator.engine();
   assert.equal((await fetch(`http://127.0.0.1:${to.port}/engine/_remote/sessions`, { headers: to.headers })).status, 200);
   const read = readFileSync(reads, "utf8").split("\n").filter(Boolean);
+  assert.equal(read.filter((r) => r === "full").length, 0, "no full run read");
   assert.ok(read.includes("summary"), "the watch on the reads saw them");
-  assert.equal(read.filter((r) => r === "full").length, 0);
 
   // switched off: the credential ends and the daemon exits
   await coordinator.localWorkerGone(workerId);
