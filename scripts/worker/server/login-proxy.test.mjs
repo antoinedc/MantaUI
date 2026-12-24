@@ -59,7 +59,7 @@ test("an unknown placeholder, another path and another method reach nothing", as
   assert.equal(w.seen.length, 0);
 });
 
-test("the answer streams", async (t) => {
+test("the answer streams", { timeout: 10_000 }, async (t) => {
   let finish;
   const w = await world(t, (req, res) => {
     res.writeHead(200, { "content-type": "text/event-stream" });

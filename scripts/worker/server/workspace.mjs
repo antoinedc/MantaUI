@@ -13,7 +13,7 @@
 //   <state>/homes/<name>/          the workspace's /home/manta-worker
 //   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`
 //   <run>/<name>.json              the login proxy's file of a workspace; memory only
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from "node:fs";
@@ -285,8 +285,15 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const enrol = parseEnrol(await stdin());
     const rec = await need(name);
     if (rec.state === "resting") throw new Refused(`workspace ${name} is resting; wake it`);
-    // written as the workspace's user: the folder is theirs, links and all
-    await asUser(name, 'd="$1/.manta-worker/default"; mkdir -p "$d" && cat >"$d/enroll.tmp" && mv "$d/enroll.tmp" "$d/enroll.json"', [join(homes, name)], { input: JSON.stringify(enrol) });
+    const code = createHash("sha256").update(enrol.code).digest("hex");
+    // the same start again (its answer was lost): the file was given, and the task goes on
+    if (!(rec.state === "running" && rec.code === code)) {
+      // written as the workspace's user (the folder is theirs, links and all), and only once none of its processes is left: that
+      // shell is outside the walls, and a process of the same user could take it over
+      await halt(name);
+      await asUser(name, 'd="$1/.manta-worker/default"; mkdir -p "$d" && cat >"$d/enroll.tmp" && mv "$d/enroll.tmp" "$d/enroll.json"', [join(homes, name)], { input: JSON.stringify(enrol) });
+      rec.code = code;
+    }
     return begin(rec, enrol.url, rec);
   }
 

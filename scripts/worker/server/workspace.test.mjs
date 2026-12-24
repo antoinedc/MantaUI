@@ -170,3 +170,20 @@ test("expire: the times are the caller's; a running one is stopped and kept, the
   assert.deepEqual((await w.call("expire")).expired, ["a"]);
   assert.equal((await w.call("get a")).workspace, null);
 });
+
+// that shell is outside the walls: a task of the same user could take it over (ptrace) and leave them
+test("nothing is run as a workspace's user while its processes may be alive: a new code stops it first", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("start a", ENROL);
+  const since = async (enrol) => {
+    w.calls.length = 0;
+    assert.equal((await w.call("start a", enrol)).state, "running");
+    return w.calls.map((c) => c.split(" ")[0]);
+  };
+  const again = await since(ENROL); // the same start, repeated after a lost answer: the task goes on
+  assert.ok(!again.includes("runuser") && !again.includes("pkill"), again.join(" "));
+  assert.ok(w.calls.includes("systemctl start manta-ws@a.service"));
+  const renewed = await since(ENROL.replace("MARKER-CODE", "MARKER-CODE-2"));
+  assert.ok(renewed.indexOf("pkill") >= 0 && renewed.indexOf("pgrep") < renewed.indexOf("runuser"), renewed.join(" "));
+});
