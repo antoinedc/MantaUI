@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createDelegateEngine, startJob } from "../../server/delegate.mjs";
+import { createDelegateEngine, MAX_RUNNING_JOBS, startJob } from "../../server/delegate.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "../../server/fixtures/delegateWorldFakes.mjs";
 import { createWorkers } from "../../server/workers.mjs";
 import { createBox, until } from "./rig.mjs";
@@ -17,7 +17,7 @@ const run = promisify(execFile);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A server with workers on, over `box`'s coordinator, and one handed-off task. */
-async function handOff(t, { prepareFails = "npm ci failed" } = {}) {
+async function handOff(t, { prepareFails = "npm ci failed", start = true } = {}) {
   const server = {};
   const box = await createBox(t, { server });
   await box.ready();
@@ -89,7 +89,7 @@ async function handOff(t, { prepareFails = "npm ci failed" } = {}) {
     oc: {},
   };
 
-  const w = { box, calls, deps, job: () => jobs[0], ...sayAndFinish({ messages, sessions, active, state }) };
+  const w = { box, calls, deps, jobs, state, job: () => jobs[0], ...sayAndFinish({ messages, sessions, active, state }) };
   let workers;
   /** A server process over the same records; a second call is a server that was restarted, its coordinator with it. */
   w.boot = async () => {
@@ -122,6 +122,7 @@ async function handOff(t, { prepareFails = "npm ci failed" } = {}) {
   };
   t.after(() => workers.close());
   await w.boot();
+  if (!start) return w;
 
   box.control({ fail: { deleteVm: "freestyle is down" } });
   const res = await startJob({ prompt: "Fix the parser", name: "fix it", parentSessionID: PARENT, parentDirectory: box.repo, isolation: "worktree", agent: "agent-dev", model: "anthropic/claude-haiku-4-5", actor: "agent" }, deps);
@@ -182,4 +183,34 @@ test("stop on such a task really ends it", LONG, async (t) => {
   assert.equal(w.job().status, "stopped");
   assert.deepEqual(w.calls.abort, [w.job().childSessionID]);
   await swept(w);
+});
+
+test("a tracker task refused, asked again, then stopped before it starts: the coordinator still answers, with one result", LONG, async (t) => {
+  const w = await handOff(t, { prepareFails: null, start: false });
+  const { box } = w;
+  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `box${i}`, status: "running", origin: "delegate", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2" })));
+  const jobId = "job_aaaaaaaa-0000-4000-8000-000000000001";
+  const ask = (tries) => startJob({
+    prompt: "Fix the parser", name: "fix it", parentSessionID: "ses_tracker", parentDirectory: box.repo, isolation: "worktree", agent: "agent-dev", model: "anthropic/claude-haiku-4-5", actor: "agent",
+    premint: { jobId, childSessionId: `ses_${"a".repeat(32)}`, launchMessageId: `msg_${"a".repeat(32)}`, completionMessageId: `msg_${"b".repeat(32)}` },
+    tracker: { itemId: "itm_1", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_1", project: "p", tries },
+  }, w.deps);
+
+  const answers = async () => assert.notEqual(await Promise.race([box.link.capacity(), sleep(10_000).then(() => "silent")]), "silent", "the coordinator froze");
+  box.control({ fail: { createVm: "freestyle is down" } });
+  assert.equal((await ask(1)).ok, false);
+  await sleep(300);
+  await answers();
+  w.state.now += 60_000; // the tracker asks again later
+  box.control({ hold: "exec" }); // the machine is made but not enrolled: the run can't start
+  const pending = ask(2);
+  await until(() => box.machineLog().some((l) => l.op === "held"), 20_000);
+  const key = w.jobs.at(-1).place?.key ?? box.sql("SELECT key FROM run ORDER BY rowid DESC LIMIT 1")[0].key;
+  await box.link.stop(key);
+  box.control({});
+  await until(() => box.results.some((r) => r.key === key), 20_000);
+  await answers();
+  await pending;
+  await sleep(300);
+  assert.deepEqual(box.results.filter((r) => r.key === key).map((r) => r.endCode), ["cancelled-before-start"]);
 });
