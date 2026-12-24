@@ -26,7 +26,7 @@ export const SQL = Object.freeze({
   refreshRun: "UPDATE item_run SET status=?, started_at=COALESCE(started_at,?), model=COALESCE(?,model), session_id=COALESCE(?,session_id), branch=COALESCE(?,branch) WHERE job_id=? AND status IN ('queued','running')",
   // the model a live run first turns out to run on (the activity poller stamps it on the record once the child has answered): only a row that has none yet
   learnModel: "UPDATE item_run SET model=? WHERE job_id=? AND model IS NULL AND status IN ('queued','running')",
-  endRun: "UPDATE item_run SET status=?, ended_at=?, end_reason=?, model=COALESCE(?,model), code_version=? WHERE job_id=? AND status IN ('queued','running')",
+  endRun: "UPDATE item_run SET status=?, ended_at=?, end_reason=?, model=COALESCE(?,model), code_version=?, result_text=? WHERE job_id=? AND status IN ('queued','running')",
   liveRuns: "SELECT job_id, status, project_slug, model FROM item_run WHERE status IN ('queued','running')",
   liveRunOnItem: "SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running') LIMIT 1",
   openLabelOnItem: "SELECT 1 AS x FROM item_label WHERE item_id=? AND removed_at IS NULL LIMIT 1",
@@ -34,6 +34,7 @@ export const SQL = Object.freeze({
   setOpen: "UPDATE item SET state_category='open' WHERE id=? AND state_category='active'",
   itemById: "SELECT * FROM item WHERE id=?",
   endedRunsWithCommits: "SELECT job_id, session_id, branch, code_version, directory, ended_at, agent, agent_name FROM item_run WHERE ended_at>=? AND branch IS NOT NULL AND code_version IS NOT NULL ORDER BY ended_at DESC LIMIT 200",
+  earliestRunOfCommit: "SELECT r.result_text AS text, r.item_id AS itemId, i.number AS number FROM item_run r LEFT JOIN item i ON i.id=r.item_id WHERE r.code_version=? AND r.project_slug=? AND r.ended_at IS NOT NULL ORDER BY r.ended_at, r.rowid LIMIT 1",
   metaOf: "SELECT value FROM work_meta WHERE key=?",
   setMeta: "INSERT OR REPLACE INTO work_meta(key,value,at) VALUES (?,?,?)",
 });
@@ -49,11 +50,17 @@ export const BACKFILL_SQL = Object.freeze({
 export const BACKFILL_MARKER = "item_run_backfill";
 export const PENDING_LOG_AFTER_MS = 10 * 60_000;
 const SWEEP_BIND_MAX = 20;
+export const RESULT_LINE_MAX = 300;
 const ACTOR = Object.freeze({ kind: "system", id: "runs" });
 const LAUNCH_ACTOR = Object.freeze({ kind: "system", id: "launch" });
 const ENDED = new Set(["done", "failed", "stopped"]);
 
 const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** What the agent says changed for the user: the text of the LAST `Result: …` line of its final message; null when it wrote none. */
+export function resultLineOf(text) {
+  return [...String(text ?? "").matchAll(/^Result: (.+)$/gm)].at(-1)?.[1].trim() || null;
+}
 
 /** What a record's status is as a run's: queued stays queued; running and paused (a parked run is not over) are running; the rest end. */
 const liveStatusOf = (job) => (job?.status === "queued" ? "queued" : "running");
@@ -221,7 +228,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     const model = jobModelOf(job);
     const moved = job.endHead && job.endHead !== job.baseSha ? job.endHead : null;
     return seam.tx(() => {
-      const changed = run(SQL.endRun, job.status, Number(job.finishedAt) || now(), oneLine(job.endReason || job.error || "", 160) || null, model, moved, job.id);
+      const changed = run(SQL.endRun, job.status, Number(job.finishedAt) || now(), oneLine(job.endReason || job.error || "", 160) || null, model, moved, job.status === "done" ? oneLine(job.resultLine, RESULT_LINE_MAX) || null : null, job.id);
       if (Number(changed.changes) === 0) return { ended: false };
       if (row.item_id) {
         if (row.kind !== "tracker") seam.event(row.item_id, "work-ended", ACTOR, { jobId: job.id, status: job.status, agent: row.agent, model: model ?? row.model });
@@ -294,7 +301,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     const row = get(SQL.runOfJob, jobId);
     if (!row || !(row.status === "queued" || row.status === "running")) return;
     seam.tx(() => {
-      run(SQL.endRun, "lost", now(), "record-gone", null, null, jobId);
+      run(SQL.endRun, "lost", now(), "record-gone", null, null, null, jobId);
       if (row.item_id) settleItem(row.item_id);
     }, { projects: [row.project_slug] });
   }
@@ -354,5 +361,15 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     }));
   }
 
-  return { bindRun, runEnded, dropRun, sweep, backfill, plan, endedRuns };
+  /**
+   * The Result of a commit: the line of the EARLIEST ended run that left it (the one that wrote it, not a later reviewer), with its item.
+   * null when no run of the project left that commit, or that run wrote no line.
+   */
+  function resultOf(project, sha) {
+    if (!project || !sha) return null;
+    const row = get(SQL.earliestRunOfCommit, sha, project);
+    return row?.text && row.itemId ? { text: row.text, itemId: row.itemId, number: row.number } : null;
+  }
+
+  return { resultOf, bindRun, runEnded, dropRun, sweep, backfill, plan, endedRuns };
 }

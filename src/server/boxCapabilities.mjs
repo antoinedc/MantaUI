@@ -63,6 +63,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   "question-act-1",
   "question-push-1",
   "spoken-1",
+  // `merge-result-1`: a merge question carries `result {text, itemId, number}`, and a task's result text is the run's own `Result:` line.
+  "merge-result-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

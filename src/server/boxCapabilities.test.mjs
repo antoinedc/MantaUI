@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // The ids added after WS11, named once for both lists below: work modes (UI build plan §1.1 S1), then the iPhone app (B2).
-const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1"];
+const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1", "merge-result-1"];
 
 // The master "Capability id registry" (00-master.md, D25) — a set literal copied
 // from it. An id nobody registered there must not ship.

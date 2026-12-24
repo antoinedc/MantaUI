@@ -110,6 +110,13 @@ export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDon
           <TaskRefs text={decision.about} project={decision.project} disabled={busy != null} />
         </p>
       )}
+      {decision.result && (
+        <p className="wm-ask-about" data-testid="wm-result">
+          <b>Result</b>
+          <br />
+          {decision.result}
+        </p>
+      )}
       <fieldset className="wm-opts" disabled={busy != null}>
         <legend>Your answer</legend>
         {decision.options.map((o, i) => (

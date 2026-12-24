@@ -621,11 +621,12 @@ export function createTaskQuestions({
 
   /**
    * A card the box itself puts up in a chat (the merge card, agentMerge.mjs): an ordinary open question of that chat, but the user's
-   * answer goes to the `onBoxAnswer` handler of `box.kind` (with `box`), and Manta never settles it. A card with the same `box` that is
+   * answer goes to the `onBoxAnswer` handler of `box.kind` (with `box`), and Manta never settles it. `result` is shown with the card and is
+   * no part of its identity. A card with the same `box` that is
    * still open is that card: its id comes back and no second one is put up.
    * @returns {Promise<{ok: true, id: string} | {ok: false, error: string}>}
    */
-  async function raise({ sessionID, project = null, question, options = [], box }) {
+  async function raise({ sessionID, project = null, question, options = [], box, result }) {
     const rec = {
       id: mintQuestionId(),
       ...sessionBase({ sessionID }, { kind: "chat", parentSessionID: sessionID, project, title: "" }),
@@ -639,6 +640,7 @@ export function createTaskQuestions({
       error: null,
       pendingReply: false,
       box,
+      ...(result && { result }),
     };
     let id;
     try {

@@ -26,6 +26,8 @@ export type Decision = {
   title: string;
   /** A muted line under it ("#12 The item"), when the question is about a task of the project. */
   about: string | null;
+  /** On a merge question: what changes for the user. */
+  result?: string;
   /** "Asked 2 days ago by tech lead". */
   asked: string;
   at: number;
@@ -94,6 +96,7 @@ function questionDecision(q: TaskQuestion, now: number): Decision | null {
     project: q.project,
     title: one.question || "A question for you",
     about: q.taskName ? `on “${q.taskName}”` : null,
+    result: q.result?.text,
     asked: askedLine(updatedLabel(q.askedAt, now).replace(/^Updated /, "Asked "), q.agentName),
     at: q.askedAt,
     options: one.options.map((o) => ({ label: stripRecommended(o.label), value: o.label, description: o.description || undefined, recommended: isRecommended(o.label) })),

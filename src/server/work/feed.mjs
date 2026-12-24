@@ -361,7 +361,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     let result = null;
     if (ended) {
       const report = events.find((e) => e.kind === "handler-report" && e.at >= (ended.started_at ?? ended.created_at));
-      const text = report?.data.note ?? ended.end_reason ?? null;
+      const text = ended.result_text ?? report?.data.note ?? ended.end_reason ?? null;
       // a failure that has no report of its own: the run's end reason, raw, for the client to put in plain words (`workWords.failureReason`)
       const reason = !report?.data.note && ended.status === "failed" && ended.end_reason ? { endReason: oneLine(ended.end_reason, TEXT_MAX), durationMs: durationOf(ended.started_at, ended.ended_at) } : {};
       result = compact({ status: statusOf(ended.status), at: ended.ended_at, text: text ? oneLine(text, RESULT_TEXT_MAX) : null, ...reason });
