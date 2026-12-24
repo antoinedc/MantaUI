@@ -26,7 +26,7 @@ const HTML2 = "<!doctype html><button>Second</button>";
 const HASH1 = "1dac4d8e52f8436b46b37cccdeb7dbfaa108ab033b0468cb0abc518128b7e29b";
 const respondJson = (res, status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
 async function readJsonBody(req) { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); }
-async function world(t) {
+async function world(t, { pageOwners } = {}) {
   const root = await mkdtemp(join(tmpdir(), "request-http-"));
   let time = Date.now(), upgrade = false;
   const rows = [], origins = new Map(), pending = new Map(), answerSources = new Map();
@@ -62,7 +62,7 @@ async function world(t) {
   const handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
   const requestRoute = createRequestsRoute({ service, readJsonBody, respondJson });
   const artifacts = registerRequestArtifacts({ service, oc, authEngine, now: () => time, getBaseUrl: () => "https://box.example",
-    getProject: async (slug) => slug === PROJECT ? { slug } : null,
+    getProject: async (slug) => slug === PROJECT ? { slug } : null, pageOwners,
     store: createDeliverables({ root: join(root, "deliveries"), now: () => time }), readJsonBody, respondJson,
     pushFile: (path, sid, opts) => pushArtifact(path, sid, { ...opts, root: join(root, "outbox") }) });
   const upgradeRoutes = createUpgradeRoutes({ isUpgradeMode: () => upgrade });
@@ -190,6 +190,29 @@ async function resolve(w, output, extra = {}) {
     body: JSON.stringify({ projectSlug: PROJECT, requestRevision: output.row.requestRevision, ...extra }) });
 }
 const ticketPath = (result) => new URL(result.viewer.url).pathname;
+
+test("the registered page routes hold a machine's call to its own sessions' pages and leave the server's calls alone", async (t) => {
+  // as `workers.pageOwners` answers: a set for a machine's call, undefined for the box's own
+  const w = await world(t, { pageOwners: (req) => (req.headers["x-test-machine"] ? new Set([req.headers["x-test-machine"]]) : undefined) });
+  const file = join(w.root, "page.html");
+  await writeFile(file, HTML1);
+  const call = async (method, { sessions, body, query = "" } = {}) => {
+    const res = await w.owner(`/api/serve-page${query}`, { method, headers: sessions ? { "x-test-machine": sessions } : {}, body: body && JSON.stringify(body) });
+    return { status: res.status, body: await res.json() };
+  };
+  const page = { subdomain: "theirs", filePath: file, sessionID: "ses_other" };
+  assert.equal((await call("POST", { body: page })).status, 200);
+
+  assert.deepEqual((await call("GET", { sessions: "ses_j1" })).body.pages, []);
+  const replaced = await call("POST", { sessions: "ses_j1", body: { ...page, sessionID: "ses_j1" } });
+  assert.equal(replaced.status, 400);
+  assert.match(replaced.body.error, /belongs to another conversation/);
+  assert.equal((await call("DELETE", { sessions: "ses_j1", query: "?subdomain=theirs" })).status, 403);
+
+  assert.deepEqual((await call("GET")).body.pages.map((p) => p.subdomain), ["theirs"]);
+  assert.equal((await call("POST", { body: page })).status, 200);
+  assert.deepEqual((await call("DELETE", { query: "?subdomain=theirs" })).body, { deleted: true });
+});
 
 test("server entry registers the tested composition before CORS/auth gates and forwards authenticated RPC context", async () => {
   const entry = await readFile(new URL("../index.mjs", import.meta.url), "utf8");
