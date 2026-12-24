@@ -247,6 +247,9 @@ export async function restartOpencode(exec = execFileAsync) {
  * that can't start), `publish` gets one `serverUpdateFailed` with the log's last
  * line, since the caller has already had its answer.
  *
+ * With `publish`, progress reporting outlives that answer: the log is read until
+ * the child exits (or the restart kills this process).
+ *
  * `spawnFile` is injectable for tests; defaults to the real execFileCb (the
  * callback variant, since we DON'T want the promisified form — we need the
  * raw ChildProcess to unref + attach exit listeners). Tests inject a stub
@@ -286,39 +289,45 @@ export async function runServerSelfUpdate(
       // read is defensive: a missing/unreadable log must never throw.
       let highestStep = 0;
       let stillRunningAtTimeout = false;
+      const publishNewSteps = () => {
+        try {
+          const text = readFileSync(logPath, "utf8");
+          for (const line of text.split(/\r?\n/)) {
+            const p = parseProgressLine(line);
+            if (p && p.step > highestStep) {
+              highestStep = p.step;
+              publish({
+                kind: "serverUpdateProgress",
+                payload: { step: p.step, total: p.total, label: p.label },
+              });
+            }
+          }
+        } catch {
+          // Log not yet written / unreadable — try again next tick.
+        }
+      };
       let pollTimer = null;
       if (typeof publish === "function") {
-        pollTimer = setInterval(() => {
-          try {
-            const text = readFileSync(logPath, "utf8");
-            for (const line of text.split(/\r?\n/)) {
-              const p = parseProgressLine(line);
-              if (p && p.step > highestStep) {
-                highestStep = p.step;
-                publish({
-                  kind: "serverUpdateProgress",
-                  payload: { step: p.step, total: p.total, label: p.label },
-                });
-              }
-            }
-          } catch {
-            // Log not yet written / unreadable — try again next tick.
-          }
-        }, 500);
+        pollTimer = setInterval(publishNewSteps, 500);
         if (typeof pollTimer.unref === "function") pollTimer.unref();
       }
-      const clearPoll = () => {
-        if (pollTimer) clearInterval(pollTimer);
+      // One last read, for steps written since the previous tick.
+      const stopPoll = () => {
+        if (!pollTimer) return;
+        clearInterval(pollTimer);
         pollTimer = null;
+        publishNewSteps();
       };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        clearPoll();
         stillRunningAtTimeout = true;
+        // Still running at the watch window: a normal slow update. Answer now,
+        // but keep reading progress until the child exits.
         resolve({ ok: true });
       }, timeoutMs);
       const finish = (ok, err, signal) => {
+        stopPoll();
         if (settled) {
           // SIGTERM is the server restart stopping the script along with us, not a failed update.
           if (stillRunningAtTimeout && !ok && signal !== "SIGTERM") {
@@ -329,7 +338,6 @@ export async function runServerSelfUpdate(
         }
         settled = true;
         clearTimeout(timer);
-        clearPoll();
         resolve(ok ? { ok: true } : { ok: false, error: lastLogLine(logPath, err) });
       };
       if (typeof child.once === "function") {
