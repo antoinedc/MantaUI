@@ -406,15 +406,25 @@ export function createGitlabAdapter(request, requestWrite, requestText = request
       const pr = normalizeMr(raw);
       const required = [];
       let reported;
-      if (!project.only_allow_merge_if_pipeline_succeeds && pr.state !== "merged" && pr.state !== "closed") {
-        reported = [];
+      let optionalFailed;
+      const open = pr.state !== "merged" && pr.state !== "closed";
+      // the latest of each name (GitLab's default)
+      const statuses = async () => {
+        const all = [];
         for (let page = 1; ; page++) {
-          // the latest of each name (GitLab's default)
           const items = await fresh(`${root}/repository/commits/${pr.headSha}/statuses?per_page=100&page=${page}`);
           if (!Array.isArray(items)) throw new Error("the commit's statuses can't be read");
-          reported.push(...items.map((s) => ({ name: s.name, state: commitState(s) })));
-          if (items.length < 100) break;
+          all.push(...items);
+          if (items.length < 100) return all;
         }
+      };
+      if (project.only_allow_merge_if_pipeline_succeeds && open) {
+        // a job that is allowed to fail leaves the pipeline passed: named, so a merge past it can say so
+        const failed = (await statuses()).filter((s) => s.allow_failure && ["failed", "canceled"].includes(s.status));
+        optionalFailed = [...new Set(failed.map((s) => s.name))].sort();
+      }
+      if (!project.only_allow_merge_if_pipeline_succeeds && open) {
+        reported = (await statuses()).map((s) => ({ name: s.name, state: commitState(s) }));
         const pipeline = raw.head_pipeline;
         if (pipeline) {
           const state = commitState(pipeline);
@@ -438,7 +448,7 @@ export function createGitlabAdapter(request, requestWrite, requestText = request
       // the pipeline's own statuses are judged above; every other refusal GitLab gives (conflicts, approvals, …) blocks
       const ci = ["ci_must_pass", "ci_still_running"].includes(raw.detailed_merge_status);
       const blocked = pr.mergeable === false && !ci ? (pr.mergeBlockedReason ?? "GitLab says it can't be merged") : null;
-      return { data: { pr: ci ? { ...pr, mergeable: true } : pr, required, reported, updatedAt: raw.updated_at, blocked }, stale: false };
+      return { data: { pr: ci ? { ...pr, mergeable: true } : pr, required, reported, optionalFailed, updatedAt: raw.updated_at, blocked }, stale: false };
     },
 
     // ---- Review writes (BET-793) -----------------------------------------

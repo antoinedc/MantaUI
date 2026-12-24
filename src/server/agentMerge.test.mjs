@@ -51,7 +51,7 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
       return { merge: w.level };
     },
     forge: {
-      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked, otherRule: w.otherRule, approvalOnly: w.approvalOnly } })),
+      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), optionalFailed: w.optionalFailed && [...w.optionalFailed], reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked, otherRule: w.otherRule, approvalOnly: w.approvalOnly } })),
       merge: async (target, input) => {
         if (w.mergeAnswer.ok) {
           w.merged.push({ target, ...input });
@@ -1075,4 +1075,56 @@ test("a yes on a merge card does nothing once merging is at Never", async () => 
   await w.answer("Merge");
   await w.flush();
   assert.equal(w.merged.length, 0);
+});
+
+const GREEN_CI = [{ name: "ci", state: "passed" }];
+
+test("A failed optional check is said in the result, and doesn't stop the merge", async () => {
+  const w = world();
+  w.required = GREEN_CI;
+  w.optionalFailed = ["electron"];
+  const r = await w.call();
+  assert.equal(r.status, "merged");
+  assert.match(r.message, /1 optional check failed: electron\./);
+});
+
+test("A check's name is shown as one short line", async () => {
+  const w = world();
+  w.required = GREEN_CI;
+  w.optionalFailed = [`lint\n\n# Heading\n${"x".repeat(300)}`];
+  const r = await w.call();
+  assert.match(r.message, /1 optional check failed: lint # Heading x{65}\./);
+});
+
+test("Ask: the merge question and the result name the failed optional checks", async () => {
+  const w = world({ level: "ask" });
+  w.required = GREEN_CI;
+  w.optionalFailed = ["electron", "preview"];
+  await w.call();
+  assert.match(w.cards[0].question, /2 optional checks failed: electron, preview\./);
+  await w.answer("Merge");
+  await w.flush();
+  assert.equal(w.merged.length, 1);
+  assert.match(w.posts[0].text, /2 optional checks failed: electron, preview\./);
+});
+
+test("A check that fails while Manta waits is in the result; asking again while the card is up renews the card", async () => {
+  const waiting = world();
+  waiting.required = [{ name: "ci", state: "pending" }];
+  waiting.optionalFailed = [];
+  await waiting.call({ whenChecksPass: true });
+  waiting.required = GREEN_CI;
+  waiting.optionalFailed = ["electron"];
+  await waiting.flush();
+  assert.match(waiting.posts[0].text, /1 optional check failed: electron\./);
+
+  const asked = world({ level: "ask" });
+  asked.required = GREEN_CI;
+  asked.optionalFailed = [];
+  await asked.call();
+  assert.doesNotMatch(asked.cards[0].question, /optional/);
+  asked.optionalFailed = ["electron"];
+  await asked.call();
+  assert.deepEqual(asked.withdrawn, ["sq_1"]);
+  assert.match(asked.cards[1].question, /1 optional check failed: electron\./);
 });
