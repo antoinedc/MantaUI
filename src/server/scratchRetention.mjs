@@ -14,7 +14,7 @@
 // remote. Otherwise that checkout stays and the rest of the entry goes. A git that can't be asked keeps it.
 //
 // A background task has its own folder here (`taskScratchDir`), named after its worktree: the manta plugin points the task's commands'
-// TMPDIR at it (docs/opencode-plugins-v2/manta/lib/shellEnv.ts computes the same name) and `removeTaskScratch` removes it with the
+// TMPDIR at its `tmp/` (docs/opencode-plugins-v2/manta/lib/shellEnv.ts computes the same name) and `removeTaskScratch` removes it with the
 // worktree (no-trash design 2026-12-22, brief B3). This sweep is its backstop.
 //
 // The pass only runs on a root that is a real folder owned by this server's user. It never touches anything outside the root.
@@ -80,6 +80,9 @@ export function taskScratchDir(worktree, { root = scratchRoot() } = {}) {
   return join(root, `task-${createHash("sha256").update(realPathOf(worktree)).digest("hex").slice(0, 8)}`);
 }
 
+/** The part of a task's folder its commands get as TMPDIR (lib/shellEnv.ts). */
+export const TASK_TMP = "tmp";
+
 /** Every folder at or under `path` holding a `.git`. Symlinks are not followed. */
 async function findCheckouts(path, fs, out = []) {
   let st;
@@ -94,6 +97,24 @@ async function findCheckouts(path, fs, out = []) {
   if (names.includes(".git")) out.push(path);
   for (const name of names) if (name !== ".git") await findCheckouts(join(path, name), fs, out);
   return out;
+}
+
+/**
+ * Is the checkout at `dir` one a tool or test made in a task's temp folder (`throwaway`, its TMPDIR)? Those go with it: a test run leaves
+ * hundreds of repositories that are dirty or unpushed by design. A worktree of a repository outside the task's folder `path` is not one.
+ */
+async function isThrowaway(dir, kind, path, throwaway, fs) {
+  if (!throwaway || !(dir === throwaway || dir.startsWith(throwaway + sep))) return false;
+  if (kind !== "worktree") return true;
+  const gitDir = resolve(dir, /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(join(dir, ".git"), "utf8"))[1]);
+  if (gitDir.startsWith(path + sep)) return true;
+  try {
+    await fs.lstat(gitDir);
+    return false;
+  } catch (e) {
+    if (e?.code === "ENOENT") return true;
+    throw e;
+  }
 }
 
 /** "worktree" (a linked one), "checkout" (a clone or anything else git owns), or null (a `.git` file that names nothing). */
@@ -140,16 +161,19 @@ async function cloneIsDisposable(dir, git) {
 
 /**
  * Delete `path`, except the git checkouts in it that hold work nothing else has.
+ * `throwaway` names a folder inside `path` whose checkouts are not judged (`isThrowaway`).
  * @returns {Promise<string[]>} the checkouts kept (empty: `path` is gone)
  */
-export async function removeKeepingWork(path, { fs = realFs, git = runGit, log = console } = {}) {
+export async function removeKeepingWork(path, { throwaway = null, fs = realFs, git = runGit, log = console } = {}) {
   const found = await findCheckouts(path, fs);
   const kinds = new Map();
-  for (const dir of found) kinds.set(dir, await checkoutKind(dir, fs));
+  for (const dir of found) {
+    const kind = await checkoutKind(dir, fs);
+    if (kind && !(await isThrowaway(dir, kind, path, throwaway, fs))) kinds.set(dir, kind);
+  }
   const kept = [];
   // linked worktrees first (a clone that has one is judged without it), then clones, deepest first
-  const ordered = found
-    .filter((d) => kinds.get(d))
+  const ordered = [...kinds.keys()]
     .sort((a, b) => Number(kinds.get(b) === "worktree") - Number(kinds.get(a) === "worktree") || b.length - a.length);
   for (const dir of ordered) {
     try {
@@ -186,7 +210,7 @@ export async function removeTaskScratch(worktree, { root = scratchRoot(), fs = r
       if (e?.code === "ENOENT") return;
       throw e;
     }
-    const kept = await removeKeepingWork(dir, { fs, git, log });
+    const kept = await removeKeepingWork(dir, { throwaway: join(dir, TASK_TMP), fs, git, log });
     if (kept.length) log.log?.(`[scratch] kept unsaved git work of an ended task: ${kept.join(", ")}`);
   } catch (e) {
     log.warn?.(`[scratch] couldn't remove ${dir} (the hourly sweep tries again):`, e?.message ?? e);
@@ -289,7 +313,8 @@ export function createScratchRetention({
           result.kept++;
           continue;
         }
-        const held = await removeKeepingWork(path, { fs, git, log });
+        const throwaway = names[i].startsWith("task-") ? join(path, TASK_TMP) : null;
+        const held = await removeKeepingWork(path, { throwaway, fs, git, log });
         if (held.length) {
           result.kept++;
           result.checkouts += held.length;

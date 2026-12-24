@@ -126,10 +126,10 @@ describe("B3: a task's commands use the task's own temp folder", () => {
     const { worktrees, run } = await repoWithTask(t);
     await mkdir(join(worktrees[0], "src"));
     const one = await run(join(worktrees[0], "src"));
-    assert.equal(one, taskScratchDir(worktrees[0]));
+    assert.equal(one, join(taskScratchDir(worktrees[0]), "tmp"));
     assert.ok(existsSync(one));
     const two = await run(worktrees[1]);
-    assert.equal(two, taskScratchDir(worktrees[1]));
+    assert.equal(two, join(taskScratchDir(worktrees[1]), "tmp"));
     assert.notEqual(one, two);
   });
 

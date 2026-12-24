@@ -548,8 +548,8 @@ const MACHINE_WHERE =
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
 const boxWhere = (worktree, branch) =>
   `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n` +
-  `Put scratch files in ${taskScratchDir(worktree)}, not /tmp/opencode: your commands have TMPDIR set to it.\n` +
-  "It is deleted when the task ends; commit what must stay.\n";
+  `Put scratch files in ${taskScratchDir(worktree)}, not /tmp/opencode: your commands' TMPDIR is its tmp/ folder.\n` +
+  "All of it is deleted when the task ends; commit what must stay.\n";
 
 /**
  * The opening prompt injected into the child session. The git paragraph is

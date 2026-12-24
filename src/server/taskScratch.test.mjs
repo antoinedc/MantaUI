@@ -156,3 +156,30 @@ test("the hourly sweep keeps an idle clone with a local-only commit, and removes
   assert.equal(r.kept, 1);
   assert.equal(r.checkouts, 1);
 });
+
+// TMPDIR is <task folder>/tmp: what tools and tests make there is throwaway, git or not. What the agent put beside it by name is judged.
+test("checkouts a test run left in the task's tmp/ go with everything else; a clone put beside it with local work stays", async (t) => {
+  const w = await world(t);
+  const tmp = join(w.dir, "tmp");
+  await mkdir(tmp);
+  git(tmp, "init", "-q", "fixture");
+  git(join(tmp, "fixture"), "commit", "-q", "--allow-empty", "-m", "only here");
+  git(tmp, "clone", "-q", w.remote, "fixture-clone");
+  await writeFile(join(tmp, "fixture-clone", "dirty.txt"), "x");
+  git(join(tmp, "fixture"), "worktree", "add", "-q", "-b", "wt", join(tmp, "fixture-wt"));
+  await mkdir(join(tmp, "broken"));
+  await writeFile(join(tmp, "broken", ".git"), "gitdir: /nowhere/.git/worktrees/x\n");
+  const mine = w.clone("mine");
+  git(mine, "commit", "-q", "--allow-empty", "-m", "mine");
+  await w.remove();
+  assert.deepEqual(readdirSync(w.dir), ["mine"]);
+});
+
+test("a dirty worktree of a repository outside the folder stays, even under tmp/", async (t) => {
+  const w = await world(t);
+  await mkdir(join(w.dir, "tmp"));
+  git(w.repo, "worktree", "add", "-q", "-b", "work", join(w.dir, "tmp", "wt"));
+  await writeFile(join(w.dir, "tmp", "wt", "new.txt"), "x");
+  await w.remove();
+  assert.equal(existsSync(join(w.dir, "tmp", "wt", "new.txt")), true);
+});

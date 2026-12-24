@@ -14,7 +14,7 @@
 // in-process. None reads these two variables.
 
 // The same hook gives a background task's commands their own temp folder (no-trash design 2026-12-22, brief B3): a command whose folder is
-// a task's worktree runs with TMPDIR = <os temp>/opencode/task-<hash of the worktree>, which manta-server removes when the task ends
+// a task's worktree runs with TMPDIR = <os temp>/opencode/task-<hash of the worktree>/tmp, whose task folder manta-server removes when the task ends
 // (src/server/scratchRetention.mjs `taskScratchDir`: the two names must stay the same; shell-env.test.mjs holds them together).
 
 import { createHash } from "node:crypto";
@@ -42,8 +42,10 @@ export function taskScratchFor(cwd: string, root = join(tmpdir(), "opencode")): 
   }
   if (mark?.path !== dir) return null; // moved or copied since: somebody's own
   const scratch = join(root, `task-${createHash("sha256").update(dir).digest("hex").slice(0, 8)}`);
-  mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  return scratch;
+  // `tmp/` inside it: what tools make there is throwaway, what the agent puts beside it by name is checked for unsaved git work first
+  const temp = join(scratch, "tmp");
+  mkdirSync(temp, { recursive: true, mode: 0o700 });
+  return temp;
 }
 
 /** The variables no shell child may inherit. */
