@@ -381,7 +381,7 @@ function AccountRow({
             title={seatView ? `Sign in another ${row.name} account` : undefined}
             className="px-2 py-1 text-meta bg-bg-soft border border-border rounded-xs text-text-muted hover:text-text disabled:opacity-40"
           >
-            Connect
+            {isBusy ? "…" : "Connect"}
           </button>
         )}
       </>
@@ -625,12 +625,27 @@ export function AccountsCard() {
     void refresh();
   }, [refresh]);
 
-  // The seat list must be known before Connect decides which flow it opens: a
-  // provider that already has seats must not get a live login started on it.
-  // A key-only provider (Kimi, OpenCode Go) has no seats: waiting for that read only delays the form — and the box
-  // takes 10–26 s to answer it under load, which looks like a dead button.
+  // Connect decides which flow it opens from the seat list: a provider that already has seats must not get a live login
+  // started on it. The box can take 10–26 s to answer that read under load, which looks like a dead button, so:
+  //   - a key-only provider (Kimi, OpenCode Go) has no seats: it never waits for the read;
+  //   - when the app already holds a loaded list, Connect opens from it at once and the list refreshes behind it;
+  //   - only when the list has never loaded does Connect wait, showing the row's "…" busy state from the click.
   const startConnect = useCallback(async (id: string) => {
-    if (!isKeyOnlyAuthProvider(id)) await refreshAccounts();
+    if (isKeyOnlyAuthProvider(id)) {
+      setConnectingId(id);
+      return;
+    }
+    if (useStore.getState().accountsLoaded) {
+      setConnectingId(id);
+      void refreshAccounts(); // passive refresh: a failure keeps the list we opened from
+      return;
+    }
+    setBusy(id);
+    try {
+      await refreshAccounts();
+    } finally {
+      setBusy(null);
+    }
     setConnectingId(id);
   }, []);
 

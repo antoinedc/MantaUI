@@ -1557,3 +1557,132 @@ test("the resign channels are registered next to the other accounts channels", a
     await r.cleanup();
   }
 });
+
+// ---- the seat list reads the in-memory seat table, not disk + opencode (#76) ----
+
+/**
+ * A manager wired like index.mjs: seat states come from a snapshot taken now (the "table"),
+ * `refreshSeatStates` re-takes it (one table rebuild). `r.accounts.seatStates` is the direct,
+ * slow read — the tests count it or make it hang.
+ */
+async function tableRig(opts) {
+  const probe = { refreshes: 0, directCalls: 0, directHangs: false };
+  let table = {};
+  let real;
+  let rigged;
+  const fill = async () => {
+    for (const p of ["claude", "codex"]) table[p] = await real(p);
+  };
+  // What the MANAGER sees as `accounts`: the real service, except that `seatStates` (the direct read) can be made to hang.
+  // (The assigner's own table rebuilds keep using the real one.)
+  const managerAccounts = new Proxy(
+    {},
+    {
+      get: (_, k) =>
+        k === "seatStates"
+          ? (p) => (probe.directCalls++, probe.directHangs ? hangs() : real(p))
+          : typeof rigged.accounts[k] === "function"
+            ? rigged.accounts[k].bind(rigged.accounts)
+            : rigged.accounts[k],
+    },
+  );
+  const r = await rig({
+    ...opts,
+    managerExtra: {
+      accounts: managerAccounts,
+      readSeatStates: async (p) => table[p] ?? null,
+      refreshSeatStates: async () => {
+        probe.refreshes++;
+        await fill();
+      },
+    },
+  });
+  rigged = r;
+  real = r.accounts.seatStates.bind(r.accounts);
+  await fill();
+  return { r, probe, fill };
+}
+const hangs = () => new Promise(() => {});
+const within = (p, ms = 1500) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("did not answer: still waiting on a direct seat read")), ms))]);
+
+test("list, set-mode, set-active, rename and session-seat answer from the table: the direct seat read is never called", async () => {
+  const { r, probe } = await tableRig();
+  try {
+    await r.seatAssigner.resolve("claude", "ses_1");
+    probe.directHangs = true;
+    const l = await within(ch(r, "accounts:list", {}));
+    assert.deepEqual(allViewSeats(l.providers[0]).map((s) => [s.id, s.live, s.status]), [["seat-1", false, "ok"], ["seat-2", true, "ok"]]);
+    assert.equal((await within(ch(r, "accounts:set-mode", { provider: "claude", mode: "manual" }))).mode, "manual");
+    assert.equal((await within(ch(r, "accounts:set-active", { provider: "claude", seatId: "seat-1" }))).activeSeatId, "seat-1");
+    const renamed = await within(ch(r, "accounts:rename", { provider: "claude", kind: "seat", id: "seat-1", label: "Boss" }));
+    assert.equal(allViewSeats(renamed).find((s) => s.id === "seat-1").label, "Boss");
+    const ss = await within(ch(r, "accounts:session-seat", { sessionId: "ses_1" }));
+    assert.equal(ss.seatId, "seat-1", "manual mode: the active seat");
+    assert.equal(probe.directCalls, 0);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("remove-seat (live): the view it returns waits for one table rebuild — the promoted seat reads live", async () => {
+  const { r, probe } = await tableRig();
+  try {
+    await ch(r, "accounts:set-active", { provider: "claude", seatId: "seat-1" });
+    const before = probe.refreshes;
+    const v = await ch(r, "accounts:remove-seat", { provider: "claude", seatId: "seat-2" });
+    assert.deepEqual(allViewSeats(v).map((s) => [s.id, s.live]), [["seat-1", true]], "a table from before the removal would say seat-1 is not live");
+    assert.equal(probe.refreshes - before, 1);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("add-seat (claude): the seat-status that reports ok carries the new seat as ok, never signed-out; a poll of a pending flow rebuilds nothing", async () => {
+  const { r, probe } = await tableRig();
+  try {
+    r.profiles["tok-C"] = profileOf("u-C", "c@example.com");
+    const { seatId } = await ch(r, "accounts:add-seat", { provider: "claude" });
+    const before = probe.refreshes;
+    assert.equal((await ch(r, "accounts:seat-status", { seatId })).state, "pending");
+    assert.equal(probe.refreshes, before, "pending: nothing changed, no rebuild");
+    await writeFile(join(r.paths.seatsRoot, "claude", seatId, ".credentials.json"), credsJson("tok-C"));
+    const st = await ch(r, "accounts:seat-status", { seatId });
+    assert.equal(st.state, "ok");
+    assert.equal(st.seat.status, "ok");
+    assert.ok(probe.refreshes > before);
+    const l = (await ch(r, "accounts:list", {})).providers[0];
+    assert.equal(allViewSeats(l).find((s) => s.id === seatId).status, "ok");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("add-seat-confirm: the returned view has the confirmed seat as ok", async () => {
+  const { r } = await tableRig();
+  try {
+    r.profiles["tok-Z"] = profileOf("u-Z", "z@example.com", orgZ);
+    const { seatId } = await ch(r, "accounts:add-seat", { provider: "claude", accountId: "acct-1" });
+    await writeFile(join(r.paths.seatsRoot, "claude", seatId, ".credentials.json"), credsJson("tok-Z"));
+    await ch(r, "accounts:seat-status", { seatId });
+    const v = await ch(r, "accounts:add-seat-confirm", { seatId, newAccount: false });
+    assert.equal(allViewSeats(v).find((s) => s.id === seatId).status, "ok");
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("resign-status (claude): the seat that was signed out reads ok in the same answer", async () => {
+  const { r, fill } = await tableRig();
+  try {
+    await r.accounts.markSeatSignedOut("claude", "seat-1");
+    await fill(); // the table was last built while the seat was signed out
+    const { flowId, tempDir } = await startResign(r);
+    r.profiles["tok-A2"] = profileOf("u-A", "a@example.com");
+    await writeFile(join(tempDir, ".credentials.json"), credsJson("tok-A2"));
+    const st = await ch(r, "accounts:resign-status", { flowId });
+    assert.equal(st.state, "ok");
+    assert.equal(st.seat.status, "ok", "a table built while the seat was signed out would still say signed-out");
+  } finally {
+    await r.cleanup();
+  }
+});
