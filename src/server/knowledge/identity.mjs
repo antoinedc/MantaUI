@@ -278,8 +278,7 @@ export const emptyRegistry = () => ({ version: 1, projects: {} });
  */
 export function createProjectRegistry({ resolver, load, save, now = Date.now } = {}) {
   let doc = null;
-  const ensure = async () => {
-    if (doc) return doc;
+  const read = async () => {
     const loaded = await load();
     doc = loaded && typeof loaded === "object" && loaded.projects && typeof loaded.projects === "object" ? loaded : emptyRegistry();
     // projects.json is hand-editable: a slug becomes a file path and a config key, so only well-formed entries are kept.
@@ -298,6 +297,13 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
     doc.removed = removed;
     return doc;
   };
+  // One load for every first reader: a second one finishing later would replace `doc`, losing what was registered in between.
+  let loading = null;
+  const ensure = () =>
+    (loading ??= read().catch((e) => {
+      loading = null; // a failed read is not kept: the next caller reads again
+      throw e;
+    }));
   /** The removed project this identity belongs to (by canonical id, alias or the folder's path id), or null. */
   const removedMatch = (d, r) => Object.entries(d.removed).find(([slug, p]) => [r.canonicalId, r.pathId].some((id) => id && (p.canonicalId === id || p.aliases.includes(id))) || slug === slugFor(r.canonicalId, r.name))?.[0] ?? null;
   const byId = (d, id) => Object.values(d.projects).find((p) => p.canonicalId === id || p.aliases.includes(id));

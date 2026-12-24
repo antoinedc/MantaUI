@@ -463,3 +463,39 @@ test("resolve (staleMs): an answer that expired a moment ago is returned at once
   await plain.resolve(root);
   assert.ok(calls > before);
 });
+
+test("registry: two first reads at once share one load, so a slower one never drops a project registered in between", async () => {
+  const loads = [];
+  let saved = emptyRegistry();
+  const reg = createProjectRegistry({
+    resolver: { resolve: async (dir) => ({ canonicalId: `path:${dir}`, name: dir.slice(1), repoRoot: dir, kind: "path", pathId: `path:${dir}`, rootCommit: null }) },
+    load: () => new Promise((done) => loads.push(() => done(emptyRegistry()))),
+    save: async (d) => void (saved = JSON.parse(JSON.stringify(d))),
+  });
+  const registered = reg.identify("/one");
+  await new Promise(setImmediate); // the registering reader asked for the file first
+  const listed = reg.list();
+  await new Promise(setImmediate); // and both are now waiting for it
+  loads[0]();
+  const one = await registered;
+  for (const answer of loads.slice(1)) answer(); // a second load, if any, answers after the registration
+  await listed;
+  const two = await reg.identify("/two"); // the next save must still hold the first project
+  assert.deepEqual(Object.keys(saved.projects).sort(), [one.slug, two.slug].sort());
+  assert.equal(loads.length, 1);
+});
+
+test("registry: a first read that fails is not kept; the next caller reads again", async () => {
+  let failing = true;
+  const reg = createProjectRegistry({
+    resolver: resolver(),
+    load: async () => {
+      if (failing) throw new Error("read failed");
+      return emptyRegistry();
+    },
+    save: async () => {},
+  });
+  await assert.rejects(reg.list(), /read failed/);
+  failing = false;
+  assert.deepEqual(await reg.list(), []);
+});
