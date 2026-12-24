@@ -304,7 +304,7 @@ import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
 import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
-import { createOutsideCheck } from "./work/recovery/outsideCheck.mjs";
+import { createOutsideCheck, createCheckAsk } from "./work/recovery/outsideCheck.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
@@ -3555,8 +3555,7 @@ settleCapturedRef.current = createCapturedSettler({
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
-// The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery). It is never held back by the
-// background share cap (booked as the tracker's essential work): a failure is settled now or asked about.
+// The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery).
 repeatGateBuilt(createRepeatGate({
   loadJobs: () => delegateEngine.loadRecordsStrict(),
   readHistory: (sid) => oc.listRawTimeline(sid, { type: "assistant" }),
@@ -3567,11 +3566,7 @@ repeatGateBuilt(createRepeatGate({
       const r = await trialScanner.redact(text);
       return r.unavailable ? null : r.text;
     },
-    ask: async ({ instruction, directory, permissions }) => {
-      const out = await knowledgeRunner({ taskClass: "outside-check", workType: "tracker-triage", context: [{ priority: 1, text: instruction }], directory: directory ?? "~", deps: { permissions } });
-      if (out.ok === false) throw new Error(`the check didn't run: ${out.code}`);
-      return out.text;
-    },
+    ask: createCheckAsk(knowledgeRunner),
   }),
 }));
 // Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are

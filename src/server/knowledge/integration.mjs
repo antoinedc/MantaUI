@@ -137,13 +137,14 @@ export function knowledgePaths(opts) {
  *     so the ledger never sees it). A run that could only estimate books its estimate (§17.4).
  * A caller may pass `workType` when the call's work type is not its task class (the weekly tidy-up runs as
  * "curator-rules" but is batch work "knowledge-tidy"); it is not forwarded to the runner.
+ * `evenWhenBusy`: this run isn't held back because the plan is busy (backgroundBudget.mjs `check`).
  *
  * @param {{ runEphemeral: Function, oc: object, configGet: Function, backgroundBudget?: object }} o
  *   `backgroundBudget` absent → every run is refused (`unavailable`): fail closed.
  */
 export function createKnowledgeRunner({ runEphemeral, oc, configGet, backgroundBudget = null }) {
   return (args = {}) => {
-    const { workType: workTypeArg, ...runArgs } = args;
+    const { workType: workTypeArg, evenWhenBusy, ...runArgs } = args;
     const workType = typeof workTypeArg === "string" && workTypeArg ? workTypeArg : runArgs.taskClass;
     const callerCost = runArgs.deps?.reportCost;
     // The runner reports ONE token number (`tokens`) plus, when the ephemeral session recorded its spend, the
@@ -162,7 +163,7 @@ export function createKnowledgeRunner({ runEphemeral, oc, configGet, backgroundB
       if (callerCost) await callerCost(c?.usage ? { ...c, tokens: c.usage } : c);
     };
     const preflight = async ({ model } = {}) => {
-      const d = backgroundBudget ? await backgroundBudget.check({ workType, model: model ?? null }) : { ok: false, reason: "unavailable" };
+      const d = backgroundBudget ? await backgroundBudget.check({ workType, model: model ?? null, ...(evenWhenBusy ? { evenWhenBusy } : {}) }) : { ok: false, reason: "unavailable" };
       return d?.ok ? { ok: true } : { ok: false, reason: d?.reason ?? "unavailable" };
     };
     return runEphemeral({ ...runArgs, deps: { oc, configGet, ...(runArgs.deps ?? {}), reportCost, preflight } });

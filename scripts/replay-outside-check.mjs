@@ -69,6 +69,8 @@ if (args.routines) {
 const gate = createRepeatGate({ loadJobs: async () => failed, readHistory, listChildSessions: async (sid) => children.all(sid), folderExists: existsSync, check: createOutsideCheck({ ask }), log: { log: (m) => console.log(`    ${m}`), warn: (m) => console.log(`    ${m}`) } });
 
 async function verdict(job, how) {
+  // a session that isn't in the database never will be: tried once, not waited for as the gate waits for one it can't read yet
+  if (job.childSessionID && job.submittedAt !== null && !known.get(job.childSessionID)) return "ask (the session isn't in the database)";
   if (!args["run-checks"] && job.childSessionID && job.submittedAt !== null) {
     try {
       const calls = callsInDoubt(await readHistory(job.childSessionID), how);

@@ -29,7 +29,8 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     return "ask";
   };
 
-  async function mayRepeat({ jobId, how }) {
+  /** `ran`: `{ sessionId, started }` as the run's end recorded it, for a job record that has been cleaned up since. */
+  async function mayRepeat({ jobId, how, ran = null }) {
     const key = `${jobId}|${how}`;
     let entry = seen.get(key);
     if (!entry) seen.set(key, (entry = { since: now() }));
@@ -43,7 +44,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     let job;
     let calls;
     try {
-      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId);
+      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null });
       if (!job) return settle("ask", { effect: "unknown", why: "its record is gone" });
       // never started: there is nothing to have sent
       if (!job.childSessionID || job.submittedAt === null) return settle("yes");
@@ -66,7 +67,8 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
   /** What the check found for a repeat it allowed although something went out, for the run that goes on. */
   function sentBy(jobId, how) {
     const answer = seen.get(`${jobId}|${how}`)?.answer;
-    return answer?.effect === "all" ? `The box checked: what you set out to send or release already went out (${answer.evidence.join(" | ")}). Don't do it again.` : null;
+    // the check saw only the cut-off calls, never what the task was asked to do: it can't say that everything went out
+    return answer?.effect === "all" ? `This step had already taken effect: ${answer.evidence.join(" | ")}. Don't repeat it. Check what is left and finish it.` : null;
   }
 
   return { mayRepeat, sentBy };

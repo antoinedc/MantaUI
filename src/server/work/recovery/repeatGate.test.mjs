@@ -76,7 +76,14 @@ test("all sent: a fresh retry is settled as done; the same session resumes with 
   assert.equal(await world(records, { replies: [reply] }).verdict("retry"), "done");
   const w = world(records, { replies: [reply] });
   assert.equal(await w.verdict("resume"), "yes");
-  assert.match(w.gate.sentBy("job_1", "resume"), /already went out \(sent 7 of 7 emails\)/);
+  assert.match(w.gate.sentBy("job_1", "resume"), /already taken effect: sent 7 of 7 emails\./);
+});
+
+test("7 of 10 sent: the resumed session isn't told that everything went out", async () => {
+  // the check saw only the cut-off step, so "all" is about that step, not about what the task was asked to do
+  const w = world(outreach("progress: 7 of 10 emails sent"), { replies: [answer("all", "7 of 10 emails sent")] });
+  assert.equal(await w.verdict("resume"), "yes");
+  assert.equal(w.gate.sentBy("job_1", "resume"), "This step had already taken effect: 7 of 10 emails sent. Don't repeat it. Check what is left and finish it.");
 });
 
 test("6 of 10 sent: ask", async () => {
@@ -179,9 +186,46 @@ test("secrets are removed before the check reads the calls", async () => {
   assert.doesNotMatch(w.asked[0].instruction, /abc123secret/);
 });
 
-test("the check's session rules: everything denied but read, glob and grep; no folder, nothing at all", () => {
+const promptFor = async (input, output) => {
+  const w = world([step(call("shell", input, { status: "running", output }))], { replies: [answer("unknown", "x")] });
+  await w.verdict();
+  return w.asked[0].instruction;
+};
+
+test("a double-quoted secret with a space is removed whole", async () => {
+  const prompt = await promptFor({ command: 'export API_KEY="fake-one two-words" && run' }, "ok");
+  assert.doesNotMatch(prompt, /fake-one|two-words/);
+});
+
+test("a quoted --token flag is removed", async () => {
+  const prompt = await promptFor({ command: 'tool --token "fake-three four-words" go' }, "ok");
+  assert.doesNotMatch(prompt, /fake-three|four-words/);
+});
+
+test("secret fields in JSON output and in structured input are removed; counts stay", async () => {
+  const prompt = await promptFor(
+    { url: "https://example.org", password: "fake-five six", env: { CLIENT_SECRET: "fake-seven eight" } },
+    '{"user":"a","password": "fake-nine ten","access_token":"fake-eleven","max_tokens": 4096,"sent": 7}\nbody: "{\\"api_key\\": \\"fake-twelve\\"}"',
+  );
+  assert.doesNotMatch(prompt, /fake-(five|seven|nine|eleven|twelve)| six|eight| ten"/);
+  assert.match(prompt, /"max_tokens": 4096,"sent": 7/);
+});
+
+test("a check refused once is tried again, and the task resumes", async () => {
+  let tries = 0;
+  const w = world(outreach("sent 7 of 7 emails"), {
+    ask: async () => {
+      if (++tries === 1) throw new Error("the check didn't run: budget");
+      return JSON.stringify(answer("all", "sent 7 of 7 emails"));
+    },
+  });
+  assert.equal(await w.verdict("resume"), "yes");
+  assert.equal(tries, 2);
+});
+
+test("the check's session rules: everything denied but read and glob; no folder, nothing at all", () => {
   const allowed = checkPermissions("/work/run").filter((r) => r.effect === "allow").map((r) => r.action);
-  assert.deepEqual(allowed, ["read", "glob", "grep"]);
+  assert.deepEqual(allowed, ["read", "glob"]);
   assert.deepEqual(checkPermissions("/work/run")[0], { action: "*", resource: "*", effect: "deny" });
   assert.deepEqual(checkPermissions(null).filter((r) => r.effect === "allow"), []);
 });

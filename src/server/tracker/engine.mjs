@@ -146,7 +146,7 @@ export function createTrackerEngine({
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
-  mayRepeat = async () => "yes", // ({ jobId, how }) → may a failed task be run again? (work/recovery/repeatGate.mjs): "yes" | "checking" | "ask" | "done"
+  mayRepeat = async () => "yes", // ({ jobId, how, ran }) → may a failed task be run again? (work/recovery/repeatGate.mjs): "yes" | "checking" | "ask" | "done"
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
@@ -1225,14 +1225,23 @@ export function createTrackerEngine({
   /** A slot freed: the rows refused for want of one are due now, not when their back-off (up to 10 minutes) runs out. In a transaction. */
   const wakeSlotWaits = () => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
 
-  /** The last run of this row's label round that failed (or was stopped by a plan limit): a launch of the row repeats it. null: a first launch. */
-  const repeatedRun = (d) => (d.handler === "manta" ? null : get(`SELECT json_extract(data,'$.jobId') AS jobId FROM item_event WHERE item_id=? AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=?
-    AND (kind IN ('work-retried','work-limited') OR (kind='work-ended' AND json_extract(data,'$.status')='failed')) ORDER BY seq DESC LIMIT 1`, d.item_id, labelRow(d.label_id).name, d.round)?.jobId ?? null);
+  /**
+   * The last run of this row's label round that failed (or was stopped by a plan limit): a launch of the row repeats it, with what its end
+   * recorded (the job record may be cleaned up by then). null: a first launch, or the user's own "Run again", which is never gated.
+   */
+  function repeatedRun(d) {
+    if (d.handler === "manta") return null;
+    const last = get(`SELECT json_extract(data,'$.jobId') AS jobId, json_extract(data,'$.by') AS by FROM item_event WHERE item_id=? AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=?
+      AND (kind IN ('work-retried','work-limited') OR (kind='work-ended' AND json_extract(data,'$.status')='failed')) ORDER BY seq DESC LIMIT 1`, d.item_id, labelRow(d.label_id).name, d.round);
+    if (!last?.jobId || last.by === "you") return null;
+    const end = parse(get("SELECT data FROM item_event WHERE item_id=? AND kind='work-ended' AND json_extract(data,'$.jobId')=? ORDER BY seq DESC LIMIT 1", d.item_id, last.jobId)?.data ?? "{}");
+    return { jobId: last.jobId, ran: typeof end.started === "boolean" ? { sessionId: end.sessionId, started: end.started } : null };
+  }
   /** The gate in front of every repeat this dispatcher makes. False: not now ("checking"), or never (the lead is told and the row ends). */
   async function repeatAllowed(row) {
-    const jobId = repeatedRun(row);
-    if (!jobId) return true;
-    const may = await mayRepeat({ jobId, how: "retry" });
+    const repeated = repeatedRun(row);
+    if (!repeated) return true;
+    const may = await mayRepeat({ ...repeated, how: "retry" });
     if (may === "yes") return true;
     transact(() => {
       if (may === "checking") return run("UPDATE dispatch SET next_at=? WHERE id=? AND state='waiting'", now() + REPEAT_CHECK_MS, row.id);
@@ -1573,7 +1582,7 @@ export function createTrackerEngine({
       const relaunch = infra && !limited && tries < RETRY_DELAYS_MS.length && open();
       const exhausted = infra && !limited && !relaunch && tries >= RETRY_DELAYS_MS.length;
       run("UPDATE dispatch SET state='ended' WHERE id=?", d.id);
-      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(job.status === "failed" ? { error: oneLine(job.error || job.endReason || "", 160) } : {}), ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}), ...(limited && open() ? { limit: limited.provider, until: limited.resetsAt } : {}) });
+      const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(job.status === "failed" ? { error: oneLine(job.error || job.endReason || "", 160), sessionId: job.childSessionID ?? null, started: !!job.childSessionID && job.submittedAt !== null } : {}), ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}), ...(limited && open() ? { limit: limited.provider, until: limited.resetsAt } : {}) });
       // A code version is a commit the work left that its checkout didn't have when it started (the same fact the request path records):
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
