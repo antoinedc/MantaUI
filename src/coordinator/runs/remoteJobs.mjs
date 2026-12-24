@@ -4,7 +4,8 @@ import { placeRun } from "./placement.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
 const MACHINE_HOME = "/home/manta-worker";
-const LAUNCH_MS = 20_000;
+/** Preparing the task on a loaded box took 6-17 s and its machine 4-8 s more (Dec 2026). */
+const LAUNCH_MS = 45_000;
 const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
