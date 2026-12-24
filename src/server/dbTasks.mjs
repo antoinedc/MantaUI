@@ -97,6 +97,11 @@ export function scanWindows(db, o) {
   return { rows, complete: true, limited: false, resumeAt: null, windows };
 }
 
+/** A caller's one read-only statement, as is (contextProjects). */
+function allRows(db, { sql, params = [] }) {
+  return db.prepare(sql).all(...params);
+}
+
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
 function windowedRows(db, args) {
   return scanWindows(db, { ...args, deadlineAt: Date.now() + intOr(args.budgetMs, 15_000) });
@@ -452,4 +457,4 @@ function sessionPaused(db, { sessionId }) {
   return { paused: false };
 }
 
-export const TASKS = { sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
+export const TASKS = { allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };

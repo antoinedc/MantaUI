@@ -3161,7 +3161,8 @@ async function nextForMachine(waiting, held, deps) {
 
 /**
  * A tracker launch the box's caps refuse may still start on a machine. null: the question doesn't come up (no machines, not the tracker's,
- * the box takes it). true: a machine can take it now. false: none can, or a queued chat task that a machine could run goes first.
+ * the box takes it). "yes": a machine can take it now. "never": no machine may take this task. "wait": the machines are full, or a queued
+ * chat task that a machine could run goes first.
  * Asks the coordinator: never call it under the jobs lock.
  */
 async function trackerMachineRoom(input, deps) {
@@ -3170,12 +3171,16 @@ async function trackerMachineRoom(input, deps) {
   const jobs = (await (deps.load ?? loadJobs)()) ?? [];
   if (launchRefusal(jobs, input.parentSessionID, input, at)?.error !== CAP_ERROR) return null;
   const model = toDeliverModel(input.model) ?? parseModelString(input.model) ?? undefined;
-  if ((await machineRoom({ agent: launchAgentOf(input), queued: { input }, launch: { model } }, deps)) !== "yes") return false;
+  const room = await machineRoom({ agent: launchAgentOf(input), queued: { input }, launch: { model } }, deps);
+  if (room !== "yes") return room === "no" ? "never" : "wait";
   for (const record of queuedInOrder(jobs)) {
-    if (waitsForSlot(record, at) && (await machineRoom(record, deps)) === "yes") return false;
+    if (waitsForSlot(record, at) && (await machineRoom(record, deps)) === "yes") return "wait";
   }
-  return true;
+  return "yes";
 }
+
+/** The cap's refusal of a tracker launch; `noMachine` tells the tracker that no machine may take this task either. */
+const trackerCapRefusal = (machine, refusal = { ok: false, error: CAP_ERROR }) => (machine === "never" ? { ...refusal, noMachine: true } : refusal);
 
 // One record's start: its stored input, back as the launch's own, through startJob.
 async function startQueuedJob(stub, deps, { machineOnly = false } = {}) {
@@ -7946,8 +7951,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       const refused = launchRefusal(jobs, parentSessionID, input, now());
       if (refused) {
         if (input?.queueIfFull === true && refused.error === CAP_ERROR && !trackerRefOf(input)) queueIt = true;
-        else if (refused.error === CAP_ERROR && trackerMachine) machineOnly = true;
-        else return refused;
+        else if (refused.error === CAP_ERROR && trackerMachine === "yes") machineOnly = true;
+        else return trackerCapRefusal(trackerMachine, refused);
       } else if (input?.queueIfFull === true && jobs.some((j) => waitsForSlot(j, now()))) queueIt = true; // older queued work starts first: never jump the line
       if (notesLater) queueIt = true;
     }
@@ -10179,7 +10184,8 @@ export function createDelegateEngine(baseDeps) {
       }
       if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
       // (nor about a tracker task there is no room for: with machines on it is tried again while the box is full)
-      if ((await trackerMachineRoom(input, deps)) === false) return { ok: false, error: CAP_ERROR };
+      const machine = await trackerMachineRoom(input, deps);
+      if (machine === "never" || machine === "wait") return trackerCapRefusal(machine);
       const approval = approvals.create({
         // the card shows in the chat the user is looking at: a task started for a hidden conversation names the visible chat to ask in
         parentSessionID: input.approvalSessionID ?? input.parentSessionID,
@@ -10345,10 +10351,13 @@ export function createDelegateEngine(baseDeps) {
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
     /**
-     * Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. With machines
-     * on, a full box holds nothing back: whether a machine can take a task depends on the task, so the launch asks.
+     * Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. → "box": the
+     * box has a slot. "machine": it has none, but a machine is open (whether it may take a given task, the launch asks). null: neither.
      */
-    trackerSlotFree: async () => !!deps.remote || trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)()),
+    trackerSlotFree: async () => {
+      if (trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)())) return "box";
+      return deps.remote && (await deps.remote.free()) ? "machine" : null;
+    },
     /**
      * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
      * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.

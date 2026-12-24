@@ -21,6 +21,7 @@ import {
 import { statePath } from "../shared/paths.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
+import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { parseSetup } from "./tracker/setup.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 
@@ -945,6 +946,7 @@ function placedRemote({ max = 3, eligible = () => true } = {}) {
   const launch = r.launch;
   r.ended = (key) => up.delete(key);
   r.up = up;
+  r.free = async () => up.size < max;
   r.room = async (job) => (up.size >= max ? "full" : eligible(job) ? "yes" : "no");
   r.launch = async (job, opts) => {
     const answer = up.size >= max || !eligible(job) ? { accepted: false, why: "no" } : await launch(job, opts);
@@ -1376,7 +1378,7 @@ test("tracker: a restart while its machine was asked, with the box full and the 
 
 test("tracker: with machines on a full box does not hold its waiting launches back", async () => {
   const w = fullBox(placedRemote());
-  assert.equal(await w.engine.trackerSlotFree(), true);
+  assert.equal(await w.engine.trackerSlotFree(), "machine");
 });
 
 test("tracker: with no room anywhere the user is not asked to approve the task", async () => {
@@ -1406,12 +1408,13 @@ test("tracker: an agent on a model no machine takes is refused before the user i
   };
   w.engine = w.newEngine();
   const res = await w.engine.startJobWithApproval({ ...tracked({ model: "openai/gpt-5" }), tools: [{ tool: "bash" }], trustMode: false });
-  assert.deepEqual(res, { ok: false, error: CAP_ERROR });
+  assert.deepEqual(res, { ok: false, error: CAP_ERROR, noMachine: true });
   assert.equal(asked.length, 0);
 });
 
-/** A tracker engine over a real request store, launching into `w`'s job engine as the agents engine does, with one item whose step is open. */
-async function trackerOver(t, w) {
+/** A tracker engine over a real request store, launching into `w`'s job engine as the agents engine does, with an open step on each item. */
+async function trackerOver(t, w, titles = ["Parser"]) {
+  const launches = [];
   const dir = await mkdtemp(join(tmpdir(), "delegate-tracker-"));
   const path = join(dir, "state.sqlite");
   const setup = parseSetup(JSON.stringify({ labels: [{ name: "L1", handlers: ["h1"], next: [] }], rules: [] }));
@@ -1423,9 +1426,11 @@ async function trackerOver(t, w) {
       ensureTrackerSession: async () => "ses_tracker",
       ask: async () => ({ ok: false, code: "budget" }),
       jobById: async (id) => w.job(id) ?? null,
+      slotFree: () => w.engine.trackerSlotFree(),
       launch: async (spec) => {
+        launches.push(spec.itemId);
         const res = await startJobEngine(input({ prompt: spec.prompt, name: "tracked", parentSessionID: spec.trackerSessionId, premint: spec.ids, tracker: spec.tracker }), w.deps);
-        return res.ok ? { ok: true, jobId: res.job.id } : { ok: false, code: "CAPACITY", error: res.error };
+        return res.ok ? { ok: true, jobId: res.job.id } : { ok: false, code: "CAPACITY", noMachine: res.noMachine, error: res.error };
       },
     });
     return { store, engine };
@@ -1437,9 +1442,32 @@ async function trackerOver(t, w) {
     await rm(dir, { recursive: true, force: true });
   });
   const you = { kind: "you", id: "user", project: "p" };
-  const item = (await now.engine.file(you, { title: "Parser", why: "broken" })).item.id;
-  await now.engine.label(you, { item, add: ["L1"], note: "n" });
+  const items = [];
+  for (const title of titles) {
+    const id = (await now.engine.file(you, { title, why: "broken" })).item.id;
+    await now.engine.label(you, { item: id, add: ["L1"], note: "n" });
+    items.push(id);
+    w.state.now += 1;
+  }
+  const [item] = items;
+  /** Dispatcher passes (each takes a few rows) until one launches nothing more. */
+  const drain = async () => {
+    let before;
+    do {
+      before = launches.length;
+      await now.engine.dispatchDue();
+    } while (launches.length > before);
+  };
   return {
+    items,
+    launches,
+    drain,
+    /** The passes of a minute later, after `ended` other tasks' ends. */
+    async minute(ended = 0) {
+      w.state.now += 60_000;
+      for (let i = 0; i < ended; i++) await now.engine.jobEnded({ id: "job_of_a_chat", status: "done" });
+      await drain();
+    },
     get engine() {
       return now.engine;
     },
@@ -1452,6 +1480,40 @@ async function trackerOver(t, w) {
     },
   };
 }
+
+const waiting = Array.from({ length: 200 }, (_, i) => `Waiting ${i}`);
+
+for (const [limit, capacity] of [["machine", { machines: 3, spentUsd: 0 }], ["daily", { machines: 0, spentUsd: 30 }]]) {
+  test(`tracker: box full and the machines at the ${limit} limit: 200 waiting rows cause no launch in an hour`, async (t) => {
+    const remote = placedRemote({ max: 0 });
+    const settings = () => ({ maxMachines: 3, dailyUsd: 30 });
+    remote.free = createRemoteJobs({ link: { capacity: async () => capacity }, settings, onLoginChange: () => {} }).free;
+    const tracker = await trackerOver(t, fullBox(remote), waiting);
+    await tracker.drain();
+    assert.equal(tracker.launches.length, 200, "each hears why once");
+    for (let m = 1; m <= 60; m++) await tracker.minute(m % 10 === 0 ? 1 : 0);
+    assert.equal(tracker.launches.length, 200);
+  });
+}
+
+test("tracker: a machine is free and no machine may take 200 rows: each is tried once per 5 minutes, and the row behind them starts", async (t) => {
+  const remote = placedRemote({ max: 100, eligible: (job) => job.prompt.includes("Eligible") });
+  let full = true;
+  const { room } = remote;
+  remote.room = async (job) => (full ? "full" : room(job));
+  remote.free = async () => !full;
+  const tracker = await trackerOver(t, fullBox(remote), [...waiting, "Eligible"]);
+  await tracker.drain();
+  full = false;
+  tracker.launches.length = 0;
+  await tracker.minute();
+  assert.equal(tracker.launches.length, 201);
+  assert.equal(tracker.engine.dispatchRows(tracker.items.at(-1))[0].state, "launched");
+  for (let m = 0; m < 4; m++) await tracker.minute(1);
+  assert.equal(tracker.launches.length, 201);
+  await tracker.minute(1);
+  assert.equal(tracker.launches.length, 401);
+});
 
 for (const answer of ["refuses", "accepts"]) {
   test(`tracker: a restart while a machine is being found, which then ${answer}: the task is not lost and no retry is spent`, async (t) => {

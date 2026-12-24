@@ -31,6 +31,7 @@ export const CHASES_BEFORE_STUCK = 2;
 export const DAY_MS = 24 * HOUR;
 const BACKOFF_MAX_MS = 10 * 60_000;
 const SLOT_HOLD_MS = 60_000; // how long a row already waiting for a slot is put off while there is none (a task's end makes it due at once)
+const NO_MACHINE_MS = 5 * 60_000; // as `MACHINE_RETRY_MS` in delegate.mjs
 const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
@@ -135,7 +136,7 @@ export function createTrackerEngine({
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
   launch = async () => ({ ok: false, error: "launching is not wired" }),
-  slotFree = async () => true, // () → may a tracker task take a slot now? (`delegate.trackerSlotFree`: the launch's own cap rule, asked before a launch is prepared)
+  slotFree = async () => true, // () → where may a tracker task go now? "machine", null (nowhere), else the box (`delegate.trackerSlotFree`: asked before a launch is prepared)
   jobById = async () => null,
   runningJobs = async () => new Set(), // () → the ids of the tasks live now, running or queued (`liveJobIds` over the job store); throws when it can't be read. A task a chat handed an item to (`linkWork`) keeps that item's queued launches from starting while it runs.
   // A handler's session is not finished while it has work running, and one that ends idle without naming what comes next is asked once.
@@ -1206,9 +1207,10 @@ export function createTrackerEngine({
   /** Work for an item no person is behind (filed by an agent or a routine, no request linked) is background work; the rest is ordinary work. */
   const humanLinked = (itemId) => !!get("SELECT 1 AS x FROM item WHERE id=? AND filer_kind='user'", itemId) || !!get("SELECT 1 AS x FROM item_link WHERE item_id=? AND kind='request' LIMIT 1", itemId);
 
+  const noMachine = new Map(); // dispatch id → until when no machine is asked for it again (a restart costs one round of attempts)
   /**
-   * While no slot is free, the due rows already recorded as waiting for one are put off, so no launch is prepared only to be refused.
-   * Only their time changes (the reason, its "since" and the attempt count stay). A row with no recorded wait, or waiting for something
+   * While no slot is free, the due rows already recorded as waiting for one are put off, so no launch is prepared only to be refused;
+   * with only a machine free, those no machine may take. Only their time changes (the reason, its "since" and the attempt count stay). A row with no recorded wait, or waiting for something
    * else, is launched as usual and hears the refusal; the launch itself always asks again.
    */
   async function holdSlotWaits() {
@@ -1219,8 +1221,14 @@ export function createTrackerEngine({
       log.warn?.(`[tracker] couldn't tell whether a task slot is free, so the waiting launches are tried: ${e?.message ?? e}`);
       return;
     }
-    if (free) return;
-    h.tx(() => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at<=? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now() + SLOT_HOLD_MS, now(), WAIT_KINDS.SLOTS));
+    let only = null; // every row waiting for a slot
+    if (free === "machine") {
+      for (const [id, until] of noMachine) if (until <= now()) noMachine.delete(id);
+      if (!noMachine.size) return;
+      only = JSON.stringify([...noMachine.keys()]);
+    } else if (free) return;
+    h.tx(() => run(`UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at<=? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)
+      AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`, now() + SLOT_HOLD_MS, now(), WAIT_KINDS.SLOTS, only, only));
   }
   /** A slot freed: the rows refused for want of one are due now, not when their back-off (up to 10 minutes) runs out. In a transaction. */
   const wakeSlotWaits = () => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
@@ -1361,6 +1369,7 @@ export function createTrackerEngine({
       });
       return { dispatchId, state: "waiting", held: true };
     }
+    if (out?.noMachine) noMachine.set(d.id, now() + NO_MACHINE_MS);
     return release(d, claim.jobId, out?.error ?? "the launch was refused", out?.code);
   }
 

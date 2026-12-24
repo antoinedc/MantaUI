@@ -253,6 +253,10 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
 
   /** `deps.remote` of the job engine. */
   const remote = {
+    /** Is any machine open to a task now? */
+    async free() {
+      return enabled() && ensure() ? jobs.free() : false;
+    },
     /** → "yes": a machine can take this task now; "no": not this task; "full": no machine for any. */
     async room(job) {
       if (!enabled() || !ensure()) return "full";
