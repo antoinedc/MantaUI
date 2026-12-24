@@ -1,7 +1,7 @@
 // One snapshot per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
 // No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
 // after the new one has started a machine.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
 import { gitRun } from "../../server/gitExec.mjs";
+import { hardenGitArgs } from "../../server/gitHardening.mjs";
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { assertAffordable, destroyOwned, INTERNET } from "./machines.mjs";
 import { book } from "./spend.mjs";
@@ -17,6 +18,7 @@ import { book } from "./spend.mjs";
 const IN = "/root/manta-in";
 const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
 const BUILD_SECONDS = 3600;
+const PART_BYTES = 32 * 1048576;
 const DEFAULT_SIZE = { cpu: 8, memoryGiB: 16 };
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
 const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/opencode-plugins-v2", "package.json", "package-lock.json", "RELEASE.json"];
@@ -25,7 +27,7 @@ const sh = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const slugPart = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 16).replace(/-$/, "") || "project";
 
-export function createSnapshots({ client, state, box, releaseRoot, settings, prefix = "manta-", ttlSeconds, git = gitRun, now = Date.now, ulid = newUlid, log = () => {} }) {
+export function createSnapshots({ client, state, box, releaseRoot, settings, prefix = "manta-", ttlSeconds, partBytes = PART_BYTES, git = gitRun, now = Date.now, ulid = newUlid, log = () => {} }) {
   const scope = { prefix, box };
   const owned = `${prefix}snap-${hash(box).slice(0, 8)}-`;
   const building = new Map(); // projectId → promise
@@ -49,12 +51,39 @@ export function createSnapshots({ client, state, box, releaseRoot, settings, pre
     return { recipe, size, fullRef, root, assets, key, repoDir };
   }
 
-  async function files({ recipe, fullRef, root, assets, repoDir }) {
+  /** The project goes straight from git to the machine in parts: a big one (1 GB) fits neither one request nor this box's memory and disk. */
+  async function sendProject(vmId, { repoDir, fullRef }) {
+    const child = spawn("git", hardenGitArgs(["-C", repoDir, "bundle", "create", "-q", "-", fullRef]), { stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(BUILD_SECONDS * 1000) });
+    let err = "";
+    child.stderr.on("data", (d) => (err = (err + d).slice(-1500)));
+    const ended = new Promise((resolve, reject) => child.on("error", reject).on("close", (code) => (code === 0 ? resolve() : reject(new Error(`git bundle failed with status ${code}: ${err}`)))));
+    ended.catch(() => {}); // awaited below; a failed upload must not leave it unhandled
+    let parts = 0;
+    const send = (chunks) => client.writeFile(vmId, `${IN}/project.bundle.${String(parts++).padStart(5, "0")}`, Buffer.concat(chunks));
+    try {
+      let chunks = [];
+      let size = 0;
+      for await (const chunk of child.stdout) {
+        chunks.push(chunk);
+        size += chunk.length;
+        if (size < partBytes) continue;
+        await send(chunks);
+        chunks = [];
+        size = 0;
+      }
+      if (size) await send(chunks);
+      await ended;
+    } finally {
+      child.kill();
+    }
+    await client.exec(vmId, `cd ${IN} && cat project.bundle.* >joined && rm project.bundle.* && mv joined project.bundle`, { timeoutMs: 300000 });
+  }
+
+  async function files({ recipe, root, assets }) {
     const dir = await mkdtemp(join(tmpdir(), "manta-snapshot-"));
     try {
-      await out(repoDir, "bundle", "create", "-q", join(dir, "project.bundle"), fullRef);
       await promisify(execFile)("tar", ["-czf", join(dir, "release.tgz"), "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
-      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "project.bundle": await readFile(join(dir, "project.bundle")), "release.tgz": await readFile(join(dir, "release.tgz")) };
+      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -76,6 +105,7 @@ export function createSnapshots({ client, state, box, releaseRoot, settings, pre
       if (size.cpu > base.cpu || size.memoryGiB > base.memoryGiB) await client.resizeVm(vm.id, { cpu: size.cpu, memory: size.memoryGiB * 1024 });
       await client.exec(vm.id, `mkdir -p ${IN}`);
       for (const [name, bytes] of Object.entries(upload)) await client.writeFile(vm.id, `${IN}/${name}`, bytes);
+      await sendProject(vm.id, p);
       await client.exec(vm.id, `NODE_VERSION=${sh(process.versions.node)} BASE_REF=${sh(p.fullRef)} BRANCH=${sh(p.fullRef.replace(/^refs\/(heads|remotes\/[^/]+)\//, ""))} bash ${IN}/provision.sh 2>&1`, { timeoutMs: 1800000 });
       const snap = await client.snapshotVm(vm.id, { slug: rec.snapshotSlug, ...(ttlSeconds ? { ttlSeconds } : {}) });
       const entry = (state.data.snapshots[projectId] ??= { current: null, old: [] });
