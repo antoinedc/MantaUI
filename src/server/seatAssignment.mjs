@@ -893,6 +893,8 @@ export function createSeatAssigner({
       watchRoot: accounts.seatsRoot?.() ?? null,
       timers,
       log,
+      // A seat becoming (un)usable / live / new is a change every client's Settings list should refetch.
+      onChanged: (provider) => onChange?.(provider),
     });
   // A store change (a seat added / removed / re-signed / its status changed)
   // means the table is stale: rebuild in the background.
