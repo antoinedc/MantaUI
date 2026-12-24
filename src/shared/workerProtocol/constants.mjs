@@ -62,7 +62,7 @@ export const HTTP = Object.freeze({
   enroll: "/worker/v1/enroll", // POST { code } → { workerId, credential }; a code works once and lives 10 minutes
   link: "/worker/v1",
   base: "/worker/v1/runs/:jobId/:attempt/base.bundle", // GET ?have=<sha>[,…]: the commits the machine lacks to reach baseSha; 204 = it lacks none (`latest` too)
-  latest: "/worker/v1/runs/:jobId/:attempt/latest.bundle", // GET ?have=…: the default branch as the forge has it now (the box fetches it with its own login) and this run's branch
+  latest: "/worker/v1/runs/:jobId/:attempt/latest.bundle", // GET ?have=…[&branch=<name>]: the default branch as the forge has it now (the box fetches it with its own login) and this run's branch; `branch` adds that one (the box's tip, else the forge's; 400 bad name, 404 unknown)
   work: "/worker/v1/runs/:jobId/:attempt/work.bundle", // PUT with HEAD_HEADER: the task's new commits, as a bundle of exactly one ref (HEAD or the run's branch). 200 → the branch moved forward (or was there); 409 → not a descendant, nothing moved, don't retry
   pack: "/worker/v1/runs/:jobId/:attempt/pack/:sha256", // GET: one file of the run's `params.pack`
   attachment: "/worker/v1/runs/:jobId/:attempt/attachments/:sha256", // GET: a file or picture of a message, named in its `attachments` (D15)
@@ -72,6 +72,8 @@ export const HTTP = Object.freeze({
 
 /** On every answer of `latest`, 204 too: where the box has each branch now (refs.mjs). A machine moves its copy's branches by this alone. */
 export const REFS_HEADER = "x-manta-refs";
+/** On an answer of `latest` with `branch`: "1" when the box and the forge have it at different commits; the box's is the one given. */
+export const BRANCH_DIFFERS_HEADER = "x-manta-branch-differs";
 /** On PUT `work`: the full commit id the bundle's one ref points at. */
 export const HEAD_HEADER = "x-manta-head";
 

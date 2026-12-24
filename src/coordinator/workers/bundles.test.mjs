@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import test from "node:test";
-import { REFS_HEADER } from "../../shared/workerProtocol/constants.mjs";
+import { BRANCH_DIFFERS_HEADER, REFS_HEADER } from "../../shared/workerProtocol/constants.mjs";
 import { parseRefs } from "../../shared/workerProtocol/refs.mjs";
 import { commit, createRig, git, until } from "./rig.mjs";
 
@@ -65,6 +65,20 @@ async function setup(t, options) {
   };
   const put = (body, head, extra = {}) => rig.http("PUT", path("j1", "work.bundle"), { credential: a.credential, body, headers: { "x-manta-head": head, ...extra.headers }, raw: extra.raw });
   return { rig, a, unchanged, branchHead, machine, bundle, put };
+}
+
+/** The server's copy of the forge (it borrows the project's objects); `push` moves one of its branches, unknown to the project. */
+function forgeCopy(s) {
+  const copy = join(s.rig.dir, "copy.git");
+  execFileSync("git", ["clone", "--quiet", "--bare", "--shared", s.rig.repo, copy], { stdio: "pipe" });
+  const work = join(s.rig.dir, "forge-work");
+  execFileSync("git", ["clone", "--quiet", copy, work], { stdio: "pipe" });
+  const push = (branch) => {
+    const sha = commit(work, `${branch}.txt`);
+    git(work, "push", "--quiet", "--force", "origin", `HEAD:refs/heads/${branch}`);
+    return sha;
+  };
+  return { copy, push };
 }
 
 test("the base bundle brings a clone to the run's base; with nothing missing it is empty", async (t) => {
@@ -278,12 +292,9 @@ test("latest: the default branch as the forge has it now and the run's branch, b
     },
   });
   // the forge's main moved on; the box's copy of it (which borrows the project's objects) has it, the project doesn't
-  forge.copy = join(s.rig.dir, "copy.git");
-  execFileSync("git", ["clone", "--quiet", "--bare", "--shared", s.rig.repo, forge.copy], { stdio: "pipe" });
-  const work = join(s.rig.dir, "forge-work");
-  execFileSync("git", ["clone", "--quiet", forge.copy, work], { stdio: "pipe" });
-  const newer = commit(work, "from-the-forge.txt");
-  git(work, "push", "--quiet", "origin", "HEAD:main");
+  const { copy, push } = forgeCopy(s);
+  forge.copy = copy;
+  const newer = push("main");
   const clone = await s.machine();
   const head = commit(clone, "c.txt");
   assert.equal((await s.put(s.bundle(clone), head)).status, 200);
@@ -332,4 +343,50 @@ test("latest: before the run has delivered anything, only the default branch is 
   const s = await setup(t, { fetchForge: async () => ({ repo: s.rig.repo, branch: "main" }) });
   const r = await s.rig.http("GET", path("j1", "latest.bundle"), { credential: s.a.credential });
   assert.deepEqual(parseRefs(r.headers[REFS_HEADER]), [{ sha: s.rig.baseSha, ref: "refs/heads/main" }]);
+});
+
+/** A run whose forge copy exists, and a way to ask `latest` for a branch by name. */
+async function branchSetup(t) {
+  let forge;
+  const s = await setup(t, { fetchForge: async () => ({ repo: forge.copy, branch: "main" }) });
+  forge = forgeCopy(s);
+  const ask = (branch) => s.rig.http("GET", `${path("j1", "latest.bundle")}?have=${s.rig.baseSha}${branch === undefined ? "" : `&branch=${encodeURIComponent(branch)}`}`, { credential: s.a.credential });
+  return { s, forge, ask };
+}
+
+test("latest with a branch: the box's tip, else the forge's; where the two differ the box's, and it says so", async (t) => {
+  const { s, forge, ask } = await branchSetup(t);
+  const onTheBox = (name) => {
+    const sha = git(s.rig.repo, "commit-tree", "-p", s.rig.baseSha, "-m", name, `${s.rig.baseSha}^{tree}`);
+    git(s.rig.repo, "update-ref", `refs/heads/${name}`, sha);
+    return sha;
+  };
+  const pushed = forge.push("on-the-forge");
+  const unpushed = onTheBox("task/box-only");
+  forge.push("both");
+  const mine = onTheBox("both");
+  const clone = await s.machine();
+  for (const [branch, sha, differs] of [["task/box-only", unpushed], ["on-the-forge", pushed], ["both", mine, "1"]]) {
+    const r = await ask(branch);
+    assert.equal(r.status, 200, branch);
+    const file = join(s.rig.dir, "branch.bundle");
+    writeFileSync(file, r.bytes);
+    git(clone, "bundle", "verify", "--quiet", file);
+    assert.ok(git(clone, "bundle", "list-heads", file).split("\n").includes(`${sha} refs/heads/${branch}`), branch);
+    assert.ok(parseRefs(r.headers[REFS_HEADER]).some((x) => x.ref === `refs/heads/${branch}` && x.sha === sha), branch);
+    assert.equal(r.headers[BRANCH_DIFFERS_HEADER], differs, branch);
+  }
+  assert.throws(() => git(s.rig.repo, "cat-file", "-e", pushed), "nothing of the forge is written into the project");
+});
+
+test("latest with a branch: an unknown one or a bad name is refused by name, and the next plain fetch works", async (t) => {
+  const { ask } = await branchSetup(t);
+  for (const [branch, status] of [["nope", 404], ["-x", 400], ["a..b", 400], ["main^", 400], ["main@{1}", 400], ["@{-1}", 400], ["refs/tags/v1", 400], ["", 400]]) {
+    const r = await ask(branch);
+    assert.equal(r.status, status, branch);
+    assert.ok(r.body.error.includes(`"${branch}"`), r.body.error);
+  }
+  const plain = await ask();
+  assert.equal(plain.status, 204);
+  assert.deepEqual(parseRefs(plain.headers[REFS_HEADER]).map((x) => x.ref), ["refs/heads/main"]);
 });

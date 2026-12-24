@@ -603,12 +603,12 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
         "never merge, never force-push, and never touch any other checkout.\n" +
         // publishing goes through Manta (agent-isolation spec, US-7): it pushes with the owner's credentials, under its own branch rules
         "To publish it, use the git_publish tool: Manta pushes the branch and opens the draft pull request. Use git_fetch, not git fetch, to get\n" +
-        "the remote's latest work.\n\n"
+        "the remote's latest work (and, naming it in `branch`, another task's branch of this project).\n\n"
       : // An instruction, not an enforcement: the shell grants are unchanged, so a job could still run `gh pr create`.
         "Do not open pull requests; the lead and the user decide what ships.\n" +
         "Never merge, never force-push, and never touch any other checkout.\n" +
         "To publish the branch (no pull request), use the git_publish tool: Manta pushes it. Use git_fetch, not git fetch, to get the remote's\n" +
-        "latest work.\n\n") +
+        "latest work (and, naming it in `branch`, another task's branch of this project).\n\n") +
     autonomySection +
     deliverLine +
     budget +

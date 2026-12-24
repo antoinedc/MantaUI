@@ -218,13 +218,21 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     return answer;
   }
 
+  /** A name the agent gave: a branch's, never an option, a revision expression or a full ref. */
+  async function checkBranch(name) {
+    // (without `--branch`, which would expand `@{-1}`)
+    if (name.startsWith("-") || name.startsWith("refs/") || (await tryOut(".", "check-ref-format", `refs/heads/${name}`)) === null) refuse(400, `"${name}" isn't a branch name.`);
+  }
+
   /**
-   * `positions([{ sha, ref }])` is told where both branches are before anything is sent, also when nothing is missing.
-   * The default branch as the forge has it now, and this run's branch, for a clone holding `have`. Both refs are always in it: a tip the
-   * clone already has is sent as that one commit, so that it learns where the branch stands. → false: the clone has both tips.
+   * `positions([{ sha, ref }], differs)` is told where the branches are before anything is sent, also when nothing is missing.
+   * The default branch as the forge has it now, and this run's branch, for a clone holding `have`; with `branch`, that branch of the
+   * project too: the box's tip, else the forge's (`differs`: both have it, apart). Every ref is always in it: a tip the clone already
+   * has is sent as that one commit, so that it learns where the branch stands. → false: the clone has all the tips.
    */
-  async function latest(run, have, send, positions) {
+  async function latest(run, have, send, positions, branch = null) {
     const { dir: repo, ref } = plan(run);
+    if (branch !== null) await checkBranch(branch);
     let copy;
     try {
       copy = await forge(repo);
@@ -235,12 +243,21 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
     return offer(run, send, async (dir) => {
       const main = `refs/heads/${copy.branch}`;
       const tips = new Map();
+      const tip = (from, name) => tryOut(from, "rev-parse", "--verify", "--quiet", `${name}^{commit}`);
       for (const [name, from] of [[main, copy.repo], [ref, repo]]) {
-        const sha = await tryOut(from, "rev-parse", "--verify", "--quiet", `${name}^{commit}`);
+        const sha = await tip(from, name);
         if (sha) tips.set(name, sha);
       }
       if (!tips.has(main)) refuse(503, "The server's copy of the forge has no default branch.");
-      positions([...tips].map(([name, sha]) => ({ sha, ref: name })));
+      let differs = false;
+      if (branch !== null) {
+        const name = `refs/heads/${branch}`;
+        const [ours, theirs] = [await tip(repo, name), await tip(copy.repo, name)];
+        if (!ours && !theirs) refuse(404, `There is no branch "${branch}" in this project, on Manta's box or the forge.`);
+        differs = Boolean(ours && theirs && ours !== theirs);
+        tips.set(name, ours ?? theirs);
+      }
+      positions([...tips].map(([name, sha]) => ({ sha, ref: name })), differs);
       const q = await quarantine(dir, repo, copy.repo);
       for (const [name, sha] of tips) await git(["-C", q, "update-ref", name, sha]);
       let held = await known(q, have);

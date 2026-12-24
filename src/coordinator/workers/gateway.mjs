@@ -9,7 +9,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
-import { CLOSE, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, REFS_HEADER, SUBPROTOCOL } from "../../shared/workerProtocol/constants.mjs";
+import { BRANCH_DIFFERS_HEADER, CLOSE, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, REFS_HEADER, SUBPROTOCOL } from "../../shared/workerProtocol/constants.mjs";
 import { encode } from "../../shared/workerProtocol/frames.mjs";
 import { formatRefs } from "../../shared/workerProtocol/refs.mjs";
 import { runKey } from "../../shared/workerProtocol/coordinatorCore.mjs";
@@ -302,10 +302,14 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (kind === "pack") return sendBlob(res, run.params.pack?.some((f) => f.sha256 === sha256), sha256);
     if (kind === "attachments") return sendBlob(res, core.attachments(key).some((f) => f.sha256 === sha256), sha256);
     if (!upload) {
-      const positions = (refs) => res.setHeader(REFS_HEADER, formatRefs(refs));
-      const have = new URL(req.url, "http://x").searchParams.get("have")?.split(",") ?? [];
+      const positions = (refs, differs) => {
+        res.setHeader(REFS_HEADER, formatRefs(refs));
+        if (differs) res.setHeader(BRANCH_DIFFERS_HEADER, "1");
+      };
+      const query = new URL(req.url, "http://x").searchParams;
+      const have = query.get("have")?.split(",") ?? [];
       const build = what === "base.bundle" ? bundles.base : bundles.latest;
-      if (!(await build(run, have, (stream, size) => sendBundle(res, stream, size), positions))) reply(res, 204);
+      if (!(await build(run, have, (stream, size) => sendBundle(res, stream, size), positions, query.get("branch")))) reply(res, 204);
       return;
     }
     const max = what === "engine.log.gz" ? logs.maxBytes : MAX_BUNDLE_BYTES;

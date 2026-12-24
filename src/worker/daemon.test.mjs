@@ -288,6 +288,9 @@ test("git_fetch is answered on the machine with a local copy", async (t) => {
       answer = await res.json();
       git(path, "fetch", "-q", answer.copyPath, "+refs/heads/*:refs/remotes/origin/*");
       assert.equal(git(path, "rev-parse", "origin/main"), moved);
+      git(remote.dir, "branch", "task/other", moved);
+      const named = await fetch(`${worker.loopback()}/api/agent/fetch`, { method: "POST", body: JSON.stringify({ sessionID: action.params.session.id, branch: "task/other" }) });
+      assert.ok((await named.json()).updated.includes("refs/heads/task/other"));
     },
   });
   writeEnroll(m.dir, server);

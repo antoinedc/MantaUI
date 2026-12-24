@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
-import { createCoordinatorCore, decode, encode, formatRefs, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, memStore, REFS_HEADER, SUBPROTOCOL } from "../shared/workerProtocol/index.mjs";
+import { BRANCH_DIFFERS_HEADER, createCoordinatorCore, decode, encode, formatRefs, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, memStore, REFS_HEADER, SUBPROTOCOL } from "../shared/workerProtocol/index.mjs";
 
 const IDENTITY = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"];
 export const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...IDENTITY, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -32,6 +32,7 @@ export function serveGit(remote) {
     baseRequests: [],
     latestRequests: [],
     refsHeader: null, // what `latest` says instead of the branches' positions; "" = no header
+    branchDiffers: false, // what `latest` says of the asked branch
     uploads: [],
     uploadAttempts: 0,
     failUploads: 0,
@@ -40,7 +41,8 @@ export function serveGit(remote) {
       const latest = url.pathname.endsWith("/latest.bundle");
       if (latest || url.pathname.endsWith("/base.bundle")) {
         const have = (url.searchParams.get("have") ?? "").split(",").filter(Boolean);
-        served[latest ? "latestRequests" : "baseRequests"].push({ have });
+        const asked = url.searchParams.get("branch");
+        served[latest ? "latestRequests" : "baseRequests"].push({ have, ...(asked === null ? {} : { asked }) });
         const known = have.filter((sha) => {
           try {
             git(remote.dir, "cat-file", "-e", `${sha}^{commit}`);
@@ -53,9 +55,10 @@ export function serveGit(remote) {
         const branch = `refs/heads/manta/${url.pathname.split("/")[4]}`;
         const has = (ref) => git(remote.dir, "for-each-ref", ref) !== "";
         if (!latest) git(remote.dir, "update-ref", "refs/manta/base", "main");
-        const refs = latest ? ["refs/heads/main", ...(has(branch) ? [branch] : [])] : ["refs/manta/base"];
+        if (asked !== null && !has(`refs/heads/${asked}`)) return Response.json({ error: `There is no branch "${asked}".` }, { status: 404 });
+        const refs = latest ? ["refs/heads/main", ...(has(branch) ? [branch] : []), ...(asked === null ? [] : [`refs/heads/${asked}`])] : ["refs/manta/base"];
         const said = served.refsHeader ?? formatRefs(refs.map((ref) => ({ sha: git(remote.dir, "rev-parse", ref), ref: ref.startsWith("refs/") ? ref : `refs/heads/${ref}` })));
-        const headers = latest && said ? { [REFS_HEADER]: said } : {};
+        const headers = latest && said ? { [REFS_HEADER]: said, ...(asked !== null && served.branchDiffers ? { [BRANCH_DIFFERS_HEADER]: "1" } : {}) } : {};
         const file = join(remote.dir, ".git", `base-${randomBytes(4).toString("hex")}.bundle`);
         try {
           git(remote.dir, "bundle", "create", file, ...refs, ...known.map((s) => `^${s}`));
