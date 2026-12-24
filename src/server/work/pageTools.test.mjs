@@ -176,26 +176,21 @@ test("a routine's page goes to the project chat, a page made in a conversation g
   } finally { w.close(); c.close(); }
 });
 
-test("feedback sent while the task's result is still being delivered is refused: nothing keeps the words to send them later", async () => {
-  const jobs = [{ id: "job_1", childSessionID: "ses_child", parentSessionID: "ses_parent", status: "done", completionDelivery: "pending" }];
-  const store = { load: async () => structuredClone(jobs), save: async (next) => void jobs.splice(0, jobs.length, ...next) };
-  const w = world({ rowOver: { jobId: "job_1" } });
-  try {
-    const delegate = { getJob: async () => jobs[0], rootJobOf: (j) => j.id, deliverToTask: (root, text, o) => deliverToTask(root, text, o, store) };
-    await assert.rejects(createPageFeedback({ book: w.book, delegate }).sendFeedback({ id: w.row.id, text: "Shorter" }), (e) => e.rpcStatus === 409 && /still being delivered/.test(e.message));
-  } finally { w.close(); }
-});
-
-test("feedback sent just as the task's round ends is refused: nothing keeps the words to send them later", async () => {
-  const jobs = [{ id: "job_1", childSessionID: "ses_child", parentSessionID: "ses_parent", status: "running", ending: true }];
-  const store = { load: async () => structuredClone(jobs), save: async (next) => void jobs.splice(0, jobs.length, ...next) };
-  const w = world({ rowOver: { jobId: "job_1" } });
-  try {
-    const delegate = { getJob: async () => jobs[0], rootJobOf: (j) => j.id, deliverToTask: (root, text, o) => deliverToTask(root, text, o, store) };
-    await assert.rejects(createPageFeedback({ book: w.book, delegate }).sendFeedback({ id: w.row.id, text: "Shorter" }), (e) => e.rpcStatus === 409 && /finishing a round/.test(e.message));
-    assert.equal(jobs[0].continueAfter, undefined);
-  } finally { w.close(); }
-});
+for (const [when, state, said] of [
+  ["while the task's result is still being delivered", { status: "done", completionDelivery: "pending" }, /still being delivered/],
+  ["just as the task's round ends", { status: "running", ending: true }, /finishing a round/],
+]) {
+  test(`feedback sent ${when} is refused: nothing keeps the words to send them later`, async () => {
+    const jobs = [{ id: "job_1", childSessionID: "ses_child", parentSessionID: "ses_parent", ...state }];
+    const store = { load: async () => structuredClone(jobs), save: async (next) => void jobs.splice(0, jobs.length, ...next) };
+    const w = world({ rowOver: { jobId: "job_1" } });
+    try {
+      const delegate = { getJob: async () => jobs[0], rootJobOf: (j) => j.id, deliverToTask: (root, text, o) => deliverToTask(root, text, o, store) };
+      await assert.rejects(createPageFeedback({ book: w.book, delegate }).sendFeedback({ id: w.row.id, text: "Shorter" }), (e) => e.rpcStatus === 409 && said.test(e.message));
+      assert.equal(jobs[0].continueAfter, undefined);
+    } finally { w.close(); }
+  });
+}
 
 test("feedback that can't go anywhere says so: a vanished task, a page with no producer, a refused delivery, empty or oversized words, a bad message id, an artifact that is not a page", async () => {
   const w = world({ rowOver: { jobId: "job_gone" } });
