@@ -12,7 +12,7 @@ export function startQuietChildren({ loadJobs, quiet, intervalMs = 30_000, log =
       let marked = 0;
       for (const job of await loadJobs()) {
         const id = job.childSessionID;
-        if (!id || !job.parentSessionID || done.has(id)) continue;
+        if (!id || !job.parentSessionID || job.place?.on === "machine" || done.has(id)) continue; // a task on a machine is newer than the upgrade
         if ((await quiet(id)) === "marked") marked++;
         done.add(id);
       }

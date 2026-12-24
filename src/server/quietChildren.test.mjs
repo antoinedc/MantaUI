@@ -6,13 +6,14 @@ const until = async (what) => {
   for (let i = 0; i < 200 && !what(); i++) await new Promise((r) => setTimeout(r, 5));
 };
 
-test("every task session is marked once; a failed pass is tried again for the rest, then it stops", async () => {
+test("every task session on the box is marked once; a failed pass is tried again for the rest, then it stops", async () => {
   const jobs = [
     { childSessionID: "ses_a", parentSessionID: "ses_p" },
     { childSessionID: "ses_b", parentSessionID: "ses_p" },
     { childSessionID: "ses_b", parentSessionID: "ses_p" },
     { parentSessionID: "ses_p" },
     { childSessionID: "ses_root" },
+    { childSessionID: "ses_m", parentSessionID: "ses_p", place: { on: "machine" } },
   ];
   const calls = [];
   let down = true;
