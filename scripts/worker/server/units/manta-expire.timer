@@ -1,0 +1,10 @@
+# A workspace's limit holds when Manta's box is down.
+[Unit]
+Description=manta: expire task workspaces hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
