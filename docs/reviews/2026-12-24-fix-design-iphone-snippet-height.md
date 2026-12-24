@@ -53,7 +53,7 @@ Out of bounds
 - No new button: desktop's Show all / Show less is not part of this.
 - No change to the height script, row ids, row order, or the two-live-snippets limit.
 - No `allow-same-origin`, no handler in the page's world, no token near the web view.
-- Not the missing-after-reopen problem (filed separately).
+- Not in this PR: snippets are missing after the app restarts, because the phone ignores the `view.widgets` the box already sends with the transcript (found by reading; noted on #562).
 
 Settled
 - 600 pt, not desktop's 300: a phone stacks what desktop shows side by side, and the phone has no Show all. It is one constant.
