@@ -8,7 +8,7 @@ const PARENT = "ses_parent";
 const REPO = "/repo";
 const SHA = "a".repeat(40);
 
-function world({ takes = true } = {}) {
+function world({ takes = true, more = {} } = {}) {
   const jobs = [];
   const calls = { create: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], rmWorktree: [], stamp: [], git: [], pin: [], local: [] };
   const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
@@ -50,6 +50,7 @@ function world({ takes = true } = {}) {
     abortSession: async (sid) => void calls.abort.push(sid),
     sessionExists: async () => true,
     oc: {},
+    ...more,
   };
   return { deps, calls, jobs, sessions, engine: createDelegateEngine(deps), ...sayAndFinish({ messages, sessions, active, state }) };
 }
@@ -110,4 +111,20 @@ test("the worker switched off: its running task is today's again, on the same se
   const after = w.jobs.find((j) => j.id === job.id);
   assert.deepEqual([after.status, after.place, after.childSessionID], ["running", undefined, job.childSessionID]);
   assert.equal(w.calls.abort.length + w.calls.del.length, 0);
+});
+
+test("a local run's folder with a running command is never removed", async () => {
+  for (const running of [true, false]) {
+    let session = null;
+    const listRunningShells = async () => (running ? [{ id: "sh_1", status: "running", sessionID: session, command: "sleep 600" }] : []);
+    const w = world({ more: { pathExists: async () => true, listRunningShells } });
+    const job = await start(w);
+    session = job.childSessionID;
+    await w.engine.remoteResult(job.id, 1, result({ git: { branch: "job/fix-the-bug", baseSha: SHA, headSha: SHA, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } } }));
+    await settled();
+    await w.engine.reconcileV2();
+    await settled();
+    assert.equal(w.jobs.find((j) => j.id === job.id).status, "done");
+    assert.equal(w.calls.rmWorktree.length > 0, !running, running ? "removed under a running command" : "the control: without a command it goes");
+  }
 });
