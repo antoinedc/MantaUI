@@ -95,6 +95,20 @@ export function storeContract(name, make, reopen) {
     }
   });
 
+  t("convIdsOfSession() names the conversations of one session, as their rows now read", (s) => {
+    const of = (id, sessionId) => ({ ...conv(id, "w1"), conv: { ...conv(id, "w1").conv, open: { convId: id, sessionId } } });
+    tx(s, () => {
+      s.putConv(of("a", "ses_1"));
+      s.putConv(of("b", "ses_2"));
+      s.putConv(of("c", "ses_1"));
+    });
+    assert.deepEqual(s.convIdsOfSession("ses_1"), ["a", "c"]);
+    assert.deepEqual(s.convIdsOfSession("ses_3"), []);
+    tx(s, () => s.putConv(of("a", "ses_3")));
+    assert.deepEqual(s.convIdsOfSession("ses_1"), ["c"]);
+    assert.deepEqual(s.convIdsOfSession("ses_3"), ["a"]);
+  });
+
   t("the newest revision of a part wins, and putPart says whether something visible changed", (s) => {
     assert.equal(tx(s, () => s.putPart(part("p", 2, "two"), writer)), true);
     assert.equal(tx(s, () => s.putPart(part("p", 1, "one"), writer)), false);

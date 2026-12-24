@@ -143,10 +143,12 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
   // ---- the sessions a machine may name ----
   const warned = new Set(); // runs already told of in the log
   function dropped(workerId, type, sessionId) {
+    // the machine's own value: turning an object into a string can throw
+    const shown = typeof sessionId === "string" ? JSON.stringify(sessionId.slice(0, 80)) : sessionId === undefined ? "none" : `not a string (${typeof sessionId})`;
     const run = store.attemptOf(workerId) ?? workerId;
     if (warned.has(run)) return;
     warned.add(run);
-    log("warn", `worker ${workerId}: a ${type} naming a session that is not its task's, dropped (logged once per task): ${JSON.stringify(String(sessionId).slice(0, 80))}`);
+    log("warn", `worker ${workerId}: a ${type} naming a session that is not its task's, dropped (logged once per task): ${shown}`);
   }
 
   /**
@@ -158,23 +160,28 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     const row = store.getConv(body.convId);
     if (!row?.conv.holders.includes(workerId)) return null; // unknown, or someone else's: the core answers that
     const d = type === "conv.ask" ? body.body : body.event.data;
-    // every place the server reads a session from; a question must name one
-    const named = [d?.sessionID, d?.form?.sessionID, d?.info?.metadata?.sessionID, d?.parentID].filter((id, i) => (id !== undefined && id !== null) || (i === 0 && type === "conv.ask"));
-    const sub = type === "conv.event" ? d?.metadata?.sessionID : undefined; // a tool's subagent
+    // where this kind of frame says whose it is: it must, since readers further on each look somewhere else when it doesn't
+    const kind = type === "conv.event" ? body.event.type : null;
+    const carried = kind === "form.created" ? d?.form?.sessionID : typeof kind === "string" && kind.startsWith("shell.") ? d?.info?.metadata?.sessionID : d?.sessionID;
+    if (typeof carried !== "string") return { sessionId: carried, early: false };
+    // every other place the server reads a session from
+    const named = [d?.sessionID, d?.form?.sessionID, d?.info?.metadata?.sessionID, d?.parentID, d?.info?.parentID].filter((id) => id !== undefined && id !== null);
+    const subs = type === "conv.event" ? [d?.metadata?.sessionID, d?.metadata?.sessionId].filter((id) => id !== undefined) : []; // a tool's subagent
     const own = row.conv.open.sessionId;
-    if (named.every((id) => id === own) && (sub === undefined || sub === own)) return null;
-    const convs = store.convs();
+    if ([...named, ...subs].every((id) => id === own)) return null;
     const root = body.convId.split("/")[0];
-    const task = new Set(convs.filter((c) => c.id === root || c.id.startsWith(`${root}/`)).map((c) => c.sessionId));
-    const at = named.findIndex((id) => !task.has(id));
+    const outside = (id) => typeof id !== "string" || !store.convIdsOfSession(id).some((c) => c === root || c.startsWith(`${root}/`));
+    const at = named.findIndex(outside);
     if (at >= 0) return { sessionId: named[at], early: false };
-    if (sub === undefined || task.has(sub)) return null;
-    return { sessionId: sub, early: SESSION_ID.test(sub) && !convs.some((c) => c.sessionId === sub) };
+    const sub = subs.findIndex(outside);
+    if (sub < 0) return null;
+    const sessionId = subs[sub];
+    return { sessionId, early: typeof sessionId === "string" && SESSION_ID.test(sessionId) && store.convIdsOfSession(sessionId).length === 0 };
   }
 
   // ---- subagents ----
   /** A new subagent whose session can't be its own: a path, or another conversation's. */
-  const notItsOwn = ({ convId, sessionId }) => !SESSION_ID.test(sessionId) || store.convs().some((c) => c.sessionId === sessionId && c.id !== convId);
+  const notItsOwn = ({ convId, sessionId }) => !SESSION_ID.test(sessionId) || store.convIdsOfSession(sessionId).some((id) => id !== convId);
 
   /** Is a new subagent's session the box's: known to its engine (only the server knows), or with files here? The link waits for the answer, then goes on with `rest`, the subagent first. */
   function askBox(link, sessionId, rest) {
@@ -230,9 +237,9 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
         const type = g.frame.type;
         const foreign = (type === "conv.event" || type === "conv.ask") && stranger(workerId, g.frame);
         if (foreign && type === "conv.event") {
-          if (foreign.early) link.early.push(g.frame);
+          if (foreign.early) link.early.push({ frame: g.frame, sessionId: foreign.sessionId });
           else dropped(workerId, type, foreign.sessionId);
-          if (link.early.length > limits.heldEvents) dropped(workerId, type, link.early.shift().body.event.data.metadata.sessionID);
+          if (link.early.length > limits.heldEvents) dropped(workerId, type, link.early.shift().sessionId);
           continue;
         }
         const refused = child && (notItsOwn(child) || link.asked.isBox);
@@ -242,11 +249,16 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
         good.push(refused || foreign ? { ...g.frame, type: `${type}.refused` } : g.frame);
         if (type === "conv.child") {
           hand(); // stored before what names it is looked at again
-          link.early = link.early.filter((frame) => {
-            const still = stranger(workerId, frame);
-            if (!still) good.push(frame);
-            else if (!still.early || (refused && still.sessionId === g.frame.body.sessionId)) dropped(workerId, frame.type, still.sessionId);
-            else return true;
+          const { sessionId } = g.frame.body;
+          link.early = link.early.filter((held) => {
+            if (held.sessionId !== sessionId) return true; // nothing has changed for it
+            const still = stranger(workerId, held.frame);
+            if (!still) good.push(held.frame);
+            else if (!still.early || (refused && still.sessionId === sessionId)) dropped(workerId, held.frame.type, still.sessionId);
+            else {
+              held.sessionId = still.sessionId; // it waits for another one now
+              return true;
+            }
             return false;
           });
         }

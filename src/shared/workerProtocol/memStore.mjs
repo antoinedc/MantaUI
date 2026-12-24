@@ -7,6 +7,7 @@
 //   runBrief(key)                             { status, abandoned, parentId, title } of a run, or null: the box-wide lists ask it for every run
 //                                             there ever was, and a run's whole row is large (its instructions are in it)
 //   getConv(id) putConv(row) convsOf(workerId)            { id, conv, runKey, parent?, title? }  `conv` = reduceConv state
+//   convIdsOfSession(sessionId)                           → the ids of the conversations whose `conv.open.sessionId` it is
 //   putPart(body, { workerId, seq, records, era })  → visible change? A chunked part appears when all its chunks are there (chunks of two
 //                                             workers never mix); chunks that aren't JSON throw BadPart. A part keeps the era it was first stored
 //                                             in while the same worker sends it, and its newest revision wins; between workers the later era wins
@@ -56,6 +57,7 @@ export function memStore() {
     getConv: (id) => clone(d.convs[id]),
     putConv: (row) => put("convs", row.id, row),
     convs: () => Object.values(d.convs).map((r) => ({ id: r.id, runKey: r.runKey ?? null, parent: r.parent ?? null, sessionId: r.conv.open?.sessionId ?? null })),
+    convIdsOfSession: (sessionId) => Object.values(d.convs).filter((r) => r.conv.open?.sessionId === sessionId).map((r) => r.id),
     convsOf: (workerId) => clone(Object.values(d.convs).filter((c) => c.conv.workerId === workerId)),
     putPart(body, writer) {
       must();

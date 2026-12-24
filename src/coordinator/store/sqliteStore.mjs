@@ -160,6 +160,8 @@ export function createSqliteStore(path = statePath("coordinator.sqlite"), { now 
     putConv,
     /** Every conversation, finished ones too, without its messages. */
     convs: () => q("SELECT id, run_key AS runKey, parent, session_id AS sessionId FROM conv ORDER BY rowid").all().map((r) => ({ ...r })),
+    /** The ids of the conversations on one session. */
+    convIdsOfSession: (sessionId) => q("SELECT id FROM conv WHERE session_id = ? ORDER BY rowid").all(sessionId).map((r) => r.id),
     convsOf: (workerId) => rows("SELECT data FROM conv WHERE worker_id = ? ORDER BY rowid", workerId),
     putPart,
     parts: (convId) => q("SELECT body, payload, era, writer_worker, writer_seq, writer_records FROM part WHERE conv_id = ? ORDER BY era, message_seq, ordinal, rowid").all(convId).map(partOf),

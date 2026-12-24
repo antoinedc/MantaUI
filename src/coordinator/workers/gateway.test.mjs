@@ -438,7 +438,9 @@ async function heard(t, more) {
 }
 
 test("an event or a status of the engine that names another conversation is dropped, whatever field names it, and logged once", async (t) => {
-  const { rig, sessions, event, sync, names, warnings } = await heard(t);
+  const { rig, a, sessions, event, sync, names, warnings } = await heard(t);
+  child(a.worker, "ses_sub");
+  await until(() => rig.store.getConv("conv-j1/ses_sub"));
   event("session.execution.started", { sessionID: "ses_boxchat" }); // the status the server's lists go by
   event("session.text.delta", { sessionID: "ses_j2" }); // another task's
   event("form.created", { sessionID: "ses_j1", form: { id: "frm_x", sessionID: "ses_boxchat" } });
@@ -446,11 +448,39 @@ test("an event or a status of the engine that names another conversation is drop
   event("session.created", { sessionID: "ses_j1", parentID: "ses_boxchat" });
   event("session.tool.progress", { sessionID: "ses_j1", metadata: { sessionID: "ses_j2" } });
   event("session.text.delta", { sessionID: 7 });
+  event("session.created", { sessionID: "ses_sub", info: { parentID: "ses_boxchat" } }, "conv-j1/ses_sub"); // the knowledge base files it under its parent
+  event("session.execution.started", { info: { id: "ses_boxchat" } });
+  event("session.moved", { session: { id: "ses_boxchat" } });
+  a.worker.send("conv.event", { convId: "conv-j1", event: { type: "session.updated", data: {}, properties: { sessionID: "ses_boxchat" } } });
+  event("session.tool.success", { sessionID: "ses_j1", metadata: { sessionId: "ses_boxchat" } });
   await sync(1);
   assert.deepEqual(names(), []);
   for (const id of ["ses_boxchat", "ses_j2", 7]) assert.equal(sessions.owns(id), false, `${id} is not treated as running on a machine`);
   assert.equal(warnings().length, 1);
   assert.equal(rig.core.linkState("w1"), "online");
+});
+
+test("a session id that is not a string is another conversation's: dropped, and nothing ends the process", async (t) => {
+  const { rig, event, ask, sync, asks, names, warnings } = await heard(t);
+  const id = { toString: 1 }; // turning this into a string throws
+  event("session.text.delta", { sessionID: id });
+  ask("frm_bad", id);
+  event("session.tool.progress", { sessionID: "ses_j1", metadata: { sessionID: id } });
+  await sync(1);
+  assert.deepEqual(rig.fatals, []);
+  assert.equal(rig.core.linkState("w1"), "online");
+  assert.deepEqual(names(), []);
+  assert.deepEqual(asks, []);
+  assert.equal(warnings().length, 1);
+});
+
+test("the engine's events that carry their session outside data.sessionID arrive", async (t) => {
+  const { event, sync, names, warnings } = await heard(t);
+  event("form.created", { form: { id: "frm_1", sessionID: "ses_j1" } });
+  event("shell.created", { info: { id: "sh_1", metadata: { sessionID: "ses_j1" } } });
+  await sync(1);
+  assert.deepEqual(names(), ["form.created", "shell.created"]);
+  assert.deepEqual(warnings(), []);
 });
 
 test("a question naming another conversation, or none, is not stored and not passed on; the frame is still acknowledged", async (t) => {
