@@ -770,16 +770,23 @@ test("killed before a round was sent: it is sent again under the same key", asyn
   assert.equal(w.remote.runs.size, 2, "one per attempt");
 });
 
-test("stopped while asking for a machine: whatever the ask made is stopped, also after a restart", async () => {
-  const w = world();
-  const launch = w.remote.launch;
+/** A task whose machine has been asked for and doesn't answer until `release()`; later asks are answered at once. */
+async function askHeld(w) {
+  const { launch } = w.remote;
   let release;
   w.remote.launch = async (...a) => {
+    w.remote.launch = launch;
     await new Promise((r) => (release = r));
     return launch(...a);
   };
   const first = startJobEngine(input(), w.deps);
   await settled(() => release);
+  return { first, release };
+}
+
+test("stopped while asking for a machine: whatever the ask made is stopped, also after a restart", async () => {
+  const w = world();
+  const { first, release } = await askHeld(w);
   await w.engine.stopJob(w.jobs[0].id);
   release();
   assert.equal((await first).ok, false);
@@ -1532,3 +1539,91 @@ for (const answer of ["refuses", "accepts"]) {
     assert.equal(w.jobs.at(-1).status, "running");
   });
 }
+
+/** The settle pass reads its list, then is held up on other tasks; `meanwhile` happens before it reaches the rest of the list. */
+async function heldSettlePass(w, meanwhile) {
+  let go;
+  const held = new Promise((r) => (go = r));
+  let reads = 0;
+  w.deps.readSession = async () => (reads++, await held, { state: "unknown" });
+  w.engine = w.newEngine(); // (an engine keeps the readers it was made with)
+  const slow = [1, 2, 3, 4].map((i) => ({ id: `slow${i}`, name: `slow ${i}`, status: "running", origin: "delegate", launchState: "creating", submittedAt: null, parentSessionID: "ses_other", childSessionID: `ses_slow${i}`, completionOwner: "manta", engine: "v2" }));
+  w.jobs.unshift(...slow);
+  const pass = w.engine.reconcileV2();
+  await settled(() => reads === slow.length);
+  assert.equal(reads, slow.length);
+  await meanwhile();
+  go();
+  await pass;
+  await settled();
+}
+
+test("a settle pass whose list is older than the machine's answer leaves the placed task alone", async () => {
+  const w = world();
+  const { first, release } = await askHeld(w);
+  const { id } = w.jobs[0];
+  await heldSettlePass(w, async () => {
+    release();
+    assert.equal((await first).ok, true);
+  });
+  assert.equal(w.job(id).launchState, "running");
+  assert.equal(w.remote.named("launch").length, 1);
+  assert.equal(w.remote.named("remove").length, 0);
+  await report(w, w.job(id));
+  assert.equal(w.job(id).status, "done");
+});
+
+test("a settle pass whose list is older than a round's start does not send the round again", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  const { nextRound } = w.remote;
+  let release;
+  w.remote.nextRound = async (...a) => {
+    await new Promise((r) => (release = r));
+    return nextRound(...a);
+  };
+  const round = w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+  await settled(() => release);
+  await heldSettlePass(w, async () => {
+    w.remote.nextRound = nextRound;
+    release();
+    assert.equal((await round).ok, true);
+    w.remote.refuse = "no machine in time";
+  });
+  assert.equal(w.jobs.find((j) => j.attempt === 2).status, "running");
+  assert.equal(w.remote.named("nextRound").length, 1);
+});
+
+/** A record left running after its machine run was given up: no result will come. */
+async function givenUp(over = {}) {
+  const w = world();
+  const job = await start(w);
+  Object.assign(w.job(job.id), { launchState: "never_started", ...over });
+  return { w, id: job.id };
+}
+const endedOnce = async (w, id, status) => {
+  await w.engine.reconcileV2();
+  await settled();
+  assert.equal(w.job(id).status, status);
+  assert.ok(w.job(id).finishedAt);
+  assert.equal(texts(w).length, 1, "one result");
+  assert.equal(w.remote.named("launch").length, 1);
+  assert.equal(w.remote.named("nextRound").length + w.calls.create.length + w.calls.send.length, 0, "nothing runs again");
+};
+
+test("stop ends a task whose machine run was given up", async () => {
+  const { w, id } = await givenUp();
+  assert.equal((await w.engine.stopJob(id)).ok, true);
+  assert.equal(w.job(id).status, "stopped");
+  await endedOnce(w, id, "stopped");
+});
+
+test("a restart ends a task whose machine run was given up; one already asked to stop ends as stopped", async () => {
+  for (const [over, status] of [[{}, "failed"], [{ stopRequested: true }, "stopped"]]) {
+    const { w, id } = await givenUp(over);
+    w.engine = w.newEngine();
+    await w.engine.reconcileV2();
+    await endedOnce(w, id, status);
+  }
+});

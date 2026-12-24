@@ -41,7 +41,8 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
                 // No .foreground option: the reply runs in the background without
                 // opening the app — that is the entire point of the feature.
                 UNNotificationAction(identifier: "allow-once", title: "Allow once"),
-                UNNotificationAction(identifier: "allow-always", title: "Always allow"),
+                // A lasting permission is the owner's to give: iOS asks for the unlock first.
+                UNNotificationAction(identifier: "allow-always", title: "Always allow", options: [.authenticationRequired]),
                 UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive]),
             ],
             intentIdentifiers: []
