@@ -370,6 +370,26 @@ test("the definition goes with the pack as the machine's agent file, the box's h
   });
 });
 
+test("free: a machine is open only under both limits", async () => {
+  for (const [capacity, open] of [[{ machines: 2, spentUsd: 29 }, true], [{ machines: 3, spentUsd: 0 }, false], [{ machines: 0, spentUsd: 30 }, false]]) {
+    assert.equal(await setup({ capacity: async () => capacity }).remote.free(), open, JSON.stringify(capacity));
+  }
+});
+
+test("free: a coordinator that fails or says nothing is no machine, said once per change", async () => {
+  const lines = [];
+  let capacity = () => new Promise(() => {});
+  const { remote } = setup({ capacity: () => capacity() }, { askMs: 20, log: (line) => lines.push(line) });
+  assert.deepEqual([await remote.free(), await remote.free()], [false, false]);
+  capacity = async () => ({ machines: 0, spentUsd: 0 });
+  assert.deepEqual([await remote.free(), await remote.free()], [true, true]);
+  capacity = async () => Promise.reject(new Error("link down"));
+  assert.equal(await remote.free(), false);
+  assert.equal(lines.length, 3, lines.join("\n"));
+  assert.match(lines[0], /did not answer in time/);
+  assert.match(lines[2], /link down/);
+});
+
 test("room: whether a machine can take a queued task now, without submitting anything", async () => {
   const ask = (over, task = job, extra) => setup(over, extra).remote.room(task);
   assert.equal(await ask(), "yes");
