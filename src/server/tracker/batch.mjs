@@ -66,7 +66,7 @@ const sortEntry = {
   properties: {
     item: { type: "integer", minimum: 1 },
     priority: { enum: PRIORITIES },
-    note: { type: "string", minLength: 1, maxLength: 1000 },
+    note: { type: ["string", "null"] },
     owner: { type: ["string", "null"], maxLength: 100 },
     labels: { type: "array", maxItems: 5, items: { type: "string", maxLength: 80 } },
     mergeInto: { type: "integer", minimum: 1 },
@@ -203,7 +203,7 @@ export function buildSortPrompt({ instructions, labels, owners, items, others = 
     "",
     `The test for keeping an item. ${WORTH_AN_ITEM} For one that fails it, drop is the normal answer.`,
     'Never drop on your own an item filedBy "user", or a security, privacy, money or data-loss problem reachable today. Never drop one for failing the test when it has labels or "noStep": true (its work is under way). Never merge an item filedBy "user", or one with "serious", into an item that is neither. When the item does not say enough to tell, give it priority low and no labels.',
-    ...(items.some((i) => i.gathered) ? ['An item with "gathered": true holds, in its notes, the lines noted while a finished item was worked on. Read them all together: drop is the normal answer. Otherwise keep this one item only: give it a priority, give it the label that decides the technical approach when the list has one, and put in "note" (at most 1000 characters) which lines are worth doing.'] : []),
+    ...(items.some((i) => i.gathered) ? ['An item with "gathered": true holds, in its notes, the lines noted while a finished item was worked on. Read them all together: drop is the normal answer, and mergeInto is not one. Otherwise keep this one item only: give it a priority, give it the label that decides the technical approach when the list has one, and put in "note" (at most 1000 characters) which lines are worth doing.'] : []),
     ASK_RULE,
     "",
     "Items:",

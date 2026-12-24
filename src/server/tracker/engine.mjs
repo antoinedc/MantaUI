@@ -799,7 +799,12 @@ export function createTrackerEngine({
   const isLook = (i) => i.filer_kind === "box" && i.filer_id === "look";
   const agentFiled = (i) => i.filer_kind === "agent" || isLook(i);
   /** Was it filed as a security, privacy, money or data-loss problem (`serious`), and as which; else null. */
-  const seriousOf = (itemId) => get("SELECT json_extract(data,'$.serious') AS s FROM item_event WHERE item_id=? AND kind='created'", itemId)?.s ?? null;
+  const seriousOf = (itemId) => get("SELECT json_extract(data,'$.serious') AS s FROM item_event WHERE item_id=? AND kind IN ('created','seen-again') AND json_extract(data,'$.serious') IS NOT NULL LIMIT 1", itemId)?.s ?? null;
+  /** The item that stands for this one: itself, or the one it was merged into (a reopened item stands for itself again). */
+  function survivorOf(item) {
+    while (item.merged_into && item.state_category === "dropped") item = itemRow(item.merged_into);
+    return item;
+  }
   /**
    * The agent-filed item a task is working on, where what it finds is a line instead of a new item; else null. Only a task counts: not a
    * routine's run, not Manta answering the tracker's own question (no job). An item merged away stands for the one that survived it. A closed
@@ -811,8 +816,7 @@ export function createTrackerEngine({
       : get("SELECT item_id FROM item_event WHERE kind='work-started' AND json_extract(data,'$.jobId')=? ORDER BY seq DESC LIMIT 1", caller.jobId)?.item_id;
     const own = id ? itemRow(id) : null;
     if (!own || !agentFiled(own)) return null;
-    let item = own;
-    while (item.merged_into) item = itemRow(item.merged_into);
+    const item = survivorOf(own);
     return isClosed(item) && !isLook(own) && !isLook(item) ? null : item;
   }
 
@@ -841,7 +845,7 @@ export function createTrackerEngine({
         run("UPDATE item SET seen_again=seen_again+1 WHERE id=?", existing.id);
         if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", existing.id, caller.jobId);
         if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", existing.id, caller.runId);
-        event(existing.id, "seen-again", actor, { title });
+        event(existing.id, "seen-again", actor, { title, ...(input.serious ? { serious: input.serious } : {}) });
         return { ok: true, deduped: true, item: view(itemRow(existing.id)) };
       }
       const onto = input.serious ? null : agentWorkOf(caller);
@@ -1112,6 +1116,7 @@ export function createTrackerEngine({
         if (into.id === target.id || into.project_slug !== target.project_slug || ["done", "dropped"].includes(into.state_category)) fail("INVALID", "Merge into another open item of the same project");
         lapsed = lapseUserHold(itemRow(target.id), `the item was merged into #${into.number}`);
         run("UPDATE item SET state_category='dropped', merged_into=?, drop_reason=?, sort_due_at=NULL WHERE id=?", into.id, `merged into #${into.number}`, target.id);
+        run("UPDATE item SET merged_into=NULL WHERE id=?", into.id); // it is open, so it stands for itself: two items never point at each other
         closeWaiting(target.id);
         event(target.id, "merged", actor, { into: into.number });
         event(target.id, "state-set", actor, { state: "dropped", reason: `merged into #${into.number}` });
@@ -1121,6 +1126,7 @@ export function createTrackerEngine({
         if (input.state !== "open") lapsed = lapseUserHold(itemRow(target.id), `the item is ${state}`);
         run("UPDATE item SET state_category=?, drop_reason=?, sort_due_at=NULL, held=CASE WHEN ?='open' THEN held ELSE NULL END WHERE id=?", state, input.state === "dropped" ? oneLine(input.reason, 200) : null, input.state, target.id);
         if (input.state !== "open") closeWaiting(target.id);
+        else run("UPDATE item SET merged_into=NULL WHERE id=?", target.id);
         event(target.id, "state-set", actor, { state: input.state, ...(input.reason ? { reason: oneLine(input.reason, 200) } : {}) });
       }
       if (input.ask === null) {
@@ -1949,7 +1955,7 @@ export function createTrackerEngine({
     const owners = [...new Set(labels.flatMap((l) => parse(l.handlers)).filter((s) => s !== "manta" && seats[s]))];
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
-    const others = all(`SELECT number AS item, title FROM item WHERE project_slug=? AND state_category IN ('open','active') AND (not_before IS NULL OR not_before<=?) AND id NOT IN (${items.map(() => "?").join(",")}) ORDER BY updated_at DESC, number DESC LIMIT ?`, project, now(), ...items.map((i) => i.id), OTHER_ITEMS_MAX);
+    const others = all(`SELECT number AS item, title FROM item WHERE project_slug=? AND state_category IN ('open','active') AND NOT (filer_kind='box' AND filer_id='look') AND (not_before IS NULL OR not_before<=?) AND id NOT IN (${items.map(() => "?").join(",")}) ORDER BY updated_at DESC, number DESC LIMIT ?`, project, now(), ...items.map((i) => i.id), OTHER_ITEMS_MAX);
     const prompt = buildSortPrompt({ others, instructions, limits: await limitsText(), labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, noStep: noStep(i), gathered: isLook(i), serious: seriousOf(i.id), notes: notesForBatch(i), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
     const heldSeq = new Map(items.filter((i) => heldForManta(i.held ? parse(i.held) : null)).map((i) => [i.id, latestHeld(i.id)?.seq ?? 0])); // the hold the sorter is shown
     const answer = await ask(prompt, { kind: "sort" });
@@ -2000,6 +2006,7 @@ export function createTrackerEngine({
     if (c.mergeInto !== undefined && (!into || into.id === item.id || ["done", "dropped"].includes(into.state_category))) fail("INVALID", "unknown or closed merge target");
     const weighty = (i) => i.filer_kind === "user" || seriousOf(i.id) !== null;
     if (into && weighty(item) && !weighty(into)) fail("INVALID", "the user's item, or a serious one, is not merged into a lesser one");
+    if (into && (isLook(item) || isLook(into))) fail("INVALID", "a look item is dropped or kept, never merged: its lines would be lost from view");
     const named = (c.labels ?? []).map((n) => {
       const l = labels.find((x) => sameName(x.name, n));
       if (!l) fail("INVALID", `unknown label "${n}"`);
@@ -2023,14 +2030,12 @@ export function createTrackerEngine({
         if (c.owner !== undefined && (c.owner ?? null) !== (row.owner ?? null)) { run("UPDATE item SET owner=? WHERE id=?", c.owner, item.id); event(item.id, "owner-set", actor, { owner: c.owner }); }
         run("UPDATE item SET priority=? WHERE id=?", c.priority, item.id);
         event(item.id, "priority-set", actor, { priority: c.priority });
-        if (c.note && isLook(row)) commentTx(actor, item.id, c.note, { kept: true });
+        if (oneLine(c.note, 1000) && isLook(row)) commentTx(actor, item.id, oneLine(c.note, 1000), { kept: true });
         applyingPick = true;
         try { for (const l of adds) addLabel(itemRow(item.id), l, actor, { seats }); } finally { applyingPick = false; }
       });
     } else if (c.mergeInto !== undefined) {
       await set(caller, { item: item.id, mergeInto: into.id }, { expectSeq: item.seq });
-      // a look item merged away: what the sorter found worth doing goes with it
-      if (c.note && isLook(item)) transact(() => commentTx(actorOf(caller), into.id, c.note));
     } else if (c.drop !== undefined) {
       await set(caller, { item: item.id, state: "dropped", reason: c.drop.reason }, { expectSeq: item.seq });
     } else if (c.close !== undefined) {
@@ -2179,16 +2184,15 @@ export function createTrackerEngine({
     const sources = new Map(); // the surviving item's id → the ids whose lines are its own
     for (const r of all("SELECT DISTINCT item_id AS id FROM item_event WHERE kind='commented' AND json_extract(data,'$.finding') IS NOT NULL")) {
       const own = itemRow(r.id);
-      let item = own;
-      while (item.merged_into) item = itemRow(item.merged_into);
+      const item = survivorOf(own);
       if (isLook(own) && item.id !== own.id) continue;
       sources.set(item.id, [...(sources.get(item.id) ?? []), own.id]);
     }
     for (const [id, ids] of sources) {
+      const i = itemRow(id);
+      if (i.state_category !== "done" || i.project_slug == null || isLook(i) || removed.has(i.project_slug)) continue;
+      if (get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='look-filed'", id)) continue; // before the transaction: each one costs a read of the whole store
       transact(() => {
-        const i = itemRow(id);
-        if (i.state_category !== "done" || i.project_slug == null || isLook(i) || removed.has(i.project_slug)) return;
-        if (get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='look-filed'", id)) return;
         const lines = all(`SELECT data FROM item_event WHERE item_id IN (${ids.map(() => "?").join(",")}) AND kind='commented' AND json_extract(data,'$.finding') IS NOT NULL ORDER BY seq`, ...ids).map((r) => parse(r.data).text);
         const actor = { kind: "system", id: "look" };
         const filed = insertItem({

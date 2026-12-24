@@ -181,6 +181,6 @@ test("the sorter is told how to read a look item, and takes its note", () => {
   assert.match(sort, /"gathered": true/);
   assert.match(sort, /decides the technical approach/);
   assert.doesNotMatch(buildSortPrompt({ instructions: "", labels: [], owners: [], items: [{ number: 3, title: "t" }] }), /"gathered"/);
-  assert.deepEqual(parseBatchReply("sort", '[{"item": 3, "priority": "low", "note": "only the second"}]').bad, []);
+  for (const note of ["only the second", null, "", "x".repeat(1500)]) assert.deepEqual(parseBatchReply("sort", JSON.stringify([{ item: 3, priority: "low", note }])).bad, []);
 });
 

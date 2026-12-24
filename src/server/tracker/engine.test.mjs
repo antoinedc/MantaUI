@@ -5216,3 +5216,54 @@ test("the user's and serious items can be merged into one another, and a lesser 
   assert.equal(w.engine.item(lesser).mergedInto, n(serious.id));
 });
 
+
+test("an item reopened after a merge stands for itself again, and merging back the other way doesn't stop the pass", async (t) => {
+  const { w, id, handler } = await finishedWithLines(t, 1);
+  const other = await idOf(w, "Older");
+  await w.engine.set(you, { item: id, mergeInto: other });
+  await w.engine.set(you, { item: id, state: "open" });
+  await w.engine.file(handler, finding);
+  assert.equal(linesOf(w, id).length, 2, "its own again");
+  await w.engine.set(you, { item: other, mergeInto: id });
+  await finish(w, id);
+  assert.equal(linesOf(w, looks(w)[0].id).length, 2);
+});
+
+test("a merge mark left on an open item by an older version is not followed, and goes when something is merged into it", async (t) => {
+  const { w, id } = await finishedWithLines(t, 1);
+  const other = await idOf(w, "Older");
+  w.store.trackerHandle().run("UPDATE item SET merged_into=? WHERE id=?", other, id);
+  await w.engine.set(you, { item: other, mergeInto: id });
+  assert.equal(w.engine.item(id).mergedInto, null);
+  await w.engine.set(you, { item: id, state: "dropped", reason: "r" });
+  await w.engine.tick();
+  assert.equal(looks(w).length, 0);
+});
+
+test("the sorter can't merge a look item, or anything into one, and isn't offered one", async (t) => {
+  const { w, id } = await finishedWithLines(t);
+  await finish(w, id);
+  const [look] = looks(w);
+  const other = await idOf(w, "Newcomer", filer("a"));
+  await sortWith(w, [{ item: look.number, mergeInto: w.engine.item(other).number }, { item: w.engine.item(other).number, mergeInto: look.number }]);
+  assert.equal(w.engine.item(look.id).state, "open");
+  assert.equal(w.engine.item(other).state, "open");
+  await w.engine.set(you, { item: look.id, priority: "low" });
+  w.now += 3_600_000;
+  await idOf(w, "Another", filer("a"));
+  await sortWith(w, []);
+  assert.ok(w.asks.at(-1).includes("Another"));
+  assert.ok(!w.asks.at(-1).includes(look.title));
+});
+
+test("an open item reported again as serious counts as serious", async (t) => {
+  const { w } = await nestedWork(t);
+  const weak = { title: "Leak", why: "maybe" };
+  const again = filer("b");
+  const first = (await w.engine.file(again, weak)).item;
+  assert.equal((await w.engine.file(again, { ...weak, serious: "privacy" })).deduped, true);
+  const lesser = await idOf(w, "Lesser", filer("a"));
+  await sortWith(w, [{ item: first.number, mergeInto: w.engine.item(lesser).number }]);
+  assert.match(w.asks.at(-1), /"serious":"privacy"/);
+  assert.equal(w.engine.item(first.id).state, "open");
+});
