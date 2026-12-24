@@ -117,6 +117,21 @@ export async function ensureBareCopy(git, { copiesDir, copy, commonDir, remoteUr
   await cfg("maintenance.auto", "false");
 }
 
+/** `{ defaultBranch, remoteSha, heads }` (heads: every branch's commit) from `ls-remote --symref origin HEAD refs/heads/*`. */
+export function parseRemoteRefs(text, branch) {
+  let defaultBranch = null;
+  let remoteSha = null;
+  const heads = [];
+  for (const line of text.split("\n")) {
+    const sym = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/.exec(line);
+    if (sym) defaultBranch = sym[1];
+    const ref = /^([0-9a-f]{40,64})\s+refs\/heads\/(\S+)$/.exec(line);
+    if (ref) heads.push(ref[1]);
+    if (ref && ref[2] === branch) remoteSha = ref[1];
+  }
+  return { defaultBranch, remoteSha, heads };
+}
+
 /** Every call that reaches a remote switches git's file transport off (see NET_CONFIG). */
 export const REMOTE_CALL_CONFIG = NET_CONFIG;
 
@@ -218,20 +233,9 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   // a call into the remote (never into the agent's repository): `git --git-dir <copy> -c protocol.file.allow=never <args>`
   const gitRemote = (ctx, args) => gitCopy(ctx, [...(allowLocalRemotes ? [] : NET_CONFIG), ...args], net);
 
-  /** `{ defaultBranch, remoteSha, heads }` (heads: every branch's commit) as the remote says now (one ls-remote), or throws. */
+  /** `parseRemoteRefs` of what the remote says now (one ls-remote), or throws. */
   async function remoteFacts(ctx, branch) {
-    const text = await gitRemote(ctx, ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*"]);
-    let defaultBranch = null;
-    let remoteSha = null;
-    const heads = [];
-    for (const line of text.split("\n")) {
-      const sym = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/.exec(line);
-      if (sym) defaultBranch = sym[1];
-      const ref = /^([0-9a-f]{40,64})\s+refs\/heads\/(\S+)$/.exec(line);
-      if (ref) heads.push(ref[1]);
-      if (ref && ref[2] === branch) remoteSha = ref[1];
-    }
-    return { defaultBranch, remoteSha, heads };
+    return parseRemoteRefs(await gitRemote(ctx, ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*"]), branch);
   }
 
   async function publishLocked({ sessionID, title, body }) {

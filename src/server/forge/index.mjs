@@ -1259,20 +1259,29 @@ async function defaultReadPrTemplate(cwd, deps = {}) {
  * Push uses gitPush (120s timeout — a real network push is killed by the
  * shared 10s `run()`), then createPullRequest with the given config.
  *
+ * When the push's secret check stops it (shipPush.mjs), the answer carries `secretCheck: { sha, title, detail }`: the owner may call
+ * again with `pushAnywaySha: sha`.
+ *
  * @param {string} cwd
- * @param {{ title: string, body?: string }} input
+ * @param {{ title: string, body?: string, pushAnywaySha?: string }} input
  * @param {object} [deps] injectable I/O
- * @returns {Promise<{ ok: true, pr: object, url: string } | { ok: false, error: string }>}
+ * @returns {Promise<{ ok: true, pr: object, url: string } | { ok: false, error: string, secretCheck?: object }>}
  */
-export async function shipPullRequest(cwd, { title, body = "" } = {}, deps = {}) {
+export async function shipPullRequest(cwd, { title, body = "", pushAnywaySha } = {}, deps = {}) {
   const ctx = await resolveWriteContext(cwd, deps);
   if (ctx.error) return shipFailure(ctx.error);
   if (!ctx.base) return shipFailure("unknown_base");
   const gitPush = deps.gitPush ?? localGitPush;
 
   try {
-    await gitPush({ cwd, branch: ctx.head, setUpstream: true });
+    await gitPush({ cwd, branch: ctx.head, setUpstream: true, ...(typeof pushAnywaySha === "string" ? { pushAnywaySha } : {}) });
   } catch (e) {
+    if (e?.secretCheck) {
+      const { error, sha, title: heading, detail } = e.secretCheck;
+      // `message` is all a client from before the check shows: it has no "Push anyway"
+      const message = `${heading}. ${detail} To push anyway, update the Manta app.`;
+      return { ok: false, error, message, secretCheck: { sha, title: heading, detail } };
+    }
     return shipFailure(`push failed: ${String(e?.message ?? e)}`);
   }
 

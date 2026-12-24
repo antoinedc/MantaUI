@@ -5,7 +5,7 @@
 // already has doesn't stop a later edit beside it. Binary files are not read. The scanner is the knowledge one (secretlint's preset plus
 // the values saved in Manta's secrets), and it fails closed: a check that can't run throws `SecretCheckError`.
 
-const MAX_FINDINGS = 20; // enough to act on; the check stops there
+export const MAX_FINDINGS = 20; // enough to act on; the check stops there
 
 /** Its message is safe to show: it never carries what git read (git's own error text can hold a commit's content). */
 export class SecretCheckError extends Error {}

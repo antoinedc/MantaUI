@@ -1000,3 +1000,15 @@ test("#521: a check that can't run refuses the push and shows none of what git r
     w.cleanup();
   }
 });
+
+test("#521: the Create PR button's \"push anyway\" is not the agent's: a publish that sends it is still refused", async () => {
+  const w = world();
+  try {
+    const bad = commit(w.job, "config.env", `TOKEN=${FAKE_TOKEN}\n`);
+    const r = await w.publisher.publish({ sessionID: "job", pushAnywaySha: bad });
+    refusedForSecret(w, r, bad, "config.env");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});

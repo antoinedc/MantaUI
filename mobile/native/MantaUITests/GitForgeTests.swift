@@ -142,6 +142,8 @@ final class GitForgeTests: XCTestCase {
         guard case .failed(let failure) = failed else { return XCTFail("expected failed") }
         XCTAssertEqual(failure.display, "This folder isn't linked to a GitHub repository.")
 
+        let stopped = try decode(GitShipResult.self, #"{ "ok": false, "error": "secret_found", "message": "m", "secretCheck": { "sha": "abc", "title": "T", "detail": "D" } }"#)
+        XCTAssertEqual(stopped, .stopped(GitSecretCheck(sha: "abc", title: "T", detail: "D")))
         let ok = try decode(GitShipResult.self, #"{ "ok": true, "pr": { "number": 9, "url": "https://gh/9" }, "url": "https://gh/9" }"#)
         XCTAssertEqual(ok, .ok(pr: GitPullRequest(number: 9, url: "https://gh/9"), url: "https://gh/9"))
 
