@@ -124,7 +124,7 @@ export function createRunner({
     return live.get(key);
   };
   const sent = new Map(); // conversation and part id → { convId, seq, hash }
-  const floors = new Map(); // conversation → every record up to here is final and sent
+  const floors = new Map(); // conversation → { seq, id }: every record up to this one is final and sent
   const registering = new Map(); // subagent session → its registration
   const sending = new Map(); // conversation → messages on their way into the engine
   const inbound = new Map(); // conversation → those sends, to make a stop wait for the ones said before it
@@ -281,10 +281,10 @@ export function createRunner({
     const c = convs.get(convId);
     if (!c) return;
     const task = c.key ? tasks.get(c.key) : null;
-    const from = floors.get(convId) ?? -1;
+    const from = floors.get(convId);
     let floor = from;
     let settled = true;
-    for (const { seq, record } of await engine.records(c.sessionId, { after: from })) {
+    for (const { seq, record } of await engine.records(c.sessionId, { after: from?.seq ?? -1, afterId: from?.id })) {
       const facts = engine.facts(record);
       const [head, ...blocks] = splitRecord(record, seq);
       for (const p of [...blocks, head]) {
@@ -304,10 +304,10 @@ export function createRunner({
         if (facts.text && !c.child) task.lastText = facts.text;
         if (facts.step) await reportStep(task, record.id, facts.step);
       }
-      if (settled && facts.final) floor = seq;
+      if (settled && facts.final) floor = { seq, id: record.id };
       else settled = false;
     }
-    if ((floors.get(convId) ?? -1) === from) floors.set(convId, floor); // (a resync may have moved it back meanwhile)
+    if (floor && floors.get(convId) === from) floors.set(convId, floor); // (a resync may have moved it back meanwhile)
     if (task) save(task);
   }
 
@@ -655,7 +655,7 @@ export function createRunner({
         const { path, baseSha } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
         Object.assign(t, { path, baseSha });
         save(t);
-        await setup(t, signal);
+        if (t.params.workdir.source !== "local") await setup(t, signal); // a folder of this box is taken as it is
         if (!signal?.aborted) await report(t.key, "prepared");
       } catch (e) {
         await failStep(t, "prepare-failed", e, signal);
@@ -765,7 +765,8 @@ export function createRunner({
       const uncommitted = await uncommittedOf(t);
       if (signal?.aborted) return;
       try {
-        await orAbort(within(sendLog({ jobId: t.jobId, attempt: t.attempt, file: engine.logFile }), finishFlushMs), signal);
+        // (an engine that is not this daemon's has no log of its own)
+        if (engine.logFile) await orAbort(within(sendLog({ jobId: t.jobId, attempt: t.attempt, file: engine.logFile }), finishFlushMs), signal);
       } catch (e) {
         log(`task ${t.key}: the engine's log was not sent: ${clean(e)}`);
       }
@@ -848,7 +849,7 @@ export function createRunner({
     answer: sendIn,
     abort: ({ convId }) => stopTurn(convId),
     async resync({ convId, after }) {
-      floors.set(convId, after);
+      floors.set(convId, { seq: after });
       for (const [key, p] of sent) if (p.convId === convId && p.seq > after) sent.delete(key);
       await flush(convId);
     },
@@ -868,19 +869,27 @@ export function createRunner({
 
   // ---------------------------------------------------------------- events
 
+  /** A task that is over is no longer watched: its session may go on without this daemon. */
+  const over = (convId) => {
+    const key = convs.get(convId)?.key;
+    return Boolean(key) && !tasks.has(key);
+  };
+
   function onEvent(e) {
     if (e.kind === "reconnected") {
-      for (const [convId] of convs) void track(flush(convId), `reading ${convId}`);
+      for (const [convId] of convs) if (!over(convId)) void track(flush(convId), `reading ${convId}`);
       return;
     }
     const convId = bySession(e.sessionId);
     if (!convId) {
-      // a subagent's session: its events are taken again once it has its conversation
-      if (e.kind === "child" || registering.has(e.sessionId)) void track(conversationOf(e.sessionId).then(() => onEvent(e)), `subagent ${e.sessionId}`);
-      // a command's end names no session
-      else if (e.kind === "shell") for (const t of tasks.values()) if (jobOf(t.key)?.status === "running") judgeSoon(t.key);
+      // a subagent's session: its events are taken again once it has its conversation. A session of no task here is never read.
+      const ours = e.kind === "child" && (registering.has(e.parentId) || (bySession(e.parentId) && !over(bySession(e.parentId))));
+      if (ours || registering.has(e.sessionId)) void track(conversationOf(e.sessionId).then(() => onEvent(e)), `subagent ${e.sessionId}`);
+      // a command whose session is not known: it may be ours
+      else if (e.kind === "shell" && !e.sessionId) for (const t of tasks.values()) if (jobOf(t.key)?.status === "running") judgeSoon(t.key);
       return;
     }
+    if (over(convId)) return;
     const t = convs.get(convId)?.key ? tasks.get(convs.get(convId).key) : null;
     if (t) {
       const l = liveOf(t.key);
