@@ -6452,7 +6452,8 @@ async function restoreRemovedWorktree(job, deps) {
     }
     console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed while it ran; restored from branch ${live.branch}`);
     const from = restored.recreatedAt ? `${live.branch}, remade at ${restored.recreatedAt.slice(0, 9)}` : live.branch;
-    const note = `Worktree ${live.worktree} was removed mid-run; put back from ${from}. Uncommitted work is gone.`;
+    // a milestone is cut at 160 characters: the lost work first and the path last, so only the path can be cut
+    const note = `Uncommitted work is gone. Worktree removed mid-run, put back from ${from}: ${live.worktree}`;
     const next = await patchJob(
       live.id,
       (j) => ({ worktreeRestoredAt: [...(Array.isArray(j.worktreeRestoredAt) ? j.worktreeRestoredAt : []), at], jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }),

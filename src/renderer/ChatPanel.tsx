@@ -23,6 +23,7 @@ import type {
   DelegateApprovalTool,
   DelegateJobView,
   ForgeCheckRun,
+  ForgeSecretCheck,
   ForgePullRequestView,
   OptimizerSummary,
   ProgressRecord,
@@ -386,6 +387,8 @@ export function ChatPanel({
   const [shipProposal, setShipProposal] = useState<{ head: string; base: string; fileCount: number; title: string; body: string } | null>(null);
   const [shipBusy, setShipBusy] = useState(false);
   const [shipError, setShipError] = useState<string | null>(null);
+  // the box's secret check stopped the push: its warning, until the owner chooses
+  const [shipWarning, setShipWarning] = useState<ForgeSecretCheck | null>(null);
   // BET-1537 (W9): the no-healthy-endpoint verdict's INLINE reset affordance —
   // the W8 manual reset (clear + bounded probe, result reported) for the
   // providers behind the verdict's excluded keys. The button renders only
@@ -1266,13 +1269,13 @@ export function ChatPanel({
   // On success it writes the PR straight into local forge state so the popover
   // swaps to the PR state in the same tick (no flicker through the ready
   // state), opens the PR in the browser, then refreshes checks/mergeability.
-  const confirmShip = useCallback(async () => {
+  const confirmShip = useCallback(async (pushAnywaySha?: string) => {
     if (!cwd) return;
     const { title, body } = shipProposal ?? { title: "", body: "" };
     setShipBusy(true);
     setShipError(null);
     try {
-      const res = await window.api.forgeShip({ cwd, title, body });
+      const res = await window.api.forgeShip({ cwd, title, body, ...(pushAnywaySha ? { pushAnywaySha } : {}) });
       if (res.ok) {
         // Swap the popover to the PR state in the same tick the write returns —
         // waiting for the next forge poll would flash the ready state back.
@@ -1282,6 +1285,8 @@ export function ChatPanel({
         setShipJustCreated(true);
         if (res.url) void window.api.openExternal(res.url);
         void refreshForge(cwd);
+      } else if (res.secretCheck) {
+        setShipWarning(res.secretCheck);
       } else {
         setShipError(res.message ?? res.error);
       }
@@ -3721,6 +3726,11 @@ export function ChatPanel({
         mergeError={mergeError}
         shipBusy={shipBusy}
         shipError={shipError}
+        shipWarning={shipWarning}
+        onShipWarningResult={(pushAnyway) => {
+          setShipWarning(null);
+          if (pushAnyway && shipWarning) void confirmShip(shipWarning.sha);
+        }}
         shipBase={shipProposal?.base ?? null}
         shipFileCount={shipProposal?.fileCount ?? null}
         shipTitle={shipProposal ? shipProposal.title : null}

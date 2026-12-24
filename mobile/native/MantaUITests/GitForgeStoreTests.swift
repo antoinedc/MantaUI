@@ -63,7 +63,7 @@ final class GitForgeStoreTests: XCTestCase {
                 await box.recordPreview(cwd)
                 return .ok(GitShipPreview(head: "feat/x", base: "main", fileCount: 2, title: "Title", body: "Body"))
             },
-            ship: { _, title, body in
+            ship: { _, title, body, _ in
                 await box.recordShip(title, body)
                 let delay = await box.shipDelayNanoseconds
                 if delay > 0 { try await Task.sleep(nanoseconds: delay) }
@@ -187,6 +187,28 @@ final class GitForgeStoreTests: XCTestCase {
         }
         let previews = await box.previewCwds
         XCTAssertEqual(previews.count, 2)
+    }
+
+    func testSecretWarningWaitsForTheOwnerAndPushAnywaySendsItsSha() async throws {
+        let box = FakeForgeBox([noPR(), pr(5, sha: "n")])
+        let check = GitSecretCheck(sha: "abc", title: "Possible secret in this push", detail: "Nothing was pushed.")
+        var scripted = client(box)
+        scripted.ship = { _, title, body, pushAnywaySha in
+            await box.recordShip(title, body)
+            if pushAnywaySha != "abc" { return .stopped(check) }
+            return .ok(pr: GitPullRequest(number: 5, title: title), url: "https://gh/5")
+        }
+        let store = GitForgeStore(client: scripted)
+        store.attach(cwd: "/r")
+        await store.refreshNow()
+        store.ensureShipPreview(model: nil, sessionId: nil)
+        try await waitUntil { store.shipPreview.canCreate(current: store.currentShipKey) }
+        await store.createPullRequest()
+        XCTAssertEqual(store.secretWarning, check)
+        XCTAssertNil(store.state.pr)
+        await store.createPullRequest(pushAnywaySha: check.sha)
+        XCTAssertNil(store.secretWarning)
+        XCTAssertEqual(store.state.pr?.number, 5)
     }
 
     func testViewlessBoxIsFlaggedForUpdate() async {

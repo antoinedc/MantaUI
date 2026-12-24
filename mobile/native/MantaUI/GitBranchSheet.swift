@@ -65,6 +65,17 @@ struct GitBranchSheet: View {
         } message: { target in
             Text(target.title)
         }
+        .confirmationDialog(
+            store.secretWarning?.title ?? "",
+            isPresented: Binding(get: { store.secretWarning != nil }, set: { if !$0 { store.dismissSecretWarning() } }),
+            titleVisibility: .visible,
+            presenting: store.secretWarning
+        ) { warning in
+            Button("Push anyway", role: .destructive) { Task { await store.createPullRequest(pushAnywaySha: warning.sha) } }
+            Button("Cancel", role: .cancel) { store.dismissSecretWarning() }
+        } message: { warning in
+            Text(warning.detail)
+        }
     }
 
     @ViewBuilder

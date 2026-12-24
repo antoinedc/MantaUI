@@ -877,11 +877,16 @@ export type ForgeShipInput = {
   cwd: string;
   title: string;
   body?: string;
+  /** "Push anyway": the `secretCheck.sha` the owner was warned about. A newer commit is checked again. */
+  pushAnywaySha?: string;
 };
+
+/** The push was stopped by the secret check (nothing was sent). The box's words; never a secret's value. */
+export type ForgeSecretCheck = { sha: string; title: string; detail: string };
 
 export type ForgeShipResult =
   | { ok: true; pr: PullRequest; url: string }
-  | { ok: false; error: string; message?: string };
+  | { ok: false; error: string; message?: string; secretCheck?: ForgeSecretCheck };
 
 // forge:ship-preview — the facts the confirm card needs BEFORE anything is
 // pushed: the head branch, the base branch (PR target), a best-effort count

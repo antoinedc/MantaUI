@@ -65,7 +65,7 @@ test("an account with a balance but no window, not declared credit, is listed un
   assert.deepEqual(rows.map((r) => [r.name, r.role]), [["openai · b", "pay-per-token endpoint"]]);
 });
 
-test("only the eight most expensive are listed, most expensive first", () => {
+test("one provider: only its eight most expensive are listed, most expensive first", () => {
   // Each model's price grows with its number; given out of order.
   const models = [3, 9, 1, 7, 5, 2, 8, 4, 6].map((n) => ({
     providerID: "mistral",
@@ -76,4 +76,31 @@ test("only the eight most expensive are listed, most expensive first", () => {
     names(meteredRows({ models })),
     [9, 8, 7, 6, 5, 4, 3, 2].map((n) => `mistral · m${n}`),
   );
+});
+
+test("one provider with many expensive models doesn't push the others off; spare rows go to it", () => {
+  const priced = (providerID, id, n) => ({ providerID, id, cost: { input: n, output: n } });
+  const models = [
+    ...Array.from({ length: 12 }, (_, i) => priced("openrouter", `o${i + 1}`, 100 + i + 1)),
+    priced("mistral", "m1", 1),
+    priced("mistral", "m2", 2),
+  ];
+  // Mistral keeps both of its rows; OpenRouter's six most expensive fill the rest, listed by price.
+  assert.deepEqual(names(meteredRows({ models })), [
+    ...[12, 11, 10, 9, 8, 7].map((n) => `openrouter · o${n}`),
+    "mistral · m2",
+    "mistral · m1",
+  ]);
+});
+
+test("providers that each have enough models share the eight rows evenly", () => {
+  const priced = (providerID, id, n) => ({ providerID, id, cost: { input: n, output: n } });
+  const models = [
+    ...[11, 12, 13, 14, 15].map((n) => priced("openrouter", `o${n}`, n)),
+    ...[1, 2, 3, 4, 5].map((n) => priced("mistral", `m${n}`, n)),
+  ];
+  assert.deepEqual(names(meteredRows({ models })), [
+    ...[15, 14, 13, 12].map((n) => `openrouter · o${n}`),
+    ...[5, 4, 3, 2].map((n) => `mistral · m${n}`),
+  ]);
 });

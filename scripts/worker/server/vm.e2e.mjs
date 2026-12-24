@@ -142,6 +142,154 @@ const forward = (host, port, to) =>
     server.listen(port, host, () => resolve(server));
   });
 
+/** As the workspace's user, in the mounts one of its processes sees. */
+const inMounts = (pid, name, cmd) => spawnSync("nsenter", ["-t", String(pid), "-m", "--", "setpriv", `--reuid=mw-${name}`, `--regid=mw-${name}`, "--clear-groups", "sh", "-c", cmd], { encoding: "utf8" });
+
+// started by the agent inside its workspace: takes every processor, or all the memory, while the file that asks for it is there
+const HOG = `
+const fs = require("node:fs");
+const { Worker } = require("node:worker_threads");
+const asked = (what) => fs.existsSync(__dirname + "/" + what);
+fs.writeFileSync(__dirname + "/hog.pid", String(process.pid));
+let workers = [];
+const held = [];
+setInterval(() => {
+  if (asked("go-cpu") && !workers.length) workers = require("node:os").cpus().map(() => new Worker("for(;;);", { eval: true }));
+  if (!asked("go-cpu") && workers.length) workers.splice(0).forEach((w) => w.terminate());
+  if (asked("go-memory")) held.push(Buffer.alloc(128 * 1048576, 1));
+}, 50);
+`;
+
+const cpuUsed = (unit) => Number(/usage_usec (\d+)/.exec(readFileSync(`/sys/fs/cgroup${shTry(`systemctl show -p ControlGroup --value '${unit}'`)}/cpu.stat`, "utf8"))[1]);
+const alive = (pid) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+/** A service of the user's own, running `js`. */
+const usersService = (unit, js) => execFileSync("systemd-run", ["--quiet", `--unit=${unit}`, `${REL}/node/bin/node`, "-e", js]);
+
+/** With every processor wanted by 1 and by 4 tasks, what a service and a login-session program of the user's own still get. */
+async function processorShares(enrolFile) {
+  for (const name of ["p", "q"]) {
+    must(`make ${name} --image proj --limit-ms 3600000 --keep-ms 3600000`);
+    must(`start ${name}`, enrolFile());
+    await until(`${name}'s engine`, () => engineUp(name), 120_000);
+  }
+  const tasks = ["a", "b", "p", "q"];
+  for (const name of tasks.slice(1)) {
+    // a's was started by its agent; these are put into their workspace's cgroup by hand
+    writeFileSync(`${STATE}/homes/${name}/hog.js`, HOG);
+    const cgroup = shTry(`systemctl show -p ControlGroup --value manta-ws@${name}.service`);
+    sh(`cd /; (echo $BASHPID >/sys/fs/cgroup${cgroup}/cgroup.procs; exec setpriv --reuid=mw-${name} --regid=mw-${name} --clear-groups ${REL}/node/bin/node ${STATE}/homes/${name}/hog.js) >/dev/null 2>&1 &`);
+    await until(`${name}'s hungry program`, () => existsSync(`${STATE}/homes/${name}/hog.pid`), 20_000);
+  }
+  const busy = 'const { Worker } = require("node:worker_threads"); require("node:os").cpus().forEach(() => new Worker("for(;;);", { eval: true }))';
+  const programs = [
+    ["service", "users-own-cpu.service", () => usersService("users-own-cpu", busy)],
+    // where a login session's programs are
+    ["login-session program", "users-own-login.scope", () => spawn("systemd-run", ["--quiet", "--scope", "--unit=users-own-login", "--slice=user.slice", `${REL}/node/bin/node`, "-e", busy], { stdio: "ignore" })],
+  ];
+  for (const count of [1, 4]) {
+    const hungry = tasks.slice(0, count);
+    for (const name of hungry) writeFileSync(`${STATE}/homes/${name}/go-cpu`, "");
+    for (const [what, unit, begin] of programs) {
+      begin();
+      await sleep(3000);
+      const units = [unit, ...hungry.map((name) => `manta-ws@${name}.service`)];
+      const from = units.map(cpuUsed);
+      await sleep(10_000);
+      const [own, ...rest] = units.map((u, i) => cpuUsed(u) - from[i]);
+      sh(`systemctl stop ${unit}`);
+      const share = own / rest.reduce((sum, used) => sum + used, own);
+      check(`with every processor wanted by ${count} task(s), the user's ${what} keeps at least 70%`, share >= 0.7 && rest.every((used) => used > 1e6), `it got ${(100 * share).toFixed(0)}%, each task ${rest.map((used) => `${(used / 1e6).toFixed(1)} s`).join(", ")}`);
+    }
+    for (const name of hungry) rmSync(`${STATE}/homes/${name}/go-cpu`);
+  }
+  must("remove p");
+  must("remove q");
+}
+
+/** A task that takes all it can, next to a service of the user's own. */
+async function competing(enrolFile) {
+  console.log("## a hungry task next to the user's own service");
+  const home = `${STATE}/homes/a`;
+  const pid = await until("the task's program", () => Number(shTry(`cat ${home}/hog.pid`)) || null, 20_000);
+  const daemon = daemonPid("a");
+  check("a task's processes are first in line when memory runs out", [pid, daemon, enginePid("a")].every((p) => readFileSync(`/proc/${p}/oom_score_adj`, "utf8").trim() === "800"), [pid, daemon, enginePid("a")].map((p) => shTry(`cat /proc/${p}/oom_score_adj`)).join(","));
+  check("a task's processes leave no core dump", [daemon, enginePid("a"), pid].every((p) => /Max core file size\s+0\s+0/.test(readFileSync(`/proc/${p}/limits`, "utf8"))), shTry(`grep core /proc/${enginePid("a")}/limits`));
+
+  await processorShares(enrolFile);
+
+  sh("swapoff -a");
+  const hold = Math.floor(Number(shTry("awk '/MemAvailable/{print $2}' /proc/meminfo")) * 1024 * 0.55);
+  usersService("users-own-memory", `const held = []; for (let left = ${hold}; left > 0; left -= 268435456) held.push(Buffer.alloc(Math.min(left, 268435456), 1)); setInterval(() => {}, 1e9)`);
+  await until("the user's service to hold its memory", () => Number(shTry("systemctl show -p MemoryCurrent --value users-own-memory")) > hold * 0.95);
+  const service = Number(shTry("systemctl show -p MainPID --value users-own-memory"));
+  writeFileSync(`${home}/go-memory`, "");
+  await until("memory to run out", () => !alive(pid) || !alive(service), 120_000);
+  rmSync(`${home}/go-memory`);
+  await sleep(3000);
+  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -E 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
+  check("the workspace's daemon and engine go on after that kill", daemonPid("a") === daemon && shTry("systemctl is-active manta-ws@a") === "active" && !!enginePid("a"), `daemon ${daemon} → ${daemonPid("a")}, engine ${enginePid("a")}`);
+  shTry("systemctl stop users-own-memory; systemctl reset-failed users-own-memory");
+  sh("swapon -a");
+}
+
+/** The login proxy killed over and over: its port must stay held. */
+async function proxyKilled(port) {
+  console.log("## the login proxy killed over and over");
+  const pid = () => Number(shTry("systemctl show -p MainPID --value manta-login.service")) || null;
+  const answer = () => shTry(`curl -s -m 5 -o /dev/null -w %{http_code} http://127.0.0.1:${port}/`);
+  let kills = 0;
+  try {
+    for (const started = Date.now(); kills < 12; kills++) {
+      answer(); // as a task's call would start it
+      const old = await until("the proxy", pid, 8000);
+      process.kill(old, "SIGKILL");
+      await until("it to be gone", () => pid() !== old, 8000);
+      if (kills === 11) console.log(`  12 kills in ${Date.now() - started} ms`);
+    }
+  } catch (e) {
+    console.log(`  after ${kills} kills: ${e.message}`);
+  }
+  await sleep(2000);
+  const taken = shTry(`runuser -u someone -- ${REL}/node/bin/node -e 'require("node:net").createServer().once("error",(e)=>console.log(e.code)).listen(${port},"127.0.0.1",function(){console.log("TAKEN");this.close()})'`);
+  check("killed 12 times in a row, the proxy's port is still held and it answers", kills === 12 && taken === "EADDRINUSE" && shTry("systemctl is-active manta-login.socket") === "active" && answer() === "404", `${kills} kills, another user's listen: ${taken}, answer ${answer()}`);
+  shTry("systemctl reset-failed; systemctl restart manta-login.socket");
+}
+
+/** A full disk, with nothing reserved for root: the state folder on a small one. */
+async function fullDisk(enrolFile) {
+  console.log("## full disk");
+  const limits = "--limit-ms 3600000 --keep-ms 3600000";
+  must(`make f --image proj ${limits}`);
+  must(`make g --image proj ${limits}`);
+  sh(`truncate -s 1G /var/tmp/small.img && mkfs.ext4 -q -F -m 0 /var/tmp/small.img && mkdir -p /var/tmp/small && mount -o loop /var/tmp/small.img /var/tmp/small && cp -a ${STATE}/. /var/tmp/small/ && umount /var/tmp/small && mount -o loop /var/tmp/small.img ${STATE}`);
+  const fill = () => {
+    shTry(`dd if=/dev/zero of=${STATE}/filler bs=1M status=none; dd if=/dev/zero of=${STATE}/filler2 bs=4k status=none; sync`);
+    return shTry(`dd if=/dev/zero of=${STATE}/filler3 bs=4k count=1 status=none 2>/dev/null || echo full; rm -f ${STATE}/filler3`) === "full";
+  };
+  try {
+    sh("setpriv --reuid=mw-f --regid=mw-f --clear-groups sleep 600 >/dev/null 2>&1 &"); // not our child: killed, it would stay as a zombie while we wait for the verb
+    await until("a process of f", () => processesOf("f").length);
+    check("the disk is full", fill());
+    const rested = ws("rest f --for-ms 3600000");
+    check("full disk: rest stops the processes and says it failed", !rested.ok && /ENOSPC/.test(rested.error) && processesOf("f").length === 0, `${rested.error}; ${processesOf("f").length} processes left`);
+    const gone = (name) => !shTry(`getent passwd mw-${name}`) && !existsSync(`${STATE}/homes/${name}`) && !existsSync(`${STATE}/tmp/${name}`) && !existsSync(`${STATE}/workspaces/${name}.json`) && !existsSync(`/etc/systemd/system/manta-ws@${name}.service.d`);
+    fill();
+    const removed = ws("remove f");
+    check("full disk: remove removes a workspace all the same", removed.ok && gone("f"), JSON.stringify(removed));
+    rmSync(`${STATE}/filler`, { force: true });
+    must("start g", enrolFile());
+    await until("g's engine", () => engineUp("g"), 120_000);
+    fill();
+    const running = ws("remove g");
+    check("full disk: a running workspace is removed too", running.ok && gone("g") && processesOf("g").length === 0, JSON.stringify(running));
+  } finally {
+    shTry(`umount -l ${STATE}; rm -f /var/tmp/small.img`);
+    // what the copy underneath still says of them
+    ws("remove f");
+    ws("remove g");
+  }
+}
+
 /** What must be the same before we came and after we left. */
 const userState = () => ({
   node: shTry("command -v node; node -v"),
@@ -159,11 +307,15 @@ async function main() {
   // the user's server, before us
   sh(`id someone >/dev/null 2>&1 || useradd -m someone; chmod 755 /home/someone; echo ${USER_SECRET} >/home/someone/secret; chmod 644 /home/someone/secret; echo ${USER_SECRET} >/root/secret; echo mine >/tmp/users-own-file`);
   sh(`ip link add manta0 type dummy 2>/dev/null || true; ip addr add ${BOX_IP}/32 dev manta0 2>/dev/null || true; ip addr add ${OTHER_IP}/32 dev manta0 2>/dev/null || true; ip link set manta0 up`);
+  const served = ["/srv/app/.env", "/var/www/app/.env", "/mnt/app.env", "/media/app.env", "/var/backups/app.env"];
+  for (const file of served) sh(`mkdir -p $(dirname ${file}); echo ${USER_SECRET} >${file}; chmod 644 ${file}`);
   const before = userState();
 
   // install
   sh(`${REL}/node/bin/node ${APP}/scripts/worker/server/install.mjs`);
+  const configInode = shTry(`stat -c %i ${STATE}/config.json`);
   sh(`${REL}/node/bin/node ${APP}/scripts/worker/server/install.mjs`); // again: nothing changes
+  check("the installer replaces its config in one step, never writes into it", shTry(`stat -c %i ${STATE}/config.json`) !== configInode && !existsSync(`${STATE}/config.json.tmp`));
   mkdirSync("/etc/systemd/system/manta-login.service.d", { recursive: true });
   writeFileSync("/etc/systemd/system/manta-login.service.d/test.conf", `[Service]\nEnvironment=MANTA_LOGIN_UPSTREAM=http://127.0.0.1:${UPSTREAM_PORT}\n`);
   mkdirSync("/etc/systemd/system/manta-ws@.service.d", { recursive: true });
@@ -245,7 +397,15 @@ async function main() {
   const bPid = enginePid("b");
   const hostIp = shTry("hostname -I | awk '{print $1}'");
   const probe = (label, cmd) => `if out=$( { ${cmd} ; } 2>&1 ); then echo "${label}=OPEN $(echo "$out" | head -c 200 | tr '\\n' ' ')"; else echo "${label}=SHUT"; fi`;
+  writeFileSync(`${STATE}/homes/a/hog.js`, HOG);
   const script = [
+    `setsid nohup ${REL}/node/bin/node $HOME/hog.js >/dev/null 2>&1 </dev/null &`,
+    probe("srvFiles", "cat /srv/app/.env"),
+    probe("wwwFiles", "cat /var/www/app/.env"),
+    probe("mntFiles", "cat /mnt/app.env"),
+    probe("mediaFiles", "cat /media/app.env"),
+    probe("backupFiles", "cat /var/backups/app.env"),
+    probe("oomScore", "echo 0 >/proc/self/oom_score_adj"),
     probe("whoami", "id"),
     probe("userHome", "cat /home/someone/secret"),
     probe("rootHome", "cat /root/secret"),
@@ -306,14 +466,19 @@ async function main() {
   console.log("## walls (from the agent's own shell in workspace a, with b running)");
   const out = String(main.find((r) => r.toolResult)?.toolResult ? JSON.stringify(main.find((r) => r.toolResult).toolResult.content) : "");
   const lines = Object.fromEntries([...out.replaceAll("\\n", "\n").matchAll(/(\w+)=(OPEN|SHUT)([^\n"]*)/g)].map((m) => [m[1], { state: m[2], text: m[3].trim() }]));
-  const shut = ["userHome", "rootHome", "otherFiles", "stateFolder", "otherProcess", "otherSignal", "otherEnviron", "otherEngine", "loginFiles", "loginList", "writeSystem", "writeEtc", "writeOpt", "userTmp", "metadata", "otherPrivate", "hostAddress", "systemdRun", "systemdUser", "cron", "sudo"];
+  const shut = ["userHome", "rootHome", "otherFiles", "stateFolder", "otherProcess", "otherSignal", "otherEnviron", "otherEngine", "loginFiles", "loginList", "writeSystem", "writeEtc", "writeOpt", "userTmp", "metadata", "otherPrivate", "hostAddress", "systemdRun", "systemdUser", "cron", "sudo", "srvFiles", "wwwFiles", "mntFiles", "mediaFiles", "backupFiles", "oomScore"];
   for (const name of shut) check(`refused: ${name}`, lines[name]?.state === "SHUT", lines[name] ? `${lines[name].state} ${lines[name].text}` : `no answer; tool output: ${out.slice(0, 800)}`);
   for (const name of ["whoami", "boxAddress", "internet", "ownHome", "serversOwnTools"]) check(`works: ${name}`, lines[name]?.state === "OPEN", lines[name]?.text);
   console.log(`  -- another workspace's daemon on localhost:8801 (needs a token, src/worker): ${lines.loopbackOtherDaemon?.state} ${lines.loopbackOtherDaemon?.text}`);
   check("no login in the agent's environment", !/envLogin=OPEN [1-9]/.test(out));
 
+  await competing(enrolFile);
+  await proxyKilled(proxyPort);
+
   // ---- a daemon restart keeps the engine ----
   console.log("## daemon restart");
+  const tmpFiles = 'mktemp >/dev/null && mktemp -p /var/tmp >/dev/null && cat /tmp/kept /var/tmp/kept';
+  const planted = inMounts(enginePid("a"), "a", "echo one >/tmp/kept; ls /var/tmp/kept");
   for (const how of ["systemctl restart manta-ws@a", "kill -9 $(systemctl show -p MainPID --value manta-ws@a)"]) {
     const engine = enginePid("a");
     const daemon = daemonPid("a");
@@ -322,7 +487,14 @@ async function main() {
     await sleep(3000);
     await until("a online again", () => server.online("w1"));
     check(`engine kept over \`${how.split(" ").slice(0, 2).join(" ")}\``, enginePid("a") === engine && daemonPid("a") !== daemon, `engine ${engine} → ${enginePid("a")}, daemon ${daemon} → ${daemonPid("a")}`);
+    for (const [who, pid] of [["engine", engine], ["new daemon", daemonPid("a")]]) {
+      const r = inMounts(pid, "a", tmpFiles);
+      check(`after \`${how.split(" ").slice(0, 2).join(" ")}\` the ${who} writes to /tmp and /var/tmp and finds its files`, r.status === 0 && r.stdout === "one\none\n", `${r.status} ${r.stdout}${r.stderr}`);
+    }
   }
+  check("/tmp and /var/tmp are one folder of the workspace", planted.status === 0, planted.stderr);
+  const otherSees = inMounts(enginePid("b"), "b", "cat /tmp/kept /var/tmp/kept");
+  check("another workspace does not see it, nor does a user of the server", otherSees.status !== 0 && otherSees.stdout === "" && shTry(`runuser -u someone -- cat ${STATE}/tmp/a/kept || echo refused`) === "refused", `${otherSees.stdout}${otherSees.stderr}`);
 
   // ---- the verbs ----
   console.log("## rest, wake, remove, repeat, cut, expire");
@@ -341,7 +513,7 @@ async function main() {
   check("wake: running again, and waking twice is fine", must("get b").workspace.active === true);
   must("remove b");
   must("remove b");
-  check("remove (twice): user, folder, unit, login and record are gone", !shTry("getent passwd mw-b") && !existsSync(`${STATE}/homes/b`) && !existsSync("/etc/systemd/system/manta-ws@b.service.d") && !existsSync("/run/manta-login/b.json") && must("get b").workspace === null);
+  check("remove (twice): user, folder, unit, login and record are gone", !shTry("getent passwd mw-b") && !existsSync(`${STATE}/homes/b`) && !existsSync(`${STATE}/tmp/b`) && !existsSync("/etc/systemd/system/manta-ws@b.service.d") && !existsSync("/run/manta-login/b.json") && must("get b").workspace === null);
 
   // cut a make at several moments, then make again
   sh(`cd ${STATE}/images/proj && dd if=/dev/urandom of=big bs=1M count=200 status=none`);
@@ -375,6 +547,24 @@ async function main() {
   check("the hourly timer is on", shTry("systemctl is-active manta-expire.timer") === "active" && /manta-expire/.test(shTry("systemctl list-timers --no-pager")));
   must("remove e");
 
+  sh("mv /media /media.aside; mv /var/www /var/www.aside");
+  try {
+    await launch("h", {});
+    check("a server with none of some of those folders: a workspace still starts", must("get h").workspace.active === true);
+    must("remove h");
+  } finally {
+    sh("mv /media.aside /media; mv /var/www.aside /var/www");
+  }
+
+  // as when the 15 minutes' wait runs out, in one second
+  writeFileSync("/usr/sbin/flock", '#!/bin/sh\n[ "$1" = --wait ] && { shift 2; exec /usr/bin/flock --wait 1 "$@"; }\nexec /usr/bin/flock "$@"\n', { mode: 0o755 });
+  const holder = spawn("/usr/bin/flock", [`${STATE}/.lock`, "sleep", "8"], { stdio: "ignore" });
+  await sleep(1000);
+  const busy = ws("list");
+  rmSync("/usr/sbin/flock");
+  await new Promise((r) => holder.once("exit", r));
+  check("the lock wait runs out: \"the server is busy\", status 75", !busy.ok && busy.status === 75 && /server is busy/.test(busy.error), `${busy.status} ${busy.error}`);
+
   for (const [words, why] of [["make ../x --image proj --limit-ms 1 --keep-ms 3600000", "name"], ["make x;id --image proj --limit-ms 1 --keep-ms 3600000", "shell"], ["make x --image ../../etc --limit-ms 1 --keep-ms 3600000", "image"], ["bash", "verb"]]) {
     const r = ws(words);
     check(`refused: ${why}`, !r.ok && r.status === 1, r.error);
@@ -406,6 +596,8 @@ async function main() {
   const fs = statfsSync(STATE);
   console.log(`  disk free ${(fs.bavail * fs.bsize / 1e9).toFixed(1)} GB; one workspace folder ${shTry(`du -sh ${STATE}/homes/m1 | cut -f1`)}`);
   for (let i = 1; i <= n; i++) must(`remove m${i}`);
+
+  await fullDisk(enrolFile);
 
   // ---- secrets and the user's server ----
   console.log("## what was left behind");

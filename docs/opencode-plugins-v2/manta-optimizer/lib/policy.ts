@@ -21,8 +21,6 @@ export interface ServerDeps {
   fetch: typeof fetch;
   base: () => string;
   now?: () => number;
-  /** The plugin instance's project directory (lets the server apply the per-repo tuner table). */
-  directory?: () => string | undefined;
 }
 
 export function createPolicyClient(deps: ServerDeps) {
@@ -42,9 +40,7 @@ export function createPolicyClient(deps: ServerDeps) {
   function refreshPolicy(sessionID: string): void {
     if (policyInflight.has(sessionID)) return;
     policyInflight.add(sessionID);
-    const dir = deps.directory?.();
-    const q = `sessionID=${encodeURIComponent(sessionID)}${dir ? `&directory=${encodeURIComponent(dir)}` : ""}`;
-    void getJson(`/api/optimizer/policy?${q}`)
+    void getJson(`/api/optimizer/policy?sessionID=${encodeURIComponent(sessionID)}`)
       .then((p) => {
         if (p && typeof p === "object") {
           const policy = { ...DEFAULT_POLICY, ...p } as Policy;

@@ -1,8 +1,8 @@
 import XCTest
 @testable import MantaUI
 
-// The recorder against a fake microphone: what happens to a take when a call,
-// Siri or an unplugged headset gets in the way. The fake writes each segment's
+// The recorder against a fake microphone: what happens to a take on pause, and
+// when a call, Siri or an unplugged headset gets in the way. The fake writes each segment's
 // bytes where the real one records, so what is kept on disk is observable.
 
 @MainActor
@@ -65,6 +65,28 @@ final class VoiceRecorderTests: XCTestCase {
         recording.segments.map {
             String(decoding: (try? Data(contentsOf: recorder.outbox.url(recording.id, $0))) ?? Data(), as: UTF8.self)
         }
+    }
+
+    func testPauseStopsTheMicrophoneAndResumeRecordsANewPart() async throws {
+        let recorder = makeRecorder()
+        recorder.start()
+        recorder.lockTake()
+        clock.advance(2)
+        recorder.pause()
+
+        XCTAssertEqual(recorder.phase, .paused)
+        XCTAssertFalse(device.isCapturing, "nothing said while paused may be recorded")
+        XCTAssertEqual(recorder.outbox.draft(sessionId: "ses_a")?.durationMs, 2000)
+        XCTAssertTrue(recorder.outbox.waiting(sessionId: "ses_a").isEmpty, "pause sends nothing")
+
+        clock.advance(60)
+        recorder.resume()
+        XCTAssertEqual(recorder.phase, .recordingLocked)
+        XCTAssertTrue(device.isCapturing)
+        clock.advance(3)
+        let take = try XCTUnwrap(recorder.sendLockedTake())
+        XCTAssertEqual(contents(take, recorder), ["part1;", "part2;"])
+        XCTAssertEqual(take.durationMs, 5000)
     }
 
     func testInterruptedHeldTakeIsKeptPausedAndLiftingTheFingerDoesNothing() async {

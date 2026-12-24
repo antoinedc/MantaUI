@@ -3,7 +3,8 @@
 import { blendedPrice } from "../../shared/blendedPrice.mjs";
 
 /**
- * PURE. The eight most expensive priced models that no plan's usage window covers.
+ * PURE. Eight rows of priced models that no plan's usage window covers, most expensive first. The providers take turns
+ * for the rows (each one's most expensive first), so one with many expensive models can't push the others off.
  * A credit account is billed per token, so its models are listed, marked as such,
  * even when it has a window (bought credits).
  * `models` are normalised provider models, `snapshots` the usage readers' latest
@@ -45,9 +46,20 @@ export function meteredRows({ models = [], snapshots = [], cacheShare = {} } = {
       role: credit.has(prov) ? "pay-per-token endpoint · credit account" : "pay-per-token endpoint",
       price: `$${bp.price.toFixed(2)} / Mtok blended`,
       _price: bp.price,
+      _prov: prov,
     });
   }
-  // Show the eight most expensive — otherwise which eight appear is arbitrary.
-  rows.sort((a, b) => b._price - a._price);
-  return rows.slice(0, 8).map(({ _price, ...rest }) => rest);
+  // Show the most expensive — otherwise which models appear is arbitrary. `_turn` is a row's rank within its provider.
+  const byPrice = (a, b) => b._price - a._price;
+  rows.sort(byPrice);
+  const taken = new Map();
+  for (const row of rows) {
+    row._turn = taken.get(row._prov) ?? 0;
+    taken.set(row._prov, row._turn + 1);
+  }
+  return rows
+    .sort((a, b) => a._turn - b._turn || byPrice(a, b))
+    .slice(0, 8)
+    .sort(byPrice)
+    .map(({ _price, _prov, _turn, ...rest }) => rest);
 }

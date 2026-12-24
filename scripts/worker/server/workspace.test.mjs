@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,4 +186,31 @@ test("nothing is run as a workspace's user while its processes may be alive: a n
   assert.ok(w.calls.includes("systemctl start manta-ws@a.service"));
   const renewed = await since(ENROL.replace("MARKER-CODE", "MARKER-CODE-2"));
   assert.ok(renewed.indexOf("pkill") >= 0 && renewed.indexOf("pgrep") < renewed.indexOf("runuser"), renewed.join(" "));
+});
+
+test("each workspace gets a temp folder of its own, gone with it", async (t) => {
+  const w = world(t);
+  await w.make("a");
+  await w.make("b");
+  for (const name of ["a", "b"]) assert.equal(statSync(join(w.paths.state, "tmp", name)).mode & 0o7777, 0o1777);
+  await w.call("remove a");
+  assert.deepEqual(readdirSync(join(w.paths.state, "tmp")), ["b"]);
+});
+
+// /dev/full answers every write with "no space left": the record can't be written, as on a full disk
+test("full disk: rest stops the processes and reports it; remove still removes", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("start a", ENROL);
+  const full = () => symlinkSync("/dev/full", join(w.paths.state, "workspaces/a.json.tmp"));
+  full();
+  w.calls.length = 0;
+  await assert.rejects(w.call("rest a --for-ms 9000"), { code: "ENOSPC" });
+  assert.ok(w.calls.some((c) => c.startsWith("pkill -TERM -u mw-a")));
+  rmSync(join(w.paths.state, "workspaces/a.json.tmp"), { force: true });
+  full();
+  assert.deepEqual(await w.call("remove a"), { name: "a", removed: true });
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(join(w.paths.state, "homes")), []);
+  assert.deepEqual(readdirSync(join(w.paths.state, "workspaces")), []);
 });
