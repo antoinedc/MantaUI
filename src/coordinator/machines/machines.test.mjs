@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -156,24 +156,40 @@ test("over the daily limit acquire refuses, counting what open machines may stil
   await w.acquire("b:1");
 });
 
-test("after a result with nothing left on it the machine is paused and Freestyle itself deletes it after 24 h", async () => {
+test("after a result with nothing left on it the machine is paused and Freestyle itself deletes it after 4 h", async () => {
   const w = world();
   await w.acquire();
   w.t += HOUR;
   const r = await w.m.pause("job-1:1", { keep: false, git: SAVED });
   const vm = w.vm();
   assert.equal(vm.state, "paused");
-  assert.deepEqual(vm.patches.at(-1), { autoDeleteSeconds: 86400, ttlSeconds: 3600 + 86400 + 6 * 3600 });
+  assert.deepEqual(vm.patches.at(-1), { autoDeleteSeconds: 4 * 3600, ttlSeconds: 3600 + 4 * 3600 + 6 * 3600 });
   assert.equal(r.note, null);
   assert.deepEqual(w.coreCalls.slice(-2).map((c) => c[0]), ["pause", "paused"]);
   w.runs["job-1:1"] = { live: false, git: SAVED };
-  w.t += 24 * HOUR - 1;
+  w.t += 4 * HOUR - 1;
   await w.m.sweep();
   assert.equal(w.f.vms.size, 1);
   w.t += 1;
   await w.m.sweep();
   assert.equal(w.f.vms.size, 0);
 });
+
+for (const [what, keep, git, left] of [["with nothing left on it is deleted after 4 h", false, SAVED, 0], ["with work left on it is kept", true, LEFT, 1]]) {
+  test(`a machine paused before the keep time became shorter, ${what}`, async () => {
+    const w = world();
+    await w.acquire();
+    await w.m.pause("job-1:1", { keep, git });
+    const old = w.saved();
+    old.machines["job-1:1"].deleteAt = w.t + 24 * HOUR;
+    writeFileSync(w.file, JSON.stringify(old));
+    w.boot();
+    w.runs["job-1:1"] = { live: false, git };
+    w.t += 4 * HOUR;
+    await w.m.sweep();
+    assert.equal(w.f.vms.size, left);
+  });
+}
 
 test("a paused machine stays paused: its worker and open connections are ended first (Freestyle wakes a machine on their traffic), and a resume starts the worker", async () => {
   const w = world();
@@ -259,10 +275,10 @@ test("a paused machine's disk and saved memory count against the daily limit", a
   await w.acquire("a:1");
   await w.m.pause("a:1", { keep: false, git: SAVED });
   const rec = w.saved().machines["a:1"];
-  assert.deepEqual([rec.billing.cpu, rec.billing.memoryGiB, rec.billing.storageGiB, rec.billing.maxRunSeconds], [0, 0, 80, 86400]);
-  w.t += 10 * HOUR; // $0.07 of storage
+  assert.deepEqual([rec.billing.cpu, rec.billing.memoryGiB, rec.billing.storageGiB, rec.billing.maxRunSeconds], [0, 0, 80, 4 * 3600]);
+  w.t += 3 * HOUR; // $0.02 of storage
   await w.m.remove("a:1");
-  assert.equal(w.saved().days["2026-12-23"].toFixed(4), "0.0688");
+  assert.equal(w.saved().days["2026-12-23"].toFixed(4), "0.0206");
 });
 
 test("revoked before every delete, gone after it", async () => {
@@ -345,7 +361,7 @@ test("a resume with no hello pauses the machine again and fails", async () => {
   await w.m.pause("job-1:1", { keep: false, git: SAVED });
   await assert.rejects(w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR }), /no machine within/);
   assert.equal(w.vm().state, "paused");
-  assert.equal(w.vm().patches.at(-1).autoDeleteSeconds, 86400);
+  assert.equal(w.vm().patches.at(-1).autoDeleteSeconds, 4 * 3600);
 });
 
 test("remove deletes at once (branch merged or dropped), and isGone says so", async () => {

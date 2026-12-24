@@ -6,7 +6,7 @@ import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { book, worstCase } from "./spend.mjs";
 
 const HOUR = 3600;
-const KEEP_SECONDS = { saved: 24 * HOUR, unsaved: 7 * 24 * HOUR };
+const KEEP_SECONDS = { saved: 4 * HOUR, unsaved: 7 * 24 * HOUR }; // every paused machine's disk is billed; a later follow-up gets a new one
 const RUN_MARGIN_SECONDS = 900;
 const UNKNOWN_RUN_GRACE_MS = 300000; // between acquire and the run's submission
 export const SWEEP_MS = 600000;
@@ -291,7 +291,8 @@ export function createMachines({
     const run = await lookup(rec.runKey);
     if (run?.live) return;
     if (rec.state === "paused") {
-      if (now() >= rec.deleteAt) return discard(rec);
+      const due = rec.keep ? rec.deleteAt : Math.min(rec.deleteAt, rec.billing.since + KEEP_SECONDS.saved * 1000); // one paused under a longer keep time too
+      if (now() >= due) return discard(rec);
       // the provider may start a paused machine again, and nobody is billed for that here: it is paused again, its terms unchanged
       return vm.state === "running" ? pauseRecord(rec, rec.keep, null, rec.deleteAt) : undefined;
     }
