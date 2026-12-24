@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,7 +54,7 @@ test("a project's snapshot is built on a throwaway machine with no login, from a
   assert.equal(spec.ttlSeconds, 3600);
   assert.equal(spec.tls, undefined);
   assert.equal(spec.snapshotId, "freestyle/ubuntu-lg");
-  assert.deepEqual(Object.keys(builder.files).map((p) => p.split("/").at(-1)).sort(), ["manta-worker.service", "project.bundle", "provision.sh", "release.tgz", "setup.sh"]);
+  assert.deepEqual(Object.keys(builder.files).map((p) => p.split("/").at(-1)).sort(), ["manta-worker.service", "project.bundle.00000", "provision.sh", "release.tgz", "setup.sh"]);
   assert.equal(builder.files["/root/manta-in/setup.sh"].toString(), "npm ci");
   assert.match(builder.execs.at(-1).command, /NODE_VERSION='\d+\.\d+\.\d+' BASE_REF='refs\/heads\/main' BRANCH='main' bash \/root\/manta-in\/provision\.sh/);
   assert.equal(w.f.vms.size, 0);
@@ -178,4 +179,34 @@ test("system.sh is uploaded exactly as written, and only when the recipe has one
   w.settings.projects.proj.system = system;
   await w.ensure();
   assert.equal(uploads[1]["/root/manta-in/system.sh"].toString(), system);
+});
+
+/** What the machine's `cat` makes of the parts. */
+const joined = (files) => Buffer.concat(Object.keys(files).filter((p) => p.includes("/project.bundle.")).sort().map((p) => files[p]));
+
+test("a big project goes to the machine in parts that make the same bundle again", async () => {
+  const w = world({ partBytes: 1000 });
+  commit(w.repo, { big: randomBytes(300_000).toString("hex") });
+  let builder;
+  w.f.hooks.exec = (id) => (builder = w.f.vms.get(id));
+  await w.ensure();
+  assert.ok(Object.keys(builder.files).filter((p) => p.includes("/project.bundle.")).length > 1);
+  assert.match(builder.execs.at(-2).command, /cat project\.bundle\.\*/);
+  const file = join(tmp(), "b.bundle");
+  writeFileSync(file, joined(builder.files));
+  assert.match(git(w.repo, "bundle", "list-heads", file).toString(), /refs\/heads\/main/);
+  git(w.repo, "bundle", "verify", "-q", file);
+});
+
+test("a part that can't be sent fails the build and leaves no machine", async () => {
+  const w = world({ partBytes: 1000 });
+  commit(w.repo, { big: randomBytes(300_000).toString("hex") });
+  const writeFile = w.f.client.writeFile;
+  w.f.client.writeFile = async (id, path, bytes) => {
+    if (path.endsWith("project.bundle.00001")) throw new Error("upload refused");
+    return writeFile(id, path, bytes);
+  };
+  await assert.rejects(w.ensure(), /upload refused/);
+  assert.equal(w.f.vms.size, 0);
+  assert.equal(w.s.ready("proj"), null);
 });
