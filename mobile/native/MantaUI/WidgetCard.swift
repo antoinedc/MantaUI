@@ -234,7 +234,7 @@ struct WidgetCardChrome<Body: View>: View {
 
 /// The reserved box: identical size for every state, so nothing reflows. The
 /// width caps at `--inline-max-w`; the height comes from the widget's declared
-/// width/height/aspectRatio (or a fixed default), never from rendered content.
+/// height/aspectRatio (or a default), never from rendered content.
 struct WidgetBox<Content: View>: View {
     let ref: WidgetRef
     @ViewBuilder var content: () -> Content
@@ -247,19 +247,16 @@ struct WidgetBox<Content: View>: View {
     }
 }
 
-/// Applies the declared-size height (or aspectRatio) to the box.
+/// Applies `WidgetMetrics.sizing` (a fixed height or a ratio) to the box.
 private struct WidgetBoxSizeModifier: ViewModifier {
     let ref: WidgetRef
 
     func body(content: Content) -> some View {
-        if let h = ref.height, h > 0 {
+        switch WidgetMetrics.sizing(ref: ref) {
+        case .height(let h):
             content.frame(height: h)
-        } else if let ratio = ref.aspectRatio, ratio > 0 {
+        case .aspectRatio(let ratio):
             content.aspectRatio(ratio, contentMode: .fit)
-        } else if let w = ref.width, w > 0 {
-            content.frame(height: w)
-        } else {
-            content.frame(height: WidgetMetrics.defaultHeight)
         }
     }
 }

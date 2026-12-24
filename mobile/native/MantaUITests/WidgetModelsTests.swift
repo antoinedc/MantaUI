@@ -106,8 +106,11 @@ final class WidgetMetricsTests: XCTestCase {
         XCTAssertEqual(WidgetMetrics.height(ref: ref(ratio: 2), availableWidth: 800, maxWidth: 520), 260)
     }
 
-    func testDeclaredWidthFallsBackToSquare() {
-        XCTAssertEqual(WidgetMetrics.height(ref: ref(width: 300), availableWidth: 320, maxWidth: 520), 300)
+    /// A width alone says nothing about height: the box is 16:9 of the card,
+    /// as on the desktop — never as tall as the declared width.
+    func testWidthWithoutHeightReservesSixteenByNineOfTheCard() {
+        XCTAssertEqual(WidgetMetrics.height(ref: ref(width: 1100), availableWidth: 320, maxWidth: 520), 180)
+        XCTAssertEqual(WidgetMetrics.height(ref: ref(width: 1100), availableWidth: 800, maxWidth: 520), 292.5)
     }
 
     func testNoDimensionsFallsBackToDefault() {

@@ -117,11 +117,30 @@ enum WidgetMetrics {
     /// dimensions (keeps a placeholder from collapsing to a hairline).
     static let defaultHeight: CGFloat = 120
 
+    /// The box shape for a widget that declares a width and nothing about its
+    /// height: the desktop's default (`resolveMediaAspect`). The declared width
+    /// is a desktop card width (up to ~1100), so it is never used as a height.
+    static let widthOnlyAspectRatio: CGFloat = 16.0 / 9.0
+
+    /// How the box gets its height: a fixed number of points, or a
+    /// width/height ratio of whatever width the card ends up with.
+    enum Sizing: Equatable {
+        case height(CGFloat)
+        case aspectRatio(CGFloat)
+    }
+
+    /// The one rule, shared by the card's view modifier and `height` below.
+    static func sizing(ref: WidgetRef) -> Sizing {
+        if let h = ref.height, h > 0 { return .height(h) }
+        if let ratio = ref.aspectRatio, ratio > 0 { return .aspectRatio(ratio) }
+        if let w = ref.width, w > 0 { return .aspectRatio(widthOnlyAspectRatio) }
+        return .height(defaultHeight)
+    }
+
     static func height(ref: WidgetRef, availableWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
-        let width = min(max(availableWidth, 0), maxWidth)
-        if let h = ref.height, h > 0 { return h }
-        if let ratio = ref.aspectRatio, ratio > 0 { return width / ratio }
-        if let w = ref.width, w > 0 { return w }
-        return defaultHeight
+        switch sizing(ref: ref) {
+        case .height(let h): return h
+        case .aspectRatio(let ratio): return min(max(availableWidth, 0), maxWidth) / ratio
+        }
     }
 }
