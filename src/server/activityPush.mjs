@@ -40,10 +40,10 @@ export function createActivityPush({ overview, path = statePath("activity-tokens
   fetchImpl = (...a) => globalThis.fetch(...a), gatewayBase = GATEWAY_BASE, identity = readBoxGatewayIdentity, sendTimeoutMs = SEND_TIMEOUT_MS,
   log = (line) => console.log(line), warn = console.warn }) {
   const stored = readJsonSync(path, []);
-  // `dirty`, `retryAt`: what this process knows about a card, never stored
+  // `dirty`, `retryAt`, `failing`: what this process knows about a card, never stored
   let cards = (Array.isArray(stored) ? stored : [])
     .filter((c) => typeof c?.activityId === "string" && isValidApnsToken(c.token) && Number.isFinite(c.startedAt))
-    .map((c) => ({ ...c, dirty: true, retryAt: 0 }));
+    .map((c) => ({ ...c, lastSentAt: Number.isFinite(c.lastSentAt) ? c.lastSentAt : 0, dirty: true, retryAt: 0 }));
   const sending = new Map(); // activityId → the send in flight (never two for one card)
   const mutex = createMutex();
   let timer = null;
@@ -190,6 +190,7 @@ export function createActivityPush({ overview, path = statePath("activity-tokens
       throw new Error(`the gateway didn't take it (status ${answer.status}${reason})`);
     }
     oldGatewayLogged = false;
+    card.failing = false;
     if (!cards.includes(card)) return; // ended or replaced while it was on the way
     card.lastSentAt = sentAt;
     if (card.token !== to) return persist(); // the new token hasn't had the state
@@ -202,7 +203,9 @@ export function createActivityPush({ overview, path = statePath("activity-tokens
     const id = card.activityId;
     const flight = deliver(card, what)
       .catch((e) => {
-        warn("[activity] couldn't update the lock screen card:", String(e?.message ?? e).replaceAll(card.token, "…"));
+        // tried every minute: only the first failure since the card last got through is logged
+        if (!card.failing) warn("[activity] couldn't update the lock screen card:", String(e?.message ?? e).replaceAll(card.token, "…"));
+        card.failing = true;
         card.retryAt = now() + RETRY_MS;
         card.dirty = true;
       })
