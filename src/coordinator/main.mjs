@@ -14,7 +14,7 @@ import { createEngineLogs } from "./workers/engineLogs.mjs";
 import { createBundles } from "./workers/bundles.mjs";
 import { createToolHost } from "./workers/tools.mjs";
 import { createRemoteHost } from "./sessions/remoteHost.mjs";
-import { createLinkServer } from "./link/serve.mjs";
+import { createLinkServer, forFolder } from "./link/serve.mjs";
 
 const log = (level, msg) => process.stderr.write(`${level} ${msg}\n`);
 const die = (e) => {
@@ -23,7 +23,7 @@ const die = (e) => {
 };
 
 export async function run(config) {
-  const { secret, api, toolToken, dbPath, logDir, tmpDir, accept, desired, kinds = ["freestyle-task"], limits } = config;
+  const { secret, api, toolToken, dbPath, logDir, tmpDir, accept, desired, kinds = ["freestyle-task", "local"], limits } = config;
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};
@@ -49,15 +49,16 @@ export async function run(config) {
     setTimer: (k, ms, fn) => (clearTimer(k), timers.set(k, setTimeout(() => (timers.delete(k), fn()), ms))),
     clearTimer,
     host: {
-      // a machine gets only the task it was made for
+      // a machine gets only the task it was made for; the worker beside the server, only runs in a folder there, and no other worker those
       pick: (workerId) => {
-        const { jobId } = store.getWorker(workerId) ?? {};
-        return store.liveRuns().filter((r) => r.run.status === "queued" && (!jobId || r.run.jobId === jobId)).map((r) => r.key);
+        const { jobId, link: state } = store.getWorker(workerId) ?? {};
+        const here = state?.kind === "local";
+        return store.liveRuns().filter((r) => r.run.status === "queued" && (!jobId || r.run.jobId === jobId) && forFolder(r.params) === here).map((r) => r.key);
       },
       callTool: (c) => tools.callTool(c),
       onResult: async (r) => {
         // the machines pause first: a kept machine's note goes with the result
-        const note = (await plugin.result?.(r))?.note;
+        const note = forFolder(store.getRun(r.key)?.params) ? null : (await plugin.result?.(r))?.note;
         await link.result(note ? { ...r, note } : r);
         const convId = store.getRun(r.key)?.convId;
         const ids = convId ? core.waitingMessages(convId) : [];
@@ -70,7 +71,7 @@ export async function run(config) {
       onPart: (part) => link.emit("conv", { kind: "part", convId: part.convId, messageId: part.messageId }),
       onChild: (child) => (link.emit("conv", { kind: "child", child }), sessions.child(child)),
       onAsk: (ask) => link.emit("question", { ask }),
-      onWorker: (name, workerId) => (plugin.worker?.(name, workerId), sessions.worker(name, workerId)),
+      onWorker: (name, workerId) => (store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.(name, workerId), sessions.worker(name, workerId)),
     },
   });
   const repoDir = (row) => row.params.workdir?.localPath;
