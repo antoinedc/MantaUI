@@ -897,6 +897,22 @@ test("removeApnsToken: removes a registered token", async () => {
   }
 });
 
+test("removeApnsToken: an old entry stored in upper case is one phone with its lower-case twin, and can be removed", async () => {
+  const store = makeApnsStorePath("remove-upper");
+  try {
+    writeFileSync(store, JSON.stringify([
+      { kind: "apns", token: "CAFE1111", registeredAt: 1 },
+      { kind: "apns", token: "CAFE2222", registeredAt: 1 },
+      { kind: "apns", token: "cafe2222", registeredAt: 2 },
+    ]));
+    assert.deepEqual((await _loadApnsTokensForTest(store)).map((t) => t.token), ["cafe1111", "cafe2222"]);
+    await removeApnsToken("cafe1111", { store });
+    assert.deepEqual((await _loadApnsTokensForTest(store)).map((t) => t.token), ["cafe2222"]);
+  } finally {
+    await rm(store, { force: true });
+  }
+});
+
 test("removeApnsToken: no-op on unknown token (returns count unchanged)", async () => {
   const store = makeApnsStorePath("remove-noop");
   try {
