@@ -25,6 +25,7 @@ test("A9.1 the statements use the index the spec built for them", (t) => {
   uses("liveRunOnItem", "item_run_item");
   uses("liveRuns", "item_run_live");
   uses("endedRunsWithCommits", "item_run_ended_at");
+  uses("earliestRunOfCommit", "item_run_code");
   uses("dispatchOfJob", "dispatch_job");
   uses("itemByDedupe", "item_dedupe");
   assert.ok(planOf(h, BACKFILL_SQL.jobLinks).some((step) => step.includes("item_link_ref")), "the job links are read through the new reverse index");

@@ -245,10 +245,12 @@ function timeLimited(fn, ms, label, { takesOptions = true } = {}) {
     });
 }
 
+const readLimitOf = (deps) => (Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS);
+
 /** `deps` with every opencode read on the settle path under the time limit (`deps.readLimitMs`, default 15 s). */
 function limitReads(deps) {
   if (deps[READS_LIMITED]) return deps;
-  const ms = Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS;
+  const ms = readLimitOf(deps);
   // (a copy made per call: the engine's own deps object is filled in after it is created, so a cached copy would miss later additions)
   const twin = { ...deps, [READS_LIMITED]: true };
   for (const name of LIMITED_READERS) {
@@ -260,7 +262,7 @@ function limitReads(deps) {
 /** `deps` whose git runner gives up after the read limit: for the reads a job's end makes (its head, its file count), never for a cleanup. */
 function limitGit(deps) {
   if (typeof deps.gitRun !== "function") return deps;
-  const ms = Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS;
+  const ms = readLimitOf(deps);
   const run = deps.gitRun;
   return { ...deps, gitRun: timeLimited((args, opts) => run(args, { timeoutMs: ms, ...(opts ?? {}) }), ms, "git", { takesOptions: false }) };
 }
@@ -2427,13 +2429,13 @@ async function lastAssistantText(messages) {
   return "";
 }
 
-// The final message's `Result:` line, through the box's secret scanner BEFORE it is cut. With no scanner, or one that can't run, there is
-// no line: the merge card then looks as it does without one.
+// The final message's `Result:` line, through the box's secret scanner BEFORE it is cut. With no scanner, or one that can't run or doesn't
+// answer in time, there is no line: the merge card then looks as it does without one.
 async function resultLineFor(job, text, deps) {
   const line = resultLineOf(text);
   if (!line) return undefined;
   try {
-    const safe = typeof deps.redactText === "function" ? await deps.redactText(line) : null;
+    const safe = typeof deps.redactText === "function" ? await timeLimited(deps.redactText, readLimitOf(deps), "the secret scan", { takesOptions: false })(line) : null;
     if (safe) return redactCommandSecrets(safe).slice(0, RESULT_LINE_MAX);
     console.warn(`[delegate] the Result line of ${job.id} is left out: no secret scanner could run`);
   } catch (e) {

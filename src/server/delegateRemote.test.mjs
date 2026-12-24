@@ -1209,6 +1209,15 @@ test("Result line: none written, or no secret scanner to run it through, stores 
   }
 });
 
+test("Result line: a secret scan that never answers leaves the line out and the task still ends", async () => {
+  const w = world();
+  w.deps.readLimitMs = 50;
+  w.deps.redactText = () => new Promise(() => {});
+  const job = await endedRecord(w, async () => report(w, await start(w), { resultText: "Result: visible" }));
+  assert.equal(job.status, "done");
+  assert.equal(job.resultLine, undefined);
+});
+
 test("Result line: a task on the box stores its own final message's", async () => {
   const w = world({ remote: undefined });
   w.deps.remote = undefined;

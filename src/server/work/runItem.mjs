@@ -34,7 +34,7 @@ export const SQL = Object.freeze({
   setOpen: "UPDATE item SET state_category='open' WHERE id=? AND state_category='active'",
   itemById: "SELECT * FROM item WHERE id=?",
   endedRunsWithCommits: "SELECT job_id, session_id, branch, code_version, directory, ended_at, agent, agent_name FROM item_run WHERE ended_at>=? AND branch IS NOT NULL AND code_version IS NOT NULL ORDER BY ended_at DESC LIMIT 200",
-  earliestRunOfCommit: "SELECT r.result_text AS text, r.item_id AS itemId, i.number AS number FROM item_run r LEFT JOIN item i ON i.id=r.item_id WHERE r.code_version=? AND r.project_slug=? AND r.ended_at IS NOT NULL ORDER BY r.ended_at, r.rowid LIMIT 1",
+  earliestRunOfCommit: "SELECT r.result_text AS text, r.item_id AS itemId, i.number AS number FROM item_run r INDEXED BY item_run_code LEFT JOIN item i ON i.id=r.item_id WHERE r.code_version=? AND r.project_slug=? AND r.status='done' ORDER BY r.ended_at, r.rowid LIMIT 1",
   metaOf: "SELECT value FROM work_meta WHERE key=?",
   setMeta: "INSERT OR REPLACE INTO work_meta(key,value,at) VALUES (?,?,?)",
 });
@@ -362,7 +362,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
   }
 
   /**
-   * The Result of a commit: the line of the EARLIEST ended run that left it (the one that wrote it, not a later reviewer), with its item.
+   * The Result of a commit: the line of the EARLIEST run that left it and ended well (the one that wrote it, not a later reviewer), with its item.
    * null when no run of the project left that commit, or that run wrote no line.
    */
   function resultOf(project, sha) {

@@ -45,6 +45,13 @@ test("no line on the earliest run, no run with the commit, or another project: n
   assert.equal(w.binder.resultOf(null, SHA), null);
 });
 
+test("a run that was cut off at the commit doesn't hide the line of the run that resumed it", async (t) => {
+  const w = runWorld(t);
+  const cut = await ended(w, { end: { status: "failed" } });
+  await ended(w, { job: { continues: cut.id }, end: { resultLine: "You can now export a report." } });
+  assert.equal(w.binder.resultOf(P, SHA)?.text, "You can now export a report.");
+});
+
 test("a line longer than 300 characters is stored cut to 300; a failed run stores none", async (t) => {
   const w = runWorld(t);
   await ended(w, { end: { resultLine: "x".repeat(400) } });
