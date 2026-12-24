@@ -24,7 +24,9 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
   const abandoned = (key) => Boolean(key && pluginOf().abandoned?.(key));
   function emit(type, body) {
     if (!stream || abandoned(body.key)) return false;
-    stream.write(`${JSON.stringify({ seq: ++seq, type, ...body })}\n`);
+    // readline, which reads this on the other end, also ends a line at U+2028 and U+2029; JSON leaves both as they are
+    const line = JSON.stringify({ seq: ++seq, type, ...body }).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
+    stream.write(`${line}\n`);
     return true;
   }
   function resend() {

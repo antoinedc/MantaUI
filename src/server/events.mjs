@@ -130,10 +130,11 @@ export function handleEventsRequest(bus, req, res) {
   // downstream stream now rather than waiting for the first buffered chunk.
   res.flushHeaders?.();
   const off = bus.subscribe((evt) => {
+    if (res.writableEnded) return; // ended by the drain of a restart, `close` still to come: a write now would end the process before its flush
     if (filter && !filter.accepts(evt)) return;
     res.write(`data: ${JSON.stringify(evt)}\n\n`);
   });
-  const ka = setInterval(() => res.write(": keep-alive\n\n"), 15000);
+  const ka = setInterval(() => res.writableEnded || res.write(": keep-alive\n\n"), 15000);
   ka.unref(); // Don't keep the Node process alive for keep-alive pings alone
   req.on("close", () => { clearInterval(ka); off(); });
 }
