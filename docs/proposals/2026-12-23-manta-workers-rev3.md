@@ -67,7 +67,7 @@ Bold = the user may want to reverse it in the morning.
 | 9 | The model login is limited to `POST /v1/messages` | It is the one path a turn needs |
 | 10 | The server and worker cores are part of the frozen package | The order "store, send, act" is where crashes lose work; it should exist once. Writing it found four defects in the Wave 0 contract that no scenario had shown |
 | 11 | Machines have their own limit (3 in M1), beside the box's ten slots | That is the added capacity |
-| 12 | A launch that can't get a machine in 20 s runs on the box | The user never waits on Freestyle |
+| 12 | A launch that can't get a machine in 45 s (first 20 s; three of the first starts just missed it) runs on the box | The user never waits on Freestyle |
 | 13 | `freestyle` SDK 0.2.26 as a server dependency, pinned | 3 small dependencies; hand-writing its command streaming is worse |
 
 ## 6. Migration, brought up to date (M4)
