@@ -95,7 +95,6 @@ import { createOptimizerSummary } from "./optimizer/summary.mjs";
 import { createOptimizerSeries } from "./optimizer/series.mjs";
 import { createOptimizerPrices, PRICES_PATH } from "./optimizer/prices.mjs";
 import { readJsonSync } from "./jsonStore.mjs";
-import { shipCtxEvent } from "./optimizer/telemetry.mjs";
 import { allModels as catalogAllModels, lookupModel as catalogLookupModel, matchModel as catalogMatchModel } from "./modelCatalog.mjs";
 import { createModelsTable } from "./modelsTable.mjs";
 import { createModelsUnidentified } from "./modelsUnidentified.mjs";
@@ -2091,33 +2090,6 @@ export function buildHandlers({
         // pure formatter (BET-1301) prints the decision's inputs — the real
         // conversation size and what the turn needed — alongside its outputs.
         console.log(describeDecision(decision, { surface, agent }));
-        // Optimizer P2.5 (BET-1347): context telemetry for a routing decision
-        // under pressure — counts/knobs only (lambda, deficit, ecoLevel,
-        // switched), NEVER content. Emitted only when pressure is actually
-        // applied (an eco tier above 0, or the winner's provider carrying a
-        // shadow price), so the stream stays decision-shaped and quiet when
-        // nothing is constrained. `rewarmSkipped` is a RENDERER-side decision
-        // (shouldSwitch's rewarm hysteresis), not visible here — it is omitted
-        // rather than fabricated.
-        {
-          let winnerProvider = null;
-          if (decision?.model === catalogIncumbent) winnerProvider = incumbent?.providerID ?? null;
-          else winnerProvider = decision?.model?.providerID ?? null;
-          const pressure = winnerProvider ? effServices?.pressure?.[winnerProvider] : null;
-          const underPressure = (effServices?.ecoLevel ?? 0) > 0 || !!pressure;
-          if (underPressure) {
-            shipCtxEvent({
-              kind: "routing",
-              switched: decision?.changed === true ? 1 : 0,
-              lambda: pressure?.lambda ?? null,
-              deficit: pressure?.deficit ?? null,
-              ecoLevel: effServices?.ecoLevel ?? 0,
-              routing: winnerProvider ?? null,
-              surface,
-              agent,
-            });
-          }
-        }
         // BET-1535 (S3): a no-healthy-endpoint verdict is the router saying it
         // knows every candidate is dead. The response carries the typed
         // verdict with NO model — never a substitution of the (possibly

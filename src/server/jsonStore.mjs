@@ -143,7 +143,8 @@ async function sweepStaleTempFiles(dir, matches, { olderThanMs = 10 * 60_000, no
     const file = join(dir, name);
     try {
       const st = await stat(file);
-      if (!st.isFile() || now() - st.mtimeMs < olderThanMs) continue;
+      // Whole ms, like `now`: a file written this very ms would otherwise look like it comes from the future.
+      if (!st.isFile() || now() - Math.floor(st.mtimeMs) < olderThanMs) continue;
       await unlink(file);
       removed++;
     } catch (e) {

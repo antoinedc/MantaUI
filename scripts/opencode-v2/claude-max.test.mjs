@@ -1165,6 +1165,45 @@ describe("exchange (request + response hooks)", () => {
     assert.equal(await bad("a"), null);
   });
 
+  describe("login proxy (a workspace on the user's own server)", () => {
+    const PROXY = "http://127.0.0.1:8790";
+    const env = { ANTHROPIC_CLI_VERSION: "2.1.300", MANTA_CLAUDE_LOGIN_PROXY: PROXY };
+
+    test("the signed call, and every resend of it, goes to the proxy; usage is read from its answer", async () => {
+      const resent = [];
+      const results = [];
+      const sse = 'data: {"type":"message_start","message":{"usage":{"input_tokens":7,"cache_read_input_tokens":3,"cache_creation_input_tokens":2}}}\n\ndata: {"type":"message_stop"}\n\n';
+      const ex = make(fakeResolver(), async (r) => (resent.push(r), new Response(sse, { headers: { "content-type": "text/event-stream" } })), {
+        env,
+        fingerprint: () => "f1",
+        fingerprintResult: (id, r) => results.push([id, r]),
+      });
+      const event = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request.url, `${PROXY}/v1/messages?beta=true`);
+      assert.equal(bearerOf(event.request), "Bearer LIVE-TOKEN");
+      const res = { request: event.request, response: new Response("busy", { status: 529, headers: { "retry-after": "1" } }) };
+      await ex.onResponse(res);
+      assert.equal(resent.length, 1);
+      assert.equal(resent[0].url, `${PROXY}/v1/messages?beta=true`);
+      assert.equal(res.response.status, 200);
+      await res.response.text();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(results.length, 1);
+      assert.deepEqual([results[0][0], results[0][1].read, results[0][1].write], ["f1", 3, 2]);
+    });
+
+    test("off without the variable, and only a port on 127.0.0.1 is accepted", () => {
+      assert.equal(exchange.loginProxyOrigin({}), null);
+      assert.equal(exchange.matchTarget(`${PROXY}/v1/messages`, "POST"), null);
+      assert.equal(exchange.matchTarget(`${PROXY}/v1/messages`, "POST", PROXY), "claude");
+      assert.equal(exchange.matchTarget("http://127.0.0.1:9999/v1/messages", "POST", PROXY), null);
+      for (const bad of ["https://evil.example", "http://10.0.0.1:80", "http://localhost:8790", "http://127.0.0.1:8790/x"]) {
+        assert.throws(() => exchange.loginProxyOrigin({ MANTA_CLAUDE_LOGIN_PROXY: bad }), /must be http:\/\/127\.0\.0\.1/);
+      }
+    });
+  });
+
   test("matchTarget", () => {
     assert.equal(exchange.matchTarget("https://api.anthropic.com/v1/messages", "POST"), "claude");
     assert.equal(exchange.matchTarget("https://chatgpt.com/backend-api/codex/responses", "POST"), "codex");

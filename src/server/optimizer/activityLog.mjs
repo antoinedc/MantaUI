@@ -10,8 +10,7 @@
 // Damage discipline: `evidence` is a FLAT object of counts and measurements
 // ONLY — numbers and short strings that name a metric, never conversation
 // content, never file paths, never session titles. This is the "counts only,
-// never content" boundary for the on-box log; the shipped telemetry
-// (telemetry.mjs) enforces the same boundary for what leaves the box.
+// never content" boundary for the on-box log.
 //
 // Concurrency: several subsystems append (the tuner, the compaction scheduler,
 // the eco/regime recorder). Appends serialize through a shared `createMutex`

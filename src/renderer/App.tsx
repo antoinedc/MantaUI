@@ -1445,8 +1445,8 @@ function Shell() {
     const off = window.api.onDesktopNotify((payload) => {
       // Diagnostic log (BET-211): record every directive we receive along
       // with the live Notification.permission value, so the next "no
-      // notification" report is a one-Axiom-query lookup by `source=desktop`
-      // tag rather than guess-and-check. Mirrors BET-207/210 observability.
+      // notification" report can be checked against the console rather than
+      // guessed at. Mirrors BET-207/210 observability.
       console.log(
         "[desktop-notify] received",
         payload.tag,

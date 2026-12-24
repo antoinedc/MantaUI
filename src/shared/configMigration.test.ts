@@ -56,11 +56,11 @@ describe("migrateLegacyCapConfig", () => {
     const r = migrateLegacyCapConfig({
       capExecutorEnabled: true,
       autoRenameSessions: true,
-      shareAnalytics: false,
+      chatAutoAllow: false,
     });
     expect(r.pluginsEnabled).toBe(true);
     expect(r.autoRenameSessions).toBe(true);
-    expect(r.shareAnalytics).toBe(false);
+    expect(r.chatAutoAllow).toBe(false);
     expect("capExecutorEnabled" in r).toBe(false);
   });
 

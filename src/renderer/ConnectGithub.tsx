@@ -30,7 +30,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "./Button";
 import { Callout } from "./Callout";
 import { DeviceCodeSteps } from "./DeviceFlow";
-import { ship } from "./log";
 import type { ForgeDeviceGrant } from "../shared/types";
 
 // The panel title row (.mhead where it is REAL — [S5] [S6] [E2] [E3]). Moved
@@ -176,9 +175,8 @@ export function ConnectGithubPanel({
       let res;
       try {
         res = await window.api.forgeDevicePoll({ grantId: grant.grantId });
-      } catch (e) {
-        // No silent catch — log it and count it toward the error budget.
-        ship("warn", "github device poll failed", { error: String(e) });
+      } catch {
+        // No silent catch — it counts toward the error budget, which ends in a visible failure.
         consecutiveErrors++;
         inFlight = false;
         if (cancelled) return;
