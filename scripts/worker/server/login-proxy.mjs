@@ -4,6 +4,7 @@
 //
 //   <run>/<workspace>.json   { placeholder, token }, written by `manta-workspace login`, read on every call (a renewal is a new file)
 import { createHash, timingSafeEqual } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
@@ -87,7 +88,8 @@ export function createLoginProxy({ dir, upstream = UPSTREAM, log = console.log }
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// (the service names it through the `current` link, and a module knows itself by its real path)
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const server = createLoginProxy({ dir: "/run/manta-login", upstream: process.env.MANTA_LOGIN_UPSTREAM || UPSTREAM });
   // the socket systemd opened for us
   if (process.env.LISTEN_FDS !== "1") throw new Error("login-proxy is started by manta-login.socket");

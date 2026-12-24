@@ -299,8 +299,9 @@ async function main() {
   check("usage reaches the box", usageFrames.length > 0, JSON.stringify(usageFrames[0])?.slice(0, 300));
   const engineLog = readFileSync(`${STATE}/homes/a/.manta-worker/default/engine.log`, "utf8");
   check("the add-on signed calls to the proxy (its own log)", /\[manta-claude-max\] signed/.test(engineLog), engineLog.split("\n").find((l) => l.includes("[manta-claude-max] signed"))?.slice(0, 250));
-  const fp = engineLog.split("\n").filter((l) => /fingerprint|"read":2200/.test(l));
-  check("the add-on recognised the proxy's answers (cache usage read from them)", fp.some((l) => l.includes("2200")), fp.find((l) => l.includes("2200"))?.slice(0, 300) ?? fp.slice(-2).join(" | "));
+  // the add-on's one line per request (lib/fingerprint.ts): what it read from the answer that came through the proxy
+  const fp = readFileSync(`${STATE}/homes/a/.manta/prompt-fingerprints.jsonl`, "utf8").split("\n").filter((l) => l.includes("2200"));
+  check("the add-on recognised the proxy's answers (cache usage read from them)", fp.length > 0, fp[0]?.slice(0, 400));
 
   console.log("## walls (from the agent's own shell in workspace a, with b running)");
   const out = String(main.find((r) => r.toolResult)?.toolResult ? JSON.stringify(main.find((r) => r.toolResult).toolResult.content) : "");

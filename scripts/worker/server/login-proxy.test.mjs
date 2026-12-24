@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createLoginProxy, upstreamUrl } from "./login-proxy.mjs";
 
 const listen = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${server.address().port}`)));
@@ -82,4 +85,19 @@ test("the login only ever goes to Anthropic (or a stand-in on this machine)", ()
   assert.equal(upstreamUrl().origin, "https://api.anthropic.com");
   assert.throws(() => upstreamUrl("https://example.com"));
   assert.throws(() => upstreamUrl("http://api.anthropic.com"));
+});
+
+test("started as the service starts it (through the `current` link, on the socket systemd holds), it serves", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-proxy-link-"));
+  symlinkSync(fileURLToPath(new URL(".", import.meta.url)), join(dir, "current"));
+  const socket = net.createServer();
+  const url = await listen(socket);
+  const child = spawn(process.execPath, [join(dir, "current", "login-proxy.mjs")], { env: { LISTEN_FDS: "1" }, stdio: ["ignore", "inherit", "inherit", socket._handle] });
+  socket.close();
+  t.after(() => {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const res = await fetch(`${url}/x`, { method: "POST", signal: AbortSignal.timeout(10_000) });
+  assert.equal(res.status, 404);
 });
