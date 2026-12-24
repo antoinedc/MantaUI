@@ -1332,9 +1332,9 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
 }
 
 const isPlanName = (name) => name === "plan" || name === "manta-plan";
-/** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 /** How far up its parent sessions a subagent's task is looked for. */
 const SUBAGENT_DEPTH = 5;
+/** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 const LEAD_PRINCIPALS = new Set(["build", "plan", "manta-plan"]);
 const TRACKER_NOT_WANTED = "This work isn't wanted any more";
 /** The background budget's work type for a task the tracker starts; the launch AND the Fleet pause banner ask with it, so they can't disagree. */
