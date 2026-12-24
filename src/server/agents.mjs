@@ -3438,7 +3438,8 @@ export function createAgentsEngine({
 
   /** The id of the project a stored task belongs to: its record's own, else the project owning the folder it ran in (null: unknown). */
   async function storedProjectId(stored) {
-    if (typeof stored?.project?.slug === "string" && stored.project.slug) return stored.project.slug;
+    const recorded = stored?.projectKey || stored?.project?.slug;
+    if (typeof recorded === "string" && recorded) return recorded;
     try {
       return (await registry?.identify?.(stored?.parentDirectory))?.slug ?? null;
     } catch {
@@ -9720,7 +9721,8 @@ export function createAgentsEngine({
       return { refused: `Your task${late.number != null ? ` for #${late.number}` : ""} has ended; you can still close your step with tracker_label`, check: "task-ended" };
     }
     if (job) {
-      const project = job.project?.slug ?? (await trackerProjectOf(job.executionDirectory ?? job.parentDirectory));
+      // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
+      const project = await storedProjectId(job);
       return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id } };
     }
     let rs;
