@@ -632,7 +632,7 @@ export function registerBoxReadCoreTools(register, deps = {}) {
       } catch (e) {
         return { ok: false, error: `search failed: ${e?.message ?? e}` };
       }
-      return { ok: true, data: { query: q, supported: !!res?.supported, hits: res?.hits ?? [] } };
+      return { ok: true, data: { query: q, supported: !!res?.supported, hits: res?.hits ?? [], ...(res?.truncated ? { truncated: true } : {}) } };
     },
   });
 

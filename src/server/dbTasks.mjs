@@ -17,6 +17,8 @@
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
+import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
+import { mapProjects } from "../coordinator/store/readers.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -100,6 +102,54 @@ export function scanWindows(db, o) {
 /** A caller's one read-only statement, as is (contextProjects). */
 function allRows(db, { sql, params = [] }) {
   return db.prepare(sql).all(...params);
+}
+
+/** One page of the agents' session list (contextProjects): the caller's statement, newest update first, cut at `limit`. */
+function historySessions(db, { sql, params = [], limit }) {
+  return { rows: db.prepare(sql).all(...params, limit) };
+}
+
+/**
+ * The rows around one message, for contextAround: its session, the message, the asked part, and the neighbours with their parts, oldest
+ * first. A message's parts are cut at `partsPerMessage`; around an asked part they are centred on it. `capped`: some were left out.
+ */
+function messagesAround(db, { columns, sessionId, messageId, partId, before, after, maxNeighbors, partsPerMessage }) {
+  const found = { session: db.prepare(`SELECT ${columns} FROM session_v2 WHERE id = ?`).get(sessionId) ?? null, anchor: null, anchorPart: null, messages: [] };
+  if (!found.session) return found;
+  const messageSql = `SELECT id, time_created, time_updated, role FROM ${MESSAGE_SQL}`;
+  const anchor = db.prepare(`${messageSql} WHERE id = ? AND session_id = ?`).get(messageId, sessionId);
+  if (!anchor) return found;
+  found.anchor = anchor;
+  const partSql = `SELECT id, time_created, data FROM ${PART_SQL}`;
+  if (partId != null) {
+    found.anchorPart = db.prepare(`${partSql} WHERE message_id = ? AND id = ? AND session_id = ?`).get(messageId, partId, sessionId) ?? null;
+    if (!found.anchorPart) return found;
+  }
+  const beside = (sql, row, op, order, ...rest) =>
+    db
+      .prepare(`${sql} AND ((time_created ${op} ?) OR (time_created = ? AND id ${op} ?)) ORDER BY time_created ${order}, id ${order} LIMIT ?`)
+      .all(...rest.slice(0, -1), row.time_created ?? 0, row.time_created ?? 0, row.id, rest.at(-1));
+  const older = before > 0 ? beside(`${messageSql} WHERE session_id = ?`, anchor, "<", "DESC", sessionId, before) : [];
+  const newerCount = Math.min(after, maxNeighbors - older.length);
+  const newer = newerCount > 0 ? beside(`${messageSql} WHERE session_id = ?`, anchor, ">", "ASC", sessionId, newerCount) : [];
+
+  // around the asked part: this many on each side of it
+  const side = Math.floor((partsPerMessage - 1) / 2);
+  const partsOf = (row) => {
+    const at = row === anchor ? found.anchorPart : null;
+    if (at) {
+      const earlier = beside(`${partSql} WHERE message_id = ?`, at, "<", "DESC", row.id, side + 1);
+      const later = beside(`${partSql} WHERE message_id = ?`, at, ">", "ASC", row.id, side + 1);
+      const parts = [...earlier.slice(0, side).reverse(), at, ...later.slice(0, side)];
+      // a centred window may leave parts outside it (60 parts, window 49): one bounded count says so
+      const capped = earlier.length > side || later.length > side || db.prepare(`SELECT count(*) AS n FROM ${PART_SQL} WHERE message_id = ?`).get(row.id).n > parts.length;
+      return { row, parts, capped };
+    }
+    const parts = db.prepare(`${partSql} WHERE message_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`).all(row.id, partsPerMessage + 1);
+    return { row, parts: parts.slice(0, partsPerMessage), capped: parts.length > partsPerMessage };
+  };
+  found.messages = [...older.reverse(), anchor, ...newer].map(partsOf);
+  return found;
 }
 
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
@@ -457,4 +507,96 @@ function sessionPaused(db, { sessionId }) {
   return { paused: false };
 }
 
-export const TASKS = { allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
+// ---------------------------------------------------------------------------
+// The same task over both histories: the coordinator's store (tasks on machines) and OpenCode's database.
+// ---------------------------------------------------------------------------
+
+/** The least a side gets when the other has used up the budget: it must read something, or a paged search would never move on. */
+const MIN_SIDE_MS = 1_000;
+
+/** Newest first by (`time`, `id`), one row per id. */
+function mergeRows(sides, time, id) {
+  const all = sides.flatMap((s) => s?.rows ?? []).sort((a, b) => b[time] - a[time] || (a[id] < b[id] ? 1 : a[id] > b[id] ? -1 : 0));
+  const seen = new Set();
+  return all.filter((r) => !seen.has(r[id]) && seen.add(r[id]));
+}
+
+/**
+ * One page of two paged reads. `reach(side)` is the oldest (t, i) an unfinished side covered: older rows of the other side are dropped,
+ * or the next page (which starts below the last row of this one) would skip what this side had not read yet. `after`: where to go on.
+ */
+function mergePage(sides, { time, id, limit, reach }) {
+  let after = null;
+  for (const s of sides) {
+    const r = s && reach(s);
+    if (r && (!after || r.t > after.t || (r.t === after.t && r.i > after.i))) after = r;
+  }
+  let rows = mergeRows(sides, time, id);
+  if (after) rows = rows.filter((r) => r[time] > after.t || (r[time] === after.t && r[id] >= after.i));
+  return { rows: rows.slice(0, limit), after };
+}
+
+const MERGES = {
+  sessionSearch(store, engine, { limit = 800 }) {
+    const sides = [store, engine];
+    return { rows: mergeRows(sides, "time_created", "part_id").slice(0, limit), complete: sides.every((s) => s?.complete) };
+  },
+  windowedRows(store, engine, { limit = 800 }) {
+    const reach = (s) => {
+      if (s.complete) return null;
+      const last = s.rows.at(-1);
+      // stopped at its row limit: its last row; out of time: everything newer than where it would resume
+      return s.limited ? { t: last.time_created, i: last.part_id } : { t: s.resumeAt + 1, i: "" };
+    };
+    const page = mergePage([store, engine], { time: "time_created", id: "part_id", limit, reach });
+    return { ...page, complete: !page.after, limited: page.rows.length >= limit };
+  },
+  historySessions(store, engine, { limit }, db) {
+    const reach = (s) => (s.rows.length >= limit ? { t: s.rows.at(-1).time_updated, i: s.rows.at(-1).id } : null);
+    // a session OpenCode also has is listed once, at OpenCode's place: at two places it would come back on a later page
+    const theirs = db && db.prepare("SELECT 1 FROM session_v2 WHERE id = ?");
+    const own = store && theirs ? { rows: store.rows.filter((r) => !theirs.get(r.id)), full: reach(store) } : store;
+    return mergePage([own, engine], { time: "time_updated", id: "id", limit, reach: (s) => (s.full !== undefined ? s.full : reach(s)) });
+  },
+  messagesAround(store, engine) {
+    const rank = (s) => (!s ? -1 : s.messages.length ? 3 : s.anchor ? 2 : s.session ? 1 : 0);
+    return { ...(rank(store) > rank(engine) ? store : engine ?? store) };
+  },
+};
+
+/**
+ * `task` on the coordinator's store first, on at most half of `budgetMs`, then on OpenCode's database with the time left, merged: OpenCode
+ * gets at least half even when the store runs past its share. `engine` and `store` open the two handles. One that can't be read is named
+ * in `unreadable` and the other still answers; neither: the error is thrown.
+ */
+export function runOverFiles(task, args, { engine, store }) {
+  const startedAt = Date.now();
+  const unreadable = new Set();
+  let failure = null;
+  const attempt = (name, fn) => {
+    try {
+      return fn();
+    } catch (e) {
+      console.warn(`[dbTasks] ${task}: the ${name} history can't be read:`, e?.message ?? e);
+      failure ??= e;
+      unreadable.add(name);
+      return null;
+    }
+  };
+  const engineDb = attempt("opencode", engine);
+  const storeDb = attempt("coordinator", store);
+  try {
+    if (storeDb && engineDb) attempt("opencode", () => mapProjects(storeDb, engineDb));
+    const half = args.budgetMs === undefined ? undefined : Math.ceil(args.budgetMs / 2);
+    const share = half === undefined || !engineDb ? args : { ...args, budgetMs: half };
+    const fromStore = storeDb && attempt("coordinator", () => TASKS[task](storeDb, share));
+    const left = half === undefined ? args : { ...args, budgetMs: Math.max(MIN_SIDE_MS, half, args.budgetMs - (Date.now() - startedAt)) };
+    const fromEngine = engineDb && attempt("opencode", () => TASKS[task](engineDb, left));
+    if (!fromStore && !fromEngine) throw failure;
+    return { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };
+  } finally {
+    storeDb?.close();
+  }
+}
+
+export const TASKS = { historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
