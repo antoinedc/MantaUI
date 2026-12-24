@@ -44,6 +44,8 @@ function engine(dbPath, { importStatus = null, answerAfterImport = 200, alter = 
       if (importStatus) return new Response("refused", { status: importStatus });
       const there = sql((db) => db.prepare("SELECT 1 FROM session_v2 WHERE id = ?").get(info.id));
       if (there) return new Response("exists", { status: 409 });
+      // as OpenCode: a child can't be imported before its parent
+      if (info.parentID && !sql((db) => db.prepare("SELECT 1 FROM session_v2 WHERE id = ?").get(info.parentID))) return new Response("no parent", { status: 404 });
       sql((db) => {
         db.prepare("INSERT INTO session_v2 (id, parent_id, directory, title, time_created, time_updated) VALUES (?,?,?,?,?,?)").run(info.id, info.parentID ?? null, info.location.directory, info.title, info.time.created, info.time.updated);
         const add = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)");
