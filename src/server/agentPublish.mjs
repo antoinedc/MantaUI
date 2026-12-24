@@ -10,6 +10,7 @@
 //   - the push is a fast-forward and there is something new;
 //   - never a force, a tag or a deletion;
 //   - never a change to CI configuration (CI_PATHS): CI runs a pushed branch's own workflow files with the repository's secrets (#113);
+//   - never a secret in any commit it would send, deleted later or not (pushSecretScan.mjs, #521);
 //   - the pull request it opens is a DRAFT, and only when the job may open pull requests.
 // Fetch is the other half: Manta fetches the remote into the copy with the owner's credentials; the agent then fetches from the copy's
 // path, which needs no credential.
@@ -25,7 +26,7 @@
 //         machineBranch?(sessionID) → the branch of the session's task when it runs on a machine, else null,
 //         jobAllowsPr(sessionID) → boolean (default: yes), allowLocalRemotes? (tests only: a remote that is a folder),
 //         forge { findOpenPullRequest(target, head), createPullRequest(target, input) } (repo-addressed, forge/index.mjs),
-//         realpath?, now?, log?
+//         scanner? (knowledge/secretScan.mjs), realpath?, now?, log?
 // Every outcome is `{ ok: true, … }` or `{ ok: false, error, message }`; a refusal never throws.
 
 import { createHash } from "node:crypto";
@@ -34,6 +35,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
 import { normalizeRemote } from "./knowledge/identity.mjs";
+import { createSecretScanner } from "./knowledge/secretScan.mjs";
+import { findSecretsInNewCommits, SecretCheckError } from "./pushSecretScan.mjs";
 
 const NET_TIMEOUT_MS = 120_000;
 const NET_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: "0" });
@@ -60,6 +63,8 @@ const MESSAGES = Object.freeze({
   repository_changed: "This folder's git repository is not the project's own repository. Manta won't publish from it; the owner decides.",
   ci_config_changed: (_b, paths) => `Manta won't publish changes to CI configuration (${paths}): CI runs a pushed branch's own configuration with the repository's secrets. Undo those changes to publish the rest, and tell the user which CI change you need; they push it themselves.`,
   ci_check_failed: (_b, detail) => `Manta couldn't check the branch for CI configuration changes, so it didn't push: ${detail}`,
+  secret_found: (b, list) => `Manta didn't push ${b}: it found what looks like a secret in commits it would have sent (${list}). Deleting it in a later commit isn't enough: every commit is pushed. Don't push it another way and don't repeat the value; tell the user the commit and file, and they decide what to do.`,
+  secret_check_failed: (_b, detail) => `Manta couldn't check the new commits for secrets, so it didn't push: ${detail}`,
   push_failed: (_b, detail) => `The push failed: ${detail}`,
   pr_failed: (b, detail) => `Pushed ${b}, but the draft pull request couldn't be opened: ${detail}`,
   fetch_failed: (_b, detail) => `Manta couldn't fetch the remote: ${detail}`,
@@ -115,7 +120,7 @@ export async function ensureBareCopy(git, { copiesDir, copy, commonDir, remoteUr
 /** Every call that reaches a remote switches git's file transport off (see NET_CONFIG). */
 export const REMOTE_CALL_CONFIG = NET_CONFIG;
 
-export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, projectDirectory = async () => null, machineBranch = async () => null, jobAllowsPr = async () => true, allowLocalRemotes = false, forge, realpath = fsRealpath, now = Date.now, log = console.warn } = {}) {
+export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, projectDirectory = async () => null, machineBranch = async () => null, jobAllowsPr = async () => true, allowLocalRemotes = false, forge, scanner = createSecretScanner(), realpath = fsRealpath, now = Date.now, log = console.warn } = {}) {
   if (!git || !copiesDir || !store || !sessionDirectory || !forge) throw new Error("createAgentPublisher: git, copiesDir, store, sessionDirectory and forge are required");
   const locks = new Map();
   const serial = (key, fn) => {
@@ -213,18 +218,20 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   // a call into the remote (never into the agent's repository): `git --git-dir <copy> -c protocol.file.allow=never <args>`
   const gitRemote = (ctx, args) => gitCopy(ctx, [...(allowLocalRemotes ? [] : NET_CONFIG), ...args], net);
 
-  /** `{ defaultBranch, remoteSha }` as the remote says now (one ls-remote), or throws. */
+  /** `{ defaultBranch, remoteSha, heads }` (heads: every branch's commit) as the remote says now (one ls-remote), or throws. */
   async function remoteFacts(ctx, branch) {
-    const text = await gitRemote(ctx, ["ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`]);
+    const text = await gitRemote(ctx, ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*"]);
     let defaultBranch = null;
     let remoteSha = null;
+    const heads = [];
     for (const line of text.split("\n")) {
       const sym = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/.exec(line);
       if (sym) defaultBranch = sym[1];
       const ref = /^([0-9a-f]{40,64})\s+refs\/heads\/(\S+)$/.exec(line);
+      if (ref) heads.push(ref[1]);
       if (ref && ref[2] === branch) remoteSha = ref[1];
     }
-    return { defaultBranch, remoteSha };
+    return { defaultBranch, remoteSha, heads };
   }
 
   async function publishLocked({ sessionID, title, body }) {
@@ -253,7 +260,7 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
     } catch (e) {
       return { result: fail("fetch_failed", branch, lastLines(e)), branch };
     }
-    const { defaultBranch, remoteSha } = facts;
+    const { defaultBranch, remoteSha, heads } = facts;
     if (!defaultBranch) return { result: fail("no_remote", branch), branch };
     if (branch === defaultBranch) return { result: fail("default_branch", branch), branch };
     const state = (await store.read()) ?? emptyState();
@@ -289,10 +296,25 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
     } catch (e) {
       return { result: fail("ci_check_failed", branch, lastLines(e)), branch };
     }
+    const dropAgentRef = () => gitCopy(ctx, ["update-ref", "-d", agentRef]).catch((e) => log("[agent-publish] couldn't drop the temporary ref:", e?.message ?? e));
     if (ciPaths.length) {
       const listed = ciPaths.length > CI_PATHS_LISTED ? [...ciPaths.slice(0, CI_PATHS_LISTED), `…and ${ciPaths.length - CI_PATHS_LISTED} more`] : ciPaths;
-      await gitCopy(ctx, ["update-ref", "-d", agentRef]).catch((e) => log("[agent-publish] couldn't drop the temporary ref:", e?.message ?? e));
+      await dropAgentRef();
       return { result: { ...fail("ci_config_changed", branch, listed.join(", ")), paths: listed }, branch };
+    }
+
+    // #521: every commit that would be sent, against every branch the remote has now
+    let secrets;
+    try {
+      secrets = await findSecretsInNewCommits({ git: (args) => gitCopy(ctx, args), sha, remoteShas: heads, scanner });
+    } catch (e) {
+      if (!(e instanceof SecretCheckError)) throw e;
+      return { result: fail("secret_check_failed", branch, e.message), branch };
+    }
+    if (secrets.length) {
+      await dropAgentRef();
+      const list = secrets.map((s) => `${s.commit.slice(0, 10)} ${s.path}: ${s.rule}`).join("; ");
+      return { result: fail("secret_found", branch, list), branch };
     }
 
     try {
@@ -305,7 +327,7 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
     const latest = (await store.read()) ?? emptyState();
     latest.projects = { ...(latest.projects ?? {}), [ctx.key]: { ...(latest.projects?.[ctx.key] ?? { canonicalId: ctx.canonicalId }), owned: { ...(latest.projects?.[ctx.key]?.owned ?? {}), [branch]: { sha, at: now() } } } };
     await store.write(latest);
-    await gitCopy(ctx, ["update-ref", "-d", agentRef]).catch((e) => log("[agent-publish] couldn't drop the temporary ref:", e?.message ?? e));
+    await dropAgentRef();
 
     const base = { ok: true, branch, pushed: true };
     if (!(await jobAllowsPr(sessionID))) {
