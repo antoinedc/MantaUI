@@ -37,12 +37,14 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
   const results = [];
   const calls = [];
   const fatals = [];
+  const boxSessions = new Set();
   const host = {
     pick: () => [],
     onResult: async (r) => void results.push(r),
     callTool: async (c) => (calls.push(c), forward ? forward(c) : { status: 200, body: { ok: true } }),
     repoDir: () => repo,
     fetchForge,
+    boxSession: async (id) => boxSessions.has(id),
     fatal: (e) => fatals.push(e),
   };
   let gateway;
@@ -145,7 +147,7 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
     return { ...creds, key, worker, branch, params };
   }
 
-  return { dir, files, repo, baseSha, store, core, gateway, host, port, http, enrol, link, task, logs, results, calls, fatals };
+  return { dir, files, repo, baseSha, store, core, gateway, host, port, http, enrol, link, task, logs, results, calls, fatals, boxSessions };
 }
 
 export async function until(check, ms = 8000) {

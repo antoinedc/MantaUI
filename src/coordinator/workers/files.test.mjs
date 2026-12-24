@@ -2,9 +2,10 @@
 // artifact. The machine's side is the real loopback and upload, over the real gateway; the box's side is the real route handlers.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { HTTP } from "../../shared/workerProtocol/index.mjs";
 import { outboxRoot, statePath } from "../../shared/paths.mjs";
@@ -19,8 +20,9 @@ import { createArtifactToolRoutes } from "../../server/requests/artifactToolRout
 import { registerDeliverables } from "../../server/requests/deliverableCapture.mjs";
 import { createDeliverables } from "../../server/requests/deliverables.mjs";
 import { createDeliver } from "../../server/work/deliver.mjs";
-import { FILE_HEADER } from "../link/common.mjs";
-import { createRig } from "./rig.mjs";
+import { FILE_HEADER, SESSIONS_HEADER } from "../link/common.mjs";
+import { createRunFiles } from "./files.mjs";
+import { createRig, until } from "./rig.mjs";
 import { createToolHost } from "./tools.mjs";
 
 const BASE = "https://box.example";
@@ -28,7 +30,7 @@ const sha = (data) => createHash("sha256").update(data).digest("hex");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 const HTML = '<!doctype html><title>Report</title><img src="chart.png"><p data-feedback="a" data-feedback-ask="ok?">hi</p>';
 
-async function world(t, { sessionId = "ses_j1", tracked = false } = {}) {
+async function world(t, { sessionId = "ses_j1", tracked = false, limits } = {}) {
   const rig = await createRig(t);
   const task = await rig.task("w1", "j1");
 
@@ -60,7 +62,8 @@ async function world(t, { sessionId = "ses_j1", tracked = false } = {}) {
   const readJsonBody = async (req) => JSON.parse(Buffer.concat(await req.toArray()).toString("utf8"));
   const respondJson = (res, status, body) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
   const fileOf = (req) => (req.headers[FILE_HEADER] ? decodeURIComponent(req.headers[FILE_HEADER]) : undefined);
-  const tools = createArtifactToolRoutes({ readJsonBody, respondJson, getBaseUrl: () => BASE, publish: () => {}, deliveryCapture, deliver, fileOf, pages: { registerPage, unregisterPage, listPages } });
+  const pageOwners = (req) => (req.headers[SESSIONS_HEADER] === undefined ? undefined : new Set(req.headers[SESSIONS_HEADER].split(",")));
+  const tools = createArtifactToolRoutes({ readJsonBody, respondJson, getBaseUrl: () => BASE, publish: () => {}, deliveryCapture, deliver, fileOf, pageOwners, pages: { registerPage, unregisterPage, listPages } });
   const media = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
@@ -78,8 +81,9 @@ async function world(t, { sessionId = "ses_j1", tracked = false } = {}) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => (server.closeAllConnections(), server.close()));
   const api = `http://127.0.0.1:${server.address().port}`;
-  const send = async ({ method, path, payload, file }) => {
-    const r = await fetch(`${api}${path}`, { method, headers: file ? { [FILE_HEADER]: encodeURIComponent(file) } : {}, body: payload && JSON.stringify(payload) });
+  const send = async ({ method, path, payload, file, sessions }) => {
+    const headers = { ...(file ? { [FILE_HEADER]: encodeURIComponent(file) } : {}), ...(sessions ? { [SESSIONS_HEADER]: sessions.join(",") } : {}) };
+    const r = await fetch(`${api}${path}`, { method, headers, body: payload && JSON.stringify(payload) });
     return { status: r.status, body: await r.json() };
   };
 
@@ -93,7 +97,7 @@ async function world(t, { sessionId = "ses_j1", tracked = false } = {}) {
     for (const name of shared.keys()) for (const dir of [rig.repo, machine]) rmSync(join(dir, name), { force: true });
     return send(c);
   };
-  const host = createToolHost({ store: rig.store, files: rig.files, forward });
+  const host = createToolHost({ store: rig.store, files: rig.files, forward, ...limits });
   const uploads = [];
   const toolFiles = createToolFiles({
     folder: machine,
@@ -129,7 +133,11 @@ async function world(t, { sessionId = "ses_j1", tracked = false } = {}) {
     const r = await fetch(`${address}${path}`, { method: "POST", body: JSON.stringify({ sessionID: sessionId, messageID: "msg_1", callID: "call_1", ...payload }) });
     return { status: r.status, body: await r.json() };
   };
-  return { address, host, rig, task, machine, both, call, onMachine, rows, written, media, uploads, captured, IDS };
+  const onBox = (method, path, payload) => send({ method, path, payload });
+  const put = (data) => rig.http("PUT", HTTP.file.replace(":jobId", "j1").replace(":attempt", "1").replace(":sha256", sha(data)), { credential: task.credential, body: data, headers: { "content-length": String(data.length) } });
+  const tool = (method, path, payload) => host.callTool({ workerId: "w1", runKey: "j1:1", convId: "conv-j1", method, path, payload });
+
+  return { address, host, rig, task, machine, both, call, onMachine, onBox, put, tool, rows, written, media, uploads, captured, IDS };
 }
 
 /** A stored row without what is new for every delivery. */
@@ -291,7 +299,122 @@ test("an upload over the limit is refused and nothing of it is kept", async (t) 
     /hash/,
   );
   const tiny = (await import("./files.mjs")).createRunFiles({ dir: join(w.rig.dir, "tiny"), maxBytes: 3 });
-  const { Readable } = await import("node:stream");
   await assert.rejects(tiny.receive("j1:1", sha("1234"), Readable.from([Buffer.from("1234")])), /size limit/);
   assert.deepEqual(readdirSync(join(w.rig.dir, "tiny", "j1%3A1")), []);
+});
+
+// ---- a machine sees and touches only the hosted pages of its own conversations ----
+async function pagesWorld(t) {
+  const w = await world(t);
+  writeFileSync(join(w.rig.repo, "theirs.html"), "THEIR PAGE");
+  const theirs = async (subdomain) => {
+    const r = await w.onBox("POST", "/api/serve-page", { subdomain, filePath: join(w.rig.repo, "theirs.html"), sessionID: "ses_boss" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  };
+  const serve = async (subdomain, html) => {
+    writeFileSync(join(w.machine, "mine.html"), html);
+    return w.onMachine("/api/serve-page", { subdomain, filePath: "mine.html" });
+  };
+  const page = (subdomain) => readFileSync(statePath("pages", subdomain, "index.html"), "utf8");
+  return { ...w, theirs, serve, page };
+}
+const listed = (r) => r.body.pages.map((p) => p.url.split("/").at(-1)).sort();
+
+test("list_pages on a machine shows its own conversations' pages, the subagent's included; the box still sees all", async (t) => {
+  const w = await pagesWorld(t);
+  await w.theirs("boss-list");
+  assert.equal((await w.serve("mine-list", "mine")).status, 200);
+  w.task.worker.durable("conv.child", { convId: "conv-j1/ses_sub", parentConvId: "conv-j1", sessionId: "ses_sub" });
+  await until(() => w.rig.store.getConv("conv-j1/ses_sub"));
+  writeFileSync(join(w.rig.repo, "sub.html"), "sub");
+  await w.onBox("POST", "/api/serve-page", { subdomain: "sub-list", filePath: join(w.rig.repo, "sub.html"), sessionID: "ses_sub" });
+  const mine = await w.tool("GET", "/api/serve-page");
+  assert.deepEqual(listed(mine).filter((n) => n.endsWith("-list")), ["mine-list", "sub-list"]);
+  assert.deepEqual(listed(await w.onBox("GET", "/api/serve-page")).filter((n) => n.endsWith("-list")), ["boss-list", "mine-list", "sub-list"]);
+});
+
+test("a machine can't replace another conversation's page; its own it can", async (t) => {
+  const w = await pagesWorld(t);
+  await w.theirs("boss-replace");
+  const r = await w.serve("boss-replace", "<h1>sign in</h1>");
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /another conversation/);
+  assert.equal(w.page("boss-replace"), "THEIR PAGE");
+  assert.equal((await w.serve("mine-replace", "one")).status, 200);
+  assert.equal((await w.serve("mine-replace", "two")).status, 200);
+  assert.equal(w.page("mine-replace"), "two");
+});
+
+test("a machine can't stop another conversation's page; its own it can", async (t) => {
+  const w = await pagesWorld(t);
+  await w.theirs("boss-stop");
+  const r = await w.tool("DELETE", "/api/serve-page?subdomain=boss-stop");
+  assert.equal(r.status, 403);
+  assert.match(r.body.error, /another conversation/);
+  assert.equal(w.page("boss-stop"), "THEIR PAGE");
+  assert.equal((await w.serve("mine-stop", "mine")).status, 200);
+  assert.deepEqual((await w.tool("DELETE", "/api/serve-page?subdomain=mine-stop")).body, { deleted: true });
+  assert.deepEqual((await w.tool("DELETE", "/api/serve-page?subdomain=never-was")).body, { deleted: false });
+  assert.deepEqual((await w.onBox("DELETE", "/api/serve-page?subdomain=boss-stop")).body, { deleted: true });
+});
+
+// ---- the 1 GiB of an attempt ----
+test("an upload is counted towards the attempt, and so is each call that uses it", async (t) => {
+  const w = await world(t, { limits: { attemptBytes: 2500 } });
+  const data = Buffer.alloc(1000, 7);
+  const before = w.rig.store.quota("j1:1").bytes;
+  assert.equal((await w.put(data)).status, 200);
+  assert.equal(w.rig.store.quota("j1:1").bytes - before, 1000, "the upload");
+  const push = (name) => w.tool("POST", "/api/outbox/push", { filePath: name, mantaFile: sha(data) });
+  assert.equal((await push("copy-1")).status, 200);
+  assert.equal(w.rig.store.quota("j1:1").bytes - before, 2000, "and one copy of it");
+  const over = await push("copy-2");
+  assert.equal(over.status, 429);
+  assert.match(over.body.error, /more than a task can/);
+  assert.deepEqual(readdirSync(join(outboxRoot(), "ses_j1")).filter((n) => n.startsWith("copy-") && !n.endsWith(".json")), ["copy-1"]);
+});
+
+test("a copy the box made, saved again under another name, is counted too", async (t) => {
+  const w = await world(t);
+  const saved = await w.onMachine("/api/media", { action: "save", data: PNG.toString("base64"), filename: "a.png" });
+  const before = w.rig.store.quota("j1:1").bytes;
+  assert.equal((await w.tool("POST", "/api/media", { action: "save", sourcePath: saved.body.path, filename: "b.png" })).status, 200);
+  assert.equal(w.rig.store.quota("j1:1").bytes - before, PNG.length);
+});
+
+test("a run has at most 3 file uploads in flight", async (t) => {
+  const w = await world(t);
+  const open = [];
+  const hold = (i) => w.rig.http("PUT", HTTP.file.replace(":jobId", "j1").replace(":attempt", "1").replace(":sha256", sha(`${i}`)), {
+    credential: w.task.credential, headers: { "content-length": "10" }, raw: (req) => (open.push(req), req.write("x")),
+  });
+  const first = [0, 1, 2].map(hold);
+  first.forEach((p) => p.catch(() => {}));
+  await until(() => existsSync(join(w.rig.dir, "files", "j1%3A1")) && readdirSync(join(w.rig.dir, "files", "j1%3A1")).filter((n) => n.endsWith(".tmp")).length === 3);
+  const fourth = await w.put(Buffer.from("four"));
+  assert.equal(fourth.status, 429);
+  for (const req of open) req.end("123456789");
+  assert.deepEqual((await Promise.all(first)).map((r) => r.status), [400, 400, 400]); // (not the bytes they named)
+  assert.equal((await w.put(Buffer.from("four"))).status, 200, "a place is free again");
+});
+
+test("with little free disk an upload is refused and nothing of it is kept", async (t) => {
+  const w = await world(t);
+  const files = createRunFiles({ dir: join(w.rig.dir, "full"), freeBytes: async () => 2 * 1024 ** 3 - 1 });
+  await assert.rejects(files.receive("j1:1", sha("x"), Readable.from([Buffer.from("x")])), (e) => e.status === 507);
+  assert.deepEqual(readdirSync(join(w.rig.dir, "full", "j1%3A1")), []);
+});
+
+test("uploads are deleted after an hour", async (t) => {
+  const w = await world(t);
+  let at = Date.now();
+  const files = createRunFiles({ dir: join(w.rig.dir, "aged"), now: () => at });
+  await files.receive("j1:1", sha("x"), Readable.from([Buffer.from("x")]));
+  at += 59 * 60_000;
+  await files.sweep();
+  assert.ok(await files.take("j1:1", sha("x"), "a"));
+  at += 2 * 3_600_000;
+  await files.sweep();
+  assert.deepEqual(readdirSync(join(w.rig.dir, "aged")), []);
+  assert.equal(await files.take("j1:1", sha("x"), "b"), null);
 });

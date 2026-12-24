@@ -156,6 +156,10 @@ export async function pushArtifact(
   if (!sessionID || typeof sessionID !== "string" || !sessionID.trim()) {
     return { ok: false, error: "sessionID is required" };
   }
+  // it names a folder of the mailbox
+  if (sessionID === "." || sessionID === ".." || /[/\\\0]/.test(sessionID)) {
+    return { ok: false, error: "sessionID must be a plain folder name" };
+  }
   // The integration registrar verifies the real tool call before capturing.
   // Media is a different surface and is never inferred as a request output.
   const capture = !media && deliveryCapture ? await deliveryCapture.prepare({

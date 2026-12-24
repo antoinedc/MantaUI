@@ -10,7 +10,7 @@ async function recordAfter(what, write) {
 }
 
 export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respondJson, getBaseUrl, publish,
-  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null, deliver = null, fileOf = () => undefined }) {
+  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null, deliver = null, fileOf = () => undefined, pageOwners = () => undefined }) {
   // The artifact record is written AFTER the answer went out, in the background: the tool never waits on it (it may read opencode).
   const pending = new Set();
   const recordLater = (what, write) => {
@@ -40,16 +40,17 @@ export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respon
         const body = await readJsonBody(req);
         const readFrom = fileOf(req);
         const result = await pages.registerPage({ subdomain: body?.subdomain, filePath: body?.filePath, ttlHours: body?.ttlHours,
-          sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID }, { deliveryCapture, baseUrl: getBaseUrl(), publish, readFrom });
+          sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID }, { deliveryCapture, baseUrl: getBaseUrl(), publish, readFrom, owners: pageOwners(req) });
         respondJson(res, result.ok ? 200 : 400, result.ok ? { url: result.url, subdomain: result.subdomain, expiresAt: result.expiresAt } : { error: result.error });
         if (result.ok && recorder) recordLater("a served page", () => recorder.page({ sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID, filePath: readFrom ?? body?.filePath, result, receiptId: result.receiptId }));
       } else if (req.method === "GET") {
-        respondJson(res, 200, { pages: pages.listPages({ baseUrl: getBaseUrl() }) });
+        respondJson(res, 200, { pages: pages.listPages({ baseUrl: getBaseUrl(), owners: pageOwners(req) }) });
       } else if (req.method === "DELETE") {
         const slug = url.searchParams.get("subdomain");
         if (!slug) { respondJson(res, 400, { error: "subdomain is required" }); return true; }
-        const result = await pages.unregisterPage(slug, { deliveryCapture, publish });
-        respondJson(res, 200, { deleted: result.deleted });
+        const result = await pages.unregisterPage(slug, { deliveryCapture, publish, owners: pageOwners(req) });
+        if (result.refused) respondJson(res, 403, { ok: false, error: result.refused, message: result.refused });
+        else respondJson(res, 200, { deleted: result.deleted });
       } else respondJson(res, 405, { error: "method not allowed" });
     } catch (e) {
       // class-2 (BET-1460): actual file/page tools must see partial-capture or

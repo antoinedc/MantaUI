@@ -258,6 +258,42 @@ for (const [name, limits, send] of [
   });
 }
 
+const child = (worker, sessionId, parent = "conv-j1") => worker.durable("conv.child", { convId: `${parent}/${sessionId}`, parentConvId: parent, sessionId });
+
+test("a subagent is taken only with a session id of its own: not a path, not another conversation's, not the box's", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  await rig.task("w2", "j2");
+  rig.boxSessions.add("ses_boxchat");
+  const refused = ["..", ".", "child", "ses_", "ses_a.b", "ses_j2", "ses_j1", "ses_boxchat"];
+  for (const sessionId of refused) child(a.worker, sessionId);
+  child(a.worker, "ses_0123456789abCDEFGHIJKLMNOP"); // the shape OpenCode mints, as earlier releases send it
+  await until(() => rig.store.getConv("conv-j1/ses_0123456789abCDEFGHIJKLMNOP"));
+  for (const sessionId of refused) assert.equal(rig.store.getConv(`conv-j1/${sessionId}`), null, sessionId);
+  assert.equal(rig.core.linkState("w1"), "online", "refused, not punished");
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("while the server can't say whose a session is, the link drops and the subagent is taken when it comes again", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  let down = true;
+  rig.host.boxSession = async () => {
+    if (down) throw new Error("the server isn't listening");
+    return false;
+  };
+  child(a.worker, "ses_sub");
+  assert.equal(await a.worker.closed, 1011);
+  assert.equal(rig.store.getConv("conv-j1/ses_sub"), null);
+  down = false;
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 1 });
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  again.send("conv.child", { convId: "conv-j1/ses_sub", parentConvId: "conv-j1", sessionId: "ses_sub" }, { seq: 2 });
+  await until(() => rig.store.getConv("conv-j1/ses_sub"));
+});
+
 test("what an attempt has used is read from the store, so a restart resets nothing", async (t) => {
   const rig = await createRig(t, { limits: { attemptBytes: 100_000 } });
   const a = await rig.task("w1", "j1");

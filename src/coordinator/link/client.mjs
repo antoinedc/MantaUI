@@ -20,8 +20,9 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * over GATEWAY_LIMITS, for measurements).
  * `handlers`: result(key, result), usage(row) — taken when they resolve, sent again until then — and, live only: run, progress, conv,
  * question, waiting; and connected({ reconnect }) each time the event stream opens. `fetchForge(directory)` → { repo, branch }: the server's own fetch of the forge.
+ * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -73,11 +74,11 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
   async function take(event) {
     after = event.seq;
     const { type, id } = event;
-    if (type === "forge-fetch") {
+    if (type === "forge-fetch" || type === "session-check") {
       const answer = await Promise.resolve()
-        .then(() => fetchForge(event.directory))
-        .then((r) => ({ id, ok: true, repo: r.repo, branch: r.branch }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));
-      return void (await call("POST", "/forge-fetched", answer));
+        .then(async () => (type === "forge-fetch" ? fetchForge(event.directory) : { box: await boxSession(event.sessionId) }))
+        .then((r) => ({ id, ok: true, ...r }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));
+      return void (await call("POST", "/answered", answer));
     }
     if (type === "result") await handlers.result?.(event.key, event.result);
     else if (type === "usage") await handlers.usage?.(event.usage);

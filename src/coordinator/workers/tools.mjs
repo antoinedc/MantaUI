@@ -1,10 +1,11 @@
 // The Manta tools a task on a machine may use (decision D5: they run here, for that task only). Deny by default: a route is listed or it
 // is refused. From the request only the listed arguments are taken; who is asking (session, folder) is written in from the run,
 // never read from what the machine sent. A refusal is an ordinary answer with a sentence the model can act on.
+import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { outboxRoot } from "../../shared/paths.mjs";
 import { fileArg } from "../../worker/toolFileArgs.mjs";
-import { bucket } from "./limits.mjs";
+import { ATTEMPT_BYTES, bucket } from "./limits.mjs";
 
 const CALL = ["messageID", "callID"]; // the running tool call: the server checks it against the stored conversation
 const SESSION = { identity: ["sessionID"] };
@@ -79,14 +80,21 @@ const TOOL_LIMITS = Object.freeze({ perSecond: 5, burst: 30, atOnce: 8, timeoutM
 
 /**
  * `forward({ method, path, payload, signal, runKey }) → { status, body }` runs an allowed call on the server (unit F wires it to the
- * server's own routes). `directoryOf(run)` is the run's folder on the box. → { callTool }, the coordinator core's `host.callTool`.
+ * server's own routes). `directoryOf(run)` is the run's folder on the box. `attemptBytes`: what an attempt may send, the files its calls
+ * use included. → { callTool }, the coordinator core's `host.callTool`.
  */
-export function createToolHost({ store, forward, directoryOf = (run) => run.params.workdir?.localPath ?? "", limits = TOOL_LIMITS, now = Date.now, files }) {
+export function createToolHost({ store, forward, directoryOf = (run) => run.params.workdir?.localPath ?? "", limits = TOOL_LIMITS, now = Date.now, files, attemptBytes = ATTEMPT_BYTES }) {
   const busy = new Map();
   const usage = (key) => {
     if (!busy.has(key)) busy.set(key, { rate: bucket({ rate: limits.perSecond, burst: limits.burst, now }), open: 0 });
     return busy.get(key);
   };
+
+  /** The sessions of the run's conversations: its own and its subagents'. */
+  function sessionsOf(convId) {
+    const [root] = convId.split("/");
+    return store.convs().filter((c) => c.id === root || c.id.startsWith(`${root}/`)).map((c) => c.sessionId);
+  }
 
   async function callTool({ workerId, runKey, convId, method, path, payload }) {
     const run = runKey ? store.getRun(runKey) : null;
@@ -122,8 +130,17 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
       if (!file) return refusal(sent.mantaFile === undefined ? `No file at "${args[arg]}".` : "That file didn't arrive from this task's machine; nothing was done. Try again.", 400);
     }
 
+    // each use of a file may make the server keep a copy of it
+    const used = file ?? (arg && inOwnOutbox(args[arg]) ? args[arg] : null);
+    const size = used ? await stat(used).then((s) => s.size, () => 0) : 0; // gone: the server says so
+
     const u = usage(runKey);
     if (u.open >= limits.atOnce || !u.rate.take(1)) return refusal("Too many tool calls at once from this task; wait a moment.", 429);
+    if (size) {
+      if (store.quota(runKey).bytes + size > attemptBytes) return refusal("With this file the task would send more than a task can; nothing was done.", 429);
+      store.spend(runKey, size);
+      store.flush();
+    }
     u.open += 1;
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), limits.timeoutMs);
@@ -133,7 +150,7 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
           ? { method, path: pathname, payload: args, ...(file ? { file } : {}) }
           : { method, path: `${pathname}?${new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)]))}`, payload: undefined };
       const r = await Promise.race([
-        forward({ ...call, signal: stop.signal, runKey }),
+        forward({ ...call, signal: stop.signal, runKey, ...(pathname === "/api/serve-page" ? { sessions: sessionsOf(convId) } : {}) }),
         new Promise((resolve) => stop.signal.addEventListener("abort", () => resolve(refusal("Manta didn't answer in time; check whether it took effect before doing it again.", 504)))),
       ]);
       return r;

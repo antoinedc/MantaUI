@@ -3835,7 +3835,7 @@ const workFeed = createBoxWorkFeed({
   listAgents: () => agentsEngine.list(),
 });
 const requestArtifacts = registerRequestArtifacts({
-  recorder: artifactWork.recorder, deliver: artifactWork.deliver, fileOf: (req) => workers.fileOf(req),
+  recorder: artifactWork.recorder, deliver: artifactWork.deliver, fileOf: (req) => workers.fileOf(req), pageOwners: (req) => workers.pageOwners(req),
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,

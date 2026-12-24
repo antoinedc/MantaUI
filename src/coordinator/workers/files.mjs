@@ -7,9 +7,12 @@ import { basename, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { statePath } from "../../shared/paths.mjs";
+import { defaultFreeBytes } from "../../server/jsonStore.mjs";
 
 export const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const KEEP_MS = 3_600_000;
+const MIN_FREE_BYTES = 2 * 1024 ** 3; // the floor a trial copy keeps (agentTrials.mjs)
+const AT_ONCE = 3; // per run, as code uploads (bundles.mjs)
 
 export class FileError extends Error {
   constructor(status, message) {
@@ -18,7 +21,8 @@ export class FileError extends Error {
   }
 }
 
-export function createRunFiles({ dir = statePath("coordinator-files"), maxBytes = MAX_FILE_BYTES, now = Date.now } = {}) {
+export function createRunFiles({ dir = statePath("coordinator-files"), maxBytes = MAX_FILE_BYTES, now = Date.now, freeBytes = defaultFreeBytes } = {}) {
+  const uploading = new Map(); // key → uploads in flight
   // `key` is `<jobId>:<attempt>`, both already checked by whoever made the run
   const runDir = (key) => join(dir, encodeURIComponent(key));
 
@@ -32,8 +36,21 @@ export function createRunFiles({ dir = statePath("coordinator-files"), maxBytes 
 
   /** `req`: the upload's body. Kept only if the bytes have the hash they were named with. `counted(bytes)`: what arrived. */
   async function receive(key, sha256, req, counted = () => {}) {
-    await sweep();
-    await mkdir(runDir(key), { recursive: true, mode: 0o700 });
+    const n = uploading.get(key) ?? 0;
+    if (n >= AT_ONCE) throw new FileError(429, "Too many transfers at once; try again shortly.");
+    uploading.set(key, n + 1);
+    try {
+      await sweep();
+      await mkdir(runDir(key), { recursive: true, mode: 0o700 });
+      if ((await freeBytes(dir)) < MIN_FREE_BYTES) throw new FileError(507, "The box is low on disk space; the file was not taken.");
+      return await store(key, sha256, req, counted);
+    } finally {
+      if (uploading.get(key) === 1) uploading.delete(key);
+      else uploading.set(key, uploading.get(key) - 1);
+    }
+  }
+
+  async function store(key, sha256, req, counted) {
     const temp = join(runDir(key), `${randomUUID()}.tmp`);
     const hash = createHash("sha256");
     let size = 0;

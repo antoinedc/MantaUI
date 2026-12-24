@@ -17,3 +17,5 @@ export const MAX_SUBMIT_BYTES = 32 * 1048576;
 
 /** On a machine's tool call to the server: where the run's uploaded copy of the named file is (URI encoded). */
 export const FILE_HEADER = "x-manta-file";
+/** On a machine's call about hosted pages: the sessions of the run's conversations, the only pages the call covers (comma separated). */
+export const SESSIONS_HEADER = "x-manta-sessions";

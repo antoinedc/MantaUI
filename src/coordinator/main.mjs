@@ -15,7 +15,7 @@ import { createBundles } from "./workers/bundles.mjs";
 import { createToolHost } from "./workers/tools.mjs";
 import { createRemoteHost } from "./sessions/remoteHost.mjs";
 import { createLinkServer } from "./link/serve.mjs";
-import { FILE_HEADER } from "./link/common.mjs";
+import { FILE_HEADER, SESSIONS_HEADER } from "./link/common.mjs";
 import { createRunFiles } from "./workers/files.mjs";
 
 const log = (level, msg) => process.stderr.write(`${level} ${msg}\n`);
@@ -35,8 +35,8 @@ export async function run(config) {
   const tools = createToolHost({
     store,
     files,
-    forward: async ({ method, path, payload, signal, file }) => {
-      const r = await fetch(`${api}${path}`, { method, signal, headers: { authorization: `Bearer ${toolToken}`, ...(payload ? { "content-type": "application/json" } : {}), ...(file ? { [FILE_HEADER]: encodeURIComponent(file) } : {}) }, body: payload && JSON.stringify(payload) });
+    forward: async ({ method, path, payload, signal, file, sessions }) => {
+      const r = await fetch(`${api}${path}`, { method, signal, headers: { authorization: `Bearer ${toolToken}`, ...(payload ? { "content-type": "application/json" } : {}), ...(file ? { [FILE_HEADER]: encodeURIComponent(file) } : {}), ...(sessions ? { [SESSIONS_HEADER]: sessions.join(",") } : {}) }, body: payload && JSON.stringify(payload) });
       return { status: r.status, body: await r.json().catch(() => null) };
     },
   });
@@ -84,7 +84,7 @@ export async function run(config) {
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });

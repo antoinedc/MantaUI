@@ -7,13 +7,14 @@ import { LINK_HEADER, MAX_SUBMIT_BYTES, readJson } from "./common.mjs";
 
 const RESEND_MS = 5000;
 const FORGE_WAIT_MS = 90_000;
+const SESSION_WAIT_MS = 10_000;
 const digest = (s) => createHash("sha256").update(String(s ?? "")).digest();
 
 export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), log }) {
   let stream = null;
   let seq = 0;
   const waiting = new Map(); // result key → { row, resolve }
-  const forges = new Map(); // id → { resolve, reject }
+  const asks = new Map(); // id → { resolve, reject }: what only the server can answer
 
   /** Its task runs on the box: the server hears nothing more of it. */
   const abandoned = (key) => Boolean(key && pluginOf().abandoned?.(key));
@@ -43,15 +44,18 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       emit("result", { id: `result:${row.key}`, key: row.key, result: row });
     });
 
-  /** Ask the server to fetch the forge with the owner's login. → { repo, branch } */
-  const fetchForge = (directory) =>
+  const ask = (type, body, waitMs) =>
     new Promise((resolve, reject) => {
-      const id = `forge:${++seq}`;
-      const give = setTimeout(() => (forges.delete(id), reject(new Error("the server didn't answer the forge fetch"))), FORGE_WAIT_MS);
+      const id = `${type}:${++seq}`;
+      const give = setTimeout(() => (asks.delete(id), reject(new Error(`the server didn't answer the ${type}`))), waitMs);
       give.unref();
-      forges.set(id, { resolve: (v) => (clearTimeout(give), resolve(v)), reject: (e) => (clearTimeout(give), reject(e)) });
-      if (!emit("forge-fetch", { id, directory })) forges.get(id).reject(new Error("the server isn't listening"));
+      asks.set(id, { resolve: (v) => (clearTimeout(give), resolve(v)), reject: (e) => (clearTimeout(give), reject(e)) });
+      if (!emit(type, { id, ...body })) asks.get(id).reject(new Error("the server isn't listening"));
     });
+  /** Ask the server to fetch the forge with the owner's login. → { repo, branch } */
+  const fetchForge = (directory) => ask("forge-fetch", { directory }, FORGE_WAIT_MS);
+  /** Is this a session of the box's own engine? → boolean */
+  const boxSession = async (sessionId) => (await ask("session-check", { sessionId }, SESSION_WAIT_MS)).box;
 
   function ack(ids) {
     for (const id of ids) {
@@ -107,11 +111,11 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       send(res, 200, { ok: true });
     },
     "POST /events/ack": async (req, res) => (ack((await readJson(req)).ids ?? []), send(res, 200, { ok: true })),
-    "POST /forge-fetched": async (req, res) => {
-      const { id, ok, repo, branch, error } = await readJson(req);
-      const w = forges.get(id);
-      forges.delete(id);
-      if (w) ok ? w.resolve({ repo, branch }) : w.reject(new Error(String(error)));
+    "POST /answered": async (req, res) => {
+      const { id, ok, error, ...value } = await readJson(req);
+      const w = asks.get(id);
+      asks.delete(id);
+      if (w) ok ? w.resolve(value) : w.reject(new Error(String(error)));
       send(res, 200, { ok: true });
     },
     "GET /events": (req, res) => {
@@ -172,5 +176,5 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     if (!gatewayOf().handleUpgrade(req, socket, head)) socket.destroy();
   });
 
-  return { server, emit, usage, result, fetchForge };
+  return { server, emit, usage, result, fetchForge, boxSession };
 }
