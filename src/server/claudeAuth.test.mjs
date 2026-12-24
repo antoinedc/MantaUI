@@ -174,13 +174,13 @@ test("shouldAttemptRecovery: respects a custom cooldown", () => {
 
 // ===== shouldRefreshAhead (BET-281) =====
 
-test("shouldRefreshAhead: true when expiresAt is within the default 30 min lead", () => {
-  // now=1_000_000, expiresAt=now+10min (600_000ms) — within 30min lead → true.
+test("shouldRefreshAhead: true when expiresAt is within the default 5 min lead, when the CLI renews it", () => {
   const now = 1_000_000;
   assert.equal(
-    shouldRefreshAhead({ expiresAt: now + 10 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
+    shouldRefreshAhead({ expiresAt: now + 4 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
     true,
   );
+  assert.equal(shouldRefreshAhead({ expiresAt: now + 6 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now), false);
 });
 
 test("shouldRefreshAhead: true when expiresAt is already in the past", () => {
@@ -194,7 +194,7 @@ test("shouldRefreshAhead: true when expiresAt is already in the past", () => {
 });
 
 test("shouldRefreshAhead: false when expiresAt is comfortably in the future (5h away)", () => {
-  // 5h > 30min default lead → too early.
+  // 5h > 5min default lead → too early.
   const now = 1_000_000;
   assert.equal(
     shouldRefreshAhead({ expiresAt: now + 5 * 60 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),

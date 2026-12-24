@@ -3780,12 +3780,13 @@ function logAndReturn(result) {
 // the next, immediate `sweep()` at startup, `setInterval` with `unref()` so
 // the timer never holds the event loop open.
 //
-// Default interval: 10 min. Default lead time (inside `shouldRefreshAhead`):
-// 30 min. With Claude tokens living ~8h, those defaults give us >= 1
-// refresh-ahead per token window while limiting the cost of an unexpected
-// loopback FS read to ~144/day. Not configurable per the issue spec.
+// Every minute, because the `claude` CLI only renews a token in its last 5
+// minutes (the lead time inside `shouldRefreshAhead`): a slower sweep left a
+// login expired for minutes, and a task on a machine, which can't renew it
+// itself, failed. What is already expired, and Codex, is tried every 10 min.
 
-const CREDENTIAL_REFRESH_MS = 10 * 60 * 1000;
+const CREDENTIAL_REFRESH_MS = 60 * 1000;
+const EXPIRED_RETRY_MS = 10 * 60 * 1000;
 
 export function createCredentialRefreshSweep({
   readCreds = readCredsSnapshot,
@@ -3816,13 +3817,20 @@ export function createCredentialRefreshSweep({
   liveRefreshWorthIt = (creds) => liveRefreshWorthTrying({ creds }),
 } = {}) {
   let inFlight = false;
+  const tried = new Map(); // login → its last try
+  const mayTry = (key, waits) => {
+    if (waits && now() - (tried.get(key) ?? -Infinity) < EXPIRED_RETRY_MS) return false;
+    tried.set(key, now());
+    return true;
+  };
+  const isDue = (key, creds) => shouldRefresh(creds, now()) && mayTry(key, !(creds?.expiresAt > now()));
 
   async function sweep() {
     if (inFlight) return;
     inFlight = true;
     try {
       const creds = readCreds();
-      if (liveRefreshWorthIt(creds) && shouldRefresh(creds, now())) {
+      if (liveRefreshWorthIt(creds) && isDue("live", creds)) {
         try {
           await refresh();
         } catch {
@@ -3837,11 +3845,12 @@ export function createCredentialRefreshSweep({
       }
       for (const target of targets) {
         try {
-          if (shouldRefresh(readSeatCreds(target.dir), now())) await refreshSeat(target);
+          if (isDue(target.dir, readSeatCreds(target.dir))) await refreshSeat(target);
         } catch {
           // one seat failing must not stop the next
         }
       }
+      if (!mayTry("codex", true)) return;
       if (refreshLiveCodex) {
         try {
           await refreshLiveCodex();
