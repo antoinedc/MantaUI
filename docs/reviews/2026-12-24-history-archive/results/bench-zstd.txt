@@ -1,0 +1,13 @@
+moved in s 32
+file MB { allLive: 1642, live25: 410, archive75: 568 }
+one old session                        live 0.01 ms, overlay 0.02 ms same rows
+its messages                           live 0.08 ms, overlay 0.38 ms same rows
+last 100 sessions                      live 2.13 ms, overlay 9.28 ms same rows
+sessions of a folder                   live 1.51 ms, overlay 1.78 ms same rows
+children                               live 0.91 ms, overlay 0.23 ms same rows
+count sessions                         live 0.01 ms, overlay 6.09 ms same rows
+newest message before T, offset 200    live 0.01 ms, overlay 0.17 ms same rows
+first of session                       live 0.01 ms, overlay 0.02 ms same rows
+usage, last 30 days                    live 835.45 ms, overlay 1602.24 ms same rows
+usage, last 7 days                     live 304.58 ms, overlay 312.97 ms same rows
+text search, everything                live 1554.87 ms, overlay 14663.73 ms same rows
