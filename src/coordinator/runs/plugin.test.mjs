@@ -27,7 +27,7 @@ async function heldAt(box, op, start) {
   return { pending };
 }
 
-test("prepare answers at once and builds in the background; capacity counts the machines and the day's spend", LONG, async (t) => {
+test("prepare answers at once and builds in the background; capacity counts the machines and what the day can come to", LONG, async (t) => {
   const box = await createBox(t);
   const source = { projectId: "proj-1", repoDir: box.repo };
   assert.deepEqual(await box.link.prepare(source), { ready: false });
@@ -40,7 +40,8 @@ test("prepare answers at once and builds in the background; capacity counts the 
   assert.equal((await box.submit()).ok, true);
   const after = await box.link.capacity();
   assert.equal(after.machines, 1);
-  assert.ok(after.spentUsd >= before.spentUsd && after.spentUsd < 1, `${after.spentUsd}`);
+  assert.ok(before.spentUsd > 0.1, `one more machine is counted: ${before.spentUsd}`);
+  assert.ok(after.spentUsd > before.spentUsd + 0.5, `the open machine counts up to its cap: ${before.spentUsd} → ${after.spentUsd}`);
 });
 
 test("submit without a snapshot: refused, nothing stored, nothing built", LONG, async (t) => {
