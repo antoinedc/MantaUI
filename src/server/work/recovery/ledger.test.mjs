@@ -194,6 +194,49 @@ test("a closed item settles its row; a fact that can't be read leaves the cause 
   } finally { r.close(); }
 });
 
+test("a task the user stopped settles its row", async () => {
+  const r = rig();
+  try {
+    const item = r.item();
+    r.run("job_a", item, { at: T0 - 2 * HOUR });
+    await r.ledger.jobEnded(r.jobs.at(-1));
+    r.run("job_b", item, { status: "stopped", at: T0 - HOUR });
+    await r.ledger.jobEnded(r.jobs.at(-1));
+    assert.deepEqual([r.rows()[0].state, r.rows()[0].settled_as], ["settled", "superseded"]);
+  } finally { r.close(); }
+});
+
+test("a row that fails at adoption holds the marker back, so the next sweep adopts it, still quietly", async () => {
+  const r = rig();
+  const marker = () => r.fx.handle.get("SELECT value FROM work_meta WHERE key='recovery_adopted_at'");
+  try {
+    r.run("job_a", r.item());
+    r.run("job_b", r.item());
+    r.fx.handle.run("CREATE TRIGGER refuse_b BEFORE INSERT ON recovery WHEN NEW.latest_job_id='job_b' BEGIN SELECT RAISE(ABORT,'disk trouble'); END");
+    await r.ledger.sweep();
+    assert.equal(marker(), undefined);
+    r.fx.handle.run("DROP TRIGGER refuse_b");
+    await r.ledger.sweep();
+    assert.deepEqual(r.rows().map((x) => [x.latest_job_id, x.quiet]).sort(), [["job_a", 1], ["job_b", 1]]);
+    assert.ok(marker());
+  } finally { r.close(); }
+});
+
+test("tasks cut off by one restart share a group, though each read its start time a little differently", async () => {
+  const r = rig();
+  let reading = 0;
+  const ledger = createRecoveryLedger({ handle: r.fx.handle, loadJobs: async () => r.jobs, folderState: async () => null, usableAccounts: async () => null, planLimit: () => null, processStartedAt: async () => T0 - HOUR - 3000 + 2000 * reading++, now: () => T0, log: { warn: (m) => r.warnings.push(m) } });
+  try {
+    for (const id of ["job_a", "job_b"]) {
+      r.run(id, r.item(), { at: T0 - 2 * HOUR, job: { error: LOST_RUN_MESSAGE } });
+      await ledger.jobEnded(r.jobs.at(-1));
+    }
+    assert.equal(reading, 2);
+    assert.deepEqual(r.rows().map((x) => x.cause), ["restart", "restart"]);
+    assert.equal(new Set(r.rows().map((x) => `${x.cause} ${x.subject} ${x.group_key}`)).size, 1);
+  } finally { r.close(); }
+});
+
 test("the ledger's statements are answered from indexes", () => {
   const r = rig();
   try {

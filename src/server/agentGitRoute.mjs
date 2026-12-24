@@ -10,7 +10,8 @@ import { refuseUnverifiedCall } from "./delegateRoute.mjs";
 
 const ACTIONS = Object.freeze({
   publish: { tool: "git_publish", fields: ["title", "body"] },
-  fetch: { tool: "git_fetch", fields: [] },
+  // (`branch` matters on a task's machine only, which answers itself: a worktree here already sees the box's branches)
+  fetch: { tool: "git_fetch", fields: ["branch"] },
   merge: { tool: "git_merge", fields: ["number", "commit", "whenChecksPass", "project", "method"] },
 });
 

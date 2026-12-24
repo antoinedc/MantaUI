@@ -21,6 +21,7 @@ import * as oc from "./opencode.mjs";
 import { readFileSync } from "node:fs";
 import { delegateStopResponse } from "./delegateRoute.mjs";
 import { waitingWords, ordinal } from "../shared/jobQueue.mjs";
+import { causeOf } from "../shared/failureCause.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -431,6 +432,18 @@ test("a queued continuation that can't start ends failed with the reason and one
   assert.match(ended.error, /no session to continue/);
   assert.equal(w.job(old.id).supersededBy, res.job.id);
   assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
+});
+
+test("a refused task whose queued follow-up never starts reads never-started, not refused", async () => {
+  const { w, old } = withFinishedTask();
+  Object.assign(w.job(old.id), { status: "failed", error: "blocked", failure: { type: "provider.content-filter", provider: "acme" } });
+  const res = await continueJob(old.id, round(), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  w.sessions.delete(old.childSessionID);
+  w.jobs[0].status = "done";
+  await startQueued(w.deps);
+  const ended = w.job(res.job.id);
+  assert.equal(causeOf({ error: ended.error, endReason: ended.endReason, failure: ended.failure }).code, "never-started");
 });
 
 test("a queued continuation whose task's earlier round was pruned while it waited ends failed once with one result (it does not sit in the queue)", async () => {
