@@ -33,7 +33,7 @@ Measured with `evidence/request-cap-2026-12-24/pass-block-timed-model.mjs` on a 
 
 ## Not blocking
 
-1. **Messages waiting for a retry are not covered by the pause.** The pause sits between answers, not between messages. With 8 to 11 messages waiting, each step blocks 35 to 130 ms, 16 of 1,440 passes over 200 ms. It lasts until they are read or given up (about 8 minutes), mostly during the one catch-up after the update. Fix when next in this file: the same one-line pause between messages.
+1. **Messages waiting for a retry are not covered by the pause.** The pause sits between answers, not between messages. With 8 to 11 messages waiting, each step blocks 35 to 130 ms, 16 of 1,440 passes over 200 ms. It lasts until they are read or given up (about 8 minutes), mostly during the one catch-up after the update. Fix when next in this file: the same one-line pause between messages (#620).
 2. `pass-block-real-store.md` says "raw output below" and the block is empty. The table above replaces it.
 
 ## Checked
