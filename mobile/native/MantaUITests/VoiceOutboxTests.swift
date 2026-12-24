@@ -393,9 +393,10 @@ final class VoiceSenderTests: XCTestCase {
 
     func testAnotherBoxGetsNothing() async throws {
         let s = sender()
-        _ = try take(s)
+        let id = try take(s)
         paired = "box_b"
         await s.reconnected()
+        await s.retry(id)
         XCTAssertTrue(box.uploads.isEmpty && box.prompts.isEmpty)
     }
 
