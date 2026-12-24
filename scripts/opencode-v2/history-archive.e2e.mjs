@@ -1,6 +1,6 @@
 // The conversation archive (#93) against a REAL sandboxed OpenCode and a scripted model: every read the archive answers is compared with
 // what OpenCode answered before the conversation left it, and the return is made by the real code. Run it on a throwaway machine, and at
-// every OpenCode version bump (the import is experimental):  node src/server/historyArchive.e2e.mjs
+// every OpenCode version bump (the import is experimental):  node scripts/opencode-v2/history-archive.e2e.mjs
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as sqlite from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { ensureBinary } from "../../scripts/opencode-v2/fetch-binary.mjs";
-import { startSandbox } from "../../scripts/opencode-v2/sandbox.mjs";
-import { mergeV2Config } from "./upgradeV2Prepare.mjs";
+import { ensureBinary } from "./fetch-binary.mjs";
+import { startSandbox } from "./sandbox.mjs";
+import { mergeV2Config } from "../../src/server/upgradeV2Prepare.mjs";
 
 const state = mkdtempSync(join(tmpdir(), "history-archive-e2e-"));
 process.env.MANTA_STATE_HOME = state;
@@ -18,7 +18,7 @@ const MOCK_PORT = "7393";
 const MOCK = `http://127.0.0.1:${MOCK_PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const scripts = new URL("../../docs/reviews/2026-12-22-server-load/", import.meta.url);
-writeFileSync("/tmp/bench-src.txt", readFileSync(new URL("./agents.mjs", import.meta.url)).subarray(0, 200_000));
+writeFileSync("/tmp/bench-src.txt", readFileSync(new URL("../../src/server/agents.mjs", import.meta.url)).subarray(0, 200_000));
 const mock = spawn("node", [new URL("mock-model.mjs", scripts).pathname], { env: { ...process.env, PORT: MOCK_PORT, WARM: "4", WARM_KB: "4" }, stdio: "ignore" });
 process.on("exit", () => mock.kill());
 
@@ -30,10 +30,10 @@ const dbFile = readdirSync(sb.root, { recursive: true }).map(String).find((f) =>
 const dbPath = join(sb.root, dbFile);
 process.env.MANTA_OPENCODE_DB = dbPath;
 
-const oc = await import("./opencode.mjs");
-const { createHistoryArchive } = await import("./historyArchive.mjs");
-const { copyToArchive, archivePath } = await import("./historyArchiveFile.mjs");
-const { _shutdownOffload } = await import("./dbOffload.mjs");
+const oc = await import("../../src/server/opencode.mjs");
+const { createHistoryArchive } = await import("../../src/server/historyArchive.mjs");
+const { copyToArchive, archivePath } = await import("../../src/server/historyArchiveFile.mjs");
+const { _shutdownOffload } = await import("../../src/server/dbOffload.mjs");
 oc._setApiBase(sb.url);
 
 const failures = [];

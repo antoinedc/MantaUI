@@ -1,5 +1,5 @@
 // The one request seam of the conversation archive (#93) and its event filter. OpenCode here is a stand-in that keeps the fixture's
-// history file; the shapes are compared with the real one by historyArchive.e2e.mjs.
+// history file; the shapes are compared with the real one by scripts/opencode-v2/history-archive.e2e.mjs.
 import { test } from "node:test";
 import { strict as assert } from "node:assert/strict";
 import { writeFileSync } from "node:fs";
