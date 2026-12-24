@@ -20,7 +20,7 @@ import { isAssistantTurnInProgress, runWithConcurrency, type MediaEntry, type Wi
 import { applyTheme, type ThemePref } from "./theme";
 import { refreshModelCatalog } from "./modelCatalog";
 import { singleFlight } from "./singleFlight";
-import { windowsInRailOrder } from "./sessionTree";
+import { canOpenWindow, defaultWindowIndex, windowsInRailOrder } from "./sessionTree";
 import type { ToastItem } from "./Toast";
 import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews } from "./jobProgress";
 import {
@@ -965,23 +965,21 @@ export const useStore = create<State>((set, get) => ({
     const s = get();
     if (!s.activeProjectName) return null;
     const proj = s.projects.find((p) => p.tmuxSession === s.activeProjectName);
-    if (!proj || proj.windows.length === 0) return null;
-    const idx =
-      s.activeWindowByProject[s.activeProjectName] ??
-      proj.windows.find((w) => w.active)?.index ??
-      proj.windows[0].index;
+    if (!proj) return null;
+    const idx = s.activeWindowByProject[s.activeProjectName] ?? defaultWindowIndex(proj.windows);
+    if (idx === undefined) return null;
     return { projectName: s.activeProjectName, windowIndex: idx };
   },
 
   setActive: (projectName, windowIndex) => {
     const prev = get();
     const proj = prev.projects.find((p) => p.tmuxSession === projectName);
-    const w =
-      windowIndex ??
-      prev.activeWindowByProject[projectName] ??
-      proj?.windows.find((x) => x.active)?.index ??
-      proj?.windows[0]?.index ??
-      0;
+    // undefined: no conversation to open in this workspace, so no window is selected.
+    const w = windowIndex ?? prev.activeWindowByProject[projectName] ?? defaultWindowIndex(proj?.windows ?? []);
+    if (w === undefined) {
+      set((prev) => ({ activeProjectName: projectName, activeDraftId: null, navSeq: prev.navSeq + 1 }));
+      return;
+    }
     // Remember where the user is so a refresh / relaunch can restore it
     // (applyProjects reads this when there's no valid selection yet).
     writeSavedActiveSession({ project: projectName, window: w });
@@ -1786,9 +1784,10 @@ export const useStore = create<State>((set, get) => ({
         const saved = readSavedActiveSession();
         if (saved) {
           const savedProj = projects.find((p) => p.tmuxSession === saved.project);
-          if (savedProj && savedProj.windows.some((w) => w.index === saved.window)) {
+          if (savedProj) {
+            // A saved window that is gone or has no conversation is not restored; the loop below picks a chat of the same workspace.
             activeProjectName = saved.project;
-            restoredWindow = saved.window;
+            if (savedProj.windows.some((w) => w.index === saved.window && canOpenWindow(w))) restoredWindow = saved.window;
           }
         }
         if (!activeProjectName) activeProjectName = projects[0]?.tmuxSession ?? null;
@@ -1802,9 +1801,14 @@ export const useStore = create<State>((set, get) => ({
           continue;
         }
         const cur = activeWindowByProject[p.tmuxSession];
-        if (cur === undefined || !p.windows.find((w) => w.index === cur)) {
-          const tmuxActive = p.windows.find((w) => w.active)?.index;
-          activeWindowByProject[p.tmuxSession] = tmuxActive ?? p.windows[0]?.index ?? 0;
+        const now = p.windows.find((w) => w.index === cur);
+        const before = prev.projects.find((x) => x.tmuxSession === p.tmuxSession)?.windows.find((w) => w.index === cur);
+        // Gone, or its number was taken by a terminal (tmux renumbered after a close): pick a chat again. A window
+        // selected on purpose that never had a conversation stays.
+        if (!now || (before && canOpenWindow(before) && !canOpenWindow(now))) {
+          const next = defaultWindowIndex(p.windows);
+          if (next === undefined) delete activeWindowByProject[p.tmuxSession];
+          else activeWindowByProject[p.tmuxSession] = next;
         }
       }
       // Drop entries for projects that no longer exist
@@ -1824,7 +1828,7 @@ export const useStore = create<State>((set, get) => ({
 // box's session tree when it sent one; window-less (virtual) rows have no tuple.
 export function flatSessions(projects: Project[]): Array<{ project: Project; window: TmuxWindow }> {
   const out: Array<{ project: Project; window: TmuxWindow }> = [];
-  for (const p of projects) for (const w of windowsInRailOrder(p)) out.push({ project: p, window: w });
+  for (const p of projects) for (const w of windowsInRailOrder(p).filter(canOpenWindow)) out.push({ project: p, window: w });
   return out;
 }
 
