@@ -2373,3 +2373,14 @@ test("full store: a closed card whose note couldn't be sent yet is kept until it
   assert.match(r.notes[0].text, new RegExp(id));
   await r.cleanup();
 });
+
+test("a dismissed chat card is recorded as no answer: it opens no turn for an Ask action (chatCommandRules.mjs)", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.equal((await r.tq.dismiss(id)).ok, true);
+  assert.equal(r.sess.sent[0].sourceRef, "card-dismissed");
+  const other = await r.tq.captureSession(CHATFORM({ id: "frm_2", fields: [{ ...CHATFORM().fields[0], description: "Another one?" }] }), chatCtx());
+  await r.answered(other.id, [["Create @pricing-copy"]]);
+  assert.equal(r.sess.sent[1].sourceRef, undefined);
+  await r.cleanup();
+});

@@ -66,6 +66,7 @@ import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
+import { CARD_DISMISSED_REF, COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules } from "./chatCommandRules.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
@@ -3559,6 +3560,17 @@ const agentMerger = createAgentMerger({
 });
 taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
 startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
+// Ask and Never hold in chats Manta leads (chatCommandRules.mjs), asked by the plugin before a command runs.
+const chatCommandRules = createChatCommandRules({
+  reach: (sid) => agentsEngine.mergeReach(sid),
+  policy: autonomyPolicy,
+  projectPatterns: async (directory) => buildProjectPatterns((await projectActions.forTask({ directory })).entries),
+  timeline: (sid) => oc.listRawTimeline(sid, { maxPages: 5 }),
+  userStarted: (messageID, sid) => {
+    const rec = promptOrigins.getRecord(messageID);
+    return rec?.origin === "user" && rec.sessionID === sid && rec.sourceRef !== CARD_DISMISSED_REF;
+  },
+});
 // `research_source` / `secret_share` (chatSettings.mjs): a change Manta makes to one research source, or a secret it shares, in a chat it
 // leads; on Ask the card holds the change, and the user's yes makes it.
 const chatSettings = createChatSettings({
@@ -6061,6 +6073,23 @@ const handleRequest = async (req, res) => {
     } catch (e) {
       // class-2 (BET-1460): the question_withdraw opencode tool — relays the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // ---------- Ask and Never in chats (chatCommandRules.mjs) ----------
+  // POST /api/agent/command-check  body {sessionID, tool, command?} → {refuse: string|null}  (the plugin, before shell / serve_page / webhook_create)
+  if (path === COMMAND_CHECK_PATH) {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await commandCheckResponse(await readJsonBody(req), chatCommandRules);
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): asked by the opencode plugin only; it logs the failure.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;
   }
