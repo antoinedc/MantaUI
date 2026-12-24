@@ -139,7 +139,30 @@ extension VoiceSender {
             let token = creds.boxToken
             return .box(MantaAPIClient(serverURL: url, tokenProvider: { token }))
         },
-        voiceOver: { UIAccessibility.isVoiceOverRunning })
+        voiceOver: { UIAccessibility.isVoiceOverRunning },
+        background: {
+            let time = VoiceBackgroundTime()
+            return { time.end() }
+        })
+}
+
+/// Time to finish a send after the phone is locked. Ended when the work is done
+/// or when iOS says it is up, whichever comes first.
+@MainActor
+private final class VoiceBackgroundTime {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask(withName: "send-voice") { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
 }
 
 extension VoiceTransport {

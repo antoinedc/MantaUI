@@ -18,9 +18,11 @@ final class FakeVoiceBox {
 
     var prompts: [SendPromptInput] = []
     var sendErrors: [Error] = []
+    var duringSend: (@MainActor () -> Void)?
 
     private func post(_ prompt: SendPromptInput) throws {
         prompts.append(prompt)
+        duringSend?()
         if !sendErrors.isEmpty { throw sendErrors.removeFirst() }
     }
 
@@ -348,17 +350,28 @@ final class VoiceSenderTests: XCTestCase {
     private var paired = "box_a"
     private var voiceOver = false
     private var duringHold: (() -> Void)?
+    private var backgroundTime = 0
+    private var cannotDelete = false
 
     private func sender() -> VoiceSender {
-        VoiceSender(outbox: VoiceOutbox(root: root), pairedBox: { self.paired },
-                    connect: { $0 == self.paired ? self.box.transport : nil },
-                    voiceOver: { self.voiceOver }, hold: { self.duringHold?() })
+        let outbox = VoiceOutbox(root: root, deleteFolder: {
+            if self.cannotDelete { throw CocoaError(.fileWriteNoPermission) }
+            try FileManager.default.removeItem(at: $0)
+        })
+        return VoiceSender(outbox: outbox, pairedBox: { self.paired },
+                           connect: { $0 == self.paired ? self.box.transport : nil },
+                           voiceOver: { self.voiceOver },
+                           background: {
+                               self.backgroundTime += 1
+                               return { self.backgroundTime -= 1 }
+                           },
+                           hold: { self.duringHold?() })
     }
 
-    private func take(_ sender: VoiceSender) throws -> String {
+    private func take(_ sender: VoiceSender, at seconds: TimeInterval = 100) throws -> String {
         let id = sender.outbox.newRecordingID()
         var recording = VoiceRecording(id: id, sessionId: "ses_a", state: .waiting,
-                                       createdAt: Date(timeIntervalSince1970: 100))
+                                       createdAt: Date(timeIntervalSince1970: seconds))
         try Data("audio".utf8).write(to: sender.outbox.segmentURL(id, "a.m4a"))
         recording.segments = ["a.m4a"]
         try sender.outbox.save(recording)
@@ -450,6 +463,85 @@ final class VoiceSenderTests: XCTestCase {
         XCTAssertTrue(box.uploads.isEmpty)
         await s.retry(id)
         XCTAssertEqual(box.prompts.map(\.text), ["old"])
+    }
+
+    func testOnlyADefiniteNoStopsAMessageSendingItself() async throws {
+        let cases: [(error: String, stops: Bool)] = [
+            ("connect ECONNREFUSED 127.0.0.1:4096", false),
+            ("opencode postSynthetic 503: starting", false),
+            ("box upgrading", false),
+            ("opencode postSynthetic 404: gone", true),
+            ("opencode sendPrompt 404: gone", true),
+        ]
+        for (error, stops) in cases {
+            let s = sender()
+            let id = try take(s)
+            box.answers = [.success("hi")]
+            box.prompts = []
+            box.sendErrors = [MantaError.server(error)]
+            await s.process(id)
+            XCTAssertEqual(s.outbox.stuck.contains(id), stops, error)
+            if !stops { XCTAssertEqual(s.outbox.recording(id)?.error, "not sent yet — saved on this phone") }
+            await s.flush()
+            XCTAssertEqual(box.prompts.count, stops ? 1 : 2, error)
+            XCTAssertEqual(Set(box.prompts.map(\.messageID)).count, 1, error)
+            _ = s.outbox.discard(id)
+        }
+    }
+
+    func testTwoRoundsAtOnceSendInRecordedOrderEachOnce() async throws {
+        let s = sender()
+        let older = try take(s, at: 100)
+        let newer = try take(s, at: 200)
+        box.answers = [.success("one"), .success("two")]
+        // The first upload is slow: a second round must not pass it.
+        box.duringUpload = { [box] in
+            if box.uploads.count == 1 { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        async let reconnected: Void = s.reconnected()
+        async let reopened: Void = s.reconnected()
+        _ = await (reconnected, reopened)
+        XCTAssertEqual(box.prompts.compactMap { $0.spoken?.noteId }, [older, newer])
+    }
+
+    func testUploadPauseAndSendHaveBackgroundTime() async throws {
+        let s = sender()
+        let id = try take(s)
+        s.watch("ses_a")
+        var during: [Int] = []
+        box.answers = [.success("hi")]
+        box.duringUpload = { during.append(self.backgroundTime) }
+        duringHold = { during.append(self.backgroundTime) }
+        box.duringSend = { during.append(self.backgroundTime) }
+        await s.process(id)
+        XCTAssertEqual(during, [1, 1, 1])
+        XCTAssertEqual(backgroundTime, 0, "given back")
+    }
+
+    func testDontSendSendsNothingWhenTheFileCannotBeDeleted() async throws {
+        let s = sender()
+        let id = try take(s)
+        s.watch("ses_a")
+        cannotDelete = true
+        duringHold = { XCTAssertFalse(s.outbox.discard(id)) }
+        box.answers = [.success("never")]
+        await s.process(id)
+        await s.reconnected()
+        XCTAssertTrue(box.prompts.isEmpty)
+    }
+
+    func testDiscardThatCannotDeleteStopsAReleasedMessageUntilRetry() async throws {
+        let s = sender()
+        let id = try take(s)
+        box.answers = [.success("hi")]
+        box.sendErrors = [MantaError.transport("offline")]
+        await s.process(id)
+        cannotDelete = true
+        XCTAssertFalse(s.outbox.discard(id))
+        await s.reconnected()
+        XCTAssertEqual(box.prompts.count, 1)
+        await s.retry(id)
+        XCTAssertEqual(box.prompts.count, 2)
     }
 
     func testSpokenYesNeedsATapUnlessTheBoxSaysThatAnswerIsFree() {

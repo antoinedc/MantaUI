@@ -1203,7 +1203,7 @@ struct ComposerView: View {
         } else {
             // A refusal keeps its own words; anything else goes by itself.
             let waitsForBox = recording.boxId != nil && recording.error != nil
-                && !voiceOutbox.stuck.contains(id)
+                && recording.needsTap != true && !voiceOutbox.stuck.contains(id)
             VoiceNotePendingRow(
                 peaks: recording.peaks,
                 durationMs: recording.durationMs,

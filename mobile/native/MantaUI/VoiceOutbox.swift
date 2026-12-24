@@ -115,6 +115,7 @@ final class VoiceOutbox {
     private(set) var recordings: [VoiceRecording] = []
 
     private let root: URL
+    private let deleteFolder: (URL) throws -> Void
     /// Requests under way, so a Discard can stop one.
     private var sending: [String: () -> Void] = [:]
     /// Refused, rather than unreachable: not tried again until the box comes
@@ -123,8 +124,10 @@ final class VoiceOutbox {
     /// Conversations replaced by another one (clear, handoff), old → new.
     private var moved: [String: String] = [:]
 
-    init(root: URL) {
+    init(root: URL,
+         deleteFolder: @escaping (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) {
         self.root = root
+        self.deleteFolder = deleteFolder
         load()
     }
 
@@ -217,11 +220,14 @@ final class VoiceOutbox {
     }
 
     /// The user's Discard: stops a send under way and deletes the audio and its
-    /// record. False when the files couldn't be deleted (the row stays).
+    /// record. False when the files couldn't be deleted: the row stays, and
+    /// nothing sends it without a tap.
     func discard(_ id: String) -> Bool {
         sending[id]?()
+        // Before deleting: the delete may fail, and the pause may be running out.
+        update(id) { $0.needsTap = true }
         do {
-            try FileManager.default.removeItem(at: root.appendingPathComponent(id, isDirectory: true))
+            try deleteFolder(root.appendingPathComponent(id, isDirectory: true))
         } catch CocoaError.fileNoSuchFile {
             // Never reached the disk.
         } catch {
@@ -295,7 +301,7 @@ final class VoiceOutbox {
             if case .delivered = outcome {
                 // The box already has this message.
             } else {
-                if Self.isRefusal(error) {
+                if Self.isSendRefusal(error) {
                     stuck.insert(id)
                     var reason: String?
                     if case MantaError.server(let message) = error { reason = message }
@@ -313,7 +319,18 @@ final class VoiceOutbox {
         return .sent
     }
 
-    /// The box answered and said no. Anything else (no connection, a gateway
+    /// Only a definite no to the message stops its retries: signed out, or a 4xx
+    /// from OpenCode on the message or on its spoken note.
+    private static func isSendRefusal(_ error: Error) -> Bool {
+        switch error as? MantaError {
+        case .authRequired: return true
+        case .server(let message):
+            return ["opencode sendPrompt 4", "opencode postSynthetic 4"].contains { message.hasPrefix($0) }
+        default: return false
+        }
+    }
+
+    /// For an upload: the box answered and said no. Anything else (no connection, a gateway
     /// page, opencode down) is tried again by itself.
     private static func isRefusal(_ error: Error) -> Bool {
         guard let error = error as? MantaError else { return false }
@@ -441,6 +458,10 @@ final class VoiceSender {
     private let connect: @MainActor (_ boxId: String) -> VoiceTransport?
     private let voiceOver: @MainActor () -> Bool
     private let hold: @MainActor () async -> Void
+    /// Asks for time to go on if the phone is locked; returns what gives it back.
+    private let background: @MainActor () -> @MainActor () -> Void
+    /// The send round under way.
+    private var round: Task<Void, Never>?
     /// Chats on screen, which show the heard words.
     private var watching: [String: Int] = [:]
     /// Recordings being worked on.
@@ -456,11 +477,13 @@ final class VoiceSender {
          pairedBox: @escaping @MainActor () -> String?,
          connect: @escaping @MainActor (_ boxId: String) -> VoiceTransport?,
          voiceOver: @escaping @MainActor () -> Bool,
+         background: @escaping @MainActor () -> @MainActor () -> Void,
          hold: @escaping @MainActor () async -> Void = { try? await Task.sleep(nanoseconds: 4_000_000_000) }) {
         self.outbox = outbox
         self.pairedBox = pairedBox
         self.connect = connect
         self.voiceOver = voiceOver
+        self.background = background
         self.hold = hold
     }
 
@@ -492,6 +515,8 @@ final class VoiceSender {
               let box = recording.boxId, let transport = connect(box) else { return nil }
         busy.insert(id)
         defer { busy.remove(id) }
+        let endBackground = background()
+        defer { endBackground() }
 
         if recording.words == nil {
             switch await outbox.deliver(id, using: transport) {
@@ -500,9 +525,8 @@ final class VoiceSender {
             case .noSpeech, .busy: return nil
             }
         }
-        guard var heard = outbox.recording(id) else { return nil }
+        guard let heard = outbox.recording(id), heard.needsTap != true else { return nil }
         if heard.messageID == nil {
-            guard heard.needsTap != true else { return nil }
             if watching[heard.sessionId] != nil {
                 if voiceOver() {
                     waitForTap(id)
@@ -511,7 +535,6 @@ final class VoiceSender {
                 await hold()
                 // Fix, Don't send or Send now came first.
                 guard let now = outbox.recording(id), now.needsTap != true, now.messageID == nil else { return nil }
-                heard = now
             }
             release(id)
         }
@@ -528,6 +551,8 @@ final class VoiceSender {
     func sendNow(_ id: String, words: String? = nil) async -> String? {
         guard let recording = outbox.recording(id), recording.isHeard, let box = recording.boxId else { return nil }
         if let words { outbox.update(id) { $0.words = words } }
+        let endBackground = background()
+        defer { endBackground() }
         release(id)
         return await post(id, box: box)
     }
@@ -539,6 +564,8 @@ final class VoiceSender {
         outbox.update(id) {
             $0.boxId = $0.boxId ?? pairedBox()
             $0.unheard = nil
+            // Retry on a message already released is the tap it waits for.
+            if $0.messageID != nil { $0.needsTap = nil }
         }
         return await process(id)
     }
@@ -549,9 +576,21 @@ final class VoiceSender {
         await flush()
     }
 
-    /// Send what waits, oldest first; stops at the first one that can't get
-    /// through, so a newer message doesn't overtake it.
+    /// Send what waits. One round at a time, so two never overlap and pass each
+    /// other: a second one starts when the first is done.
     func flush() async {
+        let previous = round
+        let next = Task {
+            await previous?.value
+            await sendRound()
+        }
+        round = next
+        await next.value
+    }
+
+    /// Oldest first; stops at the first one that can't get through, so a newer
+    /// message doesn't overtake it.
+    private func sendRound() async {
         guard let box = pairedBox() else { return }
         let ids = outbox.recordings
             .filter { $0.state == .waiting && $0.boxId == box }
@@ -563,7 +602,10 @@ final class VoiceSender {
     }
 
     private func release(_ id: String) {
-        outbox.update(id) { $0.messageID = $0.messageID ?? PendingPrompt.mintMessageID() }
+        outbox.update(id) {
+            $0.messageID = $0.messageID ?? PendingPrompt.mintMessageID()
+            $0.needsTap = nil
+        }
     }
 
     private func post(_ id: String, box: String) async -> String? {
