@@ -39,9 +39,32 @@ export function authHeaders(body?: unknown): Record<string, string> {
   return headers;
 }
 
+/** How long a tool waits for a manta-server that isn't listening: a restart takes about 12 s, 43 s at worst (Dec 2026). */
+export const RESTART_WAIT_MS = 45_000;
+const RETRY_EVERY_MS = 1_000;
+
+const isRefused = (e: any): boolean =>
+  [e?.code, e?.cause?.code].some((c) => c === "ECONNREFUSED" || c === "ConnectionRefused") || /ECONNREFUSED/.test(String(e?.message ?? ""));
+
+/**
+ * `fetch` to manta-server that waits out its restart. Only a refused connection is tried again: nothing was sent, so nothing
+ * can happen twice. Any other failure is thrown at once. MANTA_SERVER_WAIT_MS replaces the wait (the test sandbox sets 0).
+ */
+export async function reach(url: string, init: RequestInit = {}, waitMs = Number(process.env.MANTA_SERVER_WAIT_MS ?? RESTART_WAIT_MS), everyMs = RETRY_EVERY_MS): Promise<Response> {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return await fetch(url, init);
+    } catch (e) {
+      if (!isRefused(e) || Date.now() + everyMs > until) throw e;
+      await new Promise((r) => setTimeout(r, everyMs));
+    }
+  }
+}
+
 /** JSON request to manta-server; same error semantics as the V1 `call`. */
 export async function call(method: string, path: string, body?: unknown, baseUrl = serverUrl()): Promise<any> {
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await reach(`${baseUrl}${path}`, {
     method,
     headers: authHeaders(body),
     body: body ? JSON.stringify(body) : undefined,
