@@ -199,7 +199,7 @@ Then #73 PR B and C, after decision 5 and its own open question.
 | Brief | What the user sees | State |
 |---|---|---|
 | 1. Own project only | A project chat can't start work in, or change items of, another project. It tells you and says where to ask | Merged, #2151 |
-| 2. Every question checked | Go-aheads your settings already give leave a card with several questions; the rest stay | Built, draft #2149, signed off by the Tech Lead **pending your run of the 65-card test**. Now conflicts with main in 5 files |
+| 2. Every question checked | Go-aheads your settings already give leave a card with several questions; the rest stay | Built, draft #2149, signed off by the Tech Lead **pending your run of the 65-card test**. Now conflicts with main in 9 files |
 | 3. Merges | Merges from a chat follow your merge setting; on Ask you get a card | Merged, #2153, follow-ups in #2160 |
 | 4, file tools | A project chat's file edits stay in its project | Merged, #2160 (with #426) |
 | 4, shell lock | The same for shell commands | Built on `settings-and-scope-brief-4-a`, **left out on purpose**: it also stops new folders anywhere above a protected one, which breaks ordinary work |
