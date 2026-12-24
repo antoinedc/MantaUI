@@ -63,6 +63,19 @@ test("a project's snapshot is built on a throwaway machine with no login, from a
   assert.deepEqual(w.s.ready("proj"), snap);
 });
 
+for (const [title, asked, base, got] of [
+  ["a recipe that names no size gets the smallest machine, with room on its disk", {}, "freestyle/ubuntu-sm", [2, 4, 32]],
+  ["a recipe that asks for more gets the first machine that fits", { cpu: 4, memoryGiB: 4 }, "freestyle/ubuntu", [4, 8, 32]],
+])
+  test(title, async () => {
+    const w = world();
+    w.settings.projects.proj = { setup: "npm ci", ...asked };
+    const snap = await w.ensure();
+    assert.equal(w.creates()[0].snapshotId, base);
+    assert.deepEqual([snap.cpu, snap.memoryGiB, snap.storageGiB], got);
+    assert.deepEqual(w.f.calls.filter(([n]) => n === "resizeVm").map((c) => c.at(-1)), base === "freestyle/ubuntu-sm" ? [{ cpu: 2, memory: 4096, storage: 32768 }] : []);
+  });
+
 test("rebuilt when the lock file, the release or the recipe changes, and only then", async () => {
   const w = world();
   const first = await w.ensure();
