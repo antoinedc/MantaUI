@@ -181,6 +181,7 @@ import { createLimitSignalHandler } from "./seatLimitSignal.mjs";
 import { createSeatAssigner, seatMoveActivityEntry } from "./seatAssignment.mjs";
 import { readSeatStatesFrom } from "./seatTable.mjs";
 import { installShutdownFlush } from "./shutdownFlush.mjs";
+import { startHangWatchdog } from "./hangWatchdog.mjs";
 import { createDrain } from "./drain.mjs";
 import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
@@ -6903,6 +6904,7 @@ server.on("upgrade", handleUpgrade);
 
 server.listen(PORT, HOST, () => {
   console.log(`manta listening on http://${HOST}:${PORT}`);
+  startHangWatchdog(); // from here on only: start-up may run long one-off migrations
   workers.start();
 
   // Warm the model ledger's 30-day horizon a few seconds after boot. The load runs in the
