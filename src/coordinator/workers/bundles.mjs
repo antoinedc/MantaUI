@@ -250,7 +250,8 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
       }
       if (!tips.has(main)) refuse(503, "The server's copy of the forge has no default branch.");
       let differs = false;
-      if (branch !== null) {
+      // (the default branch and the run's own are in it already: the box's local copy of the default branch may be old)
+      if (branch !== null && ![main, ref].includes(`refs/heads/${branch}`)) {
         const name = `refs/heads/${branch}`;
         const [ours, theirs] = [await tip(repo, name), await tip(copy.repo, name)];
         if (!ours && !theirs) refuse(404, `There is no branch "${branch}" in this project, on Manta's box or the forge.`);

@@ -354,7 +354,7 @@ async function branchSetup(t) {
   return { s, forge, ask };
 }
 
-test("latest with a branch: the box's tip, else the forge's; where the two differ the box's, and it says so", async (t) => {
+test("latest with a branch: the box's tip, else the forge's; where the two differ the box's, and it says so; the default branch is always the forge's", async (t) => {
   const { s, forge, ask } = await branchSetup(t);
   const onTheBox = (name) => {
     const sha = git(s.rig.repo, "commit-tree", "-p", s.rig.baseSha, "-m", name, `${s.rig.baseSha}^{tree}`);
@@ -365,8 +365,9 @@ test("latest with a branch: the box's tip, else the forge's; where the two diffe
   const unpushed = onTheBox("task/box-only");
   forge.push("both");
   const mine = onTheBox("both");
+  const moved = forge.push("main"); // the box's own copy of it is behind
   const clone = await s.machine();
-  for (const [branch, sha, differs] of [["task/box-only", unpushed], ["on-the-forge", pushed], ["both", mine, "1"]]) {
+  for (const [branch, sha, differs] of [["task/box-only", unpushed], ["on-the-forge", pushed], ["both", mine, "1"], ["main", moved]]) {
     const r = await ask(branch);
     assert.equal(r.status, 200, branch);
     const file = join(s.rig.dir, "branch.bundle");
