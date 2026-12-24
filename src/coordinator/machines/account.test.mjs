@@ -316,15 +316,17 @@ for (const [name, answer, why, pause] of [["refused", UNAUTHORIZED, "refused", 6
   });
 }
 
-test("a new key ends the pause of a refused one", async (t) => {
-  const w = world(t);
-  w.a.hooks.createVm = said(UNAUTHORIZED);
-  await assert.rejects(w.start("j1:1"));
-  assert.equal(w.blocked(), "refused");
-  w.set(A2);
-  await w.plugin.account.settle();
-  assert.equal(w.blocked(), null);
-});
+for (const own of [true, false]) {
+  test(`a new key ends the pause of a refused one${own ? "" : ", a key written by hand too"}`, async (t) => {
+    const w = world(t, { own });
+    w.a.hooks.createVm = said(UNAUTHORIZED);
+    await assert.rejects(w.start("j1:1"));
+    assert.equal(w.blocked(), "refused");
+    w.set(A2);
+    await w.plugin.account.settle();
+    assert.equal(w.blocked(), null);
+  });
+}
 
 test("a key is in no state file, log or error", async (t) => {
   const w = await keptOnA(t);
