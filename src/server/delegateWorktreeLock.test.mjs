@@ -281,6 +281,8 @@ test("a task continued after the later cleanup removed its kept worktree gets it
   w.state.dirty = true;
   const a = await start(w);
   await finishOk(w, a);
+  const scratchGone = [];
+  w.deps.removeTaskScratch = async (folder) => scratchGone.push(folder);
   const gone = await reclaimStaleWorktree(a.id, w.deps, {
     isStale: () => true,
     guard: async () => null,
@@ -291,6 +293,7 @@ test("a task continued after the later cleanup removed its kept worktree gets it
     },
   });
   assert.deepEqual(gone, { reclaimed: true });
+  assert.deepEqual(scratchGone, [a.worktree]);
   const res = await continueJob(a.id, { prompt: "next round", sessionID: PARENT }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.onDisk.has(a.worktree), true);

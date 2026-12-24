@@ -13,11 +13,45 @@
 // from ~/.manta/auth.json, the plugin's tools talk to manta-server with the box token (lib/server.ts), and plugins call opencode
 // in-process. None reads these two variables.
 
+// The same hook gives a background task's commands their own temp folder (no-trash design 2026-12-22, brief B3): a command whose folder is
+// a task's worktree runs with TMPDIR = <os temp>/opencode/task-<hash of the worktree>, which manta-server removes when the task ends
+// (src/server/scratchRetention.mjs `taskScratchDir`: the two names must stay the same; shell-env.test.mjs holds them together).
+
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+/** The temp folder for a command run in `cwd`, made if missing; null when `cwd` is not inside a task's worktree. */
+export function taskScratchFor(cwd: string, root = join(tmpdir(), "opencode")): string | null {
+  let dir = realpathSync(cwd);
+  // the first `.git` upwards is the checkout the command is in
+  while (!existsSync(join(dir, ".git"))) {
+    if (dirname(dir) === dir) return null;
+    dir = dirname(dir);
+  }
+  let mark: { path?: string };
+  try {
+    // a linked worktree's `.git` is a file naming its admin folder, where manta-server wrote the task's mark
+    const gitDir = /^gitdir: (.+)$/m.exec(readFileSync(join(dir, ".git"), "utf8"))?.[1];
+    if (!gitDir) return null;
+    mark = JSON.parse(readFileSync(join(resolve(dir, gitDir.trim()), "manta-task"), "utf8"));
+  } catch (e: any) {
+    if (e?.code === "ENOENT" || e?.code === "EISDIR") return null; // no mark, or a repository's own folder
+    throw e;
+  }
+  if (mark?.path !== dir) return null; // moved or copied since: somebody's own
+  const scratch = join(root, `task-${createHash("sha256").update(dir).digest("hex").slice(0, 8)}`);
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  return scratch;
+}
+
 /** The variables no shell child may inherit. */
 export const SHELL_ENV_STRIPPED = ["OPENCODE_DB", "OPENCODE_PASSWORD"] as const;
 
 /** What OpenCode hands `create.before`: the spawn description of a shell, mutated in place. */
 export interface ShellCreateEvent {
+  cwd?: string;
   env?: Record<string, string | undefined> | null;
 }
 
@@ -48,6 +82,14 @@ export async function registerShellEnvStrip(ctx: any, log: (line: string) => voi
   }
   await ctx.shell.hook("create.before", (event: ShellCreateEvent) => {
     stripShellEnv(event);
+    if (!event?.env || !event.cwd) return;
+    // a scratch folder that can't be set up is said, and the command runs with the default temp folder rather than not at all
+    try {
+      const scratch = taskScratchFor(event.cwd);
+      if (scratch) event.env.TMPDIR = scratch;
+    } catch (e) {
+      log(`[manta] task_scratch_error ${String((e as any)?.message ?? e)}: this command uses the default temp folder`);
+    }
   });
   return true;
 }

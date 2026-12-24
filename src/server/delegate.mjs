@@ -109,6 +109,7 @@ import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
+import { taskScratchDir } from "./scratchRetention.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
@@ -545,7 +546,10 @@ const MACHINE_WHERE =
   "Run tests directly here, not through fs-run: this machine has no key for it.\n" +
   "Add new commits; don't amend or rebase commits already made. " +
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
-const boxWhere = (worktree, branch) => `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n`;
+const boxWhere = (worktree, branch) =>
+  `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n` +
+  `Put scratch files in ${taskScratchDir(worktree)}, not /tmp/opencode: your commands have TMPDIR set to it.\n` +
+  "It is deleted when the task ends; commit what must stay.\n";
 
 /**
  * The opening prompt injected into the child session. The git paragraph is
@@ -2549,6 +2553,7 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
       return { cleanedUp: false, reason: "remove-failed" };
     }
   }
+  if (job?.worktree && gitRemoveWorktree) await deps.removeTaskScratch?.(job.worktree);
   if (!checksProcesses && !(await releaseHolders(job, deps))) return { cleanedUp: false, reason: "rebase-failed" };
   return { cleanedUp: true };
 }
@@ -2645,6 +2650,7 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
       const held = await afterClose(job);
       if (held) return await keep(held);
       await remove(job);
+      if (job.worktree) await deps.removeTaskScratch?.(job.worktree);
     } catch (e) {
       await note("remove-failed");
       throw e;
@@ -3597,6 +3603,7 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
           // Keep the worktree AND keep the job record; report `dirty`.
           return { ok: false, error: "dirty", reason: "dirty" };
         }
+        await deps.removeTaskScratch?.(job.worktree);
       } catch (e) {
         console.warn(`[delegate] gitRemoveWorktree failed for ${id}:`, e?.message ?? e);
         // A failed remove leaves the worktree on disk; still drop the record so
@@ -5446,6 +5453,7 @@ async function forgetRemovedFolder(job, deps) {
   const listed = parseWorktrees((await deps.gitRun(["-C", job.parentDirectory, "worktree", "list", "--porcelain"]))?.stdout ?? "");
   const target = canonicalPath(job.worktree);
   if (listed.some((w) => canonicalPath(w.path) === target) || (await taskStillWorking(job, deps))) return false;
+  await deps.removeTaskScratch?.(job.worktree);
   await closeJobWindowLocked(job, deps);
   await patchJob(job.id, { cleanedUp: true }, deps);
   return true;

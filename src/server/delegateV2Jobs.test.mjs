@@ -7099,9 +7099,12 @@ const goneAndSlow = async () => {
 test("a finished task whose folder is gone closes without asking OpenCode about the folder, and later passes ask nothing", async () => {
   const t = await goneAndSlow();
   const { w, id } = t;
+  const scratchGone = [];
+  w.deps.removeTaskScratch = async (folder) => scratchGone.push(folder);
   at(w, 6);
   await reconcileV2Jobs(w.deps);
   assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[], true, 1, 0]);
+  assert.deepEqual(scratchGone, [WT]);
   let reads = 0;
   for (const name of ["readSession", "listChildSessions", "listInbox", "listActiveIds"]) {
     const read = w.deps[name];
