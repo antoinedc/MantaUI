@@ -650,10 +650,10 @@ export function createTrackerEngine({
   }
 
   /** A code version the item's work left: recorded, then the project's code-version rules run (close one label, add another). */
-  function recordCodeVersion(i, commitSha, actor, extra, seats, episode) {
+  function recordCodeVersion(i, commitSha, actor, extra, seats, episode, { rules = true } = {}) {
     const seq = event(i.id, "code-version", actor, { commitSha, ...extra });
     // an item dropped or finished while its handler was winding down keeps the version as a fact, but no next step is added to a closed item
-    if (isClosed(itemRow(i.id))) return seq;
+    if (!rules || isClosed(itemRow(i.id))) return seq;
     const system = { kind: "system", id: "code-version-rule" };
     for (const rule of all("SELECT * FROM label_rule WHERE project_slug=? AND kind='code-version'", i.project_slug)) {
       // The rule belongs to the episode whose work made the version. Still open at that round: close it and add the next. Already closed by
@@ -1391,7 +1391,10 @@ export function createTrackerEngine({
     let spec;
     try {
       const sessionId = await trackerSession(i.project_slug);
+      // a launch that follows a failed run of the same label round goes on from it (the host decides how; a run that went well is never repeated)
+      const last = get("SELECT json_extract(data,'$.jobId') AS jobId, json_extract(data,'$.status') AS status FROM item_event WHERE item_id=? AND kind='work-ended' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=? ORDER BY seq DESC LIMIT 1", i.id, lab.name, d.round);
       spec = {
+        resume: last?.status === "failed" ? last.jobId : null,
         dispatchId: d.id, itemId: i.id, number: i.number, project: i.project_slug, label: { id: lab.id, name: lab.name }, round: d.round, handler: d.handler,
         ids: { jobId: d.job_id, childSessionId: d.session_id, launchMessageId: d.message_id, completionMessageId: d.completion_message_id },
         trackerSessionId: sessionId, title: i.title, prompt: promptFor(i, lab, d.round, d.note),
@@ -1408,7 +1411,7 @@ export function createTrackerEngine({
       log.warn?.(`[tracker] the launch of #${i.number} ended with an unknown outcome: ${e?.message ?? e}`);
       return { dispatchId, state: "claimed", unknown: true };
     }
-    if (out?.ok || out?.code === "ALREADY_STARTED") return started(d.id, claim.jobId);
+    if (out?.ok || out?.code === "ALREADY_STARTED") return started(d.id, claim.jobId, out.sessionId);
     // the work was no longer wanted when the approval came (the item was dropped, the label closed): the row ends; an item only held right now keeps its row
     if (out?.code === "NOT_WANTED") {
       const gone = !wantedEpisode(d);
@@ -1483,11 +1486,12 @@ export function createTrackerEngine({
   }
 
   /** The launch is confirmed (or found already made). Only the claim that made it can say so: a row that moved on (ended, relaunched with new ids) is left alone. */
-  function started(dispatchId, jobId) {
+  function started(dispatchId, jobId, sessionId = null) {
     return h.tx(() => {
       const d = get("SELECT * FROM dispatch WHERE id=?", dispatchId);
       if (!d || d.state !== "claimed" || d.job_id !== jobId) return { dispatchId, state: d?.state ?? "gone", stale: true };
-      run("UPDATE dispatch SET state='launched' WHERE id=?", dispatchId);
+      // a launch that went on in an earlier session runs there, not under the id minted for it
+      run("UPDATE dispatch SET state='launched', session_id=COALESCE(?,session_id) WHERE id=?", sessionId, dispatchId);
       lastWhy.delete(dispatchId); // a later refusal of this row is news again
       run("DELETE FROM tracker_wait WHERE dispatch_id=?", dispatchId);
       const i = itemRow(d.item_id);
@@ -1530,7 +1534,7 @@ export function createTrackerEngine({
       try { job = await jobById(d.job_id); } catch (e) { log.warn?.(`[tracker] couldn't read the job store to settle ${d.id}: ${e?.message ?? e}`); continue; }
       // both settlements name the job id that was read: a row that moved on while the store was read is not touched
       if (job?.status === "running" && job.launchState === "placing") continue; // no machine has taken it yet, and it may still be refused and removed
-      if (job) started(d.id, d.job_id);
+      if (job) started(d.id, d.job_id, job.childSessionID);
       else h.tx(() => run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now(), d.id, d.job_id));
     }
     for (const d of all("SELECT * FROM dispatch WHERE state='launched'")) {
@@ -1657,7 +1661,9 @@ export function createTrackerEngine({
       // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
       // its commit stays on the job record, and no rule moves the item on.
       const moved = job.status !== "stopped" && job.endHead && (job.worktree || onMachine(job) ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
-      if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round });
+      // A failed task that left its step open didn't finish it: its commit is kept as a fact, but no rule moves the item on (a half-built
+      // change is not up for the next step). One whose handler had already closed the step did finish, however it ended.
+      if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round }, { rules: !(job.status === "failed" && open()) });
       const stillOpen = open();
       if (stillOpen && limited) {
         run("UPDATE dispatch SET state='waiting', attempts=0, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);

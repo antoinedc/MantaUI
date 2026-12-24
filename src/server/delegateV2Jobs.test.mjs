@@ -31,6 +31,7 @@ import {
   stopOwnedJob,
   runningJobCount,
   continueJob,
+  cutOffEnd,
   loadJobsStrict,
   ADMIT_STORE_ERROR,
   WORKTREE_AGENT_GRANTS,
@@ -2658,6 +2659,33 @@ async function finishedLeadJob(extra = {}) {
   assert.equal(w.job(id).completionDelivery, "delivered");
   return { w, id };
 }
+
+test("continueJob for the tracker's relaunch: the round takes the launch's ids and item, in the same session and worktree", async () => {
+  const tracker = { itemId: "itm_1", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_1", project: "p" };
+  // the tracker's own task: nobody reads its result, and this one failed
+  const w = liveWorld();
+  w.deps.autonomyPolicy = async () => MODES.balanced;
+  const id = await start(w, { agent: "agent-dev", isolation: "worktree", tracker, deliverResult: false, specialist: true, autonomy: { load: async () => MODES.balanced, check: () => null } });
+  const child = w.job(id).childSessionID;
+  w.finish(child, "failed", T0 + 1);
+  await w.engine.observeRaw(raw("session.execution.failed", child));
+  assert.equal(w.job(id).status, "failed");
+  const premint = { jobId: "job_99999999-aaaa", childSessionId: "ses_99999999-bbbb", launchMessageId: "msg_99999999-cccc", completionMessageId: "msg_99999999-dddd" };
+  const res = await continueJob(id, { prompt: "go on", sessionID: PARENT, premint, messageID: premint.launchMessageId, tracker: { ...tracker, dispatchId: "dsp_2" } }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.job.id, premint.jobId);
+  assert.equal(res.job.launch.messageId, premint.launchMessageId);
+  assert.equal(res.job.tracker.dispatchId, "dsp_2");
+  assert.equal(res.job.childSessionID, w.job(id).childSessionID);
+  assert.equal(res.job.worktree, w.job(id).worktree);
+});
+
+test("a run the box cut off (opencode stopped, or its turn was interrupted) reads as cut off; a run that failed on its own does not", () => {
+  assert.equal(cutOffEnd({ status: "failed", error: LOST_RUN_MESSAGE }), true);
+  assert.equal(cutOffEnd({ status: "failed", error: "interrupted" }), true);
+  assert.equal(cutOffEnd({ status: "failed", error: "The run failed." }), false);
+  assert.equal(cutOffEnd({ status: "stopped", error: "stopped by user" }), false);
+});
 
 test("continueJob with admit: the check sees the live store and the STORED job; a refusal leaves the old record untouched", async () => {
   const { w, id } = await finishedLeadJob();
