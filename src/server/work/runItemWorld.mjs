@@ -25,7 +25,7 @@ const TEAM = [{ slug: "h1", duties: ["handle L1"] }, { slug: "h3", duties: ["han
  * `w.job(over)` makes the record of a delegate job (the fields the binder reads); `w.bind(job, ctx)` binds it; `w.rows()` / `w.events(item, kind)` read
  * the store. `w.branches` maps a folder to `{ branch, isDefault }` for the "same branch" rule; `w.folders` maps a folder to its project.
  */
-export function runWorld(t, { storeOverrides = {}, store = null } = {}) {
+export function runWorld(t, { storeOverrides = {}, store = null, engineOverrides = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-work-"));
   const w = { now: T0, seq: 0, choices: [{ slug: P, name: "Proj" }],  branches: new Map(), gitCalls: [], folders: new Map(), launches: [], warnings: [], path: join(dir, "state.sqlite") };
   w.store = store ?? createRequestStore({ path: w.path, now: () => w.now, ...storeOverrides });
@@ -36,6 +36,7 @@ export function runWorld(t, { storeOverrides = {}, store = null } = {}) {
     setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: (m) => w.warnings.push(m) },
     projectChoices: async () => w.choices,
     onChange: (info) => w.onChange?.(info), // (a test that watches the change hook sets `w.onChange`)
+    ...engineOverrides,
   });
   w.binder = createRunBinder({
     seam: w.engine.workSeam, now: () => w.now, log: { warn: (m) => w.warnings.push(m) },

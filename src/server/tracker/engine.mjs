@@ -1256,8 +1256,10 @@ export function createTrackerEngine({
     if (may === "yes") return true;
     transact(() => {
       if (may === "checking") return run("UPDATE dispatch SET next_at=? WHERE id=? AND state='waiting'", now() + REPEAT_CHECK_MS, row.id);
-      if (!run("UPDATE dispatch SET state='ended' WHERE id=? AND state='waiting'", row.id).changes) return;
+      // the row was re-keyed for a repeat that now never launches: it goes back to the failed run's job, which is how that run is found again ("Run again")
+      if (!run("UPDATE dispatch SET state='ended', job_id=? WHERE id=? AND state='waiting'", repeated.jobId, row.id).changes) return;
       const i = itemRow(row.item_id), lab = labelRow(row.label_id);
+      event(i.id, "end-checked", { kind: "system", id: "dispatcher" }, { dispatchId: row.id, jobId: repeated.jobId }); // judged: clearing the hold must not retry it again
       const why = may === "done" ? "what it sends or releases already went out" : "part of it may already have gone out";
       hold(i.id, TASK_FAILED, `The task for "${lab.name}" on #${i.number} failed and wasn't started again: ${why}`, { kind: "system", id: "dispatcher" }, null, { labelId: lab.id, round: row.round, subject: lab.name });
     });
