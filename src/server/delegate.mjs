@@ -5764,8 +5764,8 @@ async function descendantEvidence(job, active, deps) {
 export const LOST_RUN_GRACE_MS = 90_000;
 export const LOST_RUN_MESSAGE = "the run was cut off — opencode stopped before it finished";
 const LOST_RUN_MAX_RECORDS = 500;
-/** Did the box cut this run off (opencode stopped before it finished, or its turn was interrupted by something that wasn't a stop or a pause)? */
-export const cutOffEnd = (job) => job?.status === "failed" && (job.error === LOST_RUN_MESSAGE || job.error === "interrupted");
+/** Did the box cut this run off (opencode stopped before it finished, or its turn was interrupted by something that wasn't a stop or a pause)? A stop that opencode answered late (`stopTried`) is still the user's stop. */
+export const cutOffEnd = (job) => job?.status === "failed" && !job.stopTried && (job.error === LOST_RUN_MESSAGE || job.error === "interrupted");
 const LOST_RUN_RECORD_TTL_MS = 60 * 60_000;
 const lostRuns = new Map(); // job id -> { firstSeenAt, checks, sessionUpdatedAt, updatedAt }
 
@@ -7145,7 +7145,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const recheck = stub ? queuedRoundRefusal(jobs, stub) : continueRefusal(jobs, id, args, deps);
       if (!recheck.ok) return recheck;
       // a chat's round that finds the box full (or older queued work waiting) is kept as a queued round, like a new launch
-      const full = !offBox(recheck.job) && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
+      const full = !offBox(recheck.job) && (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS || (!!trackerRefOf(input) && trackerLaneFull(jobs, now())));
       if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
       const queueIt = !stub && input?.queueIfFull === true && !offBox(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
       if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };

@@ -45,6 +45,7 @@ import {
   listJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
+  TRACKER_MAX_RUNNING,
   _resetLostRuns,
   LOST_RUN_MESSAGE,
 } from "./delegate.mjs";
@@ -2671,6 +2672,12 @@ test("continueJob for the tracker's relaunch: the round takes the launch's ids a
   await w.engine.observeRaw(raw("session.execution.failed", child));
   assert.equal(w.job(id).status, "failed");
   const premint = { jobId: "job_99999999-aaaa", childSessionId: "ses_99999999-bbbb", launchMessageId: "msg_99999999-cccc", completionMessageId: "msg_99999999-dddd" };
+  // the tracker's own limit holds for a continued task too
+  const running = Array.from({ length: TRACKER_MAX_RUNNING }, (_, n) => ({ ...w.job(id), id: `job_busy${n}`, childSessionID: `ses_busy${n}`, status: "running" }));
+  w.jobs.push(...running);
+  const full = await continueJob(id, { prompt: "go on", sessionID: PARENT, premint, messageID: premint.launchMessageId, tracker: { ...tracker, dispatchId: "dsp_2" } }, w.deps);
+  assert.equal(full.error, CAP_ERROR);
+  w.jobs.splice(w.jobs.indexOf(running[0]), running.length);
   const res = await continueJob(id, { prompt: "go on", sessionID: PARENT, premint, messageID: premint.launchMessageId, tracker: { ...tracker, dispatchId: "dsp_2" } }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.job.id, premint.jobId);
@@ -2683,6 +2690,7 @@ test("continueJob for the tracker's relaunch: the round takes the launch's ids a
 test("a run the box cut off (opencode stopped, or its turn was interrupted) reads as cut off; a run that failed on its own does not", () => {
   assert.equal(cutOffEnd({ status: "failed", error: LOST_RUN_MESSAGE }), true);
   assert.equal(cutOffEnd({ status: "failed", error: "interrupted" }), true);
+  assert.equal(cutOffEnd({ status: "failed", error: "interrupted", stopTried: true }), false);
   assert.equal(cutOffEnd({ status: "failed", error: "The run failed." }), false);
   assert.equal(cutOffEnd({ status: "stopped", error: "stopped by user" }), false);
 });
