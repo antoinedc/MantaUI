@@ -1332,6 +1332,8 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
 }
 
 const isPlanName = (name) => name === "plan" || name === "manta-plan";
+/** How far up its parent sessions a subagent's task is looked for. */
+const SUBAGENT_DEPTH = 5;
 /** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 const LEAD_PRINCIPALS = new Set(["build", "plan", "manta-plan"]);
 const TRACKER_NOT_WANTED = "This work isn't wanted any more";
@@ -9673,6 +9675,20 @@ export function createAgentsEngine({
   async function trackerScope(caller, sessionID) {
     return caller.jobId ? recordedScope(caller.project) : projectScope(sessionID);
   }
+  /** The running task a session is a subagent of, up its parent sessions (at most SUBAGENT_DEPTH); null when there is none or a parent can't be read. */
+  async function taskAbove(jobs, sessionID) {
+    let id = sessionID;
+    for (let depth = 0; depth < SUBAGENT_DEPTH; depth += 1) {
+      let read;
+      try { read = await oc.readSession(id); } catch (e) { log.warn?.(`[agents] couldn't read session ${id} to find the task above it: ${e?.message ?? e}`); return null; }
+      id = read?.state === "found" ? read.session.parentID : null;
+      if (!id) return null;
+      const job = jobs.find((j) => j.childSessionID === id);
+      if (job) return job.status === "running" ? job : null; // a task's own parent is the chat that started it: never climb past one
+    }
+    return null;
+  }
+
   async function bindTrackerCaller(op, b) {
     const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
     if (verified.refused) return { refused: verified.refused, check: verified.check ?? "call-not-verified" };
@@ -9682,7 +9698,8 @@ export function createAgentsEngine({
     } catch {
       return { refused: "Couldn't read the task list; try again", check: "task-list-unreadable" };
     }
-    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? null;
+    // a subagent inside a task files as that task (only filing: its other calls stay its own)
+    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? (op === "file" ? await taskAbove(jobs, b.sessionID) : null);
     if (job?.tracker) {
       const root = job.rootJobId ?? job.id;
       return { caller: { kind: "duty", project: job.tracker.project, itemId: job.tracker.itemId, labelId: job.tracker.labelId, round: job.tracker.round, id: slugOfJob(job) ?? "agent", jobId: job.id, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", capKey: root } };
@@ -9723,7 +9740,7 @@ export function createAgentsEngine({
     if (job) {
       // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
       const project = await storedProjectId(job);
-      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id } };
+      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
     try {

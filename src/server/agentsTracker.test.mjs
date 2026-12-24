@@ -1445,3 +1445,29 @@ test("both answer calls pass how the answer was given on, and answer a refusal w
     trackerWaitAnswer: async (input) => { seen.push(input); throw new RequestError("CONFIRM_REQUIRED", "tap", 409); },
   } });
 });
+
+test("a subagent inside a task files as that task; its other calls and a chat's subagent are as before", () => run(async (f) => {
+  const sub = (id, parentID) => { f.world.sessions[id] = { id, parentID, directory: f.folders[RONDA] }; };
+  sub("ses_child", "ses_job"); sub("ses_grandchild", "ses_child"); sub("ses_dutychild", "ses_dutyjob"); sub("ses_chatchild", "ses_lead");
+  const caller = async (op, sid) => (await f.host.caller(op, call(f, op, sid, { title: "t", why: "w" }))).caller;
+  assert.equal((await caller("file", "ses_child")).jobId, "job_plain");
+  assert.equal((await caller("file", "ses_grandchild")).jobId, "job_plain");
+  const duty = await caller("file", "ses_dutychild");
+  assert.deepEqual([duty.kind, duty.itemId], ["duty", "itm_1"]);
+  assert.equal((await caller("file", "ses_chatchild"))?.jobId, undefined);
+  assert.equal((await caller("suggest", "ses_child"))?.jobId, undefined);
+  // the walk up is bounded
+  let above = "ses_job";
+  for (let k = 0; k < 12; k += 1) { sub(`ses_deep${k}`, above); above = `ses_deep${k}`; }
+  assert.equal((await caller("file", "ses_deep11"))?.jobId, undefined);
+}));
+
+test("a routine's job says it is one, so what it files is not taken for work on an item", () => run(async (f) => {
+  f.world.sessions.ses_routinejob = { id: "ses_routinejob", parentID: "ses_lead", directory: "/wt/routine" };
+  // as routines.mjs starts it: a job carrying `routine: { routineId, runId }`
+  f.world.records.push({ id: "job_routine", childSessionID: "ses_routinejob", status: "running", agent: "agent-dev", rootJobId: "job_routine", parentDirectory: f.folders[RONDA], routine: { routineId: "rt_1", runId: "run_1" } });
+  const { caller } = await f.host.caller("file", call(f, "file", "ses_routinejob", { title: "t", why: "w" }));
+  assert.deepEqual([caller.kind, caller.jobId, caller.routineId], ["filer", "job_routine", "rt_1"]);
+  assert.equal((await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }))).caller.routineId, undefined);
+}));
+

@@ -18,6 +18,7 @@ import { capTitle, whyWithFullTitle } from "./titleCap.mjs";
 import { raiseContext } from "../work/contextText.mjs";
 import { holdKey, settleItemHolds } from "../work/contextKeys.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
+import { FILING_RULE } from "../../../docs/opencode-plugins-v2/manta/lib/filingRule.mjs";
 
 /** The ids of the tasks that are live in the job store's records: running, or queued for a slot. A task a chat handed an item to counts from the moment it is queued. */
 export const liveJobIds = (records) => new Set((records ?? []).filter((j) => j?.status === "running" || j?.status === "queued").map((j) => j.id));
@@ -92,6 +93,10 @@ const normalise = (text) => String(text ?? "").toLowerCase().replace(/[^\p{L}\p{
 const sameName = (a, b) => normalise(a) === normalise(b);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const DUTY_WORDS = Object.freeze({ sort: "sort new items", chase: "chase stuck items" });
+/** What an agent may name to file an item from work on an agent-filed one (`tracker_file` serious). */
+const SERIOUS = Object.freeze(["security", "privacy", "money", "data-loss"]);
+/** How many of a project's other open items the sorter is shown (number and title), the most recently changed first. */
+const OTHER_ITEMS_MAX = 100;
 const isClosed = (i) => i.state_category === "done" || i.state_category === "dropped";
 
 /**
@@ -172,7 +177,10 @@ export function createTrackerEngine({
   const labelRow = (id) => get("SELECT * FROM label WHERE id=?", id);
   const labelsOfProject = (project) => all("SELECT * FROM label WHERE project_slug=? ORDER BY rowid", project);
   const openLabels = (itemId) => all("SELECT l.name AS name, l.id AS id, il.round AS round, il.note AS note, il.added_at AS addedAt FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=? AND il.removed_at IS NULL ORDER BY il.rowid", itemId);
-  const notesOf = (itemId, limit = 3) => all("SELECT data FROM item_event WHERE item_id=? AND kind IN ('commented','suggested','handler-report','label-removed') ORDER BY seq DESC LIMIT ?", itemId, limit).map((r) => parse(r.data).note ?? parse(r.data).text ?? null).filter(Boolean).reverse();
+  const notesOf = (itemId, limit = 3) => all("SELECT data FROM item_event WHERE item_id=? AND kind IN ('commented','suggested','handler-report','label-removed') AND json_extract(data,'$.gathered') IS NULL AND json_extract(data,'$.kept') IS NULL ORDER BY seq DESC LIMIT ?", itemId, limit).map((r) => parse(r.data).note ?? parse(r.data).text ?? null).filter(Boolean).reverse();
+
+  /** Every line a look item was filed with, oldest first. */
+  const gatheredOf = (itemId) => all("SELECT data FROM item_event WHERE item_id=? AND kind='commented' AND json_extract(data,'$.gathered') IS NOT NULL ORDER BY seq", itemId).map((r) => parse(r.data).text);
 
   function view(i, { detail = false } = {}) {
     const out = {
@@ -787,6 +795,31 @@ export function createTrackerEngine({
     if (!known.some((p) => p.slug === project)) fail("INVALID", unknownProject(project));
   }
 
+  /** The one child item the box files to look at the lines of a finished item (`fileLooks`): agent-filed like what it holds, and never looked at itself. */
+  const isLook = (i) => i.filer_kind === "box" && i.filer_id === "look";
+  const agentFiled = (i) => i.filer_kind === "agent" || isLook(i);
+  /** Was it filed as a security, privacy, money or data-loss problem (`serious`), and as which; else null. */
+  const seriousOf = (itemId) => get("SELECT json_extract(data,'$.serious') AS s FROM item_event WHERE item_id=? AND kind IN ('created','seen-again') AND json_extract(data,'$.serious') IS NOT NULL LIMIT 1", itemId)?.s ?? null;
+  /** The item that stands for this one: itself, or the one it was merged into (a reopened item stands for itself again). */
+  function survivorOf(item) {
+    while (item.merged_into && item.state_category === "dropped") item = itemRow(item.merged_into);
+    return item;
+  }
+  /**
+   * The agent-filed item a task is working on, where what it finds is a line instead of a new item; else null. Only a task counts: not a
+   * routine's run, not Manta answering the tracker's own question (no job). An item merged away stands for the one that survived it. A closed
+   * item takes no more lines (nobody would see them), unless filing would let a look item's work open a chain again.
+   */
+  function agentWorkOf(caller) {
+    if ((caller.kind !== "duty" && caller.kind !== "filer") || !caller.jobId || caller.routineId) return null;
+    const id = caller.kind === "duty" ? caller.itemId
+      : get("SELECT item_id FROM item_event WHERE kind='work-started' AND json_extract(data,'$.jobId')=? ORDER BY seq DESC LIMIT 1", caller.jobId)?.item_id;
+    const own = id ? itemRow(id) : null;
+    if (!own || !agentFiled(own)) return null;
+    const item = survivorOf(own);
+    return isClosed(item) && !isLook(own) && !isLook(item) ? null : item;
+  }
+
   async function file(caller, input = {}) {
     need(caller, "file");
     const title = oneLine(input.title, 400), why = oneLine(input.why, 2000);
@@ -794,6 +827,7 @@ export function createTrackerEngine({
     if (!why || why.length > 500) fail("INVALID", "A why is 1 to 500 characters: what is wrong or wanted, and for whom");
     if (input.suggestPriority != null && !PRIORITY_SET.has(input.suggestPriority)) fail("INVALID", `suggestPriority is one of ${PRIORITIES.join(", ")}`);
     const notBefore = parseNotBefore(input.notBefore);
+    if (input.serious != null && !SERIOUS.includes(input.serious)) fail("INVALID", "serious names a security, privacy, money or data-loss problem that can really happen today: leave it out for anything else");
     keepNamedInScope(caller, input.project, "filed");
     // The user, the box and the lead may file into any project (in a project's chat, not: see above); a task or a routine run only into its own.
     const elsewhere = input.project != null && input.project !== caller.project;
@@ -811,8 +845,16 @@ export function createTrackerEngine({
         run("UPDATE item SET seen_again=seen_again+1 WHERE id=?", existing.id);
         if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", existing.id, caller.jobId);
         if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", existing.id, caller.runId);
-        event(existing.id, "seen-again", actor, { title });
+        event(existing.id, "seen-again", actor, { title, ...(input.serious ? { serious: input.serious } : {}) });
         return { ok: true, deduped: true, item: view(itemRow(existing.id)) };
+      }
+      const onto = input.serious ? null : agentWorkOf(caller);
+      if (onto) {
+        const finding = JSON.stringify([normalise(title), normalise(why)]); // the same one is the same title AND the same why
+        if (!get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='commented' AND json_extract(data,'$.finding')=?", onto.id, finding)) {
+          commentTx(actor, onto.id, oneLine(`Found while working on this: ${title}. ${why}${notBefore == null ? "" : ` (not before ${input.notBefore})`}`, 1000), { finding });
+        }
+        return { ok: true, filed: false, message: `Not filed, and there is nothing else to do: the item you are working on was filed by an agent, so what you find on it is kept as a line on #${onto.number}. It is recorded; don't file it again or elsewhere.`, item: view(itemRow(onto.id)) };
       }
       let parentId = null;
       if (input.parent != null) {
@@ -824,7 +866,7 @@ export function createTrackerEngine({
       const { id, title: storedTitle, why: storedWhy } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
       if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", id, caller.jobId);
       if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", id, caller.runId);
-      event(id, "created", actor, { title: storedTitle, why: storedWhy, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
+      event(id, "created", actor, { title: storedTitle, why: storedWhy, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(input.serious ? { serious: input.serious } : {}), ...(project == null ? { unplaced: true } : {}) });
       // an item with no project: Manta places it (or asks) in whatever chat it is next in
       if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(storedTitle, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
       return { ok: true, deduped: false, item: view(itemRow(id)) };
@@ -860,12 +902,15 @@ export function createTrackerEngine({
     run("UPDATE item SET suggested=?, sort_due_at=? WHERE id=?", json({ labels: [...new Set([...(merged.labels ?? []), ...labels])].slice(0, 8), priority: input.priority ?? merged.priority ?? null }), i.project_slug ? now() : null, i.id);
     event(i.id, "suggested", actor, { labels, priority: input.priority ?? null, note: input.note ? oneLine(input.note, 1000) : null });
   }
-  const commentTx = (actor, itemId, text) => event(itemId, "commented", actor, { text });
+  const commentTx = (actor, itemId, text, extra = {}) => event(itemId, "commented", actor, { text, ...extra });
 
   async function suggest(caller, input = {}) {
     need(caller, "suggest");
     return transact(() => {
-      const i = find(caller, input.item, { input });
+      // a handler changes its own item only, but may add a line to another item of its project (the filing rule asks for that before a new item)
+      const lineOnly = caller.kind === "duty" && !input.labels?.length && input.priority == null;
+      const i = find(caller, input.item, { input, mutate: !lineOnly });
+      if (lineOnly) keepInScope(caller, i.project_slug, "changed");
       suggestTx(actorOf(caller), i, input);
       return { ok: true, item: view(itemRow(i.id)) };
     });
@@ -1071,14 +1116,17 @@ export function createTrackerEngine({
         if (into.id === target.id || into.project_slug !== target.project_slug || ["done", "dropped"].includes(into.state_category)) fail("INVALID", "Merge into another open item of the same project");
         lapsed = lapseUserHold(itemRow(target.id), `the item was merged into #${into.number}`);
         run("UPDATE item SET state_category='dropped', merged_into=?, drop_reason=?, sort_due_at=NULL WHERE id=?", into.id, `merged into #${into.number}`, target.id);
+        run("UPDATE item SET merged_into=NULL WHERE id=?", into.id); // it is open, so it stands for itself: two items never point at each other
         closeWaiting(target.id);
         event(target.id, "merged", actor, { into: into.number });
         event(target.id, "state-set", actor, { state: "dropped", reason: `merged into #${into.number}` });
+        commentTx(actor, into.id, oneLine(`Merged in #${target.number}: ${target.title}. ${target.why}`, 1000)); // what it said stays where the work is
       } else if (nextState != null && nextState !== target.state_category) {
         const state = nextState;
         if (input.state !== "open") lapsed = lapseUserHold(itemRow(target.id), `the item is ${state}`);
         run("UPDATE item SET state_category=?, drop_reason=?, sort_due_at=NULL, held=CASE WHEN ?='open' THEN held ELSE NULL END WHERE id=?", state, input.state === "dropped" ? oneLine(input.reason, 200) : null, input.state, target.id);
         if (input.state !== "open") closeWaiting(target.id);
+        else run("UPDATE item SET merged_into=NULL WHERE id=?", target.id);
         event(target.id, "state-set", actor, { state: input.state, ...(input.reason ? { reason: oneLine(input.reason, 200) } : {}) });
       }
       if (input.ask === null) {
@@ -1192,9 +1240,13 @@ export function createTrackerEngine({
     // what the user said to questions on this item since this label's previous round (every one, for a first round): the handler starts from it
     const since = round > 1 ? Number(get("SELECT COALESCE(MAX(seq),0) AS s FROM item_event WHERE item_id=? AND kind='label-added' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=?", i.id, lab.name, round - 1).s) : 0;
     const said = all("SELECT at, data FROM item_event WHERE item_id=? AND kind='answered' AND json_extract(data,'$.by')='you' AND seq>? ORDER BY seq DESC LIMIT 3", i.id, since).reverse().map((e) => ({ at: e.at, ...parse(e.data) }));
+    const lines = isLook(i) ? gatheredOf(i.id) : [];
+    const kept = lines.length ? all("SELECT data FROM item_event WHERE item_id=? AND kind='commented' AND json_extract(data,'$.kept') IS NOT NULL ORDER BY seq", i.id).map((r) => parse(r.data).text) : [];
     return [
       `You are handling "${lab.name}" on item #${i.number} of this project: ${i.title}`,
       `Why it was filed: ${i.why}`,
+      ...(lines.length ? ["The lines, all of them:", ...lines.map((l) => `- ${l}`)] : []),
+      ...(kept.length ? [`Do only what is worth doing: ${kept.join(" | ")}`] : []),
       ...(note ? [`The note that came with this label: ${note}`] : []),
       ...(round > 1 ? [`This is round ${round}; earlier rounds left: ${earlier.map((e) => oneLine(e.note, 300)).join(" | ") || "no note"}`] : []),
       ...(notes.length ? [`Recent notes on the item: ${notes.map((n) => oneLine(n, 300)).join(" | ")}`] : []),
@@ -1203,7 +1255,7 @@ export function createTrackerEngine({
         : `The user answered a question on this item (${day(a.at)}): “${oneLine(a.question, 300)}” → “${oneLine(a.answer ?? a.choice, 1000)}”.`)),
       "",
       `When you are done, call tracker_label with item "${i.id}", a note saying what you did and found, and next: ${allowed.length ? `one of ${allowed.map((n) => JSON.stringify(n)).join(", ")}` : "left out, since nothing is listed to follow"}. Commit code you change.`,
-      "File anything else you find with tracker_file; do not do it yourself.",
+      `Anything else you find is not part of this task: don't build it. It may be worth an item (tracker_file). ${FILING_RULE}`,
     ].join("\n");
   }
 
@@ -1853,7 +1905,7 @@ export function createTrackerEngine({
   /** The same question: the same words in the same order once case and punctuation are gone. Anything else (a reversed direction, another target, a negation) is a different question: when in doubt, ask. */
   const sameQuestion = (a, b) => !!normalise(a) && normalise(a) === normalise(b);
   /** What the sorter or chaser is told about an item besides its own notes: the user already answered questions about it. */
-  const notesForBatch = (i) => [...notesOf(i.id), ...recentUserAnswers(i.id).slice(0, 3).map((a) => (a.dismissed
+  const notesForBatch = (i) => [...(isLook(i) ? gatheredOf(i.id) : []), ...notesOf(i.id), ...recentUserAnswers(i.id).slice(0, 3).map((a) => (a.dismissed
     ? `The user dismissed a question about this item on ${day(a.at)} ("${oneLine(a.text, 200)}") as no longer relevant. Don't ask it again.`
     : a.answer ? `The user answered a question about this item on ${day(a.at)} ("${oneLine(a.text, 200)}"): “${oneLine(a.answer, 1000)}”. Act on it.`
     : `The user answered a question about this item on ${day(a.at)} ("${oneLine(a.text, 200)}"). Don't ask it again; act on the answer.`))];
@@ -1903,7 +1955,8 @@ export function createTrackerEngine({
     const owners = [...new Set(labels.flatMap((l) => parse(l.handlers)).filter((s) => s !== "manta" && seats[s]))];
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
-    const prompt = buildSortPrompt({ instructions, limits: await limitsText(), labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, noStep: noStep(i), notes: notesForBatch(i), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
+    const others = all(`SELECT number AS item, title FROM item WHERE project_slug=? AND state_category IN ('open','active') AND NOT (filer_kind='box' AND filer_id='look') AND (not_before IS NULL OR not_before<=?) AND id NOT IN (${items.map(() => "?").join(",")}) ORDER BY updated_at DESC, number DESC LIMIT ?`, project, now(), ...items.map((i) => i.id), OTHER_ITEMS_MAX);
+    const prompt = buildSortPrompt({ others, instructions, limits: await limitsText(), labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, noStep: noStep(i), gathered: isLook(i), serious: seriousOf(i.id), notes: notesForBatch(i), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
     const heldSeq = new Map(items.filter((i) => heldForManta(i.held ? parse(i.held) : null)).map((i) => [i.id, latestHeld(i.id)?.seq ?? 0])); // the hold the sorter is shown
     const answer = await ask(prompt, { kind: "sort" });
     // the budget says no: nothing is lost, the items stay due and the next pass asks again
@@ -1917,7 +1970,8 @@ export function createTrackerEngine({
     reportBadEntries("sort", project, parsed);
     const byNumber = new Map(items.map((i) => [i.number, i]));
     const outcome = new Map(); // item id → "applied" | "left" (nothing the sorter may do settles its hold) | "stale" | "invalid"
-    for (const c of parsed.choices) {
+    // merges last: the line a merge leaves on its target is a new event, which would turn a choice about that target stale
+    for (const c of [...parsed.choices].sort((a, b) => (a.mergeInto !== undefined) - (b.mergeInto !== undefined))) {
       const item = byNumber.get(c.item);
       if (!item) continue;
       try { outcome.set(item.id, (await applySortChoice(sorterCaller(slug), item, c, labels, owners, seats)) === false ? "left" : "applied"); } catch (e) {
@@ -1950,6 +2004,9 @@ export function createTrackerEngine({
     if (kinds.length !== 1) fail("INVALID", "one choice per item");
     const into = c.mergeInto !== undefined ? get("SELECT * FROM item WHERE project_slug=? AND number=?", item.project_slug, c.mergeInto) : null;
     if (c.mergeInto !== undefined && (!into || into.id === item.id || ["done", "dropped"].includes(into.state_category))) fail("INVALID", "unknown or closed merge target");
+    const weighty = (i) => i.filer_kind === "user" || seriousOf(i.id) !== null;
+    if (into && weighty(item) && !weighty(into)) fail("INVALID", "the user's item, or a serious one, is not merged into a lesser one");
+    if (into && (isLook(item) || isLook(into))) fail("INVALID", "a look item is dropped or kept, never merged: its lines would be lost from view");
     const named = (c.labels ?? []).map((n) => {
       const l = labels.find((x) => sameName(x.name, n));
       if (!l) fail("INVALID", `unknown label "${n}"`);
@@ -1973,6 +2030,7 @@ export function createTrackerEngine({
         if (c.owner !== undefined && (c.owner ?? null) !== (row.owner ?? null)) { run("UPDATE item SET owner=? WHERE id=?", c.owner, item.id); event(item.id, "owner-set", actor, { owner: c.owner }); }
         run("UPDATE item SET priority=? WHERE id=?", c.priority, item.id);
         event(item.id, "priority-set", actor, { priority: c.priority });
+        if (oneLine(c.note, 1000) && isLook(row)) commentTx(actor, item.id, oneLine(c.note, 1000), { kept: true });
         applyingPick = true;
         try { for (const l of adds) addLabel(itemRow(item.id), l, actor, { seats }); } finally { applyingPick = false; }
       });
@@ -2115,6 +2173,38 @@ export function createTrackerEngine({
       if (done) n += 1;
     }
     return n;
+  }
+
+  /**
+   * The one look at what was noted on a finished item: the box files ONE child holding those lines, which the sorter drops or keeps. By the facts,
+   * so it covers every way an item becomes done; once per item ever (its `look-filed` event). An item merged away gets none itself: its lines are
+   * looked at with its survivor's. A look item gets none.
+   */
+  function fileLooks() {
+    const sources = new Map(); // the surviving item's id → the ids whose lines are its own
+    for (const r of all("SELECT DISTINCT item_id AS id FROM item_event WHERE kind='commented' AND json_extract(data,'$.finding') IS NOT NULL")) {
+      const own = itemRow(r.id);
+      const item = survivorOf(own);
+      if (isLook(own) && item.id !== own.id) continue;
+      sources.set(item.id, [...(sources.get(item.id) ?? []), own.id]);
+    }
+    for (const [id, ids] of sources) {
+      const i = itemRow(id);
+      if (i.state_category !== "done" || i.project_slug == null || isLook(i) || removed.has(i.project_slug)) continue;
+      if (get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='look-filed'", id)) continue; // before the transaction: each one costs a read of the whole store
+      transact(() => {
+        const lines = all(`SELECT data FROM item_event WHERE item_id IN (${ids.map(() => "?").join(",")}) AND kind='commented' AND json_extract(data,'$.finding') IS NOT NULL ORDER BY seq`, ...ids).map((r) => parse(r.data).text);
+        const actor = { kind: "system", id: "look" };
+        const filed = insertItem({
+          project: i.project_slug, parentId: id, filerKind: "box", filerId: "look", key: `look:${id}`, suggested: { labels: [], priority: null },
+          title: `Look at what was found while working on #${i.number}`,
+          why: `#${i.number} "${oneLine(i.title, 120)}" is done. ${lines.length} line(s) noted while it was worked on are in this item's notes. Read them all together; drop this unless something there is worth doing now.`,
+        });
+        event(filed.id, "created", actor, { title: filed.title, why: filed.why, suggested: { labels: [], priority: null }, parent: i.number, notBefore: null });
+        for (const text of lines) event(filed.id, "commented", actor, { text, gathered: true });
+        event(id, "look-filed", actor, { item: filed.number });
+      });
+    }
   }
 
   /**
@@ -2983,6 +3073,7 @@ export function createTrackerEngine({
       await recheckModelHolds();
       await settlePass(); // the questions the sorter and chaser just asked (and a recheck's) are looked at in the same pass
       await shippedSweep();
+      fileLooks(); // after everything in this pass that can finish an item
       await sendLeadAnswers();
       try { await tellLeadHolds(); } catch (e) { log.warn?.(`[tracker] telling the lead chats about held items failed: ${e?.message ?? e}`); }
       wrote({ kick: false });
