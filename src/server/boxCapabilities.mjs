@@ -65,6 +65,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   "spoken-1",
   // `merge-result-1`: a merge question carries `result {text, itemId, number}`, and a task's result text is the run's own `Result:` line.
   "merge-result-1",
+  // `work-overview-1`: `work:overview`, and the lock screen card: `push:register-activity` / `push:end-activity`, then the box's updates through the gateway.
+  "work-overview-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

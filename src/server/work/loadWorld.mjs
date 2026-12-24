@@ -17,6 +17,7 @@ import { createRunLookup } from "./runLookup.mjs";
 import { createRunBinder } from "./runItem.mjs";
 import { backfillEventProjects } from "./schema.mjs";
 import { addFeedRows, buildScaleStore, projectOfIndex, SCALE_ITEMS, SCALE_PROJECTS } from "./scaleFixture.mjs";
+import { createOverview } from "./overview.mjs";
 import { createStatusReads } from "./statusReads.mjs";
 import { buildWorkStatusHandlers } from "./statusRpc.mjs";
 import { createWorkVersions } from "./versions.mjs";
@@ -94,7 +95,7 @@ export function buildLoadWorld({ now, runsInWindow, chased = 0.5 }) {
 
   const noWarn = { warn: () => {} };
   const handlers = {
-    ...buildWorkStatusHandlers({ reads, handle: h, versions, projects: async () => projects, now: () => now }, noWarn),
+    ...buildWorkStatusHandlers({ reads, handle: h, versions, projects: async () => projects, now: () => now, overview: createOverview({ reads, readNeeds: async () => ({}), readReady: () => book.ready().rows, now: () => now }) }, noWarn),
     ...buildFeedHandlers(feed, noWarn),
     ...buildArtifactHandlers(book, noWarn),
     // (no /rpc channel for it yet: the panel's read is the engine's `read`, which is what a channel would call)

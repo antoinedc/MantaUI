@@ -662,6 +662,8 @@ export function buildHandlers({
   workActions = null,
   // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
   workStatus = null,
+  // The lock screen card's tokens (src/server/activityPush.mjs). Null when not wired (tests): its channels then answer 503.
+  activityCards = null,
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
   readNeedsYou = null,
   spokenNotes = null, // one prompt per spoken noteId (spokenNotes.mjs)
@@ -1111,6 +1113,17 @@ export function buildHandlers({
 
   // answering a question form twice is one answer (send-responsiveness spec §4.2)
   const replyQuestionOnce = createReplyOnce((input) => oc.replyQuestion(input));
+
+  // The card token calls: a store that can't be written is said in one safe sentence (the raw error names a path).
+  const onCards = async (call) => {
+    if (!activityCards) throw Object.assign(new Error("The lock screen card isn't available on this box."), { rpcStatus: 503 });
+    try {
+      return await call(activityCards);
+    } catch (e) {
+      console.warn("[activity] couldn't keep the card:", e?.message ?? e);
+      throw Object.assign(new Error("Couldn't save the lock screen card. Try again"), { rpcStatus: 500 });
+    }
+  };
 
   const handlers = {
     // ---- local channels (config/git/fs/clipboard/transport/tmux-config) ----
@@ -3337,6 +3350,10 @@ export function buildHandlers({
     // transport. De-dupe is handled inside addApnsToken (upsert on token).
     // preload: ipcRenderer.invoke(IPC.pushRegisterApns, token) → args[0] = token
     "push:register-apns": (token) => push.addApnsToken(token),
+
+    // ---- the iPhone's lock screen card (iPhone app spec C5) ----
+    "push:register-activity": (input) => onCards((cards) => cards.register(input)),
+    "push:end-activity": (input) => onCards((cards) => cards.end(input)),
 
     // ---- auth pairing code mint (BET-161) ----
     // Mint a one-time mobile pairing code. Runs in-process on the box, so it

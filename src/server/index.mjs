@@ -303,6 +303,8 @@ import { createDeliveryBridge, registerRequestDelivery } from "./requests/regist
 import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
+import { createOverview } from "./work/overview.mjs";
+import { createActivityPush } from "./activityPush.mjs";
 import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
 import { createOutsideCheck, createCheckAsk } from "./work/recovery/outsideCheck.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
@@ -3740,7 +3742,12 @@ const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
 const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workRealProjects });
-const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects };
+// the lock screen overview (`work:overview`) and the iPhone's live card (activityPush.mjs): Home's own reads, read again only while a card is registered
+const workOverview = createOverview({ reads: workStatusReads, readNeeds: () => needsYouMemo.get(), readReady: () => artifactWork.book.ready().rows });
+const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects, overview: workOverview };
+const activityPush = createActivityPush({ overview: () => workOverview.read() });
+bus.subscribe((evt) => activityPush.observe(evt)); // (after the Needs-you memo's and counts' own subscriptions: they have dropped what the event made old)
+activityPush.start();
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
 const artifactPageView = createPageView({
   store: artifactWork.pageStore,
@@ -3853,6 +3860,7 @@ rpcHandlers = buildHandlers({
   workFeed,
   workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle(), handed: handedActions },
   workStatus,
+  activityCards: activityPush,
   readNeedsYou: () => needsYouMemo.get(),
   spokenNotes: createSpokenNotes({ readMessage: (sessionId, messageId) => oc.readMessageStrict(sessionId, messageId) }),
   agentReads,
