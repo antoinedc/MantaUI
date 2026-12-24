@@ -13,3 +13,4 @@ PROBE | next read after the timeout | 36 git runs, 36 at once
 ℹ pass 9
 ℹ fail 0
 ℹ cancelled 0
+PROBE | the real model catalogue reader, OpenCode silent (oc._setOcTransport(() => new Promise(() => {})); await oc.getProviders()) | HELD after 20 s
