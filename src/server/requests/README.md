@@ -100,7 +100,10 @@ carry it; anything started or unconfirmed is never relaunched. Spec:
 
 Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
 given up after five attempts (an ask becomes "no request"; an answer
-check is skipped), and never hold up later messages.
+check is skipped), and never hold up later messages. A retry with no accepted
+output asks a freshly built question, so an older ask never revises a request a
+newer one has revised. A failed message holds back only the answers that finished
+after it, until it is read or given up: an answer's saved list is fixed for good.
 
 A conversation's size never stops tracking. A message or answer of time T is offered
 the 20 most recently updated requests whose current source message is not newer than T
@@ -108,7 +111,8 @@ the 20 most recently updated requests whose current source message is not newer 
 answer list is reused as stored. Only the last 50 delivered human messages are read,
 and an answer never asked about that finished before them is left alone. Over 64 KB the
 least recently active requests are dropped, then the oldest clarifications; a message
-or answer too large on its own is given up at once and logged.
+or answer too large on its own is given up at once and logged. A pass lets other
+work on the server run between two answers.
 
 The same per-message
 intent call labels each `new`/`revise` ask with one known project or none

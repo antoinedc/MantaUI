@@ -87,17 +87,21 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   }
   async function extraction(kind, sid, sourceId, packet, apply) {
     // An intent is one logical observation per delivered human source.
-    // Reconnect must reuse its original packet, even if the candidate list
-    // changes while the accepted result is waiting to be applied.
+    // Reconnect must reuse the packet of an accepted result, even if the
+    // candidate list changes while that result is waiting to be applied.
+    // Without one, a retry asks the packet built for this pass: later messages
+    // were read meanwhile, and the old candidates would let this older message
+    // revise a request a newer one has revised since.
     const savedKey = kind === "intent" ? store.extractionForSource({ sessionId: sid, kind, sourceId }) : null;
     const saved = savedKey ? store.extraction(savedKey) : null;
     // A source too large to ask about on its own is given up below, like one that keeps failing. It isn't validated: nothing is sent.
-    packet = saved?.input ?? (fits(packet) ? checkedPacket(kind, packet) : packet);
+    packet = saved?.output ? saved.input : fits(packet) ? checkedPacket(kind, packet) : packet;
     const tooLarge = !fits(packet);
     const key = savedKey ?? `${kind}:${sourceId}:${packetHash(packet)}`;
     if (!saved) store.enqueue({ key, sessionId: sid, kind, sourceId, input: packet });
     let q = saved ?? store.extraction(key);
     if (q.done) return q.output;
+    if (saved && !saved.output && !tooLarge && saved.input.inputHash !== packet.inputHash) store.replaceExtractionInput(key, packet);
     // A source that keeps failing is given up rather than blocking every later message of the conversation for good: an
     // intent becomes "no request", an answer is skipped.
     if (tooLarge || q.attempts >= MAX_ATTEMPTS) {
@@ -154,14 +158,19 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       }));
     }
     const windowStart = store.attributionStart(sid);
+    // An answer's saved list is fixed for good, so one that finished after a still unread message waits until that message is
+    // read or given up (its own retry brings the pass back).
+    const unreadSince = store.unclassified(sid)[0]?.created_at ?? Infinity;
     for (const source of store.completed(sid).reverse()) {
+      // A long chat has 100 answers to go through at every step: other work on the server runs between two of them.
+      await new Promise((resolve) => setImmediate(resolve));
       const receipts = store.receipts(sid, [source.messageId], source.completedAt);
       const build = (requests) => ({ v: 1, source: { sessionId: sid, messageId: source.messageId, parts: source.parts }, requests, receipts: receipts.map((r) => ({ id: r.id, producer: r.producer, kind: r.kind, label: r.label, expiresAt: r.expiresAt, request: r.request ?? null, requestRevision: r.requestRevision ?? null })) });
       // An answer already asked about keeps its saved list. One never asked about is left alone if it finished before the window.
       let offered = 0;
       const requests = store.answerContext(sid, source.messageId, () => {
         const list = candidatesNow();
-        if (!list.size || source.completedAt < windowStart) return null;
+        if (!list.size || source.completedAt < windowStart || source.completedAt >= unreadSince) return null;
         const recent = list.asOf(source.completedAt).map(({ sourceSpans, ...r }) => ({ ...r, userSources: sourceSpans }));
         offered = recent.length;
         return byRequestId(fitting(recent, build));

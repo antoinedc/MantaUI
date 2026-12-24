@@ -25,7 +25,7 @@ function world(t, reply = nothing) {
   const ask = (id, text, createdAt) => { say(id, text, createdAt); return store.classify({ sessionId: SID, messageId: id, intents: [{ kind: "new", title: text.slice(0, 120), span: { start: 0, end: text.length, quote: text } }] })[0]; };
   const unsure = (id, text, createdAt) => { say(id, text, createdAt); return store.classify({ sessionId: SID, messageId: id, intents: [{ kind: "uncertain", span: { start: 0, end: text.length, quote: text } }] })[0]; };
   const answer = (id, completedAt, text = `Answer ${id}`) => store.rememberCompleted(SID, id, { messageId: id, parts: [{ partId: `${id}:text`, text, completedAt }], createdAt: completedAt - 1, completedAt, observedAt: completedAt });
-  return { store, engine, packets, warnings, say, ask, unsure, answer, event: () => engine.observeRaw({ type: "session.step.ended", data: { sessionID: SID } }) };
+  return { store, engine, packets, warnings, say, ask, unsure, answer, wait: (ms) => { clock += ms; }, event: () => engine.observeRaw({ type: "session.step.ended", data: { sessionID: SID } }) };
 }
 
 test("P1 a chat past 20 requests still reads a new message", async (t) => {
@@ -140,4 +140,72 @@ test("an answer too large to ask about is skipped, logged once, and doesn't hold
   assert.ok(answerPacket(w, "next"));
   assert.equal(state(w), "current");
   assert.equal(w.warnings.filter((x) => /huge/.test(x)).length, 1);
+});
+
+// The model that fails its first try, as the real one often does.
+const asNew = (p) => ({ v: 1, intents: [{ kind: "new", title: p.source.text, reason: "ask", requestId: null, resolvesIntakeId: null, span: { start: 0, end: p.source.text.length, quote: p.source.text } }] });
+const failing = (id, times = Infinity) => (p) => {
+  if (p.source.userMessageId !== id) return nothing(p);
+  if (times-- > 0) throw new Error("timeout");
+  return asNew(p);
+};
+
+test("a retried older message doesn't replace the text a newer message gave the request", async (t) => {
+  let failed = false;
+  const w = world(t, (p) => {
+    if (p.source.userMessageId === "m1" && !failed) { failed = true; throw new Error("timeout"); }
+    if (!p.source.userMessageId || !p.candidates.length) return nothing(p);
+    return { v: 1, intents: [{ ...asNew(p).intents[0], kind: "revise", requestId: p.candidates[0].request.requestId }] };
+  });
+  w.ask("m0", "Table", 10);
+  w.say("m1", "Older wording", 20);
+  w.say("m2", "Newer wording", 30);
+  await w.event();
+  w.wait(10_000);
+  await w.event();
+  assert.equal(w.store.unclassified(SID).length, 0);
+  assert.deepEqual(w.store.attributionList(SID).asOf(Number.MAX_SAFE_INTEGER).map((r) => r.objective), ["Newer wording"]);
+});
+
+test("an answer waits for a message that fails once, then is asked with that message's request", async (t) => {
+  const w = world(t, failing("m1", 1));
+  w.ask("m0", "Sort the table", 10);
+  w.answer("before", 15);
+  w.say("m1", "Make it blue", 20);
+  w.answer("after", 30);
+  await w.event();
+  assert.ok(answerPacket(w, "before"), "an answer that finished before the failed message doesn't wait");
+  assert.equal(answerPacket(w, "after"), undefined);
+  w.wait(10_000);
+  await w.event();
+  assert.deepEqual(answerPacket(w, "after").requests.map((r) => r.objective).sort(), ["Make it blue", "Sort the table"]);
+});
+
+test("an answer waits for a message that always fails only until that message is given up", async (t) => {
+  const w = world(t, failing("m1"));
+  w.ask("m0", "Sort the table", 10);
+  w.say("m1", "Make it blue", 20);
+  w.answer("after", 30);
+  for (let i = 0; i < 5; i++) {
+    await w.event();
+    assert.equal(answerPacket(w, "after"), undefined);
+    w.wait(400_000);
+  }
+  await w.event();
+  assert.equal(w.store.unclassified(SID).length, 0);
+  assert.deepEqual(answerPacket(w, "after").requests.map((r) => r.objective), ["Sort the table"]);
+  assert.equal(state(w), "current");
+});
+
+test("other work runs between the answers of a pass, also when there is nothing to ask", async (t) => {
+  const w = world(t);
+  w.ask("m", "Sort the table", 10);
+  for (let i = 0; i < 30; i++) w.answer(`a${i}`, 20 + i);
+  await w.event();
+  let turns = 0, running = true;
+  const tick = () => { turns++; if (running) setImmediate(tick); };
+  setImmediate(tick);
+  await w.event();
+  running = false;
+  assert.ok(turns >= 30, `other work got ${turns} turns during 30 answers`);
 });
