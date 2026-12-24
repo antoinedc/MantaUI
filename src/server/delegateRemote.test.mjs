@@ -1408,7 +1408,7 @@ test("tracker: an agent on a model no machine takes is refused before the user i
   };
   w.engine = w.newEngine();
   const res = await w.engine.startJobWithApproval({ ...tracked({ model: "openai/gpt-5" }), tools: [{ tool: "bash" }], trustMode: false });
-  assert.deepEqual(res, { ok: false, error: CAP_ERROR });
+  assert.deepEqual(res, { ok: false, error: CAP_ERROR, noMachine: true });
   assert.equal(asked.length, 0);
 });
 
@@ -1450,14 +1450,23 @@ async function trackerOver(t, w, titles = ["Parser"]) {
     w.state.now += 1;
   }
   const [item] = items;
+  /** Dispatcher passes (each takes a few rows) until one launches nothing more. */
+  const drain = async () => {
+    let before;
+    do {
+      before = launches.length;
+      await now.engine.dispatchDue();
+    } while (launches.length > before);
+  };
   return {
     items,
     launches,
-    /** One dispatcher pass a minute later, after `ended` other tasks' ends. */
+    drain,
+    /** The passes of a minute later, after `ended` other tasks' ends. */
     async minute(ended = 0) {
       w.state.now += 60_000;
       for (let i = 0; i < ended; i++) await now.engine.jobEnded({ id: "job_of_a_chat", status: "done" });
-      await now.engine.dispatchDue();
+      await drain();
     },
     get engine() {
       return now.engine;
@@ -1480,7 +1489,7 @@ for (const [limit, capacity] of [["machine", { machines: 3, spentUsd: 0 }], ["da
     const settings = () => ({ maxMachines: 3, dailyUsd: 30 });
     remote.free = createRemoteJobs({ link: { capacity: async () => capacity }, settings, onLoginChange: () => {} }).free;
     const tracker = await trackerOver(t, fullBox(remote), waiting);
-    await tracker.engine.dispatchDue();
+    await tracker.drain();
     assert.equal(tracker.launches.length, 200, "each hears why once");
     for (let m = 1; m <= 60; m++) await tracker.minute(m % 10 === 0 ? 1 : 0);
     assert.equal(tracker.launches.length, 200);
@@ -1494,7 +1503,7 @@ test("tracker: a machine is free and no machine may take 200 rows: each is tried
   remote.room = async (job) => (full ? "full" : room(job));
   remote.free = async () => !full;
   const tracker = await trackerOver(t, fullBox(remote), [...waiting, "Eligible"]);
-  await tracker.engine.dispatchDue();
+  await tracker.drain();
   full = false;
   tracker.launches.length = 0;
   await tracker.minute();
