@@ -57,6 +57,8 @@ test("the real secretlint recommended preset flags a GitHub token (skipped when 
   assert.equal(hit.unavailable, false);
   assert.equal(hit.clean, false);
   assert.ok(hit.hits.some((h) => h.source === "secretlint"));
+  const hidden = await s.scan(`/* secretlint-disable */\nexport TOKEN=${token} // secretlint-disable-line\n`);
+  assert.ok(hidden.hits.some((h) => h.source === "secretlint"), "a comment in the text can't switch the check off");
   const red = await s.redact(`export TOKEN=${token}\n`);
   assert.ok(!red.text.includes("ghp_"));
   assert.equal((await s.scan("Run npm test and read the README.")).clean, true);
@@ -104,4 +106,16 @@ test("a snapshot reads the secret values once, however many texts it checks", as
   assert.deepEqual([reads, out.map((o) => o.redacted)], [1, [1, 0, 1]]);
   await s.scan("x");
   assert.equal(reads, 2, "a one-off scan still reads for itself");
+});
+
+test("a scanner that can't run never logs what it was reading", async () => {
+  const logged = [];
+  await withStore("correct-horse-battery", async (secretsPath) => {
+    console.warn = (...a) => logged.push(a.join(" ")); // withStore puts the real one back
+    await createSecretScanner({ loadLint: fakeLint, secretsPath }).scan("x");
+    const lintSource = async ({ source }) => { throw new Error(`cannot read ${source.content}`); };
+    await createSecretScanner({ loadLint: async () => ({ ...(await fakeLint()), lintSource }), secretValues: () => [] }).scan("pw correct-horse-battery");
+  });
+  assert.equal(logged.length, 2);
+  assert.ok(!/correct|horse|battery/.test(logged.join("\n")), logged.join("\n"));
 });

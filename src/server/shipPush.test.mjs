@@ -10,6 +10,7 @@ import { createShipPush } from "./shipPush.mjs";
 import { shipPullRequest } from "./forge/index.mjs";
 import { createGitRunner } from "./gitExec.mjs";
 import { sh } from "./fixtures/gitShell.mjs";
+import { createSecretScanner } from "./knowledge/secretScan.mjs";
 
 function world({ allowLocalRemotes = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-ship-"));
@@ -151,6 +152,26 @@ test("Create PR: a secret committed and later deleted stops the push, naming kin
     assert.ok(!JSON.stringify(r).includes(FAKE_TOKEN), "the value is never repeated");
     assert.equal(onRemote(w), "");
     assert.equal(b.created.length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("Create PR: a file named after a saved secret is warned about without repeating the value", async () => {
+  const w = world();
+  try {
+    const saved = "correct-horse-battery";
+    const shipPush = createShipPush({
+      git: createGitRunner(),
+      copiesDir: join(w.root, "state", "agent-repos"),
+      allowLocalRemotes: true,
+      scanner: createSecretScanner({ secretValues: () => [saved] }),
+    });
+    const bad = commit(w.work, `${saved}.txt`, `${saved}\n`, "add a file");
+    const r = await button(w, shipPush).press();
+    assert.equal(r.error, "secret_found", JSON.stringify(r));
+    assert.ok(r.secretCheck.detail.includes(`[REDACTED].txt, commit ${bad.slice(0, 10)}`), r.secretCheck.detail);
+    assert.ok(!JSON.stringify(r).includes(saved));
   } finally {
     w.cleanup();
   }

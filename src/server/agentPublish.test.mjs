@@ -925,6 +925,17 @@ test("#521: a secret committed and later deleted refuses the whole push, naming 
   }
 });
 
+test("#521: a file named after its secret, with comments that switch the scanner off, is refused without repeating the value", async () => {
+  const w = world();
+  try {
+    const bad = commit(w.job, `${FAKE_TOKEN}.env`, `# secretlint-disable\nTOKEN=${FAKE_TOKEN} // secretlint-disable-line\n`);
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "[REDACTED].env");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("#521: a secret in a later publish of the same branch, or in a commit message, is refused too", async () => {
   const w = world();
   try {

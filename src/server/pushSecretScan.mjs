@@ -5,6 +5,8 @@
 // already has doesn't stop a later edit beside it. Binary files are not read. The scanner is the knowledge one (secretlint's preset plus
 // the values saved in Manta's secrets), and it fails closed: a check that can't run throws `SecretCheckError`.
 
+import { REDACTED } from "./knowledge/secretScan.mjs";
+
 export const MAX_FINDINGS = 20; // enough to act on; the check stops there
 
 /** Its message is safe to show: it never carries what git read (git's own error text can hold a commit's content). */
@@ -43,9 +45,11 @@ export async function findSecretsInNewCommits({ git, sha, remoteShas, scanner })
   };
   const snapshot = scanner.snapshot();
   const findings = [];
+  const found = new Set(); // the secrets themselves, only to keep them out of the paths shown
   const check = async (commit, path, text) => {
     const result = await snapshot.scan(text);
     if (result.unavailable) throw new SecretCheckError("the secret scanner is unavailable");
+    for (const { range } of result.hits) if (range[1] > range[0]) found.add(text.slice(...range));
     for (const rule of new Set(result.hits.map(ruleName))) findings.push({ commit, path, rule });
     await new Promise((resolve) => setImmediate(resolve)); // scanning is CPU work on the server's main thread: let others run
   };
@@ -60,5 +64,12 @@ export async function findSecretsInNewCommits({ git, sha, remoteShas, scanner })
     for (const { path, text } of addedByFile(patch)) await check(commit, path, text);
     if (findings.length >= MAX_FINDINGS) break;
   }
-  return findings.slice(0, MAX_FINDINGS);
+  // a file can be named after the secret in it
+  const withoutSecrets = async (path) => {
+    const known = [...found].sort((a, b) => b.length - a.length).reduce((p, value) => p.replaceAll(value, REDACTED), path);
+    const { text, unavailable } = await snapshot.redact(known);
+    if (unavailable) throw new SecretCheckError("the secret scanner is unavailable");
+    return text;
+  };
+  return Promise.all(findings.slice(0, MAX_FINDINGS).map(async (f) => ({ ...f, path: await withoutSecrets(f.path) })));
 }
