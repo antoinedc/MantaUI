@@ -60,6 +60,7 @@ import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matc
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
+import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
@@ -6088,6 +6089,22 @@ const handleRequest = async (req, res) => {
       respondJson(res, answer.status, answer.body);
     } catch (e) {
       // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
+      respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/agent/question-withdraw body {sessionID, messageID, callID, id, reason?, note?, replacedBy?, restore?} → {ok, message?, error?}  (`question_withdraw`)
+  if (path === "/api/agent/question-withdraw") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await questionWithdrawResponse(await readJsonBody(req), { questions: taskQuestions, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): the question_withdraw opencode tool — relays the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
     }
     return;
