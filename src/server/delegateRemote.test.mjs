@@ -769,16 +769,23 @@ test("killed before a round was sent: it is sent again under the same key", asyn
   assert.equal(w.remote.runs.size, 2, "one per attempt");
 });
 
-test("stopped while asking for a machine: whatever the ask made is stopped, also after a restart", async () => {
-  const w = world();
-  const launch = w.remote.launch;
+/** A task whose machine has been asked for and doesn't answer until `release()`; later asks are answered at once. */
+async function askHeld(w) {
+  const { launch } = w.remote;
   let release;
   w.remote.launch = async (...a) => {
+    w.remote.launch = launch;
     await new Promise((r) => (release = r));
     return launch(...a);
   };
   const first = startJobEngine(input(), w.deps);
   await settled(() => release);
+  return { first, release };
+}
+
+test("stopped while asking for a machine: whatever the ask made is stopped, also after a restart", async () => {
+  const w = world();
+  const { first, release } = await askHeld(w);
   await w.engine.stopJob(w.jobs[0].id);
   release();
   assert.equal((await first).ok, false);
@@ -1500,17 +1507,9 @@ async function heldSettlePass(w, meanwhile) {
 
 test("a settle pass whose list is older than the machine's answer leaves the placed task alone", async () => {
   const w = world();
-  const launch = w.remote.launch;
-  let release;
-  w.remote.launch = async (...a) => {
-    await new Promise((r) => (release = r));
-    return launch(...a);
-  };
-  const first = startJobEngine(input(), w.deps);
-  await settled(() => release);
+  const { first, release } = await askHeld(w);
   const { id } = w.jobs[0];
   await heldSettlePass(w, async () => {
-    w.remote.launch = launch;
     release();
     assert.equal((await first).ok, true);
   });
