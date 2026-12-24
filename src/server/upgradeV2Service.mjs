@@ -184,6 +184,21 @@ export function patchUnitText(text, { bin, env = {} } = {}) {
   return out;
 }
 
+/**
+ * Make sure the unit says `NoNewPrivileges=yes` in [Service] (#84). With it, the opencode service
+ * blocks direct `sudo` by agents. Agents may still gain root through other services. A line the
+ * operator already wrote (`NoNewPrivileges=` with any value) is theirs and stays byte for byte; text
+ * without a [Service] section is returned unchanged.
+ * Mirrors ensure_no_new_privs_text in scripts/lib/release.sh.
+ */
+export function ensureNoNewPrivileges(text) {
+  const out = String(text ?? "");
+  if (/^NoNewPrivileges=/m.test(out) || !/^\[Service\]$/m.test(out)) return out;
+  const lines = out.split("\n");
+  lines.splice(lines.findIndex((l) => l === "[Service]") + 1, 0, "NoNewPrivileges=yes");
+  return lines.join("\n");
+}
+
 // -------------------------------------------------------------------- the rest
 
 /** Which supervisor runs opencode on this box. */
@@ -237,10 +252,15 @@ export function createOpencodeService({
   async function configureSystemd(variant, { db }) {
     const password = variant === "v2" ? await readPassword() : null;
     const current = await read(unitPath);
-    const patched = patchUnitText(current, {
-      bin: opencodeBinPath(variant, home),
-      env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
-    });
+    // NoNewPrivileges rides on configure() because this is the code that runs from the NEW payload
+    // on the first update (the box's old self-update.sh knows nothing about it), and `changed`
+    // below is what makes prepare report that opencode must be restarted.
+    const patched = ensureNoNewPrivileges(
+      patchUnitText(current, {
+        bin: opencodeBinPath(variant, home),
+        env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
+      }),
+    );
     const changed = patched !== current;
     if (changed) {
       // 0600: the unit carries OPENCODE_PASSWORD.

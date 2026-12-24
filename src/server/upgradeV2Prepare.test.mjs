@@ -515,6 +515,40 @@ describe("prepare CLI on a FRESH box (nothing injected — the install.sh path)"
     assert.equal(readFileSync(join(b.state, ".manta", "opencode-password"), "utf8"), pw);
   });
 
+  // #84: the first update to a release runs the box's OLD self-update.sh, which has no NoNewPrivileges
+  // step; the only code of the new release that reaches the installed unit before the restart is
+  // this CLI. It must patch the unit and ask for the opencode restart.
+  test("an installed unit without NoNewPrivileges is patched by prepare, and prepare asks for the opencode restart", { skip: process.platform !== "linux" }, () => {
+    const b = freshBox();
+    const fakeBin = join(root, "fake-bin");
+    const calls = join(root, "systemctl-calls");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "systemctl"), `#!/bin/sh\necho "$@" >> "${calls}"\n`, { mode: 0o755 });
+    b.env.PATH = `${fakeBin}:${b.env.PATH}`;
+    const unitDir = join(b.home, ".config", "systemd", "user");
+    const unit = join(unitDir, "opencode-serve.service");
+    mkdirSync(unitDir, { recursive: true });
+    writeFileSync(unit, `[Service]\nType=simple\nExecStart=${join(b.home, ".opencode", "bin", "opencode")} serve --port 4096\n`);
+
+    // First pass brings the box to a fully configured release (template-equivalent unit).
+    assert.equal(cli(b, "prepare", "--home", b.mantaHome).status, 0);
+    assert.match(readFileSync(unit, "utf8"), /^NoNewPrivileges=yes$/m);
+
+    // An installed box from before this change: everything current EXCEPT the sandboxing line.
+    writeFileSync(unit, readFileSync(unit, "utf8").replace(/^NoNewPrivileges=yes\n/m, ""));
+    writeFileSync(calls, "");
+    const r = cli(b, "prepare", "--home", b.mantaHome);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(unit, "utf8"), /^NoNewPrivileges=yes$/m);
+    assert.match(r.stdout, /^OPENCODE_BINARY_CHANGED=1$/m, "the restart plan must see a change, or sudo stays open until the next release");
+    assert.match(r.stdout, /^OPENCODE_PLUGINS_CHANGED=0$/m);
+    assert.match(readFileSync(calls, "utf8"), /--user daemon-reload/);
+
+    // …and a third pass is a clean no-op.
+    const again = cli(b, "prepare", "--home", b.mantaHome);
+    assert.match(again.stdout, /^OPENCODE_BINARY_CHANGED=0$/m);
+  });
+
   test("a release with no vendored binary still exits 0 and installs nothing (install.sh then refuses on its own check)", () => {
     const b = freshBox({ vendorBin: false });
     const r = cli(b, "prepare", "--home", b.mantaHome);
