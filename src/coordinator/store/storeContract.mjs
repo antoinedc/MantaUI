@@ -60,13 +60,13 @@ export function storeContract(name, make, reopen) {
     const row = { ...run("a:1", "running"), params: { session: { parentId: "ses_p", title: "Fix it" } } };
     assert.equal(s.runBrief("a:1"), null);
     tx(s, () => s.putRun(row));
-    assert.deepEqual(s.runBrief("a:1"), { status: "running", abandoned: false, parentId: "ses_p", title: "Fix it" });
+    assert.deepEqual(s.runBrief("a:1"), { status: "running", abandoned: false, parentId: "ses_p", title: "Fix it", folder: false });
     s.runBrief("a:1").status = "mutated";
     const ended = { ...row, run: { ...row.run, status: "terminal" }, abandoned: true };
     assert.throws(() => tx(s, () => { s.putRun(ended); assert.equal(s.runBrief("a:1").status, "terminal"); throw new Error("no"); }), /no/);
     assert.equal(s.runBrief("a:1").status, "running");
     tx(s, () => s.putRun(ended));
-    assert.deepEqual(s.runBrief("a:1"), { status: "terminal", abandoned: true, parentId: "ses_p", title: "Fix it" });
+    assert.deepEqual(s.runBrief("a:1"), { status: "terminal", abandoned: true, parentId: "ses_p", title: "Fix it", folder: false });
   });
 
   t("convs() lists every conversation, also after a restart one whose task was stopped before it had a machine", async (s) => {

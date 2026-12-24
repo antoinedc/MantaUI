@@ -24,6 +24,21 @@ const note = (what) => appendFileSync(${JSON.stringify(bought)}, what + "\\n");
 export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + jobId), submitted: (key) => (note("submitted " + key), {}), result: (row) => (note("result " + row.key), {}), worker: (name, id) => note("worker " + id) });
 `);
 
+  // every time the coordinator's process reads a run while asking whether it is a folder's, and which way
+  const reads = join(dir, "reads");
+  const spy = join(dir, "spy.mjs");
+  writeFileSync(spy, `import { appendFileSync } from "node:fs";
+const { StatementSync } = process.getBuiltinModule("node:sqlite");
+const get = StatementSync.prototype.get;
+StatementSync.prototype.get = function (...args) {
+  const stack = this.sourceSQL === "SELECT data FROM run WHERE key = ?" ? new Error().stack : "";
+  if (stack.includes("folderConv")) appendFileSync(${JSON.stringify(reads)}, (stack.includes("runBrief") ? "summary" : "full") + "\\n");
+  return get.apply(this, args);
+};
+`);
+  const nodeOptions = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${nodeOptions ?? ""} --import ${spy}`;
+
   const results = new Map();
   const coordinator = startCoordinator({
     config: { api: "http://127.0.0.1:9", dbPath: join(dir, "c.sqlite"), accept: { min: "0.0.0", max: "999.0.0" }, desired: { build: "1.0.0", sha256: "a".repeat(64), url: "x" }, plugin },
@@ -34,6 +49,8 @@ export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + 
   });
   const { server, url } = await pipeServer(coordinator);
   await coordinator.ready();
+  if (nodeOptions === undefined) delete process.env.NODE_OPTIONS;
+  else process.env.NODE_OPTIONS = nodeOptions;
 
   const params = (jobId, source) => ({
     kind: "job", convId: `job-${jobId}`, projectId: "p", credMode: "edge",
@@ -51,6 +68,12 @@ export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + 
   await submit("lost");
   // a run for a machine waits for its machine
   await submit("machine", "bundle");
+  // still queued when the worker is removed: ended with it, and taking it back again says the same
+  await submit("left");
+  const before = await coordinator.addLocalWorker();
+  await coordinator.localWorkerGone(before.workerId);
+  assert.deepEqual(await coordinator.withdraw("left:1"), { withdrawn: true });
+  assert.deepEqual(await coordinator.withdraw("early:1"), { withdrawn: true });
 
   const { workerId, code } = await coordinator.addLocalWorker();
   const home = join(dir, "home");
@@ -85,6 +108,13 @@ export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + 
   assert.equal(results.get("early:1")[0].endCode, "cancelled-before-start");
   assert.equal(results.has("machine:1"), false);
   assert.deepEqual(readFileSync(bought, "utf8").split("\n").filter((l) => l && !l.includes("machine")), [], "the machines' plugin heard only of the machine's run");
+
+  // a listing and every streamed piece ask whether the run is a folder's: from its summary, never from the whole record
+  const to = coordinator.engine();
+  assert.equal((await fetch(`http://127.0.0.1:${to.port}/engine/_remote/sessions`, { headers: to.headers })).status, 200);
+  const read = readFileSync(reads, "utf8").split("\n").filter(Boolean);
+  assert.ok(read.includes("summary"), "the watch on the reads saw them");
+  assert.equal(read.filter((r) => r === "full").length, 0);
 
   // switched off: the credential ends and the daemon exits
   await coordinator.localWorkerGone(workerId);

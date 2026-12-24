@@ -8800,6 +8800,8 @@ async function remoteResult(jobId, attempt, result, deps) {
     return;
   }
   if (job.status !== "running") return;
+  // the local worker did not take it in time and the run was withdrawn: the prompt goes from here, so this ends nothing
+  if (job.place.local && result.endCode === "cancelled-before-start" && !job.stopRequested && !job.pauseRequested) return;
   // the local worker's result that today's path must finish: an engine that died (today's one automatic resume) or a session that moved on
   if (job.place.local && (result.endCode === "engine-lost" || deps.deferSettlement?.(job.childSessionID) || job.childSessionID !== job.place.session)) {
     await patchJob(job.id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.key === job.place.key });

@@ -871,7 +871,8 @@ export function createRunner({
 
   /** A task that is over is no longer watched: its session may go on without this daemon. */
   const over = (convId) => {
-    const key = convs.get(convId)?.key;
+    // a subagent's by its task's own conversation: a later round goes on with it under that one, and its own record names an earlier round
+    const key = convs.get(convId?.split("/")[0])?.key;
     return Boolean(key) && !tasks.has(key);
   };
 

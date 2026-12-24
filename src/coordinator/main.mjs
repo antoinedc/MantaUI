@@ -74,7 +74,7 @@ export async function run(config) {
     },
   });
   // the server hears a folder run's conversation from its own OpenCode: here it is stored, never answered for or passed on
-  const folderConv = (row) => Boolean(row?.runKey) && forFolder(store.getRun(row.runKey)?.params);
+  const folderConv = (row) => Boolean(row?.runKey) && Boolean(store.runBrief(row.runKey)?.folder);
   const elsewhere = {
     ...store,
     convs: () => store.convs().filter((c) => !folderConv(c)),

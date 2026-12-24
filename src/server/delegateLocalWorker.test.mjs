@@ -1,6 +1,11 @@
-// A handed-off task the local worker runs (M3-N): the job engine's side, with a fake of `deps.local`.
+// A handed-off task the local worker runs (M3-N): the job engine's side, with a fake of `deps.local` unless a test says otherwise.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startCoordinator } from "../coordinator/link/client.mjs";
+import { createLocalWorker } from "./localWorker.mjs";
 import { countsTowardCap, createDelegateEngine, offBox, onMachine, startJob } from "./delegate.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 
@@ -127,4 +132,36 @@ test("a local run's folder with a running command is never removed", async () =>
     assert.equal(w.jobs.find((j) => j.id === job.id).status, "done");
     assert.equal(w.calls.rmWorktree.length > 0, !running, running ? "removed under a running command" : "the control: without a command it goes");
   }
+});
+
+test("no worker answers: the run is withdrawn and the prompt goes from here; its \"cancelled before start\" ends nothing", { timeout: 60_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-untaken-"));
+  let engine;
+  let heard;
+  const result = new Promise((resolve) => (heard = resolve));
+  const coordinator = startCoordinator({
+    config: { api: "http://127.0.0.1:9", dbPath: join(dir, "c.sqlite"), accept: { min: "0.0.0", max: "999.0.0" }, desired: { build: "1.0.0", sha256: "a".repeat(64), url: "x" } },
+    handlers: { result: async (key, r) => (await engine.remoteResult(key.slice(0, -2), 1, r), heard(r)) },
+    fetchForge: async () => assert.fail("nothing is fetched"),
+    scanner: { snapshot: () => ({}) },
+    log: () => {},
+  });
+  t.after(async () => (await coordinator.close(), rmSync(dir, { recursive: true, force: true })));
+  // the order that does harm, forced: the server takes the run's result before it reads the answer to its withdrawal
+  const link = { ...coordinator, withdraw: async (key) => { const answer = await coordinator.withdraw(key); await result; return answer; } };
+  const service = { supported: () => true, install: async () => {}, start: async () => {}, restart: async () => {}, stop: async () => {} };
+  const local = createLocalWorker({
+    settings: () => ({ enabled: true, projects: ["p"], agents: ["dev"] }), link: () => link, engine: () => engine,
+    records: async () => [], projectOf: async () => "p", syncControls: async () => {}, url: "http://127.0.0.1:9", version: "1",
+    service, stateFile: join(dir, "local-worker.json"), profile: join(dir, "profile"), assignMs: 100, log: () => {},
+  });
+  const w = world({ more: { local } });
+  engine = w.engine;
+  const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", agent: "dev", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal((await result).endCode, "cancelled-before-start");
+  await settled();
+  assert.equal(w.calls.send.length, 1, "one prompt");
+  assert.deepEqual(w.jobs.map((j) => [j.status, j.launchState, j.place]), [["running", "running", undefined]]);
+  assert.equal(w.calls.synth.length, 0, "no result");
 });

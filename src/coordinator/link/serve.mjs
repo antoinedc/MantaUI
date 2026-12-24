@@ -92,10 +92,12 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     if (!row) {
       const at = key.lastIndexOf(":");
       const run = { ...initialRun({ jobId: key.slice(0, at), attempt: Number(key.slice(at + 1)) }), status: "terminal" };
-      store.tx(() => store.putRun({ key, run, params: {}, convId: null, workerId: null, startedAt: null }));
+      store.tx(() => store.putRun({ key, run, params: {}, convId: null, workerId: null, startedAt: null, withdrawn: true }));
       return { withdrawn: true };
     }
-    if (!["queued", "waking", "offered"].includes(row.run.status)) return { withdrawn: false };
+    // asked again (the server was cut off before it wrote the answer down): the same answer
+    if (!["queued", "waking", "offered"].includes(row.run.status)) return { withdrawn: Boolean(row.withdrawn) };
+    store.tx(() => store.putRun({ ...row, withdrawn: true }));
     coreOf().command(key, "stop");
     return { withdrawn: true };
   }
@@ -177,6 +179,8 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     const gone = /^\/workers\/(local-[0-9A-Z]+)\/gone$/i.exec(pathname);
     if (gone && req.method === "POST") {
       if (store.getWorker(gone[1])) coreOf().worker(gone[1], "gone", { reason: "switched off" });
+      // its tasks are today's path's now: a run still waiting for a worker must not reach the next one
+      for (const r of store.liveRuns()) if (r.run.status === "queued" && forFolder(r.params)) withdraw(r.key);
       return send(res, 200, { ok: true });
     }
     const run = /^\/runs\/([^/]+)\/(stop|pause|limits|remove|abandon|withdraw)$/.exec(pathname);
