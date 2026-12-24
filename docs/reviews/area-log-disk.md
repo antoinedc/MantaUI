@@ -8,7 +8,7 @@ Fix design: `docs/reviews/2026-12-22-fix-design-no-trash-left-behind.md`, briefs
 | 2026-12-22 | B2 folder goes at the real end of work (#275, #344, #237) | end judged too early, once | specced | from `004227ede`; after #248's review | lead launches @dev; on return @tech-lead |
 | 2026-12-22 | B3 one scratch place per task (#116, #205) | scratch has no owner | specced | do not merge `116-rebuild-scratch-sweeper-onto` | after B2 |
 | 2026-12-22 | B4 unsaved work kept as a git reference | whole folder kept for small changes | specced | after "Failed tasks, brief 3" merges | after B3 |
-| 2026-12-22 | B5 history limit (#93) | OpenCode data never removed | specced, tech check done | flat at about 15 GB with 30 days | after B1; user decision on 14 days open |
+| 2026-12-24 | B5 history archive (#93), replaces the 30-day limit (user: keep every conversation) | OpenCode data never removed | specced | `2026-12-24-fix-design-history-archive.md`, brief `2026-12-24-dev-brief-history-archive.md`; 2.1x smaller, +0.25 GB/day instead of 0.53 | lead launches @dev on PR 1; on return @tech-lead |
 | 2026-12-22 | B6 room before a start (#58) | no budget | specced | takes the size check of #2048 | after B3 |
 | 2026-12-22 | B7 smaller task checkouts (#138) | tasks get data they don't need | specced | Envie 920 to about 211 MB | after B4 |
 | 2026-12-22 | B8 this box's scripts (#140, #195) | box scripts | specced | Leasebot and shared repositories | any time; retention part after B4 |
