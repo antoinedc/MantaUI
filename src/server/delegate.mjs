@@ -532,6 +532,7 @@ const DELIVER_LINE = "When the founder asks for text to paste or a document to r
 // Where a task works, the one sentence that differs between the box and a machine (whose folder and branch the box doesn't know).
 const MACHINE_WHERE =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
   "Run tests directly here, not through fs-run: this machine has no key for it.\n" +
   "Add new commits; don't amend or rebase commits already made. " +
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
