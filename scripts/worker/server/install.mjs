@@ -3,7 +3,7 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { PATHS, run } from "./workspace.mjs";
+import { PATHS, run, writeAtomic } from "./workspace.mjs";
 
 const UNITS = new URL("./units/", import.meta.url);
 const FIRST_PORT = 8790;
@@ -27,13 +27,13 @@ async function proxyPort(file) {
 
 export async function install({ paths = PATHS } = {}) {
   if (process.getuid() !== 0) throw new Error("install must run as root");
-  for (const [dir, mode] of [["", 0o711], ["homes", 0o711], ["workspaces", 0o700], ["images", 0o700]]) {
+  for (const [dir, mode] of [["", 0o711], ["homes", 0o711], ["workspaces", 0o700], ["images", 0o700], ["tmp", 0o700]]) {
     await mkdir(join(paths.state, dir), { recursive: true });
     await chmod(join(paths.state, dir), mode);
   }
   const config = join(paths.state, "config.json");
   const port = await proxyPort(config);
-  await writeFile(config, JSON.stringify({ proxyPort: port }), { mode: 0o600 });
+  await writeAtomic(config, JSON.stringify({ proxyPort: port })); // a cut must not leave half a file
   if ((await run("getent", ["passwd", "manta-login"], { ok: [0, 2] })).status !== 0) await run("useradd", ["--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", "manta-login"]);
 
   const put = async (name, source) => writeFile(join(paths.units, name), (await readFile(source, "utf8")).replaceAll("@PORT@", String(port)).replaceAll("@RELEASES@", paths.releases), { mode: 0o644 });
