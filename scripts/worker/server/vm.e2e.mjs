@@ -165,8 +165,49 @@ const alive = (pid) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFi
 /** A service of the user's own, running `js`. */
 const usersService = (unit, js) => execFileSync("systemd-run", ["--quiet", `--unit=${unit}`, `${REL}/node/bin/node`, "-e", js]);
 
+/** With every processor wanted by 1 and by 4 tasks, what a service and a login-session program of the user's own still get. */
+async function processorShares(enrolFile) {
+  for (const name of ["p", "q"]) {
+    must(`make ${name} --image proj --limit-ms 3600000 --keep-ms 3600000`);
+    must(`start ${name}`, enrolFile());
+    await until(`${name}'s engine`, () => engineUp(name), 120_000);
+  }
+  const tasks = ["a", "b", "p", "q"];
+  for (const name of tasks.slice(1)) {
+    // a's was started by its agent; these are put into their workspace's cgroup by hand
+    writeFileSync(`${STATE}/homes/${name}/hog.js`, HOG);
+    const cgroup = shTry(`systemctl show -p ControlGroup --value manta-ws@${name}.service`);
+    sh(`cd / && (echo $BASHPID >/sys/fs/cgroup${cgroup}/cgroup.procs; exec setpriv --reuid=mw-${name} --regid=mw-${name} --clear-groups ${REL}/node/bin/node ${STATE}/homes/${name}/hog.js) >/dev/null 2>&1 &`);
+    await until(`${name}'s hungry program`, () => existsSync(`${STATE}/homes/${name}/hog.pid`), 20_000);
+  }
+  const busy = 'const { Worker } = require("node:worker_threads"); require("node:os").cpus().forEach(() => new Worker("for(;;);", { eval: true }))';
+  const programs = [
+    ["service", "users-own-cpu.service", () => usersService("users-own-cpu", busy)],
+    // where a login session's programs are
+    ["login-session program", "users-own-login.scope", () => spawn("systemd-run", ["--quiet", "--scope", "--unit=users-own-login", "--slice=user.slice", `${REL}/node/bin/node`, "-e", busy], { stdio: "ignore" })],
+  ];
+  for (const count of [1, 4]) {
+    const hungry = tasks.slice(0, count);
+    for (const name of hungry) writeFileSync(`${STATE}/homes/${name}/go-cpu`, "");
+    for (const [what, unit, begin] of programs) {
+      begin();
+      await sleep(3000);
+      const units = [unit, ...hungry.map((name) => `manta-ws@${name}.service`)];
+      const from = units.map(cpuUsed);
+      await sleep(10_000);
+      const [own, ...rest] = units.map((u, i) => cpuUsed(u) - from[i]);
+      sh(`systemctl stop ${unit}`);
+      const share = own / rest.reduce((sum, used) => sum + used, own);
+      check(`with every processor wanted by ${count} task(s), the user's ${what} keeps at least 70%`, share >= 0.7 && rest.every((used) => used > 1e6), `it got ${(100 * share).toFixed(0)}%, each task ${rest.map((used) => `${(used / 1e6).toFixed(1)} s`).join(", ")}`);
+    }
+    for (const name of hungry) rmSync(`${STATE}/homes/${name}/go-cpu`);
+  }
+  must("remove p");
+  must("remove q");
+}
+
 /** A task that takes all it can, next to a service of the user's own. */
-async function competing() {
+async function competing(enrolFile) {
   console.log("## a hungry task next to the user's own service");
   const home = `${STATE}/homes/a`;
   const pid = await until("the task's program", () => Number(shTry(`cat ${home}/hog.pid`)) || null, 20_000);
@@ -174,15 +215,7 @@ async function competing() {
   check("a task's processes are first in line when memory runs out", [pid, daemon, enginePid("a")].every((p) => readFileSync(`/proc/${p}/oom_score_adj`, "utf8").trim() === "800"), [pid, daemon, enginePid("a")].map((p) => shTry(`cat /proc/${p}/oom_score_adj`)).join(","));
   check("a task's processes leave no core dump", [daemon, enginePid("a"), pid].every((p) => /Max core file size\s+0\s+0/.test(readFileSync(`/proc/${p}/limits`, "utf8"))), shTry(`grep core /proc/${enginePid("a")}/limits`));
 
-  usersService("users-own-cpu", 'const { Worker } = require("node:worker_threads"); require("node:os").cpus().forEach(() => new Worker("for(;;);", { eval: true }))');
-  writeFileSync(`${home}/go-cpu`, "");
-  await sleep(3000);
-  const from = [cpuUsed("manta-ws@a.service"), cpuUsed("users-own-cpu.service")];
-  await sleep(10_000);
-  const [task, own] = [cpuUsed("manta-ws@a.service") - from[0], cpuUsed("users-own-cpu.service") - from[1]];
-  rmSync(`${home}/go-cpu`);
-  sh("systemctl stop users-own-cpu");
-  check("with every processor wanted, the user's service gets most of them", task / (task + own) < 0.3, `the task got ${((100 * task) / (task + own)).toFixed(0)}%`);
+  await processorShares(enrolFile);
 
   sh("swapoff -a");
   const hold = Math.floor(Number(shTry("awk '/MemAvailable/{print $2}' /proc/meminfo")) * 1024 * 0.55);
@@ -439,7 +472,7 @@ async function main() {
   console.log(`  -- another workspace's daemon on localhost:8801 (needs a token, src/worker): ${lines.loopbackOtherDaemon?.state} ${lines.loopbackOtherDaemon?.text}`);
   check("no login in the agent's environment", !/envLogin=OPEN [1-9]/.test(out));
 
-  await competing();
+  await competing(enrolFile);
   await proxyKilled(proxyPort);
 
   // ---- a daemon restart keeps the engine ----

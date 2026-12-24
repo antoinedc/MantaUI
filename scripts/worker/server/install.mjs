@@ -41,7 +41,7 @@ export async function install({ paths = PATHS } = {}) {
   // the service of a Freestyle machine, as it is; the walls are added beside it
   await put("manta-ws@.service", new URL("../snapshot/manta-worker.service", import.meta.url));
   await put("manta-ws@.service.d/walls.conf", new URL("walls.conf", UNITS));
-  for (const unit of ["manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer"]) await put(unit, new URL(unit, UNITS));
+  for (const unit of ["mantaworkspaces.slice", "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer"]) await put(unit, new URL(unit, UNITS));
   await run("systemctl", ["daemon-reload"]);
   await run("systemctl", ["enable", "--quiet", "--now", "manta-login.socket", "manta-expire.timer"]);
   await run("systemctl", ["try-restart", "manta-login.service"]); // a running proxy takes the new release
