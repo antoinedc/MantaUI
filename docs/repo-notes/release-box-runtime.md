@@ -119,10 +119,11 @@ snapshot just before it dies of that. No setting, no manual step; `--max-old-spa
   (including that no static snapshot flag appears anywhere).
 - **Existing boxes converge through the update**, no extra restart: `restart_server` in self-update.sh calls `ensure_server_heap_snapshots`
   (release.sh) right before the restart it already does. systemd: the `ExecStart` is patched in place (`--diagnostic-dir` inserted before the
-  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry, then
-  bootout+bootstrap (never kickstart: it would restart the STALE definition); that reload already restarts the agent, so it sets
-  `MANTA_SERVER_RESTARTED_BY_PATCH=1` and `restart_server` skips its kickstart. Idempotent, never fatal; self-update re-sources the lib after a
-  payload swap, and the call is guarded on the function existing.
+  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry and
+  nothing else; `restart_server` still kickstarts the definition launchd already holds, so the flag applies the next time launchd loads the service
+  (login or reboot). **An update never `bootout`s the server's own service**: it would kill the updater before the `bootstrap` (#335). For the same
+  reason the server starts `self-update.sh` really detached (`spawn`; `execFile` drops `detached`), so it outlives the restart. Idempotent, never
+  fatal; self-update re-sources the lib after a payload swap, and the call is guarded on the function existing.
 - **The snapshot is the process's memory — it may contain secrets, box tokens and conversation text.** Directory `~/.manta/heap-snapshots`
   (0700, tightened if looser), files are never read, uploaded or sent anywhere by Manta; it is for a person on the box. Do not add a
   diagnostics-upload path for it.

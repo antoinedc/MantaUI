@@ -1066,11 +1066,10 @@ reload_launch_agent() {
 #   * systemd unit present: patch text identical -> return 0, write nothing, no
 #     reload; changed -> write, mkdir 0700 the dir, `systemctl --user daemon-reload`
 #   * macOS plist present: --diagnostic-dir already in ProgramArguments -> return 0; else insert
-#     it after the node binary with PlistBuddy, then bootout + bootstrap (launchd
-#     keeps its own copy of the job, `kickstart -k` would restart the STALE one).
-#     That reload IS a restart of the server, so it sets
-#     MANTA_SERVER_RESTARTED_BY_PATCH=1 and restart_server skips its kickstart
-#     (one restart, not two).
+#     it after the node binary with PlistBuddy. No bootout/bootstrap: run from
+#     inside an update, bootout can kill the updater before it loads the service
+#     again (#335). launchd keeps its own copy of the job, so the flag applies
+#     the next time it loads the service (login or reboot).
 #   * neither present (nohup fallback) -> return 0, write nothing
 ensure_server_heap_snapshots() {
   local dir="${1:-$(heap_snapshot_dir)}"
@@ -1121,14 +1120,7 @@ ensure_server_heap_snapshots() {
       warn "ensure_server_heap_snapshots: could not patch $plist"
       return 0
     fi
-    local uid label="com.mantaui.server"
-    uid="$(id -u)"
-    if ! reload_launch_agent "$label" "$plist"; then
-      warn "ensure_server_heap_snapshots: could not reload $label — start it with: launchctl bootstrap gui/$uid $plist"
-      return 0
-    fi
-    MANTA_SERVER_RESTARTED_BY_PATCH=1
-    log "manta-server LaunchAgent now has --diagnostic-dir=$dir (the server arms the out-of-memory heap snapshot at start, when there is room)"
+    log "manta-server LaunchAgent now has --diagnostic-dir=$dir; it applies the next time launchd loads the service (the server then arms the out-of-memory heap snapshot at start, when there is room)"
     return 0
   fi
 
