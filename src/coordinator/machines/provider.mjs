@@ -5,6 +5,8 @@
 //   machineName(kind, ulid) → name            a new machine's name; `kind` is "task" or "build". It is saved before the machine is made.
 //   imageName(projectId, key, id) → name      a new image's name, saved before it is built.
 //   checkLogin(login)                         throws when `login` ({ token }) can't be used.
+//   refusal(error) → "refused" | "full" | null    why the account said no to a call that threw `error`: it doesn't take this key;
+//       it is at its limit; null is anything else, and what isn't known.
 //   sizes({ cpu, memoryGiB }) → { cpu, memoryGiB, storageGiB }     what a machine asked for that much really has.
 //   room({ id }?) → { more, why, machine }    how many more may run now, and why when none; `machine` is the one `id` names, or null.
 //

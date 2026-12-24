@@ -1,7 +1,8 @@
 // Part D's machines inside the coordinator's process (`main.mjs` loads this as its `plugin`): a submitted run gets its project's image
 // and a machine, a result pauses it, and the endpoint's news about a worker reaches the machines.
 //
-// `config.machines`: { url (where a machine reaches the server), box, prefix, stateFile, keyFile (the Freestyle key's file), releaseRoot,
+// `config.machines`: { url (where a machine reaches the server), box, prefix, stateFile, keyFile (the Freestyle key's file), usedKeyFile? (set when `keyFile` is
+// Manta's own copy: where the key in use is kept, `account.mjs`), releaseRoot,
 // settings: { projects: { <id>: { setup, system?, cpu?, memoryGiB? } }, maxMachines, dailyUsd }, provider?, snapshotTtlSeconds? }.
 //
 // `system`: a shell script run as root from /root while the project's image is built (build time only, never on a task's machine
@@ -10,6 +11,7 @@
 // file stays in the image. The worker keeps `MANTA_WORKER_*` and `MANTA_BOX_TOKEN` from its tasks.
 import { clearImmediate, setImmediate } from "node:timers";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
+import { createAccount } from "./account.mjs";
 import { createImages } from "./images.mjs";
 import { createMachines } from "./machines.mjs";
 import { openState } from "./state.mjs";
@@ -19,11 +21,13 @@ const PAUSE_WAIT_MS = 20_000;
 /** A snapshot build that failed is not tried again sooner than this. */
 const BUILD_RETRY_MS = 600_000;
 
-export function createPlugin({ core, store, gateway, config, provider, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
+export function createPlugin({ core, store, gateway, config, provider, listWith, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
   let settings = m.settings;
   const state = openState(m.stateFile);
-  const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => settings, log });
+  const refused = (e) => account.refused(e);
+  const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => settings, now, log, refused });
+  const account = createAccount({ keyFile: m.keyFile, usedFile: m.usedKeyFile, state, refusal: provider.refusal, listWith, idle: () => machines.idle() && images.idle(), changed: images.forget, now, log });
   const machines = createMachines({
     provider,
     core,
@@ -36,6 +40,10 @@ export function createPlugin({ core, store, gateway, config, provider, now = Dat
     },
     images,
     log,
+    refused,
+    stamp: account.stamp,
+    settle: account.settle,
+    jobLive: (jobId) => Boolean(store.liveRuns?.().some((r) => r.run.jobId === jobId)),
   });
   // after `core.restore()`, which runs as soon as this plugin is returned
   const first = setImmediate(() => void machines.start());
@@ -50,7 +58,7 @@ export function createPlugin({ core, store, gateway, config, provider, now = Dat
      */
     prepare(projectId, { repoDir }) {
       const ready = Boolean(images.ready(projectId));
-      if (!building.has(projectId) && !(now() - failedAt.get(projectId) < BUILD_RETRY_MS)) {
+      if (!account.blocked() && !building.has(projectId) && !(now() - failedAt.get(projectId) < BUILD_RETRY_MS)) {
         building.add(projectId);
         images
           .ensure(projectId, { repoDir, ref: "HEAD" })
@@ -87,6 +95,7 @@ export function createPlugin({ core, store, gateway, config, provider, now = Dat
     settings: (next) => void (settings = next),
     worker: (name, workerId) => machines.onWorker(name, workerId),
     machines,
+    account,
     stop() {
       clearImmediate(first);
       machines.stop();

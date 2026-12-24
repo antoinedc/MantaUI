@@ -10,7 +10,18 @@ providerContract("freestyle", () => {
   f.hooks.pauseVm = (id) => {
     if (f.vms.get(id).state === "paused") throw new Error("already paused");
   };
+  const answer = (fields) => () => {
+    f.hooks.createVm = () => {
+      throw Object.assign(new Error("the account said no"), fields);
+    };
+  };
   return {
+    answers: {
+      refused: [answer({ status: 401, code: "UNAUTHORIZED" })],
+      full: [answer({ status: 429, code: "LIMIT_EXCEEDED" })],
+      // unknown codes included, also of a status that is known
+      other: [answer({ status: 429, code: "RATE_LIMITED" }), answer({ status: 429 }), answer({ status: 403, code: "LIMIT_EXCEEDED" }), answer({ status: 500 }), answer({})],
+    },
     provider: createFreestyleProvider({ client: f.client, box: "box-1", log: (level, msg) => logs.push(`${level} ${msg}`) }),
     logs,
     files: { "setup.sh": Buffer.from("true") },

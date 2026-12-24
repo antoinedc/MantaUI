@@ -36,7 +36,8 @@ export function createPlugin(deps) {
       for (;;) {
         const { hold, fail, gone = [] } = read(control, {});
         for (const id of gone) fake.vms.delete(id); // Freestyle lost it
-        if (fail?.[name]) throw new Error(fail[name]);
+        // a text, or what the account answers: { status, code }
+        if (fail?.[name]) throw typeof fail[name] === "string" ? new Error(fail[name]) : Object.assign(new Error("the account said no"), fail[name]);
         if (hold !== name) break;
         note({ op: "held", name });
         while (read(control, {}).hold === name) await new Promise((r) => setTimeout(r, 20));
@@ -52,7 +53,16 @@ export function createPlugin(deps) {
       return value;
     };
   }
-  const plugin = createRunsPlugin({ ...deps, client, log: (level, msg) => process.stderr.write(`${level} ${msg}\n`) });
+  // with Manta's own copy of the key: the calls of the key `elsewhere` go to another account, which has none of these machines
+  const clientFor = (key) => Object.fromEntries(Object.entries(client).map(([name, op]) => [name, async (...args) => {
+    const now = key ? key() : readFileSync(deps.config.machines.keyFile, "utf8").trim();
+    if (now !== read(control, {}).elsewhere) return op(...args);
+    if (name === "listVms") return { vms: [], busy: 0 };
+    if (name === "getVm") return null;
+    throw Object.assign(new Error("not found"), { status: 404 });
+  }]));
+  const keys = deps.config.machines.usedKeyFile ? { clientFor } : { client };
+  const plugin = createRunsPlugin({ ...deps, ...keys, log: (level, msg) => process.stderr.write(`${level} ${msg}\n`) });
   let asked = read(join(dir, "sweep"), 0);
   setInterval(() => {
     const n = read(join(dir, "sweep"), 0);

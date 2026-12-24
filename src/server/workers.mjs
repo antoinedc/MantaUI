@@ -13,7 +13,7 @@ import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createLocalWorker } from "./localWorker.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { createWorkerSettings } from "../coordinator/runs/settings.mjs";
-import { statePath } from "../shared/paths.mjs";
+import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
 import { readClaudeCredentialsFile } from "./accounts.mjs";
@@ -184,6 +184,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     withMachines = !!address;
     const url = address || api;
     const s = read();
+    // without a path written by hand: Manta's own copy of the key, and beside it the one in use
+    const keys = s?.keyFile ? { keyFile: s.keyFile } : { keyFile: join(serverOnlyRoot(), "freestyle-key"), usedKeyFile: join(serverOnlyRoot(), "freestyle-key.used") };
     sentSettings = JSON.stringify(limits(s));
     const sessions = createSessionHost({ engine: () => link?.engine() ?? null, onEvent: liveEvent, onResync });
     host = {
@@ -207,7 +209,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         ...(withMachines
           ? {
               plugin: testOverrides.plugin ?? PLUGIN,
-              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), keyFile: s?.keyFile, releaseRoot, settings: limits(s), ...testOverrides.machines },
+              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...testOverrides.machines },
             }
           : {}),
         ...testOverrides.config,
