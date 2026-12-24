@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
 import { createRequestStore } from "../requests/store.mjs";
 import { TASKS } from "../dbTasks.mjs";
+import { attachArchive } from "../historyArchiveFile.mjs";
 import { buildHandlers, handleRpcRequest } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createTopicsEngine } from "./wiring.mjs";
@@ -30,6 +31,7 @@ async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic, so
     parts: [{ id: "p1", messageId: "m1", sessionId: "ses_a", timeCreated: 1000, data: { type: "text", text: "fix the thing" } }, { id: "p2", messageId: "m2", sessionId: "ses_a", timeCreated: 2000, data: { type: "text", text: "and the other" } }],
   });
   const db = new DatabaseSync(fx.dbPath);
+  attachArchive(db, fx.dbPath); // the views every history handle has
   const requestPath = join(dir, "requests.sqlite");
   const rs = createRequestStore({ path: requestPath });
   rs.available();

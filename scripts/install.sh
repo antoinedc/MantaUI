@@ -2010,7 +2010,7 @@ main() {
   mkdir -p "$MANTA_BIN_DIR"
   cat > "$MANTA_SHIM" <<SHIM
 #!/usr/bin/env bash
-# manta — thin CLI shim dropped by install.sh. Today it only knows 'pair'.
+# manta — thin CLI shim dropped by install.sh.
 set -euo pipefail
 MANTA_HOME="$MANTA_HOME"
 NODE="$NODE"
@@ -2024,9 +2024,11 @@ MANTA_CHANNEL="$MANTA_CHANNEL"
 export MANTA_CHANNEL
 case "\${1:-}" in
   pair) exec "\$NODE" "\$MANTA_HOME/scripts/manta-pair.mjs" ;;
+  history) shift; exec "\$NODE" "\$MANTA_HOME/src/server/historyCli.mjs" "\$@" ;;
   ""|-h|--help|help)
-    echo "usage: manta pair   # mint a fresh pairing code"; exit 0 ;;
-  *) echo "manta: unknown command '\$1' (try: manta pair)" >&2; exit 1 ;;
+    echo "usage: manta pair             # mint a fresh pairing code"
+    echo "       manta history \"<SQL>\"  # read-only query over past conversations"; exit 0 ;;
+  *) echo "manta: unknown command '\$1' (try: manta --help)" >&2; exit 1 ;;
 esac
 SHIM
   chmod +x "$MANTA_SHIM"

@@ -1,0 +1,24 @@
+moved in s 33
+file MB { allLive: 1640, live25: 409, archive75: 568 }
+one old session                        live 0.01 ms, overlay 0.02 ms same rows
+    COMPOUND QUERY | LEFT-MOST SUBQUERY | SEARCH main.session_v2 USING INDEX sqlite_autoindex_session_v2_1 (id=?) | UNION ALL | SEARCH a USING INDEX sqlite_autoindex_session_v2_1 (id=?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?)
+its messages                           live 0.07 ms, overlay 0.36 ms same rows
+    CO-ROUTINE session_message | COMPOUND QUERY | LEFT-MOST SUBQUERY | SEARCH main.session_message USING INDEX session_message_session_seq_idx (session_id=?) | UNION ALL | SEARCH a USING INDEX session_message_session_time_created_id_idx (session_id=?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN session_message | USE TEMP B-TREE FOR ORDER BY
+last 100 sessions                      live 2.22 ms, overlay 9.40 ms same rows
+    CO-ROUTINE session_v2 | COMPOUND QUERY | LEFT-MOST SUBQUERY | SCAN main.session_v2 | UNION ALL | SCAN a | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN session_v2 | USE TEMP B-TREE FOR ORDER BY
+sessions of a folder                   live 1.55 ms, overlay 1.78 ms same rows
+    COMPOUND QUERY | LEFT-MOST SUBQUERY | SCAN main.session_v2 | UNION ALL | SCAN a | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?)
+children                               live 0.89 ms, overlay 0.23 ms same rows
+    COMPOUND QUERY | LEFT-MOST SUBQUERY | SCAN main.session_v2 | UNION ALL | SEARCH a USING INDEX svp (parent_id=?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?)
+count sessions                         live 0.01 ms, overlay 6.18 ms same rows
+    CO-ROUTINE session_v2 | COMPOUND QUERY | LEFT-MOST SUBQUERY | SCAN main.session_v2 | UNION ALL | SCAN a | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN session_v2
+newest message before T, offset 200    live 0.01 ms, overlay 438.23 ms same rows
+    CO-ROUTINE session_message | COMPOUND QUERY | LEFT-MOST SUBQUERY | SEARCH main.session_message USING INDEX smt (time_created<?) | UNION ALL | SEARCH a USING INDEX smt (time_created<?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN session_message | USE TEMP B-TREE FOR ORDER BY
+first of session                       live 0.01 ms, overlay 0.02 ms same rows
+    CO-ROUTINE session_message | COMPOUND QUERY | LEFT-MOST SUBQUERY | SEARCH main.session_message USING INDEX session_message_session_time_created_id_idx (session_id=? AND time_created>? AND time_created<?) | UNION ALL | SEARCH a USING INDEX session_message_session_time_created_id_idx (session_id=? AND time_created>? AND time_created<?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SEARCH session_message
+usage, last 30 days                    live 848.50 ms, overlay 1531.87 ms same rows
+    CO-ROUTINE session_message | COMPOUND QUERY | LEFT-MOST SUBQUERY | SEARCH main.session_message USING INDEX smt (time_created>? AND time_created<?) | UNION ALL | SEARCH a USING INDEX smt (time_created>? AND time_created<?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN m
+usage, last 7 days                     live 390.47 ms, overlay 353.82 ms same rows
+    CO-ROUTINE session_message | COMPOUND QUERY | LEFT-MOST SUBQUERY | SEARCH main.session_message USING INDEX smt (time_created>? AND time_created<?) | UNION ALL | SEARCH a USING INDEX smt (time_created>? AND time_created<?) | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN m
+text search, everything                live 1646.22 ms, overlay 12116.64 ms same rows
+    CO-ROUTINE session_message | COMPOUND QUERY | LEFT-MOST SUBQUERY | SCAN main.session_message | UNION ALL | SCAN a | CORRELATED SCALAR SUBQUERY 3 | SEARCH l USING COVERING INDEX sqlite_autoindex_session_v2_1 (id=?) | SCAN session_message

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { windowRanges, scanWindows, TASKS, WINDOW_TOKEN } from "./dbTasks.mjs";
 import { runDbTask, runOnHandle, DbOffloadError, _setOffloadMode, _setWorkerFactory, _shutdownOffload, _stats } from "./dbOffload.mjs";
 import { _resetDbHandle } from "./opencodeDb.mjs";
+import { attachArchive } from "./historyArchiveFile.mjs";
 
 let sqlite = null;
 try {
@@ -23,6 +24,7 @@ const SCHEMA = `
 function seedDb(path, nMessages = 30) {
   const db = new sqlite.DatabaseSync(path);
   db.exec(SCHEMA);
+  attachArchive(db, null); // the view every history handle has (the window walk reads it)
   db.prepare("INSERT INTO session_v2 (id, time_updated) VALUES ('s1', 1000), ('s2', 1000)").run();
   for (let i = 1; i <= nMessages; i++) {
     const sid = i % 2 ? "s1" : "s2";

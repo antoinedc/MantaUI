@@ -38,6 +38,8 @@ import {
 import { createConstraintStore, createConstraintExtractor } from "./optimizer/constraints.mjs";
 import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
 import { startQuietChildren } from "./quietChildren.mjs";
+import { createHistoryArchive } from "./historyArchive.mjs";
+import { ensureHistoryCommand } from "./historyShim.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
 import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
@@ -488,6 +490,12 @@ const commandCorrelator = createCommandCorrelator({
   onTag: (t) => streamInterp.emitCommandExecuted(t.sessionId, t),
 });
 oc.setCommandCorrelator(commandCorrelator);
+// The conversation archive (#93): requests about archived conversations. `onDeleted` takes the same path as OpenCode's own event.
+const historyArchive = createHistoryArchive({
+  chainOf: (id) => handoffEngine.chainOf(id),
+  onDeleted: (sessionID) => onOpencodeEvent({ id: `evt_archive_${sessionID}`, type: "session.deleted", created: Date.now(), data: { sessionID } }),
+});
+oc.setHistoryArchive(historyArchive);
 // BET-913 + BET-916 + BET-922: when a client (re)connects mid-state, replay the
 // current edge-only state so frames that only fire on an edge aren't lost —
 // the COMPLETE running picture as one authoritative `runningSet` frame (the
@@ -1909,6 +1917,9 @@ delegateEngine
   .then(() => delegateEngine.reconcileJobsOnBoot())
   .catch((e) => console.warn("[delegate] boot reconciliation failed:", e?.message ?? e));
 onCommandWindowClosed = (w) => delegateEngine.windowClosed(w);
+// read once at boot, before the first event; a failure is logged there and tried again with the next request
+historyArchive.load().catch(() => {});
+ensureHistoryCommand(join(homedir(), ".local", "bin", "manta")).catch((e) => console.warn("[history-archive] couldn't add `manta history` to the manta command:", e?.message ?? e));
 startQuietChildren({ loadJobs: loadDelegateJobsShared, quiet: (id) => oc.quietChildSession(id) }); // tasks made before OpenCode 2.6.7 must not report twice
 // Boot recovery, in order — each step's failure is logged and the chain goes on:
 //   1. auto-handoff (§5.5): finish or roll back every start a restart interrupted, drain
@@ -4427,6 +4438,8 @@ foreignResume.start();
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
 let onOpencodeEvent; // named: a question from a machine takes the same path (workers.mjs)
 const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcSource("event-pump", () => {
+  // the archive's own comings and goings are not a conversation being deleted or created
+  if (historyArchive.swallows(raw)) return;
   pendingAsks.observe(raw);
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);

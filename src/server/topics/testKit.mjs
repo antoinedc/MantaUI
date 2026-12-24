@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
 import { TASKS } from "../dbTasks.mjs";
+import { attachArchive } from "../historyArchiveFile.mjs";
 import { createTopicStore } from "./store.mjs";
 import { createTopicPlanner } from "./migration.mjs";
 
@@ -48,6 +49,7 @@ export async function makeWorld(spec) {
     parts: messages.map((m) => ({ id: `p_${m.id}`, messageId: m.id, sessionId: m.sessionId, timeCreated: m.timeCreated, data: { type: "text", text: m.text ?? "" } })),
   });
   const db = new DatabaseSync(fx.dbPath);
+  attachArchive(db, fx.dbPath); // the views every history handle has
   const dir = mkdtempSync(join(tmpdir(), "topics-world-"));
   const store = createTopicStore({ path: join(dir, "topics", "state.sqlite"), now: () => clock.now });
   const clock = { now: spec.now ?? NOW };
@@ -93,7 +95,7 @@ export async function makeWorld(spec) {
     /** A message typed into a conversation after the world was built. */
     addUser: (sessionId, id, at, text) => {
       const seq = Number(db.prepare("SELECT COALESCE(MAX(seq), -1) + 1 AS n FROM session_message WHERE session_id = ?").get(sessionId).n);
-      db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)").run(id, sessionId, "user", seq, at, at, JSON.stringify({ text, time: { created: at } }));
+      db.prepare("INSERT INTO main.session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)").run(id, sessionId, "user", seq, at, at, JSON.stringify({ text, time: { created: at } }));
     },
     /** Plan one full run to the end. */
     run: async () => (await planner.runToCompletion()).report,
