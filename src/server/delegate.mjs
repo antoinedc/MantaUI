@@ -3101,11 +3101,11 @@ async function machineRoom(record, deps) {
   }
 }
 
-/** The oldest queued record a machine can take now, or null. A record it can't is added to `held`. */
 // One pass at a time asks: behind a coordinator that doesn't answer, the others leave the machines to it instead of piling up
 // (with a slot of the box free they never ask, so they still start what the box can run).
 const askingMachines = new WeakSet(); // `deps.remote`
 
+/** The oldest queued record a machine can take now, or null. A record it can't is added to `held`. */
 async function nextForMachine(waiting, held, deps) {
   if (askingMachines.has(deps.remote)) return null;
   askingMachines.add(deps.remote);
