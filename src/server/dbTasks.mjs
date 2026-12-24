@@ -20,6 +20,8 @@ import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetwee
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
+import { statusLineOf } from "./sessionLine.mjs";
+import { mapTimeline } from "../shared/opencodeV2.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -732,4 +734,44 @@ export function runOverFiles(task, args, { engine, store }) {
   }
 }
 
-export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+/** How many of a session's newest messages can give its line (what the transcript read it replaces asked for). */
+const LINE_MESSAGES = 6;
+
+/**
+ * The line each session's last words give, for many sessions in one job (sessionLine.mjs): the newest assistant message with text
+ * among the session's newest 6 messages, as a transcript read maps them (all its text parts joined), cut from its END to the one
+ * line `statusLineOf` shows. Rows are walked newest first and only as far as needed. A session this database doesn't have is
+ * ABSENT from the answer (it may run on a task machine); one it has with nothing to say is "".
+ * @returns {{ lines: Record<string, string> }}
+ */
+function sessionLastLines(db, { ids = [] }) {
+  const known = db.prepare("SELECT 1 AS x FROM session_v2 WHERE id = ?");
+  const newest = db.prepare("SELECT id, type, seq FROM session_message WHERE session_id = ? AND type IN ('user', 'assistant', 'synthetic', 'compaction') ORDER BY seq DESC");
+  const body = db.prepare("SELECT data FROM session_message WHERE id = ?");
+  const lineOf = (sid) => {
+    let seen = 0;
+    for (const r of newest.iterate(sid)) {
+      // a human message counts as one of the 6 and can't give the line: its text is not read
+      if (r.type !== "user") {
+        const [message] = mapTimeline([{ ...JSON.parse(body.get(r.id).data), id: r.id, type: r.type }], { sessionID: sid });
+        if (!message) continue;
+        const text = message.info.role === "assistant" ? message.parts.map((p) => (p.type === "text" ? p.text : "")).join("").trim() : "";
+        if (text) return (text.split(/\r?\n/).findLast((l) => statusLineOf(l)) ?? "").trim();
+      }
+      if (++seen >= LINE_MESSAGES) break;
+    }
+    return "";
+  };
+  const lines = {};
+  for (const id of ids) {
+    if (!known.get(id)) continue;
+    try {
+      lines[id] = lineOf(id);
+    } catch (e) {
+      console.warn(`[dbTasks] sessionLastLines: ${id} can't be read:`, e?.message ?? e);
+    }
+  }
+  return { lines };
+}
+
+export const TASKS = { sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

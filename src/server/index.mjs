@@ -3120,7 +3120,10 @@ const agentsEngine = createAgentsEngine({
   sessionLines: createSessionLines({
     readReports: () => listProgress(),
     todosOf: (sid) => streamInterp.getState(sid)?.todos ?? null,
-    lastAssistantOf: async (sid) => summarizeTranscript(await oc.listMessages(sid, { limit: 6 })).lastAssistant ?? "",
+    // every row's last words in one read of opencode's database, never one request per row (#455); the request is only for a
+    // session that database doesn't have (a task machine's) or when it can't be read
+    readLastLines: async (ids) => (await knowledgeRunDbTask("sessionLastLines", { ids }, { timeoutMs: 5_000, lane: "user" })).lines,
+    lastAssistantOf: async (sid, { signal }) => summarizeTranscript(await oc.listMessages(sid, { limit: 6, signal })).lastAssistant ?? "",
   }),
   delegateView,
   // Phase 2 (the lead): "is this chat led?" must never read an unreadable store as "no" — the reader THROWS instead.
