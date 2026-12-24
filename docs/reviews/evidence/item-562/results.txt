@@ -1,0 +1,23 @@
+webkit 26.5
+snippet | box today | content drawn today (layout width) | reported heights, frame follows (cap 600) | desktop-like final
+four_charts | 280 | 1004 (361) | 1004 | says 1004, card 600
+four_charts_no_viewport | 280 | 96 (980) | 1004 | says 1004, card 600
+four_charts_width_only | 1000 | 1004 (361) | 1004 | says 1004, card 600
+before_after | 260 | 604 (361) | 604 | says 604, card 600
+small_chart | 196 | 190 (361) | 190 | says 190, card 190
+small_chart_no_viewport | 196 | 70 (980) | 190 | says 190, card 190
+full_height_100vh | 300 | 360 (361) | 348>396 | says 396, card 396
+fixed_900px | 220 | 224 (361) | 224 | says 224, card 224
+late_panel | 120 | 296 (361) | 56>296 | says 296, card 296
+
+chromium 149.0.7827.55
+snippet | box today | content drawn today (layout width) | reported heights, frame follows (cap 600) | desktop-like final
+four_charts | 280 | 1020 (361) | 1020 | says 1020, card 600
+four_charts_no_viewport | 280 | 97 (980) | 1020 | says 1020, card 600
+four_charts_width_only | 1000 | 1020 (361) | 1020 | says 1020, card 600
+before_after | 260 | 604 (361) | 604 | says 604, card 600
+small_chart | 196 | 190 (361) | 190 | says 190, card 190
+small_chart_no_viewport | 196 | 70 (980) | 190 | says 190, card 190
+full_height_100vh | 300 | 360 (361) | 348>396 | says 396, card 396
+fixed_900px | 220 | 224 (361) | 224 | says 224, card 224
+late_panel | 120 | 296 (361) | 42>296 | says 296, card 296
