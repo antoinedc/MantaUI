@@ -1867,6 +1867,16 @@ export function createTrackerEngine({
     return ran;
   }
 
+  /**
+   * An item the box filed for a task that was already started (a handoff or launch that named none) is that task, not new work: it gets no step
+   * until the user or the chat asks for one. Asking is a suggestion naming a label (a task's, a routine's or the chaser's is not the chat's), and
+   * once a label has ever been on the item it is in the tracker's ordinary flow.
+   */
+  const noStep = (i) => i.filer_kind === "box" && i.filer_id === "launch"
+    && !get("SELECT 1 AS x FROM item_label WHERE item_id=? LIMIT 1", i.id)
+    && !get(`SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='suggested' AND json_array_length(data,'$.labels')>0
+      AND (json_extract(actor,'$.kind') IN ('you','lead') OR (json_extract(actor,'$.kind')='filer' AND json_extract(actor,'$.capKey') IS NULL)) LIMIT 1`, i.id);
+
   async function sortBatch(project, items) {
     const slug = dutyAgent(project, "sort");
     const seats = await seatsFor(project);
@@ -1875,7 +1885,7 @@ export function createTrackerEngine({
     const owners = [...new Set(labels.flatMap((l) => parse(l.handlers)).filter((s) => s !== "manta" && seats[s]))];
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
-    const prompt = buildSortPrompt({ instructions, limits: await limitsText(), labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesForBatch(i), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
+    const prompt = buildSortPrompt({ instructions, limits: await limitsText(), labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, noStep: noStep(i), notes: notesForBatch(i), stopped: i.held && heldForManta(parse(i.held)) ? parse(i.held).text : null })) });
     const heldSeq = new Map(items.filter((i) => heldForManta(i.held ? parse(i.held) : null)).map((i) => [i.id, latestHeld(i.id)?.seq ?? 0])); // the hold the sorter is shown
     const answer = await ask(prompt, { kind: "sort" });
     // the budget says no: nothing is lost, the items stay due and the next pass asks again
@@ -1888,11 +1898,11 @@ export function createTrackerEngine({
     }
     reportBadEntries("sort", project, parsed);
     const byNumber = new Map(items.map((i) => [i.number, i]));
-    const outcome = new Map(); // item id → "applied" | "stale" | "invalid"
+    const outcome = new Map(); // item id → "applied" | "left" (nothing the sorter may do settles its hold) | "stale" | "invalid"
     for (const c of parsed.choices) {
       const item = byNumber.get(c.item);
       if (!item) continue;
-      try { await applySortChoice(sorterCaller(slug), item, c, labels, owners, seats); outcome.set(item.id, "applied"); } catch (e) {
+      try { outcome.set(item.id, (await applySortChoice(sorterCaller(slug), item, c, labels, owners, seats)) === false ? "left" : "applied"); } catch (e) {
         if (!(e instanceof RequestError)) throw e;
         outcome.set(item.id, isStale(e) ? "stale" : "invalid");
         log.warn?.(`[tracker] a sorter choice for #${item.number} was discarded: ${e.message}`);
@@ -1929,9 +1939,13 @@ export function createTrackerEngine({
     });
     if (c.owner != null && !owners.includes(c.owner)) fail("INVALID", `unknown owner "${c.owner}"`);
     if (c.priority !== undefined) {
+      const stepless = noStep(item);
+      // a hold is settled by picking the next step: with none to pick, nothing is written (a change would lapse it) and it goes to the lead
+      if (stepless && heldForManta(item.held ? parse(item.held) : null)) return false;
+      const adds = stepless ? [] : named;
       need(caller, "set-priority");
       if (c.owner !== undefined) need(caller, "set-owner");
-      if (named.length) need(caller, "label-add");
+      if (adds.length) need(caller, "label-add");
       transact(() => {
         if (lastSeq(item.id) !== item.seq) throw staleError();
         const actor = actorOf(caller);
@@ -1942,7 +1956,7 @@ export function createTrackerEngine({
         run("UPDATE item SET priority=? WHERE id=?", c.priority, item.id);
         event(item.id, "priority-set", actor, { priority: c.priority });
         applyingPick = true;
-        try { for (const l of named) addLabel(itemRow(item.id), l, actor, { seats }); } finally { applyingPick = false; }
+        try { for (const l of adds) addLabel(itemRow(item.id), l, actor, { seats }); } finally { applyingPick = false; }
       });
     } else if (c.mergeInto !== undefined) {
       await set(caller, { item: item.id, mergeInto: into.id }, { expectSeq: item.seq });
