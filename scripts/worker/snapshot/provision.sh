@@ -64,6 +64,8 @@ as_user git -C "$H/project" fetch -q "$IN/project.bundle" "+$BASE_REF:refs/remot
 as_user git -C "$H/project" checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH"
 as_user git -C "$H/project" remote add origin manta-no-remote:
 as_user env "${recipe_env[@]}" bash -c "cd '$H/project' && bash -eo pipefail '$IN/setup.sh'"
+# an install may rewrite files git tracks: left like that, they would stop a task's checkout
+as_user git -C "$H/project" reset -q --hard
 # so that a task doesn't install again
 as_user node /opt/manta/scripts/worker/snapshot/record-setup.mjs /opt/manta "$H/project" "$IN/setup.sh"
 chmod 700 /root
