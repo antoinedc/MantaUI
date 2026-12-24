@@ -11,6 +11,17 @@ const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", 
 // MAX_ATTEMPTS, after which the source is skipped instead of holding the queue.
 const RETRY_DELAYS = [5_000, 30_000, 120_000, 300_000];
 const MAX_ATTEMPTS = 5;
+// One attribution question. `fits` counts the input hash checkedPacket adds.
+const PACKET_MAX_BYTES = 64 * 1024;
+const fits = (packet) => Buffer.byteLength(JSON.stringify({ ...packet, inputHash: "0".repeat(64) })) <= PACKET_MAX_BYTES;
+// `items` (most important first) without as many from the end as it takes for `build(items)` to fit; none if even one is too much.
+function fitting(items, build) {
+  let n = items.length;
+  while (n && !fits(build(items.slice(0, n)))) n--;
+  return items.slice(0, n);
+}
+// The order inside a question.
+const byRequestId = (rows) => rows.sort((a, b) => a.request.requestId.localeCompare(b.request.requestId));
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
 // The configured writer is whichever cheap model the box picked; many of them wrap the requested JSON in one Markdown code
 // fence. Strip exactly that wrapper before the strict parse (anything else around the JSON is still refused there).
@@ -74,26 +85,27 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       return ((await listProjects()) ?? []).filter((p) => typeof p?.slug === "string" && p.slug.length <= 63).slice(0, PROJECTS_MAX).map((p) => ({ slug: p.slug, name: clip(p.name, 80) || p.slug, brief: clip(p.brief, 160) }));
     } catch (e) { warn("[requests] couldn't list the projects:", e?.code ?? e?.message ?? e); return []; }
   }
-  function candidateRows(sid) {
-    const { rows, partial } = store.attributionList(sid);
-    return { rows: rows.sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial };
-  }
   async function extraction(kind, sid, sourceId, packet, apply) {
     // An intent is one logical observation per delivered human source.
-    // Reconnect must reuse its original packet, even if the candidate list
-    // changes while the accepted result is waiting to be applied.
+    // Reconnect must reuse the packet of an accepted result, even if the
+    // candidate list changes while that result is waiting to be applied.
+    // Without one, a retry asks the packet built for this pass: later messages
+    // were read meanwhile, and the old candidates would let this older message
+    // revise a request a newer one has revised since.
     const savedKey = kind === "intent" ? store.extractionForSource({ sessionId: sid, kind, sourceId }) : null;
     const saved = savedKey ? store.extraction(savedKey) : null;
-    packet = saved?.input ?? checkedPacket(kind, packet);
-    if (Buffer.byteLength(JSON.stringify(packet)) > 64 * 1024) refuse("tracking_unavailable", "Tracking is partial — this source exceeds the attribution limit", 503);
+    // A source too large to ask about on its own is given up below, like one that keeps failing. It isn't validated: nothing is sent.
+    packet = saved?.output ? saved.input : fits(packet) ? checkedPacket(kind, packet) : packet;
+    const tooLarge = !fits(packet);
     const key = savedKey ?? `${kind}:${sourceId}:${packetHash(packet)}`;
     if (!saved) store.enqueue({ key, sessionId: sid, kind, sourceId, input: packet });
     let q = saved ?? store.extraction(key);
     if (q.done) return q.output;
+    if (saved && !saved.output && !tooLarge && saved.input.inputHash !== packet.inputHash) store.replaceExtractionInput(key, packet);
     // A source that keeps failing is given up rather than blocking every later message of the conversation for good: an
     // intent becomes "no request", an answer is skipped.
-    if (q.attempts >= MAX_ATTEMPTS) {
-      warn(`[requests] gave up attributing ${kind} for ${sourceId} after ${q.attempts} attempts; continuing without it`);
+    if (tooLarge || q.attempts >= MAX_ATTEMPTS) {
+      warn(`[requests] gave up attributing ${kind} for ${sourceId} ${tooLarge ? "as it is too large to ask about" : `after ${q.attempts} attempts`}; continuing without it`);
       const empty = kind === "intent" ? { v: 1, intents: [] } : { v: 1, answers: [], unassignedReceiptIds: [] };
       try { await apply(empty, key, packet); } catch (e) { warn(`[requests] couldn't record the skipped ${kind}:`, e?.code ?? e?.message ?? e); }
       store.finishExtraction(key);
@@ -122,35 +134,51 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   // A source whose attribution fails (or is waiting out its backoff) is skipped, never holding later sources: its own retry
   // timer brings it back. Returns the IDs it deferred so the caller doesn't spin on them.
   async function attribute(sid, deferred = new Set()) {
-    const isolated = async (id, run) => { try { await run(); } catch (e) { if (e instanceof RequestError && e.code === "tracking_unavailable" && /^Tracking is partial/.test(e.message)) throw e; deferred.add(id); deferred.error ??= e; } };
+    const isolated = async (id, run) => { try { await run(); } catch (e) { deferred.add(id); deferred.error ??= e; } };
     // One list for the whole pass, rebuilt only once the store has changed: a finished answer costs a revision read, not a list.
     let listed = null;
     const candidatesNow = () => {
       const revision = store.revision();
-      if (listed?.revision !== revision) listed = { revision, ...candidateRows(sid) };
-      return listed;
+      if (listed?.revision !== revision) listed = { revision, list: store.attributionList(sid) };
+      return listed.list;
     };
     for (const s of store.unclassified(sid)) {
-      const candidates = candidatesNow();
-      if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
-      const pendingClarifications = store.pendingClarifications(sid);
-      if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
+      const recent = candidatesNow().asOf(s.created_at);
+      const pending = store.pendingClarifications(sid, s.created_at);
       const reply = store.precedingAssistantText(sid, s.message_id);
       const projects = await knownProjects();
-      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), pendingClarifications, ...(projects.length ? { projects } : {}) };
+      const build = (requests, pendingClarifications) => ({ v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: byRequestId([...requests]).map((r) => ({ ...r, currentFinding: null })), pendingClarifications, ...(projects.length ? { projects } : {}) });
+      // Over the size limit the least recently active requests go first, then the oldest open clarifications.
+      const requests = fitting(recent, (kept) => build(kept, pending));
+      const clarifications = fitting([...pending].reverse(), (kept) => build(requests, [...kept].reverse())).reverse();
+      const packet = build(requests, clarifications);
       await isolated(s.message_id, () => extraction("intent", sid, s.message_id, packet, async (output) => {
         const proposals = output.intents.map((i) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null ? { resolvesIntakeId: i.resolvesIntakeId } : {}), ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
         store.classify({ sessionId: sid, messageId: s.message_id, intents: proposals });
       }));
     }
+    const windowStart = store.attributionStart(sid);
+    // An answer's saved list is fixed for good, so one that finished after a still unread message waits until that message is
+    // read or given up (its own retry brings the pass back).
+    const unreadSince = store.unclassified(sid)[0]?.created_at ?? Infinity;
     for (const source of store.completed(sid).reverse()) {
-      const candidates = candidatesNow();
-      if (!candidates.rows.length) continue;
-      if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
+      // A long chat has 100 answers to go through at every step: other work on the server runs between two of them.
+      await new Promise((resolve) => setImmediate(resolve));
       const receipts = store.receipts(sid, [source.messageId], source.completedAt);
-      const requests = store.answerContext(sid, source.messageId, candidates.rows.filter((r) => r.sourceCreatedAt <= source.completedAt).map(({ sourceCreatedAt, sourceSpans, ...r }) => ({ ...r, userSources: sourceSpans })));
-      const packet = { v: 1, source: { sessionId: sid, messageId: source.messageId, parts: source.parts }, requests, receipts: receipts.map((r) => ({ id: r.id, producer: r.producer, kind: r.kind, label: r.label, expiresAt: r.expiresAt, request: r.request ?? null, requestRevision: r.requestRevision ?? null })) };
-      if (!packet.requests.length) continue;
+      const build = (requests) => ({ v: 1, source: { sessionId: sid, messageId: source.messageId, parts: source.parts }, requests, receipts: receipts.map((r) => ({ id: r.id, producer: r.producer, kind: r.kind, label: r.label, expiresAt: r.expiresAt, request: r.request ?? null, requestRevision: r.requestRevision ?? null })) });
+      // An answer already asked about keeps its saved list. One never asked about is left alone if it finished before the window.
+      let offered = 0;
+      const requests = store.answerContext(sid, source.messageId, () => {
+        const list = candidatesNow();
+        if (!list.size || source.completedAt < windowStart || source.completedAt >= unreadSince) return null;
+        const recent = list.asOf(source.completedAt).map(({ sourceSpans, ...r }) => ({ ...r, userSources: sourceSpans }));
+        offered = recent.length;
+        return byRequestId(fitting(recent, build));
+      });
+      if (!requests) continue;
+      const packet = build(requests);
+      // Nothing to choose from: not asked. Unless requests were dropped for size and the answer alone is too large: that is given up.
+      if (!requests.length && (!offered || fits(packet))) continue;
       await isolated(source.messageId, () => extraction("answer", sid, source.messageId, packet, (output, key) => store.saveAnswers({ key, sessionId: sid, source, answers: output.answers })));
     }
     if (store.hasUncertain(sid)) store.setTracking(sid, "partial", "Tracking needs clarification — continue in chat");

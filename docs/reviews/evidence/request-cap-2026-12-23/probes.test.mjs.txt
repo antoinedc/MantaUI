@@ -1,0 +1,52 @@
+// Probes for the request-cap fix (copy to src/server/requests/zz-probe.test.mjs, run with `npm run test:file -- <path>`, delete).
+// Each asserts the WANTED behaviour. On main c3781716: P1, P2, P3 red. With #83 (both refusals removed): P1 green, P2 and P3 red.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRequestStore } from "./store.mjs";
+import { createRequestsEngine } from "./engine.mjs";
+
+const SID = "lead";
+function world(t, reply = () => ({ v: 1, intents: [] })) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-cap-"));
+  let clock = 1_000;
+  const store = createRequestStore({ path: join(dir, "state.sqlite"), now: () => clock++ });
+  const packets = [];
+  const engine = createRequestsEngine({ store, now: () => clock++, warn: () => {}, classifySession: async () => "led",
+    oc: { listMessagesSince: async () => ({ messages: [], records: [], hasMore: false }), getMessage: async () => null },
+    resolveWriter: async () => ({ providerID: "f", modelID: "m" }),
+    generate: async ({ instruction }) => { const p = JSON.parse(instruction.slice(instruction.indexOf("\nPACKET=") + 8)); packets.push(p); return JSON.stringify(reply(p)); } });
+  t.after(async () => { await engine.idle(); engine.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.enroll({ sessionId: SID, projectSlug: "pilot-0123456789", enabled: true, sinceAt: 0 });
+  const say = (id, text, createdAt) => { store.reserveHuman({ sessionId: SID, messageId: id, text, createdAt }); store.delivered({ sessionId: SID, messageId: id, origin: "user" }); };
+  const ask = (id, text, createdAt) => { say(id, text, createdAt); return store.classify({ sessionId: SID, messageId: id, intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text } }] })[0]; };
+  return { store, engine, packets, say, ask, event: () => engine.observeRaw({ type: "session.step.ended", data: { sessionID: SID } }) };
+}
+
+test("P1 a chat past 20 requests still reads a new message", async (t) => {
+  const w = world(t);
+  for (let i = 0; i < 25; i++) w.ask(`m${i}`, `Request ${i}`, 10 + i);
+  w.say("new", "One more thing", 100);
+  await w.event();
+  assert.equal(w.store.unclassified(SID).length, 0);
+});
+
+test("P2 a message read late is never offered requests made after it", async (t) => {
+  const w = world(t);
+  w.ask("before", "Sort the table", 10);
+  w.say("late", "Make it blue", 20);
+  w.ask("after", "Write the release notes", 30);
+  await w.event();
+  assert.deepEqual(w.packets.find((p) => p.source.userMessageId === "late").candidates.map((c) => c.objective), ["Sort the table"]);
+});
+
+test("P3 a 60,000-character pasted log doesn't stop the messages after it, and is given up like any unreadable one", async (t) => {
+  const w = world(t);
+  w.say("huge", '"level":"info"\n'.repeat(4_000), 10); // accepted at intake; over 64 KB once escaped in the packet
+  w.say("next", "Sort the table", 20);
+  for (let i = 0; i < 3; i++) await w.event();
+  assert.ok(w.packets.some((p) => p.source.userMessageId === "next"), "the next message is read");
+  assert.equal(w.store.unclassified(SID).length, 0, "the large message is settled as no request");
+});
