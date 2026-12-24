@@ -99,6 +99,17 @@ test("a command or a snapshot whose connection dropped may have run: neither is 
   assert.equal(calls, 2);
 });
 
+test("a change of a machine or its login is not sent again: its caller may have given up and settled something else", async () => {
+  let calls = 0;
+  const drop = async () => { calls++; throw dropped(); };
+  const s = setup({ vm: { update: drop, start: drop, pause: drop }, rules: { update: drop } });
+  await assert.rejects(s.client.updateVm("vm-1", { autoDeleteSeconds: -1 }), /updateVm failed/);
+  await assert.rejects(s.client.startVm("vm-1"), /startVm failed/);
+  await assert.rejects(s.client.pauseVm("vm-1"), /pauseVm failed/);
+  await assert.rejects(s.client.updateRule("rule-1", {}), /updateRule failed/);
+  assert.equal(calls, 4);
+});
+
 test("a create whose connection dropped takes the machine if it was made, and makes it if it wasn't", async () => {
   for (const made of [true, false]) {
     let creates = 0;

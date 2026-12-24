@@ -29,7 +29,7 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     return cached;
   }
 
-  /** A connection that broke before an answer came is tried once more, unless `once`: what may not happen twice. `again`: how, if not the same call. */
+  /** A connection that broke before an answer came is tried once more, unless `once`: what may not happen twice, or not after its caller gave up (a late change of a machine would undo what was settled since). `again`: how, if not the same call. */
   async function call(op, fn, opts = {}) {
     const { key, api } = await sdk();
     try {
@@ -71,9 +71,9 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
       return { vms: items.map(view), busy: last.runningCount + last.startingCount + last.pausingCount };
     }),
     deleteVm: (id) => call("deleteVm", (f) => f.vms.delete(id), { gone: undefined }),
-    pauseVm: (id) => call("pauseVm", (f) => f.vms.ref(id).pause()),
-    startVm: (id) => call("startVm", (f) => f.vms.ref(id).start()),
-    updateVm: (id, patch) => call("updateVm", (f) => f.vms.ref(id).update(patch)),
+    pauseVm: (id) => call("pauseVm", (f) => f.vms.ref(id).pause(), { once: true }),
+    startVm: (id) => call("startVm", (f) => f.vms.ref(id).start(), { once: true }),
+    updateVm: (id, patch) => call("updateVm", (f) => f.vms.ref(id).update(patch), { once: true }),
     resizeVm: (id, size) => call("resizeVm", (f) => f.vms.ref(id).resize(size)),
     async exec(id, command, { stdin, timeoutMs = 60000 } = {}) {
       const r = await call("exec", (f) => f.vms.ref(id).exec({ command, linuxUser: "root", timeoutMs, ...(stdin ? { stdin: Buffer.from(stdin).toString("base64") } : {}) }), { once: true });
@@ -83,7 +83,7 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     },
     writeFile: (id, path, bytes) => call("writeFile", (f) => f.vms.ref(id).fs.writeFile(path, bytes)),
     listRules: (vmId) => call("listRules", async (f) => (await pages((o) => f.tls.rules.list({ vmId, ...o }), "rules")).items),
-    updateRule: (ruleId, rule) => call("updateRule", (f) => f.tls.rules.update(ruleId, rule), { args: rule }),
+    updateRule: (ruleId, rule) => call("updateRule", (f) => f.tls.rules.update(ruleId, rule), { args: rule, once: true }),
     snapshotVm: (id, options) => call("snapshotVm", async (f) => ({ id: (await f.vms.ref(id).snapshot(options)).snapshotId }), { once: true }),
     listSnapshots: () => call("listSnapshots", async (f) => (await pages((o) => f.vms.snapshots.list(o), "snapshots")).items.map((s) => ({ id: s.id, slug: s.slug ?? "" }))),
     deleteSnapshot: (id) => call("deleteSnapshot", (f) => f.vms.snapshots.delete(id), { gone: undefined }),
