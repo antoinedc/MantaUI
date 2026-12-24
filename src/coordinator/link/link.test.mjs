@@ -87,6 +87,14 @@ test("through the server: the worker routes, the forge fetch, a tool call with t
   assert.deepEqual(answer, { status: 200, body: { ok: true } });
   assert.deepEqual(stack.notes().filter((n) => n.type === "api"), [{ type: "api", url: "/api/progress", body: { label: "l", sessionID: "ses_j1" }, elsewhere: [false, false, false] }]);
 
+  // a subagent's session is checked against the box's own, over the link
+  for (const [sessionId, status] of [["ses_boxchat", undefined], ["ses_sub", 200]]) {
+    const convId = await m.core.child("conv-j1", { sessionId });
+    const r = await m.core.toolCall({ callId: `c-${sessionId}`, convId, method: "POST", path: "/api/progress", payload: { label: "l" } });
+    assert.equal(r.status, status, JSON.stringify(r));
+  }
+  assert.deepEqual(stack.notes().filter((n) => n.type === "box-session").map((n) => n.sessionId), ["ses_boxchat", "ses_sub"]);
+
   await m.core.emit("job.usage", { jobId: "j1", attempt: 1, epoch: 1, usageSeq: 1, model: "m", tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 } });
   await m.finish();
   const of = (type) => stack.notes().filter((n) => n.type === type).length;
@@ -104,7 +112,7 @@ test("every link route needs the secret; only the tool token passes the server's
   await coordinator.ready();
   const { port, secret } = coordinator.link();
   const get = (path, headers = {}, method = "GET") => new Promise((resolve) => request({ port, path, method, headers }, (res) => (res.resume(), resolve(res.statusCode))).end());
-  for (const [method, path] of [["GET", "/events"], ["POST", "/runs"], ["POST", "/runs/j:1/stop"], ["POST", "/settings"], ["POST", "/login"], ["POST", "/events/ack"], ["POST", "/forge-fetched"], ["GET", "/engine/x"], ["POST", "/worker/v1/enroll"]]) {
+  for (const [method, path] of [["GET", "/events"], ["POST", "/runs"], ["POST", "/runs/j:1/stop"], ["POST", "/settings"], ["POST", "/login"], ["POST", "/events/ack"], ["POST", "/answered"], ["GET", "/engine/x"], ["POST", "/worker/v1/enroll"]]) {
     assert.equal(await get(path, {}, method), 401, path);
     assert.equal(await get(path, { "x-manta-link": "x".repeat(secret.length) }, method), 401, path);
   }

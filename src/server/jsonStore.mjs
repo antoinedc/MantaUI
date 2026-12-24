@@ -227,7 +227,7 @@ export function createStoreBackup(path, { now = Date.now, freeBytes = defaultFre
   };
 }
 
-async function defaultFreeBytes(dir) {
+export async function defaultFreeBytes(dir) {
   const s = await statfs(dir);
   return Number(s.bavail) * Number(s.bsize);
 }

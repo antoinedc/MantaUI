@@ -8,6 +8,7 @@
 // Answered here, never sent: what the add-ons ask before a model step (the box is too far to ask each time, and for a task on a
 // machine the answer is fixed), the Claude sign-in add-on's questions about seats, and `git_fetch`, which needs this machine's files.
 import { createServer } from "node:http";
+import { FileRefusal } from "./files.mjs";
 
 const NO_SEAT = { seatId: null, live: true }; // the Claude add-on then uses its placeholder login, which the edge replaces
 /** A task's session is never a chat Manta leads, never the Architect, never handed off. */
@@ -23,6 +24,8 @@ const LOCAL = {
 };
 /** A frame holds 1 MiB; the rest is the envelope's. */
 const MAX_BODY_BYTES = 900 * 1024;
+/** media_save may carry its bytes: they are uploaded, not framed. */
+const MAX_MEDIA_BODY_BYTES = 140 * 1024 * 1024;
 const FAILED = {
   unreachable: [503, "Manta's server could not be reached; nothing was done."],
   timeout: [504, "Manta's server did not answer in time."],
@@ -35,19 +38,20 @@ const FAILED = {
   failed: [502, "Manta's server could not do this."],
 };
 
-export function createLoopback({ core, conversationOf, rootConversation, flush, deliver, fetchCopy, ulid, ready, log = () => {} }) {
+export function createLoopback({ core, conversationOf, rootConversation, flush, deliver, fetchCopy, prepareFile = async (_convId, _pathname, payload) => payload, ulid, ready, log = () => {} }) {
   async function answer(req) {
     const url = new URL(req.url, "http://127.0.0.1");
     const local = `${req.method} ${url.pathname}`;
     if (Object.hasOwn(LOCAL, local)) return [200, LOCAL[local]];
     if (!["GET", "POST", "DELETE"].includes(req.method)) return [405, { error: "method not allowed" }];
+    const most = url.pathname === "/api/media" ? MAX_MEDIA_BODY_BYTES : MAX_BODY_BYTES;
     const chunks = [];
     let size = 0;
     for await (const c of req) {
       size += c.length;
-      if (size <= MAX_BODY_BYTES) chunks.push(c);
+      if (size <= most) chunks.push(c);
     }
-    if (size > MAX_BODY_BYTES) return [413, { error: FAILED.too_large[1] }];
+    if (size > most) return [413, { error: FAILED.too_large[1] }];
     let payload;
     if (size) {
       try {
@@ -82,6 +86,15 @@ export function createLoopback({ core, conversationOf, rootConversation, flush, 
             : `this task's latest commits could not be delivered to the box (${e?.message}). Try git_publish again.`;
         return [200, { ok: false, error: "delivery_failed", message: `Nothing was published: ${why}` }];
       }
+    }
+    if (req.method === "POST") {
+      try {
+        payload = await prepareFile(convId, url.pathname, payload);
+      } catch (e) {
+        if (e instanceof FileRefusal) return [403, { error: e.message }];
+        throw e;
+      }
+      if (Buffer.byteLength(JSON.stringify(payload ?? null)) > MAX_BODY_BYTES) return [413, { error: FAILED.too_large[1] }];
     }
     await flush(convId);
     const r = await core.toolCall({ callId: ulid(), convId, method: req.method, path: `${url.pathname}${url.search}`, payload });
