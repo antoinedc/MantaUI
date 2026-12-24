@@ -47,6 +47,18 @@ export function createPendingWork({ loadJobs, listSchedules, chainOf, completion
 }
 
 /**
+ * The supervisor's "is this a chat Manta leads?", with the sessions of tasks and routine runs taken out: a "Keep going" there could send a
+ * second time what already went out. Throws when a store can't be read (the supervisor then does nothing and asks again).
+ */
+export function createIsSupervised({ isSupervised, loadJobs, isRunSession }) {
+  return async function supervised(sessionId) {
+    if (((await loadJobs()) ?? []).some((j) => j?.childSessionID === sessionId && j.origin !== "observed")) return null;
+    if (await isRunSession(sessionId)) return null;
+    return isSupervised(sessionId);
+  };
+}
+
+/**
  * The chats to read the last turn end of: parents of work in flight or just finished, chats with check-ins, the user's Manta conversation, and the
  * lead chat of each project with a tracker item on a step only Manta handles. Each followed to its live end.
  * @param {object} deps

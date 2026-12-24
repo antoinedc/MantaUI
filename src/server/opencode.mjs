@@ -2007,7 +2007,7 @@ const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*"
  *                   (excluded from register statistics; no operation_outcome row)
  *   attempts        §4 recorder injection (default: the real endpoint-attempts store)
  *
- * @param {{ directory: string, instruction: string, agent?: string, model?: any, title?: string, pollIntervalMs?: number, maxAttempts?: number, onCreated?: (sid: string) => any, trackCreation?: () => any, operation?: string, probe?: boolean, attempts?: any, denyTools?: boolean }} a
+ * @param {{ directory: string, instruction: string, agent?: string, model?: any, title?: string, pollIntervalMs?: number, maxAttempts?: number, onCreated?: (sid: string) => any, trackCreation?: () => any, operation?: string, probe?: boolean, attempts?: any, denyTools?: boolean, permissions?: any[] }} a
  * @returns {Promise<any>} `{ text, sid, ok, code, … }` — the result the caller reads
  */
 export async function runSynchronousSession({
@@ -2024,6 +2024,7 @@ export async function runSynchronousSession({
   probe = false,
   attempts = endpointAttempts,
   denyTools = false,
+  permissions,
 }) {
   const absDir = expandTilde(directory);
 
@@ -2086,7 +2087,7 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
+    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
       signal: AbortSignal.timeout(10_000),
       onHttpError: () => {
         createRefused = true;
