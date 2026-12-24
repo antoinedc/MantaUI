@@ -204,3 +204,14 @@ test("the search index holds a machine task once, keeps its own place in the sto
     }),
   );
 });
+
+test("one row at a time, the index still walks the whole store: its position is not OpenCode's", async () => {
+  await withFiles({ local: [mine], stored: stored(theirs) }, () =>
+    withIndex(async (open) => {
+      const index = open();
+      for (let i = 0; i < 12; i++) assert.equal((await index.sync({ limit: 1 })).status, "ok");
+      assert.equal((await found(index)).length, 4);
+      index.close();
+    }),
+  );
+});

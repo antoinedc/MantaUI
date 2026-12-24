@@ -572,6 +572,8 @@ export function latestRowsSync(db, sid, meta = {}, n = 50) {
   return out;
 }
 
+const STORE_WAIT_MS = 3_000; // under half of the optimizer's 10 s build budget, the tightest caller
+
 /**
  * The rows of tasks on machines, kept beside the OpenCode cache with a position of their own (a version per session), so a store that
  * is unreadable, behind, or appears later never moves or restarts OpenCode's. A failed read keeps what is already held.
@@ -580,7 +582,10 @@ function createStoreRows({ run, path, ttlMs, now }) {
   let sessions = new Map(); // id → { version, from, meta, entries }: its rows created >= `from`
   let covered = Infinity; // every session is held from here on
   let checkedAt = 0;
+  let failed = false; // a store that can't be read is tried again once per TTL, not on every call
   let inflight = null;
+  // never the whole of a caller's time: what OpenCode holds is not kept back by a slow or queued store read
+  const wait = () => inflight && awaitWithin(inflight, STORE_WAIT_MS);
   async function read(storePath, sinceMs) {
     const from = Math.min(sinceMs, covered);
     const known = Object.fromEntries([...sessions].filter(([, s]) => s.from <= from).map(([id, s]) => [id, s.version]));
@@ -598,15 +603,19 @@ function createStoreRows({ run, path, ttlMs, now }) {
   return async function rows(sinceMs) {
     const storePath = path();
     if (!storePath) return [];
-    if (inflight) await inflight;
-    if (sinceMs < covered || now() - checkedAt >= ttlMs) {
-      inflight ??= read(storePath, sinceMs)
-        .catch((e) => console.warn("[modelLedger] tasks on machines can't be read:", e?.message ?? e))
+    await wait();
+    if (!inflight && (now() - checkedAt >= ttlMs || (!failed && sinceMs < covered))) {
+      inflight = read(storePath, sinceMs)
+        .then(() => (failed = false))
+        .catch((e) => {
+          failed = true;
+          console.warn("[modelLedger] tasks on machines can't be read:", e?.message ?? e);
+        })
         .finally(() => {
           checkedAt = now();
           inflight = null;
         });
-      await inflight;
+      await wait();
     }
     return [...sessions].flatMap(([sid, s]) =>
       s.entries.map((e) => ({ id: e.id, sid, createdMs: e.createdMs, row: { ...e.row, agent: s.meta.agent ?? e.row.agent, parentId: s.meta.parentId, directory: s.meta.directory } })),

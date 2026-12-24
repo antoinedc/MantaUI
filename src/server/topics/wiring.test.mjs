@@ -309,3 +309,15 @@ test("the chat chain the box wires reads the real topics engine's lineage: a /cl
     b.done();
   }
 });
+
+test("the history reads ask for both files, so tasks that ran on machines are read too", async () => {
+  const asked = [];
+  const b = await box({ onDbTask: (task, _args, opts) => asked.push([task, opts?.store === true]) });
+  try {
+    await b.engine.sweep();
+    assert.deepEqual(asked.filter(([task, both]) => !both && task.startsWith("topic")), []);
+    assert.deepEqual([...new Set(asked.map(([task]) => task))].filter((t) => t.startsWith("topic")).sort(), ["topicSessionFacts", "topicUnitMessages"]);
+  } finally {
+    b.done();
+  }
+});
