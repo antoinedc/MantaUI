@@ -445,3 +445,9 @@ test("only the plain brief is looked at, not what Manta put around it", async ()
   const { remote } = setup({}, { realpath });
   assert.equal((await remote.launch({ ...job, prompt: "fix the parser" }, { ...opts, prompt: "work in /sibling" })).accepted, true);
 });
+
+test("a round that came back to a machine has a conversation of its own", async () => {
+  const { remote, calls } = setup();
+  await remote.nextRound({ ...round("j1:3"), place: { on: "machine", key: "j1:3", conv: "job-j1-3" } }, { text: "again" });
+  assert.equal(calls[0][1].params.convId, "job-j1-3");
+});

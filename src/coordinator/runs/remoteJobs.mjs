@@ -246,7 +246,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
     const params = {
       kind: "job",
-      convId: `job-${jobId}`,
+      // (a task that came back to a machine after a round on the box starts a conversation of its own)
+      convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
       workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: s.projects[slug].setup, author: await author(directory) },
       session: {
