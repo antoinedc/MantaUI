@@ -57,6 +57,22 @@ final class MantaActionRPCWireTests: XCTestCase {
         XCTAssertEqual(CapturingURLProtocol.cache.last?.url?.path, "/rpc/tmux:new-session")
     }
 
+    func testASpokenPromptAndAnswerCarryTheirMarks() async throws {
+        let client = makeClient()
+        func payload() -> [String: Any]? {
+            (CapturingURLProtocol.bodyJSON(CapturingURLProtocol.cache.last!)?["args"] as? [Any])?.first as? [String: Any]
+        }
+        try await client.sendPrompt(SendPromptInput(sessionId: "s", text: "t",
+                                                    spoken: .init(noteId: "n", recordedAt: 5)))
+        XCTAssertEqual((payload()?["spoken"] as? [String: Any])?["recordedAt"] as? Int, 5)
+
+        CapturingURLProtocol.result = #"{"result": {"ok": false, "code": "CONFIRM_REQUIRED"}}"#
+        let sent = try await client.answerTaskQuestion(id: "q", answers: [["Yes"]], spoken: true, confirmed: false)
+        XCTAssertFalse(sent)
+        XCTAssertEqual(payload()?["via"] as? String, "voice")
+        XCTAssertNil(payload()?["confirmed"])
+    }
+
     func testNewWindowSingleWraps() async throws {
         let client = makeClient()
         CapturingURLProtocol.result = #"{"result": {"sessionId": null, "windowIndex": 0, "projects": []}}"#

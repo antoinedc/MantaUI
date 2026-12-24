@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 // The AVFoundation half of voice capture: the real microphone behind
 // `VoiceCaptureDevice`, the permission gate, joining a take's segments, and
@@ -127,6 +128,20 @@ enum VoiceAudioJoiner {
     }
 }
 
+extension VoiceSender {
+    static let shared = VoiceSender(
+        outbox: .shared,
+        pairedBox: { KeychainCredentialStore.shared.boxId },
+        connect: { boxId in
+            // URL and token are fixed here, so a box switch can't redirect a send.
+            guard let creds = try? KeychainCredentialStore.shared.load(), creds.boxId == boxId,
+                  let url = URL(string: creds.serverUrl) else { return nil }
+            let token = creds.boxToken
+            return .box(MantaAPIClient(serverURL: url, tokenProvider: { token }))
+        },
+        voiceOver: { UIAccessibility.isVoiceOverRunning })
+}
+
 extension VoiceTransport {
     static func box(_ api: MantaAPIClient) -> VoiceTransport {
         VoiceTransport(
@@ -137,6 +152,7 @@ extension VoiceTransport {
                 ).transcript
             },
             transcribe: { try await api.retryVoiceNote(id: $0).transcript },
-            join: { try await VoiceAudioJoiner.join($0, into: $1) })
+            join: { try await VoiceAudioJoiner.join($0, into: $1) },
+            send: { try await api.sendPrompt($0) })
     }
 }

@@ -4,12 +4,15 @@ import Combine
 import Foundation
 
 // ===========================================================================
-// The recordings the box has not confirmed yet, on the phone's disk.
+// The voice messages not sent yet, on the phone's disk.
 //
 // One folder per recording under Application Support (never the temporary
 // directory): the audio segments plus `meta.json`. A folder is removed once the
-// box has the recording and its words, or the user discards it. Protected while
-// the phone is locked and excluded from backup.
+// box has confirmed the message with its words, or the user discards it.
+// Protected while the phone is locked and excluded from backup.
+//
+// `VoiceOutbox` keeps them and does one step at a time (words from the box, then
+// the message); `VoiceSender` decides when each step happens.
 //
 // Foundation-only, so it is unit-tested on Linux (Package.swift).
 // ===========================================================================
@@ -36,6 +39,35 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     var noteID: String?
     /// Why it is still waiting; nil while it is being sent.
     var error: String?
+    /// The box it was recorded for; it is sent nowhere else. nil: kept by an
+    /// earlier version, so only the user's Retry sends it.
+    var boxId: String?
+    /// What the box heard.
+    var words: String?
+    /// The box heard no words.
+    var unheard: Bool?
+    /// Never sends by itself: the user tapped Fix, or VoiceOver is on.
+    var needsTap: Bool?
+    /// The message's id, set when it is released to be sent; every resend reuses it.
+    var messageID: String?
+    var model: SendPromptInput.Model?
+    var agent: String?
+    var attachments: [SendPromptInput.Attachment]?
+
+    /// Heard, and not yet released to be sent.
+    var isHeard: Bool { words != nil && messageID == nil }
+
+    /// The message. "steer" or no delivery, never "queue"; no delivery is what
+    /// makes the box apply a chosen model or plan agent.
+    var prompt: SendPromptInput {
+        SendPromptInput(
+            sessionId: sessionId, text: words ?? "", model: model,
+            attachments: (attachments ?? []).isEmpty ? nil : attachments,
+            agent: agent, messageID: messageID,
+            delivery: model == nil && agent == nil ? "steer" : nil,
+            spoken: SendPromptInput.Spoken(
+                noteId: id, recordedAt: Int((createdAt.timeIntervalSince1970 * 1000).rounded())))
+    }
 
     var peaks: [UInt8] {
         Waveform.downsamplePeaks(samples.map { Double($0) / 255 }, max: Waveform.Constants.maxStoredPeaks)
@@ -49,6 +81,8 @@ struct VoiceTransport: Sendable {
     /// Transcribe audio the box already has.
     let transcribe: @Sendable (_ noteID: String) async throws -> String
     let join: @Sendable (_ parts: [URL], _ output: URL) async throws -> Void
+    /// Post the message (`opencode:prompt`).
+    let send: @Sendable (_ prompt: SendPromptInput) async throws -> Void
 }
 
 /// The box no longer has a note it had stored (expired or removed).
@@ -60,6 +94,12 @@ enum VoiceDelivery: Equatable {
     case failed(String)
     /// Nothing to report: already being sent, not something to send, or
     /// discarded while it was being sent.
+    case busy
+}
+
+enum VoiceSendResult: Equatable {
+    case sent
+    case failed(String)
     case busy
 }
 
@@ -75,8 +115,11 @@ final class VoiceOutbox {
     private(set) var recordings: [VoiceRecording] = []
 
     private let root: URL
-    /// Sends under way, so a Discard can stop one.
-    private var sending: [String: Task<String, Error>] = [:]
+    /// Requests under way, so a Discard can stop one.
+    private var sending: [String: () -> Void] = [:]
+    /// Refused, rather than unreachable: not tried again until the box comes
+    /// back or the user asks.
+    private(set) var stuck: Set<String> = []
     /// Conversations replaced by another one (clear, handoff), old → new.
     private var moved: [String: String] = [:]
 
@@ -91,6 +134,22 @@ final class VoiceOutbox {
 
     func waiting(sessionId: String) -> [VoiceRecording] {
         recordings.filter { $0.sessionId == sessionId && $0.state == .waiting }
+    }
+
+    func recording(_ id: String) -> VoiceRecording? {
+        recordings.first { $0.id == id }
+    }
+
+    /// Change a recording already kept. A failed write leaves the previous
+    /// record on disk, which still restores it.
+    func update(_ id: String, _ change: (inout VoiceRecording) -> Void) {
+        guard var recording = self.recording(id) else { return }
+        change(&recording)
+        keep(recording)
+    }
+
+    func unstick(_ id: String? = nil) {
+        if let id { stuck.remove(id) } else { stuck.removeAll() }
     }
 
     func newRecordingID() -> String {
@@ -160,7 +219,7 @@ final class VoiceOutbox {
     /// The user's Discard: stops a send under way and deletes the audio and its
     /// record. False when the files couldn't be deleted (the row stays).
     func discard(_ id: String) -> Bool {
-        sending[id]?.cancel()
+        sending[id]?()
         do {
             try FileManager.default.removeItem(at: root.appendingPathComponent(id, isDirectory: true))
         } catch CocoaError.fileNoSuchFile {
@@ -172,30 +231,97 @@ final class VoiceOutbox {
         return true
     }
 
-    /// Send a waiting recording. It leaves the phone only once the box has it.
+    /// Get a waiting recording's words from the box. It stays here, words and
+    /// all, until `send` has delivered the message.
     func deliver(_ id: String, using transport: VoiceTransport) async -> VoiceDelivery {
         guard sending[id] == nil,
-              var recording = recordings.first(where: { $0.id == id }),
-              recording.state == .waiting else { return .busy }
+              var recording = self.recording(id),
+              recording.state == .waiting, recording.words == nil else { return .busy }
         recording.error = nil
+        recording.unheard = nil
         keep(recording)
-        let send = Task { [recording] in try await self.transcript(of: recording, using: transport) }
-        sending[id] = send
+        let request = Task { [recording] in try await self.transcript(of: recording, using: transport) }
+        sending[id] = { request.cancel() }
         defer { sending[id] = nil }
 
         do {
-            // A transcript means the box has it, even if Discard came meanwhile.
-            let transcript = try await send.value
-            remove(id)
-            let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            return words.isEmpty ? .noSpeech : .transcript(words)
-        } catch {
-            // Discarded meanwhile: it must not be saved again.
-            guard var recording = recordings.first(where: { $0.id == id }) else {
+            let transcript = try await request.value
+            // Discarded meanwhile: nothing was sent, so nothing goes.
+            guard var recording = self.recording(id) else {
                 remove(id)
                 return .busy
             }
+            let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if words.isEmpty {
+                recording.unheard = true
+            } else {
+                recording.words = words
+            }
+            stuck.remove(id)
+            keep(recording)
+            return words.isEmpty ? .noSpeech : .transcript(words)
+        } catch {
+            // Discarded meanwhile: it must not be saved again.
+            guard var recording = self.recording(id) else {
+                remove(id)
+                return .busy
+            }
+            if Self.isRefusal(error) { stuck.insert(id) }
             return failed(&recording, error)
+        }
+    }
+
+    /// Post a released recording's message. It leaves the phone only once the
+    /// box has confirmed it.
+    func send(_ id: String, using transport: VoiceTransport) async -> VoiceSendResult {
+        guard sending[id] == nil,
+              var recording = self.recording(id),
+              recording.state == .waiting, recording.words != nil, recording.messageID != nil
+        else { return .busy }
+        recording.error = nil
+        keep(recording)
+        let request = Task { [prompt = recording.prompt] in try await transport.send(prompt) }
+        sending[id] = { request.cancel() }
+        defer { sending[id] = nil }
+
+        do {
+            try await request.value
+        } catch {
+            guard var recording = self.recording(id) else {
+                remove(id)
+                return .busy
+            }
+            let outcome = BusySendClassifier.classify(error)
+            if case .delivered = outcome {
+                // The box already has this message.
+            } else {
+                if Self.isRefusal(error) {
+                    stuck.insert(id)
+                    var reason: String?
+                    if case MantaError.server(let message) = error { reason = message }
+                    if case .refused(let refusal) = outcome { reason = refusal }
+                    recording.error = PendingPromptNotice.failed(reason: reason)
+                } else {
+                    recording.error = "not sent yet — saved on this phone"
+                }
+                keep(recording)
+                return .failed("Couldn't send the message — it's saved on this phone")
+            }
+        }
+        stuck.remove(id)
+        remove(id)
+        return .sent
+    }
+
+    /// The box answered and said no. Anything else (no connection, a gateway
+    /// page, opencode down) is tried again by itself.
+    private static func isRefusal(_ error: Error) -> Bool {
+        guard let error = error as? MantaError else { return false }
+        switch error {
+        case .authRequired, .storedButUntranscribed: return true
+        case .server(let message):
+            return !(500..<600).contains(BusySendClassifier.opencodeStatus(in: message) ?? 0)
+        case .transport: return false
         }
     }
 
@@ -289,7 +415,7 @@ final class VoiceOutbox {
             }
             guard let data = try? Data(contentsOf: meta),
                   var recording = try? JSONDecoder().decode(VoiceRecording.self, from: data) else { continue }
-            if recording.state == .waiting, recording.error == nil {
+            if recording.state == .waiting, recording.error == nil, recording.unheard != true {
                 recording.error = "not sent yet — saved on this phone"
             }
             recordings.append(recording)
@@ -300,4 +426,158 @@ final class VoiceOutbox {
 
 #if canImport(Combine)
 extension VoiceOutbox: ObservableObject {}
+#endif
+
+// MARK: - When each step happens
+
+/// Sends voice messages: by itself once the box can be reached (also after the
+/// app was killed), never to a box it wasn't recorded for, and never a typed
+/// message. A chat that shows the heard words gets 4 seconds to stop them.
+@MainActor
+final class VoiceSender {
+    let outbox: VoiceOutbox
+    private let pairedBox: @MainActor () -> String?
+    /// The box's transport, nil unless `boxId` is the box paired now.
+    private let connect: @MainActor (_ boxId: String) -> VoiceTransport?
+    private let voiceOver: @MainActor () -> Bool
+    private let hold: @MainActor () async -> Void
+    /// Chats on screen, which show the heard words.
+    private var watching: [String: Int] = [:]
+    /// Recordings being worked on.
+    private var busy: Set<String> = []
+
+    /// Counts delivered messages, so the chat re-reads its voice notes.
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var sentCount = 0
+
+    init(outbox: VoiceOutbox,
+         pairedBox: @escaping @MainActor () -> String?,
+         connect: @escaping @MainActor (_ boxId: String) -> VoiceTransport?,
+         voiceOver: @escaping @MainActor () -> Bool,
+         hold: @escaping @MainActor () async -> Void = { try? await Task.sleep(nanoseconds: 4_000_000_000) }) {
+        self.outbox = outbox
+        self.pairedBox = pairedBox
+        self.connect = connect
+        self.voiceOver = voiceOver
+        self.hold = hold
+    }
+
+    func watch(_ sessionId: String) {
+        watching[sessionId, default: 0] += 1
+    }
+
+    func unwatch(_ sessionId: String) {
+        watching[sessionId] = watching[sessionId].flatMap { $0 > 1 ? $0 - 1 : nil }
+    }
+
+    /// The user sent a take: keep what its message goes with.
+    func take(_ id: String, model: SendPromptInput.Model?, agent: String?,
+              attachments: [SendPromptInput.Attachment]) {
+        outbox.update(id) {
+            $0.boxId = $0.boxId ?? pairedBox()
+            $0.model = model
+            $0.agent = agent
+            $0.attachments = attachments
+        }
+    }
+
+    /// Take one recording as far as it can go by itself. Returns what to tell
+    /// the user when a step failed.
+    @discardableResult
+    func process(_ id: String) async -> String? {
+        guard !busy.contains(id), let recording = outbox.recording(id),
+              recording.state == .waiting, recording.unheard != true,
+              let box = recording.boxId, let transport = connect(box) else { return nil }
+        busy.insert(id)
+        defer { busy.remove(id) }
+
+        if recording.words == nil {
+            switch await outbox.deliver(id, using: transport) {
+            case .transcript: break
+            case .failed(let message): return message
+            case .noSpeech, .busy: return nil
+            }
+        }
+        guard var heard = outbox.recording(id) else { return nil }
+        if heard.messageID == nil {
+            guard heard.needsTap != true else { return nil }
+            if watching[heard.sessionId] != nil {
+                if voiceOver() {
+                    waitForTap(id)
+                    return nil
+                }
+                await hold()
+                // Fix, Don't send or Send now came first.
+                guard let now = outbox.recording(id), now.needsTap != true, now.messageID == nil else { return nil }
+                heard = now
+            }
+            release(id)
+        }
+        return await post(id, box: box)
+    }
+
+    /// Fix: from now on only a tap sends it.
+    func waitForTap(_ id: String) {
+        outbox.update(id) { $0.needsTap = true }
+    }
+
+    /// The user's Send on the heard words, corrected or not.
+    @discardableResult
+    func sendNow(_ id: String, words: String? = nil) async -> String? {
+        guard let recording = outbox.recording(id), recording.isHeard, let box = recording.boxId else { return nil }
+        if let words { outbox.update(id) { $0.words = words } }
+        release(id)
+        return await post(id, box: box)
+    }
+
+    /// The user's Retry or Try again.
+    @discardableResult
+    func retry(_ id: String) async -> String? {
+        outbox.unstick(id)
+        outbox.update(id) {
+            $0.boxId = $0.boxId ?? pairedBox()
+            $0.unheard = nil
+        }
+        return await process(id)
+    }
+
+    /// The box is back: refusals get another try too.
+    func reconnected() async {
+        outbox.unstick()
+        await flush()
+    }
+
+    /// Send what waits, oldest first; stops at the first one that can't get
+    /// through, so a newer message doesn't overtake it.
+    func flush() async {
+        guard let box = pairedBox() else { return }
+        let ids = outbox.recordings
+            .filter { $0.state == .waiting && $0.boxId == box }
+            .sorted { $0.createdAt < $1.createdAt }
+            .map(\.id)
+        for id in ids where !outbox.stuck.contains(id) && !busy.contains(id) {
+            if await process(id) != nil, !outbox.stuck.contains(id), outbox.recording(id) != nil { return }
+        }
+    }
+
+    private func release(_ id: String) {
+        outbox.update(id) { $0.messageID = $0.messageID ?? PendingPrompt.mintMessageID() }
+    }
+
+    private func post(_ id: String, box: String) async -> String? {
+        guard let transport = connect(box) else { return nil }
+        switch await outbox.send(id, using: transport) {
+        case .sent:
+            sentCount += 1
+            return nil
+        case .failed(let message): return message
+        case .busy: return nil
+        }
+    }
+}
+
+#if canImport(Combine)
+extension VoiceSender: ObservableObject {}
 #endif
