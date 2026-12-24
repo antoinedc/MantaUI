@@ -573,6 +573,16 @@ restart_opencode() {
   if declare -F ensure_opencode_cli_version >/dev/null 2>&1; then
     ensure_opencode_cli_version
   fi
+  # #84: with NoNewPrivileges=yes, the opencode service blocks direct `sudo` by
+  # agents. Agents may still gain root through other services.
+  # Same ordering and same guard as above (patch + daemon-reload before restart).
+  # The FIRST update to a release runs the OLD copy of this script, which never
+  # gets here: there, `upgradeV2Prepare.mjs prepare` (new payload) patched the
+  # unit and flagged the opencode restart. This call covers the later updates of
+  # a git checkout, whose missing vendored binary makes prepare leave the unit alone.
+  if declare -F ensure_opencode_no_new_privileges >/dev/null 2>&1; then
+    ensure_opencode_no_new_privileges
+  fi
   if [ -n "$RECENT_FIX" ]; then
     "$NODE_CMD" --input-type=module -e "$RECENT_FIX"$'\n''fillCompactionRecent(process.argv[1]);' "$HISTORY_DB" \
       || warn "self-update: could not prepare compacted chats for a rollback (they may not open on an older OpenCode)"
