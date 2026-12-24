@@ -1,10 +1,12 @@
 // The lock screen card (iPhone app spec C5, and the box half of C7): a fake clock and a fake gateway.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createActivityPush } from "./activityPush.mjs";
+import { createFleetHint } from "./fleetHints.mjs";
+import { createStreamInterpreter } from "./streamInterp.mjs";
 import { buildHandlers } from "./rpc.mjs";
 
 const T0 = 1_800_000_000_000;
@@ -251,6 +253,61 @@ test("a refused send is tried again a minute later, and the token is not in the 
   assert.equal(w.sent.length, 2);
   assert.ok(w.warns.some((l) => l.includes("TooManyRequests")));
   assert.ok(!w.warns.join(" ").includes(TOKEN));
+});
+
+test("a gateway that keeps refusing a card is logged once, and again after it has worked in between", async (t) => {
+  let ok = false;
+  const w = world(t, { gateway: (body) => ({ status: 200, results: [{ token: body.tokens[0], ok, prune: false, reason: "TooManyRequests" }] }) });
+  const refusals = () => w.warns.filter((l) => l.includes("TooManyRequests")).length;
+  await w.register();
+  await w.advance(5 * MIN);
+  assert.ok(w.sent.length >= 5, "it is still tried every minute");
+  assert.equal(refusals(), 1);
+  ok = true;
+  await w.advance(MIN);
+  ok = false;
+  await w.change({ running: 7 });
+  await w.advance(5 * MIN);
+  assert.equal(refusals(), 2);
+});
+
+test("a stored card with no last-sent time is sent once, not on a timer that fires constantly", async (t) => {
+  const c = clock();
+  const dir = mkdtempSync(join(tmpdir(), "activity-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "activity-tokens.json");
+  writeFileSync(file, JSON.stringify([{ activityId: "act-1", token: TOKEN, startedAt: T0 }]));
+  const w = world(t, { file, c });
+  w.push.start();
+  assert.ok([...c.timers].every((timer) => Number.isFinite(timer.at)), "the timer is set for a real time");
+  await w.advance(MIN);
+  assert.equal(w.sent.length, 1);
+});
+
+test("a second permission asked in the same chat, and its answer, reach the card", async (t) => {
+  const w = world(t);
+  const hint = createFleetHint({ publish: () => w.push.observe({ kind: "agentFleet" }), now: w.c.now, setTimer: w.c.setTimer, clearTimer: w.c.clearTimer });
+  const interp = createStreamInterpreter({
+    now: w.c.now,
+    publish: (evt) => {
+      w.state.needs = interp.getState("ses_1")?.permissions.length ?? 0;
+      // the box's session status: a `windowStatus` frame only when the chat's KIND of attention moves
+      hint.observe(evt.sub === "attention" ? { ...evt, sub: "windowStatus" } : evt);
+    },
+  });
+  t.after(() => { hint.stop(); interp.dispose(); });
+  const ask = (id) => interp.interpret({ type: "permission.asked", data: { id, sessionID: "ses_1", action: "shell", resources: ["ls"] } });
+  await w.register();
+  await w.advance(MIN);
+  ask("per_1");
+  await w.advance(MIN);
+  assert.equal(w.sent.at(-1).state.needs, 1);
+  ask("per_2");
+  await w.advance(MIN);
+  assert.equal(w.sent.at(-1).state.needs, 2);
+  interp.interpret({ type: "permission.replied", data: { sessionID: "ses_1", requestID: "per_1", reply: "once" } });
+  await w.advance(MIN);
+  assert.equal(w.sent.at(-1).state.needs, 1);
 });
 
 test("a dead token is forgotten", async (t) => {
