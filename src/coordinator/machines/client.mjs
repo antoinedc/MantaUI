@@ -27,7 +27,8 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     if (!key) throw new Error(`the Freestyle API key file ${file} is empty`);
     if (cached?.key !== key) {
       const { Freestyle } = await load();
-      cached = { key, api: new Freestyle({ apiKey: key }) };
+      // the SDK's own transport shares one HTTP/2 connection: during a big upload a third of the other calls on it are cut off
+      cached = { key, api: new Freestyle({ apiKey: key, fetch: (input, init) => globalThis.fetch(input, init) }) };
     }
     return cached;
   }

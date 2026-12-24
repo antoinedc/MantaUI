@@ -14,6 +14,7 @@ function setup(api = {}, options = {}) {
   class Freestyle {
     constructor(o) {
       made.push(o.apiKey);
+      assert.equal(typeof o.fetch, "function", "the SDK's shared HTTP/2 connection is not used");
       this.vms = { get: api.get, delete: api.delete, list: api.list, create: api.create, ref: () => api.vm, snapshots: api.snapshots };
       this.tls = { rules: api.rules };
     }
