@@ -2,9 +2,9 @@
 // what the box DECIDES from its fields (a model never decides), and that no model is called where the spec says none is.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { effectivePolicy } from "../autonomy.mjs";
-import { parseBatchReply } from "./batch.mjs";
-import { buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_MAX } from "./settle.mjs";
+import { ACTION_KINDS, LEVELS, decide, effectivePolicy } from "../autonomy.mjs";
+import { ACT_KINDS, parseBatchReply } from "./batch.mjs";
+import { actOf, voiceCovers, buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_MAX } from "./settle.mjs";
 
 const AUTONOMOUS = effectivePolicy({ mode: "autonomous" }); // merge auto; deploy, publish, send, delete tell; spend ask
 const TELL_SPEND = effectivePolicy({ mode: "autonomous", overrides: { spend: "tell" } }); // the user's own settings (15 Dec 2026)
@@ -261,4 +261,48 @@ test("AC-10: a question with no act whose action the project's rules forbid (the
   assert.match(forbidden.why, /project's own rules/);
   const [allowed] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: reply(entry({ option: "Cut it", kind: "deploy", projectForbids: false })), rules: { p: "Agents may release." } });
   assert.deepEqual([allowed.settle, allowed.kind, allowed.level], [true, "deploy", "tell"]);
+});
+
+// iPhone app C2
+test("actOf: every action kind needs a tap at Ask and at Never, and none at Auto or Tell me", () => {
+  for (const kind of ACT_KINDS.filter((k) => ACTION_KINDS.includes(k))) {
+    for (const level of LEVELS) {
+      assert.deepEqual(actOf(kind, { [kind]: level }), { kind, confirm: level !== "auto" && level !== "tell" }, `${kind} at ${level}`);
+    }
+    assert.deepEqual(actOf(kind, null), { kind, confirm: true }, `${kind}, settings unreadable`);
+    assert.deepEqual(actOf(kind, {}), { kind, confirm: true }, `${kind}, no level`);
+  }
+});
+
+test("actOf: tracker bookkeeping needs no tap; what only the user decides, and a kind nobody knows, do", () => {
+  for (const kind of ["close-item", "wait"]) assert.deepEqual(actOf(kind, AUTONOMOUS), { kind, confirm: false });
+  for (const kind of ["split", "product", "user-only"]) assert.deepEqual(actOf(kind, AUTONOMOUS), { kind, confirm: true });
+  for (const kind of [null, undefined, "nonsense", "learn_preference"]) assert.deepEqual(actOf(kind, AUTONOMOUS), { kind: null, confirm: true });
+});
+
+test("a question that stays the user's keeps the kind the check found", async () => {
+  const q = Q({ text: "Deploy it?", options: ["Deploy", "Don't"], recommended: "Deploy" });
+  const [d] = await checkQuestions({ questions: [q], policy: BALANCED, askModel: reply(entry({ option: "Deploy", kind: "deploy" })), rules: { p: "" } });
+  assert.deepEqual([d.settle, d.kind], [false, "deploy"]);
+  // the model read another option than the recommended one: its kind describes that one, so none is kept
+  const [other] = await checkQuestions({ questions: [q], policy: BALANCED, askModel: reply(entry({ option: "Don't", kind: "wait" })), rules: { p: "" } });
+  assert.deepEqual([other.settle, other.kind], [false, undefined]);
+  // "wait, then deploy" is not a wait
+  const [mixed] = await checkQuestions({ questions: [Q({ options: ["Wait, then deploy"], recommended: "Wait, then deploy" })], policy: BALANCED, askModel: reply(entry({ option: "Wait, then deploy", kind: "wait" })), rules: { p: "" } });
+  assert.deepEqual([mixed.settle, mixed.kind], [false, undefined]);
+});
+
+test("actOf names the one answer the kind describes; a spoken answer is covered only when it is that answer and needs no tap", () => {
+  assert.deepEqual(actOf("edit_code", AUTONOMOUS, "Fix it"), { kind: "edit_code", confirm: decide("edit_code", AUTONOMOUS) !== "auto" && decide("edit_code", AUTONOMOUS) !== "tell", option: "Fix it" });
+  const free = actOf("close-item", AUTONOMOUS, "Close it");
+  assert.equal(voiceCovers(free, "Close it"), true);
+  for (const other of ["Keep it open", "close it", "Close it and deploy", ""]) assert.equal(voiceCovers(free, other), false, other);
+  assert.equal(voiceCovers(actOf("close-item", AUTONOMOUS), "Close it"), false, "no option, nothing covered");
+  assert.equal(voiceCovers(actOf("deploy", BALANCED, "Deploy"), "Deploy"), false, "needs a tap");
+});
+
+test("the option the check judged stays with the kind, also when the project's rules can't be read", async () => {
+  const q = Q({ options: ["Fix it first", "Deploy it now"], recommended: "Fix it first" });
+  const [d] = await checkQuestions({ questions: [q], policy: effectivePolicy({ mode: "autonomous", overrides: { edit_code: "auto" } }), askModel: reply(entry({ option: "Fix it first", kind: "edit_code" })), rules: {} });
+  assert.deepEqual([d.settle, d.kind, d.option], [false, "edit_code", "Fix it first"]);
 });

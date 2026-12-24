@@ -6,8 +6,8 @@ import { buildHandlers } from "./rpc.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The work-modes ids, named once for both lists below (UI build plan §1.1 S1).
-const WORK_MODES_IDS = ["work-reads-1", "needs-context-1"];
+// The ids added after WS11, named once for both lists below: work modes (UI build plan §1.1 S1), then the iPhone app (B2).
+const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1"];
 
 // The master "Capability id registry" (00-master.md, D25) — a set literal copied
 // from it. An id nobody registered there must not ship.
@@ -19,7 +19,7 @@ const MASTER_REGISTRY = new Set([
   "forge-status-secondary-1", "update-targets-view-1", "upgrade-view-1", "launchers-flags-1",
   "accounts-copy-1", "sessions-naming-1", "forge-clone-view-1", "sessions-close-1",
   "sessions-window-status-1", "transcript-view-1", "questions-plan-1", "transcript-runs-1",
-  ...WORK_MODES_IDS,
+  ...LATER_IDS,
 ]);
 
 // What the box advertises after each WS11 sub-step. Each step APPENDS its own ids
@@ -40,7 +40,7 @@ const EXPECTED_AFTER_STEP = [
   "transcript-view-1", // D8–D9
   "questions-plan-1", // D10
   "transcript-runs-1", // D11
-  ...WORK_MODES_IDS, // work modes S1
+  ...LATER_IDS,
 ];
 
 test("the capability list is frozen and carries chat-cards-1", () => {

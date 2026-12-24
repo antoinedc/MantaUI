@@ -36,7 +36,12 @@ import {
   IDLE_AWAY_MS,
   LOCK_AWAY_MS,
   PRESENCE_TTL_MS,
+  pingDecision,
+  syncBadge,
+  setSessionProjectsReader,
 } from "./push.mjs";
+import { createNeedsMemo } from "./work/needsMemo.mjs";
+import { needsCountsOf } from "./work/needsCounts.mjs";
 
 // lets the promises a fired timer started (the send) settle
 const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
@@ -1566,4 +1571,123 @@ test("fireNotify carries routineRunId into the desktop payload; a routine notifi
   await fireNotify({ message: "plain", sessionID: "ses_n" });
   assert.equal("routineRunId" in seen[1], false, "absent for every other caller");
   _resetPushState();
+});
+
+// ---------------------------------------------------------------------------
+// iPhone app C4: what a decision alert carries, and the icon number
+// ---------------------------------------------------------------------------
+const memoryBadgeStore = (box) => ({ load: () => box.stored, lowered: () => box.low === true, save: (n, lowered) => { box.stored = n; box.low = lowered === true; } });
+const gatewayRig = ({ count = 1, results = null } = {}) => {
+  const box = { count, sent: [], stored: null };
+  _resetPushState();
+  _resetFanoutFakesForTest();
+  _setFanoutFakesForTest({
+    loadApnsTokens: async () => [{ token: "ab".repeat(32) }],
+    removeApnsToken: async () => {},
+    gatewayBase: "https://gateway.test",
+    readBoxGatewayIdentity: async () => ({ box_id: "b", gateway_token: "t" }),
+    fetchImpl: async (_url, init) => {
+      box.sent.push(JSON.parse(init.body).payload);
+      return { ok: true, json: async () => ({ results: results ?? [] }) };
+    },
+  });
+  setPingSources({ badge: async () => box.count, badgeStore: memoryBadgeStore(box) });
+  return box;
+};
+const settled = () => new Promise((r) => setTimeout(r, 30));
+const reset = () => { _resetPushState(); _resetFanoutFakesForTest(); };
+
+test("C4: a lone decision's alert carries its answers, what they are sent back with and the icon number, and its target unchanged", async (t) => {
+  t.after(reset);
+  const box = gatewayRig({ count: 3 });
+  pingDecision({ id: "question:sq_1", project: "p", projectName: "P", text: "Deploy?", cardKey: "question:sq_1", extras: { answers: ["Yes", "No"], answerRef: { type: "question", id: "sq_1" }, confirm: true } });
+  await settled();
+  assert.equal(box.sent.length, 1);
+  const p = box.sent[0];
+  assert.deepEqual([p.answers, p.answerRef, p.confirm, p.badge], [["Yes", "No"], { type: "question", id: "sq_1" }, true, 3]);
+  assert.equal("timeSensitive" in p, false);
+  assert.deepEqual(p.target, { kind: "decision", key: "question:sq_1" });
+  assert.equal(box.stored, 3);
+});
+
+test("C4: a count that falls is sent alone, down to 0; one that stays is not", async (t) => {
+  t.after(reset);
+  const box = gatewayRig();
+  await syncBadge(2); // the first reading: nothing was sent, nothing fell
+  await syncBadge(2);
+  assert.deepEqual(box.sent, []);
+  await syncBadge(1);
+  await syncBadge(3);
+  await syncBadge(0);
+  assert.deepEqual(box.sent, [{ badge: 1 }, { badge: 3 }, { badge: 0 }]);
+});
+
+test("C4: after a restart the number the phones were sent is what a fall is measured against; a refused send is tried again", async (t) => {
+  t.after(reset);
+  const box = gatewayRig();
+  box.stored = 2;
+  let down = true;
+  _setFanoutFakesForTest({ fetchImpl: async (_u, init) => { if (down) return { ok: false, status: 502 }; box.sent.push(JSON.parse(init.body).payload); return { ok: true, json: async () => ({}) }; } });
+  await syncBadge(0);
+  assert.equal(box.stored, 2);
+  down = false;
+  await syncBadge(0);
+  assert.deepEqual([box.sent, box.stored], [[{ badge: 0 }], 0]);
+});
+
+test("C4: a count that can't be read leaves the number out, and the alert still goes", async (t) => {
+  t.after(reset);
+  const box = gatewayRig();
+  setPingSources({ badge: async () => { throw new Error("needs unreadable"); } });
+  pingDecision({ id: "d1", project: "p", text: "?" });
+  await settled();
+  assert.equal(box.sent.length, 1);
+  assert.equal("badge" in box.sent[0], false);
+});
+
+test("C4: a refused token's reason is logged, never the token; an older gateway sends none", async (t) => {
+  t.after(reset);
+  const token = "cd".repeat(32);
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...a) => warned.push(a.join(" "));
+  t.after(() => { console.warn = warn; });
+  gatewayRig({ results: [{ token, ok: false, prune: false, reason: "TooManyRequests" }, { token, ok: false, prune: false }] });
+  await sendApnsFanout({ badge: 1 });
+  assert.deepEqual(warned.filter((w) => /refused/.test(w)), ["[push] a device was refused: TooManyRequests"]);
+  assert.ok(warned.every((w) => !w.includes(token)));
+});
+
+test("C4: a question still pending as a form is time-sensitive (its run is stopped on it); a permission isn't", async (t) => {
+  t.after(reset);
+  const box = gatewayRig();
+  setSessionProjectsReader(async () => [{ tmuxSession: "w", windows: [{ name: "n", opencodeSessionId: "ses_q" }] }]);
+  await firePush({ type: "question.asked", properties: { id: "que_1", sessionID: "ses_q", questions: [{ question: "Which?", options: [{ label: "A" }] }] } });
+  await settled();
+  assert.equal(box.sent[0]?.timeSensitive, true);
+});
+
+test("C4: after a number sent alone lowered the icon, a later higher count is corrected once; an ordinary rise sends nothing", async (t) => {
+  t.after(reset);
+  const box = gatewayRig();
+  for (const n of [1, 3]) await syncBadge(n);
+  assert.deepEqual(box.sent, []);
+  for (const n of [1, 3, 4]) await syncBadge(n);
+  assert.deepEqual(box.sent, [{ badge: 1 }, { badge: 3 }]);
+});
+
+test("C4: a permission alert right after a count read of 0 carries 1", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(reset);
+  const box = gatewayRig();
+  const waiting = [];
+  const memo = createNeedsMemo({ read: async () => ({ chatPermissions: [...waiting] }), now: () => 0 });
+  const count = async () => needsCountsOf(await memo.get()).total;
+  setPingSources({ badge: count, asked: () => memo.invalidate() });
+  setSessionProjectsReader(async () => [{ tmuxSession: "w", windows: [{ name: "n", opencodeSessionId: "ses_p" }] }]);
+  assert.equal(await count(), 0);
+  waiting.push({ id: "per_1", sessionID: "ses_p" });
+  await firePush({ id: "evt_p1", type: "permission.asked", properties: { sessionID: "ses_p", id: "per_1" } });
+  for (let i = 0; i < 40; i++) await flushAsync();
+  assert.equal(box.sent[0]?.badge, 1);
 });

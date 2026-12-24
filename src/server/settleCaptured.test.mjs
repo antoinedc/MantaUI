@@ -78,3 +78,13 @@ test("an outside action on a captured question stays open when the project's rul
   const close = rig({ rulesFor: async () => { throw new Error("disk error"); } });
   assert.equal((await close.run(QUESTION({ project: "" }))).settled, true, "closing is tracker bookkeeping: no rules needed");
 });
+
+test("iPhone app C2: a question that stays the user's keeps the kind the check found; a settled one doesn't need it", async () => {
+  const noted = [];
+  const noteKind = async (id, kind, option) => noted.push([id, kind, ...(option ? [option] : [])]);
+  await rig({ askModel: reply({ userOnly: true, kind: "user-only" }), noteKind }).run(QUESTION());
+  await rig({ noteKind, settle: async () => ({ ok: false, error: "the session is gone" }) }).run(QUESTION());
+  assert.equal((await rig({ noteKind }).run(QUESTION())).settled, true);
+  assert.deepEqual(noted.map(([id, kind]) => [id, kind]), [["sq_aaaaaaaaaaaaaaaa", "user-only"], ["sq_aaaaaaaaaaaaaaaa", "close-item"]]);
+  assert.match(noted[1][2], /\S/, "the judged option goes with the kind");
+});

@@ -1136,9 +1136,9 @@ function fileInputs(attachments) {
  *
  * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -1156,6 +1156,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
+  if (spoken) body.metadata = { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } };
 
   const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {

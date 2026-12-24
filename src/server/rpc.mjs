@@ -664,6 +664,7 @@ export function buildHandlers({
   workStatus = null,
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
   readNeedsYou = null,
+  spokenNotes = null, // one prompt per spoken noteId (spokenNotes.mjs)
   // The box's keyed single-flight memo (src/server/work/needsMemo.mjs `createReadMemos`): `agents:conversations` and `agents:tasks` are read through it. Without it they are read directly.
   agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
@@ -1803,18 +1804,27 @@ export function buildHandlers({
       // The flag itself never travels on.
       const { appGenerated, ...clientInput } = input ?? {};
       const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
-      // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
-      if (userInput?.topicId) topics?.live?.validateSend(userInput);
-      if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
-      // Auto-handoff §6.1: the admission resolver runs before anything else — a
-      // replaced conversation's message goes to its successor, a fenced one is
-      // held. The result carries `deliveredTo`.
-      const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
-      // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
-      // has NOW (a background job was created under its parent and moved into its worktree), for the session the
-      // message reached. Fire-and-forget: it can never delay or fail the send.
-      if (userInput) pinForKnowledge(result?.deliveredTo ?? userInput.sessionId);
-      return result;
+      const send = async (userInput) => {
+        // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
+        if (userInput?.topicId) topics?.live?.validateSend(userInput);
+        if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
+        // Auto-handoff §6.1: the admission resolver runs before anything else — a
+        // replaced conversation's message goes to its successor, a fenced one is
+        // held. The result carries `deliveredTo`.
+        const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
+        // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
+        // has NOW (a background job was created under its parent and moved into its worktree), for the session the
+        // message reached. Fire-and-forget: it can never delay or fail the send.
+        if (userInput) pinForKnowledge(result?.deliveredTo ?? userInput.sessionId);
+        return result;
+      };
+      if (userInput?.spoken === undefined) return send(userInput);
+      // A spoken message (iPhone app spec C3): one prompt per noteId, and the model is told when it was said.
+      if (!spokenNotes) throw new Error("This box can't take spoken messages");
+      return spokenNotes.send(userInput, {
+        postNote: (sessionId, note) => (handoff ? handoff.admitSynthetic(sessionId, note) : oc.postSynthetic(sessionId, note)),
+        postPrompt: send,
+      });
     },
 
     // preload: ipcRenderer.invoke(IPC.opencodeAbort, sessionId)

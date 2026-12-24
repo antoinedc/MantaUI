@@ -57,6 +57,12 @@ export const BOX_CAPABILITIES = Object.freeze([
   // and the `contextKey` on Needs-you entries (W5b).
   "work-reads-1",
   "needs-context-1",
+  // iPhone app (docs/superpowers/specs/2026-12-23-iphone-app.md). `question-act-1`: `act {kind, confirm}` on questions and tracker holds, and `via` / `confirmed`
+  // on their answer calls. `question-push-1`: the decision alert carries `answers`, `answerRef`, `confirm`, `badge`, `timeSensitive`, and the number follows
+  // the desktop's Needs you. `spoken-1`: `opencode:prompt` accepts `spoken`, and sends one prompt per noteId.
+  "question-act-1",
+  "question-push-1",
+  "spoken-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

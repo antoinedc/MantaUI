@@ -33,6 +33,7 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
+import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
@@ -78,7 +79,10 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, ...q }) => structuredClone(q);
+// what answering would do: a card the box put up says it in `box.kind` (merge, settings); a captured question in what the settle check found
+// (a box card's covered answer is its yes button, the first option)
+const actFor = (q, settings) => actOf(q.box?.kind ?? q.actKind ?? null, settings, q.box ? q.questions[0]?.options?.[0]?.label : q.actOption);
 
 // a question the engine still owes something for: waiting for the user, being delivered, or answered but not yet sent
 const isLive = (q) => q.state === "open" || !!q.delivering || q.delivery === "continue-pending";
@@ -109,6 +113,7 @@ const shortAnswer = (answer) =>
  *   what a chat's or a subagent's answer needs: is a session running, send a message into one (through the handoff admission seam), does it still exist,
  *   and where a handed-off chat lives now
  * @param {{ runExclusive(fn: () => Promise<any>): Promise<any> }} [deps.mutex]  the store mutex (a test seam)
+ * @param {(() => Promise<object>) | null} [deps.policy]  the user's CURRENT autonomy policy, read strictly: what `act` (and the spoken-answer gate) is computed from
  * @param {(job: object) => string | null | Promise<string | null>} [deps.projectOf]  the registry slug of a task's folder
  * @param {(fn: () => void) => void} [deps.defer]  runs `fn` after the current response has been written (default `setImmediate`)
  * @param {{ warn?: Function }} [deps.log]
@@ -122,6 +127,7 @@ export function createTaskQuestions({
   oc,
   mutex = createMutex(),
   projectOf = null,
+  policy = null,
   sessions = null,
   context = null, // the context text of a question (work modes W5b, work/contextKeys.mjs `createQuestionContext`): `raiseQuestion(q)` when one is stored open, `settleQuestion(q)` when it leaves the user's list
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
@@ -146,6 +152,35 @@ export function createTaskQuestions({
       cache = [];
     }
     return cache;
+  }
+
+  /** The settings `act` is computed from; null when they can't be read (every question then needs a tap). */
+  async function readPolicy() {
+    try {
+      return (await policy?.()) ?? null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the autonomy settings: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  /** The action the settle check found for a question that stays the user's, and the offered answer it judged (no other words are kept as covered). */
+  async function noteKind(id, kind, option) {
+    try {
+      const noted = await mutate((list) => {
+        const q = list.find((x) => x.id === id);
+        if (!q || q.box || q.state !== "open") return { write: false, result: null };
+        const only = q.questions.length === 1 && q.questions[0].multiple !== true ? q.questions[0] : null;
+        const offered = only?.options?.some((o) => o.label === option) ? option : undefined;
+        if (q.actKind === kind && q.actOption === offered) return { write: false, result: null };
+        q.actKind = kind;
+        q.actOption = offered;
+        return { write: true, result: wire(q) };
+      });
+      if (noted) hint(noted);
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't keep what ${id} would do (it needs a tap): ${errorText(e)}`);
+    }
   }
 
   /** The store. `strict`: a missing file is empty, anything unreadable THROWS (every mutation reads this way: never saved over). */
@@ -663,7 +698,10 @@ export function createTaskQuestions({
    * @returns {Promise<{ok: true, sending?: true, question: object, done?: Promise<object>} | {ok: false, error: string, question?: object}>}
    *   `done` (only with `sending`) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
    */
-  async function answer(id, answers) {
+  async function answer(id, answers, { via, confirmed } = {}) {
+    // a spoken answer the person hasn't confirmed may only go where the settings don't ask first (read before the claim, so a refusal writes nothing)
+    const spoken = unconfirmedVoice({ via, confirmed });
+    const settings = spoken ? await readPolicy() : null;
     let claim;
     try {
       claim = await mutate((list) => {
@@ -678,6 +716,7 @@ export function createTaskQuestions({
         if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
+        if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
         const messageID = mintMessageId();
         const text = answerText(q.questions, picked);
         q.delivering = { messageID, at: now() };
@@ -689,7 +728,7 @@ export function createTaskQuestions({
       return { ok: false, error: errorText(e) };
     }
     if (claim.unchanged) return { ok: true, question: claim.unchanged };
-    if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.q ? { question: claim.q } : {}) };
+    if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
     // the claim is stored: the user hears of it now, the delivery follows the response. (Other windows are told too: the card leaves them while it is sent.)
     const sending = wire(claim.target);
@@ -873,10 +912,12 @@ export function createTaskQuestions({
         }
       }
     }
+    const settings = await readPolicy();
     const out = open.map((q) => {
-      if (!q.rootJobId) return wire(live.has(q.parentSessionID) ? { ...q, parentSessionID: live.get(q.parentSessionID) } : q);
+      const act = actFor(q, settings);
+      if (!q.rootJobId) return { ...wire(live.has(q.parentSessionID) ? { ...q, parentSessionID: live.get(q.parentSessionID) } : q), act };
       const round = records ? newestRound(records, q.rootJobId) : null;
-      return wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q);
+      return { ...wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q), act };
     });
     return out.filter((q) => sessionID === undefined || q.parentSessionID === sessionID).sort((a, b) => b.askedAt - a.askedAt);
   }
@@ -1167,6 +1208,7 @@ export function createTaskQuestions({
     answer,
     idle,
     settle,
+    noteKind,
     dismiss,
     listOpen,
     openCountFor,

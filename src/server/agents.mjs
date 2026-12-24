@@ -9,6 +9,7 @@
 // Dependency-injected like routines.mjs: tests drive it with fakes and a temp root, never the real ~/.manta,
 // opencode or tmux.
 
+import { actOf, CONFIRM_REQUIRED } from "./tracker/settle.mjs";
 import { fileURLToPath } from "node:url";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
@@ -8033,9 +8034,15 @@ export function createAgentsEngine({
     if (tracked.waits.length === 0) return [];
     const [names, { entries }] = await Promise.all([projectNames(), scan()]);
     const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
+    let policy = null;
+    try {
+      policy = await autonomyPolicy();
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the autonomy settings for the tracker's questions: ${e?.message ?? e}`);
+    }
     return tracked.waits.map((w) => {
-      const { agents, next, ...rest } = w;
-      const out = { ...rest, ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
+      const { agents, next, actKind, actOption, ...rest } = w;
+      const out = { ...rest, act: actOf(actKind, policy, actOption), ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
       if (next) out.next = { kind: next.kind, ...(next.agent ? { agentName: agentNameOf(next.agent) } : {}), ...(next.step ? { step: next.step } : {}), ...(next.how ? { how: next.how } : {}) };
       if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
       if (w.reason === "duty-conflict") {
@@ -8256,7 +8263,8 @@ export function createAgentsEngine({
     return taskQuestions.listOpen({ sessionID });
   }
   async function questionAnswer(input) {
-    const res = await needTaskQuestions().answer(typeof input?.id === "string" ? input.id : "", input?.answers);
+    const res = await needTaskQuestions().answer(typeof input?.id === "string" ? input.id : "", input?.answers, { via: input?.via, confirmed: input?.confirmed });
+    if (res?.code === CONFIRM_REQUIRED.code) return { ok: false, ...CONFIRM_REQUIRED };
     if (!res?.ok) throw new AgentError(res?.error || "Couldn't send your answer");
     return res.question;
   }

@@ -323,3 +323,18 @@ test("an ambiguous ordinary revision stays unassigned until clarification select
   assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "lead" })).requests, resolved.requests);
   assert.equal(w.modelCalls, calls);
 });
+
+test("a delivery that lands while a pass is ending is still read", async (t) => {
+  // every point of the pass's last few turns, so the one between "nothing left" and the clean-up is among them
+  for (let turns = 0; turns < 40; turns++) {
+    const w = world(t);
+    await w.service.track("lead");
+    await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" });
+    await w.service.idle();
+    const pass = w.service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "lead" } });
+    for (let i = 0; i < turns; i++) await null;
+    await Promise.all([pass, w.deliver("h1")]);
+    await w.service.idle();
+    assert.equal((await w.handlers["requests:conversation"]({ sessionId: "lead" })).requests.length, 1, `delivered ${turns} turns after the pass started`);
+  }
+});

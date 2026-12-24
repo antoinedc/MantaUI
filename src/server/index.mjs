@@ -132,7 +132,7 @@ import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
 import { PAGE_ROUTE_PREFIX, createPageView } from "./work/pageStore.mjs";
 import { createPageShare } from "./work/pageShare.mjs";
-import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
+import { badgeStore, createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
@@ -308,7 +308,8 @@ import { createOutsideCheck, createCheckAsk } from "./work/recovery/outsideCheck
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
-import { createNeedsCounts } from "./work/needsCounts.mjs";
+import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
+import { createSpokenNotes } from "./spokenNotes.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
@@ -1794,6 +1795,7 @@ const taskQuestions = createTaskQuestions({
   },
   // the registry project owning the task's folder, for Needs you and the Fleet grid
   projectOf: (job) => questionProjectOf(job.parentDirectory),
+  policy: autonomyPolicy, // `act` on each question, and the spoken-answer gate
   // A chat's (or a subagent's) answer is a message into a session, through the same admission as every other message into a chat: a chat a handoff
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
@@ -3556,6 +3558,7 @@ settleCapturedRef.current = createCapturedSettler({
   rulesFor: projectRulesFor,
   askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
   settle: (id, decision) => taskQuestions.settle(id, decision),
+  noteKind: (id, kind) => taskQuestions.noteKind(id, kind),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 // The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery).
@@ -3758,6 +3761,10 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
   push.setPingSources({
     projectOfSession: async (sessionID) => { const slug = await artifactWork.projectOfSession(sessionID); return slug ? { slug, name: (await projectDisplayName(slug)) ?? slug } : null; },
     requestTitle: (key) => pingHandle.get("SELECT title FROM request WHERE id=?", key)?.title ?? null,
+    badge: async () => needsCountsOf(await needsYouMemo.get()).total, // the phone's icon number: the desktop's Needs you
+    badgeStore: badgeStore(pingHandle),
+    asked: () => agentReads.invalidate(), // the alert reads the count next
+    answered: () => { agentReads.invalidate(); decisionWatch?.poke(); },
   });
   decisionWatch = createDecisionWatch({
     read: () => needsYouMemo.get(),
@@ -3765,9 +3772,17 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
     withdraw: (id) => push.pingWithdraw(id),
     placeSession: (sessionID) => artifactWork.projectOfSession(sessionID),
     projectName: projectDisplayName,
+    badge: (count) => void push.syncBadge(count),
     store: seenStore(pingHandle), // what was seen is kept, so a restart (or a read a failed source left short) can't announce the old ones again
   });
   bus.subscribe((evt) => { if (evt?.kind === "taskQuestion" || evt?.kind === "agentChange") decisionWatch.poke(); });
+  // a task marked reviewed says so only with the Fleet hint, which is frequent: looked at once per 10 s, and only while the icon shows a number
+  let fleetLook = null;
+  bus.subscribe((evt) => {
+    if (evt?.kind !== "agentFleet" || fleetLook || !push.badgeShowing()) return;
+    fleetLook = setTimeout(() => { fleetLook = null; decisionWatch.poke(); }, 10_000);
+    fleetLook.unref?.();
+  });
   startPoller(() => decisionWatch.check(), { intervalMs: 5 * 60_000, label: "decision-pings" }); // (the first read only records what already waits)
   const failureScan = createFailureScan({ handle: pingHandle, failures: (f) => push.pingFailures(f), projectName: projectDisplayName });
   startPoller(() => failureScan.scan(), { intervalMs: 60_000, label: "failure-pings", immediate: false });
@@ -3838,6 +3853,7 @@ rpcHandlers = buildHandlers({
   workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle(), handed: handedActions },
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
+  spokenNotes: createSpokenNotes({ readMessage: (sessionId, messageId) => oc.readMessageStrict(sessionId, messageId) }),
   agentReads,
   topics: topicsEngine,
   researchSources,
