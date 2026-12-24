@@ -56,7 +56,8 @@
 
 /* ---- the agent page ---------------------------------------------------------------------------------------------------------------------------------- */
 .wm-crumbs { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.wm-crumb { color: var(--accent); font: inherit; }
+.wm-crumb { font: inherit; }
+.wm-link.wm-crumb { color: var(--accent); } /* only a crumb that is a link; the project bar's "Projects /" keeps the bar's grey */
 .wm-agent-h1 { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .wm-facts { display: flex; flex-wrap: wrap; margin-top: 6px; color: var(--tx3); font-size: 12.5px; }
 .wm-facts > span + span::before { content: "·"; margin: 0 8px; }

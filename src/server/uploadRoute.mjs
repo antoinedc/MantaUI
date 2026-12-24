@@ -22,10 +22,10 @@
 // multipart parser. Batch dirs are swept by startUploadCleanupPoller
 // (src/server/uploads.mjs).
 
-import { mkdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { respondSafe500, UPLOAD_SAFE_500_MESSAGE } from "./safeApiError.mjs";
 
 export const SESSION_RE = /^[A-Za-z0-9._-]+$/;
@@ -38,6 +38,20 @@ export function safeBasename(name) {
   if (!n) n = "file";
   if (n.length > 200) n = n.slice(0, 200);
   return n;
+}
+
+/** Create an empty file named `filename` in `dir` without taking over one that is there ("a (2).jpg"). */
+async function reserve(dir, filename) {
+  const ext = extname(filename);
+  for (let n = 1; ; n++) {
+    const target = join(dir, n === 1 ? filename : `${filename.slice(0, filename.length - ext.length)} (${n})${ext}`);
+    try {
+      await (await open(target, "wx")).close();
+      return target;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+  }
 }
 
 /**
@@ -75,10 +89,12 @@ export function createUploadHandler({
       : String(Date.now());
 
     const dir = join(uploadRoot, session, batch);
-    const target = join(dir, filename);
+    let target;
 
     try {
       await mkdirImpl(dir, { recursive: true });
+      // Files sent together share a batch (the same millisecond), and can share a name.
+      target = await reserve(dir, filename);
       await pipelineImpl(req, createWriteStreamImpl(target));
     } catch (e) {
       respondSafe500(res, "upload", UPLOAD_SAFE_500_MESSAGE, e);

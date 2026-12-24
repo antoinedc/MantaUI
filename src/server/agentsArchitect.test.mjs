@@ -2342,6 +2342,20 @@ test("a question of the task still open (or being delivered, or answered but not
   }
 });
 
+test("a question of the task that was withdrawn was never answered: what it proposed still waits for a click", async () => {
+  const f = await proposeFixture({ extra: { taskQuestions: { hasOpen: () => false, hasWithdrawn: (root) => root === "job1", openCountFor: () => 0, listOpen: async () => [] } } });
+  try {
+    const id = await heldFor(f);
+    endJob(f, { status: "done" });
+    await f.engine.reconcile();
+    const r = await rec(f, id);
+    assert.equal(r.state, "pending");
+    assert.equal(r.needsClick, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("agent_propose is refused while the task has a question open, with a process sentence; the slot is not used", async () => {
   let open = true;
   const f = await proposeFixture({ extra: { taskQuestions: { hasOpen: () => open, openCountFor: () => 1, listOpen: async () => [] } } });
