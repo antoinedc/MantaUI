@@ -41,9 +41,10 @@ function closeInspector() {
 function reportFatal(error) {
   try {
     writeSync(2, `[fatal] ${inspect(error)}\n`); // synchronous: whatever follows may block
-  } finally {
-    closeInspector();
+  } catch {
+    // stderr is full or gone: a throw here would replace the original error
   }
+  closeInspector();
 }
 
 /**

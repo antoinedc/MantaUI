@@ -15,7 +15,7 @@ setInterval(() => {
   seen = now;
   if (silentTicks < limitTicks) return;
   try {
-    writeSync(2, `[hang-watch] main thread silent for ${Math.round((silentTicks * tickMs) / 1000)}s; ending the server on purpose (SIGKILL) so it is restarted\n`);
+    writeSync(2, `[hang-watch] main thread silent for ${Math.round((silentTicks * tickMs) / 1000)}s (a hang, or an out-of-memory snapshot being written); ending the server on purpose (SIGKILL) so it is restarted\n`);
   } finally {
     process.kill(process.pid, "SIGKILL"); // even if the log cannot be written
   }

@@ -50,7 +50,7 @@ One PR, 1–2 days. That rules out new services on the box, new dependencies, a 
 |---|---|---|
 | Changes not yet written to disk when it hangs | The last few seconds of a few background records are lost | A hung server can't write them; today's manual kill loses the same |
 | Someone pauses the server in a debugger for over 2 min | It is restarted | Rare, developers only; losing Manta for hours is worse |
-| An out-of-memory snapshot takes over 2 min to write | It is cut short | Its duration isn't measured; service comes first. Tech check may raise the limit if it measures longer |
+| An out-of-memory snapshot takes over 2 min to write | It is cut short | Measured on a synthetic heap: 20 s at 250 MB, 45 s at 500 MB, 90 s at 1 GB, so about 6 min at the default 4.3 GB limit (extrapolated). Service comes first: the limit stays at 2 min, and the log line names this case |
 | Hang during start, before the server listens | Not covered | Start-up may do long one-off migrations; an update already checks that the server came up |
 | The whole process is stopped, or its threads are already gone | Not covered | Not seen here; only an outside watcher catches it (§4, B or C) |
 | Main thread alive, but requests stay unanswered for another reason | Not covered | A different fault, not seen here; restarting on slow answers risks false restarts |
@@ -131,7 +131,7 @@ Numbers fetched 24 Dec 2026.
 - Own thread or shared with the freeze profiler? Recommendation: its own. The profiler's thread parses large profiles and can run out of memory.
 - How to satisfy FR-004? Closing the inspector before exiting worked on both exit paths and both Node versions, with the debugger gone;
   with one still attached it was tested on Node 26 only. Killing from a child process also worked for the uncaught error.
-- How long does an out-of-memory snapshot take on a large server? If over 2 minutes, raise the limit.
+- How long does an out-of-memory snapshot take on a large server? Answered in review: about 6 minutes at the default heap limit (extrapolated). The limit stays, because raising it would break the 3-minute goal.
 
 **Assumptions**
 - [NEEDS CLARIFICATION: the 07:16:53 exit was an uncaught error. The journal is on the production box, not readable from this task.

@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 
 const moduleUrl = (name) => JSON.stringify(new URL(name, import.meta.url).href);
 const SHORT = { limitMs: 2000, tickMs: 100 };
-const WATCHER_LINE = /\[hang-watch\] main thread silent for \d+s; ending the server on purpose/;
+const WATCHER_LINE = /\[hang-watch\] main thread silent for \d+s \(.*\); ending the server on purpose/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A child that runs `body` with the watcher imported; its output and how it ended. */
