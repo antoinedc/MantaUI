@@ -18,6 +18,9 @@ export const REQUEST_SCHEMA_VERSION = 4;
 /** The only kinds of evidence tracking records: plain facts, none of which unlocks, blocks or closes anything. */
 export const EVIDENCE_KINDS = Object.freeze(["code-version", "report", "work-ended", "ended-uncommitted", "legacy"]);
 const RUNNING = new Set(["prepared", "launching", "started"]);
+// What one attribution question offers, and how far back messages are read (as far as a launch looks, `attachTarget`).
+const ATTRIBUTION_OFFER = 20;
+const ATTRIBUTION_WINDOW = 50;
 const json = JSON.stringify;
 const parse = (value) => JSON.parse(value);
 const hash = (value) => createHash("sha256").update(canonical(value)).digest("hex");
@@ -252,6 +255,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     const seen = new Set();
     return [...revisions, ...originals].filter((s) => { const key = json([s.userMessageId, s.start, s.end]); if (seen.has(key)) return false; seen.add(key); return true; });
   }
+  // The delivered human messages attribution still reads. Older ones stay as they are.
+  const recentSources = (enrollmentId) => all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' ORDER BY created_at DESC,message_id DESC LIMIT ?", enrollmentId, ATTRIBUTION_WINDOW);
   function evidenceOf(r, ids) {
     if (!Array.isArray(ids) || ids.length > 50 || new Set(ids).size !== ids.length) refuse("invalid_input", "Invalid evidence selection");
     return ids.map((id) => {
@@ -376,11 +381,15 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     sourceSpans(ref, revision) { return requestSpans(selected(ref).id, revision); },
     /** Moves with every change to what the request reads return. */
     revision: watermark,
-    // Only what attribution uses of a conversation's request list, in readList's order and at its limit: none of Fleet's answers, attempts or work.
+    // Only what attribution uses of a conversation's requests: none of Fleet's answers, attempts or work. `asOf(time)` is what a message
+    // or answer of that time can be about: the most recently updated requests whose current source message is not newer, so never one
+    // made or revised by a later message. Details are read only for the requests selected.
     attributionList(sessionId) {
       const e = enrollmentOf(sessionId);
-      const rows = e ? all("SELECT * FROM request WHERE enrollment_id=? ORDER BY updated_at DESC,id LIMIT 21", e.id) : [];
-      return { rows: rows.slice(0, 20).map((r) => { const x = row(r); return { request: x.request, requestRevision: x.requestRevision, objective: x.objective, sourceSpans: requestSpans(r.id, r.revision), sourceCreatedAt: x.source.createdAt }; }), partial: rows.length > 20 };
+      const rows = e ? all("SELECT r.*,COALESCE((SELECT created_at FROM source WHERE message_id=json_extract(r.source_span,'$.userMessageId')),r.created_at) AS asked_at FROM request r WHERE enrollment_id=? ORDER BY updated_at DESC,id", e.id) : [];
+      const read = new Map();
+      const detail = (r) => read.get(r.id) ?? read.set(r.id, { request: refOf(r), requestRevision: r.revision, objective: r.objective, sourceSpans: requestSpans(r.id, r.revision) }).get(r.id);
+      return { size: rows.length, asOf: (at) => rows.filter((r) => r.asked_at <= at).slice(0, ATTRIBUTION_OFFER).map(detail) };
     },
     enrollment(sessionId) { const e = enrollmentOf(sessionId); return e ? { ...e, tracking: trackingOf(e) } : null; },
     sessions({ enabledOnly = true } = {}) { return all(`SELECT s.session_id AS sessionId,e.* FROM session_scope s JOIN enrollment e ON e.id=s.enrollment_id ${enabledOnly ? "WHERE e.enabled=1" : ""} ORDER BY s.rowid`); },
@@ -417,7 +426,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     },
     unfinished(sessionId) { return all("SELECT message_id FROM request_unfinished WHERE session_id=? ORDER BY rowid LIMIT 100", sessionId).map((r) => r.message_id); },
     noteUnfinished(sessionId, messageId, pending) { return tx(() => pending ? run("INSERT OR IGNORE INTO request_unfinished VALUES (?,?)", sessionId, messageId) : run("DELETE FROM request_unfinished WHERE session_id=? AND message_id=?", sessionId, messageId)); },
-    answerContext(sessionId, messageId, candidates) { return tx(() => { const old = get("SELECT data FROM request_answer_context WHERE session_id=? AND message_id=?", sessionId, messageId); if (old) return parse(old.data); run("INSERT INTO request_answer_context VALUES (?,?,?)", sessionId, messageId, json(candidates)); return candidates; }); },
+    // The saved list wins; `select` runs only when there is none, and a null from it saves nothing.
+    answerContext(sessionId, messageId, select) { return tx(() => { const old = get("SELECT data FROM request_answer_context WHERE session_id=? AND message_id=?", sessionId, messageId); if (old) return parse(old.data); const candidates = select(); if (candidates) run("INSERT INTO request_answer_context VALUES (?,?,?)", sessionId, messageId, json(candidates)); return candidates; }); },
     completed(sessionId) { return all("SELECT data FROM request_completed WHERE session_id=? ORDER BY rowid DESC LIMIT 100", sessionId).map((r) => parse(r.data)); },
     // The lead's own reply text immediately before a delivered human message: the nearest earlier completed assistant message of
     // this session that has text, with no other delivered human message in between. Assistant text parts only (captureAssistant
@@ -438,8 +448,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       }
       return null;
     },
-    unclassified(sessionId) { const e = enrollmentOf(sessionId); return e ? all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND classification IS NULL ORDER BY created_at,message_id LIMIT 21", e.id) : []; },
-    pendingClarifications(sessionId) { const e = enrollmentOf(sessionId); return e ? all("SELECT c.*,s.text FROM request_clarification c JOIN source s ON s.message_id=c.message_id WHERE c.enrollment_id=? AND c.request_id IS NULL ORDER BY s.created_at,c.message_id,c.start LIMIT 21", e.id).map((c) => ({ intakeId: c.id, sourceSpan: { userMessageId: c.message_id, start: c.start, end: c.end, quote: c.quote }, text: c.text })) : []; },
+    unclassified(sessionId) { const e = enrollmentOf(sessionId); return e ? recentSources(e.id).filter((s) => s.classification === null).reverse() : []; },
+    // When the window starts: 0 for a conversation that has no delivered message.
+    attributionStart(sessionId) { const e = enrollmentOf(sessionId); return (e && recentSources(e.id).at(-1)?.created_at) ?? 0; },
+    // The open clarifications a message of time `at` can resolve: the ones asked most recently by then, oldest first.
+    pendingClarifications(sessionId, at = Number.MAX_SAFE_INTEGER) { const e = enrollmentOf(sessionId); return e ? all("SELECT c.*,s.text FROM request_clarification c JOIN source s ON s.message_id=c.message_id WHERE c.enrollment_id=? AND c.request_id IS NULL AND s.created_at<=? ORDER BY s.created_at DESC,c.message_id DESC,c.start DESC LIMIT ?", e.id, at, ATTRIBUTION_OFFER).reverse().map((c) => ({ intakeId: c.id, sourceSpan: { userMessageId: c.message_id, start: c.start, end: c.end, quote: c.quote }, text: c.text })) : []; },
     hasUncertain(sessionId) { const e = enrollmentOf(sessionId); return Boolean(e && get("SELECT 1 FROM request_clarification WHERE enrollment_id=? AND request_id IS NULL LIMIT 1", e.id)); },
     enqueue({ key, sessionId, kind, sourceId, input }) { return tx(() => { const e = enrollmentOf(sessionId); enabled(e); run("INSERT OR IGNORE INTO request_extraction(job_key,enrollment_id,kind,source_id,input) VALUES (?,?,?,?,?)", key, e.id, kind, sourceId, json(input)); return get("SELECT * FROM request_extraction WHERE job_key=?", key); }); },
     extraction(key) { const q = get("SELECT * FROM request_extraction WHERE job_key=?", key); return q ? { ...q, input: parse(q.input), output: q.output ? parse(q.output) : null } : null; },

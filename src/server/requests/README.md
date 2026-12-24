@@ -100,7 +100,17 @@ carry it; anything started or unconfirmed is never relaunched. Spec:
 
 Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
 given up after five attempts (an ask becomes "no request"; an answer
-check is skipped), and never hold up later messages. The same per-message
+check is skipped), and never hold up later messages.
+
+A conversation's size never stops tracking. A message or answer of time T is offered
+the 20 most recently updated requests whose current source message is not newer than T
+(never a later one) and the 20 open clarifications asked most recently by T; a saved
+answer list is reused as stored. Only the last 50 delivered human messages are read,
+and an answer never asked about that finished before them is left alone. Over 64 KB the
+least recently active requests are dropped, then the oldest clarifications; a message
+or answer too large on its own is given up at once and logged.
+
+The same per-message
 intent call labels each `new`/`revise` ask with one known project or none
 (`request_label`, per request, independent of the conversation's project; an
 explicit handoff project wins and inference never overwrites it; unknown slugs
