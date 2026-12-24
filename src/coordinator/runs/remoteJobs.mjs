@@ -275,7 +275,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     async room(job) {
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
-      const asTask = { ...job, launch: { model: { providerID: "anthropic" } }, continues: null };
+      const asTask = { ...job, launch: { model: job.launch?.model ?? { providerID: "anthropic" } }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
       // the link's calls have no time limit of their own, and a launch waits for this answer

@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRepoWriter, PR_BRANCH } from "./repoWriter.mjs";
+import { createGitRunner } from "./gitRunner.mjs";
 import { renderBlock, findBlock, parseBlockRules, START_MARKER } from "./repoBlock.mjs";
 import { execGitRunner, memState, seededBareRemote, tmpDir } from "./testHelpers.mjs";
 
 const SLUG = "widgets-0123456789";
 const ID = ["-c", "user.name=t", "-c", "user.email=t@t"];
 
-async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, allowed = true, access = { ok: true, canPush: true, isFork: false, defaultBranch: "main" }, outwardDefault = "main", scanFlag = null, getPullRequest = null, notifyFails = 0, createFails = false } = {}) {
+async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, allowed = true, access = { ok: true, canPush: true, isFork: false, defaultBranch: "main" }, outwardDefault = "main", scanFlag = null, getPullRequest = null, notifyFails = 0, createFails = false, productionGit = false } = {}) {
   const root = await tmpDir("repowriter-");
   const { remote, g } = await seededBareRemote(root, files);
 
@@ -48,7 +49,7 @@ async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, al
         ? { getPullRequest: async (_t, n) => ({ ok: true, pr: prs.find((p) => p.number === n) }) }
         : {}),
   };
-  const baseGit = execGitRunner(dir);
+  const baseGit = productionGit ? createGitRunner({ defaultCwd: dir }) : execGitRunner(dir);
   const hooks = { beforePush: null };
   const gitRunner = {
     run: async (args, o) => {
@@ -688,4 +689,26 @@ test("collectClones: a clone held by a write in flight is kept; once it is done 
   assert.equal(await stat(clone).catch(() => null), null);
   assert.equal((await t.writer.applyRules(SLUG, rules("A", "B", "C"))).ok, true);
   assert.deepEqual(parseBlockRules(findBlock(await t.remoteFile()).text), ["A", "B", "C"]);
+});
+
+// The rest of this file drives the strict CLI runner; these two go through the runner the box really uses (simple-git),
+// which reports a non-zero exit with nothing on stderr (`diff --quiet`, `merge-base --is-ancestor`, …) its own way.
+test("production runner: revert (direct) takes the rule out of the repository", async () => {
+  const t = await rig({ productionGit: true });
+  await t.writer.applyRules(SLUG, rules("A"));
+  const b = await t.writer.applyRules(SLUG, rules("A", "B"));
+  const r = await t.writer.revert({ slug: SLUG, data: { sha: b.sha } });
+  assert.equal(r.ok, true);
+  assert.equal(r.reason, undefined);
+  assert.deepEqual(parseBlockRules(findBlock(await t.remoteFile()).text), ["A"]);
+  assert.match((await t.remoteLog())[0], /^Revert Manta knowledge rules update/);
+});
+
+test("production runner: pull-request mode pushes the branch and opens the pull request", async () => {
+  const t = await rig({ mode: "pull-request", productionGit: true });
+  const r = await t.writer.applyRules(SLUG, rules("A"));
+  assert.equal(r.ok, true);
+  assert.equal(r.changed, true);
+  assert.equal(t.calls.create.length, 1);
+  assert.deepEqual(parseBlockRules(findBlock(await t.remoteFile(PR_BRANCH)).text), ["A"]);
 });

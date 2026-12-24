@@ -18,6 +18,16 @@ const AMBIENT_RE = /^(PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z_]+|TMPDIR|TEMP|TMP|SYS
 const BASE_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
 const BLOCK_TIMEOUT_MS = 120_000;
 
+/**
+ * simple-git calls a task failed only when it exits non-zero AND wrote to stderr, so `diff --quiet`,
+ * `merge-base --is-ancestor`, a conflicting `merge`, … would read as success. Every non-zero exit is a failure here.
+ */
+function failOnExitCode(error, { exitCode, stdOut, stdErr }) {
+  if (error || exitCode === 0) return error;
+  const output = Buffer.concat([...stdOut, ...stdErr]);
+  return output.length ? output : Buffer.from(`git exited with code ${exitCode}`);
+}
+
 /** `rev-parse` for `["-c", "k=v", "-C", dir, "rev-parse", "--show-toplevel"]`: the first word that is not a flag or a flag's value. */
 function subcommandOf(args) {
   for (let i = 0; i < args.length; i++) {
@@ -45,7 +55,7 @@ export function createGitRunner({ simpleGitFactory, defaultCwd } = {}) {
       // (see AMBIENT_RE), so only a caller that sets them explicitly can use this.
       // `allowUnsafeFsMonitor` / `allowUnsafeHooksPath`: simple-git refuses any `-c` naming those settings, including the
       // ones hardenGitArgs passes to switch them off.
-      const git = simpleGit({ baseDir: cwd, timeout: { block: BLOCK_TIMEOUT_MS }, allowEnvironment, unsafe: { allowUnsafeConfigEnvCount: true, allowUnsafeFsMonitor: true, allowUnsafeHooksPath: true } }).env(full);
+      const git = simpleGit({ baseDir: cwd, timeout: { block: BLOCK_TIMEOUT_MS }, errors: failOnExitCode, allowEnvironment, unsafe: { allowUnsafeConfigEnvCount: true, allowUnsafeFsMonitor: true, allowUnsafeHooksPath: true } }).env(full);
       try {
         // simple-git starts git from inside node_modules, where the stack names no src/ frame: the spawn counter (B2a) reads this label
         return await withSpawnSource(`knowledge/gitRunner.mjs git ${subcommandOf(args)}`, () => git.raw(hardenGitArgs(args)));

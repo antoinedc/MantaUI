@@ -93,3 +93,38 @@ test("the agent's definition goes along as an agent file; one with a secret fail
   await assert.rejects(buildPack({ home: dir, agent: "dev", definition: { name: "../x", text: "x" }, store, scanner }), /not an agent/);
   store.close();
 });
+
+test("the next pack reads and scans only what changed; a new secret has every file checked again", async (t) => {
+  const { dir, put } = home(t);
+  put(".manta/agents/dev/agent.md", "agent one");
+  put(".agents/skills/a/SKILL.md", `skill ${STORED}`);
+  let secrets = [];
+  const real = createSecretScanner({ secretValues: () => secrets });
+  let scans = 0;
+  const scanner = { snapshot: () => { const s = real.snapshot(); return { ...s, scan: (text) => (scans++, s.scan(text)) }; } };
+  const checked = new Map();
+  const store = createSqliteStore(":memory:");
+  t.after(() => store.close());
+  const next = async () => {
+    scans = 0;
+    const { pack } = await buildPack({ home: dir, agent: "dev", store, scanner, checked });
+    return [scans, pack.map((f) => store.getBlob(f.sha256).toString())];
+  };
+  assert.deepEqual(await next(), [2, ["agent one", `skill ${STORED}`]]);
+  assert.deepEqual(await next(), [0, ["agent one", `skill ${STORED}`]]);
+  put(".manta/agents/dev/agent.md", "agent two");
+  assert.deepEqual(await next(), [1, ["agent two", `skill ${STORED}`]]);
+  secrets = [STORED];
+  assert.deepEqual(await next(), [2, ["agent two"]]);
+  assert.deepEqual(await next(), [0, ["agent two"]]);
+});
+
+test("what no longer fits is counted in one log line", async (t) => {
+  const { dir, put } = home(t);
+  for (const n of ["a", "b", "c"]) put(`.agents/skills/${n}/SKILL.md`, n);
+  const store = createSqliteStore(":memory:");
+  t.after(() => store.close());
+  const logs = [];
+  const { pack, skipped } = await buildPack({ home: dir, agent: "dev", store, limits: { fileBytes: 1000, totalBytes: 10_000, files: 1, depth: 8 }, scanner: createSecretScanner({ secretValues: () => [] }), log: (_l, m) => logs.push(m) });
+  assert.deepEqual([pack.length, skipped.length, logs], [1, 2, ["pack: 2 files are left out (the pack is full)"]]);
+});
