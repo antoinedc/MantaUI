@@ -258,6 +258,12 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         onChanged(op.request);
         return reply;
       }
+      // The task was stopped while this call was still asking for a machine: the stop settled the operation, so there is nothing to move.
+      if (op.status === "launching" && (!res?.ok || res.queued) && ["never_started", "terminal"].includes(store.resolvePending(op.operationId).status)) {
+        const reply = { ok: false, code: "never_started", operationId: op.operationId, launchState: "never_started", error: res?.ok ? "The task was stopped before it started" : (res?.error ?? "The task was stopped before it started") };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        return reply;
+      }
       if (!res?.ok) {
         if (abandoned) {
           if (abandoned.tracking && fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${abandoned.reason})`);

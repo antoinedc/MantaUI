@@ -3102,15 +3102,25 @@ async function machineRoom(record, deps) {
 }
 
 /** The oldest queued record a machine can take now, or null. A record it can't is added to `held`. */
+// One pass at a time asks: behind a coordinator that doesn't answer, the others leave the machines to it instead of piling up
+// (with a slot of the box free they never ask, so they still start what the box can run).
+const askingMachines = new WeakSet(); // `deps.remote`
+
 async function nextForMachine(waiting, held, deps) {
-  for (const record of waiting) {
-    if (held.has(record.id)) continue;
-    const room = await machineRoom(record, deps);
-    if (room === "full") return null;
-    if (room === "yes") return record;
-    held.add(record.id);
+  if (askingMachines.has(deps.remote)) return null;
+  askingMachines.add(deps.remote);
+  try {
+    for (const record of waiting) {
+      if (held.has(record.id)) continue;
+      const room = await machineRoom(record, deps);
+      if (room === "full") return null;
+      if (room === "yes") return record;
+      held.add(record.id);
+    }
+    return null;
+  } finally {
+    askingMachines.delete(deps.remote);
   }
-  return null;
 }
 
 // One record's start: its stored input, back as the launch's own, through startJob.
@@ -8352,7 +8362,7 @@ async function placeTask(job, deps, local = {}) {
   );
   // stopped while the machine was being asked: the record has ended, so only the machine is told
   if (!next) {
-    await deps.remote.stop({ ...asked, childSessionID: res.sessionId });
+    await dropPlacement({ ...asked, childSessionID: res.sessionId }, deps);
     return { ok: false, error: "the job was stopped before it started" };
   }
   deps.liveness?.rootChanged(next);
@@ -8513,12 +8523,18 @@ async function recoverPlacement(job, deps) {
 async function dropStoppedPlacements(deps) {
   if (!deps.remote) return;
   for (const job of ((await peekJobs(deps)) ?? []).filter((j) => isTerminal(j) && j.launchState === "placing" && !inLaunch.has(j.id))) {
-    try {
-      await deps.remote.stop(placed(job));
-      await patchJob(job.id, { launchState: "never_started" }, deps);
-    } catch (e) {
-      console.warn(`[delegate] stopping the machine run of the stopped task ${job.id} failed (tried again):`, e?.message ?? e);
-    }
+    await dropPlacement(placed(job), deps);
+  }
+}
+
+/** Give up the run a stopped task asked for, so no machine stays for a task that never started. A failure is tried again by the sweep. */
+async function dropPlacement(job, deps) {
+  try {
+    // ("running": the run is abandoned and its machine deleted; an ended task's `remove` keeps a machine that holds work)
+    await deps.remote.remove({ ...job, status: "running" });
+    await patchJob(job.id, { launchState: "never_started" }, deps);
+  } catch (e) {
+    console.warn(`[delegate] giving up the machine run of the stopped task ${job.id} failed (tried again):`, e?.message ?? e);
   }
 }
 
