@@ -299,6 +299,13 @@ test("a secret across the cut is still removed", async () => {
   assert.doesNotMatch(got.text, /fake-one/);
 });
 
+/** What the check may not read in `folder`. */
+async function deniedReads(folder) {
+  const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder });
+  await w.verdict();
+  return new Set(w.asked[0].permissions.filter((r) => r.action === "read" && r.effect === "deny").map((r) => r.resource));
+}
+
 test("the run's folder: links and secret files are not readable", async () => {
   const folder = await mkdtemp(join(tmpdir(), "gate-"));
   try {
@@ -307,9 +314,7 @@ test("the run's folder: links and secret files are not readable", async () => {
     for (const f of [".envrc", ".ENV", "sub/Secrets.JSON", "sub/send.log"]) await writeFile(join(folder, f), "x");
     await symlink("/etc", join(folder, "sub", "away"));
     await symlink(join(folder, ".ENV"), join(folder, "node_modules", "inner.log"));
-    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder });
-    await w.verdict();
-    const denied = new Set(w.asked[0].permissions.filter((r) => r.action === "read" && r.effect === "deny").map((r) => r.resource));
+    const denied = await deniedReads(folder);
     for (const r of [".envrc", ".ENV", "sub/Secrets.JSON", "sub/away", "sub/away/*", "node_modules/*", ".git/*", "../*"]) assert.ok(denied.has(r), r);
     assert.ok(!denied.has("sub/send.log"));
   } finally {
@@ -395,9 +400,7 @@ test("secret files under their usual names are not readable", async () => {
     const secret = [".npmrc", ".netrc", ".git-credentials", ".pgpass", "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "server.pem", "sub/TLS.KEY", "sub/credentials", "terraform.tfvars"];
     const plain = ["id_rsa.pub", "keys.md", "monkey", "credentials.test.js", "sub/send.log"];
     for (const f of [...secret, ...plain]) await writeFile(join(folder, f), "x");
-    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder });
-    await w.verdict();
-    const denied = new Set(w.asked[0].permissions.filter((r) => r.action === "read" && r.effect === "deny").map((r) => r.resource));
+    const denied = await deniedReads(folder);
     for (const f of secret) assert.ok(denied.has(f), f);
     for (const f of plain) assert.ok(!denied.has(f), f);
   } finally {
