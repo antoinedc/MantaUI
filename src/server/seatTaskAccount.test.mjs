@@ -52,17 +52,30 @@ test("the choice outlives a restart and hours of idling, and the task stays on t
   assert.ok(["seat-3", "seat-4"].includes(await b.ask("ses_task", "ses_chat")), "full is still the chosen organisation");
 });
 
-test("with no usable seat left on the chosen organisation the task follows its chat again, until one is back", async () => {
+test("with no usable seat left on the chosen organisation the answer is refused, never another account, until one is back", async () => {
   const b = await chatAndTask();
   await b.choose("ses_task", "seat-3");
   assert.equal(await b.ask("ses_task", "ses_chat"), "seat-3");
   await b.change(() => (b.seats.seats[2].usable = b.seats.seats[3].usable = false));
-  assert.equal(await b.ask("ses_task", "ses_chat"), "seat-1");
-  assert.equal(b.svc.assignmentOf("claude", "ses_task").seatId, "seat-1");
-  await b.change(() => (b.seats.seats[2].usable = true));
-  assert.equal(await b.ask("ses_helper", "ses_task"), "seat-3", "a helper asking first is not led back to the chat");
-  assert.equal(await b.ask("ses_task", "ses_chat"), "seat-3");
+  const refused = { seatId: null, live: true, reason: "no-usable-seat", held: true };
+  assert.deepEqual(await b.svc.resolve("claude", "ses_task", "ses_chat"), refused);
+  assert.deepEqual(await b.svc.resolve("claude", "ses_helper", "ses_task"), refused);
+  assert.deepEqual(await b.svc.reconsider("claude", "ses_task"), { moved: false });
   assert.equal(b.svc.assignmentOf("claude", "ses_task").seatId, "seat-3");
+  assert.equal(await b.ask("ses_chat"), "seat-1");
+  await b.change(() => (b.seats.seats[2].usable = true));
+  assert.equal(await b.ask("ses_helper", "ses_task"), "seat-3");
+});
+
+test("a helper's helper stays on the task's account after hours of idling", async () => {
+  const b = await chatAndTask();
+  await b.choose("ses_task", "seat-3");
+  await b.ask("ses_task", "ses_chat");
+  await b.ask("ses_helper", "ses_task");
+  await b.svc.flush();
+  b.t += PIN_IDLE_TTL_MS + HOUR;
+  b.restart();
+  assert.equal(await b.ask("ses_deeper", "ses_helper"), "seat-3");
 });
 
 test("manual mode: the box can't choose for a task, the user can, and switching to manual sets a box choice aside", async () => {
@@ -91,7 +104,7 @@ test("a seat that is unknown, signed out or full can't be chosen, and nothing ch
   assert.deepEqual(await b.choose("ses_task", "seat-9"), { ok: false, error: "unknown-seat" });
   assert.deepEqual(await b.choose("ses_task", "seat-3"), { ok: false, error: "unusable" });
   assert.deepEqual(await b.choose("ses_task", "seat-4"), { ok: false, error: "full" });
-  assert.equal(b.svc.ownsAccount("ses_task"), false);
+  assert.equal(b.svc.chosenOrg("claude", "ses_task"), null);
   assert.equal(await b.ask("ses_task", "ses_chat"), "seat-1");
 });
 
@@ -115,5 +128,5 @@ test("a choice nobody has used for 30 days is forgotten", async () => {
   await b.choose("ses_task", "seat-3");
   b.t += OWN_IDLE_TTL_MS + HOUR;
   b.restart();
-  assert.equal(b.svc.ownsAccount("ses_task"), false);
+  assert.equal(b.svc.chosenOrg("claude", "ses_task"), null);
 });

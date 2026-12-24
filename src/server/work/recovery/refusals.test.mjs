@@ -41,11 +41,11 @@ async function rig({ seats = TWO_ORGS(), mode = "auto", activeSeatId = null, mod
   const items = new Map();
   const itemOf = (name) => items.get(name) ?? items.set(name, fx.addItem({ project: "orchard" })).get(name);
   /** A run of one piece of work and its record. */
-  r.run = (item, { status = "failed", seatId = "orchard-1", type = "provider.content-filter", ...over } = {}) => {
+  r.run = (item, { status = "failed", seatId = "orchard-1", type = "provider.content-filter", category = "cyber", ...over } = {}) => {
     r.t += 1000;
     const id = `job_${++n}`;
     fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES (?,?,?,?,?,?,?,?)", id, itemOf(item), "orchard", "task", "filed", "Audit", status, r.t);
-    const job = { id, status, childSessionID: `ses_${id}`, createdAt: r.t, startedAt: r.t, finishedAt: r.t, model: "anthropic/large", ...(status === "failed" ? { failure: { type, provider: "anthropic", seatId } } : {}), ...over };
+    const job = { id, status, childSessionID: `ses_${id}`, createdAt: r.t, startedAt: r.t, finishedAt: r.t, model: "anthropic/large", ...(status === "failed" ? { failure: { type, provider: "anthropic", seatId, category } } : {}), ...over };
     r.jobs.push(job);
     return job;
   };
@@ -95,17 +95,47 @@ test("the seven refusals on one organisation, three of them repeats: the other a
   } finally { r.close(); }
 });
 
-test("an organisation refused again after its success is no longer preferred, nor offered", async () => {
-  const r = await rig();
+test("an organisation that refused another task is never used by the box, but can still be picked, last; a success there restores it", async () => {
+  const r = await rig({ models: [{ providerID: "openai", modelID: "other" }] });
   try {
     await r.refuse("itm_1");
     await r.succeed("itm_1", "harbor-1");
     r.t += 1000;
     await r.refuse("itm_2", { seatId: "harbor-1" });
     const task = await r.refuse("itm_3");
-    const remedies = await r.refusals.remediesFor(task);
-    assert.deepEqual(remedies.retry, { provider: "claude", seatId: "orchard-1", proven: false });
-    assert.deepEqual(remedies.options, [{ kind: "drop" }]);
+    let remedies = await r.refusals.remediesFor(task);
+    assert.deepEqual(remedies.retry, { provider: "claude", seatId: "orchard-1", proven: false }, "no longer preferred");
+    assert.deepEqual(remedies.options.map((o) => o.seatId ?? o.modelID ?? o.kind), ["other", "harbor-1", "drop"]);
+    await r.succeed("itm_3", "harbor-1");
+    remedies = await r.refusals.remediesFor(await r.refuse("itm_4"));
+    assert.deepEqual(remedies.retry, { provider: "claude", seatId: "harbor-1", proven: true });
+    assert.deepEqual(remedies.options.map((o) => o.seatId ?? o.modelID ?? o.kind), ["harbor-1", "other", "drop"]);
+  } finally { r.close(); }
+});
+
+test("each category is its own: a success for one is no approval for the other, and a refusal for one doesn't demote the other", async () => {
+  const r = await rig();
+  try {
+    await r.refuse("itm_1");
+    await r.succeed("itm_1", "harbor-1");
+    r.t += 1000;
+    await r.refuse("itm_2", { seatId: "harbor-1", category: "reasoning_extraction" });
+    let remedies = await r.refusals.remediesFor(await r.refuse("itm_3"));
+    assert.deepEqual(remedies.retry, { provider: "claude", seatId: "harbor-1", proven: true });
+    remedies = await r.refusals.remediesFor(await r.refuse("itm_4", { category: "reasoning_extraction" }));
+    assert.equal(remedies.retry.seatId, "orchard-1");
+    assert.equal(remedies.options[0].proven, false);
+  } finally { r.close(); }
+});
+
+test("a category that couldn't be read is never an approval: the box asks", async () => {
+  const r = await rig();
+  try {
+    await r.refuse("itm_1", { category: null });
+    await r.succeed("itm_1", "harbor-1");
+    const remedies = await r.refusals.remediesFor(await r.refuse("itm_2", { category: null }));
+    assert.equal(remedies.retry, null);
+    assert.deepEqual(remedies.options.map((o) => [o.seatId ?? o.kind, o.proven ?? null]), [["harbor-1", false], ["drop", null]]);
   } finally { r.close(); }
 });
 
@@ -173,7 +203,7 @@ test("two personal accounts with no organisation are two accounts", async () => 
 test("a model of another provider that hasn't refused this task comes after the accounts", async () => {
   const r = await rig({ models: [{ providerID: "anthropic", modelID: "small" }, { providerID: "openai", modelID: "other" }, { providerID: "moonshot", modelID: "third" }] });
   try {
-    await r.refuse("itm_1", { model: "openai/other", failure: { type: "provider.content-filter", provider: "openai", seatId: null } });
+    await r.refuse("itm_1", { model: "openai/other", failure: { type: "provider.content-filter", category: "cyber", provider: "openai", seatId: null } });
     assert.deepEqual(await r.options(await r.refuse("itm_1")), ["harbor-1", "third", "drop"]);
   } finally { r.close(); }
 });
@@ -203,20 +233,50 @@ test("a success counts only when the account provably served it", async () => {
     await r.refuse("itm_5");
     r.run("itm_5", { status: "done" });
     await r.succeed("itm_5", "harbor-1");
-    // the conversation moved during the run
+    // a chosen run that was served by another organisation in between (manual mode set the box's choice aside)
     await r.refuse("itm_6");
     const moved = r.run("itm_6", { status: "done" });
+    await r.seats.chooseForTask(moved.childSessionID, { provider: "claude", seatId: "harbor-1" });
+    await r.seats.resolve("claude", moved.childSessionID);
     await r.change(() => Object.assign(r.state, { mode: "manual", activeSeatId: "orchard-1" }));
     await r.seats.resolve("claude", moved.childSessionID);
     r.t += 10;
-    await r.change(() => (r.state.activeSeatId = "harbor-1"));
+    await r.change(() => Object.assign(r.state, { mode: "auto" }));
     await r.seats.resolve("claude", moved.childSessionID);
     await r.refusals.jobEnded(moved);
     assert.deepEqual(r.rows(), [[ORCHARD, 1, 0]]);
   } finally { r.close(); }
 });
 
-test("a task sharing its chat's seat proves it too; only typed refusals are recorded; the sweep catches a missed one of the last day", async () => {
+test("a later step that succeeds elsewhere by normal placement is no approval", async () => {
+  const r = await rig();
+  try {
+    await r.refuse("itm_1");
+    await r.change(() => Object.assign(r.state, { mode: "manual", activeSeatId: "harbor-1" }));
+    const step = r.run("itm_1", { status: "done" }); // "fix the typo", on its chat's seat
+    await r.seats.resolve("claude", "ses_chat");
+    await r.seats.resolve("claude", step.childSessionID, "ses_chat");
+    await r.refusals.jobEnded(step);
+    assert.deepEqual(r.rows(), [[ORCHARD, 1, 0]]);
+    assert.equal(await r.refusals.remediesFor(step), null);
+  } finally { r.close(); }
+});
+
+test("a success still counts when the chosen run moved between seats of its organisation", async () => {
+  const r = await rig({ seats: [seat("orchard-1", "org-orchard"), seat("harbor-1", "org-harbor"), seat("harbor-2", "org-harbor")] });
+  try {
+    await r.refuse("itm_1");
+    const job = r.run("itm_1", { status: "done" });
+    await r.seats.chooseForTask(job.childSessionID, { provider: "claude", seatId: "harbor-1" });
+    await r.seats.resolve("claude", job.childSessionID);
+    await r.change(() => (r.pct["harbor-1"] = 100));
+    assert.equal((await r.seats.resolve("claude", job.childSessionID)).seatId, "harbor-2");
+    await r.refusals.jobEnded(job);
+    assert.deepEqual(r.rows(), [[HARBOR, 0, 1], [ORCHARD, 1, 0]]);
+  } finally { r.close(); }
+});
+
+test("only typed refusals are recorded; the sweep catches a missed one of the last day", async () => {
   const r = await rig();
   try {
     await r.refuse("itm_1", { type: "provider.auth" });
@@ -229,14 +289,6 @@ test("a task sharing its chat's seat proves it too; only typed refusals are reco
     await r.refusals.sweep();
     await r.refusals.sweep();
     assert.deepEqual(r.rows(), [[ORCHARD, 1, 0]]);
-
-    await r.change(() => Object.assign(r.state, { mode: "manual", activeSeatId: "harbor-1" }));
-    const job = r.run("itm_4", { status: "done" });
-    await r.seats.resolve("claude", "ses_chat");
-    await r.seats.resolve("claude", job.childSessionID, "ses_chat");
-    await r.refusals.jobEnded(job);
-    assert.deepEqual(r.rows(), [[HARBOR, 0, 1], [ORCHARD, 1, 0]]);
-    assert.equal(await r.refusals.remediesFor(job), null);
   } finally { r.close(); }
 });
 

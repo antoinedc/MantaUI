@@ -26,7 +26,16 @@ async function finish(record, status, { rows = REFUSED, ...opts } = {}) {
 
 test("a refused run records the typed error, the model that answered and the account, and no provider text", async () => {
   const done = await finish(job(), "failed");
-  assert.deepEqual(done.failure, { type: "provider.content-filter", status: null, provider: "acme", model: "large", seatId: "seat_2" });
+  assert.deepEqual(done.failure, { type: "provider.content-filter", status: null, provider: "acme", model: "large", seatId: "seat_2", category: null });
+});
+
+test("a refusal records its category from either form of OpenCode's sentence, and nothing when it can't be read", async () => {
+  const said = async (message) => (await finish(job(), "failed", { rows: [{ type: "idle", outcome: "failed", error: { type: "provider.content-filter", message }, time: { created: 1200 } }] })).failure.category;
+  assert.equal(await said("The model refused to complete the response (cyber): it could enable harm."), "cyber");
+  assert.equal(await said("The model refused: This request was declined (see the policy). (cyber)"), "cyber");
+  assert.equal(await said("The model refused: Reasoning must stay in thinking blocks. (reasoning_extraction)"), "reasoning_extraction");
+  assert.equal(await said("A response (reasoning extraction): declined"), "reasoning_extraction");
+  for (const unreadable of ["The model refused", "The model refused: see the usage policy (section 4)", "The model refused: no (see above)", undefined]) assert.equal(await said(unreadable), null, String(unreadable));
 });
 
 test("a run the box ended (time limit) does not take the type of an earlier turn's error", async () => {

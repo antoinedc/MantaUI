@@ -4980,8 +4980,22 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   return tail();
 }
 
+/** The refusal categories Anthropic names (platform.claude.com, "Refusal categories"). */
+const REFUSAL_CATEGORIES = new Set(["cyber", "bio", "cryptanalysis", "frontier_llm", "reasoning_extraction", "general_harms"]);
+
 /**
- * What a failed end was, typed: `{ type, status, provider, model, seatId }`. Never the provider's text. The type and status are the
+ * The category OpenCode put in its refusal sentence, the only place it is: `response (cyber): …` or `… (cyber)` at the end.
+ * Anything else is null (not known): nothing is guessed.
+ */
+export function refusalCategoryOf(message) {
+  const text = String(message ?? "");
+  const found = /\bresponse \(([a-z_ ]+)\):/i.exec(text) ?? /\(([a-z_ ]+)\)\s*\.?\s*$/i.exec(text);
+  const category = found?.[1].trim().toLowerCase().replaceAll(" ", "_");
+  return REFUSAL_CATEGORIES.has(category) ? category : null;
+}
+
+/**
+ * What a failed end was, typed: `{ type, status, provider, model, seatId }`, and a refusal's `category`. Never the provider's text. The type and status are the
  * session's last turn's, and only when that turn itself failed this attempt (a job ended by the box, `endReason`, has none). A read
  * that fails leaves them null (the cause is then not confirmed) and says so.
  */
@@ -5004,6 +5018,7 @@ async function readFailure(job, endReason, deps) {
       if (!endReason && end?.outcome === "failed") {
         const error = end.error ?? step?.error;
         Object.assign(failure, { type: error?.type ?? null, status: error?.status ?? null });
+        if (failure.type === "provider.content-filter") failure.category = refusalCategoryOf(error?.message ?? step?.error?.message);
       }
     }
   } catch (e) {

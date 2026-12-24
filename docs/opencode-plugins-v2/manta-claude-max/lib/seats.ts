@@ -1,5 +1,7 @@
 // Seat resolution against manta-server: `GET /api/accounts/resolve`, a 30 s
-// cache per conversation (500 entries) and single-flight lookups.
+// cache per session (500 entries) and single-flight lookups. Each answer names its
+// conversation, so dropping one drops them all. A server that names none (older)
+// is cached per conversation as before: a sub-agent shares its parent's entry.
 //
 // A conversation we have never seen is ONE request with the full budget
 // (RESOLVE_BUDGET_MS, 10 s) — never abort-and-retry, which only queues more work
@@ -44,6 +46,10 @@ export interface Resolved {
   moveReason?: string;
   /** Why there is no seat (only sent with `seatId: null`; older servers omit it). */
   reason?: NoSeatReason;
+  /** The conversation this session belongs to (older servers omit it). */
+  conversation?: string;
+  /** The conversation has its own account: no other login may sign its requests. */
+  held?: true;
 }
 
 export type NoSeatReason = "no-seats" | "no-usable-seat";
@@ -51,7 +57,7 @@ export type LimitReason = "limit" | "auth";
 export type SeatLookupFailure = "unreachable" | "timeout" | "warming";
 export type SeatLookup = { ok: true; result: Resolved } | { ok: false; why: SeatLookupFailure };
 
-/** The conversation key: a sub-agent shares its parent's seat. */
+/** The key an older server's answers are cached under: a sub-agent shares its parent's seat. */
 export const rootKey = (provider: Provider, ids: { sessionID: string; parentSessionID: string | null }): string =>
   `${provider}|${ids.parentSessionID ?? ids.sessionID}`;
 
@@ -62,7 +68,14 @@ export function parseResolved(json: any): Resolved | null {
   const moved = typeof json.moved === "boolean" ? json.moved : undefined;
   const reason = json.reason === "no-seats" || json.reason === "no-usable-seat" ? (json.reason as NoSeatReason) : undefined;
   const moveReason = typeof json.moveReason === "string" && /^[a-z-]{1,24}$/.test(json.moveReason) ? json.moveReason : undefined;
-  const extra = { ...(moved === undefined ? {} : { moved }), ...(reason === undefined ? {} : { reason }), ...(moveReason === undefined ? {} : { moveReason }) };
+  const conversation = typeof json.conversation === "string" && json.conversation.length > 0 && json.conversation.length <= 200 ? json.conversation : undefined;
+  const extra = {
+    ...(moved === undefined ? {} : { moved }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(moveReason === undefined ? {} : { moveReason }),
+    ...(conversation === undefined ? {} : { conversation }),
+    ...(json.held === true ? { held: true as const } : {}),
+  };
   if (json.live === false && typeof json.credentialFile === "string" && json.credentialFile) {
     return { seatId, live: false, credentialFile: json.credentialFile, ...extra };
   }
@@ -117,8 +130,8 @@ export interface SeatResolver {
    * re-place the conversation and answer where it goes now.
    */
   limit(provider: Provider, ids: RequestIds, reason?: LimitReason): Promise<Resolved | null>;
-  /** Drop the cached placement (the next seatFor asks again). */
-  forget(provider: Provider, ids: RequestIds): void;
+  /** Drop the cached placement of the whole conversation (the next seatFor of each of its sessions asks again). */
+  forget(provider: Provider, ids: RequestIds, conversation?: string): void;
   /** Remember a placement we learned from a /limit answer. */
   remember(provider: Provider, ids: RequestIds, result: Resolved): void;
 }
@@ -128,7 +141,13 @@ type Raw = { ok: true; json: unknown } | { ok: false; why: SeatLookupFailure };
 export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
   const now = deps.now ?? (() => Date.now());
   const token = deps.token ?? (() => boxToken());
-  const byConversation = new Map<string, { result: Resolved; at: number }>();
+  const bySession = new Map<string, { result: Resolved; at: number }>();
+  /** Does the server name conversations? null until its first answer. */
+  let named: boolean | null = null;
+  /** Counts forgets: a lookup that was in flight across one is not cached. */
+  let forgotten = 0;
+  const sessionKey = (provider: Provider, ids: RequestIds) => `${provider}|${ids.sessionID}`;
+  const lookupKey = (provider: Provider, ids: RequestIds) => (named === false ? rootKey(provider, ids) : sessionKey(provider, ids));
   const resolving = new Map<string, Promise<SeatLookup>>();
   const refreshing = new Map<string, Promise<Resolved | null>>();
 
@@ -185,8 +204,8 @@ export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
 
   return {
     async seatFor(provider, ids, opts = {}) {
-      const key = rootKey(provider, ids);
-      const cached = byConversation.get(key);
+      const key = lookupKey(provider, ids);
+      const cached = bySession.get(key);
       if (cached && now() - cached.at < RESOLVE_CACHE_MS) return { ok: true, result: cached.result };
       let run = resolving.get(key);
       if (!run) {
@@ -204,11 +223,13 @@ export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
           .finally(() => resolving.delete(key));
         resolving.set(key, run);
       }
+      const since = forgotten;
       const out = await run;
       if (out.ok) {
+        named = out.result.conversation !== undefined;
         // "No usable seat" is a state to re-ask about on the next request, not to cache.
-        if (out.result.reason === "no-usable-seat") byConversation.delete(key);
-        else put(byConversation, key, { result: out.result, at: now() });
+        if (out.result.reason === "no-usable-seat") bySession.delete(lookupKey(provider, ids));
+        else if (since === forgotten) put(bySession, lookupKey(provider, ids), { result: out.result, at: now() });
         return out;
       }
       // FAIL-SAFE: the last answer for this conversation, however old.
@@ -240,12 +261,18 @@ export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
       return call("/api/accounts/limit", { method: "POST", body, timeoutMs: LIMIT_TIMEOUT_MS }).catch(() => null);
     },
 
-    forget(provider, ids) {
-      byConversation.delete(rootKey(provider, ids));
+    forget(provider, ids, conversation) {
+      forgotten++;
+      const key = lookupKey(provider, ids);
+      const of = conversation ?? bySession.get(key)?.result.conversation;
+      bySession.delete(key);
+      if (of === undefined) return;
+      for (const [k, v] of bySession) if (k.startsWith(`${provider}|`) && v.result.conversation === of) bySession.delete(k);
     },
 
     remember(provider, ids, result) {
-      put(byConversation, rootKey(provider, ids), { result, at: now() });
+      named = result.conversation !== undefined;
+      put(bySession, lookupKey(provider, ids), { result, at: now() });
     },
   };
 }

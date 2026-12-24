@@ -261,3 +261,16 @@ test("a chat idle on organisation A comes back on the seat of organisation B tha
   await b.change(() => Object.assign(b.seats, { mode: "manual", activeSeatId: "seat-3" }));
   assert.equal(await b.ask("ses_p"), "seat-3");
 });
+
+test("a task with its own account hands it to its successor and the successor's helpers, though it is a child of the chat", async () => {
+  const b = await onOrgA();
+  b.load(5, 20, 30, 40);
+  await b.ask("ses_chat");
+  assert.deepEqual(await b.seatSvc.chooseForTask("ses_p", { provider: "claude", seatId: "seat-3" }), { ok: true });
+  assert.equal(await b.ask("ses_p", { parent: "ses_chat" }), "seat-3");
+  const succ = await b.handoff("ses_p");
+  b.restart();
+  b.load(5, 20, 100, 40);
+  assert.equal(await b.ask(succ, { parent: "ses_chat" }), "seat-4", "the chosen organisation's other seat, never the chat's");
+  assert.equal(await b.ask("ses_kid", { parent: succ }), "seat-4");
+});

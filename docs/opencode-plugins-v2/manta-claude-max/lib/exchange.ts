@@ -147,6 +147,8 @@ interface Decision {
   moveReason?: string;
   /** No identity and seats exist: refuse rather than send OpenCode's own credential. */
   closed?: FailClosed;
+  /** Codex only: refuse as for Claude, this conversation is held to its own account. */
+  held?: boolean;
   seatsExist: boolean;
 }
 
@@ -245,7 +247,8 @@ export function createExchange(deps: ExchangeDeps) {
     if (!creds) return null; // unreadable / outside the seats dir → live login
     if (expiresSoon(creds.expiresAt, now()) && seat.seatId) {
       const fresh = await resolver.refresh(provider, seat.seatId);
-      if (fresh?.live) return null; // the seat became the live login
+      // the seat became the live login: the caller signs with it (a held conversation's caller can't tell that from a failure)
+      if (fresh?.live) return seat.held ? liveIdentity(provider, seat.seatId) : null;
       if (fresh) {
         credentials.invalidate(file);
         file = fresh.credentialFile ?? file;
@@ -303,6 +306,8 @@ export function createExchange(deps: ExchangeDeps) {
         const id = await seatIdentity(provider, seat);
         if (id) return { identity: id, seatsExist: false };
       }
+      // A conversation held to its own account never falls back to the single login.
+      if (seat?.held && (seat.reason === "no-usable-seat" || !seat.live)) return { identity: null, closed: "no-usable-seat", held: true, seatsExist: true };
       return { identity: await liveIdentity(provider, seat?.seatId ?? null), seatsExist: false };
     }
 
@@ -320,6 +325,7 @@ export function createExchange(deps: ExchangeDeps) {
     if (!answer.live && answer.seatId) {
       const id = await seatIdentity(provider, answer);
       if (id) return { identity: id, seatsExist, ...(moveReason ? { moveReason } : {}) };
+      if (answer.held) return { identity: null, closed: "no-usable-seat", seatsExist: true };
     }
     const live = await liveIdentity(provider, answer.seatId);
     if (live) return { identity: live, seatsExist, ...(moveReason ? { moveReason } : {}) };
@@ -522,7 +528,7 @@ export function createExchange(deps: ExchangeDeps) {
       const identity = decision.identity;
       if (!identity) {
         // The box has seats but none can sign this request: never let OpenCode's own key go out.
-        if (decision.closed && provider === "claude") return refuse(event, req, text, base, decision.closed, cacheTtl);
+        if (decision.closed && (provider === "claude" || decision.held)) return refuse(event, req, text, base, decision.closed, cacheTtl);
         return cacheOnly(cacheTtl); // fail open: send what OpenCode built (cache fix and lifetime aside)
       }
       if (provider === "codex" && !identity.creds) return; // live Codex login: the request stays as OpenCode built it
@@ -614,7 +620,7 @@ export function createExchange(deps: ExchangeDeps) {
       answer = null;
     }
     // whatever the answer, the cached placement is stale
-    resolver.forget(s.provider, s.ids);
+    resolver.forget(s.provider, s.ids, answer?.conversation);
     if (!answer || answer.seatId === s.identity.seatId) return null;
     const identity = await identityFor(s.provider, answer);
     if (!identity) return null;
@@ -845,9 +851,11 @@ export function createExchange(deps: ExchangeDeps) {
         parentSessionID: await parentOf(sessionID),
         model: typeof event.model?.id === "string" && event.model.id ? event.model.id : null,
       };
-      const identity = (await pickDecision("codex", ids)).identity;
-      if (!identity?.creds) return; // the live login (or no answer): OpenCode's headers go out untouched
-      const signed = codexHeaders(new Headers(event.headers), identity.creds);
+      const decision = await pickDecision("codex", ids);
+      const identity = decision.identity;
+      // the live login (or no answer): OpenCode's headers go out untouched. Held to an account that can't serve: they are removed.
+      if (!identity?.creds && !decision.held) return;
+      const signed = identity?.creds ? codexHeaders(new Headers(event.headers), identity.creds) : new Headers();
       const headers: Record<string, string> = {};
       for (const [name, value] of Object.entries(event.headers as Record<string, string>)) {
         if (!MANAGED_WS_HEADERS.includes(name.toLowerCase())) headers[name] = value; // drops other-case duplicates of the three below
@@ -857,6 +865,7 @@ export function createExchange(deps: ExchangeDeps) {
         if (value !== null) headers[name] = value;
       }
       event.headers = headers;
+      if (!identity?.creds) return log("unsigned", { provider: "codex", sessionID, kind: decision.closed, seatsExist: true });
       wsSeat.set(sessionID, identity.seatId ?? "seat");
       if (wsSeat.size > MAX_PARENT_CACHE) wsSeat.delete(wsSeat.keys().next().value as string);
       log("ws_signed", { sessionID, seatId: identity.seatId, tokenSha12: sha12(identity.creds.accessToken), model: ids.model });

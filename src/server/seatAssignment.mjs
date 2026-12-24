@@ -28,8 +28,9 @@
 //   BACK AFTER IDLING. A conversation whose pin idled out keeps its last ORGANISATION,
 //      not its seat: the normal placement over that org's free seats, else over any.
 //   A TASK'S OWN ACCOUNT (failed-tasks spec §7). `chooseForTask` makes a task's session its own conversation (`own`): its helpers
-//     follow it, the chat that started it stays where it is, and it moves only between seats of the chosen ORGANISATION. Manual mode
-//     sets aside a choice the box made (not one the user made). No usable seat of that organisation: the task follows its chat again.
+//     follow it, the chat that started it stays where it is, and it moves only between seats of the chosen ORGANISATION. While that
+//     holds, no other account ever serves it: with no usable seat there the answer is "no usable seat" (the Claude plugin then
+//     sends nothing), marked `held`. Manual mode sets aside a choice the box made (not one the user made).
 //   2. A conversation STAYS on its seat; its sub-agents use the same seat (they
 //      share its cached prefix). Only a seat that no longer exists or can no
 //      longer serve (signed out / no readable credentials) releases it …
@@ -237,7 +238,7 @@ export function normalizeAssignments(raw) {
   }
   for (const [sid, o] of Object.entries(raw?.own ?? {})) {
     if (!isId(sid) || !ACCOUNT_PROVIDERS.includes(o?.provider) || !isId(o.seatId) || !isId(o.org)) continue;
-    out.own[sid] = { provider: o.provider, seatId: o.seatId, org: o.org, at: Number.isFinite(o.at) ? o.at : 0, ...(o.byUser === true ? { byUser: true } : {}) };
+    out.own[sid] = { provider: o.provider, seatId: o.seatId, org: o.org, at: Number.isFinite(o.at) ? o.at : 0, ...(o.byUser === true ? { byUser: true } : {}), ...(Number.isFinite(o.asideAt) ? { asideAt: o.asideAt } : {}) };
   }
   for (const [child, c] of Object.entries(raw?.children ?? {})) {
     if (isId(child) && isId(c?.root)) out.children[child] = { root: c.root, at: Number.isFinite(c.at) ? c.at : 0 };
@@ -296,15 +297,16 @@ export function pruneAssignments(store, nowMs, ttlMs = PIN_IDLE_TTL_MS, { maxPin
     if (keptHome.length !== entries.length) changed = true;
     next.home[provider] = Object.fromEntries(keptHome);
   }
-  const children = Object.entries(store.children);
-  const aliveChildren = children.filter(([, c]) => c.at >= cutoff);
-  const keptChildren = keepNewest(aliveChildren, maxChildren, (c) => c.at);
-  if (keptChildren.length !== children.length) changed = true;
-  next.children = Object.fromEntries(keptChildren);
   const own = Object.entries(store.own);
   const keptOwn = keepNewest(own.filter(([, o]) => o.at >= nowMs - OWN_IDLE_TTL_MS), maxPins, (o) => o.at);
   if (keptOwn.length !== own.length) changed = true;
   next.own = Object.fromEntries(keptOwn);
+  const children = Object.entries(store.children);
+  // (a task's own account is held for its helpers too, so their links live as long as it does)
+  const aliveChildren = children.filter(([, c]) => c.at >= cutoff || next.own[c.root]);
+  const keptChildren = keepNewest(aliveChildren, maxChildren, (c) => c.at);
+  if (keptChildren.length !== children.length) changed = true;
+  next.children = Object.fromEntries(keptChildren);
   return changed ? next : store;
 }
 
@@ -1153,6 +1155,15 @@ export function createSeatAssigner({
 
   function resolveNow(provider, sessionID, parentSessionID, requestModel) {
     const states = statesFor(provider);
+    // A task with its own account is settled first: no shortcut below may answer it with another account.
+    const held = ownRequest(provider, states, sessionID, parentSessionID);
+    if (held) {
+      if (held.seats.length === 0) {
+        attribute(provider, sessionID, held.root, null, requestModel, "none");
+        return { seatId: null, live: true, reason: "no-usable-seat", held: true };
+      }
+      return { ...place(provider, states, sessionID, parentSessionID, { model: requestModel }).result, held: true };
+    }
     // No seats → today's single-credential behaviour.
     if (!states) {
       attribute(provider, sessionID, rootOf(sessionID, parentSessionID), null, requestModel, "none");
@@ -1171,6 +1182,40 @@ export function createSeatAssigner({
     return place(provider, states, sessionID, parentSessionID, { model: requestModel }).result;
   }
 
+  /** The account a conversation is held to right now, with its seats that can serve, or null. `states` null = no seats at all. */
+  function heldTo(provider, states, root) {
+    const choice = ensure().own[root];
+    if (!choice || choice.provider !== provider || !(choice.byUser || states?.mode !== "manual")) return null;
+    return { choice, root, seats: states?.seats.filter((x) => x.usable && seatOrgKey(x) === choice.org) ?? [] };
+  }
+
+  /**
+   * A request of a task with its own account, or of one of its helpers: the choice stays alive and the helper's link is kept,
+   * whatever answers it. Returns `heldTo`. Any other conversation is left alone.
+   */
+  function ownRequest(provider, states, sessionID, parentSessionID) {
+    const s = ensure();
+    const { root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children, own: s.own });
+    const choice = s.own[root];
+    if (!choice) return null;
+    const t = now();
+    if (link) {
+      s.children[link.child] = { root: link.root, at: t };
+      markDirty();
+    } else {
+      for (const id of [sessionID, parentSessionID]) if (id && s.children[id]) s.children[id].at = t;
+      if (choice.at !== t) markTouched();
+    }
+    choice.at = t;
+    const held = heldTo(provider, states, root);
+    // served elsewhere while set aside (manual mode): what ran then proves nothing about the chosen account
+    if (!held && choice.provider === provider) {
+      choice.asideAt = t;
+      markTouched();
+    }
+    return held;
+  }
+
   /**
    * The placement core shared by `resolve` (a request) and `reconsider` (a limit
    * signal), with `states` of a multi-seat provider. Synchronous end to end (see
@@ -1183,27 +1228,16 @@ export function createSeatAssigner({
   function place(provider, states, sessionID, parentSessionID, { onlyMove = false, model: requestModel = null } = {}) {
     const s = ensure();
     const t = now();
-    let { root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children, own: s.own });
-    // The account chosen for this task, and the seats of its organisation that can serve it.
-    let choice = s.own[root] ?? null;
-    let orgSeats = null;
-    const ownTouched = !!choice && choice.at !== t;
-    if (choice) {
-      choice.at = t;
-      if (choice.provider === provider && (choice.byUser || states.mode === "auto")) {
-        orgSeats = states.seats.filter((x) => x.usable && seatOrgKey(x) === choice.org);
-        if (orgSeats.length === 0) {
-          log.warn?.(`[accounts] the account chosen for ${root} can't serve; the task follows its chat again`);
-          ({ root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children }));
-          choice = orgSeats = null;
-        } else delete s.children[root]; // a link left by a time the choice was set aside
-      }
-    }
+    const { root, link } = resolveRoot({ sessionID, parentSessionID, children: s.children, own: s.own });
+    const held = heldTo(provider, states, root);
+    const choice = held?.choice;
+    const orgSeats = held?.seats;
     let existing = s.providers[provider][root] ?? null;
     // A pin idle past its TTL is as good as gone (the prune only runs every so often).
     if (existing && t - existing.lastUsedAt > PIN_IDLE_TTL_MS) existing = null;
     const untouched = { result: { seatId: null, live: true }, decision: null };
-    if (onlyMove && (!existing || states.mode !== "auto")) return untouched;
+    // (held with nowhere to go: the conversation stays as it is, and `resolve` refuses it)
+    if (onlyMove && (!existing || states.mode !== "auto" || orgSeats?.length === 0)) return untouched;
     const model = requestModel ?? existing?.model ?? null;
     // The model RECORDED for the conversation is its root session's own: a
     // sub-agent on another model (a Sonnet helper under an Opus conversation)
@@ -1231,7 +1265,7 @@ export function createSeatAssigner({
     });
     if (onlyMove && decision.reason !== "moved") return untouched;
     let changed = false;
-    let touched = ownTouched;
+    let touched = false;
     if (link) {
       s.children[link.child] = { root: link.root, at: t };
       changed = true;
@@ -1411,6 +1445,11 @@ export function createSeatAssigner({
     const s = ensure();
     const root = s.children[fromSessionId]?.root ?? fromSessionId;
     let noted = false;
+    // A task's own account goes with its work: the successor is its own conversation too, whatever chat it is a child of.
+    if (s.own[root] && !s.own[toSessionId]) {
+      s.own[toSessionId] = { ...s.own[root], at: now() };
+      noted = true;
+    }
     for (const provider of ACCOUNT_PROVIDERS) {
       // A predecessor with no pin: it idled out, or never sent anything since it was itself handed off.
       const from = s.providers[provider][root] ?? s.home[provider][root];
@@ -1466,6 +1505,12 @@ export function createSeatAssigner({
       load: seatLoad(snaps.get(x.seatId), {}) ?? 100,
     }));
     return { mode: states.mode, activeSeatId: states.activeSeatId, seats: seats.sort((a, b) => a.load - b.load) };
+  }
+
+  /** The organisation a session is held to for this provider and has been since `since` (ms), or null. */
+  function chosenOrg(provider, sessionId, since) {
+    const choice = heldTo(provider, statesFor(provider), rootOf(sessionId, null))?.choice;
+    return choice && !(choice.asideAt >= since) ? choice.org : null;
   }
 
   /** A seat was removed: its conversations lose the assignment (the next request
@@ -1606,7 +1651,9 @@ export function createSeatAssigner({
     /** A provider's table is built (the first build after a start is waited for). */
     ready: tableReady,
     assignmentOf,
-    ownsAccount: (sessionId) => !!ensure().own[sessionId],
+    chosenOrg,
+    /** The conversation a session's requests belong to (what /resolve and /limit name). */
+    rootOf,
     noteRefreshOutcome,
     isLiveServed,
     /** Rebuild the seat table now and wait for it (a forced rebuild; the table never does this on a request). */

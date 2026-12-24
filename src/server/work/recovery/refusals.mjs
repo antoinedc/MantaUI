@@ -1,5 +1,6 @@
 // What the box has learnt about refusals (failed-tasks spec §7). Approval belongs to an organisation and can't be looked up, so the
-// box keeps, per organisation and refusal kind, the last refusal and the last time a task refused ELSEWHERE succeeded there.
+// box keeps, per organisation and refusal category, the last refusal and the last time a task refused ELSEWHERE succeeded there,
+// on an account chosen for it. A category that can't be read is never an approval.
 // From that, `remediesFor` says what can be done now with a refused task. Nothing here starts a task or moves one.
 //
 // Read from typed facts only (the task record's `failure`), never from an error's words, and never from a credential.
@@ -21,6 +22,8 @@ export const SQL = Object.freeze({
 });
 
 const isRefused = (job) => job?.status === "failed" && job.failure?.type === REFUSAL_TYPE;
+const UNREADABLE = "unknown";
+const kindOf = (job) => job.failure.category ?? UNREADABLE;
 /** A refusal after the last success there stands. */
 const stands = (row) => row.refused_at != null && (row.passed_at == null || row.refused_at >= row.passed_at);
 const providerOfModel = (job) => String(job.launch?.model?.providerID ?? (job.requestedModel ?? job.model ?? "").split("/")[0]) || null;
@@ -29,7 +32,7 @@ const providerOfModel = (job) => String(job.launch?.model?.providerID ?? (job.re
  * @param {object} deps
  * @param {{ get: Function, all: Function, run: Function }} deps.handle the request store's `trackerHandle()`
  * @param {() => Promise<any[]>} deps.loadJobs the job records; throws when the store can't be read
- * @param {{ ready: Function, accountsFor: Function, assignmentOf: Function, ownsAccount: Function }} deps.seats the seat assigner
+ * @param {{ ready: Function, accountsFor: Function, assignmentOf: Function, chosenOrg: Function }} deps.seats the seat assigner
  * @param {(job: any) => Promise<Array<{ providerID: string, modelID: string }>>} [deps.otherModels] the models that can run the task now, best first
  */
 export function createRefusals({ handle, loadJobs, seats, otherModels = async () => [], now = Date.now, log = console }) {
@@ -58,7 +61,7 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
     if (!view) return; // no subscription account: there is no organisation to remember
     const org = refusingOrg(job, view);
     if (!org) return void log.warn(`[refusals] ${job.id} was refused on a seat that is no longer known; not recorded`);
-    run(SQL.refused, provider, org, job.failure.type, job.finishedAt ?? now());
+    run(SQL.refused, provider, org, kindOf(job), job.finishedAt ?? now());
   }
 
   /** A task that had been refused on another organisation, and has now succeeded on this one. */
@@ -68,16 +71,18 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
     const earlier = workOf(job, jobs)
       .filter((j) => j.id !== job.id && j.createdAt < job.createdAt && (j.status === "done" || isRefused(j)))
       .sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (!isRefused(earlier)) return; // it has succeeded since that refusal: this success says nothing about it
+    // it has succeeded since that refusal (this success says nothing about it), or the refusal's category can't be read
+    if (!isRefused(earlier) || kindOf(earlier) === UNREADABLE) return;
     const provider = adapterForProviderID(earlier.failure.provider);
     const view = await accountsOf(provider);
     const pin = view && seats.assignmentOf(provider, job.childSessionID);
-    // only an account that provably served this run: used during it, not moved during it, and by a model of this provider
-    if (!pin?.org || !(pin.lastUsedAt >= job.startedAt) || pin.movedAt >= job.startedAt) return;
+    // only an account CHOSEN for this run that provably served it: held to it all along, used during it, by a model of this provider
+    const chosen = view && seats.chosenOrg(provider, job.childSessionID, job.startedAt);
+    if (!chosen || pin?.org !== chosen || !(pin.lastUsedAt >= job.startedAt)) return;
     const ran = providerOfModel(job);
-    if (ran ? adapterForProviderID(ran) !== provider : !seats.ownsAccount(job.childSessionID)) return;
+    if (ran && adapterForProviderID(ran) !== provider) return;
     const refusedOn = refusingOrg(earlier, view);
-    if (refusedOn && refusedOn !== pin.org) run(SQL.passed, provider, pin.org, earlier.failure.type, job.finishedAt ?? now());
+    if (refusedOn && refusedOn !== chosen) run(SQL.passed, provider, chosen, kindOf(earlier), job.finishedAt ?? now());
   }
 
   async function jobEnded(job) {
@@ -97,9 +102,10 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
     /**
      * What can be done NOW with a refused task, or null when it wasn't refused.
      * `retry`: the one more try the box may make by itself: an organisation where a refused task has succeeded since its last refusal,
-     * else the account that refused it; in manual mode only the active account, and only when it is one of those.
-     * `options`: for the question, the recommended one first. An organisation that refused this task, or refused this kind since its
-     * last success, is never offered.
+     * else the account that refused it; in manual mode only the active account, and only when it is one of those. None when the
+     * refusal's category can't be read: the box asks.
+     * `options`: for the question, the recommended one first. An organisation that refused this task is never offered. One that
+     * refused this category for another task since its last success is never used by the box, and is listed last before `drop`.
      * @returns {Promise<null | { retry: { provider: string, seatId: string, proven: boolean } | null,
      *   options: Array<{ kind: "account", provider: string, seatId: string, label: string, proven: boolean } | { kind: "model", providerID: string, modelID: string } | { kind: "drop" }> }>}
      */
@@ -110,29 +116,33 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
       const view = await accountsOf(provider);
       let retry = null;
       let accounts = [];
+      let demoted = [];
       if (view) {
-        const rows = new Map(all(SQL.of, provider, task.failure.type).map((r) => [r.organisation, r]));
+        const rows = new Map(all(SQL.of, provider, kindOf(task)).map((r) => [r.organisation, r]));
         const refusedThis = new Set(refusals.filter((j) => adapterForProviderID(j.failure.provider) === provider).map((j) => refusingOrg(j, view)));
         const own = refusingOrg(task, view);
         if (own) refusedThis.add(own);
         const free = view.seats.filter((s) => s.usable && !s.full);
         const proven = (org) => rows.get(org)?.passed_at != null && !stands(rows.get(org));
-        const others = free.filter((s) => !refusedThis.has(s.org) && !(rows.has(s.org) && stands(rows.get(s.org))));
+        const others = free.filter((s) => !refusedThis.has(s.org));
         // one option per organisation, its least loaded seat; the ones known to work first, the latest success first
         const byOrg = others.filter((s, i) => others.findIndex((o) => o.org === s.org) === i);
         byOrg.sort((a, b) => (proven(b.org) ? rows.get(b.org).passed_at : 0) - (proven(a.org) ? rows.get(a.org).passed_at : 0));
-        accounts = byOrg.map((s) => ({ kind: "account", provider, seatId: s.seatId, label: s.label, proven: proven(s.org) }));
+        const option = (s) => ({ kind: "account", provider, seatId: s.seatId, label: s.label, proven: proven(s.org) });
+        const refusedElsewhere = (s) => rows.has(s.org) && stands(rows.get(s.org));
+        accounts = byOrg.filter((s) => !refusedElsewhere(s)).map(option);
+        demoted = byOrg.filter(refusedElsewhere).map(option);
 
         const same = free.find((s) => s.seatId === task.failure.seatId) ?? free.find((s) => s.org === own);
         const known = accounts.find((a) => a.proven);
         const pick = view.mode === "auto"
           ? (known ?? (same && { seatId: same.seatId }))
           : free.find((s) => s.seatId === view.activeSeatId && (s.org === own || byOrg.some((o) => o.org === s.org && proven(o.org))));
-        if (pick) retry = { provider, seatId: pick.seatId, proven: proven(view.seats.find((s) => s.seatId === pick.seatId).org) };
+        if (pick && kindOf(task) !== UNREADABLE) retry = { provider, seatId: pick.seatId, proven: proven(view.seats.find((s) => s.seatId === pick.seatId).org) };
       }
       const refusedProviders = new Set(refusals.map((j) => j.failure.provider));
       const model = (await otherModels(task)).find((m) => !refusedProviders.has(m.providerID));
-      return { retry, options: [...accounts, ...(model ? [{ kind: "model", providerID: model.providerID, modelID: model.modelID }] : []), { kind: "drop" }] };
+      return { retry, options: [...accounts, ...(model ? [{ kind: "model", providerID: model.providerID, modelID: model.modelID }] : []), ...demoted, { kind: "drop" }] };
     },
   };
 }
