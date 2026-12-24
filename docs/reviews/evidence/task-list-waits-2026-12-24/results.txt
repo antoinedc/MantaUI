@@ -1,0 +1,15 @@
+PROBE | nothing silent | answers (1 running)
+PROBE | opencode: a row's last line | HELD
+PROBE | git: a task's start folder | HELD
+PROBE | git: one new window's folder | HELD
+PROBE | tmux/store: routines and scheduled work | HELD
+PROBE | budget status | HELD
+PROBE | opencode: model list, every plan paused | HELD
+PROBE | git: is an ended branch landed | answers (1 running)
+PROBE | first read | 36 git runs, 36 at once
+PROBE | second read | 0 git runs, 0 at once
+PROBE | git times out | 36 git runs, 36 at once
+PROBE | next read after the timeout | 36 git runs, 36 at once
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
