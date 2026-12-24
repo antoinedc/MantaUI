@@ -1,6 +1,7 @@
 // The work-item tracker's seven tools (spec docs/superpowers/specs/2026-12-07-work-item-tracker.md §7.3). Thin registrars over
 // POST /api/tracker/<op>: the box binds the caller from the live call (this session, message and call ids) and decides what it may do.
 // Required properties come first (a strict-schema provider drops an optional property written before a required one).
+import { FILING_RULE } from "../lib/filingRule.mjs";
 import { call } from "../lib/server.ts";
 import { arr, input, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef, ToolContext } from "../lib/types.ts";
@@ -14,10 +15,10 @@ const send = (op: string, args: Record<string, unknown>, context: ToolContext) =
 export const tools: ToolDef[] = [
   {
     name: "tracker_file",
-    description: "File a piece of work you found but are not doing yourself, so it is not lost: a bug, a gap, a follow-up, a check for later. One item per distinct thing. Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A project's chat, its tasks and its routines file in that project only: a problem found in another project is told to the user in one line, not filed. Only Manta's own conversation can file into any project by its id (project). A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check. You can close items you filed and clear questions you asked (tracker_set); when the work is done, superseded or answered, close or clear them yourself: nothing else will.",
+    description: "File a piece of work you found but are not doing yourself: a bug, a gap, a follow-up, a check for later. " + FILING_RULE + " Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A project's chat, its tasks and its routines file in that project only: a problem found in another project is told to the user in one line, not filed. Only Manta's own conversation can file into any project by its id (project). A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check. You can close items you filed and clear questions you asked (tracker_set); when the work is done, superseded or answered, close or clear them yourself: nothing else will.",
     input: input({
       title: str("What it is, in at most 120 characters."),
-      why: str("Why it matters and for whom, in at most 500 characters."),
+      why: str("Why it matters today and for whom, in at most 500 characters."),
       project: str("The project id; leave out for the project you are working in. Only Manta's own conversation can name another project: an id from agent_projects."),
       parent: str("An item this follows up (its id or #number)."),
       notBefore: str("YYYY-MM-DD: hide it and wake nothing until this date."),

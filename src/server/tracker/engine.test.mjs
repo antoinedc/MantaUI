@@ -10,6 +10,7 @@ import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, HOUR, SORT_DEBOUNCE_MS, UNSO
 /** Longer than any clock the tracker used to hold on: no amount of waiting is a verdict on a reminder. */
 const LONG = 60 * 60_000;
 import { parseSetup } from "./setup.mjs";
+import { FILING_RULE } from "../../../docs/opencode-plugins-v2/manta/lib/filingRule.mjs";
 import { effectivePolicy } from "../autonomy.mjs";
 import { createRepeatGate } from "../work/recovery/repeatGate.mjs";
 
@@ -4939,4 +4940,40 @@ test("itemFacts says what a waiting question needs: state, when it closed, and w
   assert.deepEqual(w.engine.itemFacts({ itemId: id }), { id, number: 1, project: P, state: "dropped", mergedInto: 2, closedAt: w.now });
   assert.equal(w.engine.itemFacts({ itemId: "itm_nope" }), null);
   assert.equal(w.engine.itemFacts({ project: P, number: 99 }), null);
+});
+
+// ---- what is worth an item (the shared filing rule), and merged content ----
+
+test("a handler's brief carries the filing rule", async (t) => {
+  const { w } = await itemBuilding(t);
+  assert.ok(w.launches[0].prompt.includes(FILING_RULE));
+  assert.match(w.launches[0].prompt, /tracker_file/);
+});
+
+test("a handler can add a line to another open item of its project, but suggests nothing else there", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  const other = await idOf(w, "Other");
+  const handler = dutyOf(id, labelId(w, "L3"));
+  await w.engine.suggest(handler, { item: other, note: "also seen on the second screen" });
+  assert.equal(JSON.parse(events(w, other, "suggested")[0].data).note, "also seen on the second screen");
+  await rejects(w.engine.suggest(handler, { item: other, priority: "high", note: "n" }), "NOT_ALLOWED", /another item/);
+  await rejects(w.engine.suggest(handler, { item: other, labels: ["L1"] }), "NOT_ALLOWED", /another item/);
+  await rejects(w.engine.suggest({ ...handler, project: "proj-2" }, { item: other, note: "n" }), "NOT_FOUND");
+});
+
+test("a merged item's title and why stay as a note on the item that survives", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Alpha");
+  const b = (await w.engine.file(you, { title: "Beta", why: "it happened twice today" })).item.id;
+  await w.engine.set(you, { item: b, mergeInto: a });
+  const notes = events(w, a, "commented").map((e) => JSON.parse(e.data).text);
+  assert.deepEqual(notes, ["Merged in #2: Beta. it happened twice today"]);
+});
+
+test("a merge and a choice on its target in the same batch both apply, in either order", async (t) => {
+  const w = world(t);
+  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  await sortWith(w, [{ item: 2, mergeInto: 1 }, { item: 1, priority: "high" }]);
+  assert.equal(w.engine.item(a).priority, "high");
+  assert.equal(w.engine.item(b).mergedInto, 1);
 });

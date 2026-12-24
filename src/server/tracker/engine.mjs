@@ -18,6 +18,7 @@ import { capTitle, whyWithFullTitle } from "./titleCap.mjs";
 import { raiseContext } from "../work/contextText.mjs";
 import { holdKey, settleItemHolds } from "../work/contextKeys.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
+import { FILING_RULE } from "../../../docs/opencode-plugins-v2/manta/lib/filingRule.mjs";
 
 /** The ids of the tasks that are live in the job store's records: running, or queued for a slot. A task a chat handed an item to counts from the moment it is queued. */
 export const liveJobIds = (records) => new Set((records ?? []).filter((j) => j?.status === "running" || j?.status === "queued").map((j) => j.id));
@@ -865,7 +866,10 @@ export function createTrackerEngine({
   async function suggest(caller, input = {}) {
     need(caller, "suggest");
     return transact(() => {
-      const i = find(caller, input.item, { input });
+      // a handler changes its own item only, but may add a line to another item of its project (the filing rule asks for that before a new item)
+      const lineOnly = caller.kind === "duty" && !input.labels?.length && input.priority == null;
+      const i = find(caller, input.item, { input, mutate: !lineOnly });
+      if (lineOnly) keepInScope(caller, i.project_slug, "changed");
       suggestTx(actorOf(caller), i, input);
       return { ok: true, item: view(itemRow(i.id)) };
     });
@@ -1074,6 +1078,7 @@ export function createTrackerEngine({
         closeWaiting(target.id);
         event(target.id, "merged", actor, { into: into.number });
         event(target.id, "state-set", actor, { state: "dropped", reason: `merged into #${into.number}` });
+        commentTx(actor, into.id, oneLine(`Merged in #${target.number}: ${target.title}. ${target.why}`, 1000)); // what it said stays where the work is
       } else if (nextState != null && nextState !== target.state_category) {
         const state = nextState;
         if (input.state !== "open") lapsed = lapseUserHold(itemRow(target.id), `the item is ${state}`);
@@ -1203,7 +1208,7 @@ export function createTrackerEngine({
         : `The user answered a question on this item (${day(a.at)}): “${oneLine(a.question, 300)}” → “${oneLine(a.answer ?? a.choice, 1000)}”.`)),
       "",
       `When you are done, call tracker_label with item "${i.id}", a note saying what you did and found, and next: ${allowed.length ? `one of ${allowed.map((n) => JSON.stringify(n)).join(", ")}` : "left out, since nothing is listed to follow"}. Commit code you change.`,
-      "File anything else you find with tracker_file; do not do it yourself.",
+      `Anything else you find is not part of this task: don't build it. It may be worth an item (tracker_file). ${FILING_RULE}`,
     ].join("\n");
   }
 
@@ -1917,7 +1922,8 @@ export function createTrackerEngine({
     reportBadEntries("sort", project, parsed);
     const byNumber = new Map(items.map((i) => [i.number, i]));
     const outcome = new Map(); // item id → "applied" | "left" (nothing the sorter may do settles its hold) | "stale" | "invalid"
-    for (const c of parsed.choices) {
+    // merges last: the line a merge leaves on its target is a new event, which would turn a choice about that target stale
+    for (const c of [...parsed.choices].sort((a, b) => (a.mergeInto !== undefined) - (b.mergeInto !== undefined))) {
       const item = byNumber.get(c.item);
       if (!item) continue;
       try { outcome.set(item.id, (await applySortChoice(sorterCaller(slug), item, c, labels, owners, seats)) === false ? "left" : "applied"); } catch (e) {

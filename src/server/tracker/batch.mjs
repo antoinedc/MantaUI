@@ -2,6 +2,7 @@
 // validates and applies with the sorter's or chaser's rights. Pure: prompts are built here, the model call is injected into the engine.
 import Ajv from "ajv";
 import { ACTION_KINDS, KIND_LABELS, SERVER_KINDS, decide } from "../autonomy.mjs";
+import { WORTH_AN_ITEM } from "../../../docs/opencode-plugins-v2/manta/lib/filingRule.mjs";
 
 export const PRIORITIES = Object.freeze(["urgent", "high", "normal", "low"]);
 export const ASK_REASONS = Object.freeze(["scope", "priority", "user-visible", "no-handler", "label-repeat", "no-next-label", "stuck", "no-project", "duty-conflict"]);
@@ -195,7 +196,10 @@ export function buildSortPrompt({ instructions, labels, owners, items, limits = 
     ...(items.some((i) => i.noStep) ? ["An item with \"noStep\": true was filed for a task that is already under way, and nobody asked for more work on it: give it no labels."] : []),
     ...(limits ? ["", limits] : []),
     "",
-    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), close (the work is finished, for example a note says it shipped; with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
+    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item: the same work, one this is a small part of, or one about the same place), drop (with a one-line reason), close (the work is finished, for example a note says it shipped; with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
+    "",
+    `The test for keeping an item. ${WORTH_AN_ITEM} For one that fails it, drop is the normal answer.`,
+    'Never drop on your own an item filedBy "user", or a security, privacy, money or data-loss problem reachable today. Never drop one for failing the test when it has labels or "noStep": true (its work is under way). When the item does not say enough to tell, give it priority low and no labels.',
     ASK_RULE,
     "",
     "Items:",
