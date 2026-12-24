@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The project's Sessions tab (UI build plan P5: A5.1, A5.4, row 12; E1): three groups, the project's own conversation first and marked "Main"; agent sessions with the running ones first and
-// breathing, the finished folded under "N finished since …"; terminals; New chat and New terminal through today's paths; and no control without its action.
+// breathing, the finished folded under "N finished since …"; no terminals (spec 2026-12-23); New chat through today's path; and no control without its action.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -18,7 +18,7 @@ import { SessionsTab, type SessionsActions } from "./SessionsTab";
 describe("the Sessions tab", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  const actions = (): SessionsActions & { [k: string]: ReturnType<typeof vi.fn> } => ({ openMain: vi.fn(), openChat: vi.fn(), openAgent: vi.fn(), openTerminal: vi.fn(), back: vi.fn() });
+  const actions = (): SessionsActions & { [k: string]: ReturnType<typeof vi.fn> } => ({ openMain: vi.fn(), openChat: vi.fn(), openAgent: vi.fn(), back: vi.fn() });
   let acts = actions();
 
   beforeEach(() => {
@@ -50,12 +50,11 @@ describe("the Sessions tab", () => {
   describe("A5.1 grouping", () => {
     const tasks = () => readOf(fleet([runTask(), runTask({ jobId: "job_202", key: "job_202", item: { number: 202, title: "Merge round" } })], [endedTask()]));
 
-    it("Conversations, Agent sessions and Terminals, in that order, with the project's own conversation first and marked Main", async () => {
+    it("Conversations then Agent sessions, no Terminals group although the workspace has a terminal window, with the project's own conversation first and marked Main", async () => {
       await open(tasks());
       expect(groups()).toEqual([
         ["Conversations", ["Envie", "Reader debugging"]],
         ["Agent sessions", ["Send duplicate-merge numbers to PostHog", "Merge round", "Words split across lines in PDFs"]],
-        ["Terminals", ["zsh"]],
       ]);
       expect(qa('[data-testid="wm-session-row"] .wm-tag').map((t) => t.textContent)).toEqual(["Main"]);
       expect(qa("section")[0].querySelector('[data-testid="wm-session-row"]')!.textContent).toContain("project conversation with Manta");
@@ -91,8 +90,8 @@ describe("the Sessions tab", () => {
       expect(qa("summary")[0].textContent).toMatch(/^1 finished since /);
     });
 
-    it("a group with nothing in it is not drawn: no agent sessions, no terminals", async () => {
-      await open(readOf(fleet([])), {}, [], workspace({ windows: workspace().windows.slice(0, 2) }));
+    it("a group with nothing in it is not drawn: no agent sessions", async () => {
+      await open(readOf(fleet([])));
       expect(groups().map((g) => g[0])).toEqual(["Conversations"]);
     });
 
@@ -124,7 +123,7 @@ describe("the Sessions tab", () => {
   });
 
   describe("what a row opens", () => {
-    it("Main opens the project's conversation, a chat opens by its session, an agent session by its key, a terminal by its window", async () => {
+    it("Main opens the project's conversation, a chat opens by its session, an agent session by its key", async () => {
       await open(readOf(fleet([runTask()], [endedTask()])));
       const row = (n: string) => qa('[data-testid="wm-session-row"]').find((r) => r.getAttribute("data-name") === n);
       await press(row("Envie"));
@@ -133,12 +132,10 @@ describe("the Sessions tab", () => {
       expect(acts.openChat).toHaveBeenCalledWith("ses_reader");
       await press(row("Send duplicate-merge numbers to PostHog"));
       expect(acts.openAgent).toHaveBeenCalledWith("job_210");
-      await press(row("zsh"));
-      expect(acts.openTerminal).toHaveBeenCalledWith("envie", 2);
     });
   });
 
-  describe("A5.4 New chat and New terminal", () => {
+  describe("A5.4 New chat", () => {
     it("New chat is the sidebar's '+': a new-session draft in the project's workspace", async () => {
       await open(readOf(fleet([])));
       expect(useStore.getState().drafts).toHaveLength(0);
@@ -149,32 +146,9 @@ describe("the Sessions tab", () => {
       expect(useStore.getState().activeDraftId).toBe(drafts[0].id);
     });
 
-    it("New terminal asks the box for a plain terminal window in the workspace's folder, then opens it", async () => {
-      await open(readOf(fleet([])), { tmuxNewWindow: () => Promise.resolve({ sessionId: null, windowIndex: 3, projects: [] }) });
-      await press(button("New terminal"));
-      await h!.flush();
-      expect(api.calls.tmuxNewWindow).toEqual([[{ sessionName: "envie", windowName: "Terminal", cwd: "/home/dev/projects/envie", chatMode: false }]]);
-      expect(acts.openTerminal).toHaveBeenCalledWith("envie", 3);
-    });
-
-    it("a terminal the box refuses says why, opens nothing, and the button comes back", async () => {
-      await open(readOf(fleet([])), { tmuxNewWindow: () => Promise.reject(new Error("tmux isn’t running")) });
-      await press(button("New terminal"));
-      await h!.flush();
-      expect(q('[role="alert"]')!.textContent).toBe("Couldn’t open a terminal: tmux isn’t running.");
-      expect(acts.openTerminal).not.toHaveBeenCalled();
-      expect(button("New terminal")!.hasAttribute("disabled")).toBe(false);
-    });
-
-    it("a second press while the first is out makes no second window", async () => {
-      let done: (v: unknown) => void = () => {};
-      await open(readOf(fleet([])), { tmuxNewWindow: () => new Promise((r) => (done = r)) });
-      await press(button("New terminal"));
-      await press(button("Opening…"));
-      expect(api.calls.tmuxNewWindow).toHaveLength(1);
-      await act(async () => done({ sessionId: null, windowIndex: 4, projects: [] }));
-      await h!.flush();
-      expect(acts.openTerminal).toHaveBeenCalledTimes(1);
+    it("there is no New terminal button", async () => {
+      await open(readOf(fleet([])));
+      expect(button("New terminal")).toBeUndefined();
     });
   });
 
@@ -187,16 +161,15 @@ describe("the Sessions tab", () => {
       expect(tasks.reload).toHaveBeenCalledTimes(1);
     });
 
-    it("a project whose conversation the box can't name says so, and has no New chat or New terminal", async () => {
+    it("a project whose conversation the box can't name says so, and has no New chat", async () => {
       await open(readOf(fleet([])), { agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn’t be found")) });
       expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load Envie’s sessions.");
       expect(button("New chat")).toBeUndefined();
-      expect(button("New terminal")).toBeUndefined();
     });
 
     it("an older box with no agents:tasks has no agent sessions and the rest still works", async () => {
       await open(readOf(null, { unsupported: true }));
-      expect(groups().map((g) => g[0])).toEqual(["Conversations", "Terminals"]);
+      expect(groups().map((g) => g[0])).toEqual(["Conversations"]);
     });
   });
 
@@ -223,16 +196,12 @@ describe("the Sessions tab", () => {
     const closePreview = { title: "Close Reader debugging?", body: "Its chat ends.", confirmLabel: "Close chat", runningCount: 0, worktrees: [] };
     const tasks = () => readOf(fleet([]));
 
-    it("a chat has Rename, Pin and Close chat; a terminal has Rename, Pin and Close terminal; the project's own conversation has no menu", async () => {
+    it("a chat has Rename, Pin and Close chat; the project's own conversation has no menu", async () => {
       await open(tasks());
       rightClick(row("Reader debugging"));
       expect(menu()!.getAttribute("aria-label")).toBe("Reader debugging actions");
       expect(items()).toEqual(["Rename", "Pin", "Close chat"]);
       await press(q('[role="menuitem"]')); // (Rename opens its dialog; the menu is gone)
-      expect(menu()).toBeNull();
-      rightClick(row("zsh"));
-      expect(items()).toEqual(["Rename", "Pin", "Close terminal"]);
-      await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
       expect(menu()).toBeNull();
       rightClick(row("Envie"));
       expect(menu()).toBeNull();
@@ -297,13 +266,6 @@ describe("the Sessions tab", () => {
       expect(items()).toEqual(["Rename", "Unpin", "Close chat"]);
     });
 
-    it("a pinned terminal is listed before the others of its group", async () => {
-      const two = workspace({ windows: [...workspace().windows, { index: 3, name: "logs", active: false, paneCurrentPath: "/x", opencodeSessionId: null }] });
-      act(() => void useStore.setState({ pinnedWindows: ["envie/3"] }));
-      await open(tasks(), {}, [], two);
-      expect(groups().find((g) => g[0] === "Terminals")![1]).toEqual(["logs", "zsh"]);
-    });
-
     it("Close chat: the box words the confirm, nothing is closed until it is confirmed, then that window is closed and the list read again", async () => {
       const refresh = vi.fn(() => Promise.resolve());
       await open(tasks(), { ...CAPS("sessions-close-1"), sessionsClosePreview: () => Promise.resolve(closePreview), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [], notice: "Closed." }) });
@@ -322,8 +284,8 @@ describe("the Sessions tab", () => {
 
     it("Cancel on the confirm closes nothing", async () => {
       await open(tasks(), { ...CAPS("sessions-close-1"), sessionsClosePreview: () => Promise.resolve(closePreview), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [], notice: null }) });
-      rightClick(row("zsh"));
-      await choose("Close terminal");
+      rightClick(row("Reader debugging"));
+      await choose("Close chat");
       await h!.flush();
       await press(dialogButton("Cancel"));
       expect(api.calls.sessionsClose ?? []).toHaveLength(0);

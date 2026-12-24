@@ -552,8 +552,6 @@ export function sessionHeaderElement(
       onClear={() => {}}
       onDelete={() => {}}
       breadcrumb={null}
-      mode="chat"
-      onModeChange={() => {}}
       {...overrides}
     />
   );

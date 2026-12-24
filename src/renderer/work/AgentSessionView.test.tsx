@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// An agent's session, read-only (UI build plan P5: A5.2, A5.3, row 13): Manta's brief, then the steps; Task #n, Terminal and Stop in its bar; ONE input, "Tell Manta about #n…", which sends to the
+// An agent's session, read-only (UI build plan P5: A5.2, A5.3, row 13): Manta's brief, then the steps; Task #n and Stop in its bar; ONE input, "Tell Manta about #n…", which sends to the
 // PROJECT's conversation (never to the agent's session) with the task's number in the text, by the same rules as the Overview's box; Stop opens today's stop dialog.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -19,7 +19,6 @@ import { turn, user } from "./stepsFixtures";
 import { closeWorkItem } from "./taskPanelStore";
 import { WorkTaskPanel } from "./TaskPanel";
 import { itemData } from "./projectFixtures";
-import { rememberWorkspace, resetWorkspaces } from "./sessionsWorkspace";
 import { domOf } from "./conversationTestSupport";
 
 beforeAll(installDialogShim);
@@ -30,7 +29,6 @@ describe("an agent session view", () => {
   let h: Harness | null = null;
   let api: MockApi;
   let onBack: Mock<() => void>;
-  let onOpenTerminal: Mock<(tmuxSession: string, windowIndex: number) => void>;
   type Frame = { sub: string; sessionId: string; payload: object };
   let streams: Array<(ev: Frame) => void>;
   const frame = (f: Frame) => streams.forEach((cb) => cb(f));
@@ -39,12 +37,8 @@ describe("an agent session view", () => {
     resetStore();
     resetPackageAgentsForTest();
     onBack = vi.fn<() => void>();
-    onOpenTerminal = vi.fn<(tmuxSession: string, windowIndex: number) => void>();
     streams = [];
     useStore.setState({ liveRunning: {} });
-    // the Sessions tab resolved Envie's workspace before a session was opened from it
-    resetWorkspaces();
-    rememberWorkspace("envie", { tmuxSession: "envie", mainIndex: 0 });
   });
   afterEach(() => {
     h?.unmount();
@@ -77,7 +71,7 @@ describe("an agent session view", () => {
     });
     h = mount(
       <>
-        <AgentSessionView slug="envie" name="Envie" sessionKey={key} tasks={tasks} fromRun={fromRun} onBack={onBack} onOpenTerminal={onOpenTerminal} />
+        <AgentSessionView slug="envie" name="Envie" sessionKey={key} tasks={tasks} fromRun={fromRun} onBack={onBack} />
         <WorkTaskPanel onShowWhere={vi.fn() as never} />
       </>,
     );
@@ -187,10 +181,10 @@ describe("an agent session view", () => {
     });
   });
 
-  describe("the bar: Task #n, Terminal, Stop", () => {
-    it("a running task's bar has all three, in that order", async () => {
+  describe("the bar: Task #n, Stop (no Terminal, although the workspace has a terminal window)", () => {
+    it("a running task's bar has both, in that order", async () => {
       await open();
-      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal", "Stop"]);
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Stop"]);
     });
 
     it("Task #n opens the task panel on that task", async () => {
@@ -202,36 +196,25 @@ describe("an agent session view", () => {
       expect(document.querySelector('dialog[data-testid="wm-task-panel"]')!.hasAttribute("open")).toBe(true);
     });
 
-    it("Terminal opens the project's terminal; the project's name goes back to the Sessions tab", async () => {
+    it("the project's name goes back to the Sessions tab", async () => {
       await open();
-      await press(barButton("Terminal"));
-      expect(onOpenTerminal).toHaveBeenCalledWith("envie", 2);
       await press(barButton("Envie · Sessions"));
       expect(onBack).toHaveBeenCalledTimes(1);
     });
 
     it("E1: no task number, no Task #n", async () => {
       await open(readOf(fleet([runTask({ item: undefined })])));
-      expect(barButtons()).toEqual(["Envie · Sessions", "Terminal", "Stop"]);
-    });
-
-    it("E1: no terminal window in the workspace, no Terminal", async () => {
-      act(() => void useStore.setState({ projects: [workspace({ windows: workspace().windows.slice(0, 2) })] as never, refresh: (() => Promise.resolve()) as never }));
-      ({ api } = installMockApi({ opencodeMessages: () => Promise.resolve(TRANSCRIPT()), agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }), agentsList: () => Promise.resolve([]), workItem: () => Promise.resolve(itemData()) }));
-      h = mount(<AgentSessionView slug="envie" name="Envie" sessionKey="job_210" tasks={readOf(fleet([runTask()]))} onBack={onBack} onOpenTerminal={onOpenTerminal} />);
-      await h.flush();
-      await h.flush();
-      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Stop"]);
+      expect(barButtons()).toEqual(["Envie · Sessions", "Stop"]);
     });
 
     it("E1: a transport with no stop call has no Stop", async () => {
       await open(readOf(fleet([runTask()])), {}, ["delegateStop"]);
-      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal"]);
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210"]);
     });
 
     it("a finished session has no Stop, and says how it ended", async () => {
       await open(readOf(fleet([], [endedTask()])), {}, [], "job_205");
-      expect(barButtons()).toEqual(["Envie · Sessions", "Task #205", "Terminal"]);
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #205"]);
       expect(q(".wm-sesshead")!.textContent).toMatch(/Done · dev with .* ended at /);
     });
   });
@@ -241,7 +224,7 @@ describe("an agent session view", () => {
 
     it("a paused task's bar has Resume beside Stop; a running one has no Resume", async () => {
       await open(paused(), { delegateResume: () => Promise.resolve({ ok: true }) });
-      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Terminal", "Resume", "Stop"]);
+      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Resume", "Stop"]);
       h!.unmount();
       await open(readOf(fleet([runTask()])), { delegateResume: () => Promise.resolve({ ok: true }) });
       expect(barButtons()).not.toContain("Resume");
@@ -265,23 +248,6 @@ describe("an agent session view", () => {
     it("a transport with no resume call has no Resume", async () => {
       await open(paused(), {}, ["delegateResume"]);
       expect(barButtons()).not.toContain("Resume");
-    });
-  });
-
-  describe("the workspace comes from the Sessions tab", () => {
-    it("the view asks the box which workspace is the project's for nothing: the terminal button comes from what the tab resolved", async () => {
-      await open();
-      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
-      await press(barButton("Terminal"));
-      expect(onOpenTerminal).toHaveBeenCalledWith("envie", 2);
-      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
-    });
-
-    it("with nothing resolved there is no Terminal button, and still no call of its own", async () => {
-      resetWorkspaces();
-      await open();
-      expect(barButtons()).toEqual(["Envie · Sessions", "Task #210", "Stop"]);
-      expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0);
     });
   });
 
