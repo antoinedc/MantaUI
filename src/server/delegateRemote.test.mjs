@@ -1179,6 +1179,37 @@ test("a queued task pinned to a code version keeps the pin when its machine refu
   assert.deepEqual(bases, [PIN]);
 });
 
+const composed = { taskBrief: "Fix the parser", prompt: "Fix the parser\n\n---\nYour brief for this project:\nThe key is in ~/.keys/x" };
+
+test("a handed-off task's record keeps the brief apart from what was put around it, from launch and from the queue", async () => {
+  const direct = world();
+  const job = await start(direct, composed);
+  assert.equal(job.plainBrief, "Fix the parser");
+  // `request` of the lead's handoff is the title; the user's own @mention says its brief as `plainBrief`
+  assert.equal((await start(world(), { plainBrief: "@dev fix it", prompt: "@dev fix it\n\n---\nnotes" })).plainBrief, "@dev fix it");
+
+  const remote = placedRemote({ max: 0 });
+  const asked = [];
+  remote.room = async (j) => (asked.push(j.plainBrief), "no");
+  const w = fullBox(remote);
+  const queued = (await ask(w, composed)).job;
+  assert.equal(w.job(queued.id).plainBrief, "Fix the parser");
+  await w.engine.startQueued();
+  assert.deepEqual([...new Set(asked)], ["Fix the parser"]);
+  await freeSlot(w);
+  assert.equal(w.job(queued.id).status, "running");
+  assert.equal(w.job(queued.id).plainBrief, "Fix the parser");
+});
+
+test("a follow-up round doesn't carry the first round's brief", async () => {
+  const w = world();
+  const job = await start(w, composed);
+  await report(w, job);
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.job(res.job.id).plainBrief, undefined);
+});
+
 // The `Result:` line (spec 2026-12-23-iphone-app.md C1) is taken at run end, redacted, and handed to the run table with the record.
 async function endedRecord(w, run) {
   const ends = [];

@@ -155,3 +155,27 @@ test("a recorded old snapshot whose name isn't this box's is left alone", async 
   await w.s.started("proj", second.id);
   assert.ok(w.f.snapshots.has(first.id));
 });
+
+test("the root step: adding or changing it rebuilds the image, the same one doesn't", async () => {
+  const w = world();
+  const plain = await w.ensure();
+  w.settings.projects.proj.system = "apt-get install -y jq";
+  const added = await w.ensure();
+  assert.notEqual(added.id, plain.id);
+  w.settings.projects.proj.system = "apt-get install -y jq";
+  assert.equal((await w.ensure()).id, added.id);
+  w.settings.projects.proj.system = "apt-get install -y jq ripgrep";
+  assert.notEqual((await w.ensure()).id, added.id);
+});
+
+test("system.sh is uploaded exactly as written, and only when the recipe has one", async () => {
+  const w = world();
+  const uploads = [];
+  w.f.hooks.exec = (id) => void (uploads[w.creates().length - 1] = w.f.vms.get(id).files);
+  await w.ensure();
+  assert.equal(uploads[0]["/root/manta-in/system.sh"], undefined);
+  const system = "set -u\necho 'a & $b' >>/etc/manta-worker.env\n";
+  w.settings.projects.proj.system = system;
+  await w.ensure();
+  assert.equal(uploads[1]["/root/manta-in/system.sh"].toString(), system);
+});

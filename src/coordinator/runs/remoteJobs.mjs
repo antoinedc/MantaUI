@@ -1,6 +1,6 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
-import { placeRun } from "./placement.mjs";
+import { boxOnlyPath, placeRun } from "./placement.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
 const MACHINE_HOME = "/home/manta-worker";
@@ -39,10 +39,13 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * null, home (this box's), projectOf(directory) → slug, author(directory) → { name, email }, git(directory, args) → stdout,
  * loginFor(job, model) → { token }, onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
- * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null.
+ * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
+ * realpath(path) → where it really is, or null (only for tests; the disk by default).
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, launchMs = LAUNCH_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
+  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it. */
+  const boxOnly = (job) => boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath });
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
 
   /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
@@ -273,7 +276,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
       const asTask = { ...job, launch: { model: { providerID: "anthropic" } }, continues: null };
-      const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true });
+      const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
       // the link's calls have no time limit of their own, and a launch waits for this answer
       let timer;
@@ -294,7 +297,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
           link.capacity(),
           commitHere(directory, baseCommit),
         ]);
-        const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists });
+        const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
         if (placed.on !== "machine") return { accepted: false, why: placed.why };
         return submit(job, slug, { model, agent, permission, baseSha: baseCommit, text: prompt }, late);
       });

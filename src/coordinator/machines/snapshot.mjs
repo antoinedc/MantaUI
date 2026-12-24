@@ -45,7 +45,7 @@ export function createSnapshots({ client, state, box, releaseRoot, settings, pre
     if (!fullRef.startsWith("refs/")) throw new Error(`${ref} is not a branch of ${repoDir}`);
     const root = releaseRoot();
     const assets = ["provision.sh", "manta-worker.service"].map((n) => readFileSync(new URL(n, ASSETS)));
-    const key = hash(JSON.stringify({ release: await releaseId(root), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
+    const key = hash(JSON.stringify({ release: await releaseId(root), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
     return { recipe, size, fullRef, root, assets, key, repoDir };
   }
 
@@ -54,7 +54,7 @@ export function createSnapshots({ client, state, box, releaseRoot, settings, pre
     try {
       await out(repoDir, "bundle", "create", "-q", join(dir, "project.bundle"), fullRef);
       await promisify(execFile)("tar", ["-czf", join(dir, "release.tgz"), "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
-      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), "project.bundle": await readFile(join(dir, "project.bundle")), "release.tgz": await readFile(join(dir, "release.tgz")) };
+      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "project.bundle": await readFile(join(dir, "project.bundle")), "release.tgz": await readFile(join(dir, "release.tgz")) };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -2549,6 +2549,7 @@ export function createAgentsEngine({
       name: requestTitle(text, slug),
       agentName: agent.meta.name,
       request: text,
+      plainBrief: text,
       // the capability stamp (§4.2): only an Architect launched here carries one; a user's mention is never a build hand-off
       ...(architect ? { architect: { mode: "unknown" } } : {}),
       ...seatStamp(seated),

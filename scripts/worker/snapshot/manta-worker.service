@@ -19,6 +19,8 @@ Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 Environment=GIT_TERMINAL_PROMPT=0
 Environment=COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# the variables the project's root step wrote when the image was built
+EnvironmentFile=-/etc/manta-worker.env
 NoNewPrivileges=true
 Restart=always
 # 3 = "worker not built into this release"
