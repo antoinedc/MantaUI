@@ -5,8 +5,10 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
 import { startCoordinator } from "./client.mjs";
+import { coordinatorProcess } from "./process.fixture.mjs";
 import { createLinkServer } from "./serve.mjs";
 import { machine, sleep, startStack, until } from "./load.mjs";
 
@@ -139,6 +141,20 @@ test("a login is answered ok only when something applied it", async (t) => {
   applied = false;
   assert.equal(await post(), 404);
   assert.deepEqual(got[0], { key: "j:1", token: "tok" });
+});
+
+test("a text with the Unicode line and paragraph separators reaches the server whole", { timeout: 30_000 }, async (t) => {
+  const got = [];
+  let connected = false;
+  const { coordinator } = coordinatorProcess(t, { plugin: fileURLToPath(new URL("./testPlugin.fixture.mjs", import.meta.url)), handlers: { connected: () => (connected = true), conv: (e) => got.push(e.text) } });
+  await coordinator.ready();
+  await until(() => connected);
+  const { port, headers } = coordinator.engine();
+  const say = "one\u2028two\u2029three";
+  const res = await fetch(`http://127.0.0.1:${port}/engine/say`, { method: "POST", headers, body: JSON.stringify({ say }) });
+  assert.equal(await res.json(), true);
+  await until(() => got.length > 0, 5000);
+  assert.deepEqual(got, [say]);
 });
 
 test("off: importing the link starts no process and writes nothing", async (t) => {
