@@ -7,18 +7,19 @@ import { createFreestyleClient } from "./client.mjs";
 
 // built from pieces: written whole it looks like a real key to the secret scan
 const KEY = ["MARKER", "fs", "api", "key", "1234"].join("-");
-function setup(api = {}) {
+function setup(api = {}, options = {}) {
   const keyFile = join(mkdtempSync(join(tmpdir(), "d-client-")), "key");
   writeFileSync(keyFile, `${KEY}\n`);
   const made = [];
   class Freestyle {
     constructor(o) {
       made.push(o.apiKey);
+      assert.equal(typeof o.fetch, "function", "the SDK's shared HTTP/2 connection is not used");
       this.vms = { get: api.get, delete: api.delete, list: api.list, create: api.create, ref: () => api.vm, snapshots: api.snapshots };
       this.tls = { rules: api.rules };
     }
   }
-  return { keyFile, made, client: createFreestyleClient({ keyFile: () => keyFile, load: async () => ({ Freestyle }) }) };
+  return { keyFile, made, client: createFreestyleClient({ keyFile: () => keyFile, load: async () => ({ Freestyle }), ...options }) };
 }
 const apiError = (status, code, message) => Object.assign(new Error(message), { status, code });
 
@@ -88,6 +89,16 @@ test("a dropped connection is tried once more, not twice", async () => {
   const down = setup({ get: async () => { failed++; throw dropped(); } });
   await assert.rejects(down.client.getVm("vm-1"), /getVm failed.*fetch failed/);
   assert.equal(failed, 2);
+});
+
+test("a file write outlasts a short outage, then gives up", async () => {
+  let calls = 0;
+  const vm = { fs: { writeFile: async () => { if (++calls <= 3) throw dropped(); } } };
+  await setup({ vm }, { writeWaitsMs: [0, 1, 1] }).client.writeFile("vm-1", "/a", Buffer.from("x"));
+  assert.equal(calls, 4);
+  calls = -10;
+  await assert.rejects(setup({ vm }, { writeWaitsMs: [0, 1, 1] }).client.writeFile("vm-1", "/a", Buffer.from("x")), /writeFile failed.*fetch failed/);
+  assert.equal(calls, -6);
 });
 
 test("a command or a snapshot whose connection dropped may have run: neither is sent again", async () => {
