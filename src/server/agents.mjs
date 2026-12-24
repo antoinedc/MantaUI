@@ -5741,6 +5741,15 @@ export function createAgentsEngine({
     }
   }
 
+  /** A question of the task that was withdrawn was never answered: it approves nothing, so what was proposed still waits for a click. */
+  function hasUnansweredQuestion(job) {
+    try {
+      return taskQuestions?.hasWithdrawn?.(rootJobOf(job)) === true;
+    } catch {
+      return true;
+    }
+  }
+
   /** Does this record add or change a script file in a skill? Read from the server's own diff on the record, never from the model's words. */
   const changesScripts = (rec) => (Array.isArray(rec?.skillsDiff) ? rec.skillsDiff : []).some((d) => Array.isArray(d?.scripts) && d.scripts.length > 0);
 
@@ -5888,7 +5897,7 @@ export function createAgentsEngine({
     if (level === "never") return { action: "discard", error: AGENT_CHANGE_OFF };
     // 4. the round did not end cleanly (a later round replaced it, it didn't finish, it ended asking a question, or it is gone)
     // (a question of the task still open, being delivered or answered but not yet sent holds everything it proposed: nothing applies under it)
-    if (!job || attempt > origin.attempt || job.status !== "done" || job.endedBlocked === true || hasOpenQuestion(job)) return { action: "pending", reason: "unfinished" };
+    if (!job || attempt > origin.attempt || job.status !== "done" || job.endedBlocked === true || hasOpenQuestion(job) || hasUnansweredQuestion(job)) return { action: "pending", reason: "unfinished" };
     // 5. a build-mode hand-off and a routine round (the monthly refresh, the weekly check-up) release by level; plan mode and an unknown mode wait
     if (rec.mode !== "build" && !isRoutineMode(rec.mode)) return { action: "pending", reason: "plan" };
     // 6. power changes

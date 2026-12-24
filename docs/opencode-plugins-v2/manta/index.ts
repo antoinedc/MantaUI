@@ -12,6 +12,7 @@ import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultFileGuard, FILE_TOOLS, refuseFileTool } from "./lib/fileGuard.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
+import { describeQuestionTool } from "./lib/questionText.ts";
 import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
@@ -82,6 +83,7 @@ export default Plugin.define({
     await ctx.tool.transform((editor: any) => {
       if (!webGuardRegistered) for (const name of WEB_TOOLS) editor.update(name, refuseWebTool);
       if (!fileGuardRegistered) for (const name of FILE_TOOLS) editor.update(name, refuseFileTool);
+      editor.update("question", describeQuestionTool);
       for (const def of allTools) {
         // The rare tools (tools/codemode.ts) get a SECOND registration, reachable only through `execute` as `tools.manta.<name>`. Which copy
         // a session sees is lib/codemode.ts's call, per request; with the trial off there is no second copy and nothing changes.

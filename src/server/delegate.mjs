@@ -852,7 +852,8 @@ export function normalizeJobRuleset(rules, { allowQuestion = false } = {}) {
   const first = list[0];
   const denyFirst = first?.permission === "*" && first.pattern === "**" && first.action === "deny";
   if (!denyFirst || list.some((r) => r?.permission === "question" && r.pattern === "*" && r.action === "allow")) return list;
-  return [first, { permission: "question", pattern: "*", action: "allow" }, ...list.slice(1)];
+  // (with `question_withdraw`, so the job can take its own card down)
+  return withToolAllows(list, ["question", "question_withdraw"]);
 }
 
 /**
