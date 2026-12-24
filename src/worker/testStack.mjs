@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCoordinatorCore, createJournal, createWorkerCore, decode, encode, memFs, memStore } from "../shared/workerProtocol/index.mjs";
 import { createRunner } from "./runner.mjs";
+import { createGit } from "./git.mjs";
 
 const g = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 
@@ -45,11 +46,12 @@ export function makeGit(root, repos) {
         git.failures--;
         throw new Error("upload failed");
       }
-      g(path, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
-      const headSha = g(path, "rev-parse", "HEAD");
+      g(path, "push", "-q", "origin", `${branch}:refs/heads/${branch}`);
+      const headSha = g(path, "rev-parse", `refs/heads/${branch}`);
       git.deliveries.push(headSha);
-      return { headSha, commits: Number(g(path, "rev-list", "--count", `${baseSha}..HEAD`)), delivered: true };
+      return { headSha, commits: Number(g(path, "rev-list", "--count", `${baseSha}..refs/heads/${branch}`)), delivered: true };
     },
+    stranded: (args) => createGit({ repo: args.path }).stranded(args), // the real one
     head: (branch) => g(repos.origin, "rev-parse", `refs/heads/${branch}`),
   };
   return git;

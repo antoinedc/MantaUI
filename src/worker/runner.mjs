@@ -366,7 +366,8 @@ export function createRunner({
   /** After a finished tool step: what the agent committed leaves the machine now, so losing it costs at most uncommitted edits. */
   async function checkpoint(t) {
     if (!t.path || !t.params.workdir.branch) return;
-    const head = await gitOut(t.path, "rev-parse", "HEAD");
+    // empty when the branch is gone: `deliver` says so
+    const head = await gitOut(t.path, "for-each-ref", "--format=%(objectname)", `refs/heads/${t.params.workdir.branch}`);
     if (head === t.baseSha || head === t.deliveredHead) return;
     const r = await deliver(t);
     if (r.delivered) {
@@ -416,21 +417,24 @@ export function createRunner({
     let headSha = null;
     let commits = 0;
     try {
-      headSha = await gitOut(t.path, "rev-parse", "HEAD");
-      commits = Number(await gitOut(t.path, "rev-list", "--count", `${t.baseSha}..HEAD`));
+      headSha = await gitOut(t.path, "rev-parse", `refs/heads/${branch}`);
+      commits = Number(await gitOut(t.path, "rev-list", "--count", `${t.baseSha}..${headSha}`));
     } catch (e) {
       log(`task ${t.key}: the folder can't be read: ${clean(e)}`);
     }
     return { branch, baseSha: t.baseSha, headSha, delivered: false, commits };
   }
 
-  /** Files that are in no commit (never committed, stashed or cleaned here). null: nobody could look. */
+  /**
+   * What would be lost with the machine: commits on no branch that is delivered, and files in no commit (never committed, stashed
+   * or cleaned here). null: nobody could look.
+   */
   async function uncommittedOf(t) {
     if (!t.path) return { count: 0, paths: [] };
     try {
       const { stdout } = await run("git", ["-C", t.path, "status", "--porcelain", "-z", "--untracked-files=all"], { maxBuffer: 1 << 26 });
       const entries = stdout.split("\0").filter(Boolean);
-      const paths = [];
+      const paths = t.params.workdir.branch ? await git.stranded(deliveryOf(t)) : []; // first: only the first few are named
       for (let i = 0; i < entries.length; i++) {
         paths.push(entries[i].slice(3));
         if (/^[RC]|^.[RC]/.test(entries[i])) i++; // a rename or copy is followed by the name it came from
