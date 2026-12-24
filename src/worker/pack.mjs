@@ -6,6 +6,7 @@ import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export const PACK_FOLDERS = Object.freeze([".config/opencode/", ".agents/", ".manta/agents/"]);
+const AT_ONCE = 8;
 const refused = (path, why) => new Error(`pack file ${JSON.stringify(path)} ${why}`);
 
 function checkPath(path) {
@@ -35,9 +36,17 @@ export async function installPack({ files, home, fetchFile, signal }) {
     checkPath(f.path);
     await checkNoLink(home, f.path);
   }
-  for (const f of files) {
-    signal?.throwIfAborted();
-    const content = await fetchFile(f.sha256, { signal });
+  const waiting = [...files];
+  const failed = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, failed.signal]) : failed.signal;
+  async function installNext() {
+    for (let f = waiting.shift(); f; f = waiting.shift()) {
+      stop.throwIfAborted();
+      await installFile(f);
+    }
+  }
+  async function installFile(f) {
+    const content = await fetchFile(f.sha256, { signal: stop });
     if (content.length !== f.bytes || createHash("sha256").update(content).digest("hex") !== f.sha256) throw refused(f.path, "does not have the hash it was listed with");
     const target = join(home, f.path);
     await mkdir(dirname(target), { recursive: true, mode: 0o700 });
@@ -50,4 +59,11 @@ export async function installPack({ files, home, fetchFile, signal }) {
       await rm(temp, { force: true });
     }
   }
+  let first;
+  const giveUp = (e) => {
+    first ??= e;
+    failed.abort(e);
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, () => installNext().catch(giveUp)));
+  if (first) throw first;
 }

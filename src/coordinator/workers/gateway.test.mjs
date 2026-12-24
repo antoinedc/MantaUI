@@ -4,7 +4,8 @@ import { readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { HTTP } from "../../shared/workerProtocol/index.mjs";
-import { ENROL_TTL_MS } from "./gateway.mjs";
+import { ENROL_TTL_MS, GATEWAY_LIMITS } from "./gateway.mjs";
+import { PACK_LIMITS } from "./packs.mjs";
 import { createRig, until } from "./rig.mjs";
 
 const part = (convId, over = {}) => ({ convId, sessionId: convId.replace("conv-", "ses_"), messageId: "m1", messageSeq: 1, partId: "m1:0", ordinal: 0, rev: 1, final: true, part: { type: "user", text: "hi" }, ...over });
@@ -325,3 +326,7 @@ for (const [kind, body, check] of [
     assert.deepEqual(rig.fatals, []);
   });
 }
+
+test("a machine may fetch the largest pack twice in a minute", () => {
+  assert.ok(GATEWAY_LIMITS.requestsPerMinute >= 2 * PACK_LIMITS.files + 100);
+});
