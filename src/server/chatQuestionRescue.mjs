@@ -8,6 +8,8 @@
 //    already received.
 
 const HOUR = 60 * 60_000;
+/** A failing read of a session's forms repeats for every session on every sweep while opencode is down. */
+const WARN_EVERY_MS = 10 * 60_000;
 /** What opencode says when the USER dismissed the question (its tool call fails the same way as for an abort, with this message). */
 const USER_DISMISSED = /user dismissed/i;
 
@@ -72,6 +74,7 @@ export function createAbortedQuestionKeeper({ keep, now = () => Date.now(), ttlM
 export function createMissedQuestionSweep({ listSessionIds, listForms, isOwned, isCaptured, capture, now = () => Date.now(), graceMs = 60_000, declinedMs = 5 * 60_000, log = console }) {
   const firstSeen = new Map(); // form id → when this sweep first saw it uncaptured
   const declined = new Map(); // form id → when capture last said no
+  let lastWarnAt = -Infinity; // the last "couldn't read the forms" line
   return {
     async run() {
       const t = now();
@@ -84,7 +87,10 @@ export function createMissedQuestionSweep({ listSessionIds, listForms, isOwned, 
           forms = await listForms(sid);
         } catch (e) {
           complete = false; // what this session holds is unknown: nothing about it is forgotten
-          log.warn?.(`[task-questions] the capture sweep couldn't read the forms of ${sid}: ${e?.message ?? e}`);
+          if (now() - lastWarnAt >= WARN_EVERY_MS) {
+            lastWarnAt = now();
+            log.warn?.(`[task-questions] the capture sweep couldn't read the forms of ${sid}: ${e?.message ?? e}`);
+          }
           continue;
         }
         for (const form of forms) {
