@@ -82,6 +82,60 @@ test("off does nothing; on, a task is handed over; a dead service is taken back 
   assert.ok(readdirSync(profile).some((f) => f.startsWith("journal-")), "cleared at the next switch-on, not now");
 });
 
+test("switched off while a task is being handed over: the run is withdrawn, and the next switch-on finds nothing to pick up", { timeout: 90_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-localoff-"));
+  const repo = join(dir, "task");
+  const git = makeTaskRepo(repo);
+  const statuses = [];
+  let local = null;
+  const coordinator = startCoordinator({
+    config: { api: "http://127.0.0.1:9", dbPath: join(dir, "c.sqlite"), accept: { min: "0.0.0", max: "999.0.0" }, desired: { build: "1.0.0", sha256: "a".repeat(64), url: "x" } },
+    handlers: { result: () => {}, run: ({ key, status }) => (statuses.push([key, status]), local?.ran(key, status)) },
+    fetchForge: async () => assert.fail("nothing is fetched"),
+    scanner: { snapshot: () => ({}) },
+    log: () => {},
+  });
+  const { server, url } = await pipeServer(coordinator);
+  const profile = join(dir, "profile");
+  let daemon = null;
+  const stopDaemon = async () => (await daemon?.stop(), (daemon = null));
+  const run = () => void (daemon ??= startWorker({ dir: profile, home: dir, log: () => {}, pollMs: 100, createEngine: () => assert.fail("an engine of its own"), createAttached: fakeEngine(join(dir, "engine.json")), createRunner: fakeRunner() }));
+  const service = { supported: () => true, install: async () => {}, start: async () => run(), restart: async () => (await stopDaemon(), run()), stop: stopDaemon };
+  let settings = { enabled: true, projects: ["p"], agents: ["dev"] };
+  let switchOff = true;
+  const job = (id) => ({ id, agent: "agent-dev", origin: "delegate", isolation: "worktree", worktree: repo, executionDirectory: repo, parentDirectory: "/project", branch: "task-a", baseSha: git("rev-parse", "HEAD"), childSessionID: `ses_${id}`, launch: { messageId: `msg_${id}`, text: "go", model: { providerID: "anthropic", modelID: "m" } } });
+  local = createLocalWorker({
+    settings: () => settings, link: () => coordinator, engine: () => ({ releaseLocal: async () => {} }),
+    records: async () => [], projectOf: async () => "p", url, version: "1", service, stateFile: join(dir, "local-worker.json"), profile, log: () => {},
+    // the switch goes off, and the settle pass sees it, between the claim and the submit
+    syncControls: async () => {
+      if (!switchOff) return;
+      switchOff = false;
+      settings = undefined;
+      await local.sweep();
+    },
+  });
+  t.after(async () => {
+    await stopDaemon();
+    server.closeAllConnections();
+    server.close();
+    await coordinator.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const first = job("j1");
+  first.place = await local.claim(first);
+  assert.equal(await local.hand(first), false);
+  assert.equal(existsSync(join(dir, "local-worker.json")), false);
+
+  settings = { enabled: true, projects: ["p"], agents: ["dev"] };
+  const second = job("j2");
+  second.place = await local.claim(second);
+  assert.equal(await local.hand(second), true);
+  for (let i = 0; i < 100 && !statuses.some(([key, s]) => key === "j2:1" && s === "terminal"); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(statuses.filter(([key, s]) => key === "j1:1" && ["offered", "assigned", "running"].includes(s)), [], "the new worker takes nothing of the old launch");
+});
+
 test("the service is written from the shared template, private, with nothing of this server's environment but PATH", async (t) => {
   const unitDir = mkdtempSync(join(tmpdir(), "manta-unit-"));
   t.after(() => rmSync(unitDir, { recursive: true, force: true }));

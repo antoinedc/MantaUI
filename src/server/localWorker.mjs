@@ -93,7 +93,7 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
       for (const name of await readdir(profile)) await rm(join(profile, name), { recursive: true, force: true });
       const { workerId, code } = await within(coordinator.addLocalWorker(), ASK_MS);
       // first, so a start that is cut off here is taken back
-      writeJsonAtomic(stateFile, JSON.stringify({ workerId, build: version }));
+      await writeJsonAtomic(stateFile, JSON.stringify({ workerId, build: version }));
       await writeFile(join(profile, "enroll.json"), JSON.stringify({ url, code, kind: "local" }), { mode: 0o600 });
       await service.install();
       await service.restart();
@@ -177,11 +177,14 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
     }
   }
 
-  /** → true: the worker has the run; false: it is withdrawn and can't start any more. */
+  /**
+   * → true: the worker has the run; false: the caller sends the prompt. A run no worker has yet is withdrawn and can't start any more,
+   * also when the worker was switched off meanwhile: the next one would take it.
+   */
   async function settle(job) {
-    if (!saved()) return false;
     try {
-      return !(await within(link().withdraw(job.place.key), ASK_MS)).withdrawn;
+      const { withdrawn } = await within(link().withdraw(job.place.key), ASK_MS);
+      return !!saved() && !withdrawn;
     } catch (e) {
       await takeBack(`the coordinator does not answer: ${e?.message ?? e}`);
       return false;
