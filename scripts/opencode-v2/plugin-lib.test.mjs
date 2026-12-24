@@ -49,6 +49,18 @@ describe("server.reach: a tool waits out a manta-server restart", () => {
     assert.ok(calls() > 1);
   });
 
+  test("the server's own \"restarting\" answer is tried again, through `call`; any other 503 is not", async () => {
+    process.env.MANTA_SERVER_WAIT_MS = "5000";
+    const restarting = new Response('{"error":"The box is restarting; try again in a moment.","restarting":true}', { status: 503 });
+    const calls = answering(restarting, refused(), new Response('{"a":1}'));
+    assert.deepEqual(await server.call("POST", "/x", {}, "http://x"), { a: 1 });
+    assert.equal(calls(), 3);
+    const others = answering(new Response('{"error":"busy"}', { status: 503 }), new Response("{}"));
+    await assert.rejects(server.call("POST", "/x", {}, "http://x"), /^Error: busy$/);
+    assert.equal(others(), 1);
+    process.env.MANTA_SERVER_WAIT_MS = savedEnv.MANTA_SERVER_WAIT_MS;
+  });
+
   test("a connection lost after sending is never repeated", async () => {
     const calls = answering(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }));
     await assert.rejects(server.reach("http://x", {}, 1000, 1), /fetch failed/);

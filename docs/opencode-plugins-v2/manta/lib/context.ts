@@ -32,6 +32,8 @@ export interface ExecuteContextLike {
   messageID?: string;
   /** The tool call's own id (the V2 execute context's `id`); `agent_handoff` is verified against it. */
   id?: string;
+  /** Aborted when the user stops the call. */
+  signal?: AbortSignal;
 }
 
 export async function resolveToolContext(
