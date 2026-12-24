@@ -29,7 +29,6 @@ const WINDOW_DAYS = 30;
 //   • the cache lifetime (moves only between 5 min and 1 h): the handoff's
 //     writer choice, background compaction, and history trimming
 //     (GET /api/optimizer/policy);
-//   • self-tuning: the session count and the cache-hit share;
 //   • the Token optimizer card and the chat's savings pill (display only).
 // No setting change that alters behaviour waits for it: the optimizer switch is
 // read outside this memo, and the chosen cache lifetime reaches `ttl` only

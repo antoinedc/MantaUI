@@ -65,9 +65,9 @@ const WINDOWS_CAPTION =
 const METERED_CAPTION =
   "Pay-per-token endpoints have no window and never reset, so there is nothing to fill — only a role and the price at which they beat the subscription.";
 const ACTIVITY_CAPTION =
-  "Every parameter change the optimizer made on its own, with the evidence it used. Rolled-back entries stay — that is the point.";
+  "Every change the optimizer made on its own, with the evidence it used.";
 const ACTIVITY_EMPTY =
-  "Nothing changed yet. Manta needs a few days of your usage before it starts tuning anything.";
+  "Nothing changed yet. When Manta changes something to save usage, it shows up here.";
 
 export function summaryView(summary, { optimizerEnabled = false } = {}) {
   const windows = Array.isArray(summary?.windows) ? summary.windows : [];

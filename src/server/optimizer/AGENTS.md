@@ -61,11 +61,10 @@ pinned at `"balanced"` precisely so that cannot happen — what used to be the
 **The one user override is the model pick.** The existing manual-pick-beats-Auto
 contract is the whole override surface: no per-knob editing, no reset buttons,
 no approval queue. Changes that could affect answer quality ship inside their
-own guardrails (constraint-retention checks, re-fetch-churn limits) rather than
-behind a human confirmation, and the activity log is the trust surface —
-including the entries where the optimizer rolled its own change back.
+own guardrails (constraint-retention checks) rather than behind a human
+confirmation, and the activity log is the trust surface.
 
 **Nothing phones home.** There are no fleet priors and no shared telemetry of
-any kind; every parameter the tuner learns is learned from this box's own
-history and stays on it.
+any kind; everything the optimizer measures comes from this box's own history
+and stays on it.
 
