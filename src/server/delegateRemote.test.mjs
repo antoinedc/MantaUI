@@ -1093,17 +1093,23 @@ test("workers off: a full box queues, and the record and the pass are as they we
   nothingOnTheBox(w);
 });
 
+/** A full box whose server dies while a machine is asked for one more task; `restart` brings it back. */
+async function killedWhilePlacing(askFor) {
+  const w = fullBox(placedRemote());
+  w.deps.deferSettlement = (sid) => sid.startsWith("ses_box"); // (the box's ten are not this test's)
+  const launch = w.remote.launch;
+  w.remote.launch = async () => Promise.reject(new Error("killed"));
+  const restart = killAt(w, (next) => next.some((j) => j.place));
+  await assert.rejects(askFor(w), /killed/);
+  w.remote.launch = launch;
+  return { w, restart };
+}
+
 test("restart while a task is asked for with the box full: the same key is asked again, else it waits", async () => {
   for (const refuse of [null, "no machine"]) {
-    const w = fullBox(placedRemote());
-    w.deps.deferSettlement = (sid) => sid.startsWith("ses_box"); // (the box's ten are not this test's)
-    const launch = w.remote.launch;
-    w.remote.launch = async () => Promise.reject(new Error("killed"));
-    const restart = killAt(w, (next) => next.some((j) => j.place));
-    await assert.rejects(ask(w), /killed/);
+    const { w, restart } = await killedWhilePlacing(ask);
     const cut = w.jobs.at(-1);
     assert.equal(cut.launchState, "placing");
-    w.remote.launch = launch;
     w.remote.refuse = refuse;
     restart();
     await w.engine.reconcileV2();
@@ -1353,13 +1359,7 @@ test("tracker: its share of the box is full but a slot is free: a machine that t
 });
 
 test("tracker: a restart while its machine was asked, with the box full and the machine refusing, leaves nothing", async () => {
-  const w = fullBox(placedRemote());
-  w.deps.deferSettlement = (sid) => sid.startsWith("ses_box");
-  const launch = w.remote.launch;
-  w.remote.launch = async () => Promise.reject(new Error("killed"));
-  const restart = killAt(w, (next) => next.some((j) => j.place));
-  await assert.rejects(askTracker(w), /killed/);
-  w.remote.launch = launch;
+  const { w, restart } = await killedWhilePlacing(askTracker);
   w.remote.refuse = "no machine";
   restart();
   await w.engine.reconcileV2();
