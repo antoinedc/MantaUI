@@ -177,7 +177,7 @@ async function processorShares(enrolFile) {
     // a's was started by its agent; these are put into their workspace's cgroup by hand
     writeFileSync(`${STATE}/homes/${name}/hog.js`, HOG);
     const cgroup = shTry(`systemctl show -p ControlGroup --value manta-ws@${name}.service`);
-    sh(`cd / && (echo $BASHPID >/sys/fs/cgroup${cgroup}/cgroup.procs; exec setpriv --reuid=mw-${name} --regid=mw-${name} --clear-groups ${REL}/node/bin/node ${STATE}/homes/${name}/hog.js) >/dev/null 2>&1 &`);
+    sh(`cd /; (echo $BASHPID >/sys/fs/cgroup${cgroup}/cgroup.procs; exec setpriv --reuid=mw-${name} --regid=mw-${name} --clear-groups ${REL}/node/bin/node ${STATE}/homes/${name}/hog.js) >/dev/null 2>&1 &`);
     await until(`${name}'s hungry program`, () => existsSync(`${STATE}/homes/${name}/hog.pid`), 20_000);
   }
   const busy = 'const { Worker } = require("node:worker_threads"); require("node:os").cpus().forEach(() => new Worker("for(;;);", { eval: true }))';
