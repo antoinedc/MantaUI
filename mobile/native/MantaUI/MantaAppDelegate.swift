@@ -153,22 +153,7 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
             let ref = AnswerRef(userInfo: userInfo)
             let done = NotificationCompletionHandler(completionHandler)
             Task {
-                let client = MantaAPIClient.background()
-                let id = ref?.id ?? "unknown"
-                let report: @Sendable (AnswerFailure) async -> Void = { failure in
-                    await NotificationAnswerService.report(failure, answer: answer, id: id, sessionId: sessionID)
-                }
-                if let ref, let answer {
-                    await AnswerPress.run(
-                        ref: ref, answer: answer,
-                        send: { try await client.answer(ref, with: answer) },
-                        questions: { try await client.openQuestions() },
-                        report: report,
-                        refreshIcon: { await AppIconNumber.refresh(client: client) })
-                } else {
-                    await report(.refused("The notification couldn’t be read. Open Manta to answer."))
-                    _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
-                }
+                await NotificationAnswerService.press(ref: ref, answer: answer, sessionId: sessionID)
                 done.run()
             }
             return

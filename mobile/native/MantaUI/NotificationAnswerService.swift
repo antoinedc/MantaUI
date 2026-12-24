@@ -67,6 +67,26 @@ enum NotificationAnswerService {
     /// Marks the "your answer wasn't sent" notification, so it shows even over the chat it names.
     static let failureKey = "answerFailed"
 
+    /// Everything one pressed answer does, within the time iOS gives it.
+    static func press(ref: AnswerRef?, answer: String?, sessionId: String?) async {
+        let client = MantaAPIClient.background()
+        let id = ref?.id ?? "unknown"
+        let report: @Sendable (AnswerFailure) async -> Void = { failure in
+            await NotificationAnswerService.report(failure, answer: answer, id: id, sessionId: sessionId)
+        }
+        if let ref, let answer {
+            await AnswerPress.run(
+                ref: ref, answer: answer,
+                send: { try await client.answer(ref, with: answer) },
+                questions: { try await client.openQuestions() },
+                report: report,
+                refreshIcon: { await AppIconNumber.refresh(client: client) })
+        } else {
+            await report(.refused("The notification couldn’t be read. Open Manta to answer."))
+            _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
+        }
+    }
+
     /// Say that an answer didn't arrive. Tapping it opens the chat the question came from.
     static func report(_ failure: AnswerFailure, answer: String?, id: String, sessionId: String?) async {
         let content = UNMutableNotificationContent()
