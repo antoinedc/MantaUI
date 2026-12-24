@@ -364,16 +364,25 @@ test("reconcile: a running job's worktree that was removed behind its back is pu
   assert.equal(after.status, "running");
   assert.equal(after.worktreeRestoredAt.length, 1);
   const note = after.jobProgress.milestones.map((m) => m.text).join("\n");
-  assert.match(note, new RegExp(`${job.worktree} was removed mid-run; put back from ${job.branch}`));
-  assert.match(note, /Uncommitted work is gone/);
+  assert.equal(note, `Uncommitted work is gone. Worktree removed mid-run, put back from ${job.branch}: ${job.worktree}`);
   assert.ok(lines.some((m) => m.includes(job.worktree) && m.includes(job.id)), "one log line names the path and the job");
   // the result the lead reads carries it too
-  assert.match(buildCompletionText({ ...after, status: "done", result: "ok" }), /was removed mid-run/);
+  assert.match(buildCompletionText({ ...after, status: "done", result: "ok" }), /Worktree removed mid-run/);
   // a second pass finds nothing to do
   const n = w.calls.git.length;
   await reconcileV2Jobs(w.deps);
   assert.equal(w.job(job.id).worktreeRestoredAt.length, 1);
   assert.equal(w.calls.git.slice(n).some((a) => a.includes("add")), false);
+});
+
+test("reconcile: with a long path and branch name, the put-back note is cut at the path, never at the lost-work warning", async () => {
+  const w = world({ worktreeRoot: `/home/someone/projects/${"a-long-folder-name/".repeat(6)}wt` });
+  const job = await start(w, { name: "worktree put back note loses the uncommitted work warning" });
+  w.onDisk.delete(job.worktree);
+  await warned(() => reconcileV2Jobs(w.deps));
+  const [{ text }] = w.job(job.id).jobProgress.milestones;
+  assert.ok(text.startsWith(`Uncommitted work is gone. Worktree removed mid-run, put back from ${job.branch}: /home/someone/`), text);
+  assert.equal(text.length, 160);
 });
 
 test("reconcile: a removed worktree whose branch is gone is reported on the job once, not retried every pass", async () => {
