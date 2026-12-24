@@ -159,7 +159,7 @@ describe("plugin entry: the execute.before hook", () => {
     for (const toolHook of [null, async () => { throw new Error("no such hook"); }]) {
       const { ctx, updates } = editorCtx(toolHook);
       await pluginDef.setup(ctx);
-      assert.deepEqual(Object.keys(updates).sort(), ["apply_patch", "edit", "patch", "webfetch", "websearch", "write"]);
+      assert.deepEqual(Object.keys(updates).sort(), ["apply_patch", "edit", "patch", "question", "webfetch", "websearch", "write"]); // (`question` only gets Manta's description)
       await assert.rejects(updates.write.execute({ path: "a" }, {}), { message: /couldn't check which project/ });
       for (const id of ["websearch", "webfetch"]) await assert.rejects(updates[id].execute({ query: "x", url: "https://example.com/" }, {}), { message: CHECK_UNAVAILABLE }, id);
     }
@@ -168,6 +168,6 @@ describe("plugin entry: the execute.before hook", () => {
   test("with the hook registered the built-in web tools are left exactly as OpenCode ships them (the hook is the guard)", async () => {
     const { ctx, updates } = editorCtx(async () => undefined);
     await pluginDef.setup(ctx);
-    assert.deepEqual(updates, {});
+    assert.deepEqual(Object.keys(updates), ["question"]); // (its description, lib/questionText.ts)
   });
 });
