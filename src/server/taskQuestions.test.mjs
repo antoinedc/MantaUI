@@ -2240,3 +2240,12 @@ test("a task's item bound after the question was asked is picked up and kept", a
   assert.deepEqual(await r.tq.listOpen(), []);
   await r.cleanup();
 });
+
+test("the user's stop goes through even when the task list can't be read", async () => {
+  const r = await rig();
+  await r.capture();
+  r.records.splice(0, r.records.length, null); // every read of the list throws
+  assert.deepEqual(await r.tq.userStop("job1", async () => ({ ok: true })), { ok: true });
+  assert.equal(r.lines.warn.some((l) => /stopped task job1|couldn't read/.test(l)), true);
+  await r.cleanup();
+});

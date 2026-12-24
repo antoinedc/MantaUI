@@ -966,10 +966,15 @@ export function createTaskQuestions({
    * The task's root is read before the stop, which takes a queued round's record away. Returns what `stop` returned.
    */
   async function userStop(jobId, stop) {
-    const job = ((await delegate.loadRecords?.()) ?? []).find((r) => r.id === jobId);
+    let rootJobId = null;
+    try {
+      const job = ((await delegate.loadRecords?.()) ?? []).find((r) => r.id === jobId);
+      rootJobId = job ? rootOf(job) : null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks, so the questions of ${jobId} stay: ${errorText(e)}`);
+    }
     const result = await stop();
-    if (!result?.ok || !job) return result;
-    const rootJobId = rootOf(job);
+    if (!result?.ok || !rootJobId) return result;
     try {
       const cleared = await mutate((list) => {
         const hit = [];

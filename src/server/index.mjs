@@ -1818,6 +1818,12 @@ const taskQuestions = createTaskQuestions({
       return (await agentsEngine.ledChatsByProject([project]))[project] ?? null;
     },
   },
+  // a card whose item closed is cleared, or its chat asked about it (the tracker is built further down; a pass before that is retried)
+  itemFacts: (ref) => trackerEngine.itemFacts(ref),
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Questions", metadata: { source: "questions" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
   // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
   // the context text of a question (work modes W5b): queued when one is stored open, settled when it leaves the user's list
@@ -3553,7 +3559,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
+  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); void taskQuestions.clearObsolete().catch((e) => console.warn("[task-questions] clearing obsolete cards failed:", e?.message ?? e)); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3887,7 +3893,8 @@ rpcHandlers = buildHandlers({
   push,
   serverVersion: SERVER_VERSION,
   opencodeVersion: OPENCODE_VERSION,
-  delegate: delegateEngine,
+  // (the user's own Stop of a task also clears the questions it was waiting on)
+  delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
   delegateView,
