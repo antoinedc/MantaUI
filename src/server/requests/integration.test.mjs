@@ -338,3 +338,27 @@ test("a delivery that lands while a pass is ending is still read", async (t) => 
     assert.equal((await w.handlers["requests:conversation"]({ sessionId: "lead" })).requests.length, 1, `delivered ${turns} turns after the pass started`);
   }
 });
+
+test("a conversation with more than 20 requests keeps classifying: the model is offered the 20 most recently updated and tracking stays current", async (t) => {
+  const text = "Task 25 is done.";
+  const w = world(t, { generate: async (p) => {
+    if (p.source.userMessageId) return JSON.stringify(intent(p.source.text));
+    const selected = p.requests.find((r) => r.userSources[0].userMessageId === "m25");
+    return JSON.stringify({ v: 1, answers: selected ? [{ request: selected.request, requestRevision: selected.requestRevision, findings: [{ partId: p.source.parts[0].partId, start: 0, end: text.length, quote: text }], receiptIds: [], coverage: "answer" }] : [], unassignedReceiptIds: [] });
+  } });
+  await w.service.track("lead");
+  const total = 25;
+  for (let i = 1; i <= total; i++) { await w.handlers["opencode:prompt"]({ sessionId: "lead", text: `Task number ${i}`, messageID: `m${i}` }); await w.deliver(`m${i}`); }
+  const read = await w.handlers["requests:conversation"]({ sessionId: "lead" });
+  assert.equal(read.tracking.state, "current", read.tracking.message ?? "");
+  assert.equal(w.store.readList({ sessionId: "lead", limit: 50 }).requests.length, total, "every message became a request");
+  const last = w.modelPackets.filter((p) => p.source.userMessageId).at(-1);
+  assert.equal(last.source.text, `Task number ${total}`);
+  assert.equal(last.candidates.length, 20);
+  const offered = new Set(last.candidates.map((c) => c.sourceSpans[0].quote));
+  assert.ok(offered.has("Task number 24") && !offered.has("Task number 4"), "the most recent are offered, the oldest are not");
+  await w.answer("a1", text);
+  const answered = await w.handlers["requests:conversation"]({ sessionId: "lead" });
+  assert.equal(answered.tracking.state, "current", answered.tracking.message ?? "");
+  assert.equal(answered.requests.find((r) => r.source.span.userMessageId === `m${total}`).currentAnswer.finding, text);
+});
