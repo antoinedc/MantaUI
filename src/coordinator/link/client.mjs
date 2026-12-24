@@ -177,6 +177,8 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     addLocalWorker: () => call("POST", "/workers/local"),
     /** That worker is switched off for good: its credential ends. */
     localWorkerGone: (workerId) => call("POST", `/workers/${encodeURIComponent(workerId)}/gone`),
+    /** → { state }: "online", "idle", "unreachable", "revoked"…, null: no such worker. */
+    localWorkerState: (workerId) => call("GET", `/workers/${encodeURIComponent(workerId)}`),
     /** Takes back a run no worker has yet → { withdrawn }. */
     withdraw: (key) => call("POST", `/runs/${encodeURIComponent(key)}/withdraw`),
     limits: (key, limits) => call("POST", `/runs/${encodeURIComponent(key)}/limits`, limits),

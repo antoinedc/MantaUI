@@ -172,6 +172,8 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     delete req.headers[LINK_HEADER];
     const { pathname } = new URL(req.url, "http://x");
     if (await gatewayOf().handleHttp(req, res, pathname)) return;
+    const state = /^\/workers\/(local-[0-9A-Z]+)$/i.exec(pathname);
+    if (state && req.method === "GET") return send(res, 200, { state: coreOf().linkState(state[1]) ?? null });
     const gone = /^\/workers\/(local-[0-9A-Z]+)\/gone$/i.exec(pathname);
     if (gone && req.method === "POST") {
       if (store.getWorker(gone[1])) coreOf().worker(gone[1], "gone", { reason: "switched off" });

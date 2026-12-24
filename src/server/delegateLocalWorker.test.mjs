@@ -1,0 +1,113 @@
+// A handed-off task the local worker runs (M3-N): the job engine's side, with a fake of `deps.local`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { countsTowardCap, createDelegateEngine, offBox, onMachine, startJob } from "./delegate.mjs";
+import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+
+const PARENT = "ses_parent";
+const REPO = "/repo";
+const SHA = "a".repeat(40);
+
+function world({ takes = true } = {}) {
+  const jobs = [];
+  const calls = { create: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], rmWorktree: [], stamp: [], git: [], pin: [], local: [] };
+  const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
+  const state = { now: 1_700_000_000_000, nextWindow: 5 };
+  const local = {
+    claim: async (job) => ({ on: "machine", local: true, key: `${job.id}:1`, session: job.childSessionID }),
+    hand: async (job) => (calls.local.push(["hand", job.launchState, job.place.key]), takes),
+    settle: async () => true,
+    sweep: async () => {},
+    stop: async (job) => void calls.local.push(["stop", job.place.key]),
+    pause: async (job) => void calls.local.push(["pause", job.place.key]),
+  };
+  const deps = {
+    local,
+    getWindowOption: async () => "job",
+    sleep: async () => {},
+    ...jobStoreFakes({ jobs, state }),
+    listProjects: listProjectsFake({ windows, cwd: REPO }),
+    ...windowFakes({ calls, windows, state }),
+    gitAddWorktree: async ({ name }) => ({ path: `/wt/${name}`, branch: `job/${name}`, base: { ref: "origin/main", sha: SHA, source: "remote" } }),
+    gitRemoveWorktree: async (i) => (calls.rmWorktree.push(i), { removed: true }),
+    resolveJobBase: async () => ({ ref: "origin/main", sha: SHA, source: "remote" }),
+    gitRun: async (args) => ({ stdout: args.includes("--show-toplevel") ? `${REPO}\n` : args.includes("rev-parse") ? `${SHA}\n` : "" }),
+    ...sessionReadFakes({ sessions, active, fail: {} }),
+    listChildSessions: async () => [],
+    ...timelineFakes({ timelines, inboxes }),
+    createChildSession: async (input) => {
+      sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO });
+      return { id: input.id };
+    },
+    moveSession: async (sid, directory) => void (sessions.get(sid).directory = directory),
+    sendChildPrompt: async (input) => void calls.send.push(input),
+    deleteSession: async (sid) => void calls.del.push(sid),
+    postSynthetic: async (sid, body) => void calls.synth.push({ sid, body }),
+    pinKnowledgeSession: async () => ({ disabled: true }),
+    listMessages: async (sid) => messages.get(sid) ?? [],
+    clearProgress: async () => {},
+    openCommandWindows: () => [],
+    abortSession: async (sid) => void calls.abort.push(sid),
+    sessionExists: async () => true,
+    oc: {},
+  };
+  return { deps, calls, jobs, sessions, engine: createDelegateEngine(deps), ...sayAndFinish({ messages, sessions, active, state }) };
+}
+
+async function start(w) {
+  const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  return w.jobs.find((j) => j.id === res.job.id);
+}
+const result = (over = {}) => ({ outcome: "done", endCode: "completed", endReason: null, resultText: "I fixed it.", git: { branch: "job/fix-the-bug", baseSha: SHA, headSha: SHA, delivered: true, commits: 0, uncommitted: { count: 1, paths: ["x"] } }, ...over });
+const settled = () => new Promise((r) => setTimeout(r, 30));
+
+test("the local worker sends the prompt: the record says so before it does, and it counts in the ten", async () => {
+  const w = world();
+  const job = await start(w);
+  assert.deepEqual(w.calls.local, [["hand", "submitting", `${job.id}:1`]]);
+  assert.equal(w.calls.send.length, 0);
+  assert.equal(job.launchState, "running");
+  assert.equal(job.worktree, "/wt/fix-the-bug");
+  assert.deepEqual([onMachine(job), offBox(job), countsTowardCap(job)], [true, false, true]);
+});
+
+test("not taken: sent from here under the record's own message id, with no place left", async () => {
+  const w = world({ takes: false });
+  const job = await start(w);
+  assert.equal(w.calls.send.length, 1);
+  assert.equal(w.calls.send[0].messageID, job.launch.messageId);
+  assert.equal(job.place, undefined);
+});
+
+test("stop goes to the worker, never an interrupt from here; its result ends the task once, with no note of a machine", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.stopJob(job.id);
+  assert.deepEqual(w.calls.local.at(-1), ["stop", `${job.id}:1`]);
+  assert.equal(w.calls.abort.length, 0);
+  for (let i = 0; i < 2; i++) await w.engine.remoteResult(job.id, 1, result({ outcome: "stopped", endCode: "stopped" }));
+  await settled();
+  assert.equal(w.jobs.find((j) => j.id === job.id).status, "stopped");
+  assert.equal(w.calls.synth.length, 1);
+  assert.doesNotMatch(w.calls.synth[0].body.text, /machine/);
+});
+
+test("an engine that died, or a session that moved on, goes back to today's path instead of ending", async () => {
+  for (const change of [(job) => ({ result: result({ outcome: "failed", endCode: "engine-lost" }), job }), (job) => ((job.childSessionID = "ses_successor"), { result: result(), job })]) {
+    const w = world();
+    const { result: r, job } = change(await start(w));
+    await w.engine.remoteResult(job.id, 1, r);
+    assert.equal(job.id && w.jobs.find((j) => j.id === job.id).status, "running");
+    assert.equal(w.jobs.find((j) => j.id === job.id).place, undefined);
+  }
+});
+
+test("the worker switched off: its running task is today's again, on the same session, and is not interrupted", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.releaseLocal();
+  const after = w.jobs.find((j) => j.id === job.id);
+  assert.deepEqual([after.status, after.place, after.childSessionID], ["running", undefined, job.childSessionID]);
+  assert.equal(w.calls.abort.length + w.calls.del.length, 0);
+});

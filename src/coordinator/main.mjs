@@ -62,18 +62,28 @@ export async function run(config) {
         await link.result(note ? { ...r, note } : r);
         const convId = store.getRun(r.key)?.convId;
         const ids = convId ? core.waitingMessages(convId) : [];
-        if (ids.length) link.emit("waiting", { key: r.key, convId, messageIds: ids });
+        if (ids.length && !forFolder(store.getRun(r.key)?.params)) link.emit("waiting", { key: r.key, convId, messageIds: ids });
       },
       onRun: (key, status) => (link.emit("run", { key, status }), sessions.run(key)),
       onProgress: (key, progress) => link.emit("progress", { key, progress }),
-      onEvent: (event) => link.emit("conv", { kind: "event", event }),
-      onStatus: (status) => link.emit("conv", { kind: "status", status: sessions.status(status) }),
-      onPart: (part) => link.emit("conv", { kind: "part", convId: part.convId, messageId: part.messageId }),
-      onChild: (child) => (link.emit("conv", { kind: "child", child }), sessions.child(child)),
-      onAsk: (ask) => link.emit("question", { ask }),
+      onEvent: (event) => folderConv(store.getConv(event.convId)) || link.emit("conv", { kind: "event", event }),
+      onStatus: (status) => folderConv(store.getConv(status.convId)) || link.emit("conv", { kind: "status", status: sessions.status(status) }),
+      onPart: (part) => folderConv(store.getConv(part.convId)) || link.emit("conv", { kind: "part", convId: part.convId, messageId: part.messageId }),
+      onChild: (child) => folderConv(store.getConv(child.convId)) || (link.emit("conv", { kind: "child", child }), sessions.child(child)),
+      onAsk: (ask) => folderConv(store.getConv(ask.convId)) || link.emit("question", { ask }),
       onWorker: (name, workerId) => (store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.(name, workerId), sessions.worker(name, workerId)),
     },
   });
+  // the server hears a folder run's conversation from its own OpenCode: here it is stored, never answered for or passed on
+  const folderConv = (row) => Boolean(row?.runKey) && forFolder(store.getRun(row.runKey)?.params);
+  const elsewhere = {
+    ...store,
+    convs: () => store.convs().filter((c) => !folderConv(c)),
+    getConv: (id) => {
+      const row = store.getConv(id);
+      return folderConv(row) ? null : row;
+    },
+  };
   const repoDir = (row) => row.params.workdir?.localPath;
   gateway = createWorkerGateway({
     core,
@@ -84,8 +94,8 @@ export async function run(config) {
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });
-  if (config.plugin) plugin = await (await import(pathToFileURL(config.plugin).href)).createPlugin({ core, store, gateway, events: link, config });
-  sessions = createRemoteHost({ store, core, events: link, log });
+  if (config.plugin) plugin = await (await import(pathToFileURL(config.plugin).href)).createPlugin({ core, store: elsewhere, gateway, events: link, config });
+  sessions = createRemoteHost({ store: elsewhere, core, events: link, log });
   plugin = { engine: sessions.engine, ...plugin }; // the machines have no engine route; a plugin that has one stands in for the answers
 
   core.restore(); // before anything can reach the endpoint

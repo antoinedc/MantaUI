@@ -1080,7 +1080,7 @@ const normVariant = (v) => (typeof v === "string" && v && v !== "default" ? v : 
  * @param {string} sessionId
  * @param {{ model?: { providerID: string, modelID: string, variant?: string }, agent?: string, signal?: AbortSignal }} controls
  */
-async function syncSessionControls(sessionId, { model, agent, signal }) {
+export async function syncSessionControls(sessionId, { model, agent, signal }) {
   let info;
   try {
     info = sessionFromV2(await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), { signal }));
