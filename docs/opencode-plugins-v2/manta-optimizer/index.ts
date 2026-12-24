@@ -36,32 +36,8 @@ export default Plugin.define({
         if ((globalThis as any)[Symbol.for("manta.probe-import-error")] !== msg) console.log(`[manta-optimizer] plugin_load_probe_error ${JSON.stringify({ msg })}`);
         (globalThis as any)[Symbol.for("manta.probe-import-error")] = msg;
       });
-    // Plugins are instantiated PER LOCATION, so `ctx.location.directory` is this
-    // instance's project directory (verified on 2.0.30). Fallback for a
-    // location-less context: the session record's `location.directory`, cached per
-    // session. It lets the server apply the per-repo tuner table to the policy.
-    const sessionDirs = new Map<string, string>();
-    let currentSession = "";
-    const directory = (): string | undefined => {
-      const d = ctx?.location?.directory;
-      if (typeof d === "string" && d !== "") return d;
-      return currentSession ? sessionDirs.get(currentSession) : undefined;
-    };
-    const learnDirectory = (sessionID: string) => {
-      if (typeof ctx?.location?.directory === "string" && ctx.location.directory !== "") return;
-      if (sessionDirs.has(sessionID)) return;
-      sessionDirs.set(sessionID, ""); // one lookup per session
-      void Promise.resolve()
-        .then(() => ctx.session.get({ sessionID }))
-        .then((r: any) => {
-          const d = (r?.data ?? r)?.location?.directory;
-          if (typeof d === "string" && d !== "") sessionDirs.set(sessionID, d);
-        })
-        .catch(() => {});
-    };
-
     const base = () => serverBase();
-    const server = createPolicyClient({ fetch: (...args) => fetch(...args), base, directory });
+    const server = createPolicyClient({ fetch: (...args) => fetch(...args), base });
     const prices = createPricesClient({ fetch: (...args) => fetch(...args), base });
     const trims = createTrimStore();
     const handoffNote = createHandoffNote({
@@ -73,10 +49,6 @@ export default Plugin.define({
     await ctx.session.hook("context", (event: any) => {
       try {
         const sessionID: string = typeof event?.sessionID === "string" ? event.sessionID : "";
-        if (sessionID) {
-          currentSession = sessionID;
-          learnDirectory(sessionID);
-        }
         transformContext(
           { policies: server, prices, trims, report: (sid, body) => server.reportCounterfactual(sid, body) },
           event,

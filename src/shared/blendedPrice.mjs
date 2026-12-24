@@ -13,7 +13,7 @@
 /**
  * The default workload mix: cache-heavy, consistent with the ledger's finding
  * that ~90% of spend on a real box is prompt cache (BET-1219). Fractions sum
- * to 1. A later tuner revisiting this number should come from the ledger, not
+ * to 1. Anyone revisiting this number should come from the ledger, not
  * from vibes — the shape is what matters: cacheRead dominates, fresh input is
  * small, output smaller.
  */
