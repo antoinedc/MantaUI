@@ -130,7 +130,7 @@ export function createTrackerEngine({
   removedProjects = async () => [], // () → the ids of the projects taken off the box's list: the tracker sorts, chases and launches nothing for them (their items stay stored)
   projectChoices = async () => [], // () → [{ slug, name }] the projects an unplaced item can be placed in (the choices of a "which project?" question)
   settleChecks = false, // true: a question about to reach the user is first looked at by the settle check (spec 2026-12-15 §5; the box turns it on, a test world opts in)
-  rulesFor = async () => "", // (project) → the project's written rules for agents (the first 4 KB are read by the settle check; "" only when it verifiably has none, a throw when they can't be read)
+  rulesFor = async () => "", // (project) → the project's written rules for agents, already cut for the settle check (projectRules.mjs; "" only when it verifiably has none, a throw when they can't be read)
   chargeBackground = async () => {}, // (job) → books a finished agent-only task's real usage on the background budget
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
@@ -1103,6 +1103,9 @@ export function createTrackerEngine({
   // the dispatcher: the only thing that starts a task
   // ---------------------------------------------------------------------------------------------------------------------------
   const sessionLocks = new Map();
+  /** The project whose hidden tracker conversation this session is, or null. */
+  const projectOfTrackerSession = (sessionId) => get("SELECT project_slug FROM tracker_session WHERE session_id=?", sessionId)?.project_slug ?? null;
+
   async function trackerSession(project) {
     const prior = sessionLocks.get(project) ?? Promise.resolve();
     const mine = prior.then(async () => {
@@ -2996,7 +2999,7 @@ export function createTrackerEngine({
   };
 
   return {
-    file, read, suggest, comment, label, set, duty, rerun, workSeam,
+    file, read, suggest, comment, label, set, duty, rerun, workSeam, projectOfTrackerSession,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,

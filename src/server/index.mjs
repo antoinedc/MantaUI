@@ -321,7 +321,7 @@ import { createAgentLearning, createLearningStore, createUserCommitReader } from
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
 import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs";
 import { makeTrackerAsk } from "./tracker/ask.mjs";
-import { cutRules } from "./tracker/settle.mjs";
+import { createProjectRules } from "./projectRules.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
 import { createAbortedQuestionKeeper, createMissedQuestionSweep } from "./chatQuestionRescue.mjs";
@@ -740,6 +740,7 @@ const handoffEngine = createProductionHandoff({
   configGet: () => local.configGet(),
   publish: (evt) => bus.publish(evt),
   delegate: () => delegateEngine,
+  openQuestions: (sid) => taskQuestions.openFor(sid), // (built further down: a handoff resumed before that says the cards couldn't be read)
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
@@ -1809,6 +1810,12 @@ const taskQuestions = createTaskQuestions({
     },
     exists: (sid) => oc.sessionExists(handoffEngine.resolveAdmissionTarget(sid).target),
     liveEnd: async (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+    // the tracker's hidden conversation is not a chat: the project's most recent led chat takes its place (both are built further down)
+    standIn: async (sid) => {
+      const project = trackerEngine.projectOfTrackerSession(sid);
+      if (!project) return undefined;
+      return (await agentsEngine.ledChatsByProject([project]))[project] ?? null;
+    },
   },
   // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
@@ -3485,20 +3492,14 @@ process.once("exit", () => topicsEngine.stop());
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = makeTrackerAsk(knowledgeRunner);
-// the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): its AGENTS.md, then Manta's brief for the project; the first 4 KB
-const projectRulesFor = async (project) => {
-  const parts = [];
-  const folder = await trackerHost.folderOf(project); // throws when the project's folder can't be established: its rules are then unknown, not absent
-  try {
-    parts.push(await readFile(join(folder, "AGENTS.md"), "utf-8"));
-  } catch (e) {
-    if (e?.code !== "ENOENT") throw e; // only a missing file is "no AGENTS.md"; an unreadable one is rules that can't be read
-  }
-  if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
-  const brief = await readProjectBriefing(project);
-  if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
-  return cutRules(parts.join("\n\n"));
-};
+// the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): see projectRules.mjs
+const projectRulesFor = createProjectRules({
+  folderOf: (project) => trackerHost.folderOf(project), // throws when the project's folder can't be established: its rules are then unknown, not absent
+  readBrief: async (project) => {
+    if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
+    return readProjectBriefing(project);
+  },
+});
 // the per-project version of the work-modes reads: every writer names the projects it touched; `work.changed {projects, version}` goes out coalesced (src/server/work/versions.mjs)
 const workVersions = createWorkVersions({ publish: BUS_PUBLISH_DEPS.publish });
 const trackerEngine = createTrackerEngine({
