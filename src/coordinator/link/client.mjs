@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
 import { buildPack } from "../workers/packs.mjs";
-import { ALLOWED } from "../workers/tools.mjs";
+import { routeOf } from "../workers/tools.mjs";
 import { LINK_HEADER, readJson } from "./common.mjs";
 
 const MAIN = fileURLToPath(new URL("../main.mjs", import.meta.url));
@@ -155,7 +155,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     const given = Buffer.from(req.headers.authorization ?? "");
     const want = Buffer.from(`Bearer ${toolToken}`);
     const path = req.url.split("?")[0];
-    return given.length === want.length && timingSafeEqual(given, want) && Object.hasOwn(ALLOWED, path) && ALLOWED[path].method === req.method;
+    return given.length === want.length && timingSafeEqual(given, want) && routeOf(path, req.method) !== null;
   }
 
   start();

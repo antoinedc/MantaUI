@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startCoordinator } from "../coordinator/link/client.mjs";
+import { FILE_HEADER } from "../coordinator/link/common.mjs";
 import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { createWorkerSettings } from "../coordinator/runs/settings.mjs";
@@ -180,6 +181,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         dbPath: statePath("coordinator.sqlite"),
         logDir: statePath("coordinator-logs"),
         tmpDir: statePath("coordinator-tmp"),
+        filesDir: statePath("coordinator-files"),
         // a kept machine may run an older release of this box
         accept: { min: "0.0.0", max: version },
         desired: { build: version, sha256: "0".repeat(64), url },
@@ -314,6 +316,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     },
     /** The coordinator's own calls of the server's API for a machine's tools: its token, the allowlisted routes, this machine only. */
     authorizes: (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req),
+    /** The uploaded copy a machine's tool call names, to be read in place of the path in the call. Only on the coordinator's own call. */
+    fileOf: (req) => (req.headers[FILE_HEADER] && link && isDirectLoopbackRequest(req) && link.authorizes(req) ? decodeURIComponent(req.headers[FILE_HEADER]) : undefined),
     /** Of these running sessions, the ones that run on this box. */
     localSessions: (ids) => (host ? ids.filter((id) => !host.owns(id)) : ids),
     /** Of these live task ids (a Set, taken from), the ones that run on this box. */

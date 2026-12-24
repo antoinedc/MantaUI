@@ -147,7 +147,7 @@ test("the run's own worker gets its pack files, and only those listed", async (t
   assert.equal(got.status, 200);
   assert.equal(got.bytes.toString(), "instructions");
   assert.equal((await rig.http("GET", bundlePath("j1", `pack/${unlisted}`), { credential: a.credential })).status, 404);
-  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 403);
+  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 400, "bytes that don't match their hash");
   assert.equal(rig.core.linkState("w1"), "online");
 });
 

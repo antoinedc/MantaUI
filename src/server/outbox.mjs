@@ -146,12 +146,12 @@ async function statRow(path, name, sessionID, now) {
 
 // Copy a local file into the workspace-linked mailbox and return its row. The
 // source is NOT removed (the push is a copy; the AI keeps its working copy). `name`: the file name the person sees, when the copy is read from
-// another path than the one the sender named (a resolved symlink).
+// another path than the one the sender named (a resolved symlink). `readFrom`: where the bytes are, when `filePath` is a path on a task's machine.
 // Used by the `send_file` tool via POST /api/outbox/push.
 export async function pushArtifact(
   filePath,
   sessionID,
-  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture, name } = {},
+  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture, name, readFrom } = {},
 ) {
   if (!sessionID || typeof sessionID !== "string" || !sessionID.trim()) {
     return { ok: false, error: "sessionID is required" };
@@ -160,9 +160,9 @@ export async function pushArtifact(
   // Media is a different surface and is never inferred as a request output.
   const capture = !media && deliveryCapture ? await deliveryCapture.prepare({
     tool: "send_file", input: { path: filePath, ttlHours, notify: announce === true },
-    filePath, sessionID, messageID, callID,
+    filePath: readFrom ?? filePath, sessionID, messageID, callID,
   }) : null;
-  const sourcePath = capture?.path ?? filePath;
+  const sourcePath = capture?.path ?? readFrom ?? filePath;
   let src;
   try {
     src = await stat(sourcePath);

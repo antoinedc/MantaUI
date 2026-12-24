@@ -3835,7 +3835,7 @@ const workFeed = createBoxWorkFeed({
   listAgents: () => agentsEngine.list(),
 });
 const requestArtifacts = registerRequestArtifacts({
-  recorder: artifactWork.recorder, deliver: artifactWork.deliver,
+  recorder: artifactWork.recorder, deliver: artifactWork.deliver, fileOf: (req) => workers.fileOf(req),
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
@@ -6127,10 +6127,11 @@ const handleRequest = async (req, res) => {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
         const sessionID = body?.sessionID;
-        const sessionDir = await oc.getSessionDirectory(sessionID);
+        const copy = workers.fileOf(req); // a task's machine: the upload stands for the file in its folder
+        const sessionDir = copy ? dirname(copy) : await oc.getSessionDirectory(sessionID);
         const ref = (loadAuthFile(DEFAULT_AUTH_PATH) ?? {}).box_id ?? "";
         const result = await publishPlanBundle(
-          { sessionID, file: body?.file, sessionDir, ref },
+          { sessionID, file: copy ?? body?.file, sessionDir, ref },
           { ...BUS_PUBLISH_DEPS, baseUrl },
         );
         if (!result.ok) {
@@ -6537,6 +6538,7 @@ const handleRequest = async (req, res) => {
         const deps = {
           publish: (payload) => bus.publish({ kind: "media", payload }),
           pending: mediaPending,
+          readFrom: workers.fileOf(req),
         };
         const result = await mediaDispatch(body?.action, body || {}, deps);
         respondJson(res, result.ok ? 200 : 400, result);

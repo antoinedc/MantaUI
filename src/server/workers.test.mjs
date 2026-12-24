@@ -190,3 +190,13 @@ test("a question or permission request from a machine reaches the server once, f
     assert.deepEqual(seen.events, [{ type, data }], `${ask.askId}: the stored one`);
   }
 });
+
+test("a machine's uploaded copy is taken only from the coordinator's own call on this machine", async (t) => {
+  const { workers } = await world(t, { settings: ON });
+  const req = (remoteAddress, headers = { "x-manta-file": encodeURIComponent("/box/a b.csv") }) => ({ socket: { remoteAddress }, headers });
+  assert.equal(workers.fileOf(req("127.0.0.1")), undefined, "nothing is started");
+  workers.start();
+  assert.equal(workers.fileOf(req("127.0.0.1")), "/box/a b.csv");
+  assert.equal(workers.fileOf(req("10.0.0.9")), undefined);
+  assert.equal(workers.fileOf(req("127.0.0.1", {})), undefined);
+});

@@ -14,3 +14,6 @@ export async function readJson(req, max = 4 * 1048576) {
 
 /** Pack files travel to the process as base64 beside the run; 16 MiB of them at most (packs.mjs). */
 export const MAX_SUBMIT_BYTES = 32 * 1048576;
+
+/** On a machine's tool call to the server: where the run's uploaded copy of the named file is (URI encoded). */
+export const FILE_HEADER = "x-manta-file";

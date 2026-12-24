@@ -111,7 +111,8 @@ export function resolveExpiresAt(ttlHours, now = Date.now()) {
 
 export async function registerPage(
   { subdomain, filePath, ttlHours, sessionID, messageID, callID },
-  { load = loadPages, save = savePages, publish, baseUrl, deliveryCapture } = {},
+  // `readFrom`: where the bytes are, when `filePath` is a path on a task's machine.
+  { load = loadPages, save = savePages, publish, baseUrl, deliveryCapture, readFrom } = {},
 ) {
   if (!subdomain || !isValidSubdomain(subdomain)) {
     return {
@@ -136,9 +137,9 @@ export async function registerPage(
 
   const capture = deliveryCapture ? await deliveryCapture.prepare({
     tool: "serve_page", input: { subdomain, filePath, ttlHours },
-    filePath, sessionID, messageID, callID,
+    filePath: readFrom ?? filePath, sessionID, messageID, callID,
   }) : null;
-  const sourcePath = capture?.path ?? filePath;
+  const sourcePath = capture?.path ?? readFrom ?? filePath;
   // Source file must exist and be a regular file.
   try {
     const s = await stat(sourcePath);

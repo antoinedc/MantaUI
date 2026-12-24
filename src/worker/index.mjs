@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { describeBuild } from "../cli/manta.mjs";
 import { createJournal, createUlid, createWorkerCore, FRAME_TYPES, HTTP, jobKey, nodeFs, PROTOCOL } from "../shared/workerProtocol/index.mjs";
 import { createAttachments } from "./attachments.mjs";
+import { createToolFiles } from "./files.mjs";
 import { createGit, runPath } from "./git.mjs";
 import { createApi, createLink } from "./link.mjs";
 import { createLoopback } from "./loopback.mjs";
@@ -167,10 +168,20 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
     const isReady = new Promise((resolve) => (ready = resolve));
     const checkpoints = (kind) => Object.entries(journal.state()).filter(([k]) => k.startsWith(`${kind}:`)).map(([k, v]) => [k.slice(kind.length + 1), v]);
     const api = createApi({ url: () => cred.url, credential: () => cred.credential });
-    const git = createGit({ repo: env.MANTA_WORKER_CLONE ?? join(home, "manta-work", "repo"), api, tmp: file("tmp"), log: say });
+    const repo = env.MANTA_WORKER_CLONE ?? join(home, "manta-work", "repo");
+    const git = createGit({ repo, api, tmp: file("tmp"), log: say });
     const { fetchAttachment, sendLog } = createAttachments({ api, dir: file("attachments") });
 
+    const toolFiles = createToolFiles({ api, folder: repo });
+    /** The run that works in a conversation now (a subagent's: its root's), or null: the box refuses an ended round. */
+    const runOf = (convId) => {
+      const root = convId.split("/")[0];
+      const key = checkpoints("params").findLast(([, p]) => p.convId === root)?.[0];
+      return key ? { jobId: key.split(":").slice(0, -2).join(":"), attempt: Number(key.split(":").at(-2)) } : null;
+    };
+
     loopback = createLoopback({
+      prepareFile: (convId, pathname, payload) => toolFiles.prepare(runOf(convId), pathname, payload),
       core: { toolCall: (call) => core.toolCall(call) },
       ready: isReady,
       ulid,
@@ -185,11 +196,9 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
       flush: (convId) => runner.flush(convId),
       deliver: (convId) => runner.publishDelivery(convId),
       fetchCopy(convId, branch) {
-        const root = convId.split("/")[0]; // a subagent works for its root conversation's run
-        const key = checkpoints("params").findLast(([, p]) => p.convId === root)?.[0]; // the round that runs now: the box refuses an ended one
-        if (!key) return Promise.reject(new Error("no task runs in this conversation"));
-        const [jobId, attempt] = [key.split(":").slice(0, -2).join(":"), Number(key.split(":").at(-2))];
-        return git.fetchCopy({ jobId, attempt, branch });
+        const run = runOf(convId);
+        if (!run) return Promise.reject(new Error("no task runs in this conversation"));
+        return git.fetchCopy({ ...run, branch });
       },
     });
     const address = await loopback.listen(loopbackPort);

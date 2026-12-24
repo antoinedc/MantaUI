@@ -15,6 +15,7 @@ import { formatRefs } from "../../shared/workerProtocol/refs.mjs";
 import { runKey } from "../../shared/workerProtocol/coordinatorCore.mjs";
 import { BundleError, MAX_BUNDLE_BYTES, createBundles } from "./bundles.mjs";
 import { createEngineLogs } from "./engineLogs.mjs";
+import { FileError, MAX_FILE_BYTES, createRunFiles } from "./files.mjs";
 import { guardFrame } from "./frameGuard.mjs";
 import { FRAME_LIMITS, createPump, perMinute } from "./limits.mjs";
 
@@ -54,7 +55,7 @@ export function addressOf(req) {
  * `host.repoDir(run)` → the run's repository on the box; `host.fetchForge(dir)` → { repo, branch }: the server's own fetch of the forge
  * into its copy of the project; `host.fatal(error)`: the core could not write, the process must end.
  */
-export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }) }) {
+export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }), files = createRunFiles() }) {
   const fatal = host.fatal ?? ((e) => queueMicrotask(() => { throw e; }));
   const failures = perMinute({ max: limits.failuresPerMinute, now });
   const connects = perMinute({ max: limits.connectsPerMinute, now });
@@ -298,7 +299,6 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (!run) return reply(res, 403, { error: sentence });
     const upload = what === "work.bundle" || what === "engine.log.gz" || kind === "files";
     if (req.method !== (upload ? "PUT" : "GET")) return reply(res, 405, { error: "method not allowed" });
-    if (kind === "files") return reply(res, 403, { error: "Files can't be handed over from a task's machine yet." });
     if (kind === "pack") return sendBlob(res, run.params.pack?.some((f) => f.sha256 === sha256), sha256);
     if (kind === "attachments") return sendBlob(res, core.attachments(key).some((f) => f.sha256 === sha256), sha256);
     if (!upload) {
@@ -312,12 +312,13 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       if (!(await build(run, have, (stream, size) => sendBundle(res, stream, size), positions, query.get("branch")))) reply(res, 204);
       return;
     }
-    const max = what === "engine.log.gz" ? logs.maxBytes : MAX_BUNDLE_BYTES;
+    const max = what === "engine.log.gz" ? logs.maxBytes : kind === "files" ? MAX_FILE_BYTES : MAX_BUNDLE_BYTES;
     if (Number(req.headers["content-length"] ?? 0) > max) return reply(res, 413, { error: "The upload is over the size limit." }, { connection: "close" });
     const timer = setTimeout(() => req.destroy(), limits.uploadMs);
     const counted = (bytes) => count(workerId, key, bytes);
     try {
-      if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
+      if (kind === "files") reply(res, 200, await files.receive(key, sha256, req, counted));
+      else if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
       else reply(res, 200, await bundles.receive(run, req, req.headers[HEAD_HEADER], () => Boolean(standing(workerId, key).run), counted));
     } finally {
       clearTimeout(timer);
@@ -341,7 +342,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
         else reply(res, 404, { error: "not found" });
       }
     } catch (e) {
-      if (e instanceof BundleError) reply(res, e.status, { error: e.message }, { connection: "close" });
+      if (e instanceof BundleError || e instanceof FileError) reply(res, e.status, { error: e.message }, { connection: "close" });
       else {
         log("error", `${path}: ${e?.message ?? e}`);
         reply(res, 500, { error: "the server could not do that" }, { connection: "close" });

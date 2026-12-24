@@ -10,7 +10,7 @@ async function recordAfter(what, write) {
 }
 
 export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respondJson, getBaseUrl, publish,
-  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null, deliver = null }) {
+  pushFile = pushArtifact, pages = { registerPage, unregisterPage, listPages }, recorder = null, deliver = null, fileOf = () => undefined }) {
   // The artifact record is written AFTER the answer went out, in the background: the tool never waits on it (it may read opencode).
   const pending = new Set();
   const recordLater = (what, write) => {
@@ -25,22 +25,24 @@ export function createArtifactToolRoutes({ deliveryCapture, readJsonBody, respon
       if (delivering) {
         if (req.method !== "POST") { respondJson(res, 405, { error: "method not allowed" }); return true; }
         if (!deliver) { respondJson(res, 503, { error: "deliver isn't available on this box" }); return true; }
-        const out = await deliver(await readJsonBody(req));
+        const out = await deliver(await readJsonBody(req), { readFrom: fileOf(req) });
         respondJson(res, out.status, out.body);
       } else if (file) {
         const body = await readJsonBody(req);
+        const readFrom = fileOf(req);
         const result = await pushFile(body?.filePath, body?.sessionID, {
           ttlHours: body?.ttlHours, messageID: body?.messageID, callID: body?.callID,
-          announce: body?.notify === true, deliveryCapture,
+          announce: body?.notify === true, deliveryCapture, readFrom,
         });
         respondJson(res, result.ok ? 200 : 400, result.ok ? { ok: true, row: result.row } : { error: result.error });
         if (result.ok && recorder) recordLater("a sent file", () => recorder.file({ sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID, notify: body?.notify === true, row: result.row, receiptId: result.receiptId }));
       } else if (req.method === "POST") {
         const body = await readJsonBody(req);
+        const readFrom = fileOf(req);
         const result = await pages.registerPage({ subdomain: body?.subdomain, filePath: body?.filePath, ttlHours: body?.ttlHours,
-          sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID }, { deliveryCapture, baseUrl: getBaseUrl(), publish });
+          sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID }, { deliveryCapture, baseUrl: getBaseUrl(), publish, readFrom });
         respondJson(res, result.ok ? 200 : 400, result.ok ? { url: result.url, subdomain: result.subdomain, expiresAt: result.expiresAt } : { error: result.error });
-        if (result.ok && recorder) recordLater("a served page", () => recorder.page({ sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID, filePath: body?.filePath, result, receiptId: result.receiptId }));
+        if (result.ok && recorder) recordLater("a served page", () => recorder.page({ sessionID: body?.sessionID, messageID: body?.messageID, callID: body?.callID, filePath: readFrom ?? body?.filePath, result, receiptId: result.receiptId }));
       } else if (req.method === "GET") {
         respondJson(res, 200, { pages: pages.listPages({ baseUrl: getBaseUrl() }) });
       } else if (req.method === "DELETE") {
