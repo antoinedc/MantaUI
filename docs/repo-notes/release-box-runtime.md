@@ -168,6 +168,7 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. Each file at most 64 MiB (over it: not written, the line still is); after every write
   the oldest files are deleted until the directory's profiles total at most **512 MiB** (the file just written always stays; the count no longer matters). Typical file ≈ 12–56 KB at 2 ms sampling.
   Directory 0700, files 0600. A profile holds function names, script paths and timings, no memory contents.
+- **To profile a live server, use the on-demand capture below, not the debugger port** (`kill -USR1`, `node inspect -p`): it needs no debugger session in a process people depend on.
 - **On-demand capture** (`cpuProfileRoute.mjs`; box-token auth like every `/api` route; no UI, no opencode tool): `curl -sX POST -H "Authorization: Bearer $(jq -r .box_token ~/.manta/auth.json)"
   -d '{"seconds":60}' http://127.0.0.1:8787/api/diagnostics/cpu-profile` waits `seconds` (1–300) and answers `{file, bytes, line}` (`intervalUs` 250–10000, default 1000: the 250–1000 µs captures are the
   "short trace" of who ran, when and for how long). The watchdog worker owns the only inspector session, so the capture is taken there: it answers **409 `busy`** (with what is running) while a freeze
