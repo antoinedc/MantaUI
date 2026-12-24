@@ -1,7 +1,7 @@
 // Test fixture: `plugin.mjs` in the coordinator's process over the fake Freestyle. The account outlives the process (it is a file), as the
 // real one does; `control.json` breaks or holds one of its operations, and every enrolment, stop and start of a machine is written to
 // `machines.log` for the test, which plays the machines.
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeFreestyle } from "../machines/fakeFreestyle.mjs";
 import { createPlugin as createRunsPlugin } from "./plugin.mjs";
@@ -24,7 +24,11 @@ export function createPlugin(deps) {
   for (let i = 0; i < saved.made; i++) void fake.api.createVm({ slug: `spent-${i}` }); // the ids go on from where they were
   fake.vms.clear();
   for (const [key, map] of [["vms", fake.vms], ["snapshots", fake.snapshots], ["rules", fake.rules]]) for (const v of saved[key]) map.set(v.id, v);
-  const save = () => writeFileSync(account, JSON.stringify({ ...saved, vms: [...fake.vms.values()], snapshots: [...fake.snapshots.values()], rules: [...fake.rules.values()] }));
+  /** Replaced whole: the test reads it at any moment, and may kill this process at any moment. */
+  const save = () => {
+    writeFileSync(`${account}.tmp`, JSON.stringify({ ...saved, vms: [...fake.vms.values()], snapshots: [...fake.snapshots.values()], rules: [...fake.rules.values()] }));
+    renameSync(`${account}.tmp`, account);
+  };
 
   const client = {};
   for (const [name, op] of Object.entries(fake.client)) {
