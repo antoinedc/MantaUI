@@ -1,4 +1,5 @@
-// The meters use a conversation's last answer, so they read its newest page first: reading all of a long one takes seconds (#270).
+// For readers that need only a conversation's last answer (the meters, the handoff's measurement, the title writer's model): its newest page
+// first, because reading all of a long one takes seconds (#270).
 
 export const RECENT_MESSAGES = 50;
 
