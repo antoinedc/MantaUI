@@ -436,7 +436,7 @@ final class VoiceSenderTests: XCTestCase {
         await s.process(id)
         await s.flush()
         XCTAssertEqual(box.prompts.count, 1)
-        XCTAssertEqual(s.outbox.recording(id)?.error, "Couldn't send: gone — tap to retry")
+        XCTAssertEqual(s.outbox.recording(id)?.error, "Couldn't send: the box refused it (404): gone — tap to retry")
         await s.reconnected()
         XCTAssertEqual(box.prompts.count, 2)
     }
