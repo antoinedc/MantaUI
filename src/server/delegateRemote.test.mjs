@@ -19,6 +19,9 @@ import {
   startSweeper,
 } from "./delegate.mjs";
 import { statePath } from "../shared/paths.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createTrackerEngine } from "./tracker/engine.mjs";
+import { parseSetup } from "./tracker/setup.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -1090,17 +1093,23 @@ test("workers off: a full box queues, and the record and the pass are as they we
   nothingOnTheBox(w);
 });
 
+/** A full box whose server dies while a machine is asked for one more task; `restart` brings it back. */
+async function killedWhilePlacing(askFor) {
+  const w = fullBox(placedRemote());
+  w.deps.deferSettlement = (sid) => sid.startsWith("ses_box"); // (the box's ten are not this test's)
+  const launch = w.remote.launch;
+  w.remote.launch = async () => Promise.reject(new Error("killed"));
+  const restart = killAt(w, (next) => next.some((j) => j.place));
+  await assert.rejects(askFor(w), /killed/);
+  w.remote.launch = launch;
+  return { w, restart };
+}
+
 test("restart while a task is asked for with the box full: the same key is asked again, else it waits", async () => {
   for (const refuse of [null, "no machine"]) {
-    const w = fullBox(placedRemote());
-    w.deps.deferSettlement = (sid) => sid.startsWith("ses_box"); // (the box's ten are not this test's)
-    const launch = w.remote.launch;
-    w.remote.launch = async () => Promise.reject(new Error("killed"));
-    const restart = killAt(w, (next) => next.some((j) => j.place));
-    await assert.rejects(ask(w), /killed/);
+    const { w, restart } = await killedWhilePlacing(ask);
     const cut = w.jobs.at(-1);
     assert.equal(cut.launchState, "placing");
-    w.remote.launch = launch;
     w.remote.refuse = refuse;
     restart();
     await w.engine.reconcileV2();
@@ -1282,7 +1291,7 @@ const tracked = (over = {}) => input({
   prompt: "Review the parser item",
   name: "review",
   parentSessionID: "ses_tracker",
-  tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: "dsp_1", project: "p" },
+  tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: "dsp_1", project: "p", tries: 1 },
   premint: { jobId: "job_aaaaaaaa-0000-4000-8000-000000000001", childSessionId: `ses_${"a".repeat(32)}`, launchMessageId: `msg_${"a".repeat(32)}`, completionMessageId: `msg_${"b".repeat(32)}` },
   ...over,
 });
@@ -1318,8 +1327,7 @@ test("tracker: a machine that turns it down with the box full: refused for the c
   const res = await askTracker(w);
   assert.deepEqual([res.ok, res.error], [false, CAP_ERROR], JSON.stringify(res));
   leftNothing(w);
-  w.state.now += 60_000;
-  await askTracker(w);
+  await askTracker(w, { tracker: { ...tracked().tracker, tries: 2 } });
   const keys = w.remote.named("launch").map((c) => c[1]);
   assert.equal(new Set(keys).size, 2, "a key is used once: " + keys.join(" "));
   leftNothing(w);
@@ -1351,13 +1359,7 @@ test("tracker: its share of the box is full but a slot is free: a machine that t
 });
 
 test("tracker: a restart while its machine was asked, with the box full and the machine refusing, leaves nothing", async () => {
-  const w = fullBox(placedRemote());
-  w.deps.deferSettlement = (sid) => sid.startsWith("ses_box");
-  const launch = w.remote.launch;
-  w.remote.launch = async () => Promise.reject(new Error("killed"));
-  const restart = killAt(w, (next) => next.some((j) => j.place));
-  await assert.rejects(askTracker(w), /killed/);
-  w.remote.launch = launch;
+  const { w, restart } = await killedWhilePlacing(askTracker);
   w.remote.refuse = "no machine";
   restart();
   await w.engine.reconcileV2();
@@ -1384,3 +1386,96 @@ test("tracker: with no room anywhere the user is not asked to approve the task",
   assert.equal(asked.length, 0);
   leftNothing(w);
 });
+
+test("tracker: an agent on a model no machine takes is refused before the user is asked to approve", async () => {
+  const w = fullBox(placedRemote());
+  // as the coordinator answers: machines run Claude models only (an unsaid one is taken for the box's)
+  w.remote.room = async (job) => ((job.launch?.model?.providerID ?? "anthropic") === "anthropic" ? "yes" : "no");
+  const asked = [];
+  w.deps.publish = (e) => {
+    if (e.kind !== "delegate.approval.requested") return;
+    asked.push(e);
+    queueMicrotask(() => w.engine.decline(e.payload.id));
+  };
+  w.engine = w.newEngine();
+  const res = await w.engine.startJobWithApproval({ ...tracked({ model: "openai/gpt-5" }), tools: [{ tool: "bash" }], trustMode: false });
+  assert.deepEqual(res, { ok: false, error: CAP_ERROR });
+  assert.equal(asked.length, 0);
+});
+
+/** A tracker engine over a real request store, launching into `w`'s job engine as the agents engine does, with one item whose step is open. */
+async function trackerOver(t, w) {
+  const dir = await mkdtemp(join(tmpdir(), "delegate-tracker-"));
+  const path = join(dir, "state.sqlite");
+  const setup = parseSetup(JSON.stringify({ labels: [{ name: "L1", handlers: ["h1"], next: [] }], rules: [] }));
+  const make = () => {
+    const store = createRequestStore({ path, now: () => w.state.now });
+    const engine = createTrackerEngine({
+      requestStore: store, setup: async () => setup, capabilities: async () => [{ slug: "h1", duties: ["handle L1"] }], now: () => w.state.now,
+      autoKick: false, setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: () => {} },
+      ensureTrackerSession: async () => "ses_tracker",
+      ask: async () => ({ ok: false, code: "budget" }),
+      jobById: async (id) => w.job(id) ?? null,
+      launch: async (spec) => {
+        const res = await startJobEngine(input({ prompt: spec.prompt, name: "tracked", parentSessionID: spec.trackerSessionId, premint: spec.ids, tracker: spec.tracker }), w.deps);
+        return res.ok ? { ok: true, jobId: res.job.id } : { ok: false, code: "CAPACITY", error: res.error };
+      },
+    });
+    return { store, engine };
+  };
+  let now = make();
+  t.after(async () => {
+    now.engine.stop();
+    now.store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const you = { kind: "you", id: "user", project: "p" };
+  const item = (await now.engine.file(you, { title: "Parser", why: "broken" })).item.id;
+  await now.engine.label(you, { item, add: ["L1"], note: "n" });
+  return {
+    get engine() {
+      return now.engine;
+    },
+    row: () => now.engine.dispatchRows(item)[0],
+    item: () => now.engine.item(item),
+    restart() {
+      now.engine.stop();
+      now.store.close();
+      now = make();
+    },
+  };
+}
+
+for (const answer of ["refuses", "accepts"]) {
+  test(`tracker: a restart while a machine is being found, which then ${answer}: the task is not lost and no retry is spent`, async (t) => {
+    const w = fullBox(placedRemote());
+    w.deps.deferSettlement = (sid) => sid.startsWith("ses_box");
+    const tracker = await trackerOver(t, w);
+    const launch = w.remote.launch;
+    w.remote.launch = async () => Promise.reject(new Error("killed"));
+    const revive = killAt(w, (next) => next.some((j) => j.place));
+    await tracker.engine.dispatchDue();
+    assert.equal(w.jobs.at(-1).launchState, "placing");
+    assert.equal(tracker.row().state, "claimed");
+    w.remote.launch = launch;
+    w.remote.refuse = answer === "refuses" ? "no machine" : null;
+    revive();
+    tracker.restart();
+    // the tracker looks first, while the record still says it is being placed
+    await tracker.engine.recover();
+    await w.engine.reconcileV2();
+    await tracker.engine.recover();
+    if (answer === "refuses") {
+      assert.equal(w.jobs.length, MAX_RUNNING_JOBS);
+      assert.equal(tracker.row().state, "waiting");
+      w.remote.refuse = null;
+      await tracker.engine.dispatchDue();
+    }
+    assert.equal(tracker.row().state, "launched");
+    assert.equal(tracker.row().relaunched, 0);
+    assert.equal(tracker.item().held, null);
+    assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+    assert.equal(w.jobs.at(-1).place.on, "machine");
+    assert.equal(w.jobs.at(-1).status, "running");
+  });
+}

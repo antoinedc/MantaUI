@@ -1332,7 +1332,7 @@ export function createTrackerEngine({
         dispatchId: d.id, itemId: i.id, number: i.number, project: i.project_slug, label: { id: lab.id, name: lab.name }, round: d.round, handler: d.handler,
         ids: { jobId: d.job_id, childSessionId: d.session_id, launchMessageId: d.message_id, completionMessageId: d.completion_message_id },
         trackerSessionId: sessionId, title: i.title, prompt: promptFor(i, lab, d.round, d.note),
-        tracker: { itemId: i.id, labelId: lab.id, label: lab.name, round: d.round, dispatchId: d.id, project: i.project_slug },
+        tracker: { itemId: i.id, labelId: lab.id, label: lab.name, round: d.round, dispatchId: d.id, project: i.project_slug, tries: d.attempts },
         // work for an item a person is behind is ordinary work; for one only agents and routines filed, background work (the budget may say wait)
         background: d.background === 1,
       };
@@ -1442,15 +1442,17 @@ export function createTrackerEngine({
   function release(d, jobId, why, code = null) {
     const reason = String(why ?? "no reason given");
     // the reason is kept on the row (and since when it has been refused), so a page and the sweep can say why it hasn't started
+    // (a full box is looked at again within a minute: a slot can free without a task ending)
+    const delay = code === "CAPACITY" ? Math.min(backoff(d.attempts), SLOT_HOLD_MS) : backoff(d.attempts);
     const released = h.tx(() => {
-      const changed = run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId).changes;
+      const changed = run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + delay, d.id, jobId).changes;
       if (changed) run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES (?,?,?,?,?) ON CONFLICT(dispatch_id) DO UPDATE SET kind=excluded.kind, reason=excluded.reason, last_at=excluded.last_at", d.id, waitKindOf(code), oneLine(reason, 300), now(), now());
       return changed;
     });
     if (released && lastWhy.get(d.id) !== reason) {
       lastWhy.set(d.id, reason);
       const i = itemRow(d.item_id), lab = labelRow(d.label_id);
-      log.warn?.(`[tracker] the task for "${lab?.name}" on #${i?.number} (${i?.project_slug}) wasn't started (attempt ${d.attempts}, tried again in ${Math.round(backoff(d.attempts) / 1000)}s): ${reason}`);
+      log.warn?.(`[tracker] the task for "${lab?.name}" on #${i?.number} (${i?.project_slug}) wasn't started (attempt ${d.attempts}, tried again in ${Math.round(delay / 1000)}s): ${reason}`);
     }
     return { dispatchId: d.id, state: "waiting", why };
   }
@@ -1463,6 +1465,7 @@ export function createTrackerEngine({
       let job;
       try { job = await jobById(d.job_id); } catch (e) { log.warn?.(`[tracker] couldn't read the job store to settle ${d.id}: ${e?.message ?? e}`); continue; }
       // both settlements name the job id that was read: a row that moved on while the store was read is not touched
+      if (job?.status === "running" && job.launchState === "placing") continue; // no machine has taken it yet, and it may still be refused and removed
       if (job) started(d.id, d.job_id);
       else h.tx(() => run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now(), d.id, d.job_id));
     }

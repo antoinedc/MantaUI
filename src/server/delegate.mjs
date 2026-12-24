@@ -3169,7 +3169,8 @@ async function trackerMachineRoom(input, deps) {
   const at = (deps.now ?? Date.now)();
   const jobs = (await (deps.load ?? loadJobs)()) ?? [];
   if (launchRefusal(jobs, input.parentSessionID, input, at)?.error !== CAP_ERROR) return null;
-  if ((await machineRoom({ agent: launchAgentOf(input), queued: { input } }, deps)) !== "yes") return false;
+  const model = toDeliverModel(input.model) ?? parseModelString(input.model) ?? undefined;
+  if ((await machineRoom({ agent: launchAgentOf(input), queued: { input }, launch: { model } }, deps)) !== "yes") return false;
   for (const record of queuedInOrder(jobs)) {
     if (waitsForSlot(record, at) && (await machineRoom(record, deps)) === "yes") return false;
   }
@@ -8152,8 +8153,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // the record it goes back to when no machine takes it and no slot is free (`takeLocalSlot`); only a launch that may be queued has one
       ...(placing && (queuedStub || input?.queueIfFull === true) ? { requeue: requeueOf(queuedStub ?? queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t })) } : {}),
       ...(queuedStub?.placeAttempt ? { placeAttempt: queuedStub.placeAttempt } : {}),
-      // the tracker asks again with the same ids after a refusal, and a machine's key is used once: each ask has its own
-      ...(placing && trackerRefOf(input) ? { placeAttempt: now() } : {}),
+      // the tracker asks again with the same ids after a refusal, and a machine's key is used once: its row's try number names each ask
+      ...(placing && trackerRefOf(input) && input.tracker.tries ? { placeAttempt: input.tracker.tries } : {}),
       ...(machineOnly ? { noSlot: true } : {}),
       launchState: placing ? "placing" : "creating",
       submittedAt: null,

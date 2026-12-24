@@ -4848,6 +4848,20 @@ test("a plan-limited task with no calls still starts after its record was cleane
   assert.deepEqual(read, ["ses_child"]);
 });
 
+// ---- a launch refused because the box is full ----
+
+test("a task refused because the box is full is tried again within a minute, however often; each try carries its number", async (t) => {
+  const w = world(t);
+  w.launchResult = () => ({ ok: false, code: "CAPACITY", error: "full" });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  for (let i = 0; i < 7; i++) {
+    await w.engine.dispatchDue();
+    w.now += 60_000;
+  }
+  assert.deepEqual(w.launches.map((s) => s.tracker.tries), [1, 2, 3, 4, 5, 6, 7]);
+});
+
 // An item the box filed for a task somebody already started (a handoff that named none) is not new work: the sorter adds no step to it unless the chat or the user asks.
 async function ownRunItem(t, title = "Review the change") {
   const w = world(t);
