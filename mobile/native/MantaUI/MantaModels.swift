@@ -352,6 +352,13 @@ struct SendPromptInput: Sendable {
         var source: MentionSource
     }
 
+    /// The message was spoken. The box sends one prompt per `noteId` and tells
+    /// the model when it was said (ms).
+    struct Spoken: Sendable, Equatable, Codable {
+        var noteId: String
+        var recordedAt: Int
+    }
+
     var sessionId: String
     var text: String
     var model: Model?
@@ -369,10 +376,12 @@ struct SendPromptInput: Sendable {
     /// send made while a turn runs. Omitted → an ordinary idle send, which
     /// also applies the model / agent choice.
     var delivery: String?
+    var spoken: Spoken?
 
     init(sessionId: String, text: String, model: Model? = nil,
          attachments: [Attachment]? = nil, mentions: [Mention]? = nil,
-         agent: String? = nil, messageID: String? = nil, delivery: String? = nil) {
+         agent: String? = nil, messageID: String? = nil, delivery: String? = nil,
+         spoken: Spoken? = nil) {
         self.sessionId = sessionId
         self.text = text
         self.model = model
@@ -381,6 +390,7 @@ struct SendPromptInput: Sendable {
         self.agent = agent
         self.messageID = messageID
         self.delivery = delivery
+        self.spoken = spoken
     }
 }
 
@@ -635,4 +645,36 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     var windows: [UsageWindow]
     /// Epoch ms of the successful fetch — the "Updated X ago" stamp.
     var fetchedAt: Double? = nil
+}
+
+/// What answering a question would do (`question-act-1`). A missing `confirm` counts as true.
+struct QuestionAct: Codable, Equatable, Sendable {
+    var kind: String?
+    var confirm: Bool?
+    /// The one answer `confirm: false` covers.
+    var option: String?
+}
+
+/// Tap after a spoken yes: whether a spoken answer waits for the question's own
+/// button. The answer then goes with `via: "voice"`, and `confirmed: true` only
+/// after that tap. No view answers by voice yet: the task question card comes with Home.
+enum SpokenAnswer {
+    static func needsTap(_ answer: String, act: QuestionAct?, box: BoxCapabilities?) -> Bool {
+        guard box?.has(.questionAct) == true, let act, act.confirm == false else { return true }
+        return act.option != answer
+    }
+}
+
+/// The reply to an answer call: `ok: false` is a refusal that changed nothing.
+struct AnswerReply: Decodable {
+    var ok: Bool?
+    var code: String?
+    var error: String?
+
+    /// false: show the question's button (`CONFIRM_REQUIRED`). Other refusals throw.
+    func accepted() throws -> Bool {
+        guard ok == false else { return true }
+        if code == "CONFIRM_REQUIRED" { return false }
+        throw MantaError.server(error ?? "Couldn't send your answer")
+    }
 }

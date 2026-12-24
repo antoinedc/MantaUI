@@ -117,9 +117,10 @@ struct ComposerView: View {
     /// (a `FocusState.Binding.wrappedValue` is a live Bool).
     var inputFocused: FocusState<Bool>.Binding
     @StateObject private var recorder = VoiceRecorder()
-    /// Recordings the box has not confirmed: one row each, shown while it
-    /// uploads + transcribes and kept with a Retry when that fails.
+    /// Voice messages not sent yet: one card each (words on their way, heard
+    /// words, no words, waiting for the box).
     @ObservedObject private var voiceOutbox = VoiceOutbox.shared
+    @ObservedObject private var voiceSender = VoiceSender.shared
     /// High-water flag for a press whose permission prompt is still resolving —
     /// lets the mic's press-start re-check after the await so a second change
     /// doesn't double-request permission.
@@ -210,21 +211,12 @@ struct ComposerView: View {
             // by the recording surface (BET-1028, decision #1) — same position,
             // same outer padding, so nothing in the layout jumps. The surface
             // renders the machine's `VoicePhase`; it owns no transition logic.
-            // A completed take: store-and-transcribe it in ONE round trip (the
-            // clip is NOT sent to the model — only its transcript text is, via
-            // the normal send path). A take the box has not confirmed stays
-            // pending with a Retry rather than being discarded.
+            // A completed take is transcribed, shows its words for a moment and
+            // is sent as a message (the clip is not sent to the model). It stays
+            // on the phone until the box has the message.
             ForEach(voiceOutbox.waiting(sessionId: sessionId)) { recording in
-                VoiceNotePendingRow(
-                    peaks: recording.peaks,
-                    durationMs: recording.durationMs,
-                    error: recording.error,
-                    tokens: tokens,
-                    onRetry: recording.error != nil ? { deliverVoice(recording.id) } : nil,
-                    // Not once the box has the audio: that row is Retry only.
-                    onDiscard: recording.noteID == nil ? { discardVoice(recording.id) } : nil
-                )
-                .transition(.opacity)
+                voiceCard(recording)
+                    .transition(.opacity)
             }
             keyboardBarRow
             backgroundToggleRow
@@ -247,7 +239,7 @@ struct ComposerView: View {
                         recorder: recorder,
                         tokens: tokens,
                         glassID: ("composer-box", composerGlass),
-                        onTake: { take in deliverVoice(take.id) },
+                        onTake: { take in sendTake(take.id) },
                         onDiscarded: {
                             UIAccessibility.post(notification: .announcement, argument: "Recording discarded")
                         }
@@ -284,7 +276,19 @@ struct ComposerView: View {
             }
         }
         .modifier(VoiceKeeping(recorder: recorder, outbox: voiceOutbox, sessionId: sessionId,
-                               onCapped: deliverVoice, onError: hintState))
+                               onCapped: sendTake, onError: hintState))
+        // While this chat is on screen, heard words wait a moment before going.
+        .task(id: sessionId) {
+            let chat = sessionId
+            voiceSender.watch(chat)
+            defer { voiceSender.unwatch(chat) }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 3_600_000_000_000) } catch { return }
+            }
+        }
+        .onChange(of: voiceSender.sentCount) { _, _ in
+            Task { await store.refreshVoiceNotes() }
+        }
         // ONE presentation per view. The model sheet, the photo picker and the
         // file importer were all attached HERE, and SwiftUI honours only one of
         // them — which is why attaching a file silently did nothing. The two
@@ -1136,7 +1140,7 @@ struct ComposerView: View {
             if heldMs < Waveform.Constants.tapHoldMs {
                 recorder.lockTake()                       // a tap → hands-free bar
             } else if let take = recorder.stop() {        // a hold → send
-                deliverVoice(take.id)
+                sendTake(take.id)
             }
         case .cancelling:
             recorder.stop()                               // the machine discards
@@ -1178,45 +1182,74 @@ struct ComposerView: View {
         }
     }
 
-    /// A completed take, or a Retry: store the clip AND transcribe it in ONE
-    /// round trip (`POST /api/voice`). The clip is NOT sent to the model — only
-    /// the returned transcript text is, submitted through the EXISTING
-    /// `submit()` path so slash commands, mentions and model resolution behave
-    /// identically (BET-1029 decision #1/#2). The outbox keeps the recording
-    /// until the box has it.
-    @MainActor
-    private func deliverVoice(_ id: String) {
-        Task { @MainActor in
-            switch await voiceOutbox.deliver(id, using: .box(api)) {
-            case .transcript(let transcript): submitVoiceTranscript(transcript)
-            case .noSpeech: hintState("No speech detected")
-            case .failed(let message): hintState(message)
-            case .busy: break
-            }
-        }
-    }
-
-    private func discardVoice(_ id: String) {
-        if voiceOutbox.discard(id) {
-            UIAccessibility.post(notification: .announcement, argument: "Recording discarded")
+    @ViewBuilder
+    private func voiceCard(_ recording: VoiceRecording) -> some View {
+        let id = recording.id
+        if recording.isHeard {
+            VoiceHeardCard(
+                words: recording.words ?? "",
+                tokens: tokens,
+                onSend: { words in runVoice { await voiceSender.sendNow(id, words: words) } },
+                onFix: { voiceSender.waitForTap(id) },
+                onDrop: { dropVoice(id) })
+        } else if recording.unheard == true {
+            VoiceUnheardRow(
+                tokens: tokens,
+                onTryAgain: { runVoice { await voiceSender.retry(id) } },
+                onType: {
+                    dropVoice(id)
+                    inputFocused.wrappedValue = true
+                })
         } else {
-            hintState("Couldn't delete the recording — try again")
+            // A refusal keeps its own words; anything else goes by itself.
+            let waitsForBox = recording.boxId != nil && recording.error != nil
+                && recording.needsTap != true && !voiceOutbox.stuck.contains(id)
+            VoiceNotePendingRow(
+                peaks: recording.peaks,
+                durationMs: recording.durationMs,
+                error: waitsForBox ? "It sends by itself when your box answers." : recording.error,
+                tokens: tokens,
+                onRetry: recording.error != nil ? { runVoice { await voiceSender.retry(id) } } : nil,
+                // Not while the box has the audio and no words yet: that row is Retry only.
+                onDiscard: recording.noteID == nil || recording.messageID != nil ? { dropVoice(id) } : nil)
         }
     }
 
-    /// Submit a transcript through the existing typed-send path (caller sets
-    /// the composed text and reuses `submit()` unchanged).
-    @MainActor
-    private func submitVoiceTranscript(_ transcript: String) {
-        // A send is still being prepared: `submit()` would refuse silently and
-        // the dictation would replace what was typed. Keep both, and say so.
-        if submitInFlight {
-            text = HandoffComposerCarry.appendBelow(text, transcript)
-            surfaceHint("Still sending — your dictation is in the composer")
+    /// A finished take. What would have gone with the words is kept with the
+    /// recording, so it survives until the message is sent.
+    private func sendTake(_ id: String) {
+        // A message joining a running turn takes no model or agent.
+        let idle = !store.running
+        let ready = readyAttachments()
+        voiceSender.take(id,
+                         model: idle ? modelStore.promptModel : nil,
+                         agent: idle && modelStore.planToggle.on ? modelStore.planToggle.agent : nil,
+                         attachments: ready)
+        attachments.removeAll { !$0.isUploading }
+        runVoice { await voiceSender.process(id) }
+    }
+
+    private func runVoice(_ step: @escaping @MainActor () async -> String?) {
+        Task { @MainActor in
+            if let failure = await step() { hintState(failure) }
+        }
+    }
+
+    /// Don't send, Type instead and Discard: the recording goes, what was
+    /// attached to it comes back to the composer.
+    private func dropVoice(_ id: String) {
+        let carried = voiceOutbox.recording(id)?.attachments ?? []
+        guard voiceOutbox.discard(id) else {
+            hintState("Couldn't delete the recording — try again")
             return
         }
-        text = transcript
-        submit()
+        attachments += carried.map { attachment in
+            ComposerAttachment(
+                filename: attachment.filename ?? (attachment.remotePath as NSString).lastPathComponent,
+                mime: attachment.mime, remotePath: attachment.remotePath,
+                isImage: attachment.mime.hasPrefix("image/"))
+        }
+        UIAccessibility.post(notification: .announcement, argument: "Recording discarded")
     }
 
     /// Insert text at the caret (dictate). If the composer's text field is the

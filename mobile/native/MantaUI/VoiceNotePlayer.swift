@@ -464,6 +464,128 @@ struct VoiceNotePendingRow: View {
     }
 }
 
+// MARK: - Heard words
+
+/// What the box heard, before it goes: Send now, Fix, Don't send. The sender
+/// holds it for a moment unless the user taps Fix or VoiceOver is on.
+struct VoiceHeardCard: View {
+    let words: String
+    let tokens: Tokens
+    /// nil: as heard.
+    let onSend: (String?) -> Void
+    let onFix: () -> Void
+    let onDrop: () -> Void
+
+    @State private var fixing = false
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
+            Text(fixing ? "Fix what was heard" : "Heard")
+                .font(.manta(size: Metrics.type.xs, weight: mantaFontWeight(Metrics.type.semibold)))
+                .foregroundColor(tokens.tx4)
+            if fixing {
+                TextField("", text: $draft, axis: .vertical)
+                    .font(.manta(size: Metrics.type.body))
+                    .foregroundColor(tokens.tx1)
+                    .padding(Metrics.spacing.sp2)
+                    .background(tokens.inset, in: RoundedRectangle(cornerRadius: Metrics.radius.md))
+                    .accessibilityLabel("Fix what was heard")
+            } else {
+                Text("“\(words)”")
+                    .font(.manta(size: Metrics.type.body))
+                    .foregroundColor(tokens.tx1)
+            }
+            // Large text stacks the buttons instead of squeezing them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Metrics.spacing.sp2) { buttons }
+                VStack(alignment: .leading, spacing: Metrics.spacing.sp2) { buttons }
+            }
+        }
+        .voiceCardChrome(tokens)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voice-heard")
+        .onAppear {
+            UIAccessibility.post(notification: .announcement, argument: "Heard: \(words)")
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        let empty = fixing && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VoiceCardButton(title: fixing ? "Send" : "Send now", tokens: tokens, primary: true) {
+            onSend(fixing ? draft.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+        }
+        .disabled(empty)
+        .opacity(empty ? 0.5 : 1)
+        if !fixing {
+            VoiceCardButton(title: "Fix", tokens: tokens) {
+                draft = words
+                fixing = true
+                onFix()
+            }
+        }
+        VoiceCardButton(title: "Don’t send", tokens: tokens, action: onDrop)
+    }
+}
+
+/// The box heard no words; the recording is kept.
+struct VoiceUnheardRow: View {
+    let tokens: Tokens
+    let onTryAgain: () -> Void
+    let onType: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
+            Text("Words not recognized")
+                .font(.manta(size: Metrics.type.xs, design: .monospaced))
+                .foregroundColor(tokens.danger)
+            HStack(spacing: Metrics.spacing.sp2) {
+                VoiceCardButton(title: "Try again", tokens: tokens, action: onTryAgain)
+                VoiceCardButton(title: "Type instead", tokens: tokens, action: onType)
+            }
+        }
+        .voiceCardChrome(tokens)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voice-unheard")
+    }
+}
+
+private struct VoiceCardButton: View {
+    let title: String
+    let tokens: Tokens
+    var primary = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.manta(size: Metrics.type.small, weight: mantaFontWeight(Metrics.type.semibold)))
+                .foregroundColor(primary ? tokens.onAccent : tokens.tx2)
+                .fixedSize()
+                .padding(.horizontal, Metrics.spacing.sp3)
+                .padding(.vertical, Metrics.spacing.sp2)
+                .background(primary ? AnyShapeStyle(tokens.accentSolid) : AnyShapeStyle(tokens.inset), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private extension View {
+    func voiceCardChrome(_ tokens: Tokens) -> some View {
+        padding(.vertical, Metrics.spacing.sp2)
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tokens.panel, in: RoundedRectangle(cornerRadius: Metrics.radius.md))
+            .overlay {
+                RoundedRectangle(cornerRadius: Metrics.radius.md)
+                    .stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx)
+            }
+    }
+}
+
 // MARK: - Capture-harness scene
 
 /// Harness-only capture scene (BET-1050), elected via `MANTA_SCENE=voice-note-
