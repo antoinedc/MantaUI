@@ -436,7 +436,7 @@ struct VoiceNotePendingRow: View {
     @ViewBuilder
     private var actions: some View {
         if error != nil, let onRetry {
-            actionButton("Retry", color: tokens.tx2, label: "Retry sending", action: onRetry)
+            actionButton("Retry", color: tokens.tx2, label: "Retry transcription", action: onRetry)
         }
         if onDiscard != nil {
             actionButton("Discard", color: tokens.danger, label: "Discard recording") {
