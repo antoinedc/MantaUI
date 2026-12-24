@@ -3378,7 +3378,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
   // race another writer into a half-state. The N7 / admission delivery happens
   // after the lock is released.
   const target = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id);
-  if (onMachine(target) && target.status === "running") return askMachine(id, "stop", deps);
+  if (onMachine(target) && target.status === "running" && target.launchState !== "never_started") return askMachine(id, "stop", deps);
   if (onMachine(target) && target.status === "paused" && deps.remote) {
     const told = await tellMachine(target, "stop", deps);
     if (!told.ok) return told;
@@ -6466,8 +6466,12 @@ export async function reconcileV2Jobs(deps = {}) {
   // (a paused job has no run to re-check: it is parked until someone resumes it)
   await dropStoppedPlacements(deps);
   const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
-  await settlePool(targets, async (job) => {
+  await settlePool(targets, async ({ id }) => {
+    let job;
     try {
+      // as it is now: the pass can reach a task long after it read the list, and a launch may have finished since
+      job = (await peekJobs(deps)).find((j) => j.id === id && j.status === "running" && j.childSessionID);
+      if (!job) return;
       if (job.launchState === "request-reserved") {
         await settleLeftoverReservation(job, deps);
         return;
@@ -6475,6 +6479,11 @@ export async function reconcileV2Jobs(deps = {}) {
       if (inLaunch.has(job.id) || resuming.has(job.id)) return;
       if (job.launchState === "placing" || job.launchState === "box-fallback") {
         await recoverPlacement(job, deps);
+        return;
+      }
+      // its run was given up, so no result will come
+      if (onMachine(job) && job.launchState === "never_started") {
+        await finishV2Job(job, job.stopRequested ? "stopped" : "failed", job.stopRequested ? "stopped by user" : LOST_RUN_MESSAGE, deps, { settledBy: "sweep", detachTail: true });
         return;
       }
       // a launched task on a machine is left to its result; a round that was never sent is sent again (the same key: no second run)
@@ -6503,7 +6512,7 @@ export async function reconcileV2Jobs(deps = {}) {
       await settleV2Job(job, deps, { settledBy: "sweep", detachTail: true });
       if (job.launchState === "uncertain" && job.submittedAt != null) await settleUnadmitted(job, deps);
     } catch (e) {
-      console.warn(`[delegate] reconcile of ${job.id} failed:`, e?.message ?? e);
+      console.warn(`[delegate] reconcile of ${id} failed:`, e?.message ?? e);
     }
   });
   return targets.length;
