@@ -1104,6 +1104,18 @@ test("shell cap trial: a resumed job keeps the arm its record has (it does not c
   }
 });
 
+test("C1 resume: a job with no workspace of its own, whose chat was replaced, resumes in the replacement's workspace", async () => {
+  const w = world();
+  const id = await pausedJob(w);
+  delete w.job(id).tmuxSession;
+  w.deps.listProjects = async () => [{ tmuxSession: "successor", defaultCwd: "/elsewhere", windows: [{ index: 3, opencodeSessionId: "ses_successor", paneCurrentPath: "/elsewhere" }] }];
+  w.deps.replacementChain = (sid) => (sid === PARENT ? [PARENT, "ses_successor"] : [sid]);
+  const res = await resumeJob(id, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.job(id).tmuxSession, "successor");
+  assert.equal(w.job(id).parentSessionID, PARENT);
+});
+
 test("C1 resume: the cap refuses a resume (retriable) and the job stays paused", async () => {
   const w = world();
   const id = await pausedJob(w);

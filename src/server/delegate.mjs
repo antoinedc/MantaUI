@@ -969,6 +969,15 @@ export function resolveOwner(projects, sessionID) {
   return null;
 }
 
+// The asking chat's window, or, after a handoff took its window away, the one of a session that replaced it (the newest first).
+function resolveChainOwner(projects, sessionID, deps) {
+  for (const sid of [sessionID, ...[...(deps.replacementChain?.(sessionID) ?? [])].reverse()]) {
+    const owner = resolveOwner(projects, sid);
+    if (owner) return owner;
+  }
+  return null;
+}
+
 // The tmux session (workspace) that holds a folder: the one whose first folder or a window's folder IS it, else the one with the
 // deepest window / folder that contains it (a worktree of the project, a subfolder). Used when the asking chat has no window of its
 // own — its window was given to another chat or closed — so the job's window still lands in the project the work is for. Pure.
@@ -3148,6 +3157,23 @@ async function nextForMachine(waiting, held, deps) {
   } finally {
     askingMachines.delete(deps.remote);
   }
+}
+
+/**
+ * A tracker launch the box's caps refuse may still start on a machine. null: the question doesn't come up (no machines, not the tracker's,
+ * the box takes it). true: a machine can take it now. false: none can, or a queued chat task that a machine could run goes first.
+ * Asks the coordinator: never call it under the jobs lock.
+ */
+async function trackerMachineRoom(input, deps) {
+  if (!deps.remote || !trackerRefOf(input)) return null;
+  const at = (deps.now ?? Date.now)();
+  const jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  if (launchRefusal(jobs, input.parentSessionID, input, at)?.error !== CAP_ERROR) return null;
+  if ((await machineRoom({ agent: launchAgentOf(input), queued: { input } }, deps)) !== "yes") return false;
+  for (const record of queuedInOrder(jobs)) {
+    if (waitsForSlot(record, at) && (await machineRoom(record, deps)) === "yes") return false;
+  }
+  return true;
 }
 
 // One record's start: its stored input, back as the launch's own, through startJob.
@@ -7893,8 +7919,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (typeof input?.queuedJobId === "string" && !queuedStub) return { ok: false, code: QUEUE_GONE, error: "the queued task is no longer waiting" };
     // A launch a chat asked for (`queueIfFull`) that finds the box full is kept as a queued record instead of being refused
     let queueIt = false;
-    // (`machineOnly`: the queued record is offered to a machine and takes none of the box's slots, see `takeLocalSlot`)
-    const machineOnly = !!queuedStub && input.machineOnly === true;
+    // (`machineOnly`: a queued record offered to a machine, or a tracker launch the box has no slot for: it takes none of them, see `takeLocalSlot`)
+    let machineOnly = !!queuedStub && input.machineOnly === true;
     if (queuedStub) {
       if (!machineOnly && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return { ok: false, error: CAP_ERROR, stillQueued: true };
     } else {
@@ -7910,6 +7936,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       const refused = launchRefusal(jobs, parentSessionID, input, now());
       if (refused) {
         if (input?.queueIfFull === true && refused.error === CAP_ERROR && !trackerRefOf(input)) queueIt = true;
+        else if (refused.error === CAP_ERROR && trackerMachine) machineOnly = true;
         else return refused;
       } else if (input?.queueIfFull === true && jobs.some((j) => waitsForSlot(j, now()))) queueIt = true; // older queued work starts first: never jump the line
       if (notesLater) queueIt = true;
@@ -7947,7 +7974,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (!tmuxSession) {
       // the asking chat's own window; failing that (it has none) the workspace that holds the folder the work is for
       const projects = await listProjects();
-      const owner = resolveOwner(projects, parentSessionID) ?? resolveDirectoryOwner(projects, parentDirectory);
+      const owner = resolveChainOwner(projects, parentSessionID, deps) ?? resolveDirectoryOwner(projects, parentDirectory);
       if (!owner) return { ok: false, error: `could not resolve the tmux session owning ${parentSessionID}` };
       tmuxSession = owner.tmuxSession;
     }
@@ -7976,7 +8003,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const readOnly = input?.isolation === "none";
     // With machines on, the record is written first and the machine asked (`placeTask`); the worktree is made only if the box keeps the task.
     const placing = deps.remote && input?.isolation === "worktree" ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
-    if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, stillQueued: true };
+    if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, ...(queuedStub ? { stillQueued: true } : {}) };
     const wt = placing
       ? { worktree: null, branch: null, baseSha: placing.sha, branchedFrom: placing.from, cwd: parentDirectory }
       : readOnly
@@ -8125,6 +8152,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // the record it goes back to when no machine takes it and no slot is free (`takeLocalSlot`); only a launch that may be queued has one
       ...(placing && (queuedStub || input?.queueIfFull === true) ? { requeue: requeueOf(queuedStub ?? queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t })) } : {}),
       ...(queuedStub?.placeAttempt ? { placeAttempt: queuedStub.placeAttempt } : {}),
+      // the tracker asks again with the same ids after a refusal, and a machine's key is used once: each ask has its own
+      ...(placing && trackerRefOf(input) ? { placeAttempt: now() } : {}),
       ...(machineOnly ? { noSlot: true } : {}),
       launchState: placing ? "placing" : "creating",
       submittedAt: null,
@@ -8173,6 +8202,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
   };
   // (looked up outside the jobs lock: it can take as long as `pinTimeoutMs`)
   const notesLater = input?.queueIfFull === true && !input?.queuedJobId && !trackerRefOf(input) && (await notesDelayed(input?.knowledgeProject, parentDirectory, deps));
+  const trackerMachine = await trackerMachineRoom(input, deps);
   const launchTicket = currentRequestLaunch();
   const reg = await jobsLock.runExclusive(async () => {
     const reserved = { id: null };
@@ -8451,8 +8481,9 @@ async function startOnBox(job, deps, { input } = {}) {
   // (after a restart there is no call any more: the record has the commit and the isolation the worktree is made from)
   const from = input ?? { base: job.baseSha, isolation: job.isolation };
   const fail = async (refusal) => {
-    // (no call is waiting any more: the task was reported as started, so it ends with its one result)
-    if (!input) {
+    // (no call is waiting any more: the task was reported as started, so it ends with its one result; a tracker's placement cut off by a
+    // restart that found no room was never reported, so it leaves nothing and the tracker asks again)
+    if (!input && !(job.tracker && job.launchState === "placing" && refusal.error === CAP_ERROR)) {
       await finishV2Job(job, "failed", `could not start: ${refusal.error}`, deps);
       return refusal;
     }
@@ -8531,7 +8562,7 @@ async function takeLocalSlot(id, deps) {
     if (at === -1) return {};
     const { noSlot: _noSlot, ...job } = jobs[at];
     const older = job.requeue && queuedInOrder(jobs).some((j) => waitsForSlot(j, now()) && j.queuedAt <= job.requeue.queuedAt);
-    if (jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !older) {
+    if (jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !older && !(job.tracker && trackerLaneFull(jobs, now()))) {
       jobs[at] = job;
       await save(jobs);
       return { job };
@@ -9065,7 +9096,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
   if (!prepared || prepared.childId !== job.childSessionID) return { ok: false, error: "the job changed while it was being resumed — try again", retriable: true };
   let tmuxSession = job.tmuxSession ?? null;
   if (!tmuxSession) {
-    const owner = resolveOwner(await deps.listProjects(), job.parentSessionID);
+    const owner = resolveChainOwner(await deps.listProjects(), job.parentSessionID, deps);
     if (!owner) return { ok: false, error: `could not resolve the tmux session owning ${job.parentSessionID}` };
     tmuxSession = owner.tmuxSession;
   }
@@ -10137,6 +10168,8 @@ export function createDelegateEngine(baseDeps) {
         /* an unreadable list only skips this early look: the registration re-checks under its lock and refuses on an unreadable store itself */
       }
       if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
+      // (nor about a tracker task there is no room for: with machines on it is tried again while the box is full)
+      if ((await trackerMachineRoom(input, deps)) === false) return { ok: false, error: CAP_ERROR };
       const approval = approvals.create({
         // the card shows in the chat the user is looking at: a task started for a hidden conversation names the visible chat to ask in
         parentSessionID: input.approvalSessionID ?? input.parentSessionID,
@@ -10301,8 +10334,11 @@ export function createDelegateEngine(baseDeps) {
     loadRecords: async () => (await (deps.load ?? (() => loadJobsShared(deps.storePath ?? STORE_PATH)))()) ?? [],
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
-    /** Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. */
-    trackerSlotFree: async () => trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)()),
+    /**
+     * Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. With machines
+     * on, a full box holds nothing back: whether a machine can take a task depends on the task, so the launch asks.
+     */
+    trackerSlotFree: async () => !!deps.remote || trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)()),
     /**
      * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
      * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.
