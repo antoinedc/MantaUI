@@ -67,10 +67,12 @@ const MULTI_QUESTIONS = [
 // What each scenario's prompt says (the first user message): STEER keeps working until the answer arrives; END finishes at once.
 const textOfMessages = (body) => JSON.stringify(body.messages ?? []);
 const offers = []; // the tool names each model request was offered
+const questionTexts = []; // the `question` tool's description in each model request that offered it
 const asked = []; // [scenario, request index]
 const decideFn = (body) => {
   const names = (body.tools ?? []).map((t) => t.name);
   offers.push(names);
+  for (const t of body.tools ?? []) if (/^question$/i.test(t.name)) questionTexts.push(t.description);
   const all = textOfMessages(body);
   const scenario = /SCENARIO-(STEER|MULTI)/.test(all) ? "steer" : /SCENARIO-END/.test(all) ? "end" : /SCENARIO-IDLE/.test(all) ? "idle" : "plain";
   const multi = /SCENARIO-MULTI/.test(all);
@@ -110,7 +112,7 @@ try {
   const delegateMod = await import("../../src/server/delegate.mjs");
   const { createJobLiveness } = await import("../../src/server/jobLiveness.mjs");
   const { createLifecycleAdapter, isQuestionForm } = await import("../../src/shared/opencodeV2.mjs");
-  const { decisionLines, DECISION_HEADER, PLACEHOLDER_ANSWER, waitingLine } = await import("../../src/server/taskDecision.mjs");
+  const { decisionLines, DECISION_HEADER, placeholderAnswer, waitingLine } = await import("../../src/server/taskDecision.mjs");
   const { createTaskQuestions } = await import("../../src/server/taskQuestions.mjs");
 
   // the REAL engine over the real client, a TEMP jobs file and a fake tmux
@@ -224,10 +226,11 @@ try {
   await sleep(400);
   const mid = await jobById(id);
   check("the task is STILL RUNNING (nothing interrupted it, no decision stored, not blocked)", mid.status === "running" && mid.decision === undefined && mid.jobProgress?.modelState !== "blocked", j({ s: mid.status, d: mid.decision, m: mid.jobProgress?.modelState }));
+  check("the model was sent Manta's text for the question tool, not OpenCode's", questionTexts.length > 0 && questionTexts.every((d) => d.startsWith("Ask the user a question. Ask only about")), j(questionTexts[0]));
   check("nothing is left pending: the form was answered", ((await oc.listQuestions(child)) ?? []).length === 0);
   const qPart = (await toolParts(child)).find((p) => /^question$/i.test(p.tool));
   console.log(`  [info] the question tool call returned: ${j(qPart?.state?.output ?? qPart?.state)}`.slice(0, 400));
-  check("the question tool call RETURNED the placeholder", qPart?.state?.status === "completed" && JSON.stringify(qPart.state).includes(PLACEHOLDER_ANSWER.slice(0, 40)), j(qPart?.state));
+  check("the question tool call RETURNED the placeholder", qPart?.state?.status === "completed" && JSON.stringify(qPart.state).includes(placeholderAnswer({ id: "" }).slice(0, 40)), j(qPart?.state));
   await until("the turn went on: a second tool call happened after the question", async () => (await toolParts(child)).some((p) => /^glob$/i.test(p.tool)), 30_000);
   check("the turn went on (a read-only call after the question)", (await toolParts(child)).some((p) => /^glob$/i.test(p.tool)));
   check("the task's milestone says it asked", (mid.jobProgress?.milestones ?? []).some((m) => /^Asked you: Create @pricing-copy/.test(m.text)), j(mid.jobProgress?.milestones));

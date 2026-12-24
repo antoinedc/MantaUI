@@ -75,7 +75,7 @@ try {
   const { createTaskQuestions, QUESTIONS_OPEN_MAX } = await import("../../src/server/taskQuestions.mjs");
   const { createChatQuestionCapture } = await import("../../src/server/chatQuestionCapture.mjs");
   const { createAbortedQuestionKeeper, createMissedQuestionSweep } = await import("../../src/server/chatQuestionRescue.mjs");
-  const { PLACEHOLDER_ANSWER } = await import("../../src/server/taskDecision.mjs");
+  const { placeholderAnswer } = await import("../../src/server/taskDecision.mjs");
 
   // opencode's reply is made to fail the way the live one did on 17 Dec: per session, a number of calls that die with "socket hang up"
   const hangups = new Map(); // sessionID → calls still to fail (Infinity: all)
@@ -175,7 +175,7 @@ try {
   check("exactly one reply went through after the one that failed", replyCalls.filter((s) => s === s1).length === 2, String(replyCalls.filter((s) => s === s1).length));
   check("nothing is left pending in opencode", (await oc.listQuestions(s1)).length === 0);
   const part = (await toolParts(s1)).find((p) => /^question$/i.test(p.tool));
-  check("the question tool call RETURNED the placeholder", part?.state?.status === "completed" && JSON.stringify(part.state).includes(PLACEHOLDER_ANSWER.slice(0, 40)), j(part?.state));
+  check("the question tool call RETURNED the placeholder", part?.state?.status === "completed" && JSON.stringify(part.state).includes(placeholderAnswer({ id: "" }).slice(0, 40)), j(part?.state));
   check("one `question-reply-retry` line was written", logs.filter((l) => l.includes("question-reply-retry")).length === 1, j(logs));
   check("the question is still `open` in Needs you, no longer owed a reply", (await tq.listOpen({ sessionID: s1 })).length === 1 && (await tq.pendingReplyFormIds()).length === 0);
 

@@ -34,7 +34,7 @@ import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
-import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
+import { acceptsFreeText, answerText, decisionFromForm, dismissText, placeholderAnswer, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
 /** Questions one session (one task, one chat, one subagent) may have waiting at the same time; the next one takes the old path (a job ends "needs a decision"; a chat leaves the form pending, and Needs you lists it). */
@@ -409,6 +409,19 @@ export function createTaskQuestions({
   const retrying = new Set();
   const replyTries = new Map();
 
+  /** What the form of card `id` is answered with: it names the card and the other open ones its asker may take down. */
+  async function cardNote(id) {
+    const list = await readLoose();
+    const card = list.find((q) => q.id === id);
+    if (!card) return placeholderAnswer({ id });
+    const others = list.filter((q) => q.id !== id && q.state === "open" && !q.box);
+    const ends = await liveEnds([card, ...others].flatMap((q) => [q.sessionID, q.parentSessionID]));
+    const end = (sid) => ends.get(sid) ?? sid;
+    const asker = end(card.sessionID);
+    const mine = others.filter((q) => end(q.sessionID) === asker || end(q.parentSessionID) === asker);
+    return placeholderAnswer({ id, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
+  }
+
   /** One stored question's bookkeeping after its form's reply: `fn(q)` edits it. No-op (null) when it is gone or no longer waiting on the reply. */
   async function updateWaiting(recId, fn) {
     try {
@@ -426,7 +439,7 @@ export function createTaskQuestions({
   }
 
   /**
-   * One placeholder reply that is being retried. `target`: `{ formID, sessionId, fields, recId (null: no record of its own), since }`.
+   * One placeholder reply that is being retried. `target`: `{ formID, sessionId, fields, recId (null: no record of its own), cardId (the card the form is told about), since }`.
    * @returns {Promise<"done" | "retry">}
    */
   async function attemptReply(target) {
@@ -445,7 +458,8 @@ export function createTaskQuestions({
     }
     say(`[supervise] question-reply-retry form=${target.formID} try=${n}`);
     try {
-      await oc.replyQuestion({ requestId: target.formID, sessionId: target.sessionId, answers: Array.from({ length: target.fields }, () => [PLACEHOLDER_ANSWER]) });
+      const note = await cardNote(target.cardId ?? target.recId);
+      await oc.replyQuestion({ requestId: target.formID, sessionId: target.sessionId, answers: Array.from({ length: target.fields }, () => [note]) });
     } catch (e) {
       log.warn?.(`[task-questions] retrying the reply to ${target.formID} failed: ${errorText(e)}`);
       if ((await formState(target.sessionId, target.formID, e)) === "gone") {
@@ -574,7 +588,8 @@ export function createTaskQuestions({
     let replied = reply ? "no" : "n/a";
     if (reply) {
       try {
-        await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [PLACEHOLDER_ANSWER]) });
+        const note = await cardNote(stored?.dup ?? rec.id);
+        await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [note]) });
         replied = "yes";
       } catch (e) {
         log.warn?.(`[task-questions] replying to the question of ${rec.sessionID} failed: ${errorText(e)}`);
@@ -584,7 +599,7 @@ export function createTaskQuestions({
           replied = "gone";
         } else {
           // a hiccup of opencode's HTTP surface: the question stays stored and the reply is retried; the old blocking path is never taken for it
-          startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, since: stored?.dup ? now() : rec.askedAt });
+          startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, cardId: stored?.dup ?? rec.id, since: stored?.dup ? now() : rec.askedAt });
         }
       }
     }

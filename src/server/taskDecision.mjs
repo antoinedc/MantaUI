@@ -65,10 +65,15 @@ export function decisionLines(decision) {
 // back is the model's own, quoted on one line and cut short.
 // ---------------------------------------------------------------------------
 
-/** What the question tool returns to the task when its question is captured (fixed wording, never model text). */
-export const PLACEHOLDER_ANSWER =
-  "Not answered yet: the user sees your question and can answer at any time. Keep working on everything that doesn't depend on it; the answer will arrive as a new message from the user. If all remaining work depends on it, finish what you can, say what is left, and end your turn.";
+/** What the question tool returns to its asker when the question is captured: fixed opening words, the new card and the conversation's other open ones. */
+export function placeholderAnswer({ id, others = [] }) {
+  const said = `Not answered yet: the user sees your question and can answer at any time. Keep working on everything that doesn't depend on it; the answer will arrive as a new message from the user. If all remaining work depends on it, finish what you can, say what is left, and end your turn. Its card is ${id}.`;
+  if (others.length === 0) return said;
+  const list = others.map((q) => `${q.id} "${cut120(oneLine(q.question))}"`).join("; ");
+  return `${said} Also waiting from this conversation: ${list}. If your new question replaces one of these, take that one down with question_withdraw (reason "replaced", replacedBy "${id}").`;
+}
 
+const cut120 = (s) => (s.length > 120 ? `${s.slice(0, 119)}…` : s);
 const ECHO_MAX = 300;
 const ANSWER_MAX = 4000;
 const echo = (s) => {

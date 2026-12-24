@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
 import { effectivePolicy } from "./autonomy.mjs";
-import { PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
+import { placeholderAnswer } from "./taskDecision.mjs";
 import { deliverToTask } from "./delegate.mjs";
 import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE, REPLY_RETRY_MS } from "./taskQuestions.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
@@ -224,6 +224,9 @@ async function inFlight(r) {
   return { id, pending, release };
 }
 
+// what the form of the only stored card is answered with
+const note = async (r) => placeholderAnswer({ id: (await r.stored())[0].id });
+
 // a question as an earlier run left it in the store
 const stored = (over = {}) => ({
   id: "tq_0123456789abcdef",
@@ -257,7 +260,7 @@ test("capture: stores an open question, replies to the form with the placeholder
   const res = await r.capture();
   assert.deepEqual(res, { captured: true, id: res.id });
   assert.match(res.id, /^sq_[0-9a-f]{16}$/);
-  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHILD, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHILD, answers: [[await note(r)]] }]);
   const [q] = await r.stored();
   assert.equal(q.state, "open");
   assert.equal(q.rootJobId, "job1");
@@ -285,7 +288,7 @@ test("capture: a multi-field form gets one placeholder answer per raw field; the
   const long = "w".repeat(300);
   const form = FORM({ fields: [{ ...FORM().fields[0], description: long }, { key: "b", title: "T", description: "Second?", type: "multiselect", options: [{ label: "p" }] }] });
   await r.capture(form);
-  assert.deepEqual(r.calls.reply[0].answers, [[PLACEHOLDER_ANSWER], [PLACEHOLDER_ANSWER]]);
+  assert.deepEqual(r.calls.reply[0].answers, [[await note(r)], [await note(r)]]);
   const [q] = await r.stored();
   assert.equal(q.questions.length, 2);
   assert.ok(r.calls.milestone[0].text.length <= "Asked you: ".length + 120);
@@ -978,7 +981,7 @@ test("AC-1 chat: a question in a chat is stored `open` and its form answered wit
   const r = await rig({ jobs: [] });
   const res = await r.tq.captureSession(CHATFORM(), chatCtx());
   assert.equal(res.captured, true);
-  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[await note(r)]] }]);
   const [q] = await r.stored();
   assert.equal(q.state, "open");
   assert.match(q.id, /^sq_[0-9a-f]{16}$/);
@@ -1237,7 +1240,7 @@ test("AC-D1: a reply that fails twice ('socket hang up') never takes the blockin
   assert.equal(q.pendingReply, false, "the third call went through: the reply is recorded");
   assert.equal(q.state, "open");
   assert.equal(r.calls.reply.length, 3);
-  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[PLACEHOLDER_ANSWER]] });
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[await note(r)]] });
   assert.deepEqual(r.lines.info, ["[supervise] question-reply-retry form=frm_1 try=1", "[supervise] question-reply-retry form=frm_1 try=2"], "exactly 2 retry lines");
   assert.deepEqual(r.after, [res.id], "the settle check ran once the reply went through");
   assert.deepEqual(r.timers, [], "no more retries");
@@ -2247,5 +2250,34 @@ test("the user's stop goes through even when the task list can't be read", async
   r.records.splice(0, r.records.length, null); // every read of the list throws
   assert.deepEqual(await r.tq.userStop("job1", async () => ({ ok: true })), { ok: true });
   assert.equal(r.lines.warn.some((l) => /stopped task job1|couldn't read/.test(l)), true);
+  await r.cleanup();
+});
+
+test("the reply to a new question names it and the conversation's other open cards (a task's too), not another chat's, a box card or a withdrawn one", async () => {
+  const r = await rig();
+  const task = await r.capture();
+  const chatForm = (n, sid = PARENT) => r.tq.captureSession(FORMN(n, { sessionID: sid }), chatCtx({ parentSessionID: sid }));
+  const gone = await chatForm(2);
+  await r.tq.takeDown(PARENT, gone.id, { reason: "done" });
+  const mine = await chatForm(3);
+  await chatForm(4, "ses_elsewhere");
+  await r.tq.raise({ sessionID: PARENT, question: "Merge it?", options: [], box: { kind: "merge" } });
+  const fresh = await chatForm(5);
+  const [[said]] = r.calls.reply.at(-1).answers;
+  const words = async (id) => (await r.stored()).find((q) => q.id === id).questions[0].question;
+  assert.equal(said, placeholderAnswer({ id: fresh.id, others: [{ id: task.id, question: await words(task.id) }, { id: mine.id, question: await words(mine.id) }] }));
+  await r.cleanup();
+});
+
+test("a repeated question is told the card it already has; a retried reply is told the same", async () => {
+  const r = await rig({ jobs: [] });
+  const first = await r.tq.captureSession(CHATFORM(), chatCtx());
+  await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
+  assert.deepEqual(r.calls.reply.at(-1).answers, [[placeholderAnswer({ id: first.id })]]);
+  r.fail.replyFn = (a) => (a.requestId === "frm_3" && !r.retried ? ((r.retried = true), new Error("socket hang up")) : null);
+  r.pendingForms.add({ id: "frm_3", sessionID: CHAT });
+  await r.tq.captureSession(CHATFORM({ id: "frm_3" }), chatCtx());
+  await r.fire();
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_3", sessionId: CHAT, answers: [[placeholderAnswer({ id: first.id })]] });
   await r.cleanup();
 });
