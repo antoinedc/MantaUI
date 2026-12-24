@@ -15,7 +15,15 @@ const TOP_MODELS = 6;
 
 const wholePct = (f) => Math.round((Number.isFinite(f) ? f : 0) * 100);
 
-export function ledgerView(summary) {
+// The read ran out of time: say which part of the history the card's figures are about.
+function coverage(summary, now) {
+  if (summary?.complete !== false) return "";
+  const hours = Math.max(1, Math.floor((now - summary.coveredFromMs) / 3_600_000));
+  const span = hours < 48 ? (hours === 1 ? "hour is" : `${hours} hours are`) : `${Math.floor(hours / 24)} days are`;
+  return ` Only the last ${span} counted: reading older history took too long.`;
+}
+
+export function ledgerView(summary, now = Date.now()) {
   const share = summary?.cacheShare ?? {};
   const segments = SEGMENTS.map((s) => {
     const pct = wholePct(share[s.kind]);
@@ -24,7 +32,7 @@ export function ledgerView(summary) {
   const cachePct = wholePct((share.cacheRead ?? 0) + (share.cacheWrite ?? 0));
   return {
     segments,
-    caption: `Cache is ${cachePct}% of your bill — carrying the conversation, not generating answers.`,
+    caption: `Cache is ${cachePct}% of your bill — carrying the conversation, not generating answers.${coverage(summary, now)}`,
     topModels: (summary?.byModel ?? []).slice(0, TOP_MODELS).map((m) => ({
       key: m.key,
       turns: m.turns,
