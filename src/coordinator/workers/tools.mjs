@@ -76,6 +76,9 @@ const answer = (status, body) => ({ status, body });
 const refusal = (sentence, status = 403) => answer(status, { ok: false, error: sentence, message: sentence });
 const refuseRoute = (path) => refusal(REFUSALS.find(([re]) => re.test(path))?.[1] ?? BOX);
 
+/** The routes that write or list hosted pages: the server is told whose pages the call covers. */
+const HOSTS_PAGES = ["/api/serve-page", "/api/plan-render"];
+
 const TOOL_LIMITS = Object.freeze({ perSecond: 5, burst: 30, atOnce: 8, timeoutMs: 55_000, perAttempt: 5000 });
 
 /**
@@ -150,7 +153,7 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
           ? { method, path: pathname, payload: args, ...(file ? { file } : {}) }
           : { method, path: `${pathname}?${new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)]))}`, payload: undefined };
       const r = await Promise.race([
-        forward({ ...call, signal: stop.signal, runKey, ...(pathname === "/api/serve-page" ? { sessions: sessionsOf(convId) } : {}) }),
+        forward({ ...call, signal: stop.signal, runKey, ...(HOSTS_PAGES.includes(pathname) ? { sessions: sessionsOf(convId) } : {}) }),
         new Promise((resolve) => stop.signal.addEventListener("abort", () => resolve(refusal("Manta didn't answer in time; check whether it took effect before doing it again.", 504)))),
       ]);
       return r;

@@ -28,6 +28,7 @@ import { createToolHost } from "./tools.mjs";
 const BASE = "https://box.example";
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const PLAN = '<!doctype html><script type="application/json" id="plan-meta">{"title":"Plan","sections":[{"id":"a","heading":"A"}]}</script><section id="a"><p>step</p></section>';
 const HTML = '<!doctype html><title>Report</title><img src="chart.png"><p data-feedback="a" data-feedback-ask="ok?">hi</p>';
 
 async function world(t, { sessionId = "ses_j1", tracked = false, limits } = {}) {
@@ -74,7 +75,7 @@ async function world(t, { sessionId = "ses_j1", tracked = false, limits } = {}) 
     else if (url.pathname === "/api/widgets") out = await registerWidget({ ...body, sessionId: body.sessionID, messageId: body.messageID }, { baseUrl: BASE });
     else if (url.pathname === "/api/plan-render") {
       const copy = fileOf(req);
-      out = await publishPlanBundle({ sessionID: body.sessionID, file: copy ?? body.file, sessionDir: copy ? dirname(copy) : rig.repo, ref: "" }, { baseUrl: BASE });
+      out = await publishPlanBundle({ sessionID: body.sessionID, file: copy ?? body.file, sessionDir: copy ? dirname(copy) : rig.repo, ref: "" }, { baseUrl: BASE, owners: pageOwners(req) });
     }
     respondJson(res, out.ok ? 200 : 400, out);
   });
@@ -251,9 +252,10 @@ test("widgets: the same answer and the same stored document", async (t) => {
 
 test("plan_render: the plan file of the machine is published", async (t) => {
   const w = await world(t);
-  w.both("plan.html", "<!doctype html><title>Plan</title><section id=\"a\" data-title=\"A\"><p>step</p></section>");
+  w.both("plan.html", PLAN);
   const { box, remote } = await w.call("/api/plan-render", () => ({ file: "plan.html" }));
   assert.deepEqual(remote, box);
+  assert.equal(remote.status, 200, JSON.stringify(remote.body));
 });
 
 test("refused: a path outside the task's folder, a link that points outside it, a folder, and a file over the limit", async (t) => {
@@ -356,6 +358,20 @@ test("a machine can't stop another conversation's page; its own it can", async (
   assert.deepEqual((await w.tool("DELETE", "/api/serve-page?subdomain=mine-stop")).body, { deleted: true });
   assert.deepEqual((await w.tool("DELETE", "/api/serve-page?subdomain=never-was")).body, { deleted: false });
   assert.deepEqual((await w.onBox("DELETE", "/api/serve-page?subdomain=boss-stop")).body, { deleted: true });
+});
+
+test("plan_render on a machine can't replace another conversation's page under the same short name", async (t) => {
+  const w = await pagesWorld(t);
+  await w.theirs("plan-sesj1"); // the name a plan of ses_j1 gets
+  writeFileSync(join(w.machine, "plan.html"), PLAN);
+  const render = () => w.onMachine("/api/plan-render", { file: "plan.html" });
+  const r = await render();
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.match(r.body.error, /another conversation/);
+  assert.equal(w.page("plan-sesj1"), "THEIR PAGE");
+  await w.onBox("DELETE", "/api/serve-page?subdomain=plan-sesj1");
+  assert.equal((await render()).status, 200);
+  assert.equal((await render()).status, 200, "its own plan it can publish again");
 });
 
 // ---- the 1 GiB of an attempt ----

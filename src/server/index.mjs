@@ -6132,7 +6132,7 @@ const handleRequest = async (req, res) => {
         const ref = (loadAuthFile(DEFAULT_AUTH_PATH) ?? {}).box_id ?? "";
         const result = await publishPlanBundle(
           { sessionID, file: copy ?? body?.file, sessionDir, ref },
-          { ...BUS_PUBLISH_DEPS, baseUrl },
+          { ...BUS_PUBLISH_DEPS, baseUrl, owners: workers.pageOwners(req) },
         );
         if (!result.ok) {
           respondJson(res, 400, { ok: false, error: result.error });
