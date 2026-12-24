@@ -178,6 +178,7 @@ const itemBlock = (i) => ({
   item: i.number, title: oneLine(i.title, 120), why: oneLine(i.why, 300), filedBy: i.filerKind,
   suggested: i.suggested, labels: i.labels, owner: i.owner, priority: i.priority, notes: i.notes ?? [],
   ...(i.stopped ? { stopped: oneLine(i.stopped, 900) } : {}),
+  ...(i.noStep ? { noStep: true } : {}),
 });
 
 /** The sorter's prompt: its instructions, the closed lists, the items. */
@@ -191,6 +192,7 @@ export function buildSortPrompt({ instructions, labels, owners, items, limits = 
     `Owners: ${owners.length ? owners.join(", ") : "none"}.`,
     "",
     "An item with a \"stopped\" field was paused by the box, and the field says why: pick its next step, drop it, merge it, or ask the user.",
+    ...(items.some((i) => i.noStep) ? ["An item with \"noStep\": true was filed for a task that is already under way, and nobody asked for more work on it: give it no labels."] : []),
     ...(limits ? ["", limits] : []),
     "",
     "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), close (the work is finished, for example a note says it shipped; with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",

@@ -34,7 +34,8 @@ test("the root step runs after the worker user exists, as root from /root, befor
   const log = b.log();
   assert.equal(log[0], `system root ${join(b.dir, "root")}`);
   assert.ok(log.findIndex((l) => / git init /.test(l)) > 0);
-  assert.equal(log.at(-1), "setup worker");
+  assert.equal(log.at(-2), "setup worker");
+  assert.match(log.at(-1), / git -C \S+\/home\/project reset -q --hard$/); // what the install rewrote is put back
   const part = SH.indexOf("# the recipe's root step");
   assert.ok(SH.indexOf('useradd -m -s /bin/bash "$U"') < part && part < SH.indexOf("as_user git init"));
 });
@@ -60,7 +61,7 @@ test("without a root step the environment file is there, empty and readable, and
   b.run();
   const file = statSync(join(b.dir, "env"));
   assert.deepEqual([file.size, file.mode & 0o777], [0, 0o644]);
-  assert.equal(b.log().at(-1), "setup worker");
+  assert.equal(b.log().at(-2), "setup worker");
 });
 
 test("a root step that fails, also inside a pipe, fails the build before the project is touched", () => {

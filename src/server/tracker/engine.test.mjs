@@ -4861,3 +4861,69 @@ test("a task refused because the box is full is tried again within a minute, how
   }
   assert.deepEqual(w.launches.map((s) => s.tracker.tries), [1, 2, 3, 4, 5, 6, 7]);
 });
+
+// An item the box filed for a task somebody already started (a handoff that named none) is not new work: the sorter adds no step to it unless the chat or the user asks.
+async function ownRunItem(t, title = "Review the change") {
+  const w = world(t);
+  await w.engine.ensureProject(P);
+  const { createRunBinder } = await import("../work/runItem.mjs");
+  const binder = createRunBinder({ seam: w.engine.workSeam, identify: async () => ({ slug: P }), now: () => w.now, log: { warn() {} } });
+  const { item } = await binder.bindRun({ id: "job_own", origin: "delegate", title, titleSource: "given", status: "running", createdAt: w.now, projectKey: P });
+  return { w, id: item.id, number: item.number };
+}
+const sortNow = async (w, choices) => {
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify(choices) });
+  await w.engine.tick();
+};
+const labelsOn = (w, id) => w.engine.item(id).labels.map((l) => l.name);
+
+test("the sorter adds no step to an item filed for a chat's own task; it still sorts it", async (t) => {
+  const { w, id, number } = await ownRunItem(t);
+  await sortNow(w, [{ item: number, priority: "high", labels: ["L1"] }]);
+  assert.equal(w.engine.item(id).priority, "high");
+  assert.deepEqual(labelsOn(w, id), []);
+  assert.equal(w.launches.length, 0);
+  assert.match(w.asks[0], /"noStep":true/);
+  assert.match(w.asks[0], /give it no labels/);
+});
+
+test("a step is added to such an item when the user or the chat asks for one", async (t) => {
+  const chat = { kind: "filer", project: P, filerKind: "agent", filerId: "h1" };
+  for (const caller of [you, lead, chat]) {
+    const { w, id, number } = await ownRunItem(t);
+    await w.engine.suggest(caller, { item: id, labels: ["L1"] });
+    await sortNow(w, [{ item: number, priority: "normal", labels: ["L1"] }]);
+    assert.deepEqual(labelsOn(w, id), ["L1"], caller.kind);
+  }
+});
+
+test("a task's, a routine's, the chaser's or a note-only suggestion is not the chat asking", async (t) => {
+  for (const [caller, input] of [[filer("h1"), { labels: ["L1"] }], [routine("run-9"), { labels: ["L1"] }], [you, { note: "shipped" }]]) {
+    const { w, id, number } = await ownRunItem(t);
+    await w.engine.suggest(caller, { item: id, ...input });
+    await sortNow(w, [{ item: number, priority: "normal", labels: ["L1"] }]);
+    assert.deepEqual(labelsOn(w, id), [], JSON.stringify(input));
+  }
+});
+
+test("once the user has put a step on such an item, the sorter picks the next one as for any item", async (t) => {
+  const { w, id, number } = await ownRunItem(t);
+  await w.engine.label(you, { item: id, add: ["L1"] });
+  await w.engine.label(you, { item: id, remove: ["L1"], note: "done" });
+  await sortNow(w, [{ item: number, priority: "normal", labels: ["L2"] }]);
+  assert.deepEqual(labelsOn(w, id), ["L2"]);
+});
+
+test("a stuck own-task item goes to the lead, not settled by a priority the sorter can add no step to", async (t) => {
+  const { w, id, number } = await ownRunItem(t);
+  await sortNow(w, [{ item: number, priority: "normal" }]);
+  w.askResult = () => ({ ok: true, text: "[]" });
+  for (let n = 0; n < 5 && !w.engine.item(id).held; n++) { w.now += ACTIVE_MS * 2; await w.engine.tick(); }
+  assert.equal(w.engine.item(id).held.reason, "stuck");
+  await sortNow(w, [{ item: number, priority: "high", labels: ["L1"] }]);
+  const item = w.engine.item(id);
+  assert.equal(item.held?.reason, "stuck", "the hold stands for the lead");
+  assert.ok(item.held.manta.leadAt);
+  assert.deepEqual(item.labels, []);
+});
