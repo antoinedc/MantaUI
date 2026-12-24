@@ -187,7 +187,7 @@ function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 40
   if (storePath) {
     let store;
     try {
-      store = openStoreReader(storePath);
+      store = openStoreReader(storePath, { abandoned: true });
       read(store, startedAt + Math.ceil(budget / 2));
     } catch (e) {
       console.warn("[dbTasks] endpointStats: the coordinator history can't be read:", e?.message ?? e);
@@ -206,7 +206,7 @@ function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 40
  */
 function ledgerStore(_db, { storePath, sinceMs = 0, known = {}, budgetMs = 3_000 }) {
   const deadlineAt = Date.now() + intOr(budgetMs, 3_000);
-  const store = openStoreReader(storePath);
+  const store = openStoreReader(storePath, { abandoned: true });
   try {
     const listed = store
       .prepare(

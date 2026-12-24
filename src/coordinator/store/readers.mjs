@@ -9,21 +9,23 @@ export function storeFile() {
   return existsSync(path) ? path : null;
 }
 
-// What a reader may see: not deleted, not of an abandoned run (that task runs on the box instead), and not a conversation on this box's own
-// engine (`source: "local"`), which OpenCode's database already holds.
+// What a reader may see: not deleted, and not a conversation on this box's own engine (`source: "local"`), which OpenCode's database
+// already holds.
 const SHOWN = `
   SELECT c.id, c.session_id FROM main.conv c
   WHERE c.session_id IS NOT NULL
     AND json_extract(c.data, '$.closed') IS NOT 1
-    AND json_extract(c.data, '$.conv.open.workdir.source') IS NOT 'local'
+    AND json_extract(c.data, '$.conv.open.workdir.source') IS NOT 'local'`;
+// Nor one of an abandoned run (that task runs on the box instead), except for usage: what its machine spent stays counted.
+const NOT_ABANDONED = `
     AND NOT EXISTS (SELECT 1 FROM main.run r WHERE r.key = c.run_key AND json_extract(r.data, '$.abandoned') IS 1)`;
 
-export function openStoreReader(path) {
+export function openStoreReader(path, { abandoned = false } = {}) {
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout = 5000");
-    db.exec(`CREATE TEMP TABLE shown (conv_id TEXT PRIMARY KEY, session_id TEXT); INSERT INTO temp.shown ${SHOWN};`);
+    db.exec(`CREATE TEMP TABLE shown (conv_id TEXT PRIMARY KEY, session_id TEXT); INSERT INTO temp.shown ${SHOWN}${abandoned ? "" : NOT_ABANDONED};`);
     db.exec("CREATE INDEX temp.shown_session ON shown (session_id); CREATE TEMP TABLE folder (directory TEXT PRIMARY KEY, project_id TEXT);");
     // the store knows a project by its slug; `folder` (mapProjects) puts OpenCode's id over it
     const columns = db.prepare("PRAGMA main.table_info(session_v2)").all().map((c) => (c.name === "project_id" ? "COALESCE(f.project_id, s.project_id) AS project_id" : `s.${c.name}`));

@@ -618,7 +618,7 @@ function createStoreRows({ run, path, ttlMs, now }) {
       await wait();
     }
     return [...sessions].flatMap(([sid, s]) =>
-      s.entries.map((e) => ({ id: e.id, sid, createdMs: e.createdMs, row: { ...e.row, agent: s.meta.agent ?? e.row.agent, parentId: s.meta.parentId, directory: s.meta.directory } })),
+      s.entries.filter((e) => e.createdMs >= sinceMs).map((e) => ({ id: e.id, sid, createdMs: e.createdMs, row: { ...e.row, agent: s.meta.agent ?? e.row.agent, parentId: s.meta.parentId, directory: s.meta.directory } })),
     );
   };
 }

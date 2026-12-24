@@ -97,6 +97,25 @@ test("the routing measurement includes tasks on machines, and keeps this box's f
   });
 });
 
+test("what was counted stays counted when its run is abandoned, and the server's follow-up round adds only its own", async () => {
+  const measure = async () => {
+    _resetEndpointSummaryCache();
+    const rows = await ledger(newCache());
+    return { totals: aggregate(rows).totals, mix: (await endpointSummary({ sinceMs: T - 1000 })).endpoints["anthropic/claude-x"]?.mix };
+  };
+  const counted = await withFiles({ local: [mine], stored: stored(theirs) }, measure);
+  assert.equal(counted.totals.input, 200);
+  const abandoned = [{ conv: theirs, abandoned: true }];
+  assert.deepEqual(await withFiles({ local: [mine], stored: abandoned }, measure), counted);
+
+  // the server goes on under the same session: the earlier step is in both files
+  const followUp = { ...theirs, records: [...theirs.records, step("msg_follow", T + 20_000, { input: 7 })] };
+  const after = await withFiles({ local: [mine, followUp], stored: abandoned }, measure);
+  assert.equal(after.totals.turns, 3);
+  assert.equal(after.totals.input, 207);
+  assert.equal(after.mix.input, 207);
+});
+
 // The knowledge readers, as the engine builds them.
 const state = (ids) => ({
   db: { prepare: () => ({ all: () => ids.map((s) => ({ id: `msg_${s}c`, sid: s, at: T })) }) },
