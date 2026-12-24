@@ -1,0 +1,64 @@
+report 1300 light [as is] errors=0
+  top          {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"1704/1704","dockGap":0,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+report 1300 light [dock not sticky] errors=0
+  top          {"outer":"0/1585","inner":"0/1704","dockGap":-1704,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/1585","inner":"0/1704","dockGap":-1704,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/1585","inner":"1704/1704","dockGap":0,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+report 1300 light [page can't scroll] errors=0
+  top          {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+report 1300 light [content wider than page] errors=0
+  top          {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":670}
+  today's end  {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":670}
+  wheel to end {"outer":"0/0","inner":"1704/1704","dockGap":0,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":670}
+report 1300 dark [as is] errors=0
+  top          {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1704","dockGap":0,"contentToDock":-1676,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"1704/1704","dockGap":0,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+report 390 light [as is] errors=0
+  top          {"outer":"0/0","inner":"0/3335","dockGap":0,"contentToDock":-3306,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/3335","dockGap":0,"contentToDock":-3306,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"3335/3335","dockGap":1,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+report 390 light [content wider than page] errors=0
+  top          {"outer":"0/0","inner":"0/1941","dockGap":0,"contentToDock":-1913,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":1224}
+  today's end  {"outer":"0/0","inner":"0/1941","dockGap":0,"contentToDock":-1913,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":1224}
+  wheel to end {"outer":"0/0","inner":"1941/1941","dockGap":0,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":1224}
+report 390 dark [as is] errors=0
+  top          {"outer":"0/0","inner":"0/3335","dockGap":0,"contentToDock":-3306,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/3335","dockGap":0,"contentToDock":-3306,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"3335/3335","dockGap":1,"contentToDock":28,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+settings 1300 light [as is] errors=0
+  top          {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"1792/1792","dockGap":18,"contentToDock":222,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+settings 1300 light [dock not sticky] errors=0
+  top          {"outer":"0/0","inner":"0/1792","dockGap":-1774,"contentToDock":222,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1792","dockGap":-1774,"contentToDock":222,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"1792/1792","dockGap":18,"contentToDock":222,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+settings 1300 light [page can't scroll] errors=0
+  top          {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+settings 1300 light [content wider than page] errors=0
+  top          {"outer":"0/0","inner":"0/1775","dockGap":18,"contentToDock":-1553,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":730}
+  today's end  {"outer":"0/0","inner":"0/1775","dockGap":18,"contentToDock":-1553,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":730}
+  wheel to end {"outer":"0/0","inner":"1775/1775","dockGap":18,"contentToDock":222,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":730}
+settings 1300 dark [as is] errors=0
+  top          {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/1792","dockGap":18,"contentToDock":-1570,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"1792/1792","dockGap":18,"contentToDock":222,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+settings 390 light [as is] errors=0
+  top          {"outer":"0/0","inner":"0/2450","dockGap":18,"contentToDock":-2220,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/2450","dockGap":18,"contentToDock":-2220,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"2450/2450","dockGap":18,"contentToDock":230,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+settings 390 light [content wider than page] errors=0
+  top          {"outer":"0/0","inner":"0/2323","dockGap":18,"contentToDock":-2093,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":1226}
+  today's end  {"outer":"0/0","inner":"0/2323","dockGap":18,"contentToDock":-2093,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":1226}
+  wheel to end {"outer":"0/0","inner":"2323/2323","dockGap":18,"contentToDock":230,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":1226}
+settings 390 dark [as is] errors=0
+  top          {"outer":"0/0","inner":"0/2450","dockGap":18,"contentToDock":-2220,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  today's end  {"outer":"0/0","inner":"0/2450","dockGap":18,"contentToDock":-2220,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}
+  wheel to end {"outer":"0/0","inner":"2450/2450","dockGap":18,"contentToDock":230,"sidewaysDocument":0,"sidewaysOuter":0,"sidewaysInner":0}

@@ -1,0 +1,26 @@
+== report | fault: .x{}
+== report | fault: :root .wm-screen > .wm-scroll{overflow:hidden!important}
+[visual:wm-routine-report]   FAIL a long report scrolls the page, not the composer
+[visual:wm-routine-report]   FAIL a long report scrolls the page, not the composer
+[visual:wm-routine-report] FAILED: Error: 2 browser check(s) failed: a long report scrolls the page, not the composer; a long report scrolls the page, not the composer
+== report | fault: .wm-rr-dock{position:static!important}
+[visual:wm-routine-report]   FAIL the composer is docked at the bottom of the window with the report unscrolled — -1704px
+[visual:wm-routine-report]   FAIL the composer is docked at the bottom of the window with the report unscrolled — -1704px
+[visual:wm-routine-report] FAILED: Error: 2 browser check(s) failed: the composer is docked at the bottom of the window with the report unscrolled; the composer is docked at the bottom of the window with the report unscrolled
+== report | fault: .wm-rr-card{min-width:1600px!important}
+[visual:wm-routine-report]   FAIL …and the page itself does not scroll sideways — {"scrolls":true,"page":670,"screen":0}
+[visual:wm-routine-report]   FAIL 390 px: no sideways overflow — 1224px
+[visual:wm-routine-report]   FAIL …and the page itself does not scroll sideways — {"scrolls":true,"page":670,"screen":0}
+[visual:wm-routine-report]   FAIL 390 px: no sideways overflow — 1224px
+[visual:wm-routine-report] FAILED: Error: 4 browser check(s) failed: …and the page itself does not scroll sideways; 390 px: no sideways overflow; …and the page itself does not scroll sideways; 390 px: no sideways overflow
+== settings | fault: .x{}
+== settings | fault: .wm-savebar{position:static!important}
+[visual:wm-routine-settings]   FAIL the Save bar is at the bottom of the window with the page unscrolled — -1774px above the edge
+[visual:wm-routine-settings]   FAIL …and still there at the end of the page — -1774px
+[visual:wm-routine-settings]   FAIL the Save bar is at the bottom of the window with the page unscrolled — -1774px above the edge
+[visual:wm-routine-settings]   FAIL …and still there at the end of the page — -1774px
+[visual:wm-routine-settings] FAILED: Error: 4 browser check(s) failed: the Save bar is at the bottom of the window with the page unscrolled; …and still there at the end of the page; the Save bar is at the bottom of the window wi
+== settings | fault: [data-screen="wm-routine-settings"] form{min-width:1600px!important}
+[visual:wm-routine-settings]   FAIL 390 px: no sideways overflow — 1226px
+[visual:wm-routine-settings]   FAIL 390 px: no sideways overflow — 1226px
+[visual:wm-routine-settings] FAILED: Error: 2 browser check(s) failed: 390 px: no sideways overflow; 390 px: no sideways overflow
