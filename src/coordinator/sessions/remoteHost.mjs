@@ -25,6 +25,8 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
 
   // ---- the conversations ----
   const rows = () => store.convs().map((c) => store.getConv(c.id));
+  /** The conversations of runs that haven't ended. Asked for all the time: those of ended runs, more every day, aren't even read. */
+  const liveRows = () => store.convs().filter(live).map((c) => store.getConv(c.id));
   const sidOf = (row) => row.conv.open.sessionId;
   function bySession(sessionId) {
     if (!known.has(sessionId)) for (const c of store.convs()) known.set(c.sessionId, c.id); // also after a restart
@@ -36,10 +38,10 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
     if (row) store.putConv({ ...row, ...change(row) });
   });
 
-  const runOf = (row) => (row.runKey ? store.getRun(row.runKey) : null);
-  const live = (row) => runOf(row)?.run.status !== "terminal";
+  const runOf = (row) => (row.runKey ? store.runBrief(row.runKey) : null);
+  const live = (row) => runOf(row)?.status !== "terminal";
   const running = (row) => !row.closed && row.conv.status === "busy" && live(row);
-  const parentOf = (row) => (row.parent ? sidOf(store.getConv(row.parent)) : (runOf(row)?.params.session.parentId ?? null));
+  const parentOf = (row) => (row.parent ? sidOf(store.getConv(row.parent)) : (runOf(row)?.parentId ?? null));
   const childrenOf = (row) => rows().filter((r) => r.parent === row.id);
   const directoryOf = (row) => row.conv.open.workdir?.localPath ?? "";
 
@@ -58,7 +60,7 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
       id: sidOf(row),
       parentID: parentOf(row),
       open: row.conv.open,
-      title: (row.parent ? row.title : runOf(row)?.params.session.title) ?? "",
+      title: (row.parent ? row.title : runOf(row)?.title) ?? "",
       records: records(row),
       busy: running(row),
     });
@@ -175,18 +177,20 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
   // ---- the engine's API ----
   /** The box-wide reads, and the two lists the server's own side of this asks for. */
   function lists(pathname, query) {
-    const all = rows();
-    if (pathname === "/_remote/sessions") return json(200, { sessions: all.map((r) => ({ id: sidOf(r), parentID: parentOf(r), running: running(r), closed: Boolean(r.closed) })) });
-    if (pathname === "/_remote/pending") return json(200, { questions: all.flatMap((r) => asks(r, "question")), permissions: all.flatMap((r) => asks(r, "permission")), commands: all.flatMap(commands) });
-    if (pathname === "/api/session/active") return json(200, { data: Object.fromEntries(all.filter(running).map((r) => [sidOf(r), { type: "running" }])) });
+    if (pathname === "/_remote/sessions") return json(200, { sessions: rows().map((r) => ({ id: sidOf(r), parentID: parentOf(r), running: running(r), closed: Boolean(r.closed) })) });
+    if (pathname === "/_remote/pending") {
+      const open = liveRows();
+      return json(200, { questions: open.flatMap((r) => asks(r, "question")), permissions: open.flatMap((r) => asks(r, "permission")), commands: open.flatMap(commands) });
+    }
+    if (pathname === "/api/session/active") return json(200, { data: Object.fromEntries(liveRows().filter(running).map((r) => [sidOf(r), { type: "running" }])) });
     if (pathname === "/api/session") {
       const parentID = query.get("parentID");
-      const data = query.get("cursor") ? [] : all.filter((r) => !r.closed && r.parent && parentOf(r) === parentID).map(session);
+      const data = query.get("cursor") ? [] : rows().filter((r) => !r.closed && r.parent && parentOf(r) === parentID).map(session);
       return json(200, { data, cursor: cursors(data, { parentID }) });
     }
     if (pathname === "/api/shell") {
       const directory = query.get("location[directory]");
-      return json(200, { location: { directory }, data: all.filter((r) => directoryOf(r) === directory).flatMap(commands) });
+      return json(200, { location: { directory }, data: liveRows().filter((r) => directoryOf(r) === directory).flatMap(commands) });
     }
     return null;
   }
@@ -241,7 +245,7 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
   function watch(list) {
     const byWorker = new Map();
     for (const row of list) {
-      if (row.closed || row.conv.status === "detached" || runOf(row)?.run.status !== "running" || !announce(row)) continue;
+      if (row.closed || row.conv.status === "detached" || runOf(row)?.status !== "running" || !announce(row)) continue;
       if (!byWorker.has(row.conv.workerId)) byWorker.set(row.conv.workerId, []);
       byWorker.get(row.conv.workerId).push(row.id);
     }
@@ -311,7 +315,7 @@ export function createRemoteHost({ store, core, events, now = Date.now, tickMs =
   const worker = (name, workerId) => void (name === "online" && returned(workerId));
 
   const tick = () => {
-    watch(rows());
+    watch(liveRows());
     for (const workerId of returns.keys()) reread(workerId);
   };
   const timer = setInterval(() => {
