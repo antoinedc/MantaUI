@@ -1057,6 +1057,26 @@ test("FR-3: a handed-off chat's question shows in its live successor, and the ca
   await r.cleanup();
 });
 
+test("a card asked before two handoffs is listed, hinted, answered and dismissed at the conversation's live end", async () => {
+  const r = await rig({ jobs: [] });
+  r.sess.liveEnd.set(CHAT, "ses_third");
+  const first = await r.tq.captureSession(CHATFORM(), chatCtx());
+  await new Promise((done) => setImmediate(done));
+  assert.equal((await r.tq.listOpen({ sessionID: "ses_third" })).length, 1);
+  // the successor's mounted chat only refetches on a hint that names it
+  assert.ok(r.calls.publish.some((p) => p.id === first.id && p.parentSessionID === "ses_third" && p.state === "open"));
+  assert.equal((await r.answered(first.id, [["Create @pricing-copy"]])).ok, true);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(r.sess.sent.at(-1).sessionId, CHAT); // admission follows the chain to the live end
+  assert.ok(r.calls.publish.some((p) => p.id === first.id && p.parentSessionID === "ses_third" && p.state === "answered"));
+  const second = await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
+  assert.equal((await r.tq.dismiss(second.id)).ok, true);
+  await new Promise((done) => setImmediate(done));
+  assert.match(r.sess.sent.at(-1).text, /The user dismissed your question/);
+  assert.ok(r.calls.publish.some((p) => p.id === second.id && p.parentSessionID === "ses_third" && p.state === "dismissed"));
+  await r.cleanup();
+});
+
 test("a dismissal reaches a chat as a message (a running turn: steered; idle: an ordinary message)", async () => {
   const r = await rig({ jobs: [] });
   const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());

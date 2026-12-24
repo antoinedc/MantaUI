@@ -56,13 +56,6 @@ describe("openNeedAction", () => {
     expect(activateWindow).not.toHaveBeenCalled();
   });
 
-  it("agent-chat: the box opens the agent's conversation and its window is selected", async () => {
-    const { api } = installMockApi({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }) });
-    await openNeedAction({ kind: "agent-chat", slug: "tech-lead" }, vi.fn());
-    expect(api.calls.agentsOpenChat[0]).toEqual([{ slug: "tech-lead" }]);
-    expect(activateWindow).toHaveBeenCalledWith("envie", 0);
-  });
-
   it("session with a fallback: a conversation no window has opens the agent's conversation instead", async () => {
     const { api } = installMockApi({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }) });
     await openNeedAction({ kind: "session", sessionId: "ses_gone", fallbackSlug: "dev" }, vi.fn());

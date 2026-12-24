@@ -51,37 +51,13 @@ describe("needCards: a task's question", () => {
       ["Not yet", "Not yet", false, "Stays built but off."],
     ]);
   });
-  it("several questions, or a multiple choice, are a row (today's Needs you page answers them); one already answered is not listed", () => {
-    const two = question({ id: "sq_2", questions: [...question().questions, ...question().questions] });
+  it("several questions, or a multiple choice, are cards of their own (the chat's answer form), never a row; one already answered is not listed", () => {
+    const three = question({ id: "sq_2", questions: [...question().questions, ...question().questions, ...question().questions] });
     const multi = question({ id: "sq_3", questions: [{ ...question().questions[0], multiple: true }] });
     const answered = question({ id: "sq_4", state: "answered" });
-    const { decisions, others } = needCards(needsData({ questions: [two, multi, answered] }), NOW, "Manta");
-    expect(decisions).toEqual([]);
-    expect(others.map((o) => o.key)).toEqual(["question:sq_2", "question:sq_3"]);
-  });
-});
-
-describe("needCards: where a question the card can't answer opens (questionAction)", () => {
-  const twoParts = (over: Parameters<typeof question>[0] = {}) => question({ questions: [...question().questions, ...question().questions], ...over });
-  const actionOf = (q: ReturnType<typeof question>) => needCards(needsData({ questions: [q] }), NOW, "Manta").others[0].open;
-
-  it("a task's question with several parts opens the chat that owns the task, where its card shows the answer form (not the task's own session)", () => {
-    expect(actionOf(twoParts({ id: "sq_a", jobId: "job_1", rootJobId: "root_1", parentSessionID: "ses_parent" }))).toEqual({ kind: "session", sessionId: "ses_parent" });
-  });
-  it("a task's multiple choice does too", () => {
-    const multi = question({ id: "sq_b", jobId: "job_2", rootJobId: "root_2", parentSessionID: "ses_parent2", questions: [{ ...question().questions[0], multiple: true }] });
-    expect(actionOf(multi)).toEqual({ kind: "session", sessionId: "ses_parent2" });
-  });
-  it("a question asked in one of the user's own chats opens that chat, not Manta's conversation in the project", () => {
-    const own = twoParts({ id: "sq_c", agentSlug: null, owner: { kind: "chat" }, sessionID: "ses_asker", parentSessionID: "ses_mine" });
-    expect(actionOf(own)).toEqual({ kind: "session", sessionId: "ses_mine" });
-    expect(actionOf(twoParts({ id: "sq_d", agentSlug: null, owner: { kind: "chat" }, sessionID: "ses_asker", parentSessionID: "" }))).toEqual({ kind: "session", sessionId: "ses_asker" });
-  });
-  it("a question in an agent's own conversation opens that conversation", () => {
-    expect(actionOf(twoParts({ id: "sq_e", owner: { kind: "agent-chat", agentSlug: "tech-lead" } }))).toEqual({ kind: "agent-chat", slug: "tech-lead" });
-  });
-  it("with nothing to say where it was asked, it opens Manta's conversation in the project", () => {
-    expect(actionOf(twoParts({ id: "sq_f", agentSlug: null, parentSessionID: "" }))).toEqual({ kind: "project-chat", project: "envie" });
+    const { decisions, others } = needCards(needsData({ questions: [three, multi, answered] }), NOW, "Manta");
+    expect(decisions.map((d) => [d.key, d.form])).toEqual([["question:sq_2", true], ["question:sq_3", true]]);
+    expect(others).toEqual([]);
   });
 });
 
