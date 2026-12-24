@@ -174,32 +174,10 @@ test("shouldAttemptRecovery: respects a custom cooldown", () => {
 
 // ===== shouldRefreshAhead (BET-281) =====
 
-test("shouldRefreshAhead: true when expiresAt is within the default 5 min lead, when the CLI renews it", () => {
+test("shouldRefreshAhead: true in the last 5 minutes, when the CLI renews a token, and after expiry; false earlier", () => {
   const now = 1_000_000;
-  assert.equal(
-    shouldRefreshAhead({ expiresAt: now + 4 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
-    true,
-  );
-  assert.equal(shouldRefreshAhead({ expiresAt: now + 6 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now), false);
-});
-
-test("shouldRefreshAhead: true when expiresAt is already in the past", () => {
-  // Already expired — clearly within the lead window — but the refresh token
-  // is still valid so the CLI refresh can succeed.
-  const now = 1_000_000;
-  assert.equal(
-    shouldRefreshAhead({ expiresAt: now - 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
-    true,
-  );
-});
-
-test("shouldRefreshAhead: false when expiresAt is comfortably in the future (5h away)", () => {
-  // 5h > 5min default lead → too early.
-  const now = 1_000_000;
-  assert.equal(
-    shouldRefreshAhead({ expiresAt: now + 5 * 60 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
-    false,
-  );
+  const ahead = (minutes) => shouldRefreshAhead({ expiresAt: now + minutes * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now);
+  assert.deepEqual([-1, 4, 6, 5 * 60].map(ahead), [true, true, false, false]);
 });
 
 test("shouldRefreshAhead: false when refreshTokenExpiresAt is in the past", () => {
