@@ -2397,6 +2397,11 @@ const optimizerSummary = createOptimizerSummary({
   // session (1 hour for conversations, 5 minutes for the rest), so there is no single configured value to compare against.
   readCacheTtl: async () => (explicitCacheTtl(await local.configGet()) ? readProvidersCacheTtl() : null),
   activityStore: optimizerActivity,
+  // The last built cache lifetime, for callers that ask before the first build after a restart is done.
+  ttlStore: {
+    load: () => readJsonSync(statePath("optimizer-ttl.json"), null),
+    save: (ttl) => writeJsonAtomic(statePath("optimizer-ttl.json"), JSON.stringify(ttl)),
+  },
   // BET-1347: per-window pacing pressure (deficit / tokens-per-pct) for the
   // chips under each gauge.
   pressureWindows: async () => {
