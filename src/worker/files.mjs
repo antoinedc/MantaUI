@@ -6,7 +6,7 @@ import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { OUTBOX_DIRNAME } from "../shared/paths.mjs";
-import { fileArg } from "../shared/toolFileArgs.mjs";
+import { fileArg } from "./toolFileArgs.mjs";
 import { HTTP } from "../shared/workerProtocol/index.mjs";
 import { runPath } from "./git.mjs";
 

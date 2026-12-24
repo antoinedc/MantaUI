@@ -35,6 +35,7 @@ import { join, basename, resolve, extname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { pushArtifact as defaultPushArtifact } from "./outbox.mjs";
 import { MIME_BY_EXT } from "../shared/mediaMime.mjs";
+import { sweepTimer } from "./startPoller.mjs";
 
 export { MIME_BY_EXT };
 
@@ -386,7 +387,6 @@ export function createMediaSweep({
   intervalMs = MEDIA_SWEEP_MS,
   now = Date.now,
 } = {}) {
-  let timer = null;
   let running = false;
   const sweep = () => {
     if (running) return;
@@ -407,18 +407,7 @@ export function createMediaSweep({
       running = false;
     }
   };
-  return {
-    start() {
-      void sweep();
-      timer = setInterval(() => void sweep(), intervalMs);
-      if (timer.unref) timer.unref();
-    },
-    stop() {
-      if (timer) clearInterval(timer);
-      timer = null;
-    },
-    sweep,
-  };
+  return sweepTimer(sweep, intervalMs);
 }
 
 // Dispatch an /api/media request on its `action` (`save` | `begin` | `show`),

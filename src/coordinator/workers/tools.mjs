@@ -3,7 +3,7 @@
 // never read from what the machine sent. A refusal is an ordinary answer with a sentence the model can act on.
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { outboxRoot } from "../../shared/paths.mjs";
-import { fileArg } from "../../shared/toolFileArgs.mjs";
+import { fileArg } from "../../worker/toolFileArgs.mjs";
 import { bucket } from "./limits.mjs";
 
 const CALL = ["messageID", "callID"]; // the running tool call: the server checks it against the stored conversation

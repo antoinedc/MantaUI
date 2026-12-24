@@ -19,7 +19,7 @@
 import { readdir, stat, copyFile, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { outboxRoot as defaultOutboxRoot } from "../shared/paths.mjs";
-import { startPoller } from "./startPoller.mjs";
+import { startPoller, sweepTimer } from "./startPoller.mjs";
 
 const POLL_MS = 3000;
 // Default tenure of a pushed artifact (7 days). Overridable per push via
@@ -246,7 +246,6 @@ export function createArtifactSweep({
   intervalMs = SWEEP_MS,
   ttlMs = DEFAULT_TTL_MS,
 } = {}) {
-  let timer = null;
   let running = false;
   const sweep = async () => {
     if (running) return;
@@ -257,18 +256,7 @@ export function createArtifactSweep({
       running = false;
     }
   };
-  return {
-    start() {
-      void sweep();
-      timer = setInterval(() => void sweep(), intervalMs);
-      if (timer.unref) timer.unref();
-    },
-    stop() {
-      if (timer) clearInterval(timer);
-      timer = null;
-    },
-    sweep,
-  };
+  return sweepTimer(sweep, intervalMs);
 }
 
 /**
