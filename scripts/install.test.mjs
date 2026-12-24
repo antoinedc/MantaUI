@@ -5630,3 +5630,59 @@ test("install.sh stops with the real error when the release's Node does not star
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// MANTA_GATEWAY_BASE=off is a switch (same as the server's gatewayRegister.mjs), never a web address.
+// Runs install.sh's own step 7.5 B/C block with curl and the box-id read stubbed.
+function runGatewayRegisterBlock({ gatewayBase, skipPublicTls, dryRun = "0" }) {
+  const src = readFileSync(INSTALL_SH, "utf-8");
+  const block = src.slice(src.indexOf("  # --- B/C. Register with the gateway"), src.indexOf("  # --- A. Install Caddy if absent"));
+  return runBootstrap({
+    env: { MANTA_GATEWAY_BASE: gatewayBase },
+    preBody: `
+${STDERR_TO_STDOUT}
+set -euo pipefail
+DRY_RUN=${dryRun}; SKIP_PUBLIC_TLS=${skipPublicTls}; LIB=lib; NODE=true; MANTA_AUTH_FILE=/nonexistent/auth.json
+dry_log() { echo "DRY $*"; }
+wait_for_box_id() { printf '${HEX32}'; }
+supervisor_hint() { :; }
+curl() { echo "CURL $*" >&2; return 1; }
+`,
+    func: block,
+  });
+}
+
+test("MANTA_GATEWAY_BASE=off: tailscale/macOS install skips gateway registration without any request", () => {
+  const out = runGatewayRegisterBlock({ gatewayBase: "off", skipPublicTls: 1 });
+  assert.match(out, /MANTA_GATEWAY_BASE=off — skipping gateway registration/);
+  assert.doesNotMatch(out, /CURL|off\/register|POST failed/);
+  assert.match(out, /BOOTSTRAP_EXIT=0/);
+});
+
+test("MANTA_GATEWAY_BASE=off: --dry-run does not plan a POST to off/register", () => {
+  const out = runGatewayRegisterBlock({ gatewayBase: "off", skipPublicTls: 1, dryRun: "1" });
+  assert.doesNotMatch(out, /off\/register/);
+  assert.match(out, /BOOTSTRAP_EXIT=0/);
+});
+
+test("a gateway URL is still POSTed to", () => {
+  const out = runGatewayRegisterBlock({ gatewayBase: "http://127.0.0.1:9", skipPublicTls: 1 });
+  assert.match(out, /CURL .*http:\/\/127\.0\.0\.1:9\/register/);
+});
+
+test("MANTA_GATEWAY_BASE=off with public ingress is refused before anything is installed", () => {
+  const out = runBootstrap({
+    env: { MANTA_GATEWAY_BASE: "off" },
+    func: "(public_ingress_preflight public 1 yes ubuntu)",
+  });
+  assert.match(out, /BOOTSTRAP_EXIT=1/);
+  assert.match(out, /MANTA_GATEWAY_BASE=off/);
+  assert.match(out, /Nothing has been installed/);
+});
+
+test("MANTA_GATEWAY_BASE=off does not gate the tailscale or macOS paths", () => {
+  const out = runBootstrap({
+    env: { MANTA_GATEWAY_BASE: "off" },
+    func: "public_ingress_preflight tailscale 0 no unknown && public_ingress_preflight macos 0 no unknown",
+  });
+  assert.match(out, /BOOTSTRAP_EXIT=0/);
+});
