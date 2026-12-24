@@ -201,6 +201,42 @@ test("a post that fails is tried again", async (t) => {
   assert.equal(posts.length, 1);
 });
 
+test("a post that throws after being accepted is retried under the same id, and \"already there\" counts as said", async (t) => {
+  const ids = [];
+  const w = world(t, { post: async (_text, id) => {
+    ids.push(id);
+    if (ids.length === 1) throw new Error("the answer was lost");
+    if (ids.length === 2) throw Object.assign(new Error("already there"), { status: 409 });
+    return true;
+  } });
+  await w.save(KEY);
+  w.boot();
+  await w.own.sync();
+  await w.own.sync();
+  assert.equal(ids.length, 2);
+  assert.match(ids[0], /^msg_/);
+  assert.equal(ids[1], ids[0]);
+  w.t += DAY;
+  await w.own.refused("full");
+  assert.notEqual(ids[2], ids[0], "another message has its own id");
+});
+
+test("the note about unsaved work is retried under the same id", async (t) => {
+  const ids = [];
+  let fail = false;
+  const w = world(t, { post: async (_text, id) => { ids.push(id); if (fail) throw new Error("the answer was lost"); return true; } });
+  await w.save(KEY);
+  writeFileSync(join(w.machinesFile, "..", "coordinator-machines.aaaaaaaa.json"), JSON.stringify({ machines: { "j1:1": { runKey: "j1:1", keep: true, deleteAt: w.t + DAY } } }));
+  fail = true;
+  await w.own.sync();
+  w.boot();
+  fail = false;
+  await w.own.sync();
+  assert.equal(ids.length, 3);
+  assert.match(ids[1], /^msg_/);
+  assert.equal(ids[2], ids[1]);
+});
+
 test("unsaved work left in the old account is named with its task and date, once", async (t) => {
   const w = world(t);
   await w.save(KEY);

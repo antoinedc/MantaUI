@@ -1,11 +1,15 @@
 // workers.mjs beside the end-to-end run (workers.e2e.mjs): what a real start can't easily show, with the coordinator's link faked.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import ts from "typescript";
+import { isPrivateServerUrl } from "../shared/transport.mjs";
+import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { _setWorkerTestOverrides, agentDefinition, createForgeFetch, createWorkers } from "./workers.mjs";
 
 const temp = (t) => {
@@ -14,7 +18,7 @@ const temp = (t) => {
   return dir;
 };
 
-async function world(t, { settings, jobs = [], forms = [], readSession, refused } = {}) {
+async function world(t, { settings, jobs = [], forms = [], readSession, refused, publicUrl = () => "" } = {}) {
   const dir = temp(t);
   const settingsFile = join(dir, "workers.json");
   if (settings) writeFileSync(settingsFile, JSON.stringify(settings));
@@ -41,7 +45,7 @@ async function world(t, { settings, jobs = [], forms = [], readSession, refused 
     registry: async () => ({ lookup: async () => ({ slug: "proj" }) }),
     seats: () => ({}),
     onAccounts: () => () => {},
-    publicUrl: () => "",
+    publicUrl,
     boxId: () => "box-1",
     api: "http://127.0.0.1:1",
     releaseRoot: join(import.meta.dirname, "..", ".."),
@@ -264,4 +268,47 @@ test("whether a session is the box's is asked of the box's own engine, past the 
   await assert.rejects(boxSession("ses_dunno"), /ses_dunno/);
   assert.deepEqual(routed, [false, false, false]);
   assert.equal(seen.host.owns("ses_box"), true, "as before outside the question");
+});
+
+// index.mjs can't be imported (it boots the server): its `machineAddress` is read out of it and run, and both users of it are checked
+test("a server on Tailscale or macOS has no address for machines: Manta says so and no coordinator starts", async (t) => {
+  const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const nodes = [];
+  const walk = (node) => (nodes.push(node), ts.forEachChild(node, walk));
+  walk(ts.createSourceFile("index.mjs", index, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  const passed = (factory) => {
+    const call = nodes.find((n) => ts.isCallExpression(n) && n.expression.getText() === factory);
+    return call.arguments[0].properties.find((p) => p.name.getText() === "publicUrl").getText();
+  };
+  assert.deepEqual([passed("createWorkers"), passed("createOwnFreestyleKey")], ["publicUrl: machineAddress", "publicUrl: machineAddress"]);
+  const source = nodes.find((n) => ts.isFunctionDeclaration(n) && n.name.text === "machineAddress").getText();
+
+  const box = temp(t);
+  const ingress = (value) => writeFileSync(join(box, "ingress.json"), JSON.stringify(value));
+  writeFileSync(join(box, "auth.json"), JSON.stringify({ gateway_host: "box.example" }));
+  const on = (platform) => new Function("process", "publicBaseUrl", "isPrivateServerUrl", `return ${source}`)({ platform }, () => publicBaseUrl(join(box, "auth.json")), isPrivateServerUrl);
+  ingress({ mode: "public" });
+  assert.equal(on("linux")(), "https://box.example");
+  assert.equal(on("darwin")(), "");
+
+  ingress({ mode: "tailscale", serverUrl: "http://box.tail1234.ts.net:8787" });
+  const { workers, seen } = await world(t, { settings: ON, publicUrl: on("linux") });
+  _setWorkerTestOverrides(null);
+  const posts = [];
+  const own = createOwnFreestyleKey({
+    loadSecrets: () => [{ key: "MANTA_FREESTYLE_KEY", value: "MARKER-key", scope: "shared" }],
+    keyFile: join(box, "key"),
+    stateFile: join(box, "notices.json"),
+    machinesFile: join(box, "machines.json"),
+    settings: () => ({ enabled: true }),
+    publicUrl: on("linux"),
+    checkKey: async () => "ok",
+    records: async () => [],
+    post: async (text) => (posts.push(text), true),
+    setTimer: () => ({}),
+  });
+  await own.sync();
+  assert.match(posts.join(), /machines can't reach this server, so tasks still run here/);
+  assert.equal(await workers.remote().room({ id: "j1" }), "full");
+  assert.equal(seen.starts.length, 0);
 });

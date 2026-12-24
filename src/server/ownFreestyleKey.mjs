@@ -1,6 +1,7 @@
 // Task machines on the user's own Freestyle account, as the user meets it: the secret `MANTA_FREESTYLE_KEY` is copied to the file the
 // coordinator reads (`account.mjs`), and Manta says in its own chat what became of it, each message at most once a day. A
 // `workers.json` with its own `keyFile` is today's setting: nothing here touches a file or says anything.
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { keyHash } from "../coordinator/machines/account.mjs";
@@ -31,7 +32,7 @@ const note = (lines, also = "") => `Tell the user the following now, word for wo
 /**
  * deps: loadSecrets() (throws when unreadable), keyFile, stateFile (what was said), machinesFile (the coordinator's), settings() →
  * the machines' settings in force, publicUrl(), checkKey(key) → "ok" | "refused" | "unknown", records() → the job records,
- * post(text) → false when Manta has no chat yet, limitsNote (told with "connected": how Manta changes the limits).
+ * post(text, id) → false when Manta has no chat yet (the same id at every try of one message), limitsNote (told with "connected": how Manta changes the limits).
  */
 export function createOwnFreestyleKey({ loadSecrets, keyFile, stateFile, machinesFile, settings, publicUrl, checkKey, records, post, limitsNote = "", now = Date.now, log = (m) => console.warn(m), setTimer = setInterval, clearTimer = clearInterval }) {
   const turn = createMutex();
@@ -58,12 +59,15 @@ export function createOwnFreestyleKey({ loadSecrets, keyFile, stateFile, machine
     renameSync(`${keyFile}.tmp`, keyFile);
   }
 
-  async function say(s, kind, lines, also) {
+  async function say(s, kind, id, lines, also) {
     try {
-      if (!(await post(note(lines, also)))) return false;
+      if (!(await post(note(lines, also), id))) return false;
     } catch (e) {
-      log(`[freestyle-key] Manta couldn't be told (${kind}), tried again later: ${e?.message ?? e}`);
-      return false;
+      // 409: the id is there already, from a try whose answer was lost
+      if (e?.status !== 409) {
+        log(`[freestyle-key] Manta couldn't be told (${kind}), tried again later: ${e?.message ?? e}`);
+        return false;
+      }
     }
     s.sent[kind] = now();
     delete s.due[kind];
@@ -71,11 +75,11 @@ export function createOwnFreestyleKey({ loadSecrets, keyFile, stateFile, machine
     return true;
   }
   async function sayDue(s) {
-    for (const kind of Object.keys(s.due)) await say(s, kind, SAY[kind], kind === "connected" ? limitsNote : "");
+    for (const [kind, id] of Object.entries(s.due)) await say(s, kind, id, SAY[kind], kind === "connected" ? limitsNote : "");
   }
   /** A message is waiting until it is said; one already said today is dropped. */
   function queue(s, kind) {
-    if (!saidToday(s, kind)) s.due[kind] = true;
+    if (!saidToday(s, kind)) s.due[kind] ||= `msg_${randomBytes(16).toString("hex")}`;
   }
 
   async function check(s, key) {
@@ -107,7 +111,9 @@ export function createOwnFreestyleKey({ loadSecrets, keyFile, stateFile, machine
       const job = jobs.find((j) => j.place?.key && jobOf(j.place.key) === jobOf(r.runKey));
       return unsaved(oneLine(job?.title || job?.name || jobOf(r.runKey)), new Date(r.deleteAt).toISOString().slice(0, 10));
     });
-    if (!(await say(s, "left", lines))) return;
+    // the same records, the same id
+    const id = `msg_${createHash("sha256").update(fresh.map((r) => r.id).sort().join("\n")).digest("hex").slice(0, 32)}`;
+    if (!(await say(s, "left", id, lines))) return;
     s.told = [...told, ...fresh.map((r) => r.id)];
     await save(s);
   }
