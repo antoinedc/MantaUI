@@ -6,8 +6,8 @@
 // Invariants this module owns:
 //   • TWO SOURCES. Tasks that ran on a machine are in the coordinator's store: when its file exists every read covers it
 //     too (dbTasks `runOverFiles`), and `coverage.unreadable` names a source that couldn't be read.
-//   • READ-ONLY. The only I/O is the db worker's read-only handles: the one on
-//     opencodeDb.mjs (`DatabaseSync(path, {readOnly:true})`). No table, index
+//   • READ-ONLY. The only I/O is read-only handles: opencodeDb.mjs's and the db worker's
+//     (`DatabaseSync(path, {readOnly:true})`, both sources). No table, index
 //     or row is ever created/written in the source DB; no FTS index exists yet
 //     (P1b) — every answer is a bounded direct source read, and `coverage`
 //     says so honestly.
