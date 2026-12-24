@@ -32,6 +32,8 @@ import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
+import { splitPromptAttachments } from "./promptAttachments.mjs";
+import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
@@ -995,10 +997,11 @@ const stampOrigins = (messages) => stampPromptOrigins(messages, typeof promptOri
  * @param {string} sessionId
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
  * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
- * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
+ * `typed` is the text as its sender wrote it, when `body.text` also names saved files.
+ * @param {{ typed?: string, signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
+async function postPrompt(sessionId, body, { typed = body.text, signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
   // Was the session running when the user sent this? Read before the request: a steer / queue delivery only exists while it runs; an
   // idle send takes the store's own view (null = not known, nothing is claimed). Only a user prompt carries it.
   let busy;
@@ -1028,7 +1031,7 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceR
   // alongside other work (see sendPrompt); otherwise it runs here.
   let mayRecord = true;
   if (promptOrigins && callerChoseId && origin === "user") mayRecord = ((await (idCheck ?? readMessageStrict(sessionId, id, { signal }))).state === "missing");
-  const requestFact = { sessionId, messageId: id, text: body.text, origin, mayRecord };
+  const requestFact = { sessionId, messageId: id, text: typed, origin, mayRecord };
   await observeRequest("beforePrompt", requestFact);
   commandCorrelator.registerPromptId(sessionId, id);
   // (A transport failure / abort throws past here with the id still registered:
@@ -1108,8 +1111,38 @@ async function syncSessionControls(sessionId, { model, agent, signal }) {
   }
 }
 
-function fileInputs(attachments) {
-  return (attachments ?? []).map((a) => ({ uri: `file://${a.remotePath}`, ...(a.filename ? { name: a.filename } : {}) }));
+/**
+ * What the model that will answer takes (`model`, else the session's own), or null when that can't be told.
+ * @param {string} sessionId
+ * @param {{ providerID?: string, modelID?: string }} [model]
+ * @param {AbortSignal} [signal]
+ */
+async function readModelInputs(sessionId, model, signal) {
+  let { providerID, modelID } = model ?? {};
+  if (!providerID || !modelID) {
+    try {
+      const info = sessionFromV2(await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), { signal }));
+      ({ providerID, id: modelID } = info?.model ?? {});
+    } catch (e) {
+      console.warn(`[attachments] couldn't read the model of ${sessionId}: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+  const { all } = await getProviders();
+  const input = all?.find((p) => p.id === providerID)?.models?.[modelID]?.capabilities?.input;
+  return input?.length ? input : null;
+}
+
+/**
+ * `{ text, files }` as posted: files that don't go inside the message are named in the text (promptAttachments.mjs).
+ * @param {string} sessionId
+ * @param {string} text
+ * @param {any[]} [attachments]
+ * @param {{ model?: { providerID?: string, modelID?: string }, signal?: AbortSignal }} [opts]
+ */
+async function fileInputs(sessionId, text, attachments, { model, signal } = {}) {
+  const { inline, saved } = await splitPromptAttachments(attachments, { modelInputs: () => readModelInputs(sessionId, model, signal) });
+  return { text: withAttachedFiles(text, saved), files: inline.map((a) => ({ uri: `file://${a.remotePath}`, ...(a.filename ? { name: a.filename } : {}) })) };
 }
 
 /**
@@ -1142,9 +1175,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
-  const body = { text };
-  const files = fileInputs(attachments);
-  if (files.length) body.files = files;
+  const sent = await fileInputs(sessionId, text, attachments, { model: delivery ? undefined : model, signal });
+  const body = { text: sent.text };
+  if (sent.files.length) body.files = sent.files;
   if (mentions?.length) {
     body.agents = mentions.map((m) => ({
       name: m.name,
@@ -1158,7 +1191,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (delivery) body.delivery = delivery;
   if (spoken) body.metadata = { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } };
 
-  const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
+  const refused = await postPrompt(sessionId, body, { typed: text, signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):
@@ -4059,9 +4092,9 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
   }
   // A set `delivery` joins the running turn: never switch its model/agent (see sendPrompt).
   if (!delivery && !noSync) await syncSessionControls(sessionId, { model, agent, signal });
-  const body = { name: command, text: argumentsStr ?? "" };
-  const files = fileInputs(attachments);
-  if (files.length) body.files = files;
+  const sent = await fileInputs(sessionId, argumentsStr ?? "", attachments, { model: delivery || noSync ? undefined : model, signal });
+  const body = { name: command, text: sent.text };
+  if (sent.files.length) body.files = sent.files;
   if (delivery) body.delivery = delivery;
   // The command's user message is created by V2 itself, so it carries an id
   // manta-server did not choose: open a correlation window for it (§3).

@@ -33,6 +33,7 @@
 // from the per-step `session.step.ended` tokens instead (the size of the last
 // request, which is what the context bar means).
 
+import { splitAttachedFiles } from "../shared/attachedFiles.mjs";
 import { effectiveCacheTtl, isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import {
   classifyFinish,
@@ -109,13 +110,14 @@ export function inboxItemFromV2(raw, { id, created } = {}) {
   const itemId = typeof id === "string" && id ? id : raw.id;
   if (typeof itemId !== "string" || !itemId) return null;
   const createdAt = Number.isFinite(raw.time?.created) ? raw.time.created : Number.isFinite(created) ? created : 0;
+  const sent = splitAttachedFiles(raw.payload?.text);
   return {
     id: itemId,
-    text: typeof raw.payload?.text === "string" ? raw.payload.text : "",
+    text: sent.text,
     // V2's default when omitted is steer.
     delivery: raw.delivery === "queue" ? "queue" : "steer",
     createdAt,
-    attachmentCount: Array.isArray(raw.payload?.files) ? raw.payload.files.length : 0,
+    attachmentCount: (Array.isArray(raw.payload?.files) ? raw.payload.files.length : 0) + sent.files.length,
   };
 }
 
