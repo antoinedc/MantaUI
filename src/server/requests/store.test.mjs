@@ -770,3 +770,91 @@ test("the light read for attribution equals the request list's own fields, order
   assert.equal(light.partial, true);
   assert.deepEqual(light, old());
 });
+
+// A handoff's work goes to the ask the launching turn answers, not to the box's guess from a project label (tracker #40).
+function turnWorld(t) {
+  const s = boxStore(t);
+  const P = "mantaui-2c3d4e5f60", Q = "tenanture-1b2c3d4e5f";
+  let clock = 100;
+  const say = (id, text, intents) => {
+    s.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: clock++ }); s.delivered({ sessionId: "lead", messageId: id, origin: "user" });
+    if (!intents) return [];
+    return s.classify({ sessionId: "lead", messageId: id, intents: intents.map((i) => ({ title: text, span: { start: 0, end: text.length, quote: text }, ...i })) });
+  };
+  const old = say("old", "Cheap design, go ahead", [{ kind: "new", project: P }])[0];
+  const labelOf = (r) => s.requestProjects({ projectSlug: "box-0123456789", requestId: r.requestId })[1] ?? null;
+  return { s, P, Q, say, old, labelOf };
+}
+
+test("a launch naming a project goes to the one ask of the turn's message, not the newest ask about that project, and relabels an inferred label", (t) => {
+  const { s, P, say, old, labelOf } = turnWorld(t);
+  const [fresh] = say("fresh", "Make a routine session a regular chat", [{ kind: "new", project: "ethernal-0a1b2c3d4e" }]);
+  assert.equal(labelOf(fresh), "ethernal-0a1b2c3d4e");
+  const target = s.attachTarget({ sessionId: "lead", project: P, turnMessageId: "fresh" });
+  assert.equal(target.requestId, fresh.requestId);
+  assert.notEqual(target.requestId, old.requestId);
+  assert.equal(target.why, "the ask the launching turn answers");
+  assert.equal(labelOf(fresh), P, "the inferred label gives way to the named project");
+});
+
+test("the turn's ask never overrules a cited message or a named request", (t) => {
+  const { s, P, say, old } = turnWorld(t);
+  say("fresh", "Something new", [{ kind: "new" }]);
+  const cited = s.attachTarget({ sessionId: "lead", project: P, turnMessageId: "fresh", source: { userMessageId: "old", start: 0, end: 21, quote: "Cheap design, go ahead" } });
+  assert.equal(cited.requestId, old.requestId);
+  assert.equal(cited.why, "the caller's source");
+  const named = s.attachTarget({ sessionId: "lead", project: P, turnMessageId: "fresh", requestId: old.requestId });
+  assert.equal(named.requestId, old.requestId);
+  assert.equal(named.why, "the caller's request");
+});
+
+test("a launch from a turn with no known human message keeps the project guess", (t) => {
+  const { s, P, say, old } = turnWorld(t);
+  say("fresh", "Something new", [{ kind: "new" }]);
+  for (const turnMessageId of [null, "a-job-ended-notice", "never-stored"]) {
+    const target = s.attachTarget({ sessionId: "lead", project: P, turnMessageId });
+    assert.equal(target.requestId, old.requestId, String(turnMessageId));
+    assert.equal(target.why, "the most recent request about that project");
+  }
+});
+
+test("a turn message that is unclassified, holds two asks, or holds an ask plus an unresolved uncertain span keeps today's choice", (t) => {
+  const { s, P, say, old } = turnWorld(t);
+  const text = "Fix signup\nAdd export";
+  const span = (start, end) => ({ start, end, quote: text.slice(start, end) });
+  say("raw", "Unclassified message");
+  say("two", text, [{ kind: "new", span: span(0, 10) }, { kind: "new", span: span(11, 21) }]);
+  say("mixed", text, [{ kind: "new", span: span(0, 10) }, { kind: "uncertain", span: span(11, 21) }]);
+  for (const turnMessageId of ["raw", "two", "mixed"]) {
+    const target = s.attachTarget({ sessionId: "lead", project: P, turnMessageId });
+    assert.equal(target.requestId, old.requestId, turnMessageId);
+    assert.equal(target.why, "the most recent request about that project", turnMessageId);
+  }
+});
+
+test("a follow-up next to one ask still counts as one ask", (t) => {
+  const { s, P, say } = turnWorld(t);
+  const text = "Fix signup\nthanks";
+  const [ask] = say("one", text, [{ kind: "new", span: { start: 0, end: 10, quote: "Fix signup" } }, { kind: "follow_up", span: { start: 11, end: 17, quote: "thanks" } }]);
+  assert.equal(s.attachTarget({ sessionId: "lead", project: P, turnMessageId: "one" }).requestId, ask.requestId);
+});
+
+test("an explicit project label on the turn's ask is not flipped by a later launch naming another project", (t) => {
+  const { s, P, Q, say, labelOf } = turnWorld(t);
+  const [fresh] = say("fresh", "Something new", [{ kind: "new" }]);
+  s.attachTarget({ sessionId: "lead", requestId: fresh.requestId, project: Q });
+  assert.equal(labelOf(fresh), Q);
+  const target = s.attachTarget({ sessionId: "lead", project: P, turnMessageId: "fresh" });
+  assert.equal(target.requestId, fresh.requestId);
+  assert.equal(target.why, "the ask the launching turn answers");
+  assert.equal(labelOf(fresh), Q);
+});
+
+test("a launch naming no project keeps today's reason and request for a single-ask turn", (t) => {
+  const { s, say, old } = turnWorld(t);
+  const [fresh] = say("fresh", "Something new", [{ kind: "new" }]);
+  const target = s.attachTarget({ sessionId: "lead", turnMessageId: "fresh" });
+  assert.equal(target.requestId, fresh.requestId);
+  assert.equal(target.why, "the most recent human ask");
+  assert.notEqual(target.requestId, old.requestId);
+});

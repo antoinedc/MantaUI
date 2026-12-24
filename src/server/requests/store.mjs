@@ -812,8 +812,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       });
     },
     // Best-effort choice of the request a launch attaches to; never a refusal. In order: the caller's source (its latest revision
-    // when it moved on), the caller's request, the most recent human ask carrying a new/revise request (one for the named project
-    // first; the message the launching turn answers, when known, instead of the newest), else an implicit request made from the latest delivered human message. `{ reason }` when nothing can attach.
+    // when it moved on), the caller's request, with a project named the one ask of the message the launching turn answers, the most recent
+    // human ask carrying a new/revise request (one for the named project first; the message the launching turn answers, when known, instead of the newest), else an implicit request made from the latest delivered human message. `{ reason }` when nothing can attach.
     attachTarget({ sessionId, source = null, requestId = null, turnMessageId = null, before = null, project = null, title: titleText = "" }) {
       return tx(() => {
         const e = enrollmentOf(sessionId);
@@ -838,6 +838,18 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         const named = requestOf(requestId);
         if (named) return pick(named, "the caller's request");
         const recent = all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC,message_id DESC LIMIT 50", e.id, before, before);
+        // With a project named, the launching turn's own message beats the project guess when it holds exactly one ask. Every
+        // non-follow-up intent counts, an unresolved uncertain span included, so a message that may hold a second ask is left alone.
+        // The named project labels that ask unless an earlier launch already gave it an explicit label.
+        const turnSource = project && typeof turnMessageId === "string" ? recent.find((s) => s.message_id === turnMessageId) : null;
+        if (turnSource?.classification) {
+          const intents = resolvedIntents(turnSource).filter((i) => i.kind !== "follow_up");
+          const r = intents.length === 1 ? requestOf(intents[0].requestId) : null;
+          if (r) {
+            if (!get("SELECT explicit FROM request_label WHERE request_id=?", r.id)?.explicit) labelProject(r.id, project, { explicit: true });
+            return pick(r, "the ask the launching turn answers", false);
+          }
+        }
         if (project) {
           for (const s of recent) for (const i of s.classification ? asksOf(s).reverse() : []) {
             const r = requestOf(i.requestId);
