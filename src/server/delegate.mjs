@@ -8389,7 +8389,8 @@ async function placeTask(job, deps, local = {}) {
   );
   // stopped while the machine was being asked: the record has ended, so only the machine is told
   if (!next) {
-    await dropPlacement({ ...asked, childSessionID: res.sessionId }, deps);
+    const dropped = dropPlacement({ ...asked, childSessionID: res.sessionId }, deps);
+    if (local.input) await dropped; // (without a call waiting this is the settle pass, which must not wait)
     return { ok: false, error: "the job was stopped before it started" };
   }
   deps.liveness?.rootChanged(next);
@@ -8550,7 +8551,7 @@ async function recoverPlacement(job, deps) {
 async function dropStoppedPlacements(deps) {
   if (!deps.remote) return;
   for (const job of ((await peekJobs(deps)) ?? []).filter((j) => isTerminal(j) && j.launchState === "placing" && !inLaunch.has(j.id))) {
-    await dropPlacement(placed(job), deps);
+    void dropPlacement(placed(job), deps); // (not awaited: a silent coordinator must not hold the settle pass)
   }
 }
 
