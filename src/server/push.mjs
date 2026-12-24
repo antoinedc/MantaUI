@@ -802,7 +802,7 @@ async function sendPush(payload) {
 
 // Gateway base URL. Env override only (no config key); "off" switches sending
 // off, as it does registration (gatewayRegister.mjs).
-const GATEWAY_BASE = process.env.MANTA_GATEWAY_BASE || "https://gateway.mantaui.com";
+export const GATEWAY_BASE = process.env.MANTA_GATEWAY_BASE || "https://gateway.mantaui.com";
 
 // Box identity lives in ~/.manta/auth.json alongside box_token (see
 // auth.mjs). We don't import auth.mjs here — it would create a cycle once
@@ -810,7 +810,7 @@ const GATEWAY_BASE = process.env.MANTA_GATEWAY_BASE || "https://gateway.mantaui.
 // fields we need directly.
 const AUTH_PATH = statePath("auth.json");
 
-async function readBoxGatewayIdentity() {
+export async function readBoxGatewayIdentity() {
   const parsed = readJsonSync(AUTH_PATH, null);
   if (!parsed) return null;
   const box_id = typeof parsed.box_id === "string" ? parsed.box_id : null;

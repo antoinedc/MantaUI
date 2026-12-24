@@ -48,6 +48,7 @@ function readsOf(w) {
   return [
     read("work:counts", "work:counts", () => ({}), status),
     read("work:home", "work:home", () => ({}), status),
+    read("work:overview", "work:overview", () => ({}), status, { cached: false }),
     read("work:project", "work:project", spread, touch),
     read("work:activity (limit 50)", "work:activity", (i) => ({ ...spread(i), limit: 50 }), touch),
     read("work:activity (limit 100)", "work:activity", (i) => ({ ...spread(i), limit: 100 }), touch),

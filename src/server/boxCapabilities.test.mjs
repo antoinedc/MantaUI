@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // The ids added after WS11, named once for both lists below: work modes (UI build plan §1.1 S1), then the iPhone app (B2).
-const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1", "merge-result-1"];
+const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1", "merge-result-1", "work-overview-1"];
 
 // The master "Capability id registry" (00-master.md, D25) — a set literal copied
 // from it. An id nobody registered there must not ship.
@@ -118,6 +118,12 @@ test("work-reads-1 is advertised, and every channel it stands for is registered"
   assert.ok(BOX_CAPABILITIES.includes("work-reads-1"));
   const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
   for (const channel of WORK_READS) assert.equal(typeof handlers[channel], "function", channel);
+});
+
+test("work-overview-1 is advertised, and every channel it stands for is registered", () => {
+  assert.ok(BOX_CAPABILITIES.includes("work-overview-1"));
+  const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
+  for (const channel of ["work:overview", "push:register-activity", "push:end-activity"]) assert.equal(typeof handlers[channel], "function", channel);
 });
 
 test("needs-context-1 is advertised, and `needs:context` is a registered channel", () => {
