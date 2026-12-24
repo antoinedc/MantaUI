@@ -75,7 +75,9 @@ const netErr = () => new Error("fetch failed");
 
 // a job's ruleset as it is created now: the catch-all deny first, then the question tool granted under it (a question is captured, never left pending)
 const QUESTION_ALLOW = { permission: "question", pattern: "*", action: "allow" };
-const askable = (rules) => [rules[0], QUESTION_ALLOW, ...rules.slice(1)];
+// a job that may ask may also take its own card down
+const WITHDRAW_ALLOW = { permission: "question_withdraw", pattern: "*", action: "allow" };
+const askable = (rules) => [rules[0], QUESTION_ALLOW, WITHDRAW_ALLOW, ...rules.slice(1)];
 
 function world({ jobs: seed = [], git = true } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
@@ -360,7 +362,7 @@ test("C1 startJob: a non-repository job (no worktree) is NOT moved", async () =>
 
 // ---- agent jobs (agents phase 1): `agent`, `isolation`, `agentName`, `request` ----
 
-const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "question"];
+const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "question", "question_withdraw"];
 
 test("agent job, isolation none: no worktree, no move, the agent reaches create AND send, a read-only ruleset, no commit advice", async () => {
   const w = world();
@@ -2448,7 +2450,7 @@ test("reconstruction leaves a background slash-command job's pending asks alone 
 test("normalizeJobRuleset with allowQuestion (every job, FR-7): under a leading catch-all deny the question tool is granted right below it, once; no question deny remains; a list with no catch-all is left alone", () => {
   const grants = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
   const once = normalizeJobRuleset([...grants, { permission: "question", pattern: "*", action: "deny" }], { allowQuestion: true });
-  assert.deepEqual(once, [grants[0], { permission: "question", pattern: "*", action: "allow" }, grants[1]]);
+  assert.deepEqual(once, [grants[0], QUESTION_ALLOW, WITHDRAW_ALLOW, grants[1]]);
   assert.deepEqual(normalizeJobRuleset(once, { allowQuestion: true }), once, "idempotent");
   assert.deepEqual(normalizeJobRuleset([grants[1]], { allowQuestion: true }), [grants[1]]);
   assert.deepEqual(normalizeJobRuleset(null, { allowQuestion: true }), []);
@@ -2736,7 +2738,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 6 + 2);
+  assert.equal(withResearch.length, caller.length + 7 + 2);
   for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
