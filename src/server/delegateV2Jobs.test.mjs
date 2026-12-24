@@ -2165,11 +2165,12 @@ test("stopJob: an interrupt OpenCode never answers is given up on — the job st
   const id = await start(w);
   w.deps.abortSession = (sid) => ocAbortSession(sid);
   const stop = stopJob(id, w.deps);
-  const launch = startJob(input({ name: "another task" }), w.deps);
+  const launch = startJob(input({ name: "another task", prompt: "Write the changelog" }), w.deps);
   const res = await stop;
   assert.equal(res.ok, false);
   assert.match(res.error, /couldn't interrupt .*still running\. Try again/i);
-  assert.equal((await launch).ok, true);
+  const launched = await launch;
+  assert.equal(launched.ok, true, JSON.stringify(launched));
   assert.equal(w.job(id).status, "running");
   assert.deepEqual(results(w), { records: 0 });
   assert.equal(asked.length, 1);
