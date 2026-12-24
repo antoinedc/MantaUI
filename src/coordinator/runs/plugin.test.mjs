@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { hourlyUsd } from "../machines/spend.mjs";
 import { createBox, until } from "./rig.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,7 +28,7 @@ async function heldAt(box, op, start) {
   return { pending };
 }
 
-test("prepare answers at once and builds in the background; capacity counts the machines and the day's spend", LONG, async (t) => {
+test("prepare answers at once and builds in the background; capacity counts the machines and what the day can come to", LONG, async (t) => {
   const box = await createBox(t);
   const source = { projectId: "proj-1", repoDir: box.repo };
   assert.deepEqual(await box.link.prepare(source), { ready: false });
@@ -40,7 +41,10 @@ test("prepare answers at once and builds in the background; capacity counts the 
   assert.equal((await box.submit()).ok, true);
   const after = await box.link.capacity();
   assert.equal(after.machines, 1);
-  assert.ok(after.spentUsd >= before.spentUsd && after.spentUsd < 1, `${after.spentUsd}`);
+  assert.ok(before.spentUsd > 0.1, `one more machine is counted: ${before.spentUsd}`);
+  // the default machine, for the task's one hour and the 15 minutes of margin
+  const cap = hourlyUsd({ cpu: 2, memoryGiB: 4, storageGiB: 32 }) * 1.25;
+  assert.ok(Math.abs(after.spentUsd - before.spentUsd - cap) < 0.001, `the open machine counts up to its cap: ${before.spentUsd} → ${after.spentUsd}`);
 });
 
 test("submit without a snapshot: refused, nothing stored, nothing built", LONG, async (t) => {

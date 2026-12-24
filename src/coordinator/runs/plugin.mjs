@@ -7,7 +7,7 @@ import { clearImmediate, setImmediate } from "node:timers";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
 import { createFreestyleClient } from "../machines/client.mjs";
 import { createPlugin as createMachinesPlugin } from "../machines/plugin.mjs";
-import { spentOn } from "../machines/spend.mjs";
+import { hourlyUsd, worstCase } from "../machines/spend.mjs";
 import { openState } from "../machines/state.mjs";
 import { createRemoteHost } from "../sessions/remoteHost.mjs";
 
@@ -20,6 +20,9 @@ const LIVE_LINK = ["online", "idle"];
 const CLEAN = Object.freeze({ commits: 0, delivered: true, uncommitted: { count: 0, paths: [] } });
 /** How long an abandoned run on a kept machine has to end before the machine is paused under it. */
 const STOP_WAIT_MS = 15_000;
+
+/** A task's usual time limit and margin: what the next machine is counted for in `capacity`. */
+const NEXT_RUN_SECONDS = 4 * 3600 + 900;
 
 const jobOf = (key) => key.slice(0, key.lastIndexOf(":"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -206,9 +209,13 @@ export function createPlugin({ core, store, gateway, events, config, client, now
     abandoned: isAbandoned,
     engine: sessions.engine,
 
+    /** `spentUsd` counts as `assertAffordable` will, with one more of the cheapest machine: else launches it refuses are prepared again and again. */
     capacity() {
       const { data, openRuns } = state();
-      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: spentOn(data.days, openRuns(), now()) };
+      const [cheapest] = Object.values(data.snapshots).flatMap((s) => s.current ?? []).sort((a, b) => hourlyUsd(a) - hourlyUsd(b));
+      const { cpu, memoryGiB, storageGiB } = cheapest ?? {};
+      const next = cheapest ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
+      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()) };
     },
 
     /** Before anything of a submission is stored. → why it is refused, or null. */

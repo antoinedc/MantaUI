@@ -76,7 +76,7 @@ test("the production engine builds a ready card from the box's real-shaped reads
   assert.match(done.text, /- \(observed\) branch: feat\/x/);
   assert.match(done.text, /  - M src\/a\.ts/);
   assert.match(done.text, /files this session edited: 1/);
-  assert.match(done.text, /ask it again as your first action/);
+  assert.match(done.text, /not on a waiting card listed in this message, ask it once/);
   assert.match(done.text, /  > Patched\. Should I also run the migration\?/);
   assert.match(done.text, /- \(inferred\) standing instructions/);
   assert.ok(f.calls.some((c) => c[0] === "extract" && c[1] === "ses_p"), "the constraints (at=5) predate the last user message (100): re-extracted first");

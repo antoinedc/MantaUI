@@ -164,7 +164,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
     ready: () => up().then(() => {}),
     /** `key` = `<jobId>:<attempt>` in every call below. → { ready }: at once; not ready means a build is on its way. */
     prepare: (source) => call("POST", "/prepare", source),
-    /** → { machines: running or being made, spentUsd: today's }. */
+    /** → { machines: running or being made, spentUsd: what today can come to, with one more machine }. */
     capacity: () => call("GET", "/capacity"),
     /** → { ok, key, fresh } or { ok: false, code, error }. Again with the same key: the same answer. */
     submit,

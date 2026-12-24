@@ -121,7 +121,7 @@ export function factGroups(f = {}) {
   if (typeof f.lastReply === "string" && f.lastReply.trim()) {
     // Kept at the top so the size cap never drops it: a question the user has not
     // answered yet must survive the handoff, or the new session runs past it.
-    prot.push(line(OBS, "the previous session's last reply to the user, which the user has not answered yet. If it asks the user something, ask it again as your first action and wait for the answer before doing anything else:"));
+    prot.push(line(OBS, "the previous session's last reply to the user, which the user has not answered yet. If it asks the user something that is not on a waiting card listed in this message, ask it once, and keep working on what doesn't depend on the answer:"));
     for (const l of f.lastReply.trim().split("\n")) prot.push(`  > ${l}`);
   }
   const reqs = (f.userRequests ?? []).filter((r) => typeof r === "string" && r.trim());
@@ -202,6 +202,26 @@ export function composeHandoffText({ body, facts = [], protectedFacts = [], maxT
     }
   }
   return { text, truncated: trunc };
+}
+
+/**
+ * PURE. The list of the conversation's waiting question cards, appended to a handoff prompt when it is sent (outside the size cap).
+ * `cards`: the store's records (`[]` → ""), or null when they couldn't be read. `branch`: a "new-session" handoff, whose answers stay with
+ * the original conversation.
+ */
+export function openCardsText(cards, { branch = false } = {}) {
+  const head = "\n\n## Questions already waiting for the user\n";
+  if (!cards) return `${head}(observed) couldn't read the open cards; check before asking.`;
+  if (cards.length === 0) return "";
+  const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  const lines = cards.flatMap((c) =>
+    (c.questions ?? []).map((q) => {
+      const options = (q.options ?? []).map((o) => oneLine(o.label)).filter(Boolean);
+      return `- ${c.id}: “${oneLine(q.question)}”${options.length ? ` (options: ${options.join(" / ")})` : ""}`;
+    }),
+  );
+  const where = branch ? "The user's answers go to the original conversation, not to you." : "The user's answers will reach this conversation as messages.";
+  return `${head}(observed) These cards are already in front of the user. ${where} Don't ask them again.\n${lines.join("\n")}`;
 }
 
 // ---- extractors over the mapped transcript ({info, parts}[]) -----------------
