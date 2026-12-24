@@ -3734,6 +3734,7 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
     requestTitle: (key) => pingHandle.get("SELECT title FROM request WHERE id=?", key)?.title ?? null,
     badge: async () => needsCountsOf(await needsYouMemo.get()).total, // the phone's icon number: the desktop's Needs you
     badgeStore: badgeStore(pingHandle),
+    asked: () => agentReads.invalidate(), // the alert reads the count next
     answered: () => { agentReads.invalidate(); decisionWatch?.poke(); },
   });
   decisionWatch = createDecisionWatch({

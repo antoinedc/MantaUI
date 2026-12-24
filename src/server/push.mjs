@@ -627,11 +627,13 @@ async function dispatchNotification(payload, now = Date.now()) {
 
 let _projectOf = null; // sessionID → { slug, name } | null, injected by index.mjs (the registry lookup)
 let _requestTitleOf = null; // request key → the words of the request, for "Ready: 6 files for …"
+let _onAsked = null; // a permission or question was asked: a count read before it is out of date
 let _onAnswered = null; // an ask in a chat was answered: what waits has moved
 
 /** Inject what the pings need from the box: where a session works, what a request was called, the count behind the icon number (`badge`), where the number
- * sent is kept (`badgeStore`) and who to tell when an ask in a chat was answered (`answered`). Any may be omitted. */
-export function setPingSources({ projectOfSession, requestTitle, badge, badgeStore, answered } = {}) {
+ * sent is kept (`badgeStore`) and who to tell when an ask in a chat was raised (`asked`) or answered (`answered`). Any may be omitted. */
+export function setPingSources({ projectOfSession, requestTitle, badge, badgeStore, answered, asked } = {}) {
+  _onAsked = typeof asked === "function" ? asked : null;
   _readBadge = typeof badge === "function" ? badge : null;
   _badgeStore = badgeStore ?? null;
   _onAnswered = typeof answered === "function" ? answered : null;
@@ -733,9 +735,9 @@ async function currentBadge() {
 }
 
 /** Keep what the phones were sent. A store that can't be written is logged: the alert itself has gone. */
-function noteBadgeSent(n) {
+function noteBadgeSent(n, lowered = false) {
   try {
-    _badgeStore?.save(n);
+    _badgeStore?.save(n, lowered);
   } catch (e) {
     console.warn("[push] couldn't keep the icon number sent:", e?.message ?? e);
   }
@@ -744,20 +746,26 @@ function noteBadgeSent(n) {
 /** Is a number above zero on the phones' icon, as far as the box knows? */
 export function badgeShowing() {
   try {
-    return (_badgeStore?.load() ?? 0) > 0;
+    return (_badgeStore?.load() ?? 0) > 0 || _badgeStore?.lowered() === true;
   } catch {
     return true; // can't tell: look again
   }
 }
 
-/** The count was read: when it has fallen (since the last reading, or below what the phones were sent), send the number alone. */
+/**
+ * The count was read: when it has fallen (since the last reading, or below what the phones were sent), send the number alone. After that lowered the icon,
+ * a later higher count is sent once, to correct it. An ordinary rise sends nothing: its alert carries the number.
+ */
 export function syncBadge(count) {
   const run = _badgeQueue.then(async () => {
     const before = _lastCount;
     _lastCount = count;
     const sent = _badgeStore?.load() ?? null;
-    if (!((before != null && count < before) || (sent != null && count < sent))) return;
-    if (await sendApnsFanout({ badge: count })) noteBadgeSent(count); // (not sent: `sent` stays higher, so the next reading tries again)
+    const fell = (before != null && count < before) || (sent != null && count < sent);
+    const correction = sent != null && count > sent && _badgeStore.lowered();
+    if (!fell && !correction) return;
+    // (not sent: the store is as it was, so the next reading tries again)
+    if (await sendApnsFanout({ badge: count })) noteBadgeSent(count, sent == null || count < sent);
   });
   _badgeQueue = run.catch((e) => console.warn("[push] couldn't send the icon number:", e?.message ?? e));
   return _badgeQueue;
@@ -998,6 +1006,8 @@ export async function firePush(evt) {
       _onAnswered?.();
       return;
     }
+    // asked: whatever read the count before this is out of date, before the alert asks for it
+    if (type === "permission.asked" || type === "question.asked") _onAsked?.();
 
     // Only the two asks can ping from the event stream; resolve the "workspace / session-name" label
     // (the tmux lookup is paid for these alone, never for the streaming firehose).
@@ -1050,6 +1060,7 @@ export function _resetPushState() {
   _projectOf = null;
   _readBadge = null;
   _badgeStore = null;
+  _onAsked = null;
   _onAnswered = null;
   _lastCount = null;
   _badgeQueue = Promise.resolve();

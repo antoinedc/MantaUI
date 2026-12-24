@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
-import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, LEVEL_WORDS, checkQuestions } from "./settle.mjs";
+import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers, LEVEL_WORDS, checkQuestions } from "./settle.mjs";
 import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimitBook, jitterOf } from "./limits.mjs";
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
 import { formatResetTime } from "../providerLimits.mjs";
@@ -2268,10 +2268,10 @@ export function createTrackerEngine({
       }
     }
     // a spoken answer the person hasn't confirmed: refused before anything is read for it, projects created or posted
-    const needsTap = async (kind) => {
+    const needsTap = async (held, said) => {
       let policy = null;
       try { policy = await autonomyPolicy(); } catch (e) { log.warn?.(`[tracker] couldn't read the autonomy settings for a spoken answer: ${e?.message ?? e}`); }
-      return actOf(kind, policy).confirm;
+      return !voiceCovers(actOf(held.act?.kind, policy, held.recommended), said);
     };
     const spoken = !dismiss && unconfirmedVoice(input);
     const conflict = WAIT_ID_DUTY.exec(waitId);
@@ -2283,7 +2283,7 @@ export function createTrackerEngine({
     const held0 = first.held ? parse(first.held) : null;
     const route0 = held0 && holdIsForUser(held0) ? routeOf(first, held0) : null;
     // (only for the question the caller named: a moved-on one is refused as stale below, and `holdSeq` pins what it would do)
-    if (spoken && route0 && latestHeld(first.id)?.seq === holdSeq && (await needsTap(held0.act?.kind))) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
+    if (spoken && route0 && latestHeld(first.id)?.seq === holdSeq && (await needsTap(held0, choice ?? answer))) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
     let seats = null;
     if (route0 && !dismiss) {
       if (route0.kind === "manta-step") {
@@ -2771,7 +2771,7 @@ export function createTrackerEngine({
         ...(held.options ? { options: held.options } : {}), ...(held.recommended ? { recommended: held.recommended } : {}), ...(route.kind === "apply" ? { choiceOnly: true } : {}),
         next: { kind: route.kind, ...(route.agent ? { agent: route.agent } : {}), ...(route.step ? { step: route.step } : {}), ...(route.how ? { how: route.how } : {}) },
         surfacedAt: held.surfacedAt ?? held.since, refreshes: held.refreshes ?? 0,
-        ...(held.act?.kind ? { actKind: held.act.kind } : {}), // (agents.needsYou turns it into `act` under the current settings)
+        ...(held.act?.kind ? { actKind: held.act.kind, ...(held.recommended ? { actOption: held.recommended } : {}) } : {}), // (agents.needsYou turns these into `act` under the current settings)
       };
     });
     // two agents that can both take sorting or chasing, nobody chosen, and a day without a chat to ask in: a question for the user

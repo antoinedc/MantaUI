@@ -4714,3 +4714,19 @@ test("C2: an unknown kind or unreadable settings need a tap; a wait doesn't; a s
   await rejects(w.engine.answerWait({ ...answerOf(w, auto, { choice: "Yes", via: "voice" }), holdSeq: 1 }), "STALE");
   assert.equal((await w.engine.answerWait(answerOf(w, auto, { choice: "Yes", via: "voice" }))).ok, true);
 });
+
+test("C2: an Auto recommendation doesn't open the other choice on a tracker hold: refused picked or typed, nothing changes; the recommended one passes", async (t) => {
+  const { posts, postToManta } = noChatPosts();
+  const w = world(t, { postToManta, autonomyPolicy: async () => ({ edit_code: "auto", deploy: "ask" }) });
+  const id = await idOf(w);
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "priority", text: "Fix or deploy?", options: ["Fix it first", "Deploy it now"], recommended: "Fix it first", act: { kind: "edit_code" } } });
+  const before = { events: eventCount(w, id), held: w.engine.item(id).held, rows: w.engine.dispatchRows(id) };
+  for (const said of [{ choice: "Deploy it now" }, { answer: "Deploy it now" }, { answer: "go ahead and ship" }]) {
+    await rejects(w.engine.answerWait(answerOf(w, id, { ...said, via: "voice" })), "CONFIRM_REQUIRED");
+  }
+  assert.deepEqual({ events: eventCount(w, id), held: w.engine.item(id).held, rows: w.engine.dispatchRows(id) }, before);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_lead_post").n, 0);
+  assert.deepEqual(posts, []);
+  assert.equal((await w.engine.answerWait(answerOf(w, id, { choice: "Fix it first", via: "voice" }))).ok, true);
+  assert.equal(posts.length, 1);
+});

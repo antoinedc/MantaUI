@@ -13,7 +13,7 @@ const RECOMMENDED = /\(\s*recommended\s*\)\s*$/i;
  * @param {(project: string) => Promise<string>} [deps.rulesFor]  the project's written rules for agents: "" only when it verifiably has none; throws when they can't be read
  * @param {(prompt: string) => Promise<{ok: boolean, text?: string, code?: string}>} deps.askModel
  * @param {(id: string, decision: {option: string, kind: string, level: string, why: string}) => Promise<{ok: boolean, error?: string}>} deps.settle
- * @param {(id: string, kind: string) => Promise<void>} [deps.noteKind]  keeps the action the check found on a question that stays the user's
+ * @param {(id: string, kind: string, option?: string) => Promise<void>} [deps.noteKind]  keeps the action the check found, and the answer it judged, on a question that stays the user's
  * @param {{ warn?: Function }} [deps.log]
  * @returns {(question: object) => Promise<{settled: boolean, why?: string}>}
  */
@@ -51,12 +51,12 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
         rules: project && rules !== null ? { [project]: rules } : {},
       });
       if (!d?.settle) {
-        if (d?.kind) await noteKind(question.id, d.kind);
+        if (d?.kind) await noteKind(question.id, d.kind, d.option);
         return { settled: false, why: d?.why };
       }
       const res = await settle(question.id, { option: d.option, kind: d.kind, level: d.level, why: d.why ?? "" });
       if (res?.ok) return { settled: true };
-      await noteKind(question.id, d.kind); // (the delivery was refused: it stays the user's)
+      await noteKind(question.id, d.kind, d.option); // (the delivery was refused: it stays the user's)
       return { settled: false, why: res?.error };
     } catch (e) {
       log.warn?.(`[settle] the check of a captured question failed (it stays open for the user): ${e?.message ?? e}`);

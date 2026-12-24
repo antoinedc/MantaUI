@@ -33,7 +33,7 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { actOf, CONFIRM_REQUIRED, unconfirmedVoice } from "./tracker/settle.mjs";
+import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
@@ -79,9 +79,10 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, ...q }) => structuredClone(q);
 // what answering would do: a card the box put up says it in `box.kind` (merge, settings); a captured question in what the settle check found
-const actKindOf = (q) => q.box?.kind ?? q.actKind ?? null;
+// (a box card's covered answer is its yes button, the first option)
+const actFor = (q, settings) => actOf(q.box?.kind ?? q.actKind ?? null, settings, q.box ? q.questions[0]?.options?.[0]?.label : q.actOption);
 
 // a question the engine still owes something for: waiting for the user, being delivered, or answered but not yet sent
 const isLive = (q) => q.state === "open" || !!q.delivering || q.delivery === "continue-pending";
@@ -163,13 +164,17 @@ export function createTaskQuestions({
     }
   }
 
-  /** The action the settle check found for a question that stays the user's. */
-  async function noteKind(id, kind) {
+  /** The action the settle check found for a question that stays the user's, and the offered answer it judged (no other words are kept as covered). */
+  async function noteKind(id, kind, option) {
     try {
       const noted = await mutate((list) => {
         const q = list.find((x) => x.id === id);
-        if (!q || q.box || q.state !== "open" || q.actKind === kind) return { write: false, result: null };
+        if (!q || q.box || q.state !== "open") return { write: false, result: null };
+        const only = q.questions.length === 1 && q.questions[0].multiple !== true ? q.questions[0] : null;
+        const offered = only?.options?.some((o) => o.label === option) ? option : undefined;
+        if (q.actKind === kind && q.actOption === offered) return { write: false, result: null };
         q.actKind = kind;
+        q.actOption = offered;
         return { write: true, result: wire(q) };
       });
       if (noted) hint(noted);
@@ -708,7 +713,7 @@ export function createTaskQuestions({
         if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
-        if (spoken && actOf(actKindOf(q), settings).confirm) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
+        if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
         const messageID = mintMessageId();
         const text = answerText(q.questions, picked);
         q.delivering = { messageID, at: now() };
@@ -906,7 +911,7 @@ export function createTaskQuestions({
     }
     const settings = await readPolicy();
     const out = open.map((q) => {
-      const act = actOf(actKindOf(q), settings);
+      const act = actFor(q, settings);
       if (!q.rootJobId) return { ...wire(live.has(q.parentSessionID) ? { ...q, parentSessionID: live.get(q.parentSessionID) } : q), act };
       const round = records ? newestRound(records, q.rootJobId) : null;
       return { ...wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q), act };

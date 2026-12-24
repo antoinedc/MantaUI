@@ -26,17 +26,22 @@ export const SETTLE_BATCH_MAX = 8;
 export const RULES_MAX = 4096;
 
 const oneLine = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
-const user = (why, kind) => ({ settle: false, why, ...(kind ? { kind } : {}) }); // `kind`: the action the check found, kept although the question stays the user's
+// `kind` and `option`: the action the check found and the one answer it describes, kept although the question stays the user's
+const user = (why, kind, option) => ({ settle: false, why, ...(kind ? { kind, ...(option ? { option } : {}) } : {}) });
 
 /**
- * What answering a question would do, and whether a spoken answer needs a tap (iPhone app spec C2), read from the settings as they are now. A kind nobody
- * knows, settings that can't be read and a kind the settings ask first about need one; tracker bookkeeping (close, wait) is allowed at every level.
- * @returns {{kind: string|null, confirm: boolean}}
+ * What answering a question would do, and whether a spoken answer needs a tap (iPhone app spec C2), read from the settings as they are now. `option` is the
+ * one answer `kind` describes. No tap only for tracker bookkeeping (close, wait) and for a kind at Auto or Tell me: Ask, Never, a kind nobody knows and
+ * settings that can't be read all need one.
+ * @returns {{kind: string|null, confirm: boolean, option?: string}}
  */
-export function actOf(kind, policy) {
+export function actOf(kind, policy, option) {
   const known = ACT_KINDS.includes(kind);
-  return { kind: known ? kind : null, confirm: !known || !policy || (!TRACKER_KINDS.includes(kind) && decide(kind, policy) === "ask") };
+  const free = known && !!policy && (TRACKER_KINDS.includes(kind) || ["auto", "tell"].includes(decide(kind, policy)));
+  return { kind: known ? kind : null, confirm: !free, ...(option ? { option } : {}) };
 }
+/** May this spoken, unconfirmed answer go through? Only the answer `act` describes, and only when that needs no tap: any other choice or free text does. */
+export const voiceCovers = (act, answer) => act?.confirm === false && typeof act.option === "string" && answer === act.option;
 /** The refusal of a spoken answer that needs a tap. */
 export const CONFIRM_REQUIRED = Object.freeze({ code: "CONFIRM_REQUIRED", error: "This one needs a tap to confirm. Nothing was sent." });
 /** Is this answer a spoken one the person has not confirmed? */
@@ -73,7 +78,7 @@ function optionOf(q) {
 export function judge({ act, option, policy }) {
   const kind = act?.kind;
   if (!ACT_KINDS.includes(kind)) return user("it isn't clear what the answer would do");
-  const no = (why) => user(why, kind);
+  const no = (why) => user(why, kind, option);
   if (kind === "product") return no("it adds or changes something users see, or what the item promises");
   if (kind === "user-only") return no("only you can do or know it");
   if (kind === "split") return no(SPLIT_UNSUPPORTED);
@@ -98,7 +103,7 @@ export function screen(q, { policy = null, answeredBefore = false } = {}) {
   if (!q.act && isPureWait(q.recommended) && !ACCEPTS_FAILURE.test(q.recommended)) q = { ...q, act: { kind: "wait" } }; // the asker's own words say it, and say nothing more
   if (!q.act) return { outcome: "model" };
   const j = judge({ act: q.act, option: optionOf(q), policy });
-  return j.settle ? { outcome: "settle", ...j } : { outcome: "user", why: j.why, ...(j.kind ? { kind: j.kind } : {}) };
+  return j.settle ? { outcome: "settle", ...j } : { outcome: "user", why: j.why, ...(j.kind ? { kind: j.kind, ...(j.option ? { option: j.option } : {}) } : {}) };
 }
 
 /**
@@ -117,10 +122,10 @@ export function judgeModelAnswer(q, out, { policy = null } = {}) {
   if (!option && kind === "wait") option = optionOf({ ...q, act: { kind: "wait" } });
   // A hold the box wrote about its own bookkeeping (stuck, a step that came back, no next step) has no answer of its own: waiting or closing the item on a model's
   // reading would only hide it. It is settled only by an action the item's own facts name and the settings allow (a delete, a merge, …), never by bookkeeping.
-  if (MANTA_HOLD_REASONS.includes(q.reason) && TRACKER_KINDS.includes(kind)) return user("a bookkeeping hold has no answer of its own", kind);
+  if (MANTA_HOLD_REASONS.includes(q.reason) && TRACKER_KINDS.includes(kind)) return user("a bookkeeping hold has no answer of its own", kind, option);
   const j = judge({ act: { kind, regression: out.regression === true }, option, policy });
   if (!j.settle) return j;
-  if (j.outside && out.projectForbids) return user("the project's own rules forbid agents from doing it", j.kind);
+  if (j.outside && out.projectForbids) return user("the project's own rules forbid agents from doing it", j.kind, j.option);
   return j;
 }
 
@@ -199,19 +204,19 @@ export async function checkQuestions({ questions, policy, askModel, rules = {} }
     idxs.forEach((i, k) => decided.set(i, { out: byId.get(k + 1) ?? null }));
   }
   const rulesKnown = (q) => typeof q.project === "string" && q.project !== "" && typeof rules[q.project] === "string";
-  const withRules = (q, r) => (r.settle && r.outside && !rulesKnown(q) ? user("the project's written rules couldn't be established, so an action outside the tracker stays yours", r.kind) : r);
+  const withRules = (q, r) => (r.settle && r.outside && !rulesKnown(q) ? user("the project's written rules couldn't be established, so an action outside the tracker stays yours", r.kind, r.option) : r);
   return questions.map((q, i) => withRules(q, resultOf(q, i)));
   function resultOf(q, i) {
     const s = out[i];
-    if (s.outcome === "user") return user(s.why, s.kind);
+    if (s.outcome === "user") return user(s.why, s.kind, s.option);
     const d = decided.get(i);
     if (d?.settle === false) return d;
     const m = d?.out ?? null;
     if (s.outcome === "settle") {
       if (!s.outside) return { ...s, why: "" }; // tracker bookkeeping the asker described: the table alone
       // the asker placed it: only the project's rules (line 6) come from the model
-      if (!m) return user("the model step gave no usable answer", s.kind);
-      return m.projectForbids ? user("the project's own rules forbid agents from doing it", s.kind) : { ...s, why: oneLine(m.why, 200) };
+      if (!m) return user("the model step gave no usable answer", s.kind, s.option);
+      return m.projectForbids ? user("the project's own rules forbid agents from doing it", s.kind, s.option) : { ...s, why: oneLine(m.why, 200) };
     }
     const j = judgeModelAnswer(q, m, { policy });
     return j.settle ? { ...j, why: oneLine(m?.why, 200) } : j;

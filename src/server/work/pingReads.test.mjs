@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { P, Q, statusWorld, T0 } from "./statusWorld.mjs";
-import { FAILURE_BATCH, READ_LAG_MS, SQL, createDecisionWatch, createFailureScan, decisionEntries, seenStore } from "./pingReads.mjs";
+import { badgeStore, FAILURE_BATCH, READ_LAG_MS, SQL, createDecisionWatch, createFailureScan, decisionEntries, seenStore } from "./pingReads.mjs";
 import { FAILURE_WAIT_MS } from "./pings.mjs";
 import { planProblems } from "./queryPlan.mjs";
 
@@ -302,10 +302,13 @@ test("a read that fails is warned about and the next one goes on from what was k
 
 // iPhone app C4
 test("C4: what a stored question and a tracker hold are answered with rides on their decision; several parts, several choices and renamed choices open the app", () => {
-  const q = (over = {}) => ({ id: "sq_1", state: "open", project: "p", askedAt: 1, questions: [{ question: "Deploy?", options: [{ label: "Yes" }, { label: "No" }], multiple: false }], act: { kind: "close-item", confirm: false }, ...over });
+  const q = (over = {}) => ({ id: "sq_1", state: "open", project: "p", askedAt: 1, questions: [{ question: "Deploy?", options: [{ label: "Yes" }, { label: "No" }], multiple: false }], act: { kind: "close-item", confirm: false, option: "Yes" }, ...over });
   const extras = (needs) => decisionEntries(needs).map((e) => e.extras);
-  assert.deepEqual(extras({ questions: [q()] }), [{ answers: ["Yes", "No"], answerRef: { type: "question", id: "sq_1" }, confirm: false }]);
+  assert.deepEqual(extras({ questions: [q()] }), [{ answers: ["Yes", "No"], answerRef: { type: "question", id: "sq_1" }, confirm: true }]);
   assert.deepEqual(extras({ questions: [q({ act: undefined })] })[0].confirm, true);
+  const onlyYes = { questions: [{ ...q().questions[0], options: [{ label: "Yes" }] }] };
+  assert.equal(extras({ questions: [q(onlyYes)] })[0].confirm, false, "every offered answer is covered");
+  assert.equal(extras({ questions: [q({ ...onlyYes, act: { kind: "deploy", confirm: true, option: "Yes" } })] })[0].confirm, true);
   assert.deepEqual(extras({ questions: [q({ questions: [q().questions[0], q().questions[0]] })] }), [undefined]);
   assert.deepEqual(extras({ questions: [q({ questions: [{ ...q().questions[0], multiple: true }] })] }), [undefined]);
   const wait = { waitId: "itm_1", holdSeq: 7, since: 1, question: "Which?", options: ["A", "B"], act: { kind: "deploy", confirm: true }, next: { kind: "resume", how: "round" } };
@@ -321,4 +324,14 @@ test("C4: every read tells the icon number the desktop's Needs you, back to 0 on
   needs = { questions: [] };
   await watch.check();
   assert.deepEqual(counts, [2, 0]);
+});
+
+test("C4: the number sent, and whether it was sent alone to lower the icon, are kept across a restart", () => {
+  const rows = new Map();
+  const handle = { get: (_sql, key) => (rows.has(key) ? { value: rows.get(key) } : undefined), run: (_sql, key, value) => rows.set(key, value) };
+  assert.deepEqual([badgeStore(handle).load(), badgeStore(handle).lowered()], [null, false]);
+  badgeStore(handle).save(1, true);
+  assert.deepEqual([badgeStore(handle).load(), badgeStore(handle).lowered()], [1, true]);
+  badgeStore(handle).save(3);
+  assert.deepEqual([badgeStore(handle).load(), badgeStore(handle).lowered()], [3, false]);
 });

@@ -1020,3 +1020,12 @@ test("the forge refuses the merge anyway: said plainly, tried once, nothing else
   assert.match(waited.posts[0].text, /has not merged.*refused.*a code owner's review/);
   assert.equal(waited.posts.length, 1);
 });
+
+test("a yes on a merge card does nothing once merging is at Never", async () => {
+  const w = world({ level: "ask" });
+  await w.call();
+  w.level = "never";
+  await w.answer("Merge");
+  await w.flush();
+  assert.equal(w.merged.length, 0);
+});

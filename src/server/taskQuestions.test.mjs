@@ -3,6 +3,8 @@
 // the round-settled hand-off. Everything outside the store is a fake; the store itself is a real file in a temp dir, and the
 // store mutex is wrapped so a test can prove no network call ever runs under it.
 import { test } from "node:test";
+import { createCapturedSettler } from "./settleCaptured.mjs";
+import { decisionEntries } from "./work/pingReads.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1622,14 +1624,44 @@ test("C2: a spoken, unconfirmed answer that needs a tap is refused and changes n
   await again.tq.idle();
 });
 
-test("C2: a spoken answer that needs no tap goes through", async (t) => {
+test("C2: a spoken answer that needs no tap goes through: the one answer the check judged, and no other", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  await r.tq.noteKind(id, "close-item", "Add to @conversion-cro");
+  assert.deepEqual((await only(r)).act, { kind: "close-item", confirm: false, option: "Add to @conversion-cro" });
+  for (const other of ["Create @pricing-copy", "add them both"]) assert.equal((await r.tq.answer(id, [[other]], { via: "voice" })).code, "CONFIRM_REQUIRED", other);
+  assert.equal((await r.tq.answer(id, [["Add to @conversion-cro"]], { via: "voice" })).ok, true);
+  await r.tq.idle();
+  assert.equal(r.calls.deliver.length, 1);
+});
+
+test("C2: without an option nothing is covered", async (t) => {
   const r = await rig({ policy: async () => BALANCED });
   t.after(r.cleanup);
   const { id } = await r.capture();
   await r.tq.noteKind(id, "close-item");
-  assert.equal((await r.tq.answer(id, [["a"]], { via: "voice" })).ok, true);
+  assert.equal((await r.tq.answer(id, [["Add to @conversion-cro"]], { via: "voice" })).code, "CONFIRM_REQUIRED");
+});
+
+test("C2: an Auto recommendation doesn't open the other choice: \"Deploy it now\" next to \"Fix it first\" needs a tap, picked or typed, and so does the alert", async (t) => {
+  const policy = async () => effectivePolicy({ mode: "autonomous", overrides: { edit_code: "auto", deploy: "ask" } });
+  const r = await rig({ policy });
+  t.after(r.cleanup);
+  const fix = "Fix it first (Recommended)";
+  const form = FORM({ fields: [{ key: "a", title: "Next", description: "Fix or deploy?", type: "select", options: [{ label: fix, value: "f" }, { label: "Deploy it now", value: "d" }] }] });
+  const { id } = await r.capture(form);
+  const settle = createCapturedSettler({ policy, rulesFor: async () => { throw new Error("no rules read"); }, log: { warn: () => {} }, askModel: async () => ({ ok: true, text: JSON.stringify([{ id: 1, option: fix, kind: "edit_code", regression: false, userOnly: false, product: false, projectForbids: false, why: "a fix" }]) }), settle: r.tq.settle, noteKind: r.tq.noteKind });
+  assert.equal((await settle(await r.tq.get(id))).settled, false, "the project's rules can't be read: it stays the user's");
+  assert.deepEqual((await only(r)).act, { kind: "edit_code", confirm: false, option: fix });
+  assert.equal(decisionEntries({ questions: await r.tq.listOpen() })[0].extras.confirm, true);
+  const before = await readFile(r.file, "utf-8");
+  for (const said of ["Deploy it now", "just deploy it"]) assert.equal((await r.tq.answer(id, [[said]], { via: "voice" })).code, "CONFIRM_REQUIRED", said);
   await r.tq.idle();
-  assert.equal(r.calls.deliver.length, 1);
+  assert.equal(await readFile(r.file, "utf-8"), before);
+  assert.equal(r.calls.deliver.length, 0);
+  assert.equal((await r.tq.answer(id, [[fix]], { via: "voice" })).ok, true);
+  await r.tq.idle();
 });
 
 test("C2: the box's own cards say their kind: a spoken Merge at Ask never reaches the merger", async (t) => {
@@ -1638,7 +1670,7 @@ test("C2: the box's own cards say their kind: a spoken Merge at Ask never reache
   const taken = [];
   r.tq.onBoxAnswer("merge", async (q, a) => { taken.push(a); return { failed: false, delivery: "box" }; });
   const { id } = await r.tq.raise({ sessionID: PARENT, question: "Merge it?", options: [{ label: "Merge", description: "" }, { label: "Don't merge", description: "" }], box: { kind: "merge", key: "k", sha: "s", base: "main" } });
-  assert.deepEqual((await only(r)).act, { kind: "merge", confirm: true });
+  assert.deepEqual((await only(r)).act, { kind: "merge", confirm: true, option: "Merge" });
   assert.equal((await r.tq.answer(id, [["Merge"]], { via: "voice" })).code, "CONFIRM_REQUIRED");
   await r.tq.idle();
   assert.deepEqual(taken, []);

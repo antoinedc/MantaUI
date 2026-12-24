@@ -57,6 +57,12 @@ export function createSpokenNotes({ path = statePath("spoken-notes.json"), now =
       await writeJsonAtomic(path, JSON.stringify([...rest, ...(entry ? [entry] : [])].slice(-KEEP_MAX)));
     });
 
+  // opencode refused it outright (a 409 isn't that: it says the id is already there): nothing was sent, so the next try starts afresh, maybe elsewhere
+  async function forgetIfRefused(noteId, e) {
+    if (e?.status >= 400 && e.status < 500 && e.status !== 409) await change(noteId, null);
+    throw e;
+  }
+
   async function run({ noteId, recordedAt }, input, { postNote, postPrompt }) {
     let entry = read().find((e) => e.noteId === noteId);
     if (entry?.sent) return entry.result;
@@ -70,18 +76,11 @@ export function createSpokenNotes({ path = statePath("spoken-notes.json"), now =
     }
     const to = { ...input, sessionId: entry.sessionId, messageID: entry.messageID };
     if (!entry.noted) {
-      await postNote(to.sessionId, { id: entry.noteMessageID, text: spokenNoteText({ text: input.text, recordedAt }), description: "Spoken message", metadata: { source: "spoken", noteId }, delivery: "steer", resume: false });
+      await postNote(to.sessionId, { id: entry.noteMessageID, text: spokenNoteText({ text: input.text, recordedAt }), description: "Spoken message", metadata: { source: "spoken", noteId }, delivery: "steer", resume: false }).catch((e) => forgetIfRefused(noteId, e));
       entry = { ...entry, noted: true };
       await change(noteId, entry);
     }
-    let result;
-    try {
-      result = await postPrompt(to);
-    } catch (e) {
-      // opencode refused it outright: nothing was sent, so the next try starts afresh (it may go somewhere else)
-      if (e?.status >= 400 && e.status < 500) await change(noteId, null);
-      throw e;
-    }
+    const result = await postPrompt(to).catch((e) => forgetIfRefused(noteId, e));
     await change(noteId, { ...entry, sent: true, result });
     return result;
   }

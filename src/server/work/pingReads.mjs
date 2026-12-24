@@ -1,6 +1,7 @@
 // What feeds the pings (work modes S3, round 9 §3) from the box's own stores: the decisions that wait in Needs you, and the runs that failed with nobody on them.
 // The rules (windows, wording, suppression) are `pings.mjs`; this file only finds the facts, each from one indexed, bounded read or from the Needs-you read the sidebar
 // already pays for (never a new scan of the job store, the routines or the opencode database).
+import { voiceCovers } from "../tracker/settle.mjs";
 import { needsCountsOf } from "./needsCounts.mjs";
 import { FAILURE_WAIT_MS } from "./pings.mjs";
 
@@ -64,18 +65,20 @@ export function createFailureScan({ handle, failures, projectName = () => null, 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const num = (n) => (Number.isFinite(n) && n > 0 ? n : null);
 const first = (...texts) => texts.map(oneLine).find(Boolean) ?? "";
+/** An alert's buttons need no tap only when every answer it offers is covered. */
+const alertConfirm = (act, answers) => !(answers.length && answers.every((a) => voiceCovers(act, a)));
 /** A lone single-choice question of a stored question (`agents:question-answer`): what the phone can answer it with. */
 function questionExtras(q) {
   const only = q.questions?.length === 1 ? q.questions[0] : null;
   if (!only || only.multiple === true) return null;
   const answers = (only.options ?? []).map((o) => o?.label).filter(Boolean);
-  return { ...(answers.length ? { answers } : {}), answerRef: { type: "question", id: q.id }, confirm: q.act?.confirm !== false };
+  return { ...(answers.length ? { answers } : {}), answerRef: { type: "question", id: q.id }, confirm: alertConfirm(q.act, answers) };
 }
 /** A tracker hold (`agents:item-wait-answer`). One whose choices are sent as other values than their words (a project, an agent) is answered in the app. */
 function waitExtras(w) {
   const stopped = w.next?.how === "round" ? { timeSensitive: true } : {}; // the task that asked was stopped on it
   if (!w.waitId || !Number.isInteger(w.holdSeq) || w.optionValues) return Object.keys(stopped).length ? stopped : null;
-  return { ...(w.options?.length ? { answers: w.options } : {}), answerRef: { type: "wait", id: w.waitId, holdSeq: w.holdSeq }, confirm: w.act?.confirm !== false, ...stopped };
+  return { ...(w.options?.length ? { answers: w.options } : {}), answerRef: { type: "wait", id: w.waitId, holdSeq: w.holdSeq }, confirm: alertConfirm(w.act, w.options ?? []), ...stopped };
 }
 
 /**
@@ -112,10 +115,12 @@ const BADGE_KEY = "ping:badge-sent";
 export function badgeStore(handle, now = Date.now) {
   return {
     load() {
-      const n = Number(handle.get(SQL.metaGet, BADGE_KEY)?.value ?? NaN);
+      const n = Number.parseInt(handle.get(SQL.metaGet, BADGE_KEY)?.value ?? "", 10);
       return Number.isInteger(n) && n >= 0 ? n : null;
     },
-    save(n) { handle.run(SQL.metaSet, BADGE_KEY, String(n), now()); },
+    /** Did a number sent alone lower the icon last? */
+    lowered() { return String(handle.get(SQL.metaGet, BADGE_KEY)?.value ?? "").endsWith(" lowered"); },
+    save(n, lowered = false) { handle.run(SQL.metaSet, BADGE_KEY, lowered ? `${n} lowered` : String(n), now()); },
   };
 }
 

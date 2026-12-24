@@ -1408,3 +1408,24 @@ test("mergeProjectRepositories: the repositories of the projects with a folder o
   assert.ok(["github.com/acme/ronda", "github.com/acme/ronda-old"].every((r) => repos.includes(r)), JSON.stringify(repos));
   assert.ok(!repos.includes("github.com/acme/gone"));
 }));
+
+// iPhone app C2: the two answer calls and the Needs-you read
+test("a hold's act names the recommended answer, and the stored names don't leave the box", () => run(async (f) => {
+  const [wait] = (await f.engine.needsYou()).itemWaits;
+  assert.deepEqual(wait.act, { kind: "edit_code", confirm: false, option: "Fix it first" });
+  assert.equal("actKind" in wait || "actOption" in wait, false);
+}, { extra: { autonomyPolicy: async () => ({ edit_code: "auto" }), trackerFleetView: () => ({ projects: {}, itemOfJob: {}, waits: [{ ...VIEW.waits[0], actKind: "edit_code", actOption: "Fix it first" }] }) } }));
+
+test("both answer calls pass how the answer was given on, and answer a refusal with CONFIRM_REQUIRED", () => {
+  const seen = [];
+  return run(async (f) => {
+    const said = { via: "voice", confirmed: undefined };
+    for (const got of [await f.engine.questionAnswer({ id: "sq_1", answers: [["Deploy it now"]], ...said }), await f.engine.itemWaitAnswer({ waitId: "itm_9", holdSeq: 1, answer: "Deploy it now", via: "voice" })]) {
+      assert.deepEqual([got.ok, got.code, typeof got.error], [false, "CONFIRM_REQUIRED", "string"]);
+    }
+    assert.deepEqual(seen.map((s) => s.via), ["voice", "voice"]);
+  }, { extra: {
+    taskQuestions: { answer: async (_id, _answers, how) => { seen.push(how); return { ok: false, code: "CONFIRM_REQUIRED", error: "tap" }; } },
+    trackerWaitAnswer: async (input) => { seen.push(input); throw new RequestError("CONFIRM_REQUIRED", "tap", 409); },
+  } });
+});

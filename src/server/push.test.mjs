@@ -40,6 +40,8 @@ import {
   syncBadge,
   setSessionProjectsReader,
 } from "./push.mjs";
+import { createNeedsMemo } from "./work/needsMemo.mjs";
+import { needsCountsOf } from "./work/needsCounts.mjs";
 
 // lets the promises a fired timer started (the send) settle
 const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
@@ -1574,6 +1576,7 @@ test("fireNotify carries routineRunId into the desktop payload; a routine notifi
 // ---------------------------------------------------------------------------
 // iPhone app C4: what a decision alert carries, and the icon number
 // ---------------------------------------------------------------------------
+const memoryBadgeStore = (box) => ({ load: () => box.stored, lowered: () => box.low === true, save: (n, lowered) => { box.stored = n; box.low = lowered === true; } });
 const gatewayRig = ({ count = 1, results = null } = {}) => {
   const box = { count, sent: [], stored: null };
   _resetPushState();
@@ -1588,7 +1591,7 @@ const gatewayRig = ({ count = 1, results = null } = {}) => {
       return { ok: true, json: async () => ({ results: results ?? [] }) };
     },
   });
-  setPingSources({ badge: async () => box.count, badgeStore: { load: () => box.stored, save: (n) => { box.stored = n; } } });
+  setPingSources({ badge: async () => box.count, badgeStore: memoryBadgeStore(box) });
   return box;
 };
 const settled = () => new Promise((r) => setTimeout(r, 30));
@@ -1607,7 +1610,7 @@ test("C4: a lone decision's alert carries its answers, what they are sent back w
   assert.equal(box.stored, 3);
 });
 
-test("C4: a count that falls is sent alone, down to 0; a count that rises or stays is not", async (t) => {
+test("C4: a count that falls is sent alone, down to 0; one that stays is not", async (t) => {
   t.after(reset);
   const box = gatewayRig();
   await syncBadge(2); // the first reading: nothing was sent, nothing fell
@@ -1616,7 +1619,7 @@ test("C4: a count that falls is sent alone, down to 0; a count that rises or sta
   await syncBadge(1);
   await syncBadge(3);
   await syncBadge(0);
-  assert.deepEqual(box.sent, [{ badge: 1 }, { badge: 0 }]);
+  assert.deepEqual(box.sent, [{ badge: 1 }, { badge: 3 }, { badge: 0 }]);
 });
 
 test("C4: after a restart the number the phones were sent is what a fall is measured against; a refused send is tried again", async (t) => {
@@ -1662,4 +1665,29 @@ test("C4: a question still pending as a form is time-sensitive (its run is stopp
   await firePush({ type: "question.asked", properties: { id: "que_1", sessionID: "ses_q", questions: [{ question: "Which?", options: [{ label: "A" }] }] } });
   await settled();
   assert.equal(box.sent[0]?.timeSensitive, true);
+});
+
+test("C4: after a number sent alone lowered the icon, a later higher count is corrected once; an ordinary rise sends nothing", async (t) => {
+  t.after(reset);
+  const box = gatewayRig();
+  for (const n of [1, 3]) await syncBadge(n);
+  assert.deepEqual(box.sent, []);
+  for (const n of [1, 3, 4]) await syncBadge(n);
+  assert.deepEqual(box.sent, [{ badge: 1 }, { badge: 3 }]);
+});
+
+test("C4: a permission alert right after a count read of 0 carries 1", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(reset);
+  const box = gatewayRig();
+  const waiting = [];
+  const memo = createNeedsMemo({ read: async () => ({ chatPermissions: [...waiting] }), now: () => 0 });
+  const count = async () => needsCountsOf(await memo.get()).total;
+  setPingSources({ badge: count, asked: () => memo.invalidate() });
+  setSessionProjectsReader(async () => [{ tmuxSession: "w", windows: [{ name: "n", opencodeSessionId: "ses_p" }] }]);
+  assert.equal(await count(), 0);
+  waiting.push({ id: "per_1", sessionID: "ses_p" });
+  await firePush({ id: "evt_p1", type: "permission.asked", properties: { sessionID: "ses_p", id: "per_1" } });
+  for (let i = 0; i < 40; i++) await flushAsync();
+  assert.equal(box.sent[0]?.badge, 1);
 });

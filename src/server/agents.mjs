@@ -8041,8 +8041,8 @@ export function createAgentsEngine({
       log.warn?.(`[agents] couldn't read the autonomy settings for the tracker's questions: ${e?.message ?? e}`);
     }
     return tracked.waits.map((w) => {
-      const { agents, next, actKind, ...rest } = w;
-      const out = { ...rest, act: actOf(actKind, policy), ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
+      const { agents, next, actKind, actOption, ...rest } = w;
+      const out = { ...rest, act: actOf(actKind, policy, actOption), ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
       if (next) out.next = { kind: next.kind, ...(next.agent ? { agentName: agentNameOf(next.agent) } : {}), ...(next.step ? { step: next.step } : {}), ...(next.how ? { how: next.how } : {}) };
       if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
       if (w.reason === "duty-conflict") {

@@ -4550,6 +4550,8 @@ export interface TaskQuestion {
 export interface QuestionAct {
   kind: string | null;
   confirm: boolean;
+  /** The one answer `kind` describes. `confirm: false` covers that answer only: any other choice or free text needs a tap. */
+  option?: string;
 }
 /** How an answer was given, on `agents:question-answer` and `agents:item-wait-answer`. Absent `via`: tapped or typed. */
 export interface AnswerVia {
