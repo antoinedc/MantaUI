@@ -1,9 +1,12 @@
 // The Freestyle SDK behind a small interface, so everything else is tested with a fake. The API key is read from its file at
 // call time. No error leaves here with the key, a secret of the request, or the SDK's error object (which may hold both).
 import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const view = (v) => ({ id: v.id, slug: v.slug ?? "", metadata: v.metadata ?? {}, state: v.state, createdAt: Date.parse(v.createdAt), cpu: v.resources?.cpu, memoryGiB: v.resources ? v.resources.memory / 1024 : undefined, storageGiB: v.resources ? v.resources.storage / 1024 : undefined });
 const PAGE = 100;
+/** A big upload is many writes over minutes: it outlasts a short outage instead of starting over. */
+const WRITE_WAITS_MS = [0, 5_000, 20_000, 60_000];
 
 /** Every header value of the request's TLS rules, with and without its "Bearer " scheme. */
 function secretsOf(args) {
@@ -11,7 +14,7 @@ function secretsOf(args) {
   return rules.flatMap((r) => (r.transform ?? []).flatMap((t) => Object.values(t.headers ?? {}).flatMap((v) => [v, v.replace(/^\w+ /, "")])));
 }
 
-export function createFreestyleClient({ keyFile, load = () => import("freestyle") }) {
+export function createFreestyleClient({ keyFile, load = () => import("freestyle"), writeWaitsMs = WRITE_WAITS_MS }) {
   let cached = null;
   async function sdk() {
     const file = keyFile();
@@ -29,14 +32,19 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     return cached;
   }
 
-  /** A connection that broke before an answer came is tried once more, unless `once`: what may not happen twice, or not after its caller gave up (a late change of a machine would undo what was settled since). `again`: how, if not the same call. */
+  /** A connection that broke before an answer came is tried once more, unless `once`: what may not happen twice, or not after its caller gave up (a late change of a machine would undo what was settled since). `again`: how, if not the same call. `waitsMs`: more tries, each after its wait. */
   async function call(op, fn, opts = {}) {
     const { key, api } = await sdk();
     try {
-      return await fn(api).catch((e) => {
-        if (opts.once || e?.name !== "FreestyleTransportError") throw e;
-        return (opts.again ?? fn)(api);
-      });
+      const waits = opts.once ? [] : (opts.waitsMs ?? [0]);
+      for (let tries = 0; ; tries++) {
+        try {
+          return await (tries ? (opts.again ?? fn) : fn)(api);
+        } catch (e) {
+          if (e?.name !== "FreestyleTransportError" || tries === waits.length) throw e;
+          if (waits[tries]) await sleep(waits[tries]);
+        }
+      }
     } catch (e) {
       if ("gone" in opts && e?.status === 404) return opts.gone;
       const text = [key, ...secretsOf(opts.args)].filter(Boolean).reduce((m, s) => m.replaceAll(s, "***"), String(e?.message ?? e));
@@ -81,7 +89,7 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
       if (r.statusCode !== 0) throw new Error(`freestyle exec failed with status ${r.statusCode}${stdin ? "" : `: ${`${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-1500)}`}`);
       return (r.stdout ?? "").trim();
     },
-    writeFile: (id, path, bytes) => call("writeFile", (f) => f.vms.ref(id).fs.writeFile(path, bytes)),
+    writeFile: (id, path, bytes) => call("writeFile", (f) => f.vms.ref(id).fs.writeFile(path, bytes), { waitsMs: writeWaitsMs }),
     listRules: (vmId) => call("listRules", async (f) => (await pages((o) => f.tls.rules.list({ vmId, ...o }), "rules")).items),
     updateRule: (ruleId, rule) => call("updateRule", (f) => f.tls.rules.update(ruleId, rule), { args: rule, once: true }),
     snapshotVm: (id, options) => call("snapshotVm", async (f) => ({ id: (await f.vms.ref(id).snapshot(options)).snapshotId }), { once: true }),
