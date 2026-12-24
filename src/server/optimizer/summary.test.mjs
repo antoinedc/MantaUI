@@ -643,3 +643,14 @@ test("BET-1360: BUILD_BUDGET_MS is exported so tests reference it, not a magic n
   assert.equal(typeof BUILD_BUDGET_MS, "number");
   assert.ok(BUILD_BUDGET_MS > 0);
 });
+
+test("the build gives way between its passes instead of holding the server for their sum", async () => {
+  const now = 1_750_000_000_000;
+  let turns = 0;
+  let building = true;
+  const tick = () => { if (building) { turns++; setImmediate(tick); } };
+  setImmediate(tick);
+  await buildOptimizerSummary({ fetchRows: async () => baseRows(now), now });
+  building = false;
+  assert.ok(turns >= 4, `other work ran ${turns} times during the build`);
+});

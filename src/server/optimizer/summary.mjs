@@ -43,6 +43,10 @@ const TTL_MS = 10 * 60_000;
 // full build). Do not tighten it to chase measured latency.
 const BUILD_BUDGET_MS = 10_000;
 
+// Each pass below walks every row of the window (hundreds of ms on a busy box),
+// so the build gives way between passes instead of holding the server for their sum.
+const giveWay = () => new Promise((r) => setImmediate(r));
+
 export { WINDOW_DAYS, BUILD_BUDGET_MS, TTL_MS };
 
 /**
@@ -91,7 +95,9 @@ export async function buildOptimizerSummary({
   const nowMs = num(now);
   const raw = await fetchRows(nowMs - WINDOW_DAYS * 86_400_000);
   const rows = Array.isArray(raw) ? raw : [];
+  await giveWay();
   const { totals, cacheShare } = aggregate(rows);
+  await giveWay();
   const cf = counterfactualStore
     ? await summaryFields(counterfactualStore, { days: WINDOW_DAYS, now: nowMs })
     : null;
@@ -108,6 +114,7 @@ export async function buildOptimizerSummary({
       maskedTokens: c?.potentialTrimmedTokens ?? 0,
     };
   });
+  await giveWay();
   const bySession = aggregateBySession(rows).map((e) => ({
     ...e,
     savedPct: savedPctFor(e, cf?.bySession),
@@ -121,7 +128,9 @@ export async function buildOptimizerSummary({
   // Cache-hit TTL detail ("TTL 5m measured" / "TTL 1h measured" / "TTL 5m
   // default", BET-1341); `observations`/`configuredMs`/`matched` stay as
   // diagnostic surface for the verifier.
+  await giveWay();
   const measured = measureEffectiveTtl(rows, nowMs);
+  await giveWay();
   let configuredTtl = null;
   try {
     configuredTtl = (await readCacheTtl()) ?? null;
