@@ -72,6 +72,7 @@ One ledger row per failing piece of work (its item, else its root task), not per
 |---|---|---|---|
 | `folder-missing` | Launch error | The folder isn't on disk and its volume is mounted | The missing folder |
 | `signed-out` | 401, revoked | No usable account left for that provider | Provider; **no project in the key** |
+| `sign-in-expired` | `provider.auth`, 401 | The typed error, and an account for that provider is usable | Provider |
 | `refused` | `provider.content-filter` | The type itself | The item (never grouped) |
 | `may-have-sent` | §5 | The check | The item (never grouped) |
 | `restart` | Lost-run end | Process start time | The restart |

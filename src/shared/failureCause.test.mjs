@@ -34,6 +34,18 @@ test("each cause, confirmed", () => {
   assert.equal(code({}), "unknown");
 });
 
+// The real message of a task on a machine whose sign-in had run out (the box's sign-in was renewed by then).
+const EXPIRED = "provider.auth: OAuth access token has expired";
+
+test("a sign-in the provider refused, with a sign-in that can still run, is not 'signed out' and not unknown", () => {
+  const typed = { error: EXPIRED, failure: { type: "provider.auth", provider: "acme" } };
+  assert.deepEqual(causeOf({ ...typed, usableAccounts: 1, now: NOW }), { code: "sign-in-expired", subject: "acme", words: "Sign-in expired" });
+  assert.equal(code({ failure: { status: 401, provider: "acme" }, usableAccounts: 2 }), "sign-in-expired");
+  assert.equal(code({ ...typed, usableAccounts: 0 }), "signed-out");
+  assert.equal(code({ ...typed, usableAccounts: null }), "unknown", "nothing says a sign-in could run it");
+  assert.equal(code({ error: EXPIRED, failure: { provider: "acme" }, usableAccounts: 1 }), "unknown", "the words alone confirm nothing");
+});
+
 test("the folder is read from the error whatever its quoting, and only when absolute", () => {
   assert.equal(missingFolderIn("Session folder: '/a b/c' does not exist"), "/a b/c");
   assert.equal(missingFolderIn("session folder c no longer exists"), null);

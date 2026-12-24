@@ -82,6 +82,17 @@ test("a lost sign-in groups without the project; a plan limit never asks and has
   } finally { for (const x of [signedOut, limited, restarted]) x.close(); }
 });
 
+test("a task whose sign-in had expired, on a box that is signed in, is recorded so and grouped by project and provider", async () => {
+  const r = rig({ usable: 1 });
+  try {
+    r.run("job_a", r.item(), { job: { error: "provider.auth: OAuth access token has expired", model: "acme/large", failure: { type: "provider.auth" } } });
+    await r.ledger.sweep();
+    const [row] = r.rows();
+    assert.deepEqual([row.cause, row.subject, row.group_key, row.state], ["sign-in-expired", "acme", "orchard|sign-in-expired|acme", "recovering"]);
+    assert.equal(row.deadline_at, T0 - HOUR + RECOVERY_WINDOW_MS);
+  } finally { r.close(); }
+});
+
 test("the first sweep adopts, quietly, only the last 24 h that still count; a second sweep adds nothing", async () => {
   const r = rig();
   try {
