@@ -223,7 +223,7 @@ test("index.mjs: the engine is wired into every seam the spec names", () => {
   // REST routes behind the same gate as every /api route
   assert.match(index, /if \(await handoffHandler\(req, res, url\)\) return;/);
   // rpc channels
-  assert.match(index, /delegate: delegateEngine,\s*handoff: handoffEngine,/);
+  assert.match(index, /delegate: \{ \.\.\.delegateEngine, stopJob: [^\n]*delegateEngine\.stopJob\(id\)\) \},\s*handoff: handoffEngine,/);
   // triggers: the lifecycle tap
   assert.match(index, /handoffEngine\.observeEvent\(evt\)/);
   // §4.5: idle compaction stands aside per session unless that session's mode is off, and shares the operation registry (§6.2)

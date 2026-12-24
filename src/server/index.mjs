@@ -60,6 +60,7 @@ import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matc
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
+import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
@@ -1817,6 +1818,12 @@ const taskQuestions = createTaskQuestions({
       return (await agentsEngine.ledChatsByProject([project]))[project] ?? null;
     },
   },
+  // a card whose item closed is cleared, or its chat asked about it (the tracker is built further down; a pass before that is retried)
+  itemFacts: (ref) => trackerEngine.itemFacts(ref),
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Questions", metadata: { source: "questions" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
   // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
   // the context text of a question (work modes W5b): queued when one is stored open, settled when it leaves the user's list
@@ -2390,6 +2397,11 @@ const optimizerSummary = createOptimizerSummary({
   // session (1 hour for conversations, 5 minutes for the rest), so there is no single configured value to compare against.
   readCacheTtl: async () => (explicitCacheTtl(await local.configGet()) ? readProvidersCacheTtl() : null),
   activityStore: optimizerActivity,
+  // The last built cache lifetime, for callers that ask before the first build after a restart is done.
+  ttlStore: {
+    load: () => readJsonSync(statePath("optimizer-ttl.json"), null),
+    save: (ttl) => writeJsonAtomic(statePath("optimizer-ttl.json"), JSON.stringify(ttl)),
+  },
   // BET-1347: per-window pacing pressure (deficit / tokens-per-pct) for the
   // chips under each gauge.
   pressureWindows: async () => {
@@ -2669,7 +2681,8 @@ async function compactionCandidates() {
       if (db) {
         // Bounded: sessions with ledger activity in the last few days, served
         // from the incremental cache — never a full-history scan.
-        const rows = await fetchLedgerRows(db, Date.now() - COMPACT_COLD_START_WINDOW_MS);
+        // (tasks on machines are not this box's to compact)
+        const rows = await fetchLedgerRows(db, Date.now() - COMPACT_COLD_START_WINDOW_MS, { machines: false });
         const seen = new Set();
         for (const r of rows) {
           if (typeof r.sessionID !== "string" || !r.sessionID || seen.has(r.sessionID)) continue;
@@ -3552,7 +3565,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
+  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); void taskQuestions.clearObsolete().catch((e) => console.warn("[task-questions] clearing obsolete cards failed:", e?.message ?? e)); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3886,7 +3899,8 @@ rpcHandlers = buildHandlers({
   push,
   serverVersion: SERVER_VERSION,
   opencodeVersion: OPENCODE_VERSION,
-  delegate: delegateEngine,
+  // (the user's own Stop of a task also clears the questions it was waiting on)
+  delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
   delegateView,
@@ -6088,6 +6102,22 @@ const handleRequest = async (req, res) => {
       respondJson(res, answer.status, answer.body);
     } catch (e) {
       // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
+      respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/agent/question-withdraw body {sessionID, messageID, callID, id, reason?, note?, replacedBy?, restore?} → {ok, message?, error?}  (`question_withdraw`)
+  if (path === "/api/agent/question-withdraw") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await questionWithdrawResponse(await readJsonBody(req), { questions: taskQuestions, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): the question_withdraw opencode tool — relays the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
     }
     return;

@@ -18,6 +18,7 @@
 //     filePath); subagent input `agent` (was subagent_type);
 //   * errors are `{type, message, status?}`, not V1's `{name, data}`.
 
+import { splitAttachedFiles, splitNoteFile } from "./attachedFiles.mjs";
 import { ACTION_KINDS } from "./autonomyShared.mjs";
 
 // ===== tool names / inputs =====
@@ -302,10 +303,13 @@ function mapAssistant(m, { sessionID, parentID, directory }) {
 }
 
 function mapUser(m, { sessionID }) {
+  const sent = splitAttachedFiles(String(m.text ?? ""));
   const parts = [
-    { id: `${m.id}:text:0`, messageID: m.id, sessionID, type: "text", text: String(m.text ?? "") },
+    { id: `${m.id}:text:0`, messageID: m.id, sessionID, type: "text", text: sent.text },
   ];
-  (m.files ?? []).forEach((f, i) => {
+  const carried = splitNoteFile(m.files);
+  const saved = [...sent.files, ...carried.saved].map((f) => ({ mime: f.mime, name: f.name, source: { type: "uri", uri: `file://${f.path}` } }));
+  [...carried.files, ...saved].forEach((f, i) => {
     const uri = f?.source?.type === "uri" ? f.source.uri : null;
     parts.push(
       clean({
@@ -780,7 +784,7 @@ export function createLifecycleAdapter() {
           return [
             withId({
               type: "user.message.created",
-              properties: { sessionID: sid, message: { role: "user", text: String(d.item.payload?.text ?? "") } },
+              properties: { sessionID: sid, message: { role: "user", text: splitAttachedFiles(String(d.item.payload?.text ?? "")).text } },
             }),
           ];
         }

@@ -143,6 +143,24 @@ test("mkdir failure returns 500 with ONLY the safe literal — raw error goes to
   }
 });
 
+test("two files of one batch with the same name are both kept", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-upload-test-"));
+  try {
+    const handler = createUploadHandler({ uploadRoot: root });
+    const paths = await Promise.all(
+      ["ONE", "TWO"].map(async (bytes) => {
+        const res = new FakeRes();
+        await handler(makeReq(bytes, { "x-filename": "image.png", "x-batch-id": "123456" }), res, makeUrl("p"));
+        return JSON.parse(res.body).path;
+      }),
+    );
+    assert.deepEqual(paths.map((p) => p.slice(join(root, "p", "123456").length + 1)).sort(), ["image (2).png", "image.png"]);
+    assert.deepEqual((await Promise.all(paths.map((p) => readFile(p, "utf8")))).sort(), ["ONE", "TWO"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("stream failure returns the same 500 contract", async () => {
   const handler = createUploadHandler({
     uploadRoot: "/tmp/unused",

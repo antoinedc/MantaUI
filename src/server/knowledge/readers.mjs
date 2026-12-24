@@ -143,10 +143,11 @@ export function createSkillLoadReader({ runDbTask, now = Date.now, windowMs = 30
     if (wanted.size === 0) return {};
     const t = now();
     const since = t - windowMs;
-    const sessions = await runDbTask("sessionsInRange", { start: since, end: t + 60_000 }, { timeoutMs: 20_000 });
-    const scope = (Array.isArray(sessions) ? sessions : []).slice(-maxSessions).map((s) => s.sid);
+    const sessions = await runDbTask("sessionsInRange", { start: since, end: t + 60_000 }, { timeoutMs: 20_000, store: true });
+    // (read over both histories it comes back as {sessions})
+    const scope = (Array.isArray(sessions) ? sessions : (sessions?.sessions ?? [])).slice(-maxSessions).map((s) => s.sid);
     if (scope.length === 0) return {};
-    const result = await runDbTask("sessionSearch", { scope, sql: SKILL_LOAD_SQL, pattern: since, limit: 2000, perSessionLimit: 200, budgetMs, windowMessages: 100 }, { timeoutMs: budgetMs + 10_000 });
+    const result = await runDbTask("sessionSearch", { scope, sql: SKILL_LOAD_SQL, pattern: since, limit: 2000, perSessionLimit: 200, budgetMs, windowMessages: 100 }, { timeoutMs: budgetMs + 10_000, store: true });
     const out = {};
     for (const r of result?.rows ?? []) {
       const name = typeof r.skill === "string" ? r.skill : null;

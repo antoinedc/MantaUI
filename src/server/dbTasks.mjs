@@ -18,7 +18,7 @@
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
-import { mapProjects } from "../coordinator/store/readers.mjs";
+import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -163,26 +163,71 @@ function windowedRows(db, args) {
  * happen HERE, off the main thread; only the small result crosses back.
  * `complete:false` → the deadline hit: the figures cover the NEWEST part of the
  * window only (`coveredFromMs` says how far back).
+ * `storePath`: tasks on machines are measured too (the figures are aggregates, so both files' rows are folded together here
+ * rather than merged afterwards). That read takes at most half the budget and a failure leaves this box's figures as they are.
  */
-function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 400 } = {}) {
-  const deadlineAt = Date.now() + intOr(budgetMs, 60_000);
+function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 400, storePath = null } = {}) {
+  const startedAt = Date.now();
+  const budget = intOr(budgetMs, 60_000);
   const since = Math.max(0, intOr(sinceMs, 0));
-  const stmtText = (w) => `SELECT m.data AS data FROM session_message m WHERE m.type = 'assistant' AND m.time_created >= ${w.lo} AND m.time_created <= ${w.hi}`;
-  const rows = [];
-  let coveredFromMs = null;
-  let complete = true;
-  for (const w of windowRanges(db, { dir: "desc", to: since, windowMessages })) {
-    if (Date.now() >= deadlineAt) {
-      complete = false;
-      break;
+  const rows = new Map(); // message id → row: one both files hold counts once
+  const read = (handle, deadlineAt) => {
+    let coveredFromMs = null;
+    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
+      if (Date.now() >= deadlineAt) return { complete: false, coveredFromMs };
+      const sql = `SELECT m.id AS id, m.data AS data FROM session_message m WHERE m.type = 'assistant' AND m.time_created >= ${w.lo} AND m.time_created <= ${w.hi}`;
+      for (const { id, data } of handle.prepare(sql).all()) {
+        const row = extractEndpointRow(data);
+        if (row) rows.set(id, row);
+      }
+      coveredFromMs = w.lo;
     }
-    for (const { data } of db.prepare(stmtText(w)).all()) {
-      const row = extractEndpointRow(data);
-      if (row) rows.push(row);
+    return { complete: true, coveredFromMs };
+  };
+  if (storePath) {
+    let store;
+    try {
+      store = openStoreReader(storePath, { abandoned: true });
+      read(store, startedAt + Math.ceil(budget / 2));
+    } catch (e) {
+      console.warn("[dbTasks] endpointStats: the coordinator history can't be read:", e?.message ?? e);
+    } finally {
+      store?.close();
     }
-    coveredFromMs = w.lo;
   }
-  return { endpoints: aggregateEndpointStats(rows), complete, coveredFromMs };
+  const { complete, coveredFromMs } = read(db, startedAt + budget);
+  return { endpoints: aggregateEndpointStats([...rows.values()]), complete, coveredFromMs };
+}
+
+/**
+ * The model ledger's rows of tasks on machines (the coordinator's store). Each session has a `version` (its message count and newest
+ * write): one that `known` already has is not read again, one that changed is read whole from `sinceMs`, so a machine that sends
+ * old messages late is not missed. Past `budgetMs` a changed session comes back without `entries`, to be read next time.
+ */
+function ledgerStore(_db, { storePath, sinceMs = 0, known = {}, budgetMs = 3_000 }) {
+  const deadlineAt = Date.now() + intOr(budgetMs, 3_000);
+  const store = openStoreReader(storePath, { abandoned: true });
+  try {
+    const listed = store
+      .prepare(
+        `SELECT s.id, s.parent_id, s.agent, s.directory,
+           (SELECT count(*) || ':' || max(m.time_updated) FROM main.message m WHERE m.conv_id = s.slug) AS version
+         FROM session_v2 s`,
+      )
+      .all();
+    let read = 0;
+    const sessions = listed.map((r) => {
+      const id = String(r.id);
+      const meta = { parentId: r.parent_id ?? null, agent: r.agent ?? null, directory: r.directory ?? null };
+      const version = r.version ?? "0:";
+      if (known[id] === version || (read > 0 && Date.now() >= deadlineAt)) return { id, meta, version, entries: null };
+      read++;
+      return { id, meta, version, entries: scanSessionSync(store, id, meta, Math.max(0, intOr(sinceMs, 0)), Number.MAX_SAFE_INTEGER) };
+    });
+    return { sessions };
+  } finally {
+    store.close();
+  }
 }
 
 /**
@@ -521,6 +566,22 @@ function mergeRows(sides, time, id) {
   return all.filter((r) => !seen.has(r[id]) && seen.add(r[id]));
 }
 
+/** For an answer where a conversation missing from OpenCode's side would read as deleted or unused: the store alone is no answer. */
+function needEngine(engine) {
+  if (!engine) throw new Error("no readable opencode.db");
+}
+
+/** `topicHistory`'s answer from both sides, by the shape of its `op`; OpenCode's wins where both have one. */
+function mergeHistory(store, engine, { op, limit = 8 }) {
+  needEngine(engine);
+  if (!store) return { ...engine };
+  if (op === "texts") return { texts: { ...store.texts, ...engine.texts } };
+  if (op === "humansBefore") return { rows: mergeRows([engine, store], "at", "id").slice(0, Math.min(20, intOr(limit, 8))) };
+  if (op === "firstAfter") return { first: !engine.first || (store.first && store.first.at < engine.first.at) ? store.first : engine.first };
+  const has = (side) => side.id || side.text || side.lines?.length;
+  return { ...(has(engine) ? engine : store) };
+}
+
 /**
  * One page of two paged reads. `reach(side)` is the oldest (t, i) an unfinished side covered: older rows of the other side are dropped,
  * or the next page (which starts below the last row of this one) would skip what this side had not read yet. `after`: where to go on.
@@ -539,8 +600,34 @@ function mergePage(sides, { time, id, limit, reach }) {
 const MERGES = {
   sessionSearch(store, engine, { limit = 800 }) {
     const sides = [store, engine];
-    return { rows: mergeRows(sides, "time_created", "part_id").slice(0, limit), complete: sides.every((s) => s?.complete) };
+    // a part's row is named `part_id`, a message's or a knowledge reader's `id`
+    const key = sides.some((s) => s?.rows[0]?.part_id !== undefined) ? "part_id" : "id";
+    return { rows: mergeRows(sides, "time_created", key).slice(0, limit), complete: sides.every((s) => s?.complete) };
   },
+  sessionsInRange(store, engine) {
+    needEngine(engine);
+    const seen = new Set(engine.map((s) => s.sid));
+    const all = [...engine, ...(store ?? []).filter((s) => !seen.has(s.sid))];
+    return { sessions: all.sort((a, b) => a.first_ts - b.first_ts || (a.sid < b.sid ? -1 : 1)) };
+  },
+  topicSessionFacts(store, engine) {
+    needEngine(engine);
+    const own = Object.keys(store?.sessions ?? {}).filter((id) => !engine.sessions[id]).length;
+    return {
+      sessions: { ...store?.sessions, ...engine.sessions },
+      homeIds: [...new Set([...engine.homeIds, ...(store?.homeIds ?? [])])],
+      // only the asked sessions of the store are added: the totals say what of the whole history is left alone
+      totals: { sessions: engine.totals.sessions + own, topLevel: engine.totals.topLevel },
+    };
+  },
+  topicUnitMessages(store, engine) {
+    needEngine(engine);
+    const sessions = { ...engine.sessions };
+    // each side answers an empty list for a session it doesn't hold
+    for (const [id, list] of Object.entries(store?.sessions ?? {})) if (!sessions[id]?.length) sessions[id] = list;
+    return { sessions, complete: engine.complete && store?.complete !== false };
+  },
+  topicHistory: mergeHistory,
   windowedRows(store, engine, { limit = 800 }) {
     const reach = (s) => {
       if (s.complete) return null;
@@ -599,4 +686,4 @@ export function runOverFiles(task, args, { engine, store }) {
   }
 }
 
-export const TASKS = { historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
+export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };

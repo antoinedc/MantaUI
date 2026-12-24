@@ -3007,8 +3007,16 @@ export function createTrackerEngine({
     },
   };
 
+  /** One item's state as a waiting question card needs it (taskQuestions.mjs clears on it): by id, or by project and number. Null: no such item. */
+  function itemFacts({ itemId = null, project = null, number = null } = {}) {
+    const i = itemId ? itemRow(itemId) : get("SELECT * FROM item WHERE project_slug=? AND number=?", project, number);
+    if (!i) return null;
+    const closed = isClosed(i) ? get("SELECT at FROM item_event WHERE item_id=? AND kind='state-set' ORDER BY seq DESC LIMIT 1", i.id) : null;
+    return { id: i.id, number: i.number, project: i.project_slug, state: i.state_category, mergedInto: i.merged_into ? (itemRow(i.merged_into)?.number ?? null) : null, closedAt: closed?.at ?? null };
+  }
+
   return {
-    file, read, suggest, comment, label, set, duty, rerun, workSeam, projectOfTrackerSession,
+    file, read, suggest, comment, label, set, duty, rerun, workSeam, projectOfTrackerSession, itemFacts,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
