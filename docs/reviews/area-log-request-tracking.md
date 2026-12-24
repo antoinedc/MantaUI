@@ -5,7 +5,7 @@ An earlier version of this file, with the #40 rows, is on the unmerged branch `4
 | date | item | cause group | state | note or branch | next step and who |
 |---|---|---|---|---|---|
 | 2026-12-21 | #83 chats over 20 requests stop | a size limit stops the whole chat | sign-off withdrawn 2026-12-23, replaced by #294 | `ad1a7c898` (not merged, conflicts with main) | nobody: don't merge |
-| 2026-12-23 | #294 same failure, 7 chats, 949 unread messages | a size limit stops the whole chat | changes requested, round 1 (2026-12-24) | built at `7491df6c`; `2026-12-23-fix-design-request-cap.md`, `2026-12-24-owner-review-request-cap.md` | @dev: changes 1-3; then @tech-lead round 2 |
+| 2026-12-24 | #294 same failure, 8 chats | a size limit stops the whole chat | signed off, round 2 (2026-12-24) | `79918f73f1`; `2026-12-23-fix-design-request-cap.md`, `2026-12-24-owner-review-request-cap.md`, `2026-12-24-owner-review-request-cap-r2.md` | lead: merge, deploy, live check in the round-2 note |
 
 ## Cause groups
 
