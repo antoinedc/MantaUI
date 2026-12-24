@@ -58,7 +58,9 @@ export const tools: ToolDef[] = [
       "only commits are published. The branch is the one this folder has checked out (you can't name another). Rules: never the default",
       "branch; only a branch that doesn't exist on the remote yet or that you published with this tool before; fast-forward only (never a",
       "force push, a tag or a deletion). When the work moved on the remote, `git_fetch`, rebase, then publish again. A job that may not open",
-      "pull requests gets its branch pushed and is told so. Merging is not done here (git_merge, in a chat Manta leads).",
+      "pull requests gets its branch pushed and is told so. A branch that changes CI configuration (.github/, .gitlab-ci.yml, .circleci/ and",
+      "the like) is refused: CI runs a pushed branch's own configuration with the repository's secrets, so report the CI change you need to",
+      "the user, who pushes it themselves. Merging is not done here (git_merge, in a chat Manta leads).",
     ].join(" "),
     input: input(
       {
