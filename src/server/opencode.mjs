@@ -1232,10 +1232,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * its barrier until a definitive response). V2 reports the stop as its own
  * `session.execution.interrupted` event, surfaced to clients as `aborted`.
  *
+ * Always bounded: a task's Stop waits for this under the box-wide jobs lock, so an OpenCode that accepts
+ * the call and never answers it would hold up every launch. The limit rejects like any other failure.
  * @param {string} sessionId
  * @param {{ signal?: AbortSignal }} [opts]
  */
-export async function abortSession(sessionId, { signal } = {}) {
+export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 

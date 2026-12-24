@@ -7,6 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { createServer } from "node:http";
+import { abortSession as ocAbortSession, _setApiBase } from "./opencode.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { shellCapArmOf } from "./shellCapTrial.mjs";
 import { sessionExclusion } from "./knowledge/sessionMap.mjs";
@@ -2148,6 +2150,33 @@ test("stopJob: a failed interrupt leaves a running job running for the UI (an er
   assert.deepEqual(await stopJob(id, w.deps), { ok: true });
   assert.equal(w.job(id).status, "stopped");
   oneResult(w, id, "cancelled");
+});
+
+// an OpenCode that accepts the interrupt and never answers it, behind the real client
+test("stopJob: an interrupt OpenCode never answers is given up on — the job stays running, and launches waiting on the jobs lock go ahead", { timeout: 5000 }, async (t) => {
+  const asked = [];
+  const server = createServer((req) => asked.push(req.url));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  _setApiBase(`http://127.0.0.1:${server.address().port}`);
+  t.after(() => { _setApiBase(null); server.closeAllConnections(); server.close(); });
+  // the real limit, shortened
+  const limits = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms) => { limits.push(ms); return timeout(50); });
+  const w = liveWorld();
+  const id = await start(w);
+  w.deps.abortSession = (sid) => ocAbortSession(sid);
+  const stop = stopJob(id, w.deps);
+  const launch = startJob(input({ name: "another task", prompt: "Write the changelog" }), w.deps);
+  const res = await stop;
+  assert.equal(res.ok, false);
+  assert.match(res.error, /couldn't interrupt .*still running\. Try again/i);
+  const launched = await launch;
+  assert.equal(launched.ok, true, JSON.stringify(launched));
+  assert.equal(w.job(id).status, "running");
+  assert.deepEqual(results(w), { records: 0 });
+  assert.equal(asked.length, 1);
+  assert.ok(limits.includes(8000), `the interrupt is limited to 8 s (limits used: ${limits})`);
 });
 
 test("stopOwnedJob: a paused job of the caller can be stopped too (it holds no turn to interrupt)", async () => {
