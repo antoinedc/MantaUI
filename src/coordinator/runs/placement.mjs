@@ -52,7 +52,6 @@ export function placeRun(job, { settings, projectId, snapshotReady, machines, sp
   if (job.isolation !== "worktree") return box("the task has no worktree of its own");
   if (job.launch?.model?.providerID !== "anthropic") return box("not a Claude model");
   if (job.routine) return box("a routine");
-  if (job.tracker) return box("a tracker handler");
   if (job.architect) return box("the Architect");
   if (job.continues && job.place?.on !== "machine") return box("a round of a task that ran on the box");
   if (boxOnly !== null) return box("the brief names a file that is only on the box"); // (without the path: it may name a secret)

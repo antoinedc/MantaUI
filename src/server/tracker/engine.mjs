@@ -1553,6 +1553,8 @@ export function createTrackerEngine({
     return said.size;
   }
 
+  /** The task ran on a machine: it had no worktree here, and its session is not in this box's OpenCode. */
+  const onMachine = (job) => job?.place?.on === "machine";
   /** A task ended (idempotent: for one the dispatcher started, only the live launch of a row counts). Any task's end frees a slot. */
   async function jobEnded(job) {
     const ref = job?.tracker;
@@ -1587,7 +1589,7 @@ export function createTrackerEngine({
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
       // its commit stays on the job record, and no rule moves the item on.
-      const moved = job.status !== "stopped" && job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
+      const moved = job.status !== "stopped" && job.endHead && (job.worktree || onMachine(job) ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && limited) {
@@ -1602,7 +1604,7 @@ export function createTrackerEngine({
         // the decision this end owes is written with the end itself, so a failed read, a restart or a crash right here can't lose it. The session
         // is the one of the attempt that ended (a resume gives the same job a new one)
         if (fresh.handler !== "manta") {
-          event(i.id, "handler-owed", { kind: "system", id: "dispatcher" }, { dispatchId: d.id, label: lab.name, round: d.round, sessionId: job.childSessionID || fresh.session_id, ...(job.result ? { report: oneLine(job.result, REPORT_MAX) } : {}) });
+          event(i.id, "handler-owed", { kind: "system", id: "dispatcher" }, { dispatchId: d.id, label: lab.name, round: d.round, sessionId: job.childSessionID || fresh.session_id, ...(onMachine(job) ? { machine: true } : {}), ...(job.result ? { report: oneLine(job.result, REPORT_MAX) } : {}) });
           settle = { dispatchId: d.id, cause: ended };
         }
       } else if (!stillOpen) {
@@ -1643,7 +1645,7 @@ export function createTrackerEngine({
       const data = parse(e.data);
       if (data.dispatchId !== d.id) continue;
       if (e.kind === "handler-settled") marks.settled = true;
-      else marks[e.kind === "handler-owed" ? "owed" : "nudged"] = { at: e.at, sessionId: data.sessionId ?? null, messageId: data.messageId ?? null, report: data.report ?? null };
+      else marks[e.kind === "handler-owed" ? "owed" : "nudged"] = { at: e.at, sessionId: data.sessionId ?? null, messageId: data.messageId ?? null, report: data.report ?? null, machine: data.machine === true };
     }
     return marks;
   };
@@ -1663,6 +1665,7 @@ export function createTrackerEngine({
     if (!d || d.state !== "ended" || d.handler === "manta" || !owesNext(d)) return { settled: false };
     const marks = handlerMarks(d);
     if (!marks.owed || marks.settled) return { settled: false };
+    if (marks.owed.machine) return holdUnnamed(d, { job, cause }); // its session is on a machine: there is none here to look at or ask again
     const i = itemRow(d.item_id), lab = labelRow(d.label_id);
     const sessionId = marks.owed.sessionId || d.session_id;
     let working = !job?.commandsAtEnd?.stopped && (job?.commandsAtEnd?.running?.length ?? 0) > 0; // (stopped ones are not running)
@@ -1722,7 +1725,7 @@ export function createTrackerEngine({
   async function holdUnnamed(d, { job = null, cause = null, sendError = null, sessionId = null } = {}) {
     const marks = handlerMarks(d);
     let report = null;
-    if (typeof lastReport === "function") {
+    if (typeof lastReport === "function" && !marks.owed?.machine) {
       try { report = await lastReport({ sessionId: sessionId || marks.owed?.sessionId || d.session_id, jobId: d.job_id }); } catch (e) { log.warn?.(`[tracker] couldn't read the last report of the handler of ${d.id}: ${e?.message ?? e}`); }
     }
     report = oneLine(report || job?.result || marks.owed?.report || "", REPORT_MAX);
