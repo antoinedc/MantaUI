@@ -41,7 +41,7 @@ const NET_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: "0" });
 // case-sensitive paths: a folder entry also covers everything below it, and a link or file by that name. Adding a service is one line here.
 const CI_PATHS = Object.freeze([
   ".github", ".gitlab-ci.yml", ".gitlab", ".gitea", ".forgejo", ".circleci", ".buildkite", ".woodpecker", ".woodpecker.yml", ".drone.yml", ".travis.yml",
-  "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml",
+  "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", "codemagic.yaml",
 ]);
 const CI_PATHS_LISTED = 20; // the refusal names this many paths, then "…and N more"
 const OUTCOME_CAP = 200; // refusals and outcomes kept for the weekly count; the oldest go first
@@ -127,19 +127,17 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   const fail = (error, branch, detail) => ({ ok: false, error, message: messageFor(error, branch, detail) });
 
   /**
-   * The CI paths (CI_PATHS) in which `sha` differs from the commit it builds on: the merge base with the default branch's fetched tip, or the tip
-   * itself when they share no history. Run in Manta's copy. Content, mode, type (file / link / folder), added and removed all count; the commits
-   * in between don't (a push runs the tip's workflows). Returns the paths as git prints them.
+   * The CI paths (CI_PATHS) in which `sha` differs from the newest commit of the default branch's own first-parent line that it contains (not
+   * any merge base: a merged side branch can hold a workflow it added and removed again), or from the tip itself when it contains none. Run in
+   * Manta's copy. Content, mode, type (file / link / folder), added and removed all count; the branch's commits in between don't (a push runs
+   * the tip's workflows). Returns the paths as git prints them.
    */
   async function changedCiPaths(ctx, sha, defaultBranch) {
     const tip = `refs/remotes/origin/${defaultBranch}`;
-    let base = tip;
-    try {
-      // no commit-graph: the copy would read the one in the shared objects, which the agent writes and could use to move the merge base
-      base = await gitCopy(ctx, ["-c", "core.commitGraph=false", "merge-base", sha, tip]);
-    } catch (e) {
-      if (!/^git exited 1:/.test(String(e?.message ?? e))) throw e; // exit 1 is "no merge base"; anything else is a failure
-    }
+    // the default branch's first-parent commits that `sha` lacks; the first parent of the oldest is the one to compare against.
+    // No commit-graph: the copy would read the one in the shared objects, which the agent writes and could use to move that commit
+    const missing = await gitCopy(ctx, ["-c", "core.commitGraph=false", "rev-list", "--first-parent", "--parents", tip, `^${sha}`]);
+    const base = missing.split("\n").at(-1).split(" ")[1] ?? tip;
     // not `out`: its trim() would eat a leading space of the first path
     const raw = String((await git(["--git-dir", ctx.copy, "diff-tree", "-r", "--name-only", "-z", "--no-renames", base, sha, "--", ...CI_PATHS.map((p) => `:(literal)${p}`)]))?.stdout ?? "");
     return raw.split("\0").filter(Boolean);

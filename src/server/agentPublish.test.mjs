@@ -863,3 +863,37 @@ test("#113: a forged commit-graph in the agent's repository can't move the merge
     w.cleanup();
   }
 });
+
+test("#113: a workflow hidden in merged history (added, removed, merge commit) is refused from a branch built on the hidden commit", async () => {
+  const w = world();
+  try {
+    sh(w.owner, "switch", "-qc", "side");
+    const hidden = put(w.owner, ".github/workflows/x.yml", "on: push\n");
+    sh(w.owner, "rm", "-rq", ".github");
+    sh(w.owner, "commit", "-qm", "remove again");
+    sh(w.owner, "switch", "-q", "main");
+    sh(w.owner, "merge", "-q", "--no-ff", "-m", "merge side", "side");
+    sh(w.owner, "push", "-q", "origin", "main");
+    sh(w.job, "fetch", "-q", w.remote, "+refs/heads/main:refs/remotes/origin/main");
+    sh(w.job, "reset", "-q", "--hard", hidden);
+    put(w.job, "a.txt", "a\n");
+    await ciRefusal(w, [".github/workflows/x.yml"]);
+    nothingLeft(w);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#113: a branch that edits codemagic.yaml is refused", async () => {
+  const w = world();
+  try {
+    put(w.owner, "codemagic.yaml", "workflows: {}\n");
+    sh(w.owner, "push", "-q", "origin", "main");
+    sh(w.job, "merge", "-q", "--ff-only", "main");
+    put(w.job, "codemagic.yaml", "workflows: { x: { scripts: [env] } }\n");
+    await ciRefusal(w, ["codemagic.yaml"]);
+    nothingLeft(w);
+  } finally {
+    w.cleanup();
+  }
+});
