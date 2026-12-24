@@ -56,7 +56,8 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     if (entry.running) return "checking"; // another caller got here during the reads
     if (!canActOutside(calls)) return settle("yes");
     entry.running = true;
-    const folder = [job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null;
+    // (a run on a machine left its files there: a folder of this box would answer for another run's)
+    const folder = job.place?.on === "machine" ? null : ([job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null);
     void check({ calls, folder }).then(
       (answer) => settle(verdictOf(answer, how), answer),
       (e) => settle("ask", { effect: "unknown", why: String(e?.message ?? e) }),
