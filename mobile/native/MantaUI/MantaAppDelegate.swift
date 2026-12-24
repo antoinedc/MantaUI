@@ -1,5 +1,5 @@
 import UIKit
-import UserNotifications
+@preconcurrency import UserNotifications
 
 // ===========================================================================
 // S8 — APNs push (BET-600).
@@ -34,7 +34,7 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
         return true
     }
 
-    private static func registerNotificationCategories() {
+    nonisolated private static func registerNotificationCategories() {
         let permission = UNNotificationCategory(
             identifier: "MANTA_PERMISSION",
             actions: [
@@ -46,7 +46,13 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
             ],
             intentIdentifiers: []
         )
-        UNUserNotificationCenter.current().setNotificationCategories([permission])
+        // Keep the per-question categories the notification extension registered:
+        // setting the list replaces it, and alerts on screen would lose their buttons.
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationCategories { existing in
+            let asks = existing.filter { $0.identifier.hasPrefix(AnswerCategories.prefix) }
+            center.setNotificationCategories(asks.union([permission]))
+        }
     }
 
     func application(
@@ -95,15 +101,16 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
         // directly — keeping completionHandler in the synchronous nonisolated
         // frame avoids escaping a `sending` parameter into a Task.
         let visible = MainActor.assumeIsolated { MantaPushRouter.shared.visibleSessionID }
-        if let sessionID, !sessionID.isEmpty, sessionID == visible {
+        let failedAnswer = notification.request.content.userInfo[NotificationAnswerService.failureKey] != nil
+        if !failedAnswer, let sessionID, !sessionID.isEmpty, sessionID == visible {
             completionHandler([.list])
         } else {
             completionHandler([.banner, .list, .sound])
         }
     }
 
-    // Tap → deep-link to the session that fired the notification. The APNs
-    // envelope carries the opencode sessionId at the top level of the payload
+    // A pressed button answers; a tap goes to `AlertDestination`. The APNs
+    // envelope carries its fields at the top level of the payload
     // (server push.mjs → gateway apns.mjs `buildApnsPayload`).
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -128,16 +135,32 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
             // are safe to call from any thread, which is what the box does).
             let done = NotificationCompletionHandler(completionHandler)
             Task {
-                try? await MantaAPIClient.live().permissionReply(
-                    requestId: requestID, reply: reply, sessionId: sessionID)
+                let client = MantaAPIClient.background()
+                do {
+                    try await client.permissionReply(requestId: requestID, reply: reply, sessionId: sessionID)
+                } catch {
+                    await NotificationAnswerService.report(
+                        AnswerFailure(error: error), answer: nil, id: requestID, sessionId: sessionID)
+                }
+                _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
                 done.run()
             }
             return
         }
-        if let sessionID, !sessionID.isEmpty {
-            Task { @MainActor in
-                MantaPushRouter.shared.open(sessionID: sessionID)
+        if AnswerButtons.isAnswer(response.actionIdentifier) {
+            let typed = (response as? UNTextInputNotificationResponse)?.userText
+            let answer = AnswerButtons.answer(actionIdentifier: response.actionIdentifier, typed: typed, userInfo: userInfo)
+            let ref = AnswerRef(userInfo: userInfo)
+            let done = NotificationCompletionHandler(completionHandler)
+            Task {
+                await NotificationAnswerService.press(ref: ref, answer: answer, sessionId: sessionID)
+                done.run()
             }
+            return
+        }
+        let destination = AlertDestination.of(userInfo: userInfo)
+        Task { @MainActor in
+            MantaPushRouter.shared.open(destination)
         }
         completionHandler()
     }

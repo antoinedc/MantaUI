@@ -6,6 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    # Set here so the app and its extension can't differ (Apple requires them equal).
+    MARKETING_VERSION: "1.4.0"
+    CURRENT_PROJECT_VERSION: "1"
 # Crash capture is Firebase Crashlytics. It replaced PLCrashReporter (which
 # wrote a report locally and uploaded it to the box on the next launch) because
 # the two cannot coexist: both install Mach exception handlers, they fight over
@@ -76,6 +79,8 @@ targets:
         product: MessagingUI
       - package: MarkdownView
         product: MarkdownView
+      # Embedded in the app.
+      - target: MantaNotifications
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.antoinedc.mantaui
@@ -95,8 +100,6 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "1.4.0"
-        CURRENT_PROJECT_VERSION: "1"
         CODE_SIGN_STYLE: Automatic
         SWIFT_EMIT_LOC_STRINGS: YES
         # Required by Firebase: its Obj-C categories are stripped by the linker
@@ -163,6 +166,26 @@ targets:
           - ${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist
           - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)
+  # Gives a question's notification its own answer buttons. It only registers
+  # them; the app receives the press. No entitlements of its own.
+  MantaNotifications:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: MantaNotifications
+        excludes:
+          - "Info.plist"
+      # The same file the app compiles: which buttons an alert gets.
+      - path: MantaUI/NotificationAnswer.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.antoinedc.mantaui.notifications
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: MantaNotifications/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: MantaUI
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
   # S1a: the unit-test target. Hosted off the app target so the transport core
   # (models, RPC client, Keychain store) is reachable via @testable import.
   MantaUITests:

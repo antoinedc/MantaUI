@@ -22,10 +22,9 @@ import SwiftUI
 final class MantaPushRouter: ObservableObject {
     static let shared = MantaPushRouter()
 
-    /// The opencode sessionId a tapped notification was about. Set by the
-    /// notification delegate, consumed by SessionListView (which clears it
-    /// once it has pushed the matching ChatScreen onto its NavigationStack).
-    @Published var pendingSessionID: String?
+    /// Where a tapped notification goes. Set by the notification delegate,
+    /// consumed by SessionListView (which clears it once it has gone there).
+    @Published var pendingDestination: AlertDestination?
 
     /// The opencode sessionId of the ChatScreen currently on screen, nil when
     /// none is. Written by ChatScreen appear/disappear; read by the notification
@@ -34,8 +33,8 @@ final class MantaPushRouter: ObservableObject {
 
     private init() {}
 
-    func open(sessionID: String) {
-        pendingSessionID = sessionID
+    func open(_ destination: AlertDestination) {
+        pendingDestination = destination
     }
 }
 
