@@ -150,7 +150,7 @@ for (const attached of [false, true]) {
       await c.waitFor(/ready/);
       c.child.kill("SIGUSR1");
       const [url] = await c.waitFor(/ws:\/\/\S+/);
-      const debug = new WebSocket(url);
+      const debug = new globalThis.WebSocket(url);
       await new Promise((resolve, reject) => ((debug.onopen = resolve), (debug.onerror = reject)));
       const answered = new Promise((resolve) => (debug.onmessage = resolve));
       debug.send(JSON.stringify({ id: 1, method: "Runtime.enable" }));
