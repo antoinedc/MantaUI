@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
 import { PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
+import { deliverToTask } from "./delegate.mjs";
 import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE, REPLY_RETRY_MS } from "./taskQuestions.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createQuestionContext } from "./work/contextKeys.mjs";
@@ -744,6 +745,40 @@ test("sweep: a continue-pending answer whose task is finished (and not being def
   const [a, b] = await r.stored();
   assert.equal(a.delivery, "continue");
   assert.equal(b.delivery, "continue-pending");
+  await r.cleanup();
+});
+
+/** A finished round whose result is still being delivered, with one open question, behind the real `deliverToTask`. */
+async function whileDelivering() {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
+  const { id } = await r.capture();
+  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+  return { r, id };
+}
+
+test("an answer given while the round's result is still being delivered is kept: the sweep leaves it until then, and sends it once", async () => {
+  const { r, id } = await whileDelivering();
+  const res = await r.answered(id, [["a"]]);
+  assert.equal(res.ok, true, res.error);
+  r.out.deliverResult = { delivery: "continue" };
+  r.calls.deliver.length = 0;
+  await r.tq.sweep();
+  assert.equal(r.calls.deliver.length, 0);
+  r.records[0].completionDelivery = "delivered";
+  await r.tq.sweep();
+  await r.tq.sweep();
+  assert.equal(r.calls.deliver.length, 1);
+  assert.equal((await r.stored())[0].delivery, "continue");
+  await r.cleanup();
+});
+
+test("settle while the round's result is still being delivered is refused and the question stays open: nothing would send it later", async () => {
+  const { r, id } = await whileDelivering();
+  const res = await r.tq.settle(id, { option: "a", kind: "close-item", level: "tracker", why: "the work shipped" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /still being delivered/);
+  assert.equal((await r.stored())[0].state, "open");
   await r.cleanup();
 });
 

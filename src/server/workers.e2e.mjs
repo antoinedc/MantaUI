@@ -27,6 +27,8 @@ const RENEWED = "MARKER-login-two";
 // ---- the scripted model: the newest SCRIPT[name] a user wrote picks the script ----
 const scripts = {
   plain: [{ kind: "text", text: "RESULT-plain" }],
+  placed: [{ kind: "text", text: "RESULT-placed" }],
+  again: [{ kind: "text", text: "RESULT-again" }],
   slow: [shell("sleep 25; echo slow"), { kind: "text", text: "RESULT-slow" }],
   cut: [shell("sleep 12; echo cut"), { kind: "text", text: "RESULT-cut" }],
   login: [shell("sleep 20; echo login"), { kind: "text", text: "RESULT-login" }],
@@ -44,6 +46,7 @@ function decide(body) {
   if (users.includes("SCRIPT[ask]") && body.messages.length > 1) askSaw.push(JSON.stringify(body.messages.slice(-1)).slice(0, 600));
   const name = [...users.matchAll(/SCRIPT\[(\w+)\]/g)].at(-1)?.[1];
   if (users.includes("ANSWER-two")) return { kind: "text", text: "RESULT-answered" };
+  if (name === "again") return scripts.again[0]; // a later round: earlier answers are no steps of it
   const turn = body.messages.filter((m) => m.role === "assistant").length;
   const steps = scripts[name] ?? [{ kind: "text", text: "noted" }];
   return steps[Math.min(turn, steps.length - 1)];
@@ -54,6 +57,8 @@ let mock, sandbox, binary, dir, home, repo, port, proxyUrl, serverChild, cut = f
 const serverLog = [];
 const refusedByBox = []; // what the box's OpenCode answered with an error, for a failure's message
 let boxUrl;
+let resultDelayMs = 0; // how long the box's OpenCode takes to be given a result
+let slowAsksFile; // while it exists, a machine reads its open questions slowly (slowAsks.fixture.mjs)
 const daemons = [];
 const machines = new Map(); // vmId → { down, up }
 const sockets = new Set();
@@ -99,7 +104,7 @@ const ask = (method, path, headers = {}) =>
     req.end(method === "POST" ? "{}" : undefined);
   });
 
-async function startServer() {
+async function startServer({ slowBoot = false } = {}) {
   const env = {
     PATH: process.env.PATH,
     LANG: "C.UTF-8",
@@ -110,7 +115,7 @@ async function startServer() {
     MANTA_MOBILE_HOST: "127.0.0.1",
     MANTA_OPENCODE_PASSWORD: sandbox.password,
     MANTA_GATEWAY_BASE: "off",
-    WORKERS_E2E: JSON.stringify({ opencodeUrl: boxUrl, publicUrl: proxyUrl, dir, releaseRoot: join(dir, "release") }),
+    WORKERS_E2E: JSON.stringify({ opencodeUrl: boxUrl, publicUrl: proxyUrl, dir, releaseRoot: join(dir, "release"), slowBoot }),
   };
   serverChild = spawn(process.execPath, ["--import", join(HERE, "workers.serverChild.fixture.mjs"), join(HERE, "index.mjs")], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   for (const s of [serverChild.stdout, serverChild.stderr]) s.on("data", (d) => serverLog.push(String(d)));
@@ -155,6 +160,7 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), "manta-workers-"));
   home = join(dir, "home");
   repo = join(dir, "project");
+  slowAsksFile = join(dir, "slow-asks");
   for (const d of [join(home, ".claude"), state(), join(dir, "release", "src")]) mkdirSync(d, { recursive: true });
   writeFileSync(join(dir, "release", "RELEASE.json"), JSON.stringify({ git_sha: "abc" }));
   writeLogin(LOGIN);
@@ -181,7 +187,8 @@ before(async () => {
     config: { providers: { anthropic: { settings: { baseURL: `${mock.url}/v1` } } }, agents: { "agent-dev": { mode: "primary", description: "Dev", system: "You are Dev." } } },
   });
   port = await freePort();
-  const spy = createServer((req, res) => {
+  const spy = createServer(async (req, res) => {
+    if (resultDelayMs && req.method === "POST" && /\/synthetic$/.test(req.url.split("?")[0])) await sleep(resultDelayMs);
     const out = request(new URL(req.url, sandbox.url), { method: req.method, headers: req.headers }, (answer) => {
       res.writeHead(answer.statusCode, answer.headers);
       if (answer.statusCode >= 400) answer.on("data", (d) => refusedByBox.push(`${req.method} ${req.url} ${answer.statusCode} ${String(d).slice(0, 600)}`));
@@ -217,7 +224,7 @@ before(async () => {
     const at = join(dir, `machine-${vmId}`);
     mkdirSync(at, { recursive: true });
     const run = () => {
-      const d = startDaemon({ dir: at, binary, mockUrl: mock.url, url, code, kind: "freestyle-task" });
+      const d = startDaemon({ dir: at, binary, mockUrl: mock.url, url, code, kind: "freestyle-task", nodeArgs: ["--import", join(HERE, "../coordinator/sessions/slowAsks.fixture.mjs")], env: { MANTA_E2E_SLOW_ASKS: slowAsksFile } });
       daemons.push(d);
       return d;
     };
@@ -315,6 +322,42 @@ test("turned on while the server runs: refused runs on the box, then a task runs
   assert.doesNotMatch(serverLog.join(""), /MARKER-wrong-token|MARKER-login/);
 });
 
+/** Kills the server while the fake Freestyle holds `op`, and starts it again with that operation free. */
+async function killWhileHeld(op, act) {
+  const control = join(dir, "control.json");
+  const held = () => machineLog().filter((l) => l.op === "held" && l.name === op).length;
+  const before = held();
+  writeFileSync(control, JSON.stringify({ hold: op }));
+  void act(); // (the server dies under it: it never answers)
+  await until(`${op} is held`, () => held() > before, 15_000);
+  await stopServer("SIGKILL");
+  await until("the coordinator ends with it", () => coordinators().length === 0, 20_000);
+  writeFileSync(control, "{}");
+  await startServer({ slowBoot: true });
+}
+
+test("the server is killed while a task is being placed, and while a follow-up round starts: both go on the machine, and nothing at boot comes too early", { timeout: 600_000 }, async () => {
+  // a routine of the project: the boot reads its project too
+  const boxToken = JSON.parse(readFileSync(state("auth.json"), "utf8")).box_token;
+  const made = await fetch(`http://127.0.0.1:${port}/api/routines`, { method: "POST", headers: { authorization: `Bearer ${boxToken}`, "content-type": "application/json" }, body: JSON.stringify({ sessionID: lead, directory: repo, name: "yearly", prompt: "noted", cron: "0 0 1 1 *" }) });
+  assert.ok(made.ok, `${made.status} ${await made.text()}`);
+
+  const known = new Set((await server("records")).map((j) => j.id));
+  await killWhileHeld("createVm", () => startTask("placed"));
+  const [id] = (await until("the record", () => server("records"))).filter((j) => !known.has(j.id)).map((j) => j.id);
+  await until("its result", async () => (await job(id)).status === "done", 150_000);
+  assert.equal((await job(id)).place?.on, "machine");
+  await delivered(id, "RESULT-placed");
+
+  await killWhileHeld("startVm", () => server("send", { id, input: { prompt: "SCRIPT[again] once more", sessionID: lead } }));
+  const round = async () => (await server("records")).find((j) => j.continues === id);
+  await until("the round's result", async () => (await round())?.status === "done", 150_000);
+  assert.equal((await round()).place?.on, "machine");
+  await until("it reaches the lead", async () => (await cards("RESULT-again")) === 1);
+
+  assert.deepEqual(serverLog.join("").split("\n").filter((l) => l.includes("before initialization")), []);
+});
+
 test("the server is killed mid-run: exactly one run and one result", { timeout: 300_000 }, async () => {
   const made = account().creates.filter((s) => s.includes("-task-")).length;
   const id = await startTask("slow");
@@ -354,13 +397,21 @@ test("a renewed login reaches the live run", { timeout: 300_000 }, async () => {
   assert.doesNotMatch(serverLog.join(""), /MARKER-login/);
 });
 
-test("a question asked on the machine appears, and its answer arrives there", { timeout: 300_000 }, async () => {
+test("a question asked on the machine appears, and its answer arrives there", { timeout: 300_000 }, async (t) => {
+  // both ways this went wrong, forced: the live event of the question far ahead of its stored copy, and an answer given before the round's result is delivered
+  writeFileSync(slowAsksFile, "");
+  resultDelayMs = 3000;
+  t.after(() => {
+    rmSync(slowAsksFile);
+    resultDelayMs = 0;
+  });
   const id = await startTask("ask");
   const mine = () => JSON.parse(readIf(state("agents", ".questions.json")) || '{"questions":[]}').questions.filter((q) => q.rootJobId === id);
   // well inside the box's own catch-up sweep for missed questions, which would find it too, later
   const [question] = await until("the question is the user's to answer", () => mine().length && mine(), 20_000);
   assert.match(JSON.stringify(question), /which one/);
   await until("the task's round ends", async () => (await job(id)).status === "done", 150_000);
+  assert.equal((await job(id)).completionDelivery, "pending", "the answer is given while the round's result is on its way");
   // the answer, as the app sends it
   const boxToken = JSON.parse(readFileSync(state("auth.json"), "utf8")).box_token;
   const res = await fetch(`http://127.0.0.1:${port}/rpc/agents%3Aquestion-answer`, { method: "POST", headers: { authorization: `Bearer ${boxToken}`, "content-type": "application/json" }, body: JSON.stringify({ args: [{ id: question.id, answers: [["two", "ANSWER-two"]] }] }) });

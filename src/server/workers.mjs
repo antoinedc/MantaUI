@@ -116,8 +116,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   function liveEvent(evt) {
     const d = evt.data;
     if (boxed.has(d?.sessionID ?? d?.form?.sessionID ?? d?.info?.metadata?.sessionID)) return;
-    if (evt.type === "form.created" && isQuestionForm(d?.form)) asked.set(d.form.id, Date.now());
-    if (evt.type === "permission.asked" && d?.id) asked.set(d.id, Date.now());
+    if ((evt.type === "form.created" && isQuestionForm(d?.form)) || evt.type === "permission.asked") return; // `question` brings it once it is stored
     onEvent(evt);
   }
 
