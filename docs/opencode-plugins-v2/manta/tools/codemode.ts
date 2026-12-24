@@ -72,6 +72,7 @@ export const CODE_MODE_TOOLS: readonly string[] = [
  *              a description to 120 characters
  */
 export const KEPT_DIRECT_BY_NAME: readonly string[] = [
+  "question_withdraw", // the box proves the calling session from this call, under this name
   "todo_write",
   "send_file",
   "serve_page",

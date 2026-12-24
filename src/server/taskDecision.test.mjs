@@ -61,7 +61,7 @@ test("decisionLines: several questions are numbered; a multi-select says so; an 
 });
 
 // ---- non-blocking questions (docs/superpowers/specs/2026-11-26-agents-screens.md §4) ----
-import { acceptsFreeText, answerText, dismissText, waitingLine, PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
+import { acceptsFreeText, answerText, dismissText, waitingLine, placeholderAnswer } from "./taskDecision.mjs";
 
 test("acceptsFreeText: only a non-empty form whose every field lets the user type is a non-blocking question", () => {
   assert.equal(acceptsFreeText(form([select("a", "Q?", opts("x", "y"))])), true, "no flag reads as custom");
@@ -73,10 +73,12 @@ test("acceptsFreeText: only a non-empty form whose every field lets the user typ
   assert.equal(acceptsFreeText(null), false);
 });
 
-test("PLACEHOLDER_ANSWER: the fixed wording the task's tool call returns", () => {
+test("placeholderAnswer: keeps its opening words, names the new card, and lists the other open ones with how to take down a replaced one", () => {
+  const opening = "Not answered yet: the user sees your question and can answer at any time. Keep working on everything that doesn't depend on it; the answer will arrive as a new message from the user. If all remaining work depends on it, finish what you can, say what is left, and end your turn.";
+  assert.equal(placeholderAnswer({ id: "sq_new" }), `${opening} Its card is sq_new.`);
   assert.equal(
-    PLACEHOLDER_ANSWER,
-    "Not answered yet: the user sees your question and can answer at any time. Keep working on everything that doesn't depend on it; the answer will arrive as a new message from the user. If all remaining work depends on it, finish what you can, say what is left, and end your turn.",
+    placeholderAnswer({ id: "sq_new", others: [{ id: "sq_old", question: "Ship it\nnow?" }, { id: "sq_two", question: "x".repeat(200) }] }),
+    `${opening} Its card is sq_new. Also waiting from this conversation: sq_old "Ship it now?"; sq_two "${"x".repeat(119)}…". If your new question replaces one of these, take that one down with question_withdraw (reason "replaced", replacedBy "sq_new").`,
   );
 });
 

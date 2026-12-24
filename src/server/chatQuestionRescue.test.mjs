@@ -154,3 +154,16 @@ test("D2: a session whose forms can't be read is skipped (logged) without stoppi
   await sweep.run();
   assert.deepEqual(state.taken, ["frm_2", "frm_1"], "frm_1 had been pending since T0: taken as soon as it can be read");
 });
+
+test("D2: while the forms can't be read, the sweep says so at most once every 10 minutes, however many sessions and sweeps fail", async () => {
+  const { sweep, state } = sweepRig({ forms: [FORM(), FORM({ id: "frm_2", sessionID: "ses_b" })] });
+  state.readFails = new Set(["ses_lead", "ses_b"]);
+  for (let t = 0; t < 10 * MIN; t += 30_000) {
+    state.now = T0 + t;
+    await sweep.run();
+  }
+  assert.deepEqual(state.warn, ["[task-questions] the capture sweep couldn't read the forms of ses_lead: opencode is down"]);
+  state.now = T0 + 10 * MIN;
+  await sweep.run();
+  assert.equal(state.warn.length, 2, "still failing 10 minutes on: said again");
+});

@@ -7,7 +7,7 @@
 //   - success: 200 + the raw projects JSON, byte-for-byte as tmux reported it
 //   - failure: 500 whose body is ONLY the safe human message — raw tmux
 //     stderr never reaches the client body — and the underlying error is
-//     carried on the server-side console.warn for log shipping (Axiom).
+//     carried on the server-side console.warn (the service journal).
 //
 // Run via `npm run test:server` (node:test, MANTA_STATE_HOME sandbox set by
 // the runner — this test is in-memory and touches no state files).

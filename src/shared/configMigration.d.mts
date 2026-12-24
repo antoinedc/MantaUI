@@ -24,3 +24,8 @@ export function migrateHandoffModeDefault(
 export function migrateCacheTtlChoice(
   raw: Record<string, unknown> | null | undefined,
 ): Record<string, unknown>;
+
+// Removes the retired log-ingest credentials from a stored config.
+export function dropRetiredLogKeys(
+  raw: Record<string, unknown> | null | undefined,
+): Record<string, unknown>;

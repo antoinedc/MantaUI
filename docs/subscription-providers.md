@@ -424,7 +424,7 @@ plugin list should either encode or resolve, not preserve by accident.
 
 ### 6.9 Analytics
 
-`shareAnalytics` exists. Provider-connect success/failure per provider is the
+There is no analytics. Provider-connect success/failure per provider is the
 one event that will actually tell us whether this feature works in the field —
 device flows fail silently and users don't report them.
 

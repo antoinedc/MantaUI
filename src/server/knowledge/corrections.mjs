@@ -123,7 +123,7 @@ export function createUserMessageReader({ state, runDbTask, budgetMs = 60_000, l
     const scope = [...new Set([...wanted.values()].map((r) => r.sid))];
     let result;
     try {
-      result = await runDbTask("sessionSearch", { scope, sql: USER_MESSAGES_SQL, pattern: sinceMs, limit: limit * 2, perSessionLimit: limit, budgetMs, windowMessages: 100 }, { timeoutMs: budgetMs + 10_000 });
+      result = await runDbTask("sessionSearch", { scope, sql: USER_MESSAGES_SQL, pattern: sinceMs, limit: limit * 2, perSessionLimit: limit, budgetMs, windowMessages: 100 }, { timeoutMs: budgetMs + 10_000, store: true });
     } catch (e) {
       log("[knowledge] correction read failed:", e?.message ?? e);
       return [];

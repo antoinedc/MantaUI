@@ -139,8 +139,8 @@ export function createTopicsEngine(p) {
     routineRuns: async () => (await p.runSessionIds()).map((sessionID) => ({ sessionID })),
     scheduleJobs: () => p.loadScheduleJobs(),
     requestFacts: async () => readRequests(),
-    sessionFacts: (a) => p.runDbTask("topicSessionFacts", a, { timeoutMs: 20_000 }),
-    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: READ_BUDGET_MS }, { timeoutMs: READ_BUDGET_MS + 15_000 }),
+    sessionFacts: (a) => p.runDbTask("topicSessionFacts", a, { timeoutMs: 20_000, store: true }),
+    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: READ_BUDGET_MS }, { timeoutMs: READ_BUDGET_MS + 15_000, store: true }),
     chainOf: (sid) => p.handoff.chainOf(sid),
     successorOf: (sid) => p.handoff.successorOf(sid),
     originOf: (id) => p.promptOrigins.getRecord(id),
@@ -186,7 +186,7 @@ export function createTopicsEngine(p) {
     await p.backgroundBudget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: estimateTokens(instruction), output: estimateTokens(text) }, inLedger: false });
     return text;
   }
-  const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000, lane: "user" });
+  const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000, lane: "user", store: true });
   const liveEngine = createTopicsLive({
     plansRetired: sortingRetired,
     store,
@@ -203,7 +203,7 @@ export function createTopicsEngine(p) {
     sessionTitle: p.sessionTitle,
     isUserMessage: p.isUserMessage,
     history,
-    messagesOf: (sid) => p.runDbTask("topicUnitMessages", { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: 8_000 }, { timeoutMs: 12_000 }),
+    messagesOf: (sid) => p.runDbTask("topicUnitMessages", { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: 8_000 }, { timeoutMs: 12_000, store: true }),
     originOf: (id) => p.promptOrigins.getRecord(id),
     commandOf: (id) => p.commandOf(id),
     coverageStart: () => p.promptOrigins.userSessions().since,

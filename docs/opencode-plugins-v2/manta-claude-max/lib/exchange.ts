@@ -67,14 +67,27 @@ export function syntheticErrorResponse(kind: FailClosed): Response {
 
 export const sha12 = (token: string): string => createHash("sha256").update(token).digest("hex").slice(0, 12);
 
-/** Which provider's MODEL endpoint is this request for, if any. */
-export function matchTarget(rawUrl: string, method: string): Provider | null {
+/**
+ * On a task workspace of the user's own server the model login is not on the machine's side of the wall: a proxy there holds it
+ * (scripts/worker/server/login-proxy.mjs), and Claude's calls go to it, signed with the workspace's placeholder. Only a port on
+ * 127.0.0.1; null (no variable): calls go to Anthropic as always.
+ */
+export function loginProxyOrigin(env: Record<string, string | undefined>): string | null {
+  const raw = env.MANTA_CLAUDE_LOGIN_PROXY;
+  if (!raw) return null;
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(raw)) throw new Error("MANTA_CLAUDE_LOGIN_PROXY must be http://127.0.0.1:<port>");
+  return new URL(raw).origin;
+}
+
+/** Which provider's MODEL endpoint is this request for, if any. `proxy`: the login proxy's origin, which stands for Anthropic's. */
+export function matchTarget(rawUrl: string, method: string, proxy: string | null = null): Provider | null {
   let u: URL;
   try {
     u = new URL(rawUrl);
   } catch {
     return null;
   }
+  if (proxy && u.origin === proxy && u.pathname === "/v1/messages") return "claude";
   if (u.protocol !== "https:") return null;
   if (u.hostname === "api.anthropic.com") return "claude";
   if (u.hostname === "chatgpt.com" && u.pathname.startsWith("/backend-api/codex/") && method.toUpperCase() === "POST") {
@@ -229,6 +242,12 @@ export function createExchange(deps: ExchangeDeps) {
   const sleep = deps.sleep ?? sleepUnlessAborted;
   const env = deps.env ?? process.env;
   const log = deps.log ?? (() => {});
+  const proxy = loginProxyOrigin(env); // throws at setup: a wrong address must not end as calls Anthropic refuses one by one
+  const viaProxy = (url: string): string => {
+    if (!proxy) return url;
+    const u = new URL(url);
+    return `${proxy}${u.pathname}${u.search}`;
+  };
   // Keyed by the Request OpenCode hands the response hook (verified identical to
   // the one this plugin set on the request event).
   const sent = new WeakMap<Request, Sent>();
@@ -475,7 +494,7 @@ export function createExchange(deps: ExchangeDeps) {
           /* model unknown — resolve still works without it */
         }
       }
-      if (provider === "claude") url = withBetaParam(url);
+      if (provider === "claude") url = viaProxy(withBetaParam(url));
 
       const ids: RequestIds = {
         sessionID: event.sessionID,
@@ -553,7 +572,7 @@ export function createExchange(deps: ExchangeDeps) {
     } finally {
       // whatever Request finally goes out (signed, unsigned, or the original) is the one whose response reports the cache result
       if (fpId && deps.fingerprintResult && event?.request) {
-        const provider = matchTarget(event.request.url, event.request.method);
+        const provider = matchTarget(event.request.url, event.request.method, proxy);
         if (provider) logged.set(event.request, { id: fpId, provider });
       }
     }

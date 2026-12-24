@@ -111,6 +111,15 @@ test("removeStaleTempFiles removes this store's old temp files only: not a fresh
   await rm(dir, { recursive: true, force: true });
 });
 
+test("removeStaleTempFiles with no minimum age removes a file written within the current millisecond", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  await writeFile(`${path}.tmp-1-2-0`, "partial");
+  await utimes(`${path}.tmp-1-2-0`, 1000.0005, 1000.0005); // half a millisecond into the one `now` reports
+  assert.equal(await removeStaleTempFiles(path, { olderThanMs: 0, now: () => 1_000_000 }), 1);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test("writeJsonAtomic removes its own temp file when the write fails (a full disk used to leave one per attempt)", async () => {
   const dir = await tmpDir();
   try {

@@ -23,12 +23,6 @@ declare global {
       latency: { interpreted: number | null; raw: number | null };
     };
   }
-  // Build-time injected Axiom credentials (electron.vite.config.ts +
-  // the renderer `define`). Empty string → shipping is
-  // silently disabled by resolveAxiomConfig. Mobile always ships when a
-  // token is present; desktop additionally honors AppConfig.shareAnalytics.
-  const __MANTA_AXIOM_TOKEN__: string;
-  const __MANTA_AXIOM_DATASET__: string;
   // Build-time injected app version (mirror of package.json#version at the
   // time of `npm run build`). Used by httpApi.getClientVersion as the
   // fallback when there's no Electron preload to call app.getVersion()

@@ -8,6 +8,8 @@
 // The lane follows the CALL CHAIN, not the function: the rpc dispatcher runs the handlers of INTERACTIVE_CHANNELS inside
 // `runInteractive`, and every opencode request made under it (the send's own session read, the admission layer's reads, the answer's
 // form lookup) takes the interactive lane. A sweep that calls the same opencode function from outside stays on the main pool.
+// One read that is not a click takes it too: the shared Needs-you read, which Home waits for (work/needsMemo.mjs `inPeopleLane`),
+// limited to half the lane.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
