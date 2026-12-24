@@ -752,7 +752,7 @@ test("an answer given while the round's result is still being delivered is kept:
   const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
   const { id } = await r.capture();
   const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
-  r.out.deliverResult = ({ root, text, messageID }) => deliverToTask(root, text, { messageID }, jobs);
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
   const res = await r.answered(id, [["a"]]);
   assert.equal(res.ok, true, res.error);
   r.out.deliverResult = { delivery: "continue" };
@@ -764,6 +764,18 @@ test("an answer given while the round's result is still being delivered is kept:
   await r.tq.sweep();
   assert.equal(r.calls.deliver.length, 1);
   assert.equal((await r.stored())[0].delivery, "continue");
+  await r.cleanup();
+});
+
+test("settle while the round's result is still being delivered is refused and the question stays open: nothing would send it later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
+  const { id } = await r.capture();
+  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+  const res = await r.tq.settle(id, { option: "a", kind: "close-item", level: "tracker", why: "the work shipped" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /still being delivered/);
+  assert.equal((await r.stored())[0].state, "open");
   await r.cleanup();
 });
 
