@@ -91,6 +91,25 @@ test("at most one send per 15 s, and the latest state wins", async (t) => {
   assert.equal(w.sent[1].state.running, 3);
 });
 
+test("the 15 s also hold for a new token and across a restart", async (t) => {
+  const w = world(t);
+  await w.register();
+  await w.advance(5 * SEC);
+  await w.register({ startedAt: T0, token: "cd".repeat(32) });
+  assert.equal(w.sent.length, 1);
+  await w.advance(10 * SEC);
+  assert.deepEqual([w.sent.length, w.sent.at(-1).at], [2, T0 + 15 * SEC]);
+  w.push.stop();
+  w.c.timers.clear();
+  w.c.t += SEC;
+  const b = world(t, { file: w.path, c: w.c, state: { running: 9 } });
+  b.push.start();
+  await b.advance(13 * SEC);
+  assert.equal(b.sent.length, 0);
+  await b.advance(SEC);
+  assert.deepEqual(b.sent.map((s) => s.at), [T0 + 30 * SEC]);
+});
+
 test("an identical state is sent only as the 10-minute heartbeat; priority 10 only when `needs` or `ready` changed", async (t) => {
   const w = world(t);
   await w.register();

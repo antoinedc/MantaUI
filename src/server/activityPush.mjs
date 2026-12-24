@@ -88,7 +88,7 @@ export function createActivityPush({ overview, path = statePath("activity-tokens
   async function pass() {
     const old = cards.filter((c) => now() >= c.startedAt + FORGET_AFTER_MS);
     for (const card of old) await drop(card);
-    const due = cards.filter((c) => !sending.has(c.activityId) && now() >= dueAt(c));
+    const due = cards.filter((c) => now() >= dueAt(c)); // (a card with a send out is not due: dueAt)
     if (!due.length) return;
     readAt = now();
     const marked = due.map((c) => [c, c.dirty]);
