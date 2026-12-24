@@ -3,23 +3,33 @@
 In order. No decisions, no extra steps:
 
 1. Bump `package.json` version.
-2. Build the box-server tarballs (one invocation per arch; requires BOTH
-   arches before `publish.sh` will proceed):
+2. Build the box-server tarballs (one invocation per arch; `publish.sh`
+   requires all THREE before it will proceed).
+   A Linux pack host needs `patchelf` (`sudo apt-get install patchelf`),
+   and libatomic (`sudo apt-get install libatomic1`): the vendored Node 26
+   links it, and `pack.mjs` copies the host's copy into the tarball.
    - `node scripts/release/pack.mjs --arch x64` produces
      `dist/manta-<version>-linux-x64.tar.gz` (the self-contained
      tarball) AND `dist/manta-<version>-linux-x64.txt` (the per-arch
      key=value manifest sidecar).
    - `node scripts/release/pack.mjs --arch arm64` produces the same two
      outputs with `linux-arm64` in the filename. Run on a native arm64
-     host (the arm64 `node-pty` binding cannot be cross-compiled; the
-     `server-tarball-deploy.yml` workflow builds both arches in a
-     matrix on a `server-v<version>` tag, see `AGENTS.md` "Release &
-     CD pipeline").
+     host (the arm64 `node-pty` binding cannot be cross-compiled).
+   - `node scripts/release/pack.mjs --arch darwin-arm64` produces the same
+     two outputs with `darwin-arm64` in the filename. Run on an Apple
+     Silicon Mac, then copy both files into `dist/` on the host that
+     publishes.
    - `node scripts/release/merge-manifest.mjs \
        dist/manta-<version>-linux-x64.txt \
        dist/manta-<version>-linux-arm64.txt \
+       dist/manta-<version>-darwin-arm64.txt \
        --out dist/manta-<version>.txt` assembles the combined
      key=value manifest `install.sh` fetches at runtime.
+
+   A `server-v<version>` tag does all of this in CI: the
+   `server-tarball-deploy.yml` workflow builds the three arches and
+   publishes them (see `AGENTS.md`
+   "Release & CD pipeline").
 3. (Mac only, on a Mac) `bash scripts/release/desktop.sh` produces
    `dist/desktop/*.dmg` and the `latest-*.yml` updater feeds. Linux
    builds run on any host. The Windows installer is NOT built here —
