@@ -111,7 +111,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       "name": "Does the box phone home?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Only to your model provider and to APNs, when you have phone notifications turned on. Telemetry is an optional, token-gated log-shipper — nothing leaves the box unless you set a token. The pricing page covers what you actually pay for."
+        "text": "Only to your model provider and to APNs, when you have phone notifications turned on. The box sends no telemetry. The pricing page covers what you actually pay for."
       }
     }
   ]
@@ -144,7 +144,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
 <div class="hero-comp">
   <div class="wrap">
     <h1>Open source and self-hosted</h1>
-    <p class="lede">Manta is MIT licensed and self-hosted. No account, no vendor, no hosted control plane. Telemetry is optional and off by default. You can read every line of the server, the desktop client and the install script before you pipe it into bash. We would rather you did.</p>
+    <p class="lede">Manta is MIT licensed and self-hosted. No account, no vendor, no hosted control plane. The box sends no telemetry. You can read every line of the server, the desktop client and the install script before you pipe it into bash. We would rather you did.</p>
 
     <div class="repoc">
       <div class="rh"><svg viewBox="0 0 24 24"><path d="M21 16V8l-9-5-9 5v8l9 5 9-5z"/><path d="M3.3 7.3L12 12l8.7-4.7M12 12v9.5"/></svg>antoinedc / MantaUI</div>
@@ -174,17 +174,17 @@ document.documentElement.setAttribute("data-theme","dark")}})();
   </div>
 </section>
 
-<!-- ============ 2. SELF-HOSTED, NO ACCOUNT, TELEMETRY OPTIONAL ============ -->
+<!-- ============ 2. SELF-HOSTED, NO ACCOUNT, NO TELEMETRY ============ -->
 <section class="sunk">
   <div class="wrap">
     <div class="sec-head">
       <div class="eyebrow">Self-hosted</div>
-      <h2>No account, no seat count, telemetry optional</h2>
-      <p>The product runs on hardware you own. There is no hosted control plane to sign up for, no seat count to grow into a bill. Telemetry is an optional log-shipper that sends nothing unless you set a token.</p>
+      <h2>No account, no seat count, no telemetry</h2>
+      <p>The product runs on hardware you own. There is no hosted control plane to sign up for, no seat count to grow into a bill. The box sends no telemetry.</p>
     </div>
     <ul class="checks">
       <li><span class="ck">✓</span><span><b>Nothing to sign up for.</b> Pairing is a six-digit code your box generates. Devices exchange tokens, and that is the only credential in the loop.</span></li>
-      <li><span class="ck">✓</span><span><b>Telemetry optional.</b> The repo ships a log-shipper that sends nothing unless you set a token. The box talks to your model provider and to APNs for push fanout. Nothing else.</span></li>
+      <li><span class="ck">✓</span><span><b>No telemetry.</b> The box talks to your model provider and to APNs for push fanout. Nothing else.</span></li>
       <li><span class="ck">✓</span><span><b>Your code stays on your box.</b> Transcripts, uploads, secrets and configuration live on your machine. The only outbound traffic is your agent talking to its model provider.</span></li>
       <li><span class="ck">✓</span><span><b>No hosted control plane.</b> There is no workspace limit, no seat count, no Pro tier. The product is one binary plus a directory of state.</span></li>
       <li><span class="ck">✓</span><span><b>You can fork the box.</b> Want a different default model, a different push provider, a different default port. Fork the repo, edit the manifest, run the install.</span></li>
@@ -222,7 +222,7 @@ document.documentElement.setAttribute("data-theme","dark")}})();
       <div class="q"><h3>What is the licence?</h3><p>MIT. The full text is in the <a href="https://github.com/antoinedc/MantaUI/blob/main/LICENSE">LICENSE</a> file at the root of the repository. It is permissive: fork it, modify it, ship a derivative, keep the copyright notice.</p></div>
       <div class="q"><h3>What stays on my box?</h3><p>Everything. Transcripts, uploads, secrets, configuration, schedules, peer metadata, ingress choice. The only outbound traffic is your agent talking to its model provider, and a small push payload carrying the session name when you turn on phone notifications.</p></div>
       <div class="q"><h3>Can I run my own gateway or push provider?</h3><p>Yes. Fork the repo, point the push routing at your own gateway, edit the manifest. The push and webhook modules are designed to be replaced. The same goes for the install script, the installer, and the desktop app.</p></div>
-      <div class="q"><h3>Does the box phone home?</h3><p>Only to your model provider and to APNs, when you have phone notifications turned on. Telemetry is an optional, token-gated log-shipper — nothing leaves the box unless you set a token. <a href="/pricing">The pricing page</a> covers what you actually pay for.</p></div>
+      <div class="q"><h3>Does the box phone home?</h3><p>Only to your model provider and to APNs, when you have phone notifications turned on. The box sends no telemetry. <a href="/pricing">The pricing page</a> covers what you actually pay for.</p></div>
     </div>
   </div>
 </section>

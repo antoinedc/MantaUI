@@ -26,7 +26,7 @@ import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
+import { dropRetiredLogKeys, migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
 
 // ============================================================
 // Config persistence (real implementation — renderer depends on it)
@@ -114,11 +114,12 @@ async function getConfig() {
     // measurably requests 5m). Pure logic + rationale live in
     // shared/configMigration.mjs; it is idempotent and self-marking, so it is
     // safe to run on every load and a later deliberate "1h" pick sticks.
-    const migrated = migrateCacheTtlChoice(migrateHandoffModeDefault(migrateCacheTtlDefault(parsed)));
+    const migrated = dropRetiredLogKeys(migrateCacheTtlChoice(migrateHandoffModeDefault(migrateCacheTtlDefault(parsed))));
     _config = { ...DEFAULT_CONFIG, ...migrated };
     // One-time migrations (handoff default auto → suggest; "5m" cache TTL → never chosen): write the marker and the
-    // value together, so a migration can never run twice and undo a later pick.
-    if (parsed.handoffModeDefaultMigrated !== true || parsed.cacheTtlChoiceMigrated !== true) {
+    // value together, so a migration can never run twice and undo a later pick. Retired keys are written out as soon as seen.
+    const hasRetiredKeys = "axiomToken" in parsed || "axiomDataset" in parsed;
+    if (parsed.handoffModeDefaultMigrated !== true || parsed.cacheTtlChoiceMigrated !== true || hasRetiredKeys) {
       try {
         await writeJsonAtomic(CONFIG_PATH, JSON.stringify(migrated, null, 2));
       } catch (e) {
