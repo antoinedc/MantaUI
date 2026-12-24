@@ -26,7 +26,7 @@ function normalized(tool, raw) {
 }
 
 export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, getProject,
-  store = createDeliverables(), now = Date.now, readJsonBody, respondJson, publish, pushFile, pages, recorder = null, deliver = null, fileOf }) {
+  store = createDeliverables(), now = Date.now, readJsonBody, respondJson, publish, pushFile, pages, recorder = null, deliver = null, fileOf, pageOwners }) {
   const authenticate = (req) => authEngine.principalFor(req.headers.authorization);
   const enrollmentEpochs = new Map();
   function onEnrollment(e) {
@@ -106,7 +106,7 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
     viewerStatus() { refuse("unauthorized", "Viewer status requires an authenticated request", 401); },
   };
   service.registerAdapters({ artifacts: adapter });
-  const tools = createArtifactToolRoutes({ deliveryCapture: registration.captureHooks, readJsonBody, respondJson, getBaseUrl, publish, pushFile, pages, recorder, deliver, fileOf });
+  const tools = createArtifactToolRoutes({ deliveryCapture: registration.captureHooks, readJsonBody, respondJson, getBaseUrl, publish, pushFile, pages, recorder, deliver, fileOf, pageOwners });
   return { store, adapter, tools, sweep: registration.sweep,
     async beforeAuth(req, res, url) {
       if (isPrivateDeliveryView(req)) return registration.handle(req, res);

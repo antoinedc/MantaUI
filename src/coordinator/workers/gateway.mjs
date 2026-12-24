@@ -7,8 +7,11 @@
 // Nothing here is started by importing it, and nothing is stored before a machine enrols. The unit that wires it gives the core
 // `transmit` and `close` from the returned object and calls `core.restore()` and, every second, `core.tick()`.
 import { createHash, randomBytes } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
+import { loadPages } from "../../server/servePage.mjs";
+import { outboxRoot } from "../../shared/paths.mjs";
 import { BRANCH_DIFFERS_HEADER, CLOSE, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, REFS_HEADER, SUBPROTOCOL } from "../../shared/workerProtocol/constants.mjs";
 import { encode } from "../../shared/workerProtocol/frames.mjs";
 import { formatRefs } from "../../shared/workerProtocol/refs.mjs";
@@ -44,6 +47,15 @@ const reply = (res, status, body, headers = {}) => {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(body === undefined ? "" : JSON.stringify(body));
 };
+
+/** Has the box a mailbox folder or a hosted page under this session id already? The folder counts in any case: some disks ignore it. */
+async function hasBoxFiles(sessionId) {
+  const folders = await readdir(outboxRoot()).catch((e) => {
+    if (e.code === "ENOENT") return [];
+    throw e;
+  });
+  return folders.some((name) => name.toLowerCase() === sessionId.toLowerCase()) || loadPages().some((p) => p.sessionID === sessionId);
+}
 
 /** The caller's address. Behind the box's own proxy (loopback) it is the last one the proxy appended. */
 export function addressOf(req) {
@@ -131,12 +143,12 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
   /** A new subagent whose session can't be its own: a path, or another conversation's. */
   const notItsOwn = ({ convId, sessionId }) => !SESSION_ID.test(sessionId) || store.convs().some((c) => c.sessionId === sessionId && c.id !== convId);
 
-  /** Only the server knows the box's sessions: the link waits for its answer, then goes on with `rest`, the subagent first. */
+  /** Is a new subagent's session the box's: known to its engine (only the server knows), or with files here? The link waits for the answer, then goes on with `rest`, the subagent first. */
   function askBox(link, sessionId, rest) {
     link.held = rest;
     link.ws.pause();
     const current = () => links.get(link.workerId) === link;
-    host.boxSession(sessionId).then(
+    host.boxSession(sessionId).then(async (known) => known || hasBoxFiles(sessionId)).then(
       (isBox) => {
         if (!current()) return;
         link.asked = { sessionId, isBox };
