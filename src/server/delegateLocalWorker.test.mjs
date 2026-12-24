@@ -185,6 +185,16 @@ test("a follow-up of a local run that a machine turns down goes on here: no mach
   assert.doesNotMatch(w.calls.send.at(-1).text, /This round runs on/);
 });
 
+test("switched on while the server runs: the next task is handed over without a restart", async () => {
+  const w = world({ more: { local: undefined } });
+  const handed = [];
+  w.deps.local = { claim: async (job) => ({ on: "machine", local: true, key: `${job.id}:1`, session: job.childSessionID }), hand: async (job) => (handed.push(job.id), true), sweep: async () => {} };
+  const res = await w.engine.startJob({ prompt: "Fix the bug", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(handed, [res.job.id]);
+  assert.equal(w.calls.send.length, 0);
+});
+
 test("no worker answers: the run is withdrawn and the prompt goes from here; its \"cancelled before start\" ends nothing", { timeout: 60_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-untaken-"));
   let engine;

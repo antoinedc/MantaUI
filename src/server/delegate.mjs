@@ -10186,6 +10186,7 @@ export function createDelegateEngine(baseDeps) {
   const deps = { ...baseDeps, liveness, jobViews, livenessLog: baseDeps.livenessLog ?? null, lifecycleGet: (sid) => lifecycle.get(sid), onSubagentClaim: noteClaim };
   // read at every use, not copied: workers can be turned on while the server runs (workers.mjs)
   Object.defineProperty(deps, "remote", { enumerable: true, get: () => baseDeps.remote });
+  Object.defineProperty(deps, "local", { enumerable: true, get: () => baseDeps.local });
   // Every running job is known to the index before the first event can arrive for it. (The events that decide from the index wait for this.)
   const liveReady = Promise.resolve()
     .then(async () => liveness.syncRoots((await (deps.load ?? loadJobs)()) ?? []))
