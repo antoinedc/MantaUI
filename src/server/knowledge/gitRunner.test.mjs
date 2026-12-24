@@ -76,6 +76,16 @@ test("the store works end to end over the real simple-git runner", async (t) => 
   assert.equal((await store.revert("0000000")).reason, "unknown-commit");
 });
 
+test("the real runner throws on a non-zero exit even when git writes nothing to stderr", async (t) => {
+  if (!(await available())) return t.skip("simple-git is not installed in this checkout");
+  const repo = await makeRepo();
+  writeFileSync(join(repo, "f.txt"), "y\n");
+  const g = createGitRunner({ defaultCwd: repo });
+  await g.run(["add", "f.txt"]);
+  await assert.rejects(g.run(["diff", "--cached", "--quiet"]));
+  await assert.rejects(g.run(["rev-parse", "--verify", "--quiet", "refs/heads/nope"]));
+});
+
 // Agent-isolation FR-009: nothing planted in a repository (hook, fsmonitor program, textconv driver) runs as the owner.
 test("the real runner runs none of the programs planted in a repository", async (t) => {
   if (!(await available())) return t.skip("simple-git is not installed in this checkout");
