@@ -1,20 +1,20 @@
-// The engine of a worker on this box: the OpenCode that already runs here, which also serves the chats (M3-N). `createEngine`'s
-// interface over it. It never starts, stops or signals that engine, makes or deletes no session, and ends nothing it didn't list
-// for its own task.
+// A worker attached to an OpenCode that already runs as a service beside it, and that others use too: `createEngine`'s interface over
+// it. It never starts, stops or signals that engine, makes or deletes no session, and ends nothing it didn't list for its own task.
+// This says nothing of where Manta is: that, and where a task's code comes from, is the daemon's business.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { OPENCODE_PLIST_LABEL, readOpencodeMainPid, readOpencodePassword } from "../server/upgradeV2Service.mjs";
 import { createEngine } from "./engine.mjs";
 
-const URL_HERE = "http://127.0.0.1:4096"; // the server's own address for it
+const SERVICE_URL = "http://127.0.0.1:4096"; // where Manta's OpenCode service listens
 /** A call may wait out a frozen engine: a slow answer is not a dead engine, and ends nothing. */
 const CALL_MS = 120_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const supervisorHere = (platform = process.platform) => (platform === "linux" ? "systemd" : platform === "darwin" ? "launchd" : null);
 
-/** The address, password and process of the box's engine, or null while there is none. */
-export async function findBoxEngine({ url = URL_HERE, supervisor = supervisorHere(), readPid = readOpencodeMainPid, password = readOpencodePassword } = {}) {
+/** The address, password and process of the running engine, or null while there is none. */
+export async function findServiceEngine({ url = SERVICE_URL, supervisor = supervisorHere(), readPid = readOpencodeMainPid, password = readOpencodePassword } = {}) {
   if (!supervisor) throw new Error(`no service manager on this system runs OpenCode (${OPENCODE_PLIST_LABEL}): a worker can't attach here`);
   const pid = await readPid({ supervisor });
   return pid ? { url, pid, password: await password() } : null;
@@ -36,7 +36,7 @@ const exists = (pid) => {
   }
 };
 
-export function createAttachedEngine({ env = process.env, find = findBoxEngine, version = versionOf, startTimeoutMs = 60_000, pageSize, log = () => {} }) {
+export function createAttachedEngine({ env = process.env, find = findServiceEngine, version = versionOf, startTimeoutMs = 60_000, pageSize, log = () => {} }) {
   const base = createEngine({ env, pageSize, callTimeoutMs: CALL_MS, log });
   let pid = null;
 
@@ -62,7 +62,7 @@ export function createAttachedEngine({ env = process.env, find = findBoxEngine, 
         why = e.message;
       }
     }
-    throw new Error(`the box's OpenCode did not answer in ${startTimeoutMs} ms: ${why}`);
+    throw new Error(`the running OpenCode did not answer in ${startTimeoutMs} ms: ${why}`);
   }
 
   /** The engine an earlier daemon used, if it is still that process. */
@@ -92,7 +92,7 @@ export function createAttachedEngine({ env = process.env, find = findBoxEngine, 
     alive,
     stop: () => {},
     createSession,
-    // a command of this box that outlived its engine may be anyone's: it is left to run
+    // a command that outlived an engine we don't own may be anyone's: it is left to run
     reapOrphans: async () => 0,
   };
 }

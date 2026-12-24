@@ -1,4 +1,4 @@
-// The code of a task on this box is already where it belongs: the worktree the server made for it. This reads it and changes
+// A worker on the same server as Manta finds a task's code where it belongs: the worktree Manta made for it. This reads it and changes
 // nothing (`createGit`'s interface).
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -11,7 +11,7 @@ export function createFolderGit() {
   return {
     async checkout({ workdir }) {
       const { localPath: path, branch, baseSha } = workdir;
-      if (!path) throw new Error("this worker takes only a folder of this box");
+      if (!path) throw new Error("this worker takes only a folder of its own server");
       const on = await git(path, "rev-parse", "--abbrev-ref", "HEAD");
       if (branch && on !== branch) throw new Error(`${path} is on ${on}, not on the task's branch ${branch}`);
       return { path, baseSha };

@@ -159,7 +159,7 @@ export async function startTestServer({ remote }) {
     },
     accept: { min: "0.0.0", max: "99.0.0" },
     desired: { build: "1.5.0", sha256: "0".repeat(64), url: "https://example.invalid/worker" },
-    kinds: ["freestyle-task", "byo"],
+    kinds: ["freestyle-task", "byo", "local"],
     setTimer,
     clearTimer: (k) => clearTimeout(timers.get(k)),
     log: (level, msg) => level === "error" && errors.push(msg),

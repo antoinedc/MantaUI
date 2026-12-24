@@ -216,7 +216,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     C.disconnected(conn);
   }
 
-  function submit(jobId, text, { limits = {}, setup, attachments, ruleset = [{ action: "*", resource: "*", effect: "allow" }] } = {}) {
+  function submit(jobId, text, { limits = {}, setup, attachments, workdir, ruleset = [{ action: "*", resource: "*", effect: "allow" }] } = {}) {
     C.submit({
       jobId,
       attempt: 1,
@@ -224,7 +224,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
         kind: "job",
         convId: `conv-${jobId}`,
         projectId: "p",
-        workdir: { source: "bundle", branch: `task/${jobId}`, baseSha: repos.baseSha, ...(setup ? { setup } : {}) },
+        workdir: workdir ?? { source: "bundle", branch: `task/${jobId}`, baseSha: repos.baseSha, ...(setup ? { setup } : {}) },
         session: { id: `ses_${jobId.padEnd(26, "0")}`, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, ruleset, title: jobId, prompt: { messageId: `msg_first_${jobId}`, text, ...(attachments ? { attachments } : {}) } },
         limits: { ceilingMs: 4 * 3_600_000, stallMs: 900_000, ...limits },
         credMode: "local",

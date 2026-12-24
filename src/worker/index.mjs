@@ -9,8 +9,10 @@
 //   The runner owns a dead engine: it notices and decides, and calls `startEngine()` where it would call `engine.start()`.
 //   `conversationOf` announces a subagent's session (`core.child`) if it isn't yet, and answers its conversation id, or null.
 //
-// A worker of kind `local` runs on the box itself: its engine is the box's running OpenCode (`createAttached`) and its code the task's
-// own worktree (folderGit.mjs). It listens on no port, and once refused it exits.
+// Two facts about where a worker runs, each with its own consequences; a worker of kind `local` has both:
+//   attached   its engine already runs and is somebody else's (`createAttached`): never started or stopped, no pack written into its home.
+//   colocated  it is on the same server as Manta: the task's code is the folder already there (folderGit.mjs), no loopback listener (the
+//              port is Manta's and the add-ons talk to it), and once refused it exits, for Manta to start again.
 //
 // Profile folder `~/.manta-worker/<profile>/` (0700): enroll.json (dropped by the provider), credential.json (0600, the only place
 // the credential is), attachments/, journal-<workerId>/, engine.json, engine.log, state.json (what `status` prints).
@@ -161,7 +163,8 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     }
     const ulid = () => ids();
     state.worker = { id: workerId, kind: cred.kind };
-    const local = cred.kind === "local";
+    const attached = cred.kind === "local"; // its engine already runs
+    const colocated = cred.kind === "local"; // on the same server as Manta
 
     const journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
     await journal.load();
@@ -172,7 +175,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const isReady = new Promise((resolve) => (ready = resolve));
     const checkpoints = (kind) => Object.entries(journal.state()).filter(([k]) => k.startsWith(`${kind}:`)).map(([k, v]) => [k.slice(kind.length + 1), v]);
     const api = createApi({ url: () => cred.url, credential: () => cred.credential });
-    const git = local ? createFolderGit() : createGit({ repo: env.MANTA_WORKER_CLONE ?? join(home, "manta-work", "repo"), api, tmp: file("tmp"), log: say });
+    const git = colocated ? createFolderGit() : createGit({ repo: env.MANTA_WORKER_CLONE ?? join(home, "manta-work", "repo"), api, tmp: file("tmp"), log: say });
     const { fetchAttachment, sendLog } = createAttachments({ api, dir: file("attachments") });
 
     const toolServer = () => createLoopback({
@@ -197,14 +200,16 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
         return git.fetchCopy({ jobId, attempt, branch });
       },
     });
-    // on the box the add-ons already talk to the server, whose port this would be
-    if (local) engine = createAttached({ env: { ...env, HOME: home }, log: (m) => say("warn", m) });
-    else {
+    let address = null;
+    if (!colocated) {
       loopback = toolServer();
-      const address = await loopback.listen(loopbackPort);
+      address = await loopback.listen(loopbackPort);
       if (stopping.signal.aborted) return loopback.close();
-
-      const engineEnv = { ...env, HOME: home, MANTA_SERVER_URL: address };
+    }
+    // (an engine that already runs has its own environment)
+    if (attached) engine = createAttached({ env: { ...env, HOME: home }, log: (m) => say("warn", m) });
+    else {
+      const engineEnv = { ...env, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
       delete engineEnv.MANTA_BOX_TOKEN;
       // the daemon's own settings: a task that starts a daemon (this repository's tests do) must not get this machine's clone
       for (const name of Object.keys(engineEnv)) if (name.startsWith("MANTA_WORKER_")) delete engineEnv[name];
@@ -235,8 +240,8 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     if (stopping.signal.aborted) return;
 
     async function perform(action) {
-      // (never into a home of the box: a pack is for a machine)
-      if (!local && action.step === "prepare" && action.params?.pack?.length) {
+      // (never into the home of an engine that isn't this daemon's)
+      if (!attached && action.step === "prepare" && action.params?.pack?.length) {
         try {
           await installPack({
             files: action.params.pack,
@@ -318,8 +323,8 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
       say("warn", `the server refused this worker (${reason})`);
       link = null;
       if (reason !== "version") await unlink(file("credential.json")).catch((e) => e.code === "ENOENT" || Promise.reject(e));
-      // the server that runs this worker starts it again when it wants one
-      if (local) return void stop(1);
+      // Manta, on this server, starts it again when it wants one
+      if (colocated) return void stop(1);
       const next = await enrol();
       if (!next) return;
       // another worker's journal is its own: start over, as that worker (the service manager restarts the daemon)

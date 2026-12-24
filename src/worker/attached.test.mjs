@@ -10,7 +10,7 @@ let records = [];
 let hang = false;
 let server;
 let url;
-let service; // the process that stands for the box's OpenCode
+let service; // the process that stands for a running OpenCode
 
 before(async () => {
   server = createServer((req, res) => {
