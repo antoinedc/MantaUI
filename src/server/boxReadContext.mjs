@@ -44,7 +44,7 @@
 import { getDb, getDbOpenFailure, PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
 
-// Wall-clock budget of one contextSearch scan (runs in the db worker, off the event loop).
+// Wall-clock budget of one contextSearch scan or contextProjects read (both run in the db worker, off the event loop).
 export const CONTEXT_SEARCH_BUDGET_MS = 20_000;
 
 export const CONTEXT_LIMITS = Object.freeze({
@@ -402,7 +402,8 @@ export async function contextProjects({
       params.push(cur.t, cur.t, cur.i);
     }
     const sql = `SELECT ${SESSION_COLS} FROM session_v2 ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY time_updated DESC, id DESC LIMIT ?`;
-    const rows = db.prepare(sql).all(...params, CONTEXT_LIMITS.scanLimit);
+    // no index serves this order, so the whole table is read: in the db worker, never on the event loop
+    const rows = await runDbTask("allRows", { sql, params: [...params, CONTEXT_LIMITS.scanLimit], budgetMs: CONTEXT_SEARCH_BUDGET_MS });
 
     const result = { ...envelope("ok"), sessions: [], truncated: false, omittedCount: 0, nextCursor: null };
     let earlyBreak = false;
@@ -436,6 +437,7 @@ export async function contextProjects({
     }
     return result;
   } catch (e) {
+    if (e?.code === "no_db") return sourceUnavailable();
     return queryFailed(e);
   }
 }
