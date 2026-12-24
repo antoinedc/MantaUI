@@ -1575,3 +1575,59 @@ test("notes: the pass a request-bound launch sets off starts a held task as itse
   const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
   await bothIntact(w, delivery, reply, other.job.id);
 });
+
+// ---- a coordinator that is slow or doesn't answer ------------------------------------------------------------------------------
+
+test("a coordinator that doesn't answer: one pass waits for it, no further pass asks, and the box still starts what it can", async (t) => {
+  let asked = 0;
+  let silent = false;
+  const answers = [];
+  const { remote, extra } = machines(() => false);
+  remote.room = () => (silent ? new Promise((resolve) => (asked++, answers.push(resolve))) : Promise.resolve("no"));
+  remote.launch = async () => ({ accepted: false, why: "no answer" });
+  const { w, repo } = await trackedWorld(t, { extra });
+  const first = await startJob(untracked(repo), w.deps);
+  assert.equal(first.queued, true);
+  silent = true;
+  const waiting = startQueued(w.deps);
+  await until(() => asked === 1);
+  let second = null;
+  void startQueued(w.deps).then((n) => (second = n));
+  await until(() => second === 0);
+  assert.equal(asked, 1, "the second pass did not queue up behind the first one's question");
+  w.jobs.find((j) => j.status === "running").status = "done";
+  assert.equal(await startQueued(w.deps), 1);
+  assert.equal(w.job(first.job.id).status, "running");
+  assert.equal(w.job(first.job.id).place, undefined, "on the box");
+  answers[0]("no");
+  await waiting;
+});
+
+for (const phase of ["whether there is a machine", "the machine itself"]) {
+  test(`a request-bound task stopped while the box asks for ${phase}: the launch answers, and no machine stays`, async (t) => {
+    let answer;
+    const removed = [];
+    const stopped = [];
+    const { remote, extra } = machines(() => true);
+    const ask = (value) => new Promise((resolve) => (answer = () => resolve(value)));
+    if (phase === "the machine itself") remote.launch = (job) => ask({ accepted: true, sessionId: job.childSessionID });
+    else remote.room = () => ask("yes");
+    remote.stop = async (job) => stopped.push(job.status);
+    remote.remove = async (job) => removed.push(job.status);
+    const { w, store, delivery, body, launch } = await trackedWorld(t, { extra });
+    const pending = delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+    await until(() => answer);
+    const { id } = w.jobs.at(-1);
+    assert.equal((await stopJob(id, w.deps)).ok, true);
+    answer();
+    const reply = await pending;
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(reply.launchState, "never_started");
+    assert.ok(["never_started", "terminal"].includes(store.resolvePending(reply.operationId).status));
+    assert.deepEqual(await delivery.dispatch({ tool: "agent_handoff", input: body, launch }), reply, "a replay starts nothing");
+    assert.equal(w.jobs.some((j) => j.status === "running" && j.id === id || j.status === "queued"), false);
+    // a run that was made is given up as a running one's (`remove` on "running" abandons it and deletes its machine)
+    assert.deepEqual([stopped, removed], [[], phase === "the machine itself" ? ["running"] : []]);
+    assert.equal(w.calls.send.length, 0, "nothing was started on the box either");
+  });
+}

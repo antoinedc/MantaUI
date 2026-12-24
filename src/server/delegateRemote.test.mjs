@@ -770,7 +770,8 @@ test("stopped while asking for a machine: whatever the ask made is stopped, also
   await w.engine.stopJob(w.jobs[0].id);
   release();
   assert.equal((await first).ok, false);
-  assert.equal(w.remote.named("stop").length, 1);
+  // given up, not only stopped: a stopped run keeps its machine
+  assert.equal(w.remote.named("remove").length, 1);
   assert.equal(w.jobs[0].status, "stopped");
   assert.equal(w.calls.abort.length, 0);
 
