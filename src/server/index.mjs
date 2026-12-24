@@ -4452,7 +4452,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     folderExists: existsSync,
     chatTurn: (sid, send) => chatSupervisor.tell(sid, send),
     userStopped: (sid) => chatSupervisor.userStopped(sid),
-    send: (prompt) => oc.sendPrompt(prompt),
+    send: (prompt) => handoffEngine.admitPrompt(prompt), // through the handoff admission seam, like every writer
   });
   startPoller(() => killedCommandNotices.check(), { intervalMs: 60_000, label: "killed-commands", immediate: false, skip: backoffWhileOcQueued("killed-commands") });
 }
