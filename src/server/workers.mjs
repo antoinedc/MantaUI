@@ -1,7 +1,7 @@
 // Tasks on Freestyle machines, as the server sees them (docs/proposals/v3-briefs/M1-F-split.md): starts the coordinator's process,
 // passes `/worker/v1` through to it, and joins the job engine (`remote`), the session host and the server's own readers to it. Off (no
-// `workers.json` saying `enabled: true`, no task on a machine): nothing starts, no timer runs, no file is written.
-import { unwatchFile, watchFile } from "node:fs";
+// `workers.json` saying `enabled: true` and no saved key, no task on a machine): nothing starts, no timer runs, no file is written.
+import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -12,7 +12,7 @@ import { FILE_HEADER, SESSIONS_HEADER } from "../coordinator/link/common.mjs";
 import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createLocalWorker } from "./localWorker.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
-import { createWorkerSettings } from "../coordinator/runs/settings.mjs";
+import { createWorkerSettings, OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
@@ -85,10 +85,12 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
  * deps, all read at call time: oc (opencode.mjs), engine() (the delegate engine), records() (the job records), git(args, opts),
  * copiesDir, registry() (the knowledge registry, opened), seats() (the seat assigner), onAccounts(listener) → unsubscribe,
  * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
- * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID).
+ * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID), onAccountRefused(why) (the Freestyle account said no).
  */
-export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
-  const read = createWorkerSettings({ file: settingsFile, log });
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, onAccountRefused = () => {}, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+  // Manta's own copy of the key (`ownFreestyleKey.mjs`), and beside it the one in use
+  const keyCopy = join(serverOnlyRoot(), "freestyle-key");
+  const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
   const enabled = () => read()?.enabled === true;
   // tasks already on a machine finish, also when workers were turned off before this start
   const busyAtBoot = async () => ((await records()) ?? []).some((j) => j.status === "running" && (offBox(j) || j.launchState === "placing"));
@@ -184,8 +186,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     withMachines = !!address;
     const url = address || api;
     const s = read();
-    // without a path written by hand: Manta's own copy of the key, and beside it the one in use
-    const keys = s?.keyFile ? { keyFile: s.keyFile } : { keyFile: join(serverOnlyRoot(), "freestyle-key"), usedKeyFile: join(serverOnlyRoot(), "freestyle-key.used") };
+    // without a path written by hand: the copy
+    const keys = s?.keyFile ? { keyFile: s.keyFile } : { keyFile: keyCopy, usedKeyFile: `${keyCopy}.used` };
     sentSettings = JSON.stringify(limits(s));
     const sessions = createSessionHost({ engine: () => link?.engine() ?? null, onEvent: liveEvent, onResync });
     host = {
@@ -251,6 +253,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       // both: each reads its own part of what the link sends only once
       connected: (at) => Promise.all([jobs.handlers.connected(at), sessions.connected(at)]),
       run: ({ key, status }) => local?.ran(key, status),
+      account: ({ why }) => onAccountRefused(why),
     });
     oc.setSessionHost(host);
     return link;
@@ -342,6 +345,9 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const fromMachine = (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req);
 
   return {
+    keyCopy,
+    /** The machines' settings in force: `workers.json`, or what a saved key turns on. */
+    settings: read,
     /** The engine's `deps.remote`: nothing while workers are off and nothing was started. Read at every use. */
     remote: () => (withMachines || wantedAtBoot || enabled() ? remote : undefined),
     /** The engine's `deps.local`: the worker beside this server. */

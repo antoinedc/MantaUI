@@ -8,8 +8,11 @@ export function recipeOf(settings, projectId) {
   return Object.hasOwn(settings?.projects ?? {}, projectId) ? settings.projects[projectId] : null;
 }
 
-/** → a reader: the file's content as of now, or null. */
-export function createWorkerSettings({ file, log = console.warn }) {
+/** What a saved key turns on without a `workers.json` (`src/server/ownFreestyleKey.mjs`). */
+export const OWN_ACCOUNT = Object.freeze({ enabled: true, projects: "all", agents: "all", maxMachines: 5, dailyUsd: 5 });
+
+/** → a reader: the file's content as of now, or null. `absent()`: what there is without a file. */
+export function createWorkerSettings({ file, absent = () => null, log = console.warn }) {
   let stamp = null;
   let value = null;
   return () => {
@@ -22,6 +25,10 @@ export function createWorkerSettings({ file, log = console.warn }) {
     } catch (e) {
       value = null;
       if (e.code !== "ENOENT") log(`[workers] ${file} can't be read, so machines are off: ${e.message}`);
+      else {
+        stamp = null;
+        return absent();
+      }
     }
     stamp = next;
     return value;

@@ -59,6 +59,10 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
+import { isPrivateServerUrl } from "../shared/transport.mjs";
+import { checkKey } from "../coordinator/machines/freestyle.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -833,6 +837,12 @@ const opencodeService = createOpencodeService();
 const boxAuth = await ensureAuth();
 const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
 const bootConfig = await local.configGet();
+// The address a task's machine calls back, "" without one: a private one (Tailscale) can't be reached from there, and on macOS the
+// installer sets up no public one.
+function machineAddress() {
+  const url = publicBaseUrl();
+  return process.platform === "darwin" || isPrivateServerUrl(url) ? "" : url;
+}
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -847,13 +857,14 @@ const workers = await createWorkers({
     const offRefresh = accountsService.onRefreshOutcome(() => listener());
     return () => (off(), offRefresh());
   },
-  publicUrl: () => publicBaseUrl(),
+  publicUrl: machineAddress,
   boxId: () => boxAuth.box_id,
   api: `http://127.0.0.1:${Number(process.env.MANTA_MOBILE_PORT ?? 8787)}`,
   releaseRoot: PROJECT_ROOT,
   onEvent: (raw) => onOpencodeEvent(raw),
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
+  onAccountRefused: (why) => void ownFreestyleKey.refused(why),
 });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
@@ -3165,6 +3176,30 @@ startFolderNotice(
     },
   }),
 );
+// The user's own Freestyle key (ownFreestyleKey.mjs): the secret `MANTA_FREESTYLE_KEY` turns task machines on, and Manta says in its
+// own chat what became of it. No key: no file and no timer.
+const WORKERS_FILE = statePath("workers.json");
+const ownFreestyleKey = createOwnFreestyleKey({
+  loadSecrets: loadSecretsStrict,
+  keyFile: workers.keyCopy,
+  stateFile: statePath("freestyle-notices.json"),
+  machinesFile: statePath("coordinator-machines.json"),
+  settings: workers.settings,
+  publicUrl: machineAddress,
+  checkKey,
+  records: () => loadDelegateJobsShared(),
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  post: async (text, id) => {
+    const sid = (await agentsEngine.leadConversation())?.sessionId;
+    if (!sid) return false;
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Freestyle", metadata: { source: "freestyle" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+    return true;
+  },
+});
+// at start and at every change of a secret; a message that can't be posted yet waits for the module's own next pass
+void ownFreestyleKey.sync();
+bus.subscribe((evt) => evt?.kind === "secrets.updated" && void ownFreestyleKey.sync());
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,

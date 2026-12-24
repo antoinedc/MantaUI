@@ -12,7 +12,7 @@ const PAUSE_MS = { refused: 3_600_000, full: 600_000 };
 /** What names a key in the state file and in the names of the files put aside. */
 export const keyHash = (key) => createHash("sha256").update(key).digest("hex").slice(0, 8);
 
-export function createAccount({ keyFile, usedFile, state, refusal, listWith, idle, changed = () => {}, now = Date.now, log = () => {} }) {
+export function createAccount({ keyFile, usedFile, state, refusal, listWith, idle, changed = () => {}, onRefused = () => {}, now = Date.now, log = () => {} }) {
   const own = Boolean(usedFile);
   let held = null; // the key in use, with `usedFile`
   let waiting = false; // another account's key is there, and a machine of the old one is still running
@@ -123,6 +123,7 @@ export function createAccount({ keyFile, usedFile, state, refusal, listWith, idl
       const key = own ? held : keyFile && read(keyFile);
       pause = { why, until: now() + PAUSE_MS[why], hash: key ? keyHash(key) : null };
       log("warn", `the account takes no task for ${PAUSE_MS[why] / 60_000} minutes: ${why}`);
+      onRefused(why);
     },
     /** What a machine's record is stamped with, for a key file written by hand. */
     stamp() {

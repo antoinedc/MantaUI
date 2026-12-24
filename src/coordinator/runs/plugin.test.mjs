@@ -422,6 +422,8 @@ for (const [kind, answer, blocked] of [["refused", { status: 401 }, "refused"], 
     assert.deepEqual(s.abandoned, ["j1:1"]);
     assert.equal(box.vms().length, 0);
     assert.equal((await box.link.capacity()).blocked, blocked);
+    // what the server is told, for Manta's message
+    assert.deepEqual(box.events.filter((e) => e.type === "account").map((e) => e.why), blocked ? [blocked] : []);
     box.control({});
     assert.equal((await s.launch("j2")).accepted, !blocked);
     assert.equal(await s.remote.free(), !blocked);
@@ -436,6 +438,7 @@ for (const [kind, answer, blocked] of [["refused", { status: 401 }, "refused"], 
     await until(() => box.logs.some((l) => /its snapshot is not built/.test(l)));
     assert.equal(box.account().vms.length, 0);
     assert.equal((await box.link.capacity()).blocked, blocked);
+    assert.deepEqual(box.events.filter((e) => e.type === "account").map((e) => e.why), blocked ? [blocked] : []);
   });
 }
 
