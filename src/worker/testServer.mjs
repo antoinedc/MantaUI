@@ -31,6 +31,7 @@ export function serveGit(remote) {
   const served = {
     baseRequests: [],
     latestRequests: [],
+    latestRuns: [], // `job:attempt` of each
     refsHeader: null, // what `latest` says instead of the branches' positions; "" = no header
     branchDiffers: false, // what `latest` says of the asked branch
     uploads: [],
@@ -43,6 +44,7 @@ export function serveGit(remote) {
         const have = (url.searchParams.get("have") ?? "").split(",").filter(Boolean);
         const asked = url.searchParams.get("branch");
         served[latest ? "latestRequests" : "baseRequests"].push({ have, ...(asked === null ? {} : { asked }) });
+        if (latest) served.latestRuns.push(url.pathname.split("/").slice(4, 6).join(":"));
         const known = have.filter((sha) => {
           try {
             git(remote.dir, "cat-file", "-e", `${sha}^{commit}`);

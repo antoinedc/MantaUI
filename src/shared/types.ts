@@ -4541,6 +4541,8 @@ export interface TaskQuestion {
   settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "tell" | "tracker"; why: string; at: number }; // when state is "settled"
   delivering: { messageID: string; at: number } | null; // claim of an answer in flight
   error: string | null; // the last refusal, shown under the card
+  /** On a merge question (capability `merge-result-1`): what changes for the user, as the run that left the commit put it, and its item. */
+  result?: { text: string; itemId: string; number: number };
   /** The key `needs:context` reads this question's context text with (W5b; added to the Needs-you read). Absent on an older box. */
   contextKey?: string;
   /** What answering would do, under the settings as they are now (capability `question-act-1`). Absent on an older box: a spoken answer then needs a tap. */

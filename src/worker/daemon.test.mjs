@@ -302,6 +302,24 @@ test("git_fetch is answered on the machine with a local copy", async (t) => {
   assert.equal(server.toolCalls.length, 0);
 });
 
+test("git_fetch in a follow-up round asks for that round, not the ended one", async (t) => {
+  const { server, machine, result } = await world(t);
+  const m = machine();
+  const worker = m.start({
+    script: async ({ action }) => {
+      const res = await fetch(`${worker.loopback()}/api/agent/fetch`, { method: "POST", body: JSON.stringify({ sessionID: action.params.session.id }) });
+      assert.equal((await res.json()).ok, true);
+    },
+  });
+  writeEnroll(m.dir, server);
+  await until("the link", () => server.online());
+  server.submit();
+  assert.equal((await result()).outcome, "done");
+  server.submit({ attempt: 2 });
+  assert.equal((await result("job-1:2")).outcome, "done");
+  assert.deepEqual(server.served.latestRuns, ["job-1:1", "job-1:2"]);
+});
+
 test("the pack is in the agent's home before the task is prepared; a pack path that isn't allowed fails the preparation", async (t) => {
   const { server, machine, result } = await world(t);
   const m = machine();

@@ -69,7 +69,9 @@ const VAPID_SUBJECT = "mailto:app@mantaui.com";
 
 async function loadApnsTokens(path = APNS_TOKENS_PATH) {
   const arr = readJsonSync(path, []);
-  return Array.isArray(arr) ? arr : [];
+  // An entry from before tokens were stored in lower case must still match a prune; its two spellings are one phone.
+  const byToken = new Map((Array.isArray(arr) ? arr : []).filter((t) => typeof t?.token === "string").map((t) => [t.token.toLowerCase(), t]));
+  return [...byToken].map(([token, t]) => ({ ...t, token }));
 }
 
 /**

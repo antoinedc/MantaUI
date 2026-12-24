@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   _resetLostRuns,
+  buildJobPrompt,
   countsTowardCap,
   createDelegateEngine,
   loadJobs,
@@ -1207,4 +1208,68 @@ test("a follow-up round doesn't carry the first round's brief", async () => {
   const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.job(res.job.id).plainBrief, undefined);
+});
+
+// The `Result:` line (spec 2026-12-23-iphone-app.md C1) is taken at run end, redacted, and handed to the run table with the record.
+async function endedRecord(w, run) {
+  const ends = [];
+  w.deps.afterJobEnded = async (job) => void ends.push(job);
+  w.engine = w.newEngine();
+  await run();
+  await settled(() => ends.length > 0);
+  return ends[0];
+}
+
+test("Result line: a task on a machine stores the last one, redacted before it is cut", async () => {
+  const w = world();
+  w.deps.redactText = async (text) => text.replaceAll("hunter2-hunter2", "[REDACTED]");
+  const job = await endedRecord(w, async () => {
+    const started = await start(w);
+    await report(w, started, { resultText: `Result: old\nResult: hunter2-hunter2 ${"y".repeat(400)}\nBye.` });
+  });
+  assert.equal(job.resultLine, `[REDACTED] ${"y".repeat(400)}`.slice(0, 300));
+});
+
+test("Result line: none written, or no secret scanner to run it through, stores none", async () => {
+  for (const [redactText, resultText] of [[async (t) => t, "I fixed it."], [async () => null, "Result: visible"], [undefined, "Result: visible"]]) {
+    const w = world();
+    w.deps.redactText = redactText;
+    const job = await endedRecord(w, async () => report(w, await start(w), { resultText }));
+    assert.equal(job.status, "done");
+    assert.equal(job.resultLine, undefined);
+  }
+});
+
+test("Result line: a secret scan that never answers leaves the line out and the task still ends", async () => {
+  const w = world();
+  w.deps.readLimitMs = 50;
+  w.deps.redactText = () => new Promise(() => {});
+  const job = await endedRecord(w, async () => report(w, await start(w), { resultText: "Result: visible" }));
+  assert.equal(job.status, "done");
+  assert.equal(job.resultLine, undefined);
+});
+
+test("Result line: a task on the box stores its own final message's", async () => {
+  const w = world({ remote: undefined });
+  w.deps.remote = undefined;
+  w.deps.redactText = async (text) => text;
+  const job = await endedRecord(w, async () => {
+    const started = await start(w);
+    w.timelines.set(started.childSessionID, [{ type: "user", id: "msg_1" }]); // (its opening prompt arrived)
+    w.say(started.childSessionID, "Done.\nResult: You can now export a report.");
+    w.finish(started.childSessionID, "succeeded");
+    await settleV2Job(started, w.deps);
+  });
+  assert.equal(job.resultLine, "You can now export a report.");
+});
+
+test("a task's prompt asks for the Result line; a read-only one is not asked", () => {
+  const ask = /a line of its own starting `Result: `/;
+  assert.match(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), ask);
+  assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null, machine: true }), ask);
+  assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null }), ask);
+  assert.doesNotMatch(buildJobPrompt({ prompt: "p", worktree: null, branch: null, readOnly: true }), ask);
+  // the words the user can't use are named; a task with no repository hears nothing about git
+  assert.match(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), /no branches, commits, file or test names/);
+  assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null }), /no file or test names/);
 });
