@@ -111,13 +111,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     req.end();
   }
 
+  const checked = new Map(); // the files of earlier packs
   /** `packSources`: { home, agent, seat } — scanned here, where the secrets are; the files go along with the run. */
   async function submit({ jobId, attempt, params, login, packSources }) {
     const blobs = {};
     let pack;
     if (packSources) {
       const collect = { tx: (fn) => fn(), putBlob: (sha, data) => (blobs[sha] = data.toString("base64")) };
-      ({ pack } = await buildPack({ ...packSources, store: collect, scanner, log }));
+      ({ pack } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
     }
     return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login });
   }
