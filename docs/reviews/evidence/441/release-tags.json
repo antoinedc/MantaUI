@@ -1,0 +1,44 @@
+{
+  "name": "release tags",
+  "target": "tag",
+  "enforcement": "active",
+  "bypass_actors": [
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "always"
+    }
+  ],
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/tags/server-v*",
+        "refs/tags/server-v*/**/*",
+        "refs/tags/mac-v*",
+        "refs/tags/mac-v*/**/*",
+        "refs/tags/win-v*",
+        "refs/tags/win-v*/**/*",
+        "refs/tags/win-staging-v*",
+        "refs/tags/win-staging-v*/**/*",
+        "refs/tags/web-v*",
+        "refs/tags/web-v*/**/*",
+        "refs/tags/gateway-v*",
+        "refs/tags/gateway-v*/**/*",
+        "refs/tags/rule-probe-v*",
+        "refs/tags/rule-probe-v*/**/*"
+      ],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "creation"
+    },
+    {
+      "type": "update"
+    },
+    {
+      "type": "deletion"
+    }
+  ]
+}
