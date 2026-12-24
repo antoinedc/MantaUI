@@ -543,6 +543,20 @@ describe("finishing", () => {
     expect(engine.reaped).toEqual([]);
   });
 
+  it("names the commits left on another branch, and delivers the task's own", async () => {
+    await running("left");
+    const path = join(root, "work", "left.1");
+    const step = (...args) => execFileSync("git", ["-C", path, ...args]);
+    step("commit", "-q", "--allow-empty", "-m", "report");
+    step("checkout", "-q", "-b", "scratch", "HEAD~1"); // at the base: nothing of HEAD's is left to send
+    engine.emit({ kind: "toolEnded", sessionId: SID("left"), callId: "c1", raw: null }); // own commit, then away, in one step
+    await stack.until(() => git.deliveries.length === 1, 10_000, "the step's delivery");
+    step("commit", "-q", "--allow-empty", "-m", "elsewhere");
+    engine.reply(SID("left"), "done");
+    const r = await stack.result("left", 10_000);
+    expect(r.git).toMatchObject({ delivered: true, commits: 1, uncommitted: { count: 1, paths: ["1 commit on branch scratch"] } });
+  });
+
   it("says nothing was left where no folder was made", async () => {
     git.checkout = async () => {
       throw new Error("no such commit");

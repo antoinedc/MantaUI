@@ -3,6 +3,7 @@
 //
 //   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha }
 //   deliver({ jobId, attempt, path, branch, baseSha }) → { headSha, commits, delivered }     delivered:false = the upload failed
+//   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
 //   fetchCopy({ jobId, attempt, branch? }) → { ok: true, copyPath, updated, note? }          what `git_fetch` gives the agent: `HTTP.latest`
 //
 // A branch that was rewritten is reported (an error with code "rewritten"), never forced.
@@ -90,6 +91,9 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     }
   }
 
+  const lines = async (dir, args) => (await git(dir, args)).split("\n").filter(Boolean);
+  const detached = async (dir) => !(await git(dir, ["branch", "--show-current"]));
+
   async function checkout({ jobId, attempt, workdir, signal }) {
     const { source, branch, baseSha } = workdir;
     if (source !== "bundle") throw failure("unsupported", `this worker only takes code as a bundle, not from "${source}"`);
@@ -110,6 +114,9 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
     }
     const tip = await revParse(repo, `refs/heads/${branch}`);
+    // switching away from a detached HEAD an earlier round left would drop its commits out of sight: they get a branch
+    const loose = tip && (await detached(repo)) ? await revParse(repo, "HEAD") : null;
+    if (loose) await git(repo, ["branch", "-f", `manta-left-${loose.slice(0, 10)}`, loose]);
     if (!tip) await git(repo, ["checkout", "-q", "-b", branch, baseSha], { signal });
     else if (await isAncestor(repo, baseSha, tip)) await git(repo, ["checkout", "-q", branch], { signal }); // done before: keep what was made since
     else if (await isAncestor(repo, tip, baseSha)) {
@@ -120,7 +127,10 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   }
 
   async function deliver({ jobId, attempt, path, branch, baseSha }) {
-    const headSha = await git(path, ["rev-parse", "HEAD"]);
+    // the task's own branch, whatever the agent has checked out
+    const own = `refs/heads/${branch}`;
+    const headSha = await revParse(path, own);
+    if (!headSha) throw failure("no_branch", `the task's branch ${branch} no longer exists; nothing was sent`);
     const mark = `refs/manta/delivered/${createHash("sha256").update(jobId).digest("hex").slice(0, 16)}-${attempt}`;
     const sent = await revParse(path, mark);
     if (!(await isAncestor(path, baseSha, headSha)) || (sent && !(await isAncestor(path, sent, headSha)))) {
@@ -131,7 +141,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     const done = { headSha, commits, delivered: true };
     if (headSha === (sent ?? baseSha)) return done;
     return scratch("work", async (file) => {
-      await git(path, ["bundle", "create", file, `${baseSha}..HEAD`]);
+      await git(path, ["bundle", "create", file, `${baseSha}..${own}`]);
       let res;
       try {
         res = await api(runPath(HTTP.work, { jobId, attempt }), {
@@ -152,6 +162,25 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       await git(path, ["update-ref", mark, headSha]);
       return done;
     });
+  }
+
+  /** Per other local branch (and a detached HEAD): how many of its commits are in neither the task's branch nor anything fetched. */
+  async function stranded({ path, branch, baseSha }) {
+    const own = `refs/heads/${branch}`;
+    const fetched = existsSync(copy) ? await lines(copy, ["for-each-ref", "--format=%(objectname)", "refs/heads"]) : [];
+    const have = [baseSha];
+    for (const rev of [own, ...fetched]) {
+      const sha = await revParse(path, rev); // null: the branch is gone, or the agent never took that commit in
+      if (sha) have.push(sha);
+    }
+    const places = (await lines(path, ["for-each-ref", "--format=%(refname)", "refs/heads"])).filter((ref) => ref !== own).map((ref) => [ref, `branch ${ref.slice("refs/heads/".length)}`, []]);
+    if (await detached(path)) places.push(["HEAD", "a detached HEAD", ["--branches"]]);
+    const found = [];
+    for (const [rev, name, also] of places) {
+      const n = Number(await git(path, ["rev-list", "--count", rev, "--not", ...have, "--remotes", ...also]));
+      if (n) found.push(`${n} commit${n === 1 ? "" : "s"} on ${name}`);
+    }
+    return found;
   }
 
   async function fetchCopy({ jobId, attempt, branch }) {
@@ -177,6 +206,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   return {
     checkout: (args) => serial(() => checkout(args)),
     deliver: (args) => serial(() => deliver(args)),
+    stranded: (args) => serial(() => stranded(args)),
     fetchCopy: (args) => serial(() => fetchCopy(args)),
   };
 }
