@@ -2681,7 +2681,8 @@ async function compactionCandidates() {
       if (db) {
         // Bounded: sessions with ledger activity in the last few days, served
         // from the incremental cache — never a full-history scan.
-        const rows = await fetchLedgerRows(db, Date.now() - COMPACT_COLD_START_WINDOW_MS);
+        // (tasks on machines are not this box's to compact)
+        const rows = await fetchLedgerRows(db, Date.now() - COMPACT_COLD_START_WINDOW_MS, { machines: false });
         const seen = new Set();
         for (const r of rows) {
           if (typeof r.sessionID !== "string" || !r.sessionID || seen.has(r.sessionID)) continue;

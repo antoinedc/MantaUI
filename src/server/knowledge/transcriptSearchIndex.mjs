@@ -101,6 +101,7 @@ import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { getDb, getDbOpenFailure, resolveDbPath, PART_SQL, MESSAGE_SQL, partExists } from "../opencodeDb.mjs";
 import { runOnHandle } from "../dbOffload.mjs";
+import { mapProjects, openStoreReader, storeFile } from "../../coordinator/store/readers.mjs";
 
 // Wall-clock budget of one sync batch's windowed source reads (db worker, off the event loop).
 const SYNC_READ_BUDGET_MS = 30_000;
@@ -530,8 +531,9 @@ export function createTranscriptSearchIndex(deps = {}) {
     cycle: { session: { ...SWEEP_START }, message: { ...SWEEP_START }, part: { ...SWEEP_START } },
     head: { session: null, message: null, part: null },
   });
-  function sweepPosition(db) {
-    const row = db.prepare("SELECT value FROM index_meta WHERE key = 'sweep'").get();
+  // `key`: each source (OpenCode's database, the coordinator's store) keeps its own positions.
+  function sweepPosition(db, key = "sweep") {
+    const row = db.prepare("SELECT value FROM index_meta WHERE key = ?").get(key);
     const out = freshSweep();
     if (row) {
       try {
@@ -601,13 +603,13 @@ export function createTranscriptSearchIndex(deps = {}) {
 
   // One stream's two reads: the head pass (rows after the head, oldest first) and the
   // newest-first cycle batch (below the cycle position, above the eviction floor).
-  async function readStream(src, name, pos, floor, batch) {
+  async function readStream(src, name, pos, floor, batch, budgetMs = SYNC_READ_BUDGET_MS) {
     const stream = STREAMS[name];
     const cycle = pos.cycle[name];
     const head = pos.head[name];
     const out = { head: [], cycle: [], cycleAtEnd: false };
     if (stream.windowed) {
-      const scan = (args) => runOnHandle(src, "windowedRows", { col: "p.time_created", limit: batch, windowMessages: 200, budgetMs: SYNC_READ_BUDGET_MS, ...args });
+      const scan = (args) => runOnHandle(src, "windowedRows", { col: "p.time_created", limit: batch, windowMessages: 200, budgetMs, ...args });
       if (head) out.head = (await scan({ sql: stream.headSql, params: [head.t, head.t, head.i], dir: "asc", from: Math.max(0, head.t) })).rows;
       // `atEnd`: the walk reached the floor — the cycle is complete. A scan that hit its
       // budget (neither complete nor full) just resumes from the last row next batch.
@@ -780,7 +782,31 @@ export function createTranscriptSearchIndex(deps = {}) {
     }
   }
 
-  function reconcileDeletions(src) {
+  /**
+   * Tasks on machines: the coordinator's store, its streams read from their own positions, each on a quarter of a read's budget (in all
+   * under half of what OpenCode's reads may take). null: no store. `failed`: there is one that can't be read; its positions stay and nothing is taken for deleted.
+   */
+  async function readMachines(engine, batch) {
+    const path = storeFile();
+    if (!path) return null;
+    let src;
+    try {
+      src = openStoreReader(path);
+      mapProjects(src, engine);
+      const sweep = sweepPosition(db, "sweep_store");
+      const floor = evictionFloor(db);
+      const read = {};
+      for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch, SYNC_READ_BUDGET_MS / 4);
+      return { src, sweep, read };
+    } catch (e) {
+      src?.close();
+      console.warn("[transcriptSearchIndex] tasks on machines can't be read:", e?.message ?? e);
+      return { failed: true };
+    }
+  }
+
+  // `unsure`: a source could not be read, so "not found" proves nothing.
+  function reconcileDeletions(src, machines, unsure) {
     let removed = 0;
     const verify = verifyPosition();
     const next = {};
@@ -789,7 +815,7 @@ export function createTranscriptSearchIndex(deps = {}) {
       .prepare("SELECT part_id, rowid AS rid FROM indexed_parts WHERE rowid > ? ORDER BY rowid ASC LIMIT ?")
       .all(verify.part, TRANSCRIPT_SEARCH_INDEX_LIMITS.deleteReconcileMax);
     for (const p of pRows) {
-      if (!partExists(src, p.part_id)) {
+      if (!unsure && !partExists(src, p.part_id) && !(machines && partExists(machines, p.part_id))) {
         deleteEvidence(db, p.part_id);
         db.prepare("DELETE FROM indexed_parts WHERE part_id = ?").run(p.part_id);
         removed++;
@@ -802,7 +828,7 @@ export function createTranscriptSearchIndex(deps = {}) {
       .prepare("SELECT id, rowid AS rid FROM indexed_sessions WHERE rowid > ? ORDER BY rowid ASC LIMIT ?")
       .all(verify.session, TRANSCRIPT_SEARCH_INDEX_LIMITS.sessionVerifyMax);
     for (const s of sRows) {
-      if (liveSession.get(s.id) == null) {
+      if (!unsure && liveSession.get(s.id) == null && !machines?.prepare("SELECT 1 FROM session_v2 WHERE id = ?").get(s.id)) {
         db.prepare("DELETE FROM indexed_sessions WHERE id = ?").run(s.id);
       }
     }
@@ -971,6 +997,7 @@ export function createTranscriptSearchIndex(deps = {}) {
       const indexDb = opened.db;
 
       const counts = zeroCounts();
+      let machines = null;
       try {
         const backfill = backfillEvidenceRows(indexDb);
         if (!backfill.done) {
@@ -991,31 +1018,40 @@ export function createTranscriptSearchIndex(deps = {}) {
         const floor = evictionFloor(indexDb);
         const read = {};
         for (const name of Object.keys(STREAMS)) read[name] = await readStream(src, name, sweep, floor, batch);
+        machines = await readMachines(src, batch);
         indexDb.exec("BEGIN IMMEDIATE");
-        const next = { v: 2, cycle: {}, head: {} };
-        for (const name of Object.keys(STREAMS)) {
-          const countsKey = name === "session" ? "sessions" : name === "message" ? "messages" : "parts";
-          const { head, cycle, cycleAtEnd } = read[name];
-          // Newest-first cycle rows first, then the head rows (older duplicates are hash-gated / idempotent).
-          const rows = [...cycle, ...head];
-          for (const row of rows) {
-            if (name === "session") upsertSession(row, excluded);
-            else if (name === "message") upsertMessage(row);
-            else {
-              if (_syncFault) _syncFault({ stream: name, row });
-              const r = upsertPart(row);
-              counts.parts.indexed += r.indexed ? 1 : 0;
-              counts.parts.unchanged += r.changed ? 0 : 1;
-              counts.parts.extractionOmitted += r.omitted;
-              counts.parts.byteTruncated += r.truncated ? 1 : 0;
+        // One source's rows into the index; → where its sweep goes on.
+        const apply = (sweep, read) => {
+          const next = { v: 2, cycle: {}, head: {} };
+          for (const name of Object.keys(STREAMS)) {
+            const countsKey = name === "session" ? "sessions" : name === "message" ? "messages" : "parts";
+            const { head, cycle, cycleAtEnd } = read[name];
+            // Newest-first cycle rows first, then the head rows (older duplicates are hash-gated / idempotent).
+            const rows = [...cycle, ...head];
+            for (const row of rows) {
+              if (name === "session") upsertSession(row, excluded);
+              else if (name === "message") upsertMessage(row);
+              else {
+                if (_syncFault) _syncFault({ stream: name, row });
+                const r = upsertPart(row);
+                counts.parts.indexed += r.indexed ? 1 : 0;
+                counts.parts.unchanged += r.changed ? 0 : 1;
+                counts.parts.extractionOmitted += r.omitted;
+                counts.parts.byteTruncated += r.truncated ? 1 : 0;
+              }
             }
+            counts[countsKey].scanned += rows.length;
+            if (name !== "part") counts[countsKey].upserted += rows.length;
+            next.cycle[name] = advanceOrCycle(sweep.cycle[name], cycle, cycleAtEnd);
+            next.head[name] = advanceHead(sweep, name, read[name]);
           }
-          counts[countsKey].scanned = rows.length;
-          if (name !== "part") counts[countsKey].upserted = rows.length;
-          next.cycle[name] = advanceOrCycle(sweep.cycle[name], cycle, cycleAtEnd);
-          next.head[name] = advanceHead(sweep, name, read[name]);
-        }
-        const rec = reconcileDeletions(src);
+          return next;
+        };
+        // the store first: a conversation both hold ends up as OpenCode has it
+        const nextStore = machines?.read ? apply(machines.sweep, machines.read) : null;
+        const next = apply(sweep, read);
+        if (nextStore) setMeta(indexDb, "sweep_store", JSON.stringify(nextStore));
+        const rec = reconcileDeletions(src, machines?.src, machines?.failed === true);
         counts.parts.removed = rec.removed;
         counts.verifiedParts = rec.verified;
         setMeta(indexDb, "sweep", JSON.stringify(next));
@@ -1042,6 +1078,8 @@ export function createTranscriptSearchIndex(deps = {}) {
         const status = classifyError(e);
         console.error(`[transcriptSearchIndex] sync batch failed (${status}, nothing committed):`, e?.message ?? e);
         return { ...base, status, detail: `sync batch failed: ${e?.message ?? e}`, coverage: uncovered(), scanned: zeroCounts(), sweep: null };
+      } finally {
+        machines?.src?.close();
       }
     },
 
