@@ -38,6 +38,10 @@ export async function verifyRequestCall(listMessages, tool, input, { replay = fa
   return { callerAgent: msg.info.agent ?? "", model: msg.info.providerID && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null, startedAt: part.state?.time?.start ?? null, turnMessageId: typeof msg.info.parentID === "string" && msg.info.parentID ? msg.info.parentID : null };
 }
 
+// A launch still waiting for an answer: no reply, or an unconfirmed one. The partial index holds exactly these, so the query repeats its condition word for word.
+const OPEN_LAUNCH = "json_extract(data,'$.reply') IS NULL OR json_extract(data,'$.reply.code')='START_UNKNOWN'";
+export const OPEN_LAUNCHES_SQL = `SELECT data FROM request_delivery WHERE kind=? AND (${OPEN_LAUNCH}) ORDER BY rowid`;
+
 export function createDeliveryJournal(store, path = statePath("requests", "state.sqlite")) {
   let db;
   function open() {
@@ -45,6 +49,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
       store.list({ limit: 1 }); // validates/version-checks the owning schema first
       db = new DatabaseSync(path);
       db.exec("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id))");
+      db.exec(`CREATE INDEX IF NOT EXISTS request_delivery_open ON request_delivery(kind) WHERE ${OPEN_LAUNCH}`);
     }
     return db;
   }
@@ -52,8 +57,13 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
     get(kind, id) { const row = open().prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id); return row ? JSON.parse(row.data) : null; },
     /** The dispatch record an operation was reserved for (the operation's producer key is the record's key): two primary-key reads, no scan. */
     dispatchOfOperation(operationId) {
+      if (typeof operationId !== "string") return null; // (a tool's input: SQLite would read an object as named parameters)
       const o = open().prepare("SELECT producer_key FROM operation WHERE id=?").get(operationId);
       return o ? this.get("dispatch", o.producer_key) : null;
+    },
+    /** The `dispatch` or `resume` record of an operation. A resume is keyed by its job, not by the operation's producer key, and there are few: they are read through. */
+    recordOfOperation(family, operationId) {
+      return family === "dispatch" ? this.dispatchOfOperation(operationId) : this.rows(family).find((r) => r.operationId === operationId) ?? null;
     },
     operationHash(id) { return open().prepare("SELECT input_hash FROM operation WHERE id=?").get(id)?.input_hash ?? null; },
     hasUnknownLaunch(request, revision) { return !!open().prepare("SELECT 1 FROM operation WHERE request_id=? AND request_revision=? AND status='unknown' LIMIT 1").get(request.requestId, revision); },
@@ -69,7 +79,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
     },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     /** The launch records still waiting for an answer: no reply, or an unconfirmed one. The database picks them, so the long history of replied launches is never parsed. */
-    openLaunches(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? AND (json_extract(data,'$.reply') IS NULL OR json_extract(data,'$.reply.code')='START_UNKNOWN') ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
+    openLaunches(kind) { return open().prepare(OPEN_LAUNCHES_SQL).all(kind).map((r) => JSON.parse(r.data)); },
     entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
     /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
      * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
@@ -366,7 +376,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return fresh;
   }
   async function resumeOperation({ tool, input, launch }) {
-    const find = () => journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
+    const find = () => { const r = journal.dispatchOfOperation(input.resumeOperationId); return r?.input.sessionID === input.sessionID ? r : null; };
     const original = find();
     if (!original) refuse("not_found", "That operation isn't known to this conversation; nothing was started", 404);
     if (original.tool !== tool || !sameIntent(original.input, input)) refuse("idempotency_conflict", "The resumed operation input changed", 409);
@@ -413,7 +423,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (continues && readJobs) {
         try {
           const old = (await readJobs()).find((j) => j.id === continues && j.parentSessionID === input.sessionID && !["running", "paused"].includes(j.status));
-          const previous = old?.requestTracking && (journal.get("round", old.requestTracking.operationId) ?? [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId));
+          const previous = old?.requestTracking && (journal.get("round", old.requestTracking.operationId) ?? journal.recordOfOperation("dispatch", old.requestTracking.operationId) ?? journal.recordOfOperation("resume", old.requestTracking.operationId));
           if (previous) {
             continuationOperationId = old.requestTracking.operationId;
             hint = { source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source, requestId: input.requestId ?? old.requestTracking.request.requestId };
@@ -470,7 +480,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const t = job.requestTracking;
     if (!t) return;
     // (a round of a finished task has its own row, written with its reservation: `reserveRound`)
-    const rec = journal.get("round", t.operationId) ?? [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
+    const rec = journal.get("round", t.operationId) ?? journal.recordOfOperation("dispatch", t.operationId) ?? journal.recordOfOperation("resume", t.operationId);
     const op = rec && store.resolvePending(t.operationId);
     if (!op || op.childSessionId !== job.childSessionID || op.jobId !== job.id || op.launchMessageId !== job.launch?.messageId) refuse("NOT_BOUND", "The job doesn't match its durable request reservation", 403);
     const before = await startOf(job.executionDirectory);
@@ -597,7 +607,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     // The receipt of the call that left this operation unconfirmed still says START_UNKNOWN: replayed, it would keep saying so, and a
     // retry by the operation's id would refuse to reopen it. It now says what is true.
     for (const family of ["dispatch", "resume"]) {
-      const rec = journal.rows(family).find((r) => r.operationId === operationId);
+      const rec = journal.recordOfOperation(family, operationId);
       if (rec?.reply?.code === "START_UNKNOWN") journal.put(family, rec.key, { ...rec, reply: refusal });
     }
     replaceQueuedReceipt(operationId, () => refusal);
@@ -606,7 +616,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // The receipt a queued launch left (`status:"queued"`) says what is true now, wherever the operation's receipts are kept.
   function replaceQueuedReceipt(operationId, replace) {
     for (const family of ["dispatch", "resume"]) {
-      const rec = journal.rows(family).find((r) => r.operationId === operationId);
+      const rec = journal.recordOfOperation(family, operationId);
       if (rec?.reply?.status === "queued") journal.put(family, rec.key, { ...rec, reply: replace(rec.reply) });
     }
   }

@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
-import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
+import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch, OPEN_LAUNCHES_SQL } from "./delivery.mjs";
+import { DatabaseSync } from "node:sqlite";
 import { git } from "./snapshots.mjs";
 import { continueJob } from "../delegate.mjs";
 import { failedTask, roundWorld } from "../fixtures/delegateRoundWorld.mjs";
@@ -1159,4 +1160,126 @@ test("a round whose record can't be saved gives its reservation back: no operati
   assert.equal(attemptOf(failed.requestTracking.attemptId).session_id, failed.childSessionID, "the earlier attempt has the session back");
   assert.deepEqual(w.delivery.journal.get("session-binding", failed.childSessionID), binding, "and its binding");
   assert.equal(w.delivery.journal.rows("round").length, 0);
+});
+
+// ---- one operation's record is read by key, never by parsing every launch ever made
+/** Kinds whose whole history was read from here on. */
+function fullReads(w) {
+  const journal = w.delivery.journal, rows = journal.rows.bind(journal), seen = [];
+  journal.rows = (kind) => { seen.push(kind); return rows(kind); };
+  return seen;
+}
+/** A started tracked launch, its job's tracking, and the `resume` record of a later attempt of that job. */
+async function startedAndResumed(w) {
+  const journal = w.delivery.journal;
+  let tracking;
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { tracking = currentRequestLaunch().requestTracking; currentRequestLaunch().beginLaunch(); return { ok: true }; } });
+  assert.equal(first.status, "started");
+  const job = { id: "resumed", attempt: 2, childSessionID: first.childSessionId, completionMessageId: "msg_done", requestTracking: tracking };
+  return { first, tracking, job, resume: () => journal.reserveResume(job) };
+}
+
+test("an operation's record: a launch is found by key, a resume record among the resumes, an unknown operation in neither", async (t) => {
+  const w = await world(t); w.classify();
+  const { first, resume } = await startedAndResumed(w);
+  const resumed = resume();
+  const journal = w.delivery.journal, seen = fullReads(w);
+  assert.equal(journal.recordOfOperation("dispatch", first.operationId).operationId, first.operationId);
+  assert.equal(journal.recordOfOperation("resume", resumed.operationId).jobId, "resumed");
+  assert.equal(journal.recordOfOperation("dispatch", resumed.operationId), null, "a resume's operation has no dispatch record");
+  assert.equal(journal.recordOfOperation("resume", first.operationId), null);
+  assert.equal(journal.recordOfOperation("dispatch", "op_unknown"), null);
+  assert.equal(journal.recordOfOperation("resume", "op_unknown"), null);
+  assert.deepEqual([...new Set(seen)], ["resume"]);
+});
+
+test("a retry by operation id reads that operation's record only: found, unknown, another conversation's, a resume's", async (t) => {
+  const w = await world(t); w.classify();
+  const { first, resume } = await startedAndResumed(w);
+  const resumed = resume();
+  const seen = fullReads(w), c = counter();
+  const retry = (operationId, id) => w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: operationId }, id), launch: trackedLaunch(c) });
+  assert.equal((await retry(first.operationId, "found")).operationId, first.operationId);
+  await assert.rejects(retry("op_unknown", "unknown"), { code: "not_found" });
+  await assert.rejects(retry({ id: first.operationId }, "not-a-string"), { code: "not_found" });
+  await assert.rejects(retry(resumed.operationId, "resume"), { code: "not_found" });
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...call(w, { ...w.args, resumeOperationId: first.operationId }, "foreign"), sessionID: "stranger" }, launch: trackedLaunch(c) }), { code: "not_found" });
+  assert.equal(c.inputs.length, 0);
+  assert.equal(seen.includes("dispatch"), false, seen.join());
+});
+
+test("a job's preparation finds its launch or resume record without reading every launch", async (t) => {
+  const w = await world(t); w.classify();
+  const directory = await repo(w);
+  const { first, tracking, resume } = await startedAndResumed(w);
+  const seen = fullReads(w);
+  const jobOf = (operationId, requestTracking) => {
+    const op = w.store.resolvePending(operationId);
+    return { id: op.jobId, childSessionID: op.childSessionId, launch: { messageId: op.launchMessageId }, executionDirectory: directory, parentDirectory: directory, requestTracking };
+  };
+  await w.delivery.jobPrepared(jobOf(first.operationId, tracking));
+  await assert.rejects(w.delivery.jobPrepared(jobOf(first.operationId, { ...tracking, operationId: "op_unknown" })), { code: "NOT_BOUND" });
+  assert.equal(seen.includes("dispatch"), false, seen.join());
+  const resumed = resume();
+  const resumedJob = jobOf(resumed.operationId, resumed.requestTracking);
+  await w.delivery.jobPrepared(resumedJob);
+  assert.equal(w.delivery.journal.get("job", resumedJob.id).tracking.operationId, resumed.operationId);
+  assert.equal(seen.includes("dispatch"), false, seen.join());
+});
+
+test("a continued task's earlier record is found among launches and resumes, and only when there is one", async (t) => {
+  const jobs = [];
+  const w = await world(t, { readJobs: async () => jobs }); w.classify();
+  const { first, tracking, resume } = await startedAndResumed(w);
+  const resumed = resume();
+  const old = (id, operationId) => jobs.push({ id, parentSessionID: "lead", status: "done", requestTracking: { ...tracking, operationId } });
+  old("launched", first.operationId); old("again", resumed.operationId); old("unknown", "op_unknown");
+  const seen = fullReads(w);
+  const continued = async (continueJob) => {
+    const next = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, continueJob }, `continue-${continueJob}`), launch: trackedLaunch(counter()) });
+    const db = new DatabaseSync(join(w.root, "state.sqlite"));
+    try { return JSON.parse(db.prepare("SELECT intent FROM operation WHERE id=?").get(next.operationId).intent).continuationOperationId; } finally { db.close(); }
+  };
+  assert.equal(await continued("launched"), first.operationId);
+  assert.equal(await continued("again"), resumed.operationId);
+  assert.equal(await continued("unknown"), undefined);
+  assert.equal(seen.includes("dispatch"), false, seen.join());
+});
+
+test("a queued or unconfirmed receipt is replaced on the operation's own record, launch or resume, without reading every launch", async (t) => {
+  const w = await world(t); w.classify();
+  const { resume } = await startedAndResumed(w);
+  const journal = w.delivery.journal;
+  const queued = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "queued"), launch: async () => { currentRequestLaunch().beginLaunch(); return { ok: true, queued: true }; } });
+  const resumed = resume();
+  w.store.transitionOperation(resumed.operationId, "launching");
+  journal.put("resume", resumed.key, { ...resumed, reply: { ok: true, status: "queued", operationId: resumed.operationId } });
+  const seen = fullReads(w);
+  w.delivery.queuedStarted(queued.operationId);
+  w.delivery.queuedStarted(resumed.operationId);
+  assert.equal(journal.recordOfOperation("dispatch", queued.operationId).reply.status, "started");
+  assert.equal(journal.recordOfOperation("resume", resumed.operationId).reply.status, "started");
+
+  const lost = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "lost"), launch: async () => { currentRequestLaunch().beginLaunch(); return { ok: false }; } });
+  assert.equal(lost.code, "START_UNKNOWN");
+  w.delivery.abandonReservation(lost.operationId, "gone");
+  assert.equal(journal.recordOfOperation("dispatch", lost.operationId).reply.code, "never_started");
+  assert.equal(seen.includes("dispatch"), false, seen.join());
+});
+
+test("the open launches are read through their partial index, and only the open ones come back", async (t) => {
+  const w = await world(t);
+  const journal = w.delivery.journal;
+  journal.put("dispatch", "replied", { operationId: "a", reply: { ok: true } });
+  journal.put("dispatch", "silent", { operationId: "b" });
+  journal.put("resume", "silent", { operationId: "c" });
+  journal.put("dispatch", "unconfirmed", { operationId: "d", reply: { code: "START_UNKNOWN" } });
+  assert.deepEqual(journal.openLaunches("dispatch").map((r) => r.operationId), ["b", "d"]);
+  journal.put("dispatch", "silent", { operationId: "b", reply: { ok: true } });
+  assert.deepEqual(journal.openLaunches("dispatch").map((r) => r.operationId), ["d"]);
+  const db = new DatabaseSync(join(w.root, "state.sqlite"));
+  t.after(() => db.close());
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${OPEN_LAUNCHES_SQL}`).all("dispatch").map((r) => r.detail).join("; ");
+  assert.match(plan, /USING INDEX request_delivery_open \(kind=\?\)/);
+  assert.doesNotMatch(plan, /TEMP B-TREE/);
 });
