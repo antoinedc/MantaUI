@@ -175,3 +175,12 @@ test("the sorter gets the filing test, drops what fails it, and keeps what it ma
   assert.match(sort, /priority low and no labels/);
   assert.match(sort, /a small part of, or one about the same place/);
 });
+
+test("the sorter is told how to read a look item, and takes its note", () => {
+  const sort = buildSortPrompt({ instructions: "", labels: [], owners: [], items: [{ number: 3, title: "t", gathered: true }] });
+  assert.match(sort, /"gathered": true/);
+  assert.match(sort, /decides the technical approach/);
+  assert.doesNotMatch(buildSortPrompt({ instructions: "", labels: [], owners: [], items: [{ number: 3, title: "t" }] }), /"gathered"/);
+  assert.deepEqual(parseBatchReply("sort", '[{"item": 3, "priority": "low", "note": "only the second"}]').bad, []);
+});
+

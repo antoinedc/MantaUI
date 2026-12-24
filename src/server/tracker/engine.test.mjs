@@ -69,6 +69,8 @@ function world(t, extra = {}) {
 }
 
 const you = { kind: "you", id: "user", project: P };
+/** The items a sorter's or chaser's prompt asks it to decide (its other open items are only named). */
+const toDecide = (prompt) => /\nItems:\n(.*)/.exec(prompt)?.[1] ?? "";
 const filer = (id, extra = {}) => ({ kind: "filer", project: P, filerKind: "agent", filerId: id, capKey: id, jobId: `job-of-${id}`, ...extra });
 const routine = (runId, routineId = "routine-1") => ({ kind: "filer", project: P, filerKind: "routine", filerId: routineId, capKey: runId, runId });
 const dutyOf = (itemId, labelId) => ({ kind: "duty", project: P, itemId, labelId, id: "h1", jobId: "j", filerKind: "agent", filerId: "h1", capKey: "h1-root" });
@@ -2997,7 +2999,7 @@ test("an item that already had no label is not sent to the sorter: only a round 
   await w.engine.tick();
   assert.equal(w.asks.length, 1);
   assert.match(w.asks[0], /Fresh round/);
-  assert.doesNotMatch(w.asks[0], /Old item without a label/);
+  assert.doesNotMatch(toDecide(w.asks[0]), /Old item without a label/);
   assert.equal(dueAt(w, old), null);
   assert.ok(fresh);
 });
@@ -3196,7 +3198,7 @@ test("holds that are real asks reach the user at once and are never shown to the
   w.asks.length = 0;
   w.askResult = () => ({ ok: true, text: "[]" });
   await w.engine.tick();
-  for (const title of ["Priority question", "Scope question", "Needs a visible change", "Declined launch"]) assert.ok(!w.asks.join("\n").includes(`"title":"${title}"`), `${title} was not offered to the sorter`);
+  for (const title of ["Priority question", "Scope question", "Needs a visible change", "Declined launch"]) assert.ok(!w.asks.map(toDecide).join("\n").includes(`"title":"${title}"`), `${title} was not offered to the sorter`);
   assert.ok(e);
 });
 
@@ -5014,8 +5016,10 @@ test("any task working on the item counts, however it was started, and a dated f
 test("the same finding sent twice adds one line", async (t) => {
   const { w, id, handler } = await nestedWork(t);
   await w.engine.file(handler, finding);
-  await w.engine.file(handler, { title: "also broken!", why: "seen again" });
+  await w.engine.file(handler, { title: "also broken!", why: "Seen today." });
   assert.equal(linesOf(w, id).length, 1);
+  await w.engine.file(handler, { title: finding.title, why: "another thing under the same title" });
+  assert.equal(linesOf(w, id).length, 2);
 });
 
 test("a problem named as serious is filed as an item; another word is refused", async (t) => {
@@ -5041,18 +5045,6 @@ test("work on the user's item or a routine's files as before, and so do the user
   assert.equal(itemCount(w), 4);
 });
 
-test("an item Manta made at launch under an agent-filed one counts; one with no such ancestor does not", async (t) => {
-  for (const [rootFiler, expected] of [[filer("finder"), 2], [you, 3]]) {
-    const w = world(t);
-    const root = await idOf(w, "Root", rootFiler);
-    const child = await idOf(w, "Made at launch");
-    w.store.trackerHandle().run("UPDATE item SET filer_kind='box', filer_id='launch', parent_id=? WHERE id=?", root, child);
-    await w.engine.linkWork({ item: child, project: P, jobId: "job-of-a" });
-    await w.engine.file(filer("a"), finding);
-    assert.equal(itemCount(w), expected);
-  }
-});
-
 test("a finding from work on an item since merged lands on the item that survived", async (t) => {
   const { w, id, handler } = await nestedWork(t);
   const other = await idOf(w, "Older");
@@ -5060,3 +5052,167 @@ test("a finding from work on an item since merged lands on the item that survive
   await w.engine.file(handler, finding);
   assert.ok(linesOf(w, other).includes("Found while working on this: Also broken. seen today"));
 });
+
+// ---- one look at the lines of a finished item ----
+
+/** A finished agent-filed item with `n` findings noted on it (the handler's task found them). */
+async function finishedWithLines(t, n = 2) {
+  const { w, id, handler } = await nestedWork(t);
+  for (let k = 1; k <= n; k += 1) await w.engine.file(handler, { title: `Finding ${k}`, why: `${"long ".repeat(90)}end of ${k}` });
+  return { w, id, handler };
+}
+const finish = async (w, id) => { await w.engine.set(you, { item: id, state: "done" }); await w.engine.tick(); };
+const looks = (w) => w.store.trackerHandle().all("SELECT * FROM item WHERE filer_kind='box' AND filer_id='look' ORDER BY number");
+
+test("a finished agent item with lines gets one child item holding them all", async (t) => {
+  const { w, id } = await finishedWithLines(t);
+  await finish(w, id);
+  const [look] = looks(w);
+  assert.equal(looks(w).length, 1);
+  assert.equal(look.title, "Look at what was found while working on #1");
+  assert.equal(look.parent_id, id);
+  assert.ok(look.why.length <= 500);
+  const texts = linesOf(w, look.id);
+  assert.equal(texts.length, 2);
+  assert.ok(texts[0].endsWith("end of 1") && texts[1].endsWith("end of 2"), "in full");
+});
+
+test("closing by the facts counts, and it is once per item ever", async (t) => {
+  const { w, id } = await finishedWithLines(t);
+  w.store.trackerHandle().run("UPDATE item SET state_category='done' WHERE id=?", id); // whoever closed it
+  await w.engine.tick();
+  await w.engine.tick();
+  assert.equal(looks(w).length, 1);
+  await w.engine.set(you, { item: looks(w)[0].id, state: "done" });
+  await w.engine.set(you, { item: id, state: "open" });
+  await finish(w, id);
+  assert.equal(looks(w).length, 1);
+});
+
+test("a dropped or merged item and an item without lines get no look", async (t) => {
+  const dropped = await finishedWithLines(t);
+  await dropped.w.engine.set(you, { item: dropped.id, state: "dropped", reason: "r" });
+  await dropped.w.engine.tick();
+  assert.equal(looks(dropped.w).length, 0);
+  const merged = await finishedWithLines(t);
+  await merged.w.engine.set(you, { item: merged.id, mergeInto: await idOf(merged.w, "Survivor") });
+  await merged.w.engine.tick();
+  assert.equal(looks(merged.w).length, 0);
+  const bare = await nestedWork(t);
+  await finish(bare.w, bare.id);
+  assert.equal(looks(bare.w).length, 0);
+});
+
+test("lines of an item merged away are looked at when the survivor is done", async (t) => {
+  const { w, id } = await finishedWithLines(t, 1);
+  const other = await idOf(w, "Survivor");
+  await w.engine.set(you, { item: id, mergeInto: other });
+  await finish(w, other);
+  assert.deepEqual(linesOf(w, looks(w)[0].id).map((l) => l.slice(-8)), ["end of 1"]);
+});
+
+test("what is found while working on a look item stays a line, and a look item gets no look of its own", async (t) => {
+  const { w, id } = await finishedWithLines(t);
+  await finish(w, id);
+  const [look] = looks(w);
+  await w.engine.linkWork({ item: look.id, project: P, jobId: "job-of-look" });
+  const before = itemCount(w);
+  await w.engine.file(filer("x", { jobId: "job-of-look" }), finding);
+  assert.equal(itemCount(w), before);
+  await finish(w, look.id);
+  assert.equal(looks(w).length, 1);
+});
+
+test("the sorter reads every line of a look item, and what it keeps reaches the handler with all of them", async (t) => {
+  const { w, id } = await finishedWithLines(t, 25);
+  await finish(w, id);
+  const [look] = looks(w);
+  await sortWith(w, [{ item: look.number, priority: "normal", labels: ["L1"], note: `Only finding 2. ${"detail ".repeat(60)}the end` }]);
+  const prompt = w.asks.at(-1);
+  for (let k = 1; k <= 25; k += 1) assert.ok(prompt.includes(`end of ${k}`), `line ${k} in the sorter's prompt`);
+  assert.match(prompt, /"gathered":true/);
+  await w.engine.dispatchDue();
+  const brief = w.launches.at(-1).prompt;
+  for (let k = 1; k <= 25; k += 1) assert.ok(brief.includes(`end of ${k}`), `line ${k} in the handler's brief`);
+  assert.match(brief, /Do only what is worth doing:[^\n]*the end/);
+});
+
+test("the sorter is given the project's other open items and may merge into one", async (t) => {
+  const w = world(t);
+  const old = await idOf(w, "Older open item");
+  await w.engine.set(you, { item: old, priority: "normal" });
+  const shut = await idOf(w, "Closed item");
+  await w.engine.set(you, { item: shut, state: "done" });
+  const fresh = await idOf(w, "Newcomer");
+  await sortWith(w, [{ item: 3, mergeInto: 1 }]);
+  const others = JSON.parse(/Other open items[^\n]*\n(\[.*\])/.exec(w.asks[0])[1]);
+  assert.deepEqual(others, [{ item: 1, title: "Older open item" }]);
+  assert.equal(w.engine.item(fresh).mergedInto, 1);
+  assert.ok(linesOf(w, old).some((l) => l.startsWith("Merged in #3: Newcomer")));
+});
+
+test("the other open items are the hundred changed last, of this project only", async (t) => {
+  const w = world(t);
+  for (let k = 0; k < 103; k += 1) { w.now += 1000; await w.engine.set(you, { item: await idOf(w, `Item ${k}`), priority: "low" }); }
+  await w.engine.file({ ...you, project: "proj-2" }, { title: "Elsewhere", why: "w" });
+  await idOf(w, "Newcomer");
+  await sortWith(w, []);
+  const ask = w.asks.find((a) => a.includes("Newcomer"));
+  const others = JSON.parse(/Other open items[^\n]*\n(\[.*\])/.exec(ask)[1]);
+  assert.equal(others.length, 100);
+  assert.deepEqual([others[0].title, others.at(-1).title], ["Item 102", "Item 3"]);
+});
+
+test("a routine's run and Manta answering the tracker's question file as before, whatever item they are on", async (t) => {
+  const { w, id } = await nestedWork(t);
+  await w.engine.linkWork({ item: id, project: P, jobId: "job-of-r" });
+  // the callers agents.mjs builds: a routine's job, and Manta's turn on the tracker's own question (no job)
+  await w.engine.file({ kind: "filer", project: P, filerKind: "agent", filerId: "dev", jobId: "job-of-r", routineId: "rt_1", capKey: "job-of-r" }, finding);
+  await w.engine.file({ kind: "duty", project: P, itemId: id, labelId: labelId(w, "L1"), round: 1, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_q", principal: "build" }, { title: "From Manta", why: "w" });
+  assert.equal(itemCount(w), 3);
+  assert.deepEqual(linesOf(w, id), []);
+});
+
+test("work on an item already closed files as before, except a look item's", async (t) => {
+  const { w, id, handler } = await nestedWork(t);
+  await w.engine.set(you, { item: id, state: "done" });
+  await w.engine.file(handler, finding);
+  assert.equal(itemCount(w), 2);
+  assert.deepEqual(linesOf(w, id), []);
+  const done = await finishedWithLines(t, 1);
+  await finish(done.w, done.id);
+  const [look] = looks(done.w);
+  await done.w.engine.linkWork({ item: look.id, project: P, jobId: "job-of-look" });
+  await done.w.engine.set(you, { item: look.id, state: "done" });
+  const before = itemCount(done.w);
+  await done.w.engine.file(filer("x", { jobId: "job-of-look" }), finding);
+  assert.equal(itemCount(done.w), before);
+  assert.equal(linesOf(done.w, look.id).length, 2);
+});
+
+test("the sorter may not merge the user's item or a serious one into a lesser one; it stays due", async (t) => {
+  const { w, handler } = await nestedWork(t);
+  const lesser = await idOf(w, "Lesser", filer("a"));
+  const mine = await idOf(w, "Asked by the user");
+  const serious = (await w.engine.file(handler, { title: "Leak", why: "today", serious: "privacy" })).item;
+  const numbers = [mine, serious.id].map((i) => w.engine.item(i).number);
+  await sortWith(w, numbers.map((item) => ({ item, mergeInto: w.engine.item(lesser).number })));
+  assert.match(w.asks.at(-1), /"serious":"privacy"/);
+  assert.match(w.asks.at(-1), /Never merge an item filedBy "user", or one with "serious"/);
+  for (const id of [mine, serious.id]) {
+    assert.equal(w.engine.item(id).mergedInto, null);
+    assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at);
+  }
+});
+
+test("the user's and serious items can be merged into one another, and a lesser one into them", async (t) => {
+  const { w, handler } = await nestedWork(t);
+  const serious = (await w.engine.file(handler, { title: "Leak", why: "today", serious: "privacy" })).item;
+  const mine = await idOf(w, "Asked by the user");
+  const lesser = await idOf(w, "Lesser", filer("a"));
+  const n = (id) => w.engine.item(id).number;
+  await sortWith(w, [{ item: n(mine), mergeInto: n(serious.id) }, { item: n(lesser), mergeInto: n(serious.id) }]);
+  assert.equal(w.engine.item(mine).mergedInto, n(serious.id));
+  assert.equal(w.engine.item(lesser).mergedInto, n(serious.id));
+});
+
