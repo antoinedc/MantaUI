@@ -3193,11 +3193,15 @@ export async function compactRoutinesStore(engine, path = STORE_PATH) {
  * previous process left in flight were reconciled), then tick every `intervalMs`;
  * sweep (timeouts, retention) on its own slower cadence.
  */
-export function startRoutinesPoller(engine, { intervalMs = POLL_MS, sweepMs = SWEEP_MS } = {}) {
+export function startRoutinesPoller(engine, { intervalMs = POLL_MS, sweepMs = SWEEP_MS, ready = null } = {}) {
   let booted = false;
+  let stopped = false;
   const ticker = startPoller(
     async () => {
       if (!booted) {
+        // what the engine reads may still be opening when the box starts (the project registry)
+        await ready?.();
+        if (stopped) return;
         try {
           await engine.onReconnect();
         } finally {
@@ -3211,6 +3215,7 @@ export function startRoutinesPoller(engine, { intervalMs = POLL_MS, sweepMs = SW
   const sweeper = startPoller(() => engine.sweep(), { intervalMs: sweepMs, label: "routines-sweep", immediate: false });
   return {
     stop() {
+      stopped = true;
       ticker.stop();
       sweeper.stop();
     },
