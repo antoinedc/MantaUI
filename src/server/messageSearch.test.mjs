@@ -272,6 +272,7 @@ test("timeCreated is carried through (null-safe)", () => {
 });
 
 import { searchMessages } from "./messageSearch.mjs";
+import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 
 test("searchMessages: a spent time budget returns what it has with truncated:true; a normal one is not truncated", async (t) => {
@@ -598,4 +599,26 @@ test("projectsFromSyncState: refreshNow runs at most once per search while never
   await list();
   await list();
   assert.equal(refreshes - before, 1);
+});
+
+// Big or unreadable attached files are named in a note inside the stored text; screens never show it.
+DB_TEST("searchMessages: a snippet never shows the attached-files note, and a match only in the note is no hit", async () => {
+  const note = [{ path: "/home/u/.manta-uploads/p/kept/x/IMG.HEIC", mime: "image/heic", bytes: 5 }];
+  const texts = [withAttachedFiles("needle: here are the photos", note)];
+  // Newer than the typed match and more than a session's row limit: they must not crowd it out.
+  for (let i = 0; i < 13; i++) texts.push(withAttachedFiles("", note));
+  const seed = seedSession("s1", texts.length);
+  seed.parts.forEach((p, i) => (p.data.text = texts[i]));
+  await withSeed(() => seed, async () => {
+    const all = (query) => searchMessages({ query, scope: "all" }, { listProjects: async () => PROJECTS });
+    const typed = await all("needle");
+    assert.equal(typed.truncated, undefined);
+    assert.deepEqual(typed.hits.map((h) => [h.messageId, h.pre, h.match, h.post]), [["s1-m1", "", "needle", ": here are the photos"]]);
+    for (const query of ["saved on this computer", "IMG.HEIC", "manta-attached-files"]) {
+      assert.deepEqual((await all(query)).hits, [], query);
+    }
+    // "here" is in every note ("not included here") and, further back, in the typed text.
+    const older = await all("here");
+    assert.deepEqual(older.hits.map((h) => h.messageId), ["s1-m1"]);
+  });
 });

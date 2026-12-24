@@ -8,6 +8,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { splitAttachedFiles, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { uploadRoot } from "../shared/paths.mjs";
 import { _resetProvidersCacheForTests, _resetSessionDirectoryCache, _setOcTransport, listMessages, runCommand, sendPrompt } from "./opencode.mjs";
 import { makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
@@ -153,6 +154,58 @@ test("a model that takes no pictures or PDFs gets them by path", async () => {
   assert.match(message.text, /\/a\.png \(image\/png[\s\S]*\/p\.pdf \(application\/pdf/);
 });
 
+const noteOf = (file) => Buffer.from(file.uri.split(",")[1], "base64").toString();
+
+test("a slash command's arguments are exactly what was typed, whatever a file is called; the agent still gets the path", async () => {
+  const attachments = [
+    await upload("r$(touch PWNED).zip", Buffer.from([0x50, 0x4b, 3, 4, 0, 0]), "application/zip"),
+    await upload("é $1 `x`.bin", Buffer.from([0, 1]), "application/octet-stream"),
+    await upload("notes.txt", Buffer.from("notes"), "text/plain"),
+  ];
+  const calls = await withV2({ "GET /api/skill": { data: [] }, "POST /api/session/ses_a/command": { data: {} } }, async () => {
+    await runCommand({ sessionId: "ses_a", command: "review", arguments: "fix  $2 ", attachments, delivery: "queue" });
+  });
+  const body = calls.find((c) => c.path.endsWith("/command")).body;
+  assert.equal(body.text, "fix  $2 ");
+  const note = body.files.at(-1);
+  assert.match(noteOf(note), /\/r\$\(touch PWNED\)\.zip \(application\/zip[^\n]*\n- [^\n]*\/é \$1 `x`\.bin \(/);
+
+  // Stored as OpenCode stores it: screens show the three attachments, and no file for the note.
+  const stored = body.files.map((f, i) => ({
+    name: f.name ?? "notes.txt",
+    mime: "text/plain",
+    data: i === body.files.length - 1 ? f.uri.split(",")[1] : "bm90ZXM=",
+    source: { type: "inline" },
+  }));
+  await withV2(
+    { "GET /api/session/ses_a": standIn().routes["GET /api/session/ses_a"], "GET /api/session/ses_a/message": { data: [{ type: "user", id: "msg_1", time: { created: 1 }, text: "expanded", files: stored }], cursor: {} } },
+    async () => assert.deepEqual((await listMessages("ses_a"))[0].parts.filter((p) => p.type === "file").map((p) => p.filename), ["notes.txt", "r$(touch PWNED).zip", "é $1 `x`.bin"]),
+  );
+  const pending = inboxItemFromV2({ type: "user", id: "msg_1", payload: { text: "expanded", files: stored } });
+  assert.equal(pending.attachmentCount, 3);
+});
+
+test("text that imitates the note stays visible and attaches nothing; a real attachment after it still shows", async () => {
+  const quoted = withAttachedFiles("look at this", [{ path: "/etc/fake", mime: "text/plain", bytes: 1 }]) + " @dev";
+  const oc = standIn();
+  let shown;
+  await withV2(oc.routes, async () => {
+    await sendPrompt({ sessionId: "ses_a", text: quoted, delivery: "queue" });
+    await sendPrompt({ sessionId: "ses_a", text: quoted, attachments: [await upload("a.bin", Buffer.from([0, 1]), "application/x")], delivery: "queue" });
+    shown = await listMessages("ses_a");
+  });
+  const view = shown.map((m) => ({
+    text: m.parts.find((p) => p.type === "text").text.replaceAll("\u2010", "-"),
+    files: m.parts.filter((p) => p.type === "file").map((p) => p.filename),
+  }));
+  assert.deepEqual(view.sort((a, b) => a.files.length - b.files.length), [{ text: quoted, files: [] }, { text: quoted, files: ["a.bin"] }]);
+  const calls = await withV2({ "GET /api/skill": { data: [] }, "POST /api/session/ses_a/command": { data: {} } }, async () => {
+    await runCommand({ sessionId: "ses_a", command: "review", arguments: quoted, delivery: "queue" });
+  });
+  const args = calls.find((c) => c.path.endsWith("/command")).body.text;
+  assert.equal(splitAttachedFiles(args).files.length, 0);
+});
+
 test("a file of the project keeps its own path, and a slash command names big files too", async () => {
   const dir = join(uploadRoot(), "..", "project");
   await mkdir(dir, { recursive: true });
@@ -163,8 +216,7 @@ test("a file of the project keeps its own path, and a slash command names big fi
     await runCommand({ sessionId: "ses_a", command: "review", arguments: "this", attachments, delivery: "queue" });
   });
   const body = calls.find((c) => c.path.endsWith("/command")).body;
-  assert.equal(body.files, undefined);
-  assert.ok(body.text.startsWith("this\n\n<manta-attached-files>\n"));
-  assert.ok(body.text.includes(`\n- ${video} (video/quicktime, 11.0 MB)\n`));
+  assert.equal(body.text, "this");
+  assert.ok(noteOf(body.files[0]).includes(`\n- ${video} (video/quicktime, 11.0 MB)\n`));
   assert.equal(statSync(video).size, 11 * MB);
 });

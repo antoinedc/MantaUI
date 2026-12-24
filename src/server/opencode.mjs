@@ -33,7 +33,7 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
-import { withAttachedFiles } from "../shared/attachedFiles.mjs";
+import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
@@ -1134,15 +1134,14 @@ async function readModelInputs(sessionId, model, signal) {
 }
 
 /**
- * `{ text, files }` as posted: files that don't go inside the message are named in the text (promptAttachments.mjs).
+ * `files` to attach, and the `saved` ones that don't go inside the message and are only named (promptAttachments.mjs).
  * @param {string} sessionId
- * @param {string} text
  * @param {any[]} [attachments]
  * @param {{ model?: { providerID?: string, modelID?: string }, signal?: AbortSignal }} [opts]
  */
-async function fileInputs(sessionId, text, attachments, { model, signal } = {}) {
+async function fileInputs(sessionId, attachments, { model, signal } = {}) {
   const { inline, saved } = await splitPromptAttachments(attachments, { modelInputs: () => readModelInputs(sessionId, model, signal) });
-  return { text: withAttachedFiles(text, saved), files: inline.map((a) => ({ uri: `file://${a.remotePath}`, ...(a.filename ? { name: a.filename } : {}) })) };
+  return { saved, files: inline.map((a) => ({ uri: `file://${a.remotePath}`, ...(a.filename ? { name: a.filename } : {}) })) };
 }
 
 /**
@@ -1175,8 +1174,8 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
-  const sent = await fileInputs(sessionId, text, attachments, { model: delivery ? undefined : model, signal });
-  const body = { text: sent.text };
+  const sent = await fileInputs(sessionId, attachments, { model: delivery ? undefined : model, signal });
+  const body = { text: withAttachedFiles(text, sent.saved) };
   if (sent.files.length) body.files = sent.files;
   if (mentions?.length) {
     body.agents = mentions.map((m) => ({
@@ -4092,14 +4091,17 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
   }
   // A set `delivery` joins the running turn: never switch its model/agent (see sendPrompt).
   if (!delivery && !noSync) await syncSessionControls(sessionId, { model, agent, signal });
-  const sent = await fileInputs(sessionId, argumentsStr ?? "", attachments, { model: delivery || noSync ? undefined : model, signal });
-  const body = { name: command, text: sent.text };
-  if (sent.files.length) body.files = sent.files;
+  const sent = await fileInputs(sessionId, attachments, { model: delivery || noSync ? undefined : model, signal });
+  // Never the note in the arguments: OpenCode substitutes them into a command's !`…` shell lines.
+  const args = neutraliseNoteMarker(argumentsStr ?? "");
+  const files = sent.saved.length ? [...sent.files, attachedFilesNoteFile(sent.saved)] : sent.files;
+  const body = { name: command, text: args };
+  if (files.length) body.files = files;
   if (delivery) body.delivery = delivery;
   // The command's user message is created by V2 itself, so it carries an id
   // manta-server did not choose: open a correlation window for it (§3).
   takeFreshChat(sessionId); // a command is something sent into the chat: the owner's next message does not begin it
-  const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: argumentsStr ?? "" });
+  const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: args });
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
   try {

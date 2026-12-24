@@ -18,7 +18,7 @@
 //     filePath); subagent input `agent` (was subagent_type);
 //   * errors are `{type, message, status?}`, not V1's `{name, data}`.
 
-import { splitAttachedFiles } from "./attachedFiles.mjs";
+import { splitAttachedFiles, splitNoteFile } from "./attachedFiles.mjs";
 import { ACTION_KINDS } from "./autonomyShared.mjs";
 
 // ===== tool names / inputs =====
@@ -307,8 +307,9 @@ function mapUser(m, { sessionID }) {
   const parts = [
     { id: `${m.id}:text:0`, messageID: m.id, sessionID, type: "text", text: sent.text },
   ];
-  const saved = sent.files.map((f) => ({ mime: f.mime, name: f.name, source: { type: "uri", uri: `file://${f.path}` } }));
-  [...(m.files ?? []), ...saved].forEach((f, i) => {
+  const carried = splitNoteFile(m.files);
+  const saved = [...sent.files, ...carried.saved].map((f) => ({ mime: f.mime, name: f.name, source: { type: "uri", uri: `file://${f.path}` } }));
+  [...carried.files, ...saved].forEach((f, i) => {
     const uri = f?.source?.type === "uri" ? f.source.uri : null;
     parts.push(
       clean({
