@@ -14,8 +14,8 @@ Item #441. Reviewed: main @ e332a9fe, and the repository's GitHub settings throu
 If a machine is ever given a GitHub login, all of these must hold first:
 1. It is a GitHub App token limited to this repository, never the owner's token.
 2. It has contents and pull-request rights only: no Actions, workflows or administration. With Actions rights it could start the server, website or gateway deploy by hand, without a tag.
-3. The production key and the Codemagic key sit in a tag-limited Environment (filed separately).
-4. Creation of iOS tags is closed too (filed separately).
+3. The production key and the Codemagic key sit in a tag-limited Environment (#593).
+4. Creation of iOS tags is closed too (#594).
 
 ## Options
 | Option | Right on the case and its neighbours | Cost | Verdict |
@@ -23,7 +23,7 @@ If a machine is ever given a GitHub login, all of these must hold first:
 | One rule on all six families, owner only | Breaks the automatic iOS release: it creates its tag as GitHub Actions, which can't be exempted on a personal account (error 422, reported by several repositories in 2026) | minutes | No |
 | **Two rules, iOS creation left open** | Closes five families fully; iOS tags can't be moved or deleted | minutes, free on a public repository | **Chosen** |
 | Approval click on every release | Also stops misuse of the owner's login | a new step in every release | Not proposed: not approved by the user |
-| Environment for the release keys only | Stops a branch's own workflow reading the keys, but not a tag push | about half a day, plus re-entering the keys | Complement, filed separately |
+| Environment for the release keys only | Stops a branch's own workflow reading the keys, but not a tag push | about half a day, plus re-entering the keys | Complement, filed as #593 |
 
 ## Build brief
 **Apply (the lead, with the owner's GitHub login on the box, as for #129; a task machine can't).** From this branch:
