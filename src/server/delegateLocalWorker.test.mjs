@@ -19,7 +19,8 @@ function world({ takes = true, more = {} } = {}) {
   const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
   const state = { now: 1_700_000_000_000, nextWindow: 5 };
   const local = {
-    claim: async (job) => ({ on: "machine", local: true, key: `${job.id}:1`, session: job.childSessionID }),
+    // (as the real one: a follow-up or a resume is never claimed)
+    claim: async (job) => (job.launch.continuation || job.launch.restore ? null : { on: "machine", local: true, key: `${job.id}:1`, session: job.childSessionID }),
     hand: async (job) => (calls.local.push(["hand", job.launchState, job.place.key]), takes),
     settle: async () => true,
     sweep: async () => {},
@@ -132,6 +133,56 @@ test("a local run's folder with a running command is never removed", async () =>
     assert.equal(w.jobs.find((j) => j.id === job.id).status, "done");
     assert.equal(w.calls.rmWorktree.length > 0, !running, running ? "removed under a running command" : "the control: without a command it goes");
   }
+});
+
+test("local work is never \"left on a machine\": nothing uncommitted or undelivered is recorded as being elsewhere", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.remoteResult(job.id, 1, result({ git: { branch: "job/fix-the-bug", baseSha: SHA, headSha: SHA, delivered: false, commits: 1, uncommitted: { count: 1, paths: ["x"] } } }));
+  await settled();
+  const done = w.jobs.find((j) => j.id === job.id);
+  assert.deepEqual([done.status, done.place.onlyThere, done.place.note], ["done", undefined, undefined]);
+});
+
+test("a paused local task is resumed from here, as any task on this server: not handed over again", async () => {
+  const w = world();
+  const job = await start(w);
+  assert.equal((await w.engine.pauseJob(job.id)).ok, true);
+  await w.engine.remoteResult(job.id, 1, result({ outcome: "paused", endCode: "paused" }));
+  await settled();
+  const res = await w.engine.resumeJob(job.id);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const resumed = w.jobs.find((j) => j.id === job.id);
+  assert.deepEqual([resumed.status, resumed.attempt, resumed.place], ["running", 2, undefined]);
+  assert.equal(w.calls.send.length, 1, "the prompt goes from here");
+  assert.equal(w.calls.local.filter(([name]) => name === "hand").length, 1);
+});
+
+test("a follow-up of a local run that a machine turns down goes on here: no machine run is removed, nothing says it moved", async () => {
+  let branch;
+  const w = world({
+    more: {
+      pathExists: async () => true,
+      gitRun: async (args) => ({ stdout: args.includes("symbolic-ref") ? `refs/heads/${branch}\n` : args.includes("--show-toplevel") ? `${REPO}\n` : args.includes("rev-parse") ? `${SHA}\n` : "" }),
+    },
+  });
+  const job = await start(w);
+  branch = job.branch;
+  job.launch.model = { providerID: "anthropic", modelID: "m" };
+  await w.engine.remoteResult(job.id, 1, result({ git: { branch, baseSha: SHA, headSha: SHA, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } } }));
+  await settled();
+  const asked = [];
+  w.deps.remote = {
+    room: async () => "yes",
+    nextRound: async () => (asked.push("nextRound"), { accepted: false, why: "no machine" }),
+    remove: async () => void asked.push("remove"),
+  };
+  const res = await w.engine.continueJob(job.id, { prompt: "Now add a test", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(asked, ["nextRound"]);
+  const round = w.jobs.find((j) => j.continues === job.id);
+  assert.deepEqual([round.status, round.place, round.childSessionID], ["running", undefined, job.childSessionID]);
+  assert.doesNotMatch(w.calls.send.at(-1).text, /This round runs on/);
 });
 
 test("no worker answers: the run is withdrawn and the prompt goes from here; its \"cancelled before start\" ends nothing", { timeout: 60_000 }, async (t) => {

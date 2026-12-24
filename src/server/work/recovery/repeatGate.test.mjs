@@ -1,7 +1,7 @@
 // The gate and the check (failed-tasks design §5, brief 3). Fixtures are built from the spec's facts, with invented names.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECK_LIMIT_MS, checkPermissions, createOutsideCheck } from "./outsideCheck.mjs";
@@ -228,4 +228,26 @@ test("the check's session rules: everything denied but read and glob; no folder,
   assert.deepEqual(allowed, ["read", "glob"]);
   assert.deepEqual(checkPermissions("/work/run")[0], { action: "*", resource: "*", effect: "deny" });
   assert.deepEqual(checkPermissions(null).filter((r) => r.effect === "allow"), []);
+});
+
+test("a run on a machine is judged on its calls alone: a folder of this box says nothing about it", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "gate-"));
+  try {
+    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder, job: { place: { on: "machine", key: "job_1:1" } } });
+    assert.equal(await w.verdict(), "ask");
+    assert.equal(w.asked[0].directory, null);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("a run the local worker did was here: its folder is read like any run's on this server", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "gate-"));
+  try {
+    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder, job: { place: { on: "machine", local: true, key: "job_1:1" } } });
+    assert.equal(await w.verdict(), "ask");
+    assert.equal(w.asked[0].directory, folder);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
