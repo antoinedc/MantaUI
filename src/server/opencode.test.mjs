@@ -2573,6 +2573,27 @@ test("lastUsedModel: the newest assistant message that names a model, else null"
   _setOcTransport(null);
 });
 
+test("lastUsedModel: a long chat is read one page deep, and further only when the newest messages name no model (#301)", async () => {
+  const answer = (i, id) => ({ ...A(`msg_${i}`, [{ type: "text", text: "x" }]), model: { id, providerID: "p" } });
+  let pages = 0;
+  const paged = (newestFirst) => ({ query }) => {
+    pages++;
+    const from = Number(query.cursor ?? 0);
+    const to = from + Number(query.limit);
+    return json({ data: newestFirst.slice(from, to), cursor: { next: to < newestFirst.length ? String(to) : null } });
+  };
+  const long = Array.from({ length: 1_000 }, (_, i) => answer(1_000 - i, i === 0 ? "new" : "old"));
+  await withV2({ "GET /api/session/ses_a/message": paged(long) }, async () => {
+    assert.deepEqual(await lastUsedModel("ses_a"), { providerID: "p", modelID: "new" });
+    assert.equal(pages, 1);
+  });
+  // 300 unanswered user messages sit above the only answer.
+  const buried = [...Array.from({ length: 300 }, (_, i) => U(`msg_${400 - i}`, "still there?")), answer(1, "old")];
+  await withV2({ "GET /api/session/ses_b/message": paged(buried) }, async () => {
+    assert.deepEqual(await lastUsedModel("ses_b"), { providerID: "p", modelID: "old" });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // the throwaway SESSION primitive (still a real session: background runs, health probes)
 // ---------------------------------------------------------------------------
