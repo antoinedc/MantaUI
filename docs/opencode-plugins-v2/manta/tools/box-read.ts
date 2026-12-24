@@ -4,7 +4,7 @@
 // it returns the structured failure as JSON (a dropped or unknown verb answers
 // what to use instead), so the model reads the reason instead of an exception.
 
-import { authHeaders, serverUrl } from "../lib/server.ts";
+import { authHeaders, reach, serverUrl } from "../lib/server.ts";
 import { input, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
@@ -51,7 +51,7 @@ export const tools: ToolDef[] = [
       },
     }),
     async execute(args, context) {
-      const res = await fetch(`${serverUrl()}/api/box-read`, {
+      const res = await reach(`${serverUrl()}/api/box-read`, {
         method: "POST",
         headers: authHeaders(args),
         body: JSON.stringify({

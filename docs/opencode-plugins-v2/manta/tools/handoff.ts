@@ -6,7 +6,7 @@
 // helper throws only the error CODE, and the model needs the server's message too
 // (it is the actionable part), so the error body is read here.
 
-import { authHeaders, serverUrl } from "../lib/server.ts";
+import { authHeaders, reach, serverUrl } from "../lib/server.ts";
 import { input, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
@@ -80,7 +80,7 @@ export const tools: ToolDef[] = [
       };
       let res: Response;
       try {
-        res = await fetch(`${serverUrl()}/api/handoff`, {
+        res = await reach(`${serverUrl()}/api/handoff`, {
           method: "POST",
           headers: authHeaders(payload),
           body: JSON.stringify(payload),
