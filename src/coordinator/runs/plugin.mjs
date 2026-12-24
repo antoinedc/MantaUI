@@ -77,7 +77,7 @@ export function createPlugin({ core, store, gateway, events, config, client, now
       if (row) store.putRun({ ...row, ...fields });
     });
 
-  const isAbandoned = (key) => Boolean(key && store.getRun(key)?.abandoned);
+  const isAbandoned = (key) => Boolean(key && store.runBrief(key)?.abandoned);
   /** Kept on the run's row; a key nobody has submitted gets a finished row, so it can never be started. */
   function forsake(key) {
     store.tx(() => {

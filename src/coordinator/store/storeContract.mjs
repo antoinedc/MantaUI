@@ -56,6 +56,19 @@ export function storeContract(name, make, reopen) {
     assert.equal(s.getRun("b:1").run.status, "running", "a read is a copy");
   });
 
+  t("runBrief() follows the run's row, also through a tx that throws", (s) => {
+    const row = { ...run("a:1", "running"), params: { session: { parentId: "ses_p", title: "Fix it" } } };
+    assert.equal(s.runBrief("a:1"), null);
+    tx(s, () => s.putRun(row));
+    assert.deepEqual(s.runBrief("a:1"), { status: "running", abandoned: false, parentId: "ses_p", title: "Fix it" });
+    s.runBrief("a:1").status = "mutated";
+    const ended = { ...row, run: { ...row.run, status: "terminal" }, abandoned: true };
+    assert.throws(() => tx(s, () => { s.putRun(ended); assert.equal(s.runBrief("a:1").status, "terminal"); throw new Error("no"); }), /no/);
+    assert.equal(s.runBrief("a:1").status, "running");
+    tx(s, () => s.putRun(ended));
+    assert.deepEqual(s.runBrief("a:1"), { status: "terminal", abandoned: true, parentId: "ses_p", title: "Fix it" });
+  });
+
   t("convs() lists every conversation, also after a restart one whose task was stopped before it had a machine", async (s) => {
     const core = createCoordinatorCore({
       store: s, transmit() {}, close() {}, host: { pick: () => [], async onResult() {} }, setTimer() {}, clearTimer() {}, kinds: ["local"],

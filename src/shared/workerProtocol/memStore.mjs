@@ -4,6 +4,8 @@
 //   tx(fn)                                    all of fn's writes land, or none (fn threw)
 //   workers() getWorker(id) putWorker(row)    { id, jobId, link, applied, records, build }      `link` = reduceWorker state
 //   getRun(key) putRun(row) liveRuns() runsOf(workerId)   { key, run, params, convId, workerId, startedAt }   `run` = reduceRun state
+//   runBrief(key)                             { status, abandoned, parentId, title } of a run, or null: the box-wide lists ask it for every run
+//                                             there ever was, and a run's whole row is large (its instructions are in it)
 //   getConv(id) putConv(row) convsOf(workerId)            { id, conv, runKey, parent?, title? }  `conv` = reduceConv state
 //   putPart(body, { workerId, seq, records, era })  → visible change? A chunked part appears when all its chunks are there (chunks of two
 //                                             workers never mix); chunks that aren't JSON throw BadPart. A part keeps the era it was first stored
@@ -15,7 +17,7 @@
 //   getCall(id) putCall(row) dropCalls(before)
 //
 // Every row that comes from a worker names its writer (worker, seq): after an unknown outcome a read-back says whose write it was.
-import { joinChunks } from "./records.mjs";
+import { briefOf, joinChunks } from "./records.mjs";
 
 const clone = (v) => (v === undefined ? null : structuredClone(v));
 
@@ -48,6 +50,7 @@ export function memStore() {
     putWorker: (row) => put("workers", row.id, row),
     getRun: (key) => clone(d.runs[key]),
     putRun: (row) => put("runs", row.key, row),
+    runBrief: (key) => (d.runs[key] ? briefOf(d.runs[key]) : null),
     liveRuns: () => clone(Object.values(d.runs).filter((r) => r.run.status !== "terminal")),
     runsOf: (workerId) => clone(Object.values(d.runs).filter((r) => r.workerId === workerId && r.run.status !== "terminal")),
     getConv: (id) => clone(d.convs[id]),

@@ -5,7 +5,7 @@
 import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
-import { joinChunks } from "../../shared/workerProtocol/records.mjs";
+import { briefOf, joinChunks } from "../../shared/workerProtocol/records.mjs";
 import { MIGRATIONS } from "./migrations.mjs";
 
 const TABLES = ["worker", "run", "conv", "part", "chunk", "message", "usage", "late", "result", "call", "credential", "enrol", "delivery", "blob", "quota", "ask"];
@@ -31,6 +31,7 @@ export function createSqliteStore(path = statePath("coordinator.sqlite"), { now 
     if (!cache.has(sql)) cache.set(sql, db.prepare(sql));
     return cache.get(sql);
   };
+  const briefs = new Map(); // run key → its brief as last read; dropped when its row is written
   let inTx = false;
   const must = () => {
     if (!inTx) throw new Error("store: write outside tx");
@@ -61,6 +62,7 @@ export function createSqliteStore(path = statePath("coordinator.sqlite"), { now 
       return value;
     } catch (e) {
       db.exec("ROLLBACK");
+      briefs.clear();
       throw e;
     } finally {
       inTx = false;
@@ -136,12 +138,22 @@ export function createSqliteStore(path = statePath("coordinator.sqlite"), { now 
     getWorker: (id) => one("SELECT data FROM worker WHERE id = ?", id),
     putWorker: (row) => void write("INSERT INTO worker (id, data) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data", row.id, json(row)),
     getRun: (key) => one("SELECT data FROM run WHERE key = ?", key),
-    putRun: (row) =>
-      void write(
+    putRun(row) {
+      write(
         `INSERT INTO run (key, status, worker_id, data) VALUES (?, ?, ?, ?)
          ON CONFLICT (key) DO UPDATE SET status = excluded.status, worker_id = excluded.worker_id, data = excluded.data`,
         row.key, row.run.status, row.workerId ?? null, json(row),
-      ),
+      );
+      briefs.delete(row.key);
+    },
+    runBrief(key) {
+      if (!briefs.has(key)) {
+        const row = one("SELECT data FROM run WHERE key = ?", key);
+        if (!row) return null;
+        briefs.set(key, briefOf(row));
+      }
+      return { ...briefs.get(key) };
+    },
     liveRuns: () => rows("SELECT data FROM run INDEXED BY run_live WHERE status <> 'terminal' ORDER BY rowid"),
     runsOf: (workerId) => rows("SELECT data FROM run WHERE worker_id = ? AND status <> 'terminal' ORDER BY rowid", workerId),
     getConv: (id) => one("SELECT data FROM conv WHERE id = ?", id),
@@ -217,6 +229,7 @@ export function createSqliteStore(path = statePath("coordinator.sqlite"), { now 
     /** Tests: the whole content, to compare or to restore an older copy. */
     dump: () => Object.fromEntries(TABLES.map((t) => [t, db.prepare(`SELECT rowid AS _rowid, * FROM ${t} ORDER BY rowid`).all().map((r) => ({ ...r }))])),
     load(copy) {
+      briefs.clear();
       db.exec("BEGIN IMMEDIATE");
       try {
         for (const t of TABLES) {

@@ -59,3 +59,6 @@ export function joinChunks(pieces) {
     throw new BadPart("the chunks of a part are not JSON");
   }
 }
+
+/** What the box-wide lists need of a run's row (`runBrief` of the store). */
+export const briefOf = (row) => ({ status: row.run.status, abandoned: Boolean(row.abandoned), parentId: row.params?.session?.parentId ?? null, title: row.params?.session?.title ?? null });
