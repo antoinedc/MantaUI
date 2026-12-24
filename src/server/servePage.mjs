@@ -107,11 +107,13 @@ export function resolveExpiresAt(ttlHours, now = Date.now()) {
 
 // ---------------------------------------------------------------------------
 // CRUD — injectable via {load, save, publish, baseUrl}
+// `owners`: given on a task machine's call, the only sessions whose pages it covers.
 // ---------------------------------------------------------------------------
 
 export async function registerPage(
   { subdomain, filePath, ttlHours, sessionID, messageID, callID },
-  { load = loadPages, save = savePages, publish, baseUrl, deliveryCapture } = {},
+  // `readFrom`: where the bytes are, when `filePath` is a path on a task's machine.
+  { load = loadPages, save = savePages, publish, baseUrl, deliveryCapture, readFrom, owners } = {},
 ) {
   if (!subdomain || !isValidSubdomain(subdomain)) {
     return {
@@ -136,9 +138,9 @@ export async function registerPage(
 
   const capture = deliveryCapture ? await deliveryCapture.prepare({
     tool: "serve_page", input: { subdomain, filePath, ttlHours },
-    filePath, sessionID, messageID, callID,
+    filePath: readFrom ?? filePath, sessionID, messageID, callID,
   }) : null;
-  const sourcePath = capture?.path ?? filePath;
+  const sourcePath = capture?.path ?? readFrom ?? filePath;
   // Source file must exist and be a regular file.
   try {
     const s = await stat(sourcePath);
@@ -162,6 +164,9 @@ export async function registerPage(
   const pageFile = resolvePageFile(subdomain);
   const pages = load();
   const existingIdx = pages.findIndex((p) => p.subdomain === subdomain);
+  if (owners && existingIdx >= 0 && !owners.has(pages[existingIdx].sessionID)) {
+    return { ok: false, error: `The page "${subdomain}" belongs to another conversation; use a different subdomain.` };
+  }
   const publicationId = existingIdx >= 0 ? pages[existingIdx].id : genId();
   if (capture) capture.notePublication({ publicationId });
 
@@ -199,9 +204,12 @@ export async function registerPage(
 
 export async function unregisterPage(
   subdomain,
-  { load = loadPages, save = savePages, publish, deliveryCapture } = {},
+  { load = loadPages, save = savePages, publish, deliveryCapture, owners } = {},
 ) {
   const pages = load();
+  if (owners && pages.some((p) => p.subdomain === subdomain && !owners.has(p.sessionID))) {
+    return { deleted: false, refused: `The page "${subdomain}" belongs to another conversation, so this task can't stop it.` };
+  }
   const filtered = pages.filter((p) => p.subdomain !== subdomain);
   const deleted = filtered.length < pages.length;
   if (deleted) {
@@ -223,8 +231,8 @@ export async function unregisterPage(
   return { deleted };
 }
 
-export function listPages({ baseUrl } = {}) {
-  return loadPages().map((p) => ({
+export function listPages({ baseUrl, owners } = {}) {
+  return loadPages().filter((p) => !owners || owners.has(p.sessionID)).map((p) => ({
     subdomain: p.subdomain,
     url: baseUrl ? pageUrl(baseUrl, p.subdomain) : "",
     expiresAt: p.expiresAt,

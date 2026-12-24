@@ -14,7 +14,7 @@ const temp = (t) => {
   return dir;
 };
 
-async function world(t, { settings, jobs = [], forms = [] } = {}) {
+async function world(t, { settings, jobs = [], forms = [], readSession } = {}) {
   const dir = temp(t);
   const settingsFile = join(dir, "workers.json");
   if (settings) writeFileSync(settingsFile, JSON.stringify(settings));
@@ -33,7 +33,7 @@ async function world(t, { settings, jobs = [], forms = [] } = {}) {
   _setWorkerTestOverrides({ publicUrl: "https://box.example" });
   t.after(() => _setWorkerTestOverrides(null));
   const workers = await createWorkers({
-    oc: { setSessionHost: (h) => (seen.host = h), listQuestionForms: async (sid) => forms.filter((f) => f.sessionID === sid), listPermissions: async () => [] },
+    oc: { readSession, setSessionHost: (h) => (seen.host = h), listQuestionForms: async (sid) => forms.filter((f) => f.sessionID === sid), listPermissions: async () => [] },
     engine: () => ({ remoteUsage: async (key, row) => void seen.usage.push([key, row.id]) }),
     records: async () => jobs,
     git: async (args) => ({ stdout: execFileSync("git", args, { encoding: "utf8" }) }),
@@ -189,4 +189,47 @@ test("a question or permission request from a machine reaches the server once, f
     await handlers.question({ ask });
     assert.deepEqual(seen.events, [{ type, data }], `${ask.askId}: the stored one`);
   }
+});
+
+test("a machine's uploaded copy is taken only from the coordinator's own call on this machine", async (t) => {
+  const { workers } = await world(t, { settings: ON });
+  const req = (remoteAddress, headers = { "x-manta-file": encodeURIComponent("/box/a b.csv") }) => ({ socket: { remoteAddress }, headers });
+  assert.equal(workers.fileOf(req("127.0.0.1")), undefined, "nothing is started");
+  workers.start();
+  assert.equal(workers.fileOf(req("127.0.0.1")), "/box/a b.csv");
+  assert.equal(workers.fileOf(req("10.0.0.9")), undefined);
+  assert.equal(workers.fileOf(req("127.0.0.1", {})), undefined);
+});
+
+test("a machine's call covers only the pages of the sessions the coordinator names; a call of the box's own, all", async (t) => {
+  const { workers } = await world(t, { settings: ON });
+  const req = (remoteAddress, headers = { "x-manta-sessions": "ses_a,ses_b" }) => ({ socket: { remoteAddress }, headers });
+  assert.equal(workers.pageOwners(req("127.0.0.1")), undefined, "nothing is started");
+  workers.start();
+  assert.deepEqual(workers.pageOwners(req("127.0.0.1")), new Set(["ses_a", "ses_b"]));
+  assert.deepEqual(workers.pageOwners(req("127.0.0.1", {})), new Set(), "the coordinator named none: none");
+  assert.equal(workers.pageOwners(req("10.0.0.9")), undefined);
+});
+
+test("whether a session is the box's is asked of the box's own engine, past the machines' sessions", async (t) => {
+  const answers = { ses_box: "found", ses_sub: "missing", ses_dunno: "unknown" };
+  const routed = [];
+  const { workers, seen } = await world(t, {
+    settings: ON,
+    readSession: async (id) => {
+      await null;
+      routed.push(seen.host.owns(id));
+      return { state: answers[id] };
+    },
+  });
+  workers.start();
+  // a machine's event named the box's session before: it would be sent to the coordinator
+  seen.starts[0].handlers.conv({ kind: "status", status: { id: "ses_box", state: "busy" } });
+  await new Promise((r) => setImmediate(r));
+  const { boxSession } = seen.starts[0];
+  assert.equal(await boxSession("ses_box"), true);
+  assert.equal(await boxSession("ses_sub"), false);
+  await assert.rejects(boxSession("ses_dunno"), /ses_dunno/);
+  assert.deepEqual(routed, [false, false, false]);
+  assert.equal(seen.host.owns("ses_box"), true, "as before outside the question");
 });

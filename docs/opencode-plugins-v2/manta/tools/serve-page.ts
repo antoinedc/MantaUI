@@ -68,10 +68,11 @@ export const createTools = (call = serverCall) => ({
       "or when a preview is no longer needed. Takes the subdomain that was used " +
       "when the page was created.",
     input: input({ subdomain: str("The subdomain of the page to stop (e.g. 'preview').") }),
-    async execute(args) {
+    async execute(args, context) {
+      // the session says which conversation asks: a task on its own machine can't make a call without one
       const result = await call(
         "DELETE",
-        `/api/serve-page?subdomain=${encodeURIComponent(args.subdomain)}`,
+        `/api/serve-page?subdomain=${encodeURIComponent(args.subdomain)}&sessionID=${encodeURIComponent(context.sessionID)}`,
       );
       return result.deleted
         ? `Page "${args.subdomain}" has been taken down.`

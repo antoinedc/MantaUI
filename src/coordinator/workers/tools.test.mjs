@@ -38,12 +38,8 @@ test("who is asking is written from the run, whatever the machine sends", async 
 test("everything not listed is refused with a plain sentence and never reaches the server", async () => {
   const { call, forwarded } = setup();
   for (const [method, path, sentence] of [
-    ["GET", "/api/secrets?sessionID=x", /Secrets stay on the box/],
+    ["GET", "/api/secrets?sessionID=x", /Secrets stay on the box.*runs on the box/],
     ["POST", "/api/secrets/provide", /Secrets stay on the box/],
-    ["POST", "/api/outbox/push", /files/],
-    ["POST", "/api/media", /files/],
-    ["POST", "/api/serve-page", /Pages/],
-    ["POST", "/api/widgets", /Pages/],
     ["POST", "/api/delegate", /other tasks/],
     ["POST", "/api/delegate/abc/stop", /other tasks/],
     ["POST", "/api/routines", /routines/],
@@ -72,13 +68,23 @@ test("everything not listed is refused with a plain sentence and never reaches t
   assert.deepEqual(forwarded.map((f) => f.path), ["/api/progress"]);
 });
 
-test("deliver takes text, a report or a link; never a file or a page", async () => {
+test("a path the machine names is never read on the box: without the run's upload the call goes nowhere", async () => {
   const { call, forwarded } = setup();
-  for (const kind of ["text", "report", "link"]) assert.equal((await call("POST", "/api/artifacts/deliver", { kind, title: "t", body: "b" })).status, 200);
-  for (const payload of [{ kind: "file", title: "t", path: "/etc/passwd" }, { kind: "page", title: "t", path: "x.html" }, { kind: "text", title: "t", path: "/x" }, {}]) {
-    assert.equal((await call("POST", "/api/artifacts/deliver", payload)).status, 403);
+  for (const [path, payload] of [
+    ["/api/artifacts/deliver", { kind: "file", title: "t", path: "/etc/passwd" }],
+    ["/api/artifacts/deliver", { kind: "page", title: "t", path: "x.html", mantaFile: "a".repeat(64) }],
+    ["/api/outbox/push", { filePath: "/etc/passwd" }],
+    ["/api/outbox/push", { filePath: ["/etc/passwd"] }],
+    ["/api/serve-page", { subdomain: "s", filePath: "/etc/passwd" }],
+    ["/api/plan-render", { file: "/etc/passwd" }],
+    ["/api/media", { action: "save", sourcePath: "/etc/passwd" }],
+    ["/api/media", { action: "show", path: "~/.ssh/id_rsa" }],
+  ]) {
+    const r = await call("POST", path, payload);
+    assert.equal(r.status, 400, JSON.stringify(payload));
+    assert.equal(r.body.ok, false);
   }
-  assert.equal(forwarded.length, 3);
+  assert.equal(forwarded.length, 0);
 });
 
 test("a task merges and publishes only in its own repository; the seat question is the machine's own", async () => {

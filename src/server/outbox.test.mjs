@@ -466,3 +466,18 @@ test("scanner: a requested push is announced once, and not again after a restart
     await rm(src, { force: true });
   }
 });
+
+test("pushArtifact refuses a session name that isn't a plain folder name, and writes nothing", async () => {
+  const base = await makeOutbox();
+  try {
+    const root = join(base, "outbox");
+    await writeFile(join(base, "src.txt"), "x");
+    for (const sessionID of ["..", ".", "a/b", "../up", "a\\b", "a\0b"]) {
+      const out = await pushArtifact(join(base, "src.txt"), sessionID, { root });
+      assert.equal(out.ok, false, JSON.stringify(sessionID));
+    }
+    assert.deepEqual(await readdir(base), ["src.txt"]);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
