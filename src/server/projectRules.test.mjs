@@ -32,9 +32,7 @@ test("a rule at the end of a 25 KB AGENTS.md is in the settle check's prompt, be
 
 test("CRLF line endings don't shift what is read", async () => {
   const text = await rules(`# Title\r\nbody\r\n${block("Keep it small.")}\r\nafter\r\n`);
-  assert.ok(text.startsWith("<!-- manta:knowledge:start -->"));
-  assert.ok(text.includes("- Keep it small.\n<!-- manta:knowledge:end -->"));
-  assert.ok(text.endsWith("after"));
+  assert.equal(text, `${block("Keep it small.")}\n\n# Title\nbody\n\nafter`);
 });
 
 test("a block and brief longer than 4 KB raise the cut to fit them, up to 8 KB", async () => {
