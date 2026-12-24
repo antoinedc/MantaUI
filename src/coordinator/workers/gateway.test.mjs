@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { savePages } from "../../server/servePage.mjs";
+import { outboxRoot } from "../../shared/paths.mjs";
 import { HTTP } from "../../shared/workerProtocol/index.mjs";
 import { ENROL_TTL_MS, GATEWAY_LIMITS } from "./gateway.mjs";
 import { PACK_LIMITS } from "./packs.mjs";
@@ -73,7 +75,7 @@ test("frames are applied through the link, and a second socket replaces the firs
   const again = rig.link(a.credential);
   await again.open;
   assert.equal(await a.worker.closed, 1001);
-  again.hello("w1", { lastAck: 2 });
+  again.hello("w1", { lastAck: 3 }); // accept, job.state and the child were taken
   await until(() => again.got.some((f) => f.type === "welcome"));
 });
 
@@ -147,7 +149,7 @@ test("the run's own worker gets its pack files, and only those listed", async (t
   assert.equal(got.status, 200);
   assert.equal(got.bytes.toString(), "instructions");
   assert.equal((await rig.http("GET", bundlePath("j1", `pack/${unlisted}`), { credential: a.credential })).status, 404);
-  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 403);
+  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 400, "bytes that don't match their hash");
   assert.equal(rig.core.linkState("w1"), "online");
 });
 
@@ -257,6 +259,80 @@ for (const [name, limits, send] of [
     assert.equal(rig.store.quota("j1:1")[name === "questions" ? "asks" : "children"], 2);
   });
 }
+
+const child = (worker, sessionId, parent = "conv-j1") => worker.durable("conv.child", { convId: `${parent}/${sessionId}`, parentConvId: parent, sessionId });
+
+test("a subagent is taken only with a session id of its own: not a path, not another conversation's, not the box's", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  await rig.task("w2", "j2");
+  rig.boxSessions.add("ses_boxchat");
+  const refused = ["..", ".", "child", "ses_", "ses_a.b", "ses_j2", "ses_j1", "ses_boxchat"];
+  for (const sessionId of refused) child(a.worker, sessionId);
+  child(a.worker, "ses_0123456789abCDEFGHIJKLMNOP"); // the shape OpenCode mints, as earlier releases send it
+  await until(() => rig.store.getConv("conv-j1/ses_0123456789abCDEFGHIJKLMNOP"));
+  for (const sessionId of refused) assert.equal(rig.store.getConv(`conv-j1/${sessionId}`), null, sessionId);
+  assert.equal(rig.core.linkState("w1"), "online", "refused, not punished");
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("a new subagent is refused when its id already has a mailbox folder, in any case, or a hosted page on the box", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  rig.boxSessions.add("ses_boxchat"); // the box's engine knows only this exact id
+  // a chat's mailbox, under another case: a disk that ignores case would give `ses_BOXCHAT` this very folder
+  mkdirSync(join(outboxRoot(), "ses_boxchat"), { recursive: true });
+  mkdirSync(join(outboxRoot(), "ses_forgotten"), { recursive: true }); // OpenCode no longer knows this chat
+  await savePages([{ id: "p1", subdomain: "left-over", sessionID: "ses_paged" }]);
+  const refused = ["ses_BOXCHAT", "ses_forgotten", "ses_paged"];
+  for (const sessionId of refused) child(a.worker, sessionId);
+  child(a.worker, "ses_fresh");
+  await until(() => rig.store.getConv("conv-j1/ses_fresh"));
+  for (const sessionId of refused) assert.equal(rig.store.getConv(`conv-j1/${sessionId}`), null, sessionId);
+  assert.equal(rig.core.linkState("w1"), "online", "refused, not punished");
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("a subagent already accepted for this task is accepted again after a dropped link, its mailbox and page notwithstanding", async (t) => {
+  const rig = await createRig(t);
+  const told = [];
+  rig.host.onChild = (c) => told.push(c.sessionId);
+  const a = await rig.task("w1", "j1");
+  a.worker.durable("job.state", { jobId: "j1", attempt: 1, epoch: 1, state: "running", at: 1 });
+  child(a.worker, "ses_sent");
+  await until(() => told.length === 1);
+  mkdirSync(join(outboxRoot(), "ses_sent"), { recursive: true }); // it handed over a file
+  await savePages([{ id: "p2", subdomain: "its-own", sessionID: "ses_sent" }]); // and hosted a page
+  a.worker.ws.terminate();
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 3 }); // accept, job.state and the child were taken
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  again.send("conv.child", { convId: "conv-j1/ses_sent", parentConvId: "conv-j1", sessionId: "ses_sent" }, { seq: 4 });
+  await until(() => told.length === 2);
+  assert.deepEqual(told, ["ses_sent", "ses_sent"]);
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("while the server can't say whose a session is, the link drops and the subagent is taken when it comes again", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  let down = true;
+  rig.host.boxSession = async () => {
+    if (down) throw new Error("the server isn't listening");
+    return false;
+  };
+  child(a.worker, "ses_sub");
+  assert.equal(await a.worker.closed, 1011);
+  assert.equal(rig.store.getConv("conv-j1/ses_sub"), null);
+  down = false;
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 1 });
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  again.send("conv.child", { convId: "conv-j1/ses_sub", parentConvId: "conv-j1", sessionId: "ses_sub" }, { seq: 2 });
+  await until(() => rig.store.getConv("conv-j1/ses_sub"));
+});
 
 test("what an attempt has used is read from the store, so a restart resets nothing", async (t) => {
   const rig = await createRig(t, { limits: { attemptBytes: 100_000 } });

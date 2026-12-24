@@ -32,6 +32,7 @@
 import { CLOSE, OPEN, splitAttachedFiles } from "../shared/attachedFiles.mjs";
 import { getDb, PART_SQL } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { storeFile } from "../coordinator/store/readers.mjs";
 
 const SNIPPET_PRE_CHARS = 60;
 const SNIPPET_POST_CHARS = 200;
@@ -194,7 +195,7 @@ export async function searchMessages(input = {}, deps = {}) {
   if (scope.length === 0) return EMPTY();
 
   const db = await getDb();
-  if (!db) return { supported: false, hits: [], groups: [] };
+  if (!db && !storeFile()) return { supported: false, hits: [], groups: [] };
 
   try {
     const pattern = likePattern(q);
@@ -204,6 +205,7 @@ export async function searchMessages(input = {}, deps = {}) {
     // it takes seconds to minutes. Newest first, per session, in time windows, under
     // a hard budget — a hit-poor query on a huge history returns the newest matches
     // with `truncated:true` instead of freezing the server.
+    // tasks that ran on a machine are in the coordinator's store: both histories are searched
     const { rows, complete } = await run("sessionSearch", {
       scope,
       sql: PART_SEARCH_SQL,
@@ -212,6 +214,7 @@ export async function searchMessages(input = {}, deps = {}) {
       perSessionLimit: Math.min(limit, Math.max(maxPrimary, maxPerSession) * 4),
       budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : SEARCH_BUDGET_MS, SEARCH_BUDGET_MS),
     }, {
+      store: true,
       replaceKey: typeof screenId === "string" && screenId !== "" ? `search:${screenId}` : undefined,
       replaceOrder: Number.isFinite(screenSeq) ? screenSeq : undefined,
     });

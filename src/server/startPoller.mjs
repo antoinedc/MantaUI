@@ -61,3 +61,20 @@ export function startPoller(run, { intervalMs, label = "poller", immediate = tru
     },
   };
 }
+
+/** A sweep the box starts once and can stop: run now, then on a cadence. `sweep` guards its own re-entry and is returned for tests. */
+export function sweepTimer(sweep, intervalMs) {
+  let timer = null;
+  return {
+    start() {
+      void sweep();
+      timer = setInterval(() => void sweep(), intervalMs);
+      if (timer.unref) timer.unref();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+    },
+    sweep,
+  };
+}

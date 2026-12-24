@@ -27,7 +27,8 @@
 
 import { Worker } from "node:worker_threads";
 import { getDb, currentDbPath, isSharedHandle } from "./opencodeDb.mjs";
-import { TASKS } from "./dbTasks.mjs";
+import { TASKS, runOverFiles } from "./dbTasks.mjs";
+import { openStoreReader, storeFile } from "../coordinator/store/readers.mjs";
 
 export class DbOffloadError extends Error {
   constructor(code, message) {
@@ -157,7 +158,7 @@ function pump(lane) {
     slot.busy = job;
     slot.worker.ref?.(); // an in-flight job keeps the process alive until it answers or times out
     if (!job.timer) arm(lane, job, job.timeoutMs); // background: the limit starts now
-    slot.worker.postMessage({ id: job.id, task: job.task, path: job.path, args: job.args });
+    slot.worker.postMessage({ id: job.id, task: job.task, path: job.path, storePath: job.storePath, args: job.args });
   }
 }
 
@@ -173,8 +174,10 @@ function pump(lane) {
  * `replaceOrder`: the caller's own counter for that key. Only a job with a
  * LOWER number is pointless (a late older one must not drop a newer one); with
  * no number on either side nothing is dropped.
+ * `store`: also read the coordinator's store when its file exists (dbTasks `runOverFiles`; the history readers only). The result then
+ * has `unreadable`, and an unreadable opencode.db is no rejection as long as the store answers.
  */
-export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background", replaceKey, replaceOrder } = {}) {
+export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background", replaceKey, replaceOrder, store = false } = {}) {
   const askedAt = Date.now();
   if (typeof TASKS[task] !== "function") throw new DbOffloadError("task_failed", `unknown db task: ${task}`);
   const lane = Object.hasOwn(lanes, laneName) ? lanes[laneName] : null;
@@ -182,14 +185,22 @@ export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "
   // getDb() applies the V2-schema guard and tracks the current path; the worker
   // opens the same file by path.
   const db = await getDb();
-  if (!db) throw new DbOffloadError("no_db", "no readable opencode.db");
-  if (mode === "inline") return TASKS[task](db, args);
-  const path = currentDbPath();
-  if (!path) throw new DbOffloadError("no_db", "no readable opencode.db");
+  const storePath = store ? storeFile() : null;
+  if (!db && !storePath) throw new DbOffloadError("no_db", "no readable opencode.db");
+  if (mode === "inline") {
+    if (!storePath) return TASKS[task](db, args);
+    const engine = () => {
+      if (!db) throw new DbOffloadError("no_db", "no readable opencode.db");
+      return db;
+    };
+    return runOverFiles(task, args, { engine, store: () => openStoreReader(storePath) });
+  }
+  const path = db ? currentDbPath() : null;
+  if (!path && !storePath) throw new DbOffloadError("no_db", "no readable opencode.db");
   if (lane.abandoned >= MAX_ABANDONED) throw new DbOffloadError("busy", "too many abandoned db workers; refusing new jobs");
   const budget = Number.isFinite(args.budgetMs) ? args.budgetMs : 15_000;
   return new Promise((resolve, reject) => {
-    const job = { id: nextId++, task, path, args, resolve, reject, replaceKey, replaceOrder, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
+    const job = { id: nextId++, task, path, storePath, args, resolve, reject, replaceKey, replaceOrder, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
     if (replaceKey) {
       for (const old of lane.queue.filter((j) => j.replaceKey === replaceKey && replaceOrder > j.replaceOrder)) {
         lane.queue.splice(lane.queue.indexOf(old), 1);
