@@ -487,3 +487,91 @@ test("a login that waited for a resume that failed is answered as a failure", as
   assert.equal(await w.m.login("job-1:1", { token: "tok-newer" }), false);
   await resumed;
 });
+
+/** An account that takes `limit` machines, resting ones included. */
+function limited(w, limit) {
+  w.f.hooks.createVm = () => {
+    if (w.f.vms.size >= limit) throw Object.assign(new Error("limit"), { status: 429, code: "LIMIT_EXCEEDED" });
+  };
+}
+const rests = async (w, runKey, git) => {
+  await w.acquire(runKey);
+  await w.m.pause(runKey, { git, keep: git !== SAVED });
+  w.runs[runKey] = { live: false, git };
+  w.t += 1000;
+};
+const runsOf = (w) => [...w.f.vms.values()].map((v) => v.spec.metadata.run).sort();
+
+test("a full account: the machine resting longest with nothing unsaved goes, and the new one is made", async () => {
+  const w = world();
+  await rests(w, "unsaved:1", LEFT);
+  await rests(w, "old:1", SAVED);
+  await rests(w, "new:1", SAVED);
+  limited(w, 3);
+  await w.acquire("job-1:1");
+  assert.deepEqual(runsOf(w), ["job-1:1", "new:1", "unsaved:1"]);
+  assert.deepEqual(Object.keys(w.saved().machines).sort(), ["job-1:1", "new:1", "unsaved:1"]);
+});
+
+test("a full account with one resting machine with unsaved work and one without: only the second goes; with only the first, nothing goes", async () => {
+  const w = world();
+  await rests(w, "unsaved:1", LEFT);
+  await rests(w, "saved:1", SAVED);
+  limited(w, 2);
+  await w.acquire("job-1:1");
+  assert.deepEqual(runsOf(w), ["job-1:1", "unsaved:1"]);
+  await w.m.pause("job-1:1", { git: LEFT, keep: true });
+  await assert.rejects(w.acquire("job-2:1"), /limit/);
+  assert.deepEqual(runsOf(w), ["job-1:1", "unsaved:1"]);
+  assert.deepEqual(Object.keys(w.saved().machines).sort(), ["job-1:1", "unsaved:1"]);
+});
+
+test("a full account: a resting machine with a live run, or being worked on, is not taken; a second 'full' is the answer", async () => {
+  const w = world({ jobLive: (jobId) => jobId === "followed" });
+  await rests(w, "followed:1", SAVED);
+  await rests(w, "live:1", SAVED);
+  await rests(w, "busy:1", SAVED);
+  w.runs["live:1"] = { live: true };
+  let release;
+  w.f.hooks.startVm = () => new Promise((r) => (release = r));
+  const waking = w.m.resume("busy:1", { runKey: "busy:2", login: LOGIN, limitMs: HOUR }).catch(() => {});
+  while (!release) await new Promise((r) => setTimeout(r, 1));
+  limited(w, 3);
+  await assert.rejects(w.acquire("job-1:1"), /limit/);
+  assert.deepEqual(runsOf(w), ["busy:1", "followed:1", "live:1"]);
+  release();
+  await waking;
+});
+
+test("a full account that stays full after a delete: one machine goes, not every one", async () => {
+  const w = world();
+  await rests(w, "old:1", SAVED);
+  await rests(w, "new:1", SAVED);
+  limited(w, 0);
+  await assert.rejects(w.acquire("job-1:1"), /limit/);
+  assert.deepEqual(runsOf(w), ["new:1"]);
+});
+
+// the saved states of making room: the victim marked for deletion, then the victim gone with the new one only recorded
+for (const cut of ["deleteVm", "createVm"]) {
+  test(`a restart while room is made, held at ${cut}: the same machines in the end`, async () => {
+    const w = world({ acquireMs: 100 });
+    await rests(w, "unsaved:1", LEFT);
+    await rests(w, "saved:1", SAVED);
+    limited(w, 2);
+    const full = w.f.hooks.createVm;
+    let creates = 0;
+    if (cut === "createVm") w.f.hooks.createVm = async (...a) => (++creates === 2 ? new Promise(() => {}) : full(...a));
+    else w.f.hooks.deleteVm = () => new Promise(() => {});
+    w.acquire("job-1:1").catch(() => {});
+    await new Promise((r) => setTimeout(r, 30));
+    delete w.f.hooks.deleteVm;
+    w.f.hooks.createVm = full;
+    w.boot();
+    await w.m.sweep();
+    await w.acquire("job-1:1");
+    assert.deepEqual(runsOf(w), ["job-1:1", "unsaved:1"]);
+    assert.deepEqual(Object.keys(w.saved().machines).sort(), ["job-1:1", "unsaved:1"]);
+    w.m.stop();
+  });
+}

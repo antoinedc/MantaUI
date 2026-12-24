@@ -1,6 +1,13 @@
 // `workers.json`, the one setting of machines: read again when it changes, never written here. Missing or unreadable = off (null).
 import { readFileSync, statSync } from "node:fs";
 
+/** The project's machine recipe, or null when it isn't listed. `projects: "all"` lists every project, with nothing to set up. */
+export function recipeOf(settings, projectId) {
+  if (!projectId) return null;
+  if (settings?.projects === "all") return { setup: "true" };
+  return Object.hasOwn(settings?.projects ?? {}, projectId) ? settings.projects[projectId] : null;
+}
+
 /** → a reader: the file's content as of now, or null. */
 export function createWorkerSettings({ file, log = console.warn }) {
   let stamp = null;

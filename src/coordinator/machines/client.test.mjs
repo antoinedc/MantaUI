@@ -132,3 +132,24 @@ test("a create whose connection dropped takes the machine if it was made, and ma
     assert.equal(creates, made ? 1 : 2);
   }
 });
+
+test("a client given `key` calls with what it says now, reads no file, and keeps it out of its errors", async () => {
+  const used = [];
+  let key = "MARKER-key-one";
+  class Freestyle {
+    constructor({ apiKey }) {
+      this.vms = {
+        list: async (o) => {
+          used.push([apiKey, o]);
+          throw Object.assign(new Error(`bad ${apiKey}`), { status: 401 });
+        },
+      };
+    }
+  }
+  const client = createFreestyleClient({ keyFile: () => "/nonexistent", key: () => key, load: async () => ({ Freestyle }) });
+  for (const next of ["MARKER-key-one", "MARKER-key-two"]) {
+    key = next;
+    await assert.rejects(client.check(), (e) => e.status === 401 && !e.message.includes("MARKER"));
+  }
+  assert.deepEqual(used, [["MARKER-key-one", { limit: 1 }], ["MARKER-key-two", { limit: 1 }]]);
+});

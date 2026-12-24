@@ -1,6 +1,7 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
 import { boxOnlyPath, placeRun } from "./placement.mjs";
+import { recipeOf } from "./settings.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
 const MACHINE_HOME = "/home/manta-worker";
@@ -10,7 +11,7 @@ const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
 const ASK_MS = 2000;
-const underLimits = ({ machines, spentUsd }, s) => machines < s.maxMachines && spentUsd < s.dailyUsd;
+const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
 
 /** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
 function within(asked, ms) {
@@ -249,7 +250,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       // (a task that came back to a machine after a round on the box starts a conversation of its own)
       convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
-      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: s.projects[slug].setup, author: await author(directory) },
+      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: recipeOf(s, slug).setup, author: await author(directory) },
       session: {
         id: job.childSessionID,
         agent,
@@ -316,7 +317,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
-        const listed = slug && Object.hasOwn(settings()?.projects ?? {}, slug);
+        const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
           listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
           link.capacity(),
@@ -333,7 +334,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       return inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
-        if (!slug || !settings()?.projects?.[slug]) return { accepted: false, why: "the project is not listed" };
+        if (!recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
         const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));

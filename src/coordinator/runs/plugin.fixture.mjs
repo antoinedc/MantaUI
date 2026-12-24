@@ -36,7 +36,8 @@ export function createPlugin(deps) {
       for (;;) {
         const { hold, fail, gone = [] } = read(control, {});
         for (const id of gone) fake.vms.delete(id); // Freestyle lost it
-        if (fail?.[name]) throw new Error(fail[name]);
+        // a text, or what the account answers: { status, code }
+        if (fail?.[name]) throw typeof fail[name] === "string" ? new Error(fail[name]) : Object.assign(new Error("the account said no"), fail[name]);
         if (hold !== name) break;
         note({ op: "held", name });
         while (read(control, {}).hold === name) await new Promise((r) => setTimeout(r, 20));
