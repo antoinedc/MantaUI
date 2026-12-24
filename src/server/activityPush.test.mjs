@@ -24,12 +24,13 @@ function clock() {
 function world(t, { state = {}, gateway = null, file = null, c = clock() } = {}) {
   const dir = file ? null : mkdtempSync(join(tmpdir(), "activity-"));
   const path = file ?? join(dir, "activity-tokens.json");
-  const w = { c, path, sent: [], warns: [], reads: 0, quiet: false, state: { needs: 0, ready: 0, running: 1, finished: 0, ...state } };
+  const w = { c, path, sent: [], warns: [], reads: 0, held: 0, quiet: false, state: { needs: 0, ready: 0, running: 1, finished: 0, ...state } };
   w.reply = gateway ?? ((body) => ({ status: 200, results: body.tokens.map((token) => ({ token, ok: true, prune: false })) }));
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
     w.sent.push({ url, auth: init.headers.authorization, at: c.t, ...body });
-    const out = await w.reply(body, init);
+    w.held += 1;
+    const out = await Promise.resolve(w.reply(body, init)).finally(() => { w.held -= 1; });
     return { ok: out.status === 200, status: out.status, json: async () => ({ results: out.results }) };
   };
   w.push = createActivityPush({
@@ -38,8 +39,12 @@ function world(t, { state = {}, gateway = null, file = null, c = clock() } = {})
     overview: async () => { w.reads += 1; return { overview: { v: 1, at: c.t, ...w.state }, quiet: w.quiet }; },
     log: () => {}, warn: (...a) => w.warns.push(a.join(" ")),
   });
-  // the pass and its sends are done, writes included (a send the gateway holds is waited for only briefly)
-  const flush = () => Promise.race([w.push.settled(), new Promise((r) => setTimeout(r, 30))]);
+  // the pass and its sends are done, writes included, however slow the disk is (only a send the gateway holds is not waited for)
+  const flush = async () => {
+    let done = false;
+    const settled = w.push.settled().finally(() => { done = true; });
+    for (let held = 0; !done && held < 10; held = w.held ? held + 1 : 0) await Promise.race([settled, new Promise((r) => setTimeout(r, 3))]);
+  };
   /** Runs every timer due in the next `ms`, in order, letting each pass and its sends finish. */
   w.advance = async (ms) => {
     const end = c.t + ms;
