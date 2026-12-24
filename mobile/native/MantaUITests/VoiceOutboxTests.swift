@@ -417,6 +417,41 @@ final class VoiceSenderTests: XCTestCase {
         }
     }
 
+    func testTryAgainAfterNoWordsSendsTheSameRecording() async throws {
+        let s = sender()
+        let id = try take(s)
+        box.answers = [.success(" "), .success("now heard")]
+        await s.process(id)
+        await s.reconnected()
+        XCTAssertEqual(box.uploads.count, 1, "no words is not retried by itself")
+        await s.retry(id)
+        XCTAssertEqual(box.prompts.map(\.text), ["now heard"])
+    }
+
+    func testARefusalWaitsForTheBoxToComeBack() async throws {
+        let s = sender()
+        let id = try take(s)
+        box.answers = [.success("hi")]
+        box.sendErrors = [MantaError.server("opencode sendPrompt 404: gone")]
+        await s.process(id)
+        await s.flush()
+        XCTAssertEqual(box.prompts.count, 1)
+        XCTAssertEqual(s.outbox.recording(id)?.error, "Couldn't send: gone — tap to retry")
+        await s.reconnected()
+        XCTAssertEqual(box.prompts.count, 2)
+    }
+
+    func testARecordingFromAnEarlierVersionWaitsForRetry() async throws {
+        let s = sender()
+        let id = try take(s)
+        s.outbox.update(id) { $0.boxId = nil }
+        box.answers = [.success("old")]
+        await s.reconnected()
+        XCTAssertTrue(box.uploads.isEmpty)
+        await s.retry(id)
+        XCTAssertEqual(box.prompts.map(\.text), ["old"])
+    }
+
     func testSpokenYesNeedsATapUnlessTheBoxSaysThatAnswerIsFree() {
         let caps = BoxCapabilities(ids: ["question-act-1"])
         let free = QuestionAct(confirm: false, option: "Yes")
