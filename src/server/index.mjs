@@ -3267,7 +3267,7 @@ projectSummariesWriter = createProjectSummaries({
   readTasks: async () => {
     // the writer's code is synchronous about names: refresh them before every pass (read beside the tasks, not before them)
     const [tasks] = await Promise.all([
-      agentsEngine.fleetTasks(),
+      agentsEngine.fleetTasks({ waitInFull: true }), // a summary is never written from rows with a missing project (#422)
       agentsEngine
         .scan()
         .then((scanned) => {
@@ -3277,7 +3277,10 @@ projectSummariesWriter = createProjectSummaries({
     ]);
     return tasks;
   },
-  readNeeds: () => needsYouMemo.get(),
+  readNeeds: async () => {
+    const shared = await needsYouMemo.get();
+    return shared.projectsMissing ? agentsEngine.needsYou({ waitInFull: true }) : shared; // as above
+  },
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
   recentEndedAll: () => agentsEngine.recentEndedAll(),

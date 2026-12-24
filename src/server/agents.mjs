@@ -64,6 +64,8 @@ import { holdKey, questionKey, reviewKey } from "./work/contextKeys.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
 import { mapWithLimit } from "./ocSource.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
+import { performance } from "node:perf_hooks";
+import { latency } from "./latencyStats.mjs";
 
 export const AGENTS_TMUX_SESSION = "manta-agents";
 export const SLUG_RE = /^[a-z][a-z0-9-]{0,30}$/;
@@ -296,6 +298,7 @@ export function fleetRecapEntries(jobs, changes, since, { level = null, learnLev
 
 // ---- is a task's branch still waiting to land? (Needs you, rule set P1) ----
 
+const PAGE_WAIT_MS = 2000; // the longest a page read waits for the folders' projects, and for the budget notice (#422)
 const BRANCH_CHECK_MS = 4000; // one git call
 const BRANCH_DEADLINE_MS = 8000; // the whole answer
 // How the engine remembers the answers (see `branchVerdict`): "landed" for good (a branch never un-lands); "unmerged" is asked again after
@@ -7379,25 +7382,84 @@ export function createAgentsEngine({
     return [...byRoot.values()];
   }
 
-  /** A per-read lookup folder → project slug. It keeps the PROMISE, so many tasks asking about one folder at once share one lookup. */
-  const projectCache = () => {
+  /**
+   * What `p` resolves to, or `undefined` when it has not within `ms`. A `p` already answered wins even at 0 ms. `p` must not resolve to
+   * `undefined` nor reject.
+   */
+  const within = async (ms, p) => {
+    let timer;
+    try {
+      return await Promise.race([p, new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, ms))))]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  /**
+   * The one deadline a PAGE read gives "which project is this folder?" (#422): PAGE_WAIT_MS of waiting for the whole read, not per folder,
+   * counted only while a lookup is under way. Past it a folder is the registered project whose recorded `paths` hold exactly it, else none,
+   * and the lookup goes on: one that finds a project raises the Fleet hint, once per read, so the page reads again.
+   */
+  const pageWait = () => {
+    let spent = 0;
+    let since = 0;
+    let pending = 0;
+    let missed = false;
+    let hinted = false;
+    let registered = null;
+    const recorded = async (dir) => {
+      registered ??= (async () => {
+        try {
+          return (await registry?.list?.()) ?? [];
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read the registered projects: ${e?.message ?? e}`);
+          return [];
+        }
+      })();
+      const owners = (await registered).filter((p) => p.paths?.includes(dir));
+      return owners.length === 1 && PROJECT_RE.test(owners[0].slug) ? owners[0].slug : null;
+    };
+    return {
+      /** `lookup` (a slug or null, never rejecting) under the deadline. */
+      async bound(dir, lookup) {
+        if (pending++ === 0) since = performance.now();
+        const answer = await within(
+          PAGE_WAIT_MS - spent - (performance.now() - since),
+          lookup.then((slug) => ({ slug })),
+        );
+        if (--pending === 0) spent += performance.now() - since;
+        if (answer) return answer.slug;
+        missed = true;
+        latency.add("foldersPastDeadline", 1);
+        void lookup.then((slug) => {
+          if (!slug || hinted) return;
+          hinted = true;
+          onFleetChanged();
+        });
+        return recorded(dir);
+      },
+      missed: () => missed,
+      spentMs: () => spent,
+    };
+  };
+
+  /** The project that owns a folder, else null; a failing lookup is null. */
+  const identifiedSlug = async (dir) => {
+    let slug = null;
+    try {
+      slug = (await registry?.identify(dir))?.slug ?? null;
+    } catch {
+      slug = null;
+    }
+    return slug && PROJECT_RE.test(slug) ? slug : null;
+  };
+
+  /** A per-read lookup folder → project slug. It keeps the PROMISE, so many tasks asking about one folder at once share one lookup. `wait` (`pageWait()`) bounds a page read's. */
+  const projectCache = (wait = null) => {
     const cache = new Map();
     return (dir) => {
       if (typeof dir !== "string" || !dir) return Promise.resolve(null);
-      if (!cache.has(dir)) {
-        cache.set(
-          dir,
-          (async () => {
-            let slug = null;
-            try {
-              slug = (await registry?.identify(dir))?.slug ?? null;
-            } catch {
-              slug = null;
-            }
-            return slug && PROJECT_RE.test(slug) ? slug : null;
-          })(),
-        );
-      }
+      if (!cache.has(dir)) cache.set(dir, wait ? wait.bound(dir, identifiedSlug(dir)) : identifiedSlug(dir));
       return cache.get(dir);
     };
   };
@@ -7690,14 +7752,21 @@ export function createAgentsEngine({
   /**
    * The Fleet page (Fleet redesign 2026-11-28, spec §2.2): what is in progress or paused by the user, and what ended today, each ended
    * task with one sentence from recorded facts. Git is asked (cached, outside any lock) only for the ended tasks with branch work.
+   * The page waits PAGE_WAIT_MS at most for the folders' projects and for the budget notice; `waitInFull` (the summary writer) waits for both.
    */
-  async function fleetTasks() {
+  async function fleetTasks({ waitInFull = false } = {}) {
     const t = now();
+    const wait = waitInFull ? null : pageWait();
+    const projectOf = projectCache(wait);
+    // how long each part of a page read takes (`[latency] task-list`, once a minute)
+    const part = (name, read) => (waitInFull ? read() : latency.time("task-list", name, read));
+    const budgetRead = part("budget", readBudgetPause).then((value) => ({ value }));
+    const budgetAnswer = waitInFull ? budgetRead : within(PAGE_WAIT_MS, budgetRead);
     let queueOrder = []; // every queued task on the box, oldest first (read with the running count below)
     // Independent reads go out together. On a busy box every disk, git or opencode call waits its turn, so the page's time was the
     // NUMBER of calls made one after another, not their size.
     const [jobs, names, fleetDoc, changes, boxRunning, summaries, scheduled] = await Promise.all([
-      readSpecialistJobs(),
+      part("records", readSpecialistJobs),
       projectNames(),
       readFleet(),
       readChanges(),
@@ -7720,10 +7789,9 @@ export function createAgentsEngine({
           return {};
         }
       })(),
-      scheduledByProject(),
+      part("scheduled", () => scheduledByProject(projectOf)),
     ]);
     const rounds = newestRounds(jobs);
-    const projectOf = projectCache();
     const reviewed = new Set(fleetDoc.reviewed);
     const projectByJob = new Map();
     const verdicts = new Map();
@@ -7783,7 +7851,7 @@ export function createAgentsEngine({
       shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (targets.push(target), "") : "") });
       let lines = {};
       try {
-        lines = (await sessionLines.read(targets)) ?? {};
+        lines = (await part("lines", () => sessionLines.read(targets))) ?? {};
       } catch (e) {
         log.warn?.(`[agents] couldn't read what the sessions are doing: ${e?.message ?? e}`);
       }
@@ -7808,7 +7876,10 @@ export function createAgentsEngine({
     }
     // `summaryRefresh`: this box can rewrite one project's summary on request, so the page may offer the refresh icon (an older box has no such key)
     // the background budget is read once for the page (`budget`: the pause it is under, or null); a tracker that couldn't be read is said, never drawn as zeros
-    const budget = await readBudgetPause();
+    const answered = await budgetAnswer;
+    if (!answered) log.warn?.(`[agents] the background budget didn't answer within ${PAGE_WAIT_MS / 1000} s: left out of this read`);
+    const budget = answered?.value;
+    if (wait) latency.observe("task-list", "folders", wait.spentMs());
     return { ...shaped, projects, ...(typeof projectSummaries?.refresh === "function" ? { summaryRefresh: true } : {}), ...(budget !== undefined ? { budget } : {}), ...(trackerFailed ? { workItemsUnreadable: true } : {}) };
   }
 
@@ -7829,15 +7900,17 @@ export function createAgentsEngine({
    * The enabled routines and scheduled tasks of every project, by slug (the Projects overview: listed, and the summary writer's context —
    * §13.2). A routine's or scheduled task's folder is mapped to its project with the same lookup the Fleet read uses; a folder in no project
    * is left out; folders are not passed on. A failing read is "none" — it never breaks the page or a writer pass.
+   * @param {(dir: string) => Promise<string|null>} [projectOf]  the page read's lookup, under its deadline
    * @returns {Promise<Record<string, {name: string, routines: object[], followups: object[]}>>}
    */
-  async function scheduledByProject() {
+  async function scheduledByProject(projectOf = projectCache()) {
     if (!scheduledWork) return {};
     const out = {};
     try {
       const raw = await scheduledWork();
       const names = await projectNames();
-      const projectOf = projectCache();
+      // every folder is asked at once: one that stays silent mustn't use up the deadline before the others are even asked
+      await Promise.all([...(raw?.routines ?? []), ...(raw?.followups ?? [])].map((x) => projectOf(x.directory)));
       const slot = async (directory) => {
         const slug = await projectOf(directory);
         if (!slug) return null;
@@ -7968,8 +8041,11 @@ export function createAgentsEngine({
     };
   }
 
-  async function needsYou() {
+  /** `waitInFull` (the summary writer): no deadline on the folders' projects. A bounded read that missed one says so in `projectsMissing` (never on the wire). */
+  async function needsYou({ waitInFull = false } = {}) {
     const t = now();
+    const wait = waitInFull ? null : pageWait();
+    const projectOf = projectCache(wait);
     // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
     const [questions, allChanges, fleetDoc, jobs, chatQuestions, chatPermissions] = await Promise.all([
       (async () => {
@@ -7984,14 +8060,13 @@ export function createAgentsEngine({
       readFleet(),
       readSpecialistJobs(),
       openChatQuestions(),
-      openChatPermissions(),
+      openChatPermissions(projectOf),
     ]);
     const changes = allChanges
       .filter((r) => r.state === "pending" && !isExpiredAt(r, t))
       .sort((a, b) => baseOf(b) - baseOf(a))
       .map(wire);
     const reviewed = new Set(fleetDoc.reviewed);
-    const projectOf = projectCache();
     const attended = [];
     for (const job of newestRounds(jobs)) {
       const attention = await attentionOf(job, reviewed);
@@ -8032,7 +8107,8 @@ export function createAgentsEngine({
     const itemWaits = await itemWaitsOf();
     // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
     const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
-    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
+    const needs = { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
+    return wait?.missed() ? Object.defineProperty(needs, "projectsMissing", { value: true }) : needs;
   }
 
   /**
@@ -8181,11 +8257,10 @@ export function createAgentsEngine({
    * The chats waiting for a permission (a tool the user must allow): one entry per pending request, with the project owning the chat's folder. It waits like a question does,
    * so it counts. A job's or a trial's session is not listed (its permission is the task's, not a chat's). A read that fails is logged and lists none (never an error).
    */
-  async function openChatPermissions() {
+  async function openChatPermissions(projectOf) {
     const out = [];
     try {
       const pending = pendingAsks?.permissions?.() ?? (await oc.listPermissions?.()) ?? [];
-      const projectOf = projectCache();
       const listed = pending.filter((p) => p?.id && p.sessionID && !delegate?.ownsSession?.(p.sessionID) && !trials?.ownsSession?.(p.sessionID));
       // the folder and title of every chat waiting: one read of opencode's database, else one session read each
       let records = null;
@@ -8218,13 +8293,14 @@ export function createAgentsEngine({
         out.push({
           id,
           sessionId: p.sessionID,
-          project: await projectOf(directory),
+          project: projectOf(directory), // asked now, awaited together below: one silent folder mustn't delay the next lookup
           chatTitle: title,
           permission: String(p.permission ?? ""),
           target: String(p.patterns?.[0] ?? p.metadata?.command ?? p.metadata?.filepath ?? ""),
           askedAt: permissionSeenAt.get(id),
         });
       }
+      for (const entry of out) entry.project = await entry.project;
     } catch (err) {
       log.warn?.(`[agents] couldn't read the chats waiting for a permission: ${err?.message ?? err}`);
     }
