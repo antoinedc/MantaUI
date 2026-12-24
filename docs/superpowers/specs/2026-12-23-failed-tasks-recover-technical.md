@@ -278,6 +278,10 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
 - **Forbidden:** renderer, the schedule itself, routines' concurrency.
 - **Checks:** real OpenCode restart mid-run: one run, one report, same session; box restart between end and resume; second cut-off: not resumed; next scheduled run due meanwhile: not doubled; user cancelled: never resumed.
 - **Independent case:** a headless routine in no project.
+- **Also required (owner review of brief 3, 24 Dec):**
+  - **Session never created:** such a run may always be repeated, without a check. Decide it from a recorded fact, never from a missing answer. Fixtures: the 8 runs of 23 Dec.
+  - **Whose record counts:** a project run is judged on its background task's record, a headless run on its own.
+  - **Resume message:** it says a process the task started may still be running, and to read its log before sending, publishing or deploying. Test: a detached sender still running at the resume.
 
 ### Brief 5: a task can run on another connected account
 - **Build:** the `account_refusal` record (§7), filled from typed refusals and later successes; a per-task account choice in `seatAssignment.mjs` that leaves the parent chat's account alone and is inherited by the task's own helpers; `remediesFor(task)`, the options that can run now.
@@ -306,6 +310,13 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
 - **Automatic move** only for the same kind of refusal, to an organisation with a later success of that kind. Unknown kind: ask.
 - **OpenAI:** no account option until the plugin can block an OpenAI request.
 - **"Use {model}":** take the models the user approved for subagents. Remove every provider that refused this task, and every model made by the company whose model refused it, also when sold through another provider. Keep those that are signed in, not at a limit and healthy, and that meet the agent's minimum quality. The existing model router picks the best at the task's level, also when automatic routing is off. If none is left, leave the option out. Never start it without the user's answer.
+
+**Also required (owner review of brief 3, 24 Dec):**
+- **The user's answer or click never goes through the automatic gate.** The gate is only for repeats the box starts by itself.
+- **Store the verdict and its evidence** on the ledger row.
+- **"Already done"** needs the task's brief and verified counts that match it. Otherwise the verdict is "some".
+- **A log outside the run's folder** means "the counts aren't known". Don't widen the check's access.
+- **Keep two cases apart:** "the check couldn't run" and "something may have gone out".
 
 ### Brief 7: the desktop, and switching it on
 - **Build:** the approved mockup: Recovering rows and logo, the grouped card, routines, the confirmation line. Remove the Failed state, filter, red rows, and Resume, Run again and Drop. The last commit turns the constant on.
