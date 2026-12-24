@@ -174,32 +174,10 @@ test("shouldAttemptRecovery: respects a custom cooldown", () => {
 
 // ===== shouldRefreshAhead (BET-281) =====
 
-test("shouldRefreshAhead: true when expiresAt is within the default 30 min lead", () => {
-  // now=1_000_000, expiresAt=now+10min (600_000ms) — within 30min lead → true.
+test("shouldRefreshAhead: true in the last 5 minutes, when the CLI renews a token, and after expiry; false earlier", () => {
   const now = 1_000_000;
-  assert.equal(
-    shouldRefreshAhead({ expiresAt: now + 10 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
-    true,
-  );
-});
-
-test("shouldRefreshAhead: true when expiresAt is already in the past", () => {
-  // Already expired — clearly within the lead window — but the refresh token
-  // is still valid so the CLI refresh can succeed.
-  const now = 1_000_000;
-  assert.equal(
-    shouldRefreshAhead({ expiresAt: now - 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
-    true,
-  );
-});
-
-test("shouldRefreshAhead: false when expiresAt is comfortably in the future (5h away)", () => {
-  // 5h > 30min default lead → too early.
-  const now = 1_000_000;
-  assert.equal(
-    shouldRefreshAhead({ expiresAt: now + 5 * 60 * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now),
-    false,
-  );
+  const ahead = (minutes) => shouldRefreshAhead({ expiresAt: now + minutes * 60_000, refreshTokenExpiresAt: now + 10_000_000 }, now);
+  assert.deepEqual([-1, 4, 6, 5 * 60].map(ahead), [true, true, false, false]);
 });
 
 test("shouldRefreshAhead: false when refreshTokenExpiresAt is in the past", () => {
@@ -525,26 +503,20 @@ test("restoreFromBackup: leaves the live file alone when the validator accepts i
   }
 });
 
-test("restoreFromBackup: rolls back to the backup when the live file is malformed", async () => {
+for (const [name, breakIt] of [
+  // BET-359: a half-broken `claude auth login` write that leaves an unusable file behind.
+  ["is empty", (file) => writeFileSync(file, "")],
+  // The most realistic "CLI got SIGKILLed mid-write" outcome: looks like JSON but isn't valid.
+  ["has unparseable JSON", (file) => writeFileSync(file, '{"claudeAiOauth": ')],
+  ["is missing entirely (mid-write crash)", (file) => rmSync(file)],
+]) test(`restoreFromBackup: rolls back when the live file ${name}`, async () => {
   const { dir, credsFile } = setupFakeCredentialsDir();
   try {
-    // Pre-state: take a snapshot of v1 credentials.
-    const v1 = JSON.stringify({
-      claudeAiOauth: {
-        accessToken: "OLD_AT",
-        refreshToken: "OLD_RT",
-        expiresAt: 1,
-        refreshTokenExpiresAt: 9_999_999_999_999,
-      },
-    });
+    const v1 = JSON.stringify({ claudeAiOauth: { accessToken: "OLD" } });
     writeFileSync(credsFile, v1);
     const backup = await backupClaudeCredentials({ credentialsFile: credsFile, now: 1_700_000_000_000 });
-    assert.equal(backup.backedUp, true);
 
-    // Simulate a half-broken `claude auth login` write: the file is now
-    // truncated / empty. (This is the BET-359 hazard: a destructive
-    // overwrite that leaves an unusable file behind.)
-    writeFileSync(credsFile, "");
+    breakIt(credsFile);
 
     const r = await restoreFromBackup({
       credentialsFile: credsFile,
@@ -554,56 +526,6 @@ test("restoreFromBackup: rolls back to the backup when the live file is malforme
     assert.equal(r.restored, true);
     assert.equal(r.from, backup.backupPath);
     assert.equal(r.to, credsFile);
-    // The live file is byte-for-byte the backup (v1) — every running
-    // session's cached snapshot is still valid because we didn't
-    // touch the underlying file in a way that invalidates their
-    // captured state. (opencode itself only re-reads on restart, which
-    // is what pollClaudeLogin does after the restore.)
-    assert.equal(readFileSync(credsFile, "utf-8"), v1);
-  } finally {
-    teardownFakeHome(dir);
-  }
-});
-
-test("restoreFromBackup: rolls back when the live file has unparseable JSON", async () => {
-  const { dir, credsFile } = setupFakeCredentialsDir();
-  try {
-    const v1 = JSON.stringify({ claudeAiOauth: { accessToken: "OLD" } });
-    writeFileSync(credsFile, v1);
-    const backup = await backupClaudeCredentials({ credentialsFile: credsFile, now: 1_700_000_000_000 });
-
-    // OAuth wrote something that LOOKS like JSON but isn't valid — the
-    // most realistic "CLI got SIGKILLed mid-write" outcome.
-    writeFileSync(credsFile, '{"claudeAiOauth": ');
-
-    const r = await restoreFromBackup({
-      credentialsFile: credsFile,
-      backupPath: backup.backupPath,
-      validator: defaultCredentialsValidator,
-    });
-    assert.equal(r.restored, true);
-    assert.equal(readFileSync(credsFile, "utf-8"), v1);
-  } finally {
-    teardownFakeHome(dir);
-  }
-});
-
-test("restoreFromBackup: rolls back when the live file is missing entirely (mid-write crash)", async () => {
-  const { dir, credsFile } = setupFakeCredentialsDir();
-  try {
-    const v1 = JSON.stringify({ claudeAiOauth: { accessToken: "OLD" } });
-    writeFileSync(credsFile, v1);
-    const backup = await backupClaudeCredentials({ credentialsFile: credsFile, now: 1_700_000_000_000 });
-
-    // Simulate the file being unlinked by the broken OAuth flow.
-    rmSync(credsFile);
-
-    const r = await restoreFromBackup({
-      credentialsFile: credsFile,
-      backupPath: backup.backupPath,
-      validator: defaultCredentialsValidator,
-    });
-    assert.equal(r.restored, true);
     assert.equal(readFileSync(credsFile, "utf-8"), v1);
   } finally {
     teardownFakeHome(dir);

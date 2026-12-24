@@ -25,7 +25,7 @@ const TEXT: ArtifactContextText = {
   whatToDo: "Copy it into TestFlight’s “What to test” field.",
 };
 const written = (over: Partial<ContextBlock<ArtifactContextText>> = {}): ContextBlock<ArtifactContextText> => ({
-  state: "written", stale: false, writtenAt: Date.now() - 5 * 60_000, sources: [{ kind: "request", ref: "req_1", at: null }, { kind: "item-events", ref: "itm_212", at: null }, { kind: "request", ref: "req_1", at: null }], text: TEXT, ...over,
+  state: "written", stale: false, writtenAt: Date.now(), sources: [{ kind: "request", ref: "req_1", at: null }, { kind: "item-events", ref: "itm_212", at: null }, { kind: "request", ref: "req_1", at: null }], text: TEXT, ...over,
 });
 const got = (over: Partial<ArtifactGet> = {}): ArtifactGet => ({ row: ROW, body: "What changed: …", context: written(), availability: "available", ...over });
 

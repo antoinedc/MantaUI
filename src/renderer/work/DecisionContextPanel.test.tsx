@@ -27,7 +27,7 @@ const TEXT: QuestionContextText = {
   options: [{ label: "Add a “Report reel” button", cost: "About a day", effect: "Adds a report button before launch.", recommended: true }],
   ifItWaits: "Outside testers can’t be invited yet.",
 };
-const written = (over: Partial<NeedsContext> = {}): NeedsContext => ({ state: "written", text: TEXT, sources: [{ kind: "question", ref: "itm_13", at: null }], writtenAt: Date.now() - 5 * 60_000, stale: false, ...over });
+const written = (over: Partial<NeedsContext> = {}): NeedsContext => ({ state: "written", text: TEXT, sources: [{ kind: "question", ref: "itm_13", at: null }], writtenAt: Date.now(), stale: false, ...over });
 const read = (data: NeedsYou): AgentsRead<NeedsYou> => ({ data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()) });
 const KEY = "q:item:itm_13:41";
 const CAPS = { getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ["needs-context-1"] }) };

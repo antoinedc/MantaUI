@@ -193,10 +193,10 @@ export function shouldAttemptRecovery(lastAttemptAt, now, cooldownMs = 60_000) {
  *
  * @param {{ expiresAt?: number, refreshTokenExpiresAt?: number } | null | undefined} creds
  * @param {number} now        epoch ms
- * @param {number} [leadMs=30 * 60_000]  refresh this far before expiry
+ * @param {number} [leadMs]  refresh this far before expiry: the `claude` CLI itself only renews a token in its last 5 minutes, an earlier run changes nothing
  * @returns {boolean}
  */
-export function shouldRefreshAhead(creds, now, leadMs = 30 * 60_000) {
+export function shouldRefreshAhead(creds, now, leadMs = 5 * 60_000) {
   if (!creds) return false;
   if (typeof creds.expiresAt !== "number") return false;
   if (creds.expiresAt - now > leadMs) return false;
