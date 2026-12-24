@@ -12,6 +12,7 @@
 | 2026-12-23 | #63 Codex seat on WebSocket turns | HTTP-only hooks vs WebSocket | merged (#2186, eae4132) | no owner review recorded in this log | lead: live check once a second ChatGPT seat exists |
 | 2026-12-23 | Remove the GPT-6.2 rewrite; cache log | superseded upstream | brief sent, re-checked on c0a514f772 | same note, brief 2 | @dev builds; on return @tech-lead owner review |
 | 2026-12-23 | Remove the GPT-6.2 rewrite; cache log | superseded upstream | signed off | `5ba436ef96`; `2026-12-23-owner-review-gpt62-rewrite-removal.md` | lead merges on green CI, then the live check in the review |
+| 2026-12-24 | #440 ChatGPT-plan tasks on a Freestyle machine | edge breaks WebSockets; no ChatGPT login path to machines | specced | `2026-12-24-fix-design-chatgpt-on-task-machines.md` | @dev builds steps 1-3; lead runs the live test; then step 4 |
 
 ## Cause groups
 

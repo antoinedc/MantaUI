@@ -1,0 +1,40 @@
+
+== A. default (WebSocket), the edge drops it
+  turn 1: ended in 34801 ms; upgrades 5, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32197,"plain":32185,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  turn 2: ended in 323 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32405,"plain":32393,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  compaction: ended in 319 ms; upgrades 0, signed posts 1, finish completed
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":35387,"plain":35375,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+
+== B. default (WebSocket), the upgrade is refused with 401
+  turn 1: ended in 330 ms; upgrades 1, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32197,"plain":32185,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  turn 2: ended in 322 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32405,"plain":32393,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  compaction: ended in 316 ms; upgrades 0, signed posts 1, finish completed
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":35387,"plain":35375,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+
+== C. settings.transport = http, the edge would drop a WebSocket
+  turn 1: ended in 360 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32197,"plain":32185,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  turn 2: ended in 318 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32405,"plain":32393,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  compaction: ended in 316 ms; upgrades 0, signed posts 1, finish completed
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":35387,"plain":35375,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+
+== D. as C, with the Claude add-on a task machine carries
+  turn 1: ended in 456 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32197,"plain":32185,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  turn 2: ended in 319 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":32405,"plain":32393,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  compaction: ended in 319 ms; upgrades 0, signed posts 1, finish completed
+     {"guest":{"auth":"the kit's fake login","acct":"sandbox-acct"},"encoding":null,"wire":35387,"plain":35375,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+
+== E. as D, the login is only a placeholder file in the image
+  turn 1: ended in 981 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"placeholder","acct":"placeholder-replaced-at-the-edge"},"encoding":null,"wire":32197,"plain":32185,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  turn 2: ended in 319 ms; upgrades 0, signed posts 1, finish stop
+     {"guest":{"auth":"placeholder","acct":"placeholder-replaced-at-the-edge"},"encoding":null,"wire":32405,"plain":32393,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
+  compaction: ended in 314 ms; upgrades 0, signed posts 1, finish completed
+     {"guest":{"auth":"placeholder","acct":"placeholder-replaced-at-the-edge"},"encoding":null,"wire":35387,"plain":35375,"sessionId":true,"limit":false,"previous":false,"compact":false,"main":true}
