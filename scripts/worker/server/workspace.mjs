@@ -1,0 +1,374 @@
+// The task workspaces of one server of the user's own: a Linux user, a folder and a walled service each. Run as root, only through
+// `manta-workspace` (same folder). Every word of a verb comes from outside: it is checked against a fixed shape, and no command goes
+// through a shell that reads it.
+//
+// Everything may be cut anywhere and run again: the record is written before what it names exists, and deleted after it is gone.
+// How long a workspace runs, rests and is kept is always the caller's: nothing here assumes what it is used for.
+//
+// Root never writes or reads inside a workspace's folder once it belongs to its user (the task owns the links in it): those writes
+// run as that user.
+//
+//   <state>/config.json            { proxyPort }, written by install.mjs
+//   <state>/workspaces/<name>.json one record each, root's (0600)
+//   <state>/homes/<name>/          the workspace's /home/manta-worker
+//   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`
+//   <run>/<name>.json              the login proxy's file of a workspace; memory only
+import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { execFile } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from "node:fs";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
+import { join } from "node:path";
+
+export const PATHS = Object.freeze({
+  state: "/var/lib/manta-server",
+  releases: "/opt/manta-releases",
+  units: "/etc/systemd/system",
+  run: "/run/manta-login",
+});
+
+const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/;
+const NUMBER = /^[1-9][0-9]{0,11}$/;
+const FIRST_PORT = 8800;
+const GB = 1e9;
+const MAX_WORKSPACES = 10;
+const LOGIN_USER = "manta-login";
+
+/** What the service's user sees as its home: the same path as on a Freestyle machine. */
+const HOME = "/home/manta-worker";
+
+export class Refused extends Error {}
+
+/** `--limit-ms`: how long it may run. `--keep-ms`: how long its files are kept once that limit stopped it. `--for-ms`: how long it rests. */
+const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [] };
+const NAMELESS = ["list", "room", "expire"];
+
+/** argv → { verb, name, image, limitMs, keepMs, forMs }. Nothing but the exact shape passes; a refusal never quotes the input. */
+export function parseArgs(argv) {
+  const [verb, ...rest] = argv;
+  if (!Object.hasOwn(FLAGS, verb ?? "")) throw new Refused(`unknown verb; one of ${Object.keys(FLAGS).join(", ")}`);
+  const out = { verb };
+  if (!NAMELESS.includes(verb)) {
+    out.name = rest.shift();
+    if (!NAME.test(out.name ?? "")) throw new Refused("a workspace name is 1 to 24 of a-z, 0-9 and -, not starting with -");
+  }
+  for (const flag of FLAGS[verb]) {
+    if (rest[0] !== flag) throw new Refused(`${verb} needs ${flag}`);
+    const value = rest[1] ?? "";
+    if (flag === "--image") {
+      if (!NAME.test(value)) throw new Refused("an image name is 1 to 24 of a-z, 0-9 and -");
+      out.image = value;
+    } else {
+      if (!NUMBER.test(value)) throw new Refused(`${flag} is a number of milliseconds`);
+      out[{ "--for-ms": "forMs", "--limit-ms": "limitMs", "--keep-ms": "keepMs" }[flag]] = Number(value);
+    }
+    rest.splice(0, 2);
+  }
+  if (rest.length) throw new Refused(`${verb} takes no further arguments`);
+  return out;
+}
+
+/** The enrol file as the daemon reads it. */
+export function parseEnrol(text) {
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    throw new Refused("the enrol file is not JSON"); // never the parser's message: it quotes the code
+  }
+  let url;
+  try {
+    url = new URL(j?.url);
+  } catch {
+    throw new Refused("the enrol file has no usable url");
+  }
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || String(j.url).length > 512) throw new Refused("the enrol file has no usable url");
+  if (typeof j.code !== "string" || !/^[\x21-\x7e]{1,512}$/.test(j.code)) throw new Refused("the enrol file has no usable code");
+  if (j.kind !== "byo") throw new Refused('the enrol file\'s kind must be "byo"');
+  if (j.workerId !== undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(j.workerId)) throw new Refused("the enrol file's workerId has a wrong shape");
+  return { url: j.url, code: j.code, kind: j.kind, ...(j.workerId ? { workerId: j.workerId } : {}) };
+}
+
+export function parseToken(text) {
+  const token = text.replace(/\r?\n$/, "");
+  if (!/^[\x21-\x7e]{1,4096}$/.test(token)) throw new Refused("no usable login on standard input");
+  return token;
+}
+
+/** (memory − 1 GB) ÷ 1.5 GB, from 1 to 10. */
+export const capacity = (totalBytes) => Math.min(MAX_WORKSPACES, Math.max(1, Math.floor((totalBytes - GB) / (1.5 * GB))));
+
+function meminfo() {
+  const text = readFileSync("/proc/meminfo", "utf8");
+  const bytes = (key) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, "m").exec(text)[1]) * 1024;
+  return { total: bytes("MemTotal"), available: bytes("MemAvailable") };
+}
+
+/** Run a program with arguments (no shell); rejects on a non-zero exit, unless that status is in `ok`. */
+export function run(command, args, { input, ok = [0] } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576 }, (error, stdout, stderr) => {
+      const status = error ? error.code : 0;
+      if (ok.includes(status)) return resolve({ status, stdout });
+      reject(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`));
+    });
+    if (input !== undefined) {
+      child.stdin.on("error", () => {}); // a program that exits early is reported by its status
+      child.stdin.end(input);
+    }
+  });
+}
+
+export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true } = {}) {
+  const records = join(paths.state, "workspaces");
+  const homes = join(paths.state, "homes");
+  const images = join(paths.state, "images");
+  const recordFile = (name) => join(records, `${name}.json`);
+  const loginFile = (name) => join(paths.run, `${name}.json`);
+  const unit = (name) => `manta-ws@${name}.service`;
+  const dropIn = (name) => join(paths.units, `${unit(name)}.d`);
+  const user = (name) => `mw-${name}`;
+  const disk = freeDisk ?? (() => ((s) => s.bavail * s.bsize)(statfsSync(paths.state)));
+  const systemctl = (...args) => exec("systemctl", args);
+  const asUser = (name, script, args = [], options) => exec("runuser", ["-u", user(name), "--", "/bin/sh", "-c", `umask 077; ${script}`, "sh", ...args], options);
+
+  async function writeAtomic(file, text, mode = 0o600) {
+    await writeFile(`${file}.tmp`, text, { mode });
+    await rename(`${file}.tmp`, file);
+  }
+
+  async function read(name) {
+    try {
+      return JSON.parse(await readFile(recordFile(name), "utf8"));
+    } catch (e) {
+      if (e.code === "ENOENT") return null;
+      throw new Error(`the record of workspace ${name} can't be read (${e.code ?? "not JSON"})`);
+    }
+  }
+  const save = (rec) => writeAtomic(recordFile(rec.name), JSON.stringify(rec));
+  const names = () => (existsSync(records) ? readdirSync(records) : []).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((n) => NAME.test(n)).sort();
+  const all = () => Promise.all(names().map(read));
+
+  async function need(name) {
+    const rec = await read(name);
+    if (!rec || rec.state === "removing") throw new Refused(`there is no workspace ${name}`);
+    if (rec.state === "making") throw new Refused(`workspace ${name} is half made; make it again or remove it`);
+    return rec;
+  }
+
+  const userExists = async (name) => (await exec("getent", ["passwd", user(name)], { ok: [0, 2] })).status === 0;
+
+  async function room() {
+    const mem = memory();
+    const max = capacity(mem.total);
+    const busy = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
+    const full = mem.available < GB || disk() < 10 * GB;
+    return { room: full ? 0 : Math.max(0, max - busy), max };
+  }
+
+  function release() {
+    const current = join(paths.releases, "current");
+    if (!existsSync(current)) throw new Error(`no release is installed (${current})`);
+    return realpathSync(current);
+  }
+
+  async function freePort(taken) {
+    for (let port = FIRST_PORT; port < FIRST_PORT + 100; port++) if (!taken.has(port) && (await portFree(port))) return port;
+    throw new Error("no free local port for the workspace");
+  }
+
+  /** Where the box and the name servers are: the only private addresses a task may reach, besides this server's loopback. */
+  async function allowed(url) {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    const box = isIP(host) ? [host] : (await resolveHost(host)).map((a) => a.address);
+    if (!box.length) throw new Error(`the box's address ${host} does not resolve`);
+    const servers = [...readFileSync(resolvConf, "utf8").matchAll(/^nameserver\s+(\S+)/gm)].map((m) => m[1]).filter((a) => isIP(a));
+    return [...new Set([...box, ...servers])];
+  }
+
+  /** The part of the service that is this workspace's own. The walls every workspace has are in the template's walls.conf. */
+  async function writeDropIn(rec, addresses) {
+    const config = JSON.parse(await readFile(join(paths.state, "config.json"), "utf8"));
+    const rel = rec.release;
+    const lines = [
+      "[Service]",
+      "ExecStart=",
+      `ExecStart=${rel}/node/bin/node ${rel}/app/src/cli/manta.mjs worker run`,
+      // the server's own tools come first; ours only where it has none
+      `Environment=PATH=${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:${rel}/node/bin`,
+      `Environment=MANTA_OPENCODE_BIN=${rel}/opencode/opencode`,
+      `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
+      `Environment=MANTA_CLAUDE_LOGIN_PROXY=http://127.0.0.1:${config.proxyPort}`,
+      ...(addresses ? [`IPAddressAllow=${addresses.join(" ")}`] : []),
+    ];
+    await mkdir(dropIn(rec.name), { recursive: true });
+    await writeAtomic(join(dropIn(rec.name), "workspace.conf"), `${lines.join("\n")}\n`, 0o644);
+    await systemctl("daemon-reload");
+  }
+
+  /** No process of the workspace is left when this returns. */
+  async function halt(name) {
+    if (existsSync(dropIn(name))) {
+      await systemctl("disable", "--quiet", unit(name));
+      await systemctl("stop", unit(name));
+    }
+    if (!(await userExists(name))) return;
+    // the engine and what it started outlive a stop of the service (KillMode=process), so they go by their user
+    await exec("pkill", ["-TERM", "-u", user(name)], { ok: [0, 1] });
+    for (let i = 0; i < 100; i++) {
+      if ((await exec("pgrep", ["-u", user(name)], { ok: [0, 1] })).status === 1) return;
+      if (i >= 20) await exec("pkill", ["-KILL", "-u", user(name)], { ok: [0, 1] });
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`processes of workspace ${name} are still running`);
+  }
+
+  async function destroy(rec) {
+    await save({ ...rec, state: "removing" });
+    await halt(rec.name);
+    await rm(dropIn(rec.name), { recursive: true, force: true });
+    await systemctl("daemon-reload");
+    await rm(loginFile(rec.name), { force: true });
+    await rm(join(homes, rec.name), { recursive: true, force: true });
+    await rm(join(homes, `${rec.name}.new`), { recursive: true, force: true });
+    if (await userExists(rec.name)) await exec("userdel", [user(rec.name)]);
+    await rm(recordFile(rec.name), { force: true });
+  }
+
+  async function make({ name, image, limitMs, keepMs }) {
+    let old = await read(name);
+    if (old && !["making", "removing"].includes(old.state)) {
+      if (old.image !== image) throw new Refused(`workspace ${name} exists, made from another image`);
+      return view(old);
+    }
+    const source = join(images, image);
+    if (!existsSync(source)) throw new Refused(`there is no image ${image}`);
+    const rel = release();
+    if (old) await destroy(old);
+    else if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
+    if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
+    const port = await freePort(new Set((await all()).map((r) => r.port)));
+    const rec = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
+    await save(rec);
+
+    await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
+    const home = join(homes, name);
+    const half = `${home}.new`;
+    await rm(half, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+    await exec("cp", ["-a", "--reflink=auto", `${source}/.`, half]);
+    await exec("chown", ["-R", "-h", `${user(name)}:${user(name)}`, half]);
+    await chmod(half, 0o700);
+    // as provision.sh does for a Freestyle machine. NOT a login: the Claude add-on only sends requests when a file like this
+    // exists; the login proxy replaces the placeholder
+    const credentials = JSON.stringify({ claudeAiOauth: { accessToken: rec.placeholder, refreshToken: "placeholder", expiresAt: 4102444800000, scopes: ["user:inference"], subscriptionType: "max" } });
+    await asUser(name, 'mkdir -p "$1/.config/opencode/plugins" "$1/.claude" && cp -r "$2/." "$1/.config/opencode/plugins/" && cat >"$1/.claude/.credentials.json"', [half, join(rel, "app/docs/opencode-plugins-v2")], { input: credentials });
+    await rename(half, home);
+    await writeDropIn(rec);
+    rec.state = "made";
+    await save(rec);
+    return view(rec);
+  }
+
+  async function begin(rec, url, { limitMs, keepMs }) {
+    await writeDropIn(rec, await allowed(url));
+    await systemctl("enable", "--quiet", unit(rec.name));
+    await systemctl("start", unit(rec.name));
+    Object.assign(rec, { state: "running", url, limitMs, keepMs, expiresAt: now() + limitMs });
+    await save(rec);
+    return view(rec);
+  }
+
+  async function start({ name }, stdin) {
+    const enrol = parseEnrol(await stdin());
+    const rec = await need(name);
+    if (rec.state === "resting") throw new Refused(`workspace ${name} is resting; wake it`);
+    // written as the workspace's user: the folder is theirs, links and all
+    await asUser(name, 'd="$1/.manta-worker/default"; mkdir -p "$d" && cat >"$d/enroll.tmp" && mv "$d/enroll.tmp" "$d/enroll.json"', [join(homes, name)], { input: JSON.stringify(enrol) });
+    return begin(rec, enrol.url, rec);
+  }
+
+  async function wake({ name, limitMs, keepMs }) {
+    const rec = await need(name);
+    if (!rec.url) throw new Refused(`workspace ${name} was never started`);
+    if (rec.state === "resting" && (await room()).room < 1) throw new Refused("this server has no room to wake a workspace");
+    return begin(rec, rec.url, { limitMs, keepMs });
+  }
+
+  async function rest({ name, forMs }) {
+    const rec = await need(name);
+    await halt(name);
+    await rm(loginFile(name), { force: true });
+    Object.assign(rec, { state: "resting", expiresAt: now() + forMs });
+    await save(rec);
+    return view(rec);
+  }
+
+  async function login({ name }, stdin) {
+    const token = parseToken(await stdin());
+    const rec = await need(name);
+    await mkdir(paths.run, { recursive: true, mode: 0o700 });
+    const file = loginFile(name);
+    await writeFile(`${file}.tmp`, JSON.stringify({ placeholder: rec.placeholder, token }), { mode: 0o600 });
+    await exec("chown", [`${LOGIN_USER}:${LOGIN_USER}`, paths.run, `${file}.tmp`]);
+    await rename(`${file}.tmp`, file);
+    return { name, login: true };
+  }
+
+  const view = (r) => ({ name: r.name, state: r.state, image: r.image, createdAt: r.createdAt, expiresAt: r.expiresAt, login: existsSync(loginFile(r.name)) });
+
+  async function get({ name }) {
+    const rec = await read(name);
+    if (!rec) return { workspace: null };
+    // a record can say running while the service has failed or the engine's unit is gone: say what systemd says
+    const active = rec.state === "running" ? (await exec("systemctl", ["is-active", unit(name)], { ok: [0, 1, 3, 4] })).status === 0 : false;
+    return { workspace: { ...view(rec), active } };
+  }
+
+  /** What this server does without the box, once an hour: no workspace outlives its limit, and nothing half done stays. */
+  async function expire() {
+    const done = [];
+    const failed = [];
+    for (const name of names()) {
+      try {
+        const rec = await read(name);
+        if (rec.state === "making" || rec.state === "removing") await destroy(rec);
+        else if (rec.expiresAt > now()) continue;
+        // it may hold work saved nowhere else, which only the box knows: stopped, not deleted
+        else if (rec.state === "running") await rest({ name, forMs: rec.keepMs });
+        else await destroy(rec);
+        done.push(name);
+      } catch (e) {
+        failed.push(`${name}: ${e.message}`);
+      }
+    }
+    if (failed.length) throw new Error(`could not expire ${failed.join("; ")}`);
+    return { expired: done };
+  }
+
+  const verbs = {
+    make,
+    start,
+    rest,
+    wake,
+    async remove({ name }) {
+      const rec = await read(name);
+      if (rec) await destroy(rec);
+      return { name, removed: true };
+    },
+    get,
+    list: async () => ({ workspaces: (await all()).map(view) }),
+    room,
+    login,
+    expire,
+  };
+
+  return {
+    /** `stdin()` → the whole of standard input, asked for only by the verbs that take something secret. */
+    call: async (argv, stdin) => {
+      const args = parseArgs(argv);
+      return verbs[args.verb](args, stdin);
+    },
+  };
+}

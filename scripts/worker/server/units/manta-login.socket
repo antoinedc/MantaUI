@@ -1,0 +1,9 @@
+# Holds the login proxy's port from boot: no task can take it while the proxy is down and collect what others send.
+[Unit]
+Description=manta login proxy (socket)
+
+[Socket]
+ListenStream=127.0.0.1:@PORT@
+
+[Install]
+WantedBy=sockets.target

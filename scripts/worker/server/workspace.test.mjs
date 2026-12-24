@@ -1,0 +1,159 @@
+// The verbs against a stand-in for the system's programs (useradd, systemctl, …): what is checked, written and ordered. The walls
+// and the real programs are vm.e2e.mjs's, on a throwaway machine.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { capacity, createWorkspaces, parseArgs, parseEnrol } from "./workspace.mjs";
+
+function world(t, { memoryGB = 8 } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "manta-ws-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const paths = Object.fromEntries(["state", "releases", "units", "run"].map((n) => [n, join(root, n)]));
+  for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images/proj/project"), join(paths.releases, "r1"), paths.units]) mkdirSync(d, { recursive: true });
+  symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
+  writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
+  writeFileSync(join(root, "resolv.conf"), "nameserver 127.0.0.53\nnameserver 192.0.2.53\n");
+  const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null };
+  async function run(command, args, { input } = {}) {
+    w.calls.push([command, ...args].join(" "));
+    if (input !== undefined) w.inputs.push(input);
+    if (w.cutAt === command) throw new Error(`cut at ${command}`);
+    if (command === "getent") return { status: w.users.has(args[1]) ? 0 : 2 };
+    if (command === "useradd") {
+      assert.ok(!w.users.has(args.at(-1)), "useradd of a user that exists");
+      w.users.add(args.at(-1));
+    }
+    if (command === "userdel") w.users.delete(args[0]);
+    if (command === "cp") cpSync(args[2], args[3], { recursive: true });
+    if (command === "pgrep") return { status: 1 };
+    return { status: 0 };
+  }
+  const ws = createWorkspaces({
+    paths,
+    run,
+    now: () => w.clock,
+    memory: () => ({ total: memoryGB * 1e9, available: 4e9 }),
+    freeDisk: () => 50e9,
+    resolveHost: async () => [{ address: "203.0.113.7" }],
+    resolvConf: join(root, "resolv.conf"),
+  });
+  w.call = (words, stdin) => ws.call(words.split(" "), async () => stdin);
+  w.make = (name = "a") => w.call(`make ${name} --image proj --limit-ms 60000 --keep-ms 5000`);
+  w.dropIn = (name) => readFileSync(join(paths.units, `manta-ws@${name}.service.d/workspace.conf`), "utf8");
+  return w;
+}
+
+const ENROL = JSON.stringify({ url: "https://box.example", code: "MARKER-CODE", kind: "byo" });
+
+test("only the exact shape of each verb is accepted", () => {
+  for (const bad of ["", "bash", "constructor", "make", "make A --image p --limit-ms 1 --keep-ms 1", "make ../a --image p --limit-ms 1 --keep-ms 1", "make a --image ../x --limit-ms 1 --keep-ms 1", "make a --image p --limit-ms 1", "rest a --for-ms -1", "rest a --for-ms 1e3", "rest a;id --for-ms 1", "remove -a", "list extra", "get a b", "login a token-as-argument"]) {
+    assert.throws(() => parseArgs(bad.split(" ").filter(Boolean)), bad);
+  }
+  assert.deepEqual(parseArgs("make a-1 --image p --limit-ms 5 --keep-ms 99999999999".split(" ")), { verb: "make", name: "a-1", image: "p", limitMs: 5, keepMs: 99999999999 });
+  for (const bad of ["MARKER-nonsense", '{"url":"file:///x","code":"MARKER","kind":"byo"}', '{"url":"https://b","code":"MAR KER","kind":"byo"}', '{"url":"https://b","code":"MARKER","kind":"freestyle-task"}']) {
+    assert.throws(() => parseEnrol(bad), (e) => !e.message.includes("MARKER"));
+  }
+});
+
+test("the entry refuses before it touches anything, also when the words come from SSH as one argument", () => {
+  const entry = fileURLToPath(new URL("./manta-workspace", import.meta.url));
+  for (const args of [["ssh", "make x$(id) --image p --limit-ms 1 --keep-ms 1"], ["ssh", "rm -rf /"], ["ssh"], ["make", "../x"]]) {
+    const r = spawnSync(process.execPath, [entry, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(JSON.parse(r.stdout).ok, false);
+  }
+});
+
+test("how many at once: (memory − 1 GB) ÷ 1.5 GB, from 1 to 10", () => {
+  assert.deepEqual([1, 4.09, 8.2, 64].map((gb) => capacity(gb * 1e9)), [1, 2, 4, 10]);
+});
+
+test("make, login, start, rest, wake, remove; each again", async (t) => {
+  const w = world(t);
+  assert.equal((await w.make()).state, "made");
+  const creds = JSON.parse(w.inputs.find((i) => i.includes("claudeAiOauth")));
+  assert.match(creds.claudeAiOauth.accessToken, /^manta-placeholder-[0-9a-f]{64}$/);
+  const users = () => w.calls.filter((c) => c.startsWith("useradd")).length;
+  assert.equal((await w.make()).state, "made");
+  assert.equal(users(), 1);
+
+  await w.call("login a", "MARKER-TOKEN\n");
+  assert.deepEqual(JSON.parse(readFileSync(join(w.paths.run, "a.json"), "utf8")), { placeholder: creds.claudeAiOauth.accessToken, token: "MARKER-TOKEN" });
+
+  assert.equal((await w.call("start a", ENROL)).state, "running");
+  assert.match(w.dropIn("a"), /IPAddressAllow=203\.0\.113\.7 127\.0\.0\.53 192\.0\.2\.53\n/);
+  assert.match(w.dropIn("a"), /MANTA_CLAUDE_LOGIN_PROXY=http:\/\/127\.0\.0\.1:8790/);
+  assert.ok(w.calls.some((c) => c.startsWith("runuser -u mw-a ")), "the enrol file is written as the workspace's user");
+  assert.equal((await w.call("start a", ENROL)).state, "running");
+
+  assert.equal((await w.call("rest a --for-ms 9000")).login, false);
+  assert.equal((await w.call("rest a --for-ms 9000")).state, "resting");
+  await assert.rejects(w.call("start a", ENROL), /wake it/);
+  assert.equal((await w.call("wake a --limit-ms 60000 --keep-ms 5000")).state, "running");
+
+  await w.call("remove a");
+  await w.call("remove a");
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(join(w.paths.state, "homes")), []);
+  assert.equal((await w.call("get a")).workspace, null);
+
+  // no secret in any argument of any program, nor in a record or a unit
+  assert.doesNotMatch(w.calls.join("\n"), /MARKER/);
+});
+
+test("two workspaces get their own port and placeholder; a full server takes no more", async (t) => {
+  const w = world(t, { memoryGB: 4.09 });
+  await w.make("a");
+  await w.make("b");
+  assert.match(w.dropIn("a"), /LOOPBACK_PORT=8800\n/);
+  assert.match(w.dropIn("b"), /LOOPBACK_PORT=8801\n/);
+  assert.equal(new Set(w.inputs.filter((i) => i.includes("claudeAiOauth"))).size, 2);
+  assert.deepEqual(await w.call("room"), { room: 0, max: 2 });
+  await assert.rejects(w.make("c"), /no room/);
+  await w.call("rest a --for-ms 9000");
+  assert.equal((await w.call("room")).room, 1);
+});
+
+for (const at of ["useradd", "cp", "chown", "runuser", "systemctl"]) {
+  test(`make cut at ${at}: made again it is whole, or removed it leaves nothing`, async (t) => {
+    const w = world(t);
+    w.cutAt = at;
+    await assert.rejects(w.make(), /cut at/);
+    w.cutAt = null;
+    assert.equal((await w.make()).state, "made");
+    assert.ok(existsSync(join(w.paths.state, "homes/a/project")));
+    w.cutAt = at === "useradd" || at === "cp" || at === "chown" ? "systemctl" : at;
+    await assert.rejects(w.make("b"));
+    w.cutAt = null;
+    await w.call("remove b");
+    assert.deepEqual([...w.users], ["mw-a"]);
+  });
+}
+
+test("a user that was there before is not ours to take", async (t) => {
+  const w = world(t);
+  w.users.add("mw-a");
+  await assert.rejects(w.make(), /did not make it/);
+  await w.call("remove a");
+  assert.ok(w.users.has("mw-a"));
+});
+
+test("expire: the times are the caller's; a running one is stopped and kept, then deleted", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("start a", ENROL);
+  w.clock += 59_999;
+  assert.deepEqual((await w.call("expire")).expired, []);
+  w.clock += 2;
+  assert.deepEqual((await w.call("expire")).expired, ["a"]);
+  assert.equal((await w.call("get a")).workspace.state, "resting");
+  w.clock += 4_999;
+  assert.deepEqual((await w.call("expire")).expired, []);
+  w.clock += 2;
+  assert.deepEqual((await w.call("expire")).expired, ["a"]);
+  assert.equal((await w.call("get a")).workspace, null);
+});

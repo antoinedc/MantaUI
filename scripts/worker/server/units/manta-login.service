@@ -1,0 +1,17 @@
+[Unit]
+Description=manta login proxy
+Requires=manta-login.socket
+
+[Service]
+User=manta-login
+ExecStart=@RELEASES@/current/node/bin/node @RELEASES@/current/app/scripts/worker/server/login-proxy.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectProc=invisible
+CapabilityBoundingSet=
+# a core dump would hold logins
+LimitCORE=0
+Restart=always
+RestartSec=1
