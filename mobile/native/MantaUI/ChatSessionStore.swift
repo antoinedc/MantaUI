@@ -1381,6 +1381,7 @@ final class ChatSessionStore: ObservableObject {
         Task {
             try? await api.permissionReply(requestId: request.id, reply: reply, sessionId: sessionId)
             await refreshPermissions()
+            await AppIconNumber.refresh(client: api)
         }
     }
 
@@ -1405,6 +1406,7 @@ final class ChatSessionStore: ObservableObject {
         Task {
             do {
                 try await api.questionReply(requestId: requestId, answers: answers, sessionId: sessionId)
+                await AppIconNumber.refresh(client: api)
             } catch {
                 locallyAnsweredQuestionIDs.remove(request.id)
                 if !questions.contains(where: { $0.id == request.id }) {
@@ -1425,6 +1427,7 @@ final class ChatSessionStore: ObservableObject {
         Task {
             do {
                 try await api.questionReject(requestId: requestId, sessionId: sessionId)
+                await AppIconNumber.refresh(client: api)
             } catch {
                 locallyAnsweredQuestionIDs.remove(request.id)
                 if !questions.contains(where: { $0.id == request.id }) {

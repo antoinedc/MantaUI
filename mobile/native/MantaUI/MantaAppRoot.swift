@@ -125,6 +125,7 @@ struct MantaAppRoot: View {
                         store.start()
                     }
                     .task { await sessionStore.refresh() }
+                    .task { await AppIconNumber.refresh() }
             } else {
                 MantaOnboardingRoot(flow: flow, tokens: tokens)
                     .onAppear {
@@ -197,6 +198,7 @@ struct MantaAppRoot: View {
             guard phase == .active, paired else { return }
             MantaPushService.applyRegistrationState()
             store.resume()
+            Task { await AppIconNumber.refresh() }
             Task { await sessionStore.refresh() }
             // Which AI CLIs are installed (and the user's launch flags) can change
             // while the app is away; not part of every list refresh (it is slow).

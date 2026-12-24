@@ -682,8 +682,8 @@ private struct ChatScreenContent: View {
     }
 
     /// Drop the delivered notifications for a session the user just opened
-    /// (or returned to) and zero the app-icon badge — the user is reading
-    /// that session, so its notifications are consumed.
+    /// (or returned to) — the user is reading that session, so its
+    /// notifications are consumed. The icon number is the box's count.
     private func clearDeliveredNotifications(for sessionId: String) {
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { list in
@@ -692,7 +692,7 @@ private struct ChatScreenContent: View {
                 .map(\.request.identifier)
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
         }
-        center.setBadgeCount(0)
+        Task { await AppIconNumber.refresh() }
     }
 
     private var loadedLayout: some View {

@@ -143,6 +143,19 @@ workflows:
             app-store-connect profiles delete "$PROFILE_ID"
           done
 
+          # 2c. Each app extension needs its own App ID; create the missing ones.
+          #     Step 3 also matches identifiers that start with the app's, so it
+          #     then creates their App Store profiles.
+          for EXT_ID in "$BUNDLE_ID.notifications"; do
+            EXT_JSON=$(app-store-connect bundle-ids list \
+              --bundle-id-identifier "$EXT_ID" --strict-match-identifier \
+              --platform IOS --json) || { echo "Could not look up $EXT_ID"; exit 1; }
+            EXT_COUNT=$(printf '%s' "$EXT_JSON" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))') || exit 1
+            if [ "$EXT_COUNT" = "0" ]; then
+              app-store-connect bundle-ids create "$EXT_ID" --platform IOS || exit 1
+            fi
+          done
+
           # 3. Fetch signing files, passing the SAME private key so Codemagic can
           #    match the cert to its key and build a usable p12 + create the
           #    App Store provisioning profile for the bundle id.

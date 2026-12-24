@@ -244,7 +244,7 @@ struct SessionListView: View {
             handleRoute(navigator.pending)
             handleDraft(navigator.pendingDraft)
         }
-        .onChange(of: pushRouter.pendingSessionID) { _ in consumePushLink() }
+        .onChange(of: pushRouter.pendingDestination) { _ in consumePushLink() }
         // C2: anything in the app can ask for a session, Settings or a new
         // session; this is the one place that owns the stack and so acts on it.
         .onChange(of: navigator.pending) { _, route in handleRoute(route) }
@@ -517,8 +517,16 @@ struct SessionListView: View {
     // MARK: - Push deep-link (§S8)
 
     private func consumePushLink() {
-        guard let sessionId = pushRouter.pendingSessionID, !sessionId.isEmpty else { return }
-        pushRouter.pendingSessionID = nil
+        guard let destination = pushRouter.pendingDestination else { return }
+        pushRouter.pendingDestination = nil
+        guard case .session(let sessionId) = destination else {
+            // Home is this list: close what is over it and pop back.
+            Task {
+                await dismissPresentations()
+                path = NavigationPath()
+            }
+            return
+        }
         // Resolve the row that fired the notification so the opened screen
         // carries the right title/project; fall back to a bare session open
         // (ChatScreen works off sessionId alone, so a not-yet-loaded list is
