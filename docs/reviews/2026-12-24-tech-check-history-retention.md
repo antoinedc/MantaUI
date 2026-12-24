@@ -53,6 +53,8 @@ cleared cache at the start of the phase or the test machine. It is why I pick 2 
 
 Subagents first solves this: whatever is interrupted, the parent is still there to retry.
 
+OpenCode also keeps one tiny counter row for some deleted conversations (3,003 in the live file). Harmless.
+
 Left behind by design: OpenCode's stored instruction texts (0.8 GB, 19,910 rows) are not tied to a conversation and stay. Small; accepted.
 
 ## 3. Protections: every store that holds a conversation id
@@ -66,7 +68,7 @@ Left behind by design: OpenCode's stored instruction texts (0.8 GB, 19,910 rows)
 | Routine runs | 29 of 672 | Covered while unfinished; finished ones show the message |
 | Handoff chains | 376 of 799 | Covered. 11 old links touch a kept conversation, so whole-chain is needed |
 | Waiting questions, agent changes, queued sends | 0 | Covered |
-| **Scheduled follow-ups** | 9 of 33 | **GAP.** A reminder or prompt set for more than 30 days ahead, or a monthly one, loses its chat and fails with only a log line. 4 of the old ones are still active |
+| **Scheduled follow-ups** | 10 of 33 | **GAP.** A reminder or prompt set for more than 30 days ahead, or a monthly one, loses its chat and fails with only a log line. 4 of the old ones are still active |
 | **Webhooks** | 4 of 9 | **GAP.** A webhook on a quiet repository keeps its address, but its events go nowhere. All 4 are live |
 | **A project's own chat (topics)** | 3 of 11 | **GAP.** The project keeps pointing at the removed chat and, by design, never takes another one, so its topics stop for good |
 | OpenCode's queued messages | 6 conversations | Leftover notes in old conversations. They count as "queued" and stay; accepted |
