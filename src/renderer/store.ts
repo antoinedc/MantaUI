@@ -448,10 +448,6 @@ type State = {
   // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
   // Settings reads it off the store (config-only — no wiring yet).
   modelRouting: AppConfig["modelRouting"];
-  // Analytics opt-out (BET-217). Default true; false = this instance ships
-  // nothing to Axiom (desktop renderer + server). Mobile always ships
-  // regardless. Mirror of AppConfig.shareAnalytics.
-  shareAnalytics: boolean;
   // BET-409: colour theme preference. "system" follows the OS and re-themes
   // live; "light"/"dark" pin. Mirror of AppConfig.theme. applyConfig pushes
   // the resolved value to <html data-theme> via applyTheme so every config
@@ -906,7 +902,6 @@ export const useStore = create<State>((set, get) => ({
   groqApiKey: "",
   voiceTranscriptionModel: "",
   modelRouting: undefined,
-  shareAnalytics: true,
   theme: "system",
   pinnedWindows: [],
   recentWindows: [],
@@ -1197,7 +1192,6 @@ export const useStore = create<State>((set, get) => ({
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
-      shareAnalytics: c.shareAnalytics ?? true,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],
       theme:
         c.theme === "light" || c.theme === "dark" || c.theme === "system"

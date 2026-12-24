@@ -1,10 +1,11 @@
 // configMigration.mjs — pure, electron-free config migrations, unit-testable
 // with vitest and reusable from any context (desktop main, box server).
-// Holds four unrelated one-time migrations:
+// Holds five unrelated one-time migrations:
 //   1. migrateLegacyCapConfig  — v1 capability-executor → v2 plugins
 //   2. migrateCacheTtlDefault  — the wrong "1h" prompt-cache default → "5m"
 //   3. migrateHandoffModeDefault — the box handoff-mode default "auto" → "suggest"
 //   4. migrateCacheTtlChoice   — a stored "5m" cache TTL was never a choice → "never chosen" (absent)
+//   5. dropRetiredLogKeys      — remove the retired log-ingest credentials from a stored config
 //
 // Extracted from src/main/config.ts (BET-190) so the migration is its own
 // source of truth and the runtime config reader stays a thin file-loader.
@@ -152,5 +153,25 @@ export function migrateHandoffModeDefault(raw) {
   if (out.handoffModeDefaultMigrated === true) return out;
   out.handoffModeDefaultMigrated = true;
   out.handoffMode = "suggest";
+  return out;
+}
+
+// ===== Retired log-ingest credentials =====
+//
+// The box no longer sends logs to an outside service; a token left in an existing
+// config.json must not linger there. Deletion only, so it needs no marker.
+// `shareAnalytics` stays: an older desktop still reads it as its opt-out.
+//
+// Does NOT mutate the input; returns a NEW object for the caller to persist.
+
+/**
+ * @param {Record<string, any>|null|undefined} raw
+ * @returns {Record<string, any>}
+ */
+export function dropRetiredLogKeys(raw) {
+  if (raw == null || typeof raw !== "object") return {};
+  const out = { ...raw };
+  delete out.axiomToken;
+  delete out.axiomDataset;
   return out;
 }

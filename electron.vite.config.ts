@@ -46,8 +46,6 @@ export default defineConfig({
     root: resolve(__dirname, "src/renderer"),
     plugins: [react()],
     define: {
-      __MANTA_AXIOM_TOKEN__: JSON.stringify(process.env.MANTA_AXIOM_TOKEN ?? ""),
-      __MANTA_AXIOM_DATASET__: JSON.stringify(process.env.MANTA_AXIOM_DATASET ?? "manta"),
       __APP_VERSION__: JSON.stringify(pkg.version ?? "0.0.0"),
       // BET-370 + BET-373: bake the channel id into the renderer bundle so
       // pairPayload.ts (and any future renderer-side consumer) can pull the

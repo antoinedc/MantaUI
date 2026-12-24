@@ -13,8 +13,24 @@
 // - A read that does not answer within `READ_TIMEOUT_MS` fails like any other: its waiters get a timeout error and the next caller starts a fresh read
 //   (otherwise one hung read would hold the single slot, and every caller after it, forever).
 
+import { runInteractive } from "../ocLane.mjs";
+import { runAsOcSource } from "../ocSource.mjs";
+
 export const NEEDS_MEMO_MS = 3000;
 export const READ_TIMEOUT_MS = 60_000;
+/** The most opencode requests the Needs-you read has in flight. Below the interactive lane's 8 sockets: a person's clicks keep the rest. */
+export const NEEDS_YOU_OC_CAP = 4;
+
+/**
+ * `read` in the people's lane to opencode (ocLane.mjs) under its own limit, whoever starts it. Home waits for the shared Needs-you read
+ * and after a restart the notification sweep is usually first: without this it keeps the sweep's place in the main pool's queue, and
+ * Home waits with it.
+ * @template T
+ * @param {() => Promise<T>} read
+ * @returns {() => Promise<T>}
+ */
+export const inPeopleLane = (read) => () => runAsOcSource("needs-you", () => runInteractive(read), { cap: NEEDS_YOU_OC_CAP });
+
 const INVALIDATING_KINDS = new Set(["taskQuestion", "agentChange", "agentFleet"]);
 
 /** @param {{ read: () => Promise<object>, now?: () => number, ttlMs?: number }} deps */

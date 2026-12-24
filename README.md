@@ -103,8 +103,7 @@ the desktop app and in the iPhone app.
 - Transcripts, uploads, secrets and config never leave the box.
 - The only outbound traffic is your agent talking to its own provider,
   plus APNs when you turn on phone notifications.
-- Telemetry is an optional log-shipper that sends nothing unless you set
-  a token.
+- The server and desktop app send no telemetry.
 - Every request is authenticated with a 128-bit `box_token` bearer
   secret, paired via a six-digit, one-time, five-minute code.
 

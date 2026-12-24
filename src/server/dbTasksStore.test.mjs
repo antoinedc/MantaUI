@@ -1,27 +1,17 @@
 // The history readers over both files: OpenCode's database and the coordinator's store (tasks that ran on a machine).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { splitRecord } from "../shared/workerProtocol/index.mjs";
-import { statePath } from "../shared/paths.mjs";
-import { createSqliteStore } from "../coordinator/store/sqliteStore.mjs";
+import { existsSync, writeFileSync } from "node:fs";
 import { contextProjects, contextSearch, contextAround } from "./boxReadContext.mjs";
 import { searchMessages } from "./messageSearch.mjs";
 import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { registerBoxReadCoreTools } from "./boxRead.mjs";
 import { runDbTask, closeDbWorkers } from "./dbOffload.mjs";
 import { runOverFiles, TASKS } from "./dbTasks.mjs";
-import { createFixtureDb, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
-
-const STORE = statePath("coordinator.sqlite");
-const T = 1_700_000_000_000;
-const DIR = "/repo-a";
+import { DIR, STORE, T, engineSeed, removeStore, withFiles, writeStore } from "./fixtures/historyBothFixture.mjs";
+import { withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 
 test.after(() => closeDbWorkers());
-
-const removeStore = () => {
-  for (const suffix of ["", "-wal", "-shm"]) rmSync(STORE + suffix, { force: true });
-};
 
 /** A conversation as both files hold it: its session, and the engine's own message records. */
 function conversation(id, { at = T, updated = at + 500, word = "needle" } = {}) {
@@ -42,51 +32,6 @@ function conversation(id, { at = T, updated = at + 500, word = "needle" } = {}) 
       { id: `msg_${id}c`, type: "user", time: { created: at + 300 }, text: "thanks" },
     ],
   };
-}
-
-/** OpenCode's database: the given conversations; it always knows the folder's project. */
-function engineSeed(convs) {
-  return createFixtureDb({
-    projectDirectories: [{ projectId: "prj_a", directory: DIR }],
-    sessions: convs.map((c) => ({ id: c.id, projectId: "prj_a", directory: DIR, title: `title ${c.id}`, agent: "dev", timeCreated: c.updated, timeUpdated: c.updated })),
-    messages: convs.flatMap((c) =>
-      c.records.map((r) => {
-        const { id, type, ...data } = r;
-        return { id, sessionId: c.id, timeCreated: r.time.created, v2: { type, data } };
-      }),
-    ),
-  });
-}
-
-/** The coordinator's store at its real place. Each: a conversation, plus how it is marked. */
-function writeStore(entries) {
-  removeStore();
-  for (const { conv: c, source = "bundle", closed, abandoned } of entries) {
-    const store = createSqliteStore(STORE, { now: () => c.updated });
-    store.tx(() => {
-      const runKey = `job-${c.id}:1`;
-      store.putRun({ key: runKey, run: { status: "terminal" }, params: { session: { id: c.id, title: `title ${c.id}` } }, abandoned });
-      const open = { convId: `conv-${c.id}`, sessionId: c.id, projectId: "my-slug", workdir: { source, localPath: DIR }, agent: "dev" };
-      store.putConv({ id: open.convId, runKey, closed, conv: { convId: open.convId, workerId: "w1", holders: ["w1"], open, prompts: [], asks: [] } });
-      c.records.forEach((record, seq) => {
-        for (const p of splitRecord(record, seq)) store.putPart({ convId: open.convId, sessionId: c.id, rev: 1, final: true, ...p }, { workerId: "w1", seq: 1, records: "opencode-2.0", era: 0 });
-      });
-    });
-    store.close();
-  }
-}
-
-/** OpenCode holds `local`, the store holds `stored` (null: no store file). */
-async function withFiles({ local = [], stored = null }, fn) {
-  const fixture = await engineSeed(local);
-  try {
-    if (stored) writeStore(stored);
-    else removeStore();
-    return await withFixtureDb(fixture, fn);
-  } finally {
-    fixture.close();
-    removeStore();
-  }
 }
 
 const without = ({ observedAt, ...rest }) => rest;

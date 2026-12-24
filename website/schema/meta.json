@@ -90,7 +90,7 @@
               "name": "Is Manta really open source?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes: MIT licensed, client and server both. Read every line, build it yourself, run it with no connection to us. No account, no hosted tier. Telemetry is optional and sends nothing unless you set a token."
+                "text": "Yes: MIT licensed, client and server both. Read every line, build it yourself, run it with no connection to us. No account, no hosted tier. The box sends no telemetry."
               }
             },
             {
@@ -311,7 +311,7 @@
               "name": "Does the box phone home?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Only to your model provider and to APNs, when you have phone notifications turned on. Telemetry is an optional, token-gated log-shipper — nothing leaves the box unless you set a token. The pricing page covers what you actually pay for."
+                "text": "Only to your model provider and to APNs, when you have phone notifications turned on. The box sends no telemetry. The pricing page covers what you actually pay for."
               }
             }
           ]
