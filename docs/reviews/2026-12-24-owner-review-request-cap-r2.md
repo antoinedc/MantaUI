@@ -42,7 +42,7 @@ Measured with `evidence/request-cap-2026-12-24/pass-block-timed-model.mjs` on a 
 - `attribution.test.mjs`: unchanged, green.
 - Gate: 220 small-chat questions differ from main, all "only later requests or clarifications left out"; 0 unexplained.
 - Scope: no new control, no schema change; #586 to #588 untouched.
-- Merged into current main: no conflict. Full check on a Freestyle VM: VMRESULT
+- Merged into current main: no conflict. Full check on a Freestyle VM: typecheck and `npm test` exit 0; server tests 14,959 passed, 0 failed, 16 not run. main has since gained #2260, which leaves request tracking alone; still no conflict.
 
 ## Live check after deploy (lead)
 
