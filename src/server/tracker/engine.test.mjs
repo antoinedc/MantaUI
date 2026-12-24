@@ -4977,3 +4977,86 @@ test("a merge and a choice on its target in the same batch both apply, in either
   assert.equal(w.engine.item(a).priority, "high");
   assert.equal(w.engine.item(b).mergedInto, 1);
 });
+
+// ---- what an agent finds while working on an agent-filed item is a line on that item, not a new item ----
+
+/** An item filed by an agent, with a task started for it; `handler` is that task's caller. */
+async function nestedWork(t, filedBy = filer("finder")) {
+  const w = world(t);
+  const id = await idOf(w, "Agent item", filedBy);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  return { w, id, handler: dutyOf(id, labelId(w, "L1")) };
+}
+const itemCount = (w) => sql(w, "SELECT COUNT(*) AS n FROM item").n;
+const linesOf = (w, id) => events(w, id, "commented").map((e) => JSON.parse(e.data).text);
+const finding = { title: "Also broken", why: "seen today" };
+
+test("a finding from work on an agent-filed item becomes a line on it, and the answer says so", async (t) => {
+  const { w, id, handler } = await nestedWork(t);
+  const r = await w.engine.file(handler, finding);
+  assert.equal(itemCount(w), 1);
+  assert.deepEqual(linesOf(w, id), ["Found while working on this: Also broken. seen today"]);
+  assert.equal(r.filed, false);
+  assert.match(r.message, /#1/);
+  assert.match(r.message, /don't file it again or elsewhere/);
+});
+
+test("any task working on the item counts, however it was started, and a dated finding keeps its date", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Agent item", filer("finder"));
+  await w.engine.linkWork({ item: id, project: P, jobId: "job-of-a" });
+  await w.engine.file(filer("a"), { ...finding, notBefore: "2099-01-02" });
+  assert.equal(itemCount(w), 1);
+  assert.deepEqual(linesOf(w, id), ["Found while working on this: Also broken. seen today (not before 2099-01-02)"]);
+});
+
+test("the same finding sent twice adds one line", async (t) => {
+  const { w, id, handler } = await nestedWork(t);
+  await w.engine.file(handler, finding);
+  await w.engine.file(handler, { title: "also broken!", why: "seen again" });
+  assert.equal(linesOf(w, id).length, 1);
+});
+
+test("a problem named as serious is filed as an item; another word is refused", async (t) => {
+  const { w, id, handler } = await nestedWork(t);
+  await rejects(w.engine.file(handler, { ...finding, serious: "urgent" }), "INVALID", /security, privacy, money or data-loss/);
+  const r = await w.engine.file(handler, { ...finding, serious: "data-loss" });
+  assert.equal(r.item.title, "Also broken");
+  assert.equal(itemCount(w), 2);
+  assert.deepEqual(linesOf(w, id), []);
+  assert.equal(JSON.parse(events(w, r.item.id, "created")[0].data).serious, "data-loss");
+});
+
+test("work on the user's item or a routine's files as before, and so do the user and Manta", async (t) => {
+  for (const filedBy of [you, routine("run-1")]) {
+    const { w, handler } = await nestedWork(t, filedBy);
+    await w.engine.file(handler, finding);
+    assert.equal(itemCount(w), 2, filedBy.kind);
+  }
+  const { w } = await nestedWork(t);
+  await w.engine.file(you, finding);
+  await w.engine.file({ kind: "lead", project: P, id: "manta", filerKind: "agent", filerId: "manta" }, { title: "From the lead", why: "w" });
+  await w.engine.file(filer("elsewhere"), { title: "Not working on any item", why: "w" });
+  assert.equal(itemCount(w), 4);
+});
+
+test("an item Manta made at launch under an agent-filed one counts; one with no such ancestor does not", async (t) => {
+  for (const [rootFiler, expected] of [[filer("finder"), 2], [you, 3]]) {
+    const w = world(t);
+    const root = await idOf(w, "Root", rootFiler);
+    const child = await idOf(w, "Made at launch");
+    w.store.trackerHandle().run("UPDATE item SET filer_kind='box', filer_id='launch', parent_id=? WHERE id=?", root, child);
+    await w.engine.linkWork({ item: child, project: P, jobId: "job-of-a" });
+    await w.engine.file(filer("a"), finding);
+    assert.equal(itemCount(w), expected);
+  }
+});
+
+test("a finding from work on an item since merged lands on the item that survived", async (t) => {
+  const { w, id, handler } = await nestedWork(t);
+  const other = await idOf(w, "Older");
+  await w.engine.set(you, { item: id, mergeInto: other });
+  await w.engine.file(handler, finding);
+  assert.ok(linesOf(w, other).includes("Found while working on this: Also broken. seen today"));
+});

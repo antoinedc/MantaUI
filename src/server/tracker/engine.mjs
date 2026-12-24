@@ -93,6 +93,8 @@ const normalise = (text) => String(text ?? "").toLowerCase().replace(/[^\p{L}\p{
 const sameName = (a, b) => normalise(a) === normalise(b);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const DUTY_WORDS = Object.freeze({ sort: "sort new items", chase: "chase stuck items" });
+/** What an agent may name to file an item from work on an agent-filed one (`tracker_file` serious). */
+const SERIOUS = Object.freeze(["security", "privacy", "money", "data-loss"]);
 const isClosed = (i) => i.state_category === "done" || i.state_category === "dropped";
 
 /**
@@ -788,6 +790,29 @@ export function createTrackerEngine({
     if (!known.some((p) => p.slug === project)) fail("INVALID", unknownProject(project));
   }
 
+  /** Filed by an agent, or made at a launch under an item that was (the user's, a routine's and a launch for the user's own ask are not). */
+  function agentFiled(item) {
+    const seen = new Set();
+    for (let i = item; i && !seen.has(i.id); i = i.parent_id ? itemRow(i.parent_id) : null) {
+      seen.add(i.id);
+      if (!(i.filer_kind === "box" && i.filer_id === "launch")) return i.filer_kind === "agent";
+    }
+    return false;
+  }
+  /**
+   * The agent-filed item a task's caller is working on, else null (the user, the lead, a chat, work on anyone else's item): what such a task finds
+   * is a line on that item, not a new one. An item merged away meanwhile stands for the one that survived it.
+   */
+  function agentWorkOf(caller) {
+    if (caller.kind !== "duty" && caller.kind !== "filer") return null;
+    const id = caller.kind === "duty" ? caller.itemId
+      : caller.jobId ? get("SELECT item_id FROM item_event WHERE kind='work-started' AND json_extract(data,'$.jobId')=? ORDER BY seq DESC LIMIT 1", caller.jobId)?.item_id : null;
+    let item = id ? itemRow(id) : null;
+    if (!item || !agentFiled(item)) return null;
+    while (item.merged_into) item = itemRow(item.merged_into);
+    return item;
+  }
+
   async function file(caller, input = {}) {
     need(caller, "file");
     const title = oneLine(input.title, 400), why = oneLine(input.why, 2000);
@@ -795,6 +820,7 @@ export function createTrackerEngine({
     if (!why || why.length > 500) fail("INVALID", "A why is 1 to 500 characters: what is wrong or wanted, and for whom");
     if (input.suggestPriority != null && !PRIORITY_SET.has(input.suggestPriority)) fail("INVALID", `suggestPriority is one of ${PRIORITIES.join(", ")}`);
     const notBefore = parseNotBefore(input.notBefore);
+    if (input.serious != null && !SERIOUS.includes(input.serious)) fail("INVALID", "serious names a security, privacy, money or data-loss problem that can really happen today: leave it out for anything else");
     keepNamedInScope(caller, input.project, "filed");
     // The user, the box and the lead may file into any project (in a project's chat, not: see above); a task or a routine run only into its own.
     const elsewhere = input.project != null && input.project !== caller.project;
@@ -815,6 +841,14 @@ export function createTrackerEngine({
         event(existing.id, "seen-again", actor, { title });
         return { ok: true, deduped: true, item: view(itemRow(existing.id)) };
       }
+      const onto = input.serious ? null : agentWorkOf(caller);
+      if (onto) {
+        const finding = oneLine(input.dedupeKey, 200) || normalise(title);
+        if (!get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='commented' AND json_extract(data,'$.finding')=?", onto.id, finding)) {
+          commentTx(actor, onto.id, oneLine(`Found while working on this: ${title}. ${why}${notBefore == null ? "" : ` (not before ${input.notBefore})`}`, 1000), { finding });
+        }
+        return { ok: true, filed: false, message: `Not filed, and there is nothing else to do: the item you are working on was filed by an agent, so what you find on it is kept as a line on #${onto.number}. It is recorded; don't file it again or elsewhere.`, item: view(itemRow(onto.id)) };
+      }
       let parentId = null;
       if (input.parent != null) {
         const parent = find({ ...caller, kind: "system", project }, input.parent, { input: { project }, mutate: false });
@@ -825,7 +859,7 @@ export function createTrackerEngine({
       const { id, title: storedTitle, why: storedWhy } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
       if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", id, caller.jobId);
       if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", id, caller.runId);
-      event(id, "created", actor, { title: storedTitle, why: storedWhy, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
+      event(id, "created", actor, { title: storedTitle, why: storedWhy, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(input.serious ? { serious: input.serious } : {}), ...(project == null ? { unplaced: true } : {}) });
       // an item with no project: Manta places it (or asks) in whatever chat it is next in
       if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(storedTitle, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
       return { ok: true, deduped: false, item: view(itemRow(id)) };
@@ -861,7 +895,7 @@ export function createTrackerEngine({
     run("UPDATE item SET suggested=?, sort_due_at=? WHERE id=?", json({ labels: [...new Set([...(merged.labels ?? []), ...labels])].slice(0, 8), priority: input.priority ?? merged.priority ?? null }), i.project_slug ? now() : null, i.id);
     event(i.id, "suggested", actor, { labels, priority: input.priority ?? null, note: input.note ? oneLine(input.note, 1000) : null });
   }
-  const commentTx = (actor, itemId, text) => event(itemId, "commented", actor, { text });
+  const commentTx = (actor, itemId, text, extra = {}) => event(itemId, "commented", actor, { text, ...extra });
 
   async function suggest(caller, input = {}) {
     need(caller, "suggest");
