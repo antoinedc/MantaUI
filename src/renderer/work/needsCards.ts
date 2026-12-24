@@ -1,8 +1,8 @@
 // What waits for the person, as Home's Needs you draws it (UI build plan row 2 and 6; round 5 §2, mockup `#needs`). Pure: the box's Needs-you read in, cards out.
 //
 // A DECISION is what the new card can answer in place: a question the work tracker holds (options, the recommended one, a typed answer), and a question a task asked
-// with one choice to make. Everything else the box counts as waiting (a change the Architect proposes, a finished task's decision, a question in an agent's own
-// conversation, a tracker hold the box can't take an answer for, a task question with several parts) stays what it is today and is answered on today's Needs you
+// (`form`: several questions or a multiple choice are drawn with the chat's own answer form). Everything else the box counts as waiting (a change the Architect proposes, a
+// finished task's decision, a chat's pending question the box couldn't keep, a tracker hold the box can't take an answer for) stays what it is today and is answered on today's Needs you
 // place: a row says what it is and opens where it is answered (`OtherAction`). Nothing the box counts goes missing from Home.
 
 import type { ChatPermission, NeedsYou, NeedsYouItemWait, TaskQuestion } from "../../shared/types";
@@ -32,6 +32,8 @@ export type Decision = {
   asked: string;
   at: number;
   options: DecisionOption[];
+  /** Several questions, or a multiple choice: drawn with the chat's own answer form (the options are the question's, not `options`). */
+  form?: boolean;
   /** Is "Something else" offered (the box refuses a typed answer for a choice of who sorts, which projects, …). */
   allowOwn: boolean;
   source: { kind: "wait"; wait: NeedsYouItemWait } | { kind: "question"; question: TaskQuestion };
@@ -45,19 +47,17 @@ export type Decision = {
 export type OtherAction =
   /** A change the Architect proposes: the Team page lists it under "Waiting for your click". */
   | { kind: "team" }
-  /** A question asked in an agent's own conversation: that conversation. */
-  | { kind: "agent-chat"; slug: string }
   /** A tracker hold the card has no answer for: Manta's conversation in the project. */
   | { kind: "project-chat"; project: string | null }
   /** A task that ended needing a decision: the task's session. */
   | { kind: "job"; jobId: string }
-  /** A chat's own window: where a task's question with several parts (or a multiple choice) shows its answer form, a question asked in one of the user's chats, a chat waiting for a permission. */
+  /** A chat's own window: a chat's pending question the box couldn't keep, a chat waiting for a permission. */
   | { kind: "session"; sessionId: string; /** when no window has the session (an agent's conversation that was closed): that agent's conversation */ fallbackSlug?: string };
 
 /** Something waiting that the card can't answer; the row opens the place where it is answered. */
 export type OtherNeed = { key: string; project: string | null; title: string; at: number; open: OtherAction };
 
-const stripRecommended = (label: string) => label.replace(/\s*\(Recommended\)\s*$/i, "");
+export const stripRecommended = (label: string) => label.replace(/\s*\(Recommended\)\s*$/i, "");
 const isRecommended = (label: string) => /\(Recommended\)\s*$/i.test(label);
 
 /** "Asked 2 days ago · still relevant, checked an hour ago" + "by Manta" → "Asked 2 days ago by Manta · still relevant, …": who asked goes right after when. */
@@ -87,23 +87,25 @@ function waitDecision(w: NeedsYouItemWait, now: number, leadName: string): Decis
   };
 }
 
-/** The decision a task's question is, when it is one question with one answer to pick (or typed); null for several questions or a multiple choice. */
-function questionDecision(q: TaskQuestion, now: number): Decision | null {
-  if (q.state !== "open" || q.questions.length !== 1 || q.questions[0].multiple) return null;
+/** The decision a task's question is. One question with one answer to pick (or typed) is the decision card's; several questions or a multiple choice are the chat's answer form (`form`). */
+function questionDecision(q: TaskQuestion, now: number): Decision {
   const one = q.questions[0];
+  const form = q.questions.length !== 1 || one.multiple === true;
+  const title = one?.question || "A question for you";
   return {
     key: `question:${q.id}`,
     project: q.project,
-    title: one.question || "A question for you",
+    title,
     about: q.taskName ? `on “${q.taskName}”` : null,
     result: q.result?.text,
     asked: askedLine(updatedLabel(q.askedAt, now).replace(/^Updated /, "Asked "), q.agentName),
     at: q.askedAt,
-    options: one.options.map((o) => ({ label: stripRecommended(o.label), value: o.label, description: o.description || undefined, recommended: isRecommended(o.label) })),
+    options: form ? [] : one.options.map((o) => ({ label: stripRecommended(o.label), value: o.label, description: o.description || undefined, recommended: isRecommended(o.label) })),
+    form,
     allowOwn: true,
     source: { kind: "question", question: q },
     contextKey: q.contextKey ?? null,
-    own: one.question || "A question for you",
+    own: title,
   };
 }
 
@@ -112,23 +114,6 @@ export function permissionTitle(c: ChatPermission): string {
   const what = c.permission === "bash" ? "run" : c.permission === "edit" ? "edit" : c.permission;
   const chat = c.chatTitle.trim() || "A chat";
   return c.target ? `${chat} · allow it to ${what} ${c.target}?` : `${chat} · waiting for your permission`;
-}
-
-/**
- * A question the card can't answer opens where it is answered. A question asked in one of the user's chats: that chat. A task's question: the chat that owns the task (`parentSessionID`),
- * where its card shows the answer form (the task's own session is read-only). A question in an agent's own conversation: that conversation. Else Manta's in the project.
- */
-export function questionAction(q: TaskQuestion): OtherAction {
-  const owner = q.owner;
-  if (owner?.kind === "chat") {
-    const sessionId = owner.parentSessionID || q.parentSessionID || q.sessionID;
-    if (sessionId) return { kind: "session", sessionId };
-  }
-  if (owner?.kind === "agent-chat" && q.agentSlug) return { kind: "agent-chat", slug: q.agentSlug };
-  if (q.parentSessionID && (q.jobId || q.rootJobId)) return { kind: "session", sessionId: q.parentSessionID };
-  if (q.jobId) return { kind: "job", jobId: q.jobId };
-  if (q.agentSlug) return { kind: "agent-chat", slug: q.agentSlug };
-  return { kind: "project-chat", project: q.project };
 }
 
 /**
@@ -143,12 +128,7 @@ export function needCards(needs: NeedsYou | null | undefined, now: number, leadN
     if (d) decisions.push(d);
     else others.push({ key: `wait:${w.waitId ?? w.itemId ?? w.reason}`, project: w.project, title: w.number != null ? `#${w.number} ${w.title}` : w.title, at: w.since, open: { kind: "project-chat", project: w.project } });
   }
-  for (const q of needs.questions) {
-    if (q.state !== "open") continue;
-    const d = questionDecision(q, now);
-    if (d) decisions.push(d);
-    else others.push({ key: `question:${q.id}`, project: q.project, title: q.questions[0]?.question || "A question for you", at: q.askedAt, open: questionAction(q) });
-  }
+  for (const q of needs.questions) if (q.state === "open") decisions.push(questionDecision(q, now));
   for (const c of needs.chatQuestions ?? []) others.push({ key: `chat:${c.sessionId}:${c.id}`, project: null, title: c.question, at: c.askedAt, open: { kind: "session", sessionId: c.sessionId, fallbackSlug: c.slug } });
   // a chat waiting for a permission waits like a question does: a row that opens that chat, where its card has Allow / Deny
   for (const c of needs.chatPermissions ?? []) others.push({ key: `permission:${c.id}`, project: c.project, title: permissionTitle(c), at: c.askedAt, open: { kind: "session", sessionId: c.sessionId } });
