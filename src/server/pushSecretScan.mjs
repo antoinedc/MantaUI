@@ -8,6 +8,9 @@
 import { REDACTED } from "./knowledge/secretScan.mjs";
 
 export const MAX_FINDINGS = 20; // enough to act on; the check stops there
+// Attributes (`-diff`, `binary`) would make diff-tree print "Binary files differ" instead of a file's lines, so none are read: not the
+// `.gitattributes` of the repository's HEAD (git >= 2.43 reads it in a bare copy), taken from the empty tree instead, nor the user's file.
+const NO_ATTRIBUTES = ["-c", "attr.tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-c", "core.attributesFile=/dev/null"];
 
 /** Its message is safe to show: it never carries what git read (git's own error text can hold a commit's content). */
 export class SecretCheckError extends Error {}
@@ -37,7 +40,7 @@ export async function findSecretsInNewCommits({ git, sha, remoteShas, scanner })
   const read = async (args) => {
     try {
       // no commit-graph: the objects are shared with a repository the agent writes, and it could hide commits there
-      return await git(["-c", "core.commitGraph=false", "-c", "core.quotePath=false", ...args]);
+      return await git(["-c", "core.commitGraph=false", "-c", "core.quotePath=false", ...NO_ATTRIBUTES, ...args]);
     } catch (e) {
       // e.message is not passed on or logged: it can hold the content git had printed so far
       throw new SecretCheckError(/MAXBUFFER/.test(String(e?.message)) ? "a commit's changes are too large to check" : "git couldn't read the new commits");

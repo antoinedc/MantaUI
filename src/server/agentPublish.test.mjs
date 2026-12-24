@@ -1023,3 +1023,44 @@ test("#521: the Create PR button's \"push anyway\" is not the agent's: a publish
     w.cleanup();
   }
 });
+
+const HIDING_ATTRIBUTES = "*.lock -diff\n*.dat binary\n"; // either makes git print "Binary files differ" instead of the lines
+
+test("#521: a default branch that marks a file `-diff` or `binary` doesn't hide a token in it, after git_fetch", async () => {
+  const w = world();
+  try {
+    commit(w.owner, ".gitattributes", HIDING_ATTRIBUTES);
+    sh(w.owner, "push", "-q", "origin", "main");
+    const fetched = await w.publisher.fetch({ sessionID: "job" });
+    assert.equal(fetched.ok, true, JSON.stringify(fetched));
+    // git reads attributes from the bare copy's HEAD: name the fetched default branch, whatever this machine's init.defaultBranch is
+    sh(fetched.copyPath, "symbolic-ref", "HEAD", "refs/heads/main");
+    for (const file of ["deps.lock", "blob.dat"]) writeFileSync(join(w.job, file), `TOKEN=${FAKE_TOKEN}\n`);
+    sh(w.job, "add", "deps.lock", "blob.dat");
+    sh(w.job, "commit", "-qm", "add files");
+    const bad = sh(w.job, "rev-parse", "HEAD");
+    const r = await w.publisher.publish({ sessionID: "job" });
+    refusedForSecret(w, r, bad, "deps.lock");
+    assert.ok(r.message.includes(`${bad.slice(0, 10)} blob.dat`), r.message);
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: the owner's own global attributes file doesn't hide a token either", async () => {
+  const w = world();
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  try {
+    writeFileSync(join(w.root, "attributes"), HIDING_ATTRIBUTES);
+    writeFileSync(join(w.root, "gitconfig"), `[core]\n\tattributesFile = ${join(w.root, "attributes")}\n`);
+    process.env.GIT_CONFIG_GLOBAL = join(w.root, "gitconfig");
+    const bad = commit(w.job, "deps.lock", `TOKEN=${FAKE_TOKEN}\n`);
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "deps.lock");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+    w.cleanup();
+  }
+});
