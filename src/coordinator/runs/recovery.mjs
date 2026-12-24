@@ -1,6 +1,8 @@
 // What lets a task go on somewhere else: on a new machine, or from the box to a machine and back. Only words and judgements; the job
 // engine (server/delegate.mjs) does the moving.
 import { condenseTranscript } from "../../server/handoff/condense.mjs";
+import { parseWorktrees } from "../../server/local.mjs";
+import { canonicalPath } from "../../server/worktreeLock.mjs";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 
 const SUMMARY_TOKENS = 12_000;
@@ -19,12 +21,13 @@ export function earlierConversation(messages) {
 }
 
 /**
- * Does a result leave work that is only on its machine? undefined: the result doesn't say (nothing ran), so what the round before it
- * left still holds. A machine that is lost has nothing left to protect.
+ * Does a result leave work that is only on its machine? undefined: cancelled before it started, so what the round before it left still
+ * holds. A machine that is lost has nothing left to protect; any other result with no git report may have.
  */
 export function leftOnlyThere({ git, endCode }) {
   if (git) return workLeftOn(git);
-  return endCode === "machine-lost" ? false : undefined;
+  if (endCode === "cancelled-before-start") return undefined;
+  return endCode !== "machine-lost";
 }
 
 /**
@@ -41,7 +44,7 @@ export function allBackFromMachine(jobs, job) {
 
 /**
  * The commit a machine can go on from, for a task whose last round ran on the box: its branch, when its worktree has nothing uncommitted
- * and nothing running. null: it stays on the box. `git(args)` → stdout; `stillWorking()` → truthy while the task's commands run.
+ * and nothing running, and no other folder has the branch checked out (its commits couldn't be delivered). null: it stays on the box. `git(args)` → stdout; `stillWorking()` → truthy while the task's commands run.
  */
 export async function branchForMachine(job, { git, pathExists, stillWorking }) {
   if (job.isolation !== "worktree" || !job.worktree || !job.branch) return null;
@@ -50,6 +53,8 @@ export async function branchForMachine(job, { git, pathExists, stillWorking }) {
     const ref = `refs/heads/${job.branch}`;
     const tip = (await git(["-C", dir, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).trim();
     if (!/^[0-9a-f]{40}/.test(tip)) return null;
+    const own = canonicalPath(job.worktree);
+    if (parseWorktrees(await git(["-C", dir, "worktree", "list", "--porcelain"])).some((w) => w.branch === job.branch && canonicalPath(w.path) !== own)) return null;
     if (await pathExists(job.worktree)) {
       if ((await git(["-C", job.worktree, "status", "--porcelain", "--untracked-files=all"])).trim()) return null;
       if ((await git(["-C", job.worktree, "symbolic-ref", "-q", "HEAD"])).trim() !== ref) return null;

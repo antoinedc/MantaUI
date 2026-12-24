@@ -120,6 +120,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
       return { disabled: true };
     },
     listMessages: async (sid) => messages.get(sid) ?? [],
+    redactText: async (text) => text,
     clearProgress: async () => {},
     openCommandWindows: () => [],
     abortSession: async (sid) => {
@@ -359,7 +360,7 @@ test("pause and resume: parked by its result, resumed on the same session throug
   assert.equal(resumed.status, "running");
   assert.equal(resumed.attempt, 2);
   assert.equal(resumed.childSessionID, job.childSessionID);
-  assert.deepEqual(resumed.place, { on: "machine", key: `${job.id}:2`, tried: 2 });
+  assert.deepEqual(resumed.place, { on: "machine", key: `${job.id}:2`, tried: 2, onlyThere: false });
   assert.equal(resumed.launchState, "running");
   assert.equal(w.remote.named("nextRound").length, 1);
   assert.equal(w.calls.create.length + w.calls.send.length, 0);
@@ -1891,4 +1892,121 @@ test("a box task's follow-up that neither a machine nor the box, full by then, c
   assert.equal(res.ok, false);
   assert.match(res.error, /the machine limit/);
   assert.deepEqual(w.job(job.id), before);
+});
+
+/** A finished task whose next follow-up a machine will be asked for: one that last ran on a machine, or on the box. */
+async function finishedOn(where) {
+  const w = world();
+  if (where === "machine") {
+    const job = await start(w);
+    await report(w, job);
+    return { w, job };
+  }
+  const job = await ranOnTheBox(w);
+  cleanWorktree(w, job);
+  // (the folder is gone once removed, and back once added again)
+  let there = true;
+  const { gitRemoveWorktree, gitRun } = w.deps;
+  w.deps.pathExists = (p) => p === REPO || (there && p === job.worktree);
+  w.deps.gitRemoveWorktree = async (i) => ((there = false), gitRemoveWorktree(i));
+  w.deps.gitRun = async (args) => ((there ||= args.includes("add") && args.includes(job.worktree)), gitRun(args));
+  w.engine = w.newEngine();
+  return { w, job };
+}
+/** A follow-up whose machine turns it down, after `meanwhile(round)` was asked for while it was being placed. */
+async function refusedWhile(where, meanwhile) {
+  const { w, job } = await finishedOn(where);
+  const before = { sends: w.calls.send.length, texts: texts(w).length };
+  w.remote.nextRound = async (round) => {
+    assert.equal((await meanwhile(w, round.id)).ok, true);
+    return { accepted: false, why: "no machine in time" };
+  };
+  const res = await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+  await settled();
+  return { w, job, res, round: w.jobs[1], sent: w.calls.send.length - before.sends, told: texts(w).length - before.texts };
+}
+
+test("a follow-up stopped while its machine refused it ends as stopped, unsent, with one result", async () => {
+  for (const where of ["machine", "box"]) {
+    const { w, res, round, sent, told } = await refusedWhile(where, (w, id) => w.engine.stopJob(id));
+    assert.deepEqual([res.ok, round.status, sent, told, w.jobs.length], [false, "stopped", 0, 1, 2], where);
+    assert.equal(round.place?.on, where === "machine" ? "machine" : undefined, "it ends where its session is");
+  }
+});
+
+test("a follow-up paused while its machine refused it is parked, unsent, and can be resumed", async () => {
+  for (const where of ["machine", "box"]) {
+    const { w, job, res, round, sent, told } = await refusedWhile(where, (w, id) => w.engine.pauseJob(id));
+    assert.deepEqual([res.ok, round.status, round.pauseRequested, sent, told], [true, "paused", false, 0, 0], where);
+    if (where === "box") {
+      assert.equal(round.childSessionID, job.childSessionID);
+      assert.ok(w.calls.git.some((c) => c.includes("worktree add") && c.includes(job.worktree)), "its worktree is back");
+    }
+    w.remote.nextRound = async () => ({ accepted: true, sessionId: round.childSessionID });
+    const resumed = await w.engine.resumeJob(round.id);
+    assert.equal(resumed.ok, true, `${where}: ${JSON.stringify(resumed)}`);
+  }
+});
+
+test("a round that ends with no git report may have left work on its machine: it stays off the box", async () => {
+  for (const endCode of ["worker-forgot", "worker-revoked"]) {
+    const w = world();
+    const job = await start(w);
+    await report(w, job);
+    const second = await follow(w, job.id);
+    await report(w, second, { outcome: "failed", endCode, git: null });
+    w.remote.refuse = "no machine in time";
+    const res = await w.engine.continueJob(second.id, { prompt: "go on", sessionID: PARENT });
+    assert.equal(res.ok, false, endCode);
+    assert.deepEqual([w.calls.send.length, w.calls.create.length, w.remote.named("remove").length], [0, 0, 0], endCode);
+  }
+});
+
+test("work left on a machine is still known after a pause, a resume and a cancel before start", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  const second = await follow(w, job.id);
+  await report(w, second, { outcome: "paused", git: UNSAVED });
+  assert.equal(w.job(second.id).status, "paused");
+  const resumed = await w.engine.resumeJob(second.id);
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  await report(w, w.job(second.id), { outcome: "stopped", endCode: "cancelled-before-start", git: null });
+  w.remote.refuse = "no machine in time";
+  const res = await w.engine.continueJob(second.id, { prompt: "go on", sessionID: PARENT });
+  assert.equal(res.ok, false);
+  assert.deepEqual([w.calls.send.length, w.remote.named("remove").length], [0, 0]);
+});
+
+test("the summary a machine is given goes through the secret scanner first, or isn't sent", async () => {
+  const marker = ["mk", T0.toString(36), "value"].join("-");
+  const history = [
+    { info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "do it" }] },
+    { info: { id: "m2", role: "assistant" }, parts: [{ type: "tool", tool: "shell", state: { status: "error", input: { command: `deploy --with ${marker}` }, error: `refused ${marker}` } }] },
+  ];
+  const scanners = [
+    [async (t) => t.replaceAll(marker, "[REDACTED]"), /deploy --with \[REDACTED\]/],
+    [async () => null, /No summary of it could be read/],
+    [async () => Promise.reject(new Error("scanner down")), /No summary of it could be read/],
+  ];
+  for (const [redactText, expected] of scanners) {
+    const { w, job } = await finishedOn("box");
+    w.deps.listMessages = async () => history;
+    w.deps.redactText = redactText;
+    w.engine = w.newEngine();
+    await follow(w, job.id);
+    const [[, , { text }]] = w.remote.named("nextRound");
+    assert.match(text, expected);
+    assert.doesNotMatch(text + JSON.stringify(w.jobs), new RegExp(marker));
+    if (String(expected).includes("No summary")) assert.doesNotMatch(text, /<transcript>/);
+  }
+});
+
+test("a worktree something is still using is not removed: the follow-up stays on the box", async () => {
+  const { w, job } = await finishedOn("box");
+  w.deps.heldPaths = async () => ({ supported: true, paths: new Set([job.worktree]) });
+  w.engine = w.newEngine();
+  const removed = w.calls.rmWorktree.length;
+  const round = await follow(w, job.id);
+  assert.deepEqual([round.place, round.worktree, w.calls.rmWorktree.length - removed, w.remote.named("nextRound").length], [undefined, job.worktree, 0, 0]);
 });

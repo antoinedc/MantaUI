@@ -8708,7 +8708,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   }
   const res = deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
-    const here = await roundToBox(job, res.why, deps);
+    const here = await roundToBox(job, res.why, deps, { reconciled });
     if (here) return here;
     const error = `couldn't send to the job: ${res.why}`;
     if (job.launch.restore) {
@@ -8743,7 +8743,11 @@ async function summaryOf(sessionId, deps, until) {
   try {
     const all = (await deps.listMessages(sessionId)) ?? [];
     const at = until ? all.findIndex((m) => m.info?.id === until) : -1;
-    return earlierConversation(at < 0 ? all : all.slice(0, at));
+    const text = earlierConversation(at < 0 ? all : all.slice(0, at));
+    if (!text) return "";
+    // it holds commands and error output: nothing is stored or sent that the secret scanner didn't see
+    const safe = typeof deps.redactText === "function" ? await timeLimited(deps.redactText, readLimitOf(deps), "the secret scan", { takesOptions: false })(text) : null;
+    return safe ? redactCommandSecrets(safe) : NO_SUMMARY;
   } catch (e) {
     console.warn(`[delegate] reading the earlier conversation of ${sessionId} failed:`, e?.message ?? e);
     return NO_SUMMARY;
@@ -8781,7 +8785,8 @@ async function roundToMachine(job, old, input, deps) {
     // (`plainBrief`: what placement reads for files only this box has — the task's own brief counts, not just this follow-up)
     if ((await deps.remote.room({ ...job, plainBrief: `${old.plainBrief ?? old.prompt}\n${job.prompt}` })) !== "yes") return null;
     await pinKnowledgeSession(deps, { ...job, childSessionID: sessionId, executionDirectory: job.parentDirectory });
-    if ((await pathExistsVia(deps, job.worktree)) && (await deps.gitRemoveWorktree({ path: job.worktree, force: false }))?.removed === false) return null;
+    // (the cleanup a finished task gets: it keeps a folder something is still using)
+    if ((await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, deps)).cleanedUp) return null;
   } catch (e) {
     console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
     return null;
@@ -8807,9 +8812,9 @@ async function roundToMachine(job, old, input, deps) {
 
 /**
  * A machine turned a follow-up round down: the box takes it, when everything the rounds before made is on the box's side of the branch
- * and a slot is free. null: it can't.
+ * and a slot is free. A round stopped or paused meanwhile ends unsent. null: it can't.
  */
-async function roundToBox(job, why, deps) {
+async function roundToBox(job, why, deps, { reconciled }) {
   if (!job.launch.continuation) return null;
   const jobs = (await (deps.load ?? loadJobs)()) ?? [];
   if (!allBackFromMachine(jobs, job)) return null;
@@ -8844,7 +8849,10 @@ async function roundToBox(job, why, deps) {
   const next = await jobsLock.runExclusive(async () => {
     const live = (await (deps.load ?? loadJobs)()) ?? [];
     const at = live.findIndex((j) => j.id === job.id && j.status === "running");
-    if (at === -1 || live.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return null;
+    if (at === -1) return null;
+    const halted = live[at].stopRequested || live[at].pauseRequested;
+    if (halted && fromMachine) return live[at];
+    if (!halted && live.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return null;
     live[at] = {
       ...live[at],
       place: undefined,
@@ -8860,8 +8868,12 @@ async function roundToBox(job, why, deps) {
     return live[at];
   });
   if (!next) return null;
+  // (a follow-up being placed holds its earlier round's session: ending it must not wait for that lock)
+  const end = () => endUnsentRound(next, deps, { resourcesHeld: !reconciled && next.childSessionID === before.childSessionID });
+  if (onMachine(next)) return end();
   console.info(`[delegate] ${job.id} goes on on the box: ${why}`);
   if (job.executionDirectory === evidenceDirectory(rootJobOf(job))) await removeEvidenceCheckout(job, deps);
+  if (next.stopRequested || next.pauseRequested) return end();
   if (exists) return runBoxRound(next, session.session?.directory || next.parentDirectory, deps);
   // no session of this task ever ran here: it is made as a first launch makes one
   const restored = await restoreWorktree(next, deps);
@@ -8879,6 +8891,24 @@ async function roundToBox(job, why, deps) {
     }
   }
   return launchDelegate(next, deps, { reconciled: true });
+}
+
+/** The end of a round stopped or paused before its message was sent. */
+async function endUnsentRound(job, deps, held) {
+  // (a box round ends or parks in its worktree, which the move to a machine removed)
+  const restored = onMachine(job) || (await pathExistsVia(deps, job.worktree)) ? { ok: true } : await restoreWorktree(job, deps);
+  if (!restored.ok) console.warn(`[delegate] couldn't put the worktree of ${job.id} back: ${restored.error}`);
+  if (job.stopRequested) {
+    await finishV2Job(job, "stopped", "stopped by user", deps, held);
+    return { ok: false, status: 409, error: "that job was stopped before the new round started" };
+  }
+  if (!restored.ok) {
+    const error = `couldn't put that job's worktree back: ${restored.error}`;
+    await finishV2Job(job, "failed", error, deps, held);
+    return { ok: false, status: 409, error };
+  }
+  await finishV2Job(job, "failed", null, deps, { ...held, interrupted: true }); // (with a pause asked, this parks it)
+  return { ok: true, job: ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id) };
 }
 
 /** The one line for the lead when a machine holds work that is nowhere else. */
@@ -9292,7 +9322,8 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     decision: undefined, // the question the previous attempt ended with is answered by resuming
     rootJobId: rootJobOf(job),
     // (the usage rows stay with the progress they were added to)
-    ...(onMachine(job) ? { place: { ...roundPlace(job), ...(job.place.usageRows ? { usageRows: job.place.usageRows } : {}) } } : {}),
+    // (the same record: what its machine is known to hold stays true until a result says otherwise)
+    ...(onMachine(job) ? { place: { ...roundPlace(job), ...(job.place.usageRows ? { usageRows: job.place.usageRows } : {}), ...(job.place.onlyThere === undefined ? {} : { onlyThere: job.place.onlyThere }) } } : {}),
     ending: undefined,
     continueAfter: undefined,
     gateFailed: undefined,

@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { LINK_HEADER } from "../link/common.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
+import { gitRemoveWorktree } from "../../server/local.mjs";
 
 const job = { id: "j1", name: "fix", agent: "agent-dev", isolation: "worktree", parentDirectory: "/repo", childSessionID: "ses_1", launch: { messageId: "msg_1" }, place: { on: "machine", key: "j1:1", tried: 1 } };
 const opts = { model: { providerID: "anthropic", modelID: "claude-x", variant: "high" }, agent: "agent-dev", prompt: "go", baseCommit: "abc", permission: [{ permission: "*", pattern: "**", action: "deny" }, { permission: "external_directory", pattern: "/home/me/x/*", action: "allow" }] };
@@ -450,4 +455,30 @@ test("a round that came back to a machine has a conversation of its own", async 
   const { remote, calls } = setup();
   await remote.nextRound({ ...round("j1:3"), place: { on: "machine", key: "j1:3", conv: "job-j1-3" } }, { text: "again" });
   assert.equal(calls[0][1].params.convId, "job-j1-3");
+});
+
+test("a pushed branch removed with its folder: the next round starts from the last round's commit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "remote-"));
+  try {
+    const [repo, origin, wt] = ["repo", "origin.git", "wt"].map((n) => join(dir, n));
+    const git = (args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const head = (at) => git(["-C", at, "rev-parse", "HEAD"]).trim();
+    git(["init", "-q", "--bare", "-b", "main", origin]);
+    git(["init", "-q", "-b", "main", repo]);
+    git(["-C", repo, "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(["-C", repo, "remote", "add", "origin", origin]);
+    git(["-C", repo, "push", "-q", "origin", "main"]);
+    const baseSha = head(repo);
+    git(["-C", repo, "worktree", "add", "-q", "-b", "task", wt]);
+    git(["-C", wt, "commit", "-q", "--allow-empty", "-m", "round 1"]);
+    git(["-C", wt, "push", "-q", "-u", "origin", "task"]);
+    const endHead = head(wt);
+    await gitRemoveWorktree({ path: wt, force: false }, { git: async (a) => ({ stdout: git(a) }) });
+    assert.equal(git(["-C", repo, "branch", "--list", "task"]), "", "the branch went with its folder");
+    const { remote, calls } = setup({}, { git: async (at, args) => git(["-C", at, ...args]) });
+    await remote.nextRound({ ...job, parentDirectory: repo, branch: "task", baseSha, endHead, launch: { model: opts.model }, permission: [], place: { on: "machine", key: "j1:2" } }, { text: "again" });
+    assert.equal(calls[0][1].params.workdir.baseSha, endHead);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

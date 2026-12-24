@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { allBackFromMachine, branchForMachine, earlierConversation, leftOnlyThere } from "./recovery.mjs";
 
@@ -28,3 +33,25 @@ test("a box worktree on another branch, or with a command still running, stays o
 });
 
 test("nothing said, nothing summarised", () => assert.equal(earlierConversation([]), ""));
+
+test("a branch checked out in another folder stays on the box, whatever that folder holds", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "recovery-"));
+  try {
+    const repo = join(dir, "repo");
+    const own = join(dir, "own");
+    const other = join(dir, "other");
+    const git = (args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git(["init", "-q", "-b", "main", repo]);
+    git(["-C", repo, "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(["-C", repo, "worktree", "add", "-q", "-b", "task", own]);
+    const ask = () => branchForMachine({ id: "j", isolation: "worktree", worktree: own, branch: "task", parentDirectory: repo }, { git: async (a) => git(a), pathExists: async (p) => existsSync(p), stillWorking: async () => null });
+    assert.match(await ask(), /^[0-9a-f]{40}$/, "its own folder doesn't count");
+    git(["-C", repo, "worktree", "remove", own]);
+    git(["-C", repo, "worktree", "add", "-q", other, "task"]);
+    assert.equal(await ask(), null, "clean");
+    await writeFile(join(other, "left.txt"), "x");
+    assert.equal(await ask(), null, "dirty");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

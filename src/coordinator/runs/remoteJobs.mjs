@@ -336,7 +336,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         if (!slug || !settings()?.projects?.[slug]) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it
-        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), () => job.baseSha);
+        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), () => job.endHead ?? job.baseSha);
         return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
       });
     },
