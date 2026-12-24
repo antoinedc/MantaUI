@@ -52,32 +52,37 @@ export function createPlugin({ core, store, gateway, config, client, now = Date.
   const building = new Set();
   const failedAt = new Map(); // projectId → when its last build failed
 
+  /**
+   * Is a snapshot of the project ready? → `{ ready }`, at once. Either way it is built, or rebuilt when out of date, in the background;
+   * no task machine is started.
+   */
+  function prepare(projectId, { repoDir }) {
+    const ready = Boolean(snapshots.ready(projectId));
+    if (!building.has(projectId) && !(now() - failedAt.get(projectId) < BUILD_RETRY_MS)) {
+      building.add(projectId);
+      snapshots
+        .ensure(projectId, { repoDir, ref: "HEAD" })
+        .then(
+          () => failedAt.delete(projectId),
+          (e) => {
+            failedAt.set(projectId, now());
+            log("error", `project ${projectId}: its snapshot is not built: ${e.message}`);
+          },
+        )
+        .finally(() => building.delete(projectId));
+    }
+    return { ready };
+  }
+
   return {
-    /**
-     * Is a snapshot of the project ready? → `{ ready }`, at once. Either way it is built, or rebuilt when out of date, in the background;
-     * no task machine is started.
-     */
-    prepare(projectId, { repoDir }) {
-      const ready = Boolean(snapshots.ready(projectId));
-      if (!building.has(projectId) && !(now() - failedAt.get(projectId) < BUILD_RETRY_MS)) {
-        building.add(projectId);
-        snapshots
-          .ensure(projectId, { repoDir, ref: "HEAD" })
-          .then(
-            () => failedAt.delete(projectId),
-            (e) => {
-              failedAt.set(projectId, now());
-              log("error", `project ${projectId}: its snapshot is not built: ${e.message}`);
-            },
-          )
-          .finally(() => building.delete(projectId));
-      }
-      return { ready };
-    },
+    prepare,
     async submitted(runKey, login) {
       const { params } = store.getRun(runKey);
-      await snapshots.ensure(params.projectId, { repoDir: params.workdir.localPath, ref: "HEAD" });
-      await machines.acquire({ runKey, projectId: params.projectId, login, limitMs: params.limits.ceilingMs });
+      const { projectId } = params;
+      const source = { repoDir: params.workdir.localPath };
+      // one that is only out of date (every release makes it so) still starts the machine: a rebuild takes longer than a launch may
+      if (!prepare(projectId, source).ready) await snapshots.ensure(projectId, { ...source, ref: "HEAD" });
+      await machines.acquire({ runKey, projectId, login, limitMs: params.limits.ceilingMs });
     },
     /** → `{ note }` when the machine is kept for work that is nowhere else, `{}` otherwise. Never throws: the result must go on. */
     async result({ key, git }) {

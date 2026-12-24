@@ -33,7 +33,7 @@ async function world(t, extra = {}, deps = {}) {
   t.after(() => plugin.stop());
   const submit = (jobId = "j1") => rig.core.submit({ jobId, attempt: 1, params: { kind: "job", convId: `conv-${jobId}`, projectId: "proj-1", credMode: "edge", workdir: { source: "bundle", branch: `task/${jobId}`, baseSha: rig.baseSha, localPath: rig.repo }, session: { id: `ses_${jobId}`, agent: "build", model: "m", ruleset: "job", title: jobId, prompt: { messageId: `msg_${jobId}`, text: "go" } }, limits: { ceilingMs: 3600000, stallMs: 60000 } } });
   const task = () => [...fake.vms.values()].find((v) => v.slug.startsWith("dev-mantaui-join-task-"));
-  return { rig, fake, plugin, submit, task, stateFile, logs };
+  return { rig, fake, plugin, submit, task, stateFile, logs, release };
 }
 
 test("submitted: the project's snapshot is built and a machine taken from it, the login only in its rule", async (t) => {
@@ -134,4 +134,23 @@ test("prepare: a failed build is logged and tried again at a later call, at most
   w.plugin.prepare("proj-1", source);
   await until(() => w.plugin.prepare("proj-1", source).ready);
   assert.equal(builds(w), 2);
+});
+
+test("submitted: a snapshot that is only out of date starts the machine while the new one is built", async (t) => {
+  const w = await world(t);
+  const source = { repoDir: w.rig.repo };
+  await until(() => w.plugin.prepare("proj-1", source).ready);
+  const [old] = w.fake.snapshots.values();
+  writeFileSync(join(w.release, "RELEASE.json"), JSON.stringify({ git_sha: "next" }));
+  const { createVm } = w.fake.client;
+  let build;
+  w.fake.client.createVm = async (spec) => {
+    if (spec.slug.includes("build-")) await new Promise((resolve) => (build = resolve));
+    return createVm(spec);
+  };
+  await w.plugin.submitted(w.submit(), LOGIN);
+  assert.equal(w.task().spec.snapshotId, old.id);
+  await until(() => build);
+  build();
+  await until(() => builds(w) === 2 && w.fake.snapshots.size === 2);
 });
