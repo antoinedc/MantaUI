@@ -6,6 +6,7 @@ import { spawn, execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { randomUUID, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { ensureBinary } from "../../../scripts/opencode-v2/fetch-binary.mjs";
 import { writeMantaConfig } from "../../../scripts/opencode-v2/e2e-check.mjs";
 if (!existsSync("/tmp/THROWAWAY_VM")) { console.error("refused: not a throwaway VM"); process.exit(2); }
@@ -97,15 +98,34 @@ const del = async (i) => { const t = performance.now(); await oc("DELETE", `/api
 const gone = new Set(), native = async (t) => { t.m.forEach((i) => gone.add(i)); return del(t.r); };
 const leafFirst = async (t, pause = 0) => { const L = []; for (const i of [...t.m].reverse()) { L.push(await del(i)); gone.add(i); if (pause) await sleep(pause); } return L; };
 
+// Read a conversation (its rows and their index entries) through a separate read-only connection on another thread, so its pages are in the
+// system's file cache when OpenCode deletes it on its only thread.
+const worker = new Worker(`const { parentPort: p, workerData: w } = require("node:worker_threads"); const { DatabaseSync } = require("node:sqlite"); const d = new DatabaseSync(w, { readOnly: true });
+  const a = d.prepare("select id, time_created t, length(data) n from session_message where session_id=? order by seq"), b = d.prepare("select 1 from session_message where id=?"), c = d.prepare("select count(*) from session_message where time_created=?"), e = d.prepare("select count(type) from session_message indexed by session_message_session_type_seq_idx where session_id=?"), f = d.prepare("select count(id) from session_message indexed by session_message_session_time_created_id_idx where session_id=?");
+  p.on("message", (s) => { for (const r of a.all(s)) { b.get(r.id); c.get(r.t); } e.get(s); f.get(s); p.postMessage(0); });`, { eval: true, workerData: DB });
+const warm = async (i) => { const t = performance.now(); await new Promise((r) => { worker.once("message", r); worker.postMessage(id[i]); }); return performance.now() - t; };
+const warmFirst = async (t, pause = 0) => { const L = [], W = []; for (const i of [...t.m].reverse()) { W.push(await warm(i)); L.push(await del(i)); gone.add(i); if (pause) await sleep(pause); } return { L, W }; };
+const rest = new Set(old), near = (n) => { const t = [...rest].reduce((a, b) => (Math.abs(b.n - n) < Math.abs(a.n - n) ? b : a)); rest.delete(t); return t; };
+
+if (!process.env.RIOPS) {
 await phase("baseline (chats only)", () => sleep(150000));
 // large ones first, cold cache: the call that hurts is the biggest single conversation
-const rest = new Set(old), near = (n) => { const t = [...rest].reduce((a, b) => (Math.abs(b.n - n) < Math.abs(a.n - n) ? b : a)); rest.delete(t); return t; };
 for (const n of [100, 500, 1500, 5000, 7400, 16654, 40972]) { const t = near(n); cold(); await phase(`one tree, OpenCode's own cascade, ${t.n} messages, ${t.m.length} sessions, biggest ${Math.max(...t.m.map((i) => S[i][1]))}`, async () => ({ ms: Math.round(await native(t)) })); await sleep(3000); }
 for (const n of [7400, 10600]) { const t = near(n); cold(); await phase(`one tree, subagents first, ${t.n} messages, ${t.m.length} sessions, biggest ${Math.max(...t.m.map((i) => S[i][1]))}`, async () => { const L = await leafFirst(t, 100); return { calls: L.length, callP50: q(L, 0.5), callMax: q(L, 1) }; }); await sleep(3000); }
 // the pace: oldest first
 const queue = old.filter((t) => rest.has(t)); let qi = 0;
 for (const pause of [5000, 2000, 1000, 250, 0]) { cold(); await phase(`pace: subagents first, pause ${pause} ms per conversation call`, async () => { const L = [], end = Date.now() + 150000; let msgs = 0, n0 = qi; while (Date.now() < end && qi < queue.length) { const t = queue[qi++]; L.push(...(await leafFirst(t, pause))); msgs += t.n; } return { trees: qi - n0, calls: L.length, msgs, callP50: q(L, 0.5), callP95: q(L, 0.95), callMax: q(L, 1), callsPerHour: Math.round((L.length / 150) * 3600) }; }); }
 await phase("rest of the backlog, no pause", async () => { const L = [], by = []; while (qi < queue.length) for (const i of [...queue[qi++].m].reverse()) { const x = await del(i); gone.add(i); L.push(x); by.push([S[i][1], x]); } writeFileSync(`${OUT}/calls.json`, JSON.stringify(by.map(([n, x]) => [n, +x.toFixed(1)]))); return { calls: L.length, callP50: q(L, 0.5), callP95: q(L, 0.95), callP99: q(L, 0.99), callMax: q(L, 1) }; });
+} else {
+await phase("baseline (chats only)", () => sleep(150000));
+const label = (t) => `${t.n} messages, ${t.m.length} sessions, biggest ${Math.max(...t.m.map((i) => S[i][1]))}`;
+for (const n of [500, 5000, 16654]) { const t = near(n); cold(); await phase(`one tree, OpenCode's own cascade, cold, ${label(t)}`, async () => ({ ms: Math.round(await native(t)) })); await sleep(3000); }
+{ const t = near(7400); cold(); await phase(`one tree, subagents first, cold, ${label(t)}`, async () => { const L = await leafFirst(t, 100); return { callP50: q(L, 0.5), callMax: q(L, 1) }; }); await sleep(3000); }
+for (const n of [7400, 40972]) { const t = near(n); cold(); await phase(`one tree, subagents first, read ahead, ${label(t)}`, async () => { const { L, W } = await warmFirst(t, 100); return { readMs: Math.round(W.reduce((x, y) => x + y, 0)), readMax: q(W, 1), callP50: q(L, 0.5), callMax: q(L, 1) }; }); await sleep(3000); }
+const queue = old.filter((t) => rest.has(t)); let qi = 0;
+for (const [pause, ahead] of [[2000, false], [2000, true], [1000, true], [250, true], [250, false]]) { cold(); await phase(`pace: subagents first, ${ahead ? "read ahead" : "cold"}, pause ${pause} ms per conversation`, async () => { const L = [], end = Date.now() + 180000; let msgs = 0, n0 = qi; while (Date.now() < end && qi < queue.length) { const t = queue[qi++]; L.push(...(ahead ? (await warmFirst(t, pause)).L : await leafFirst(t, pause))); msgs += t.n; } return { trees: qi - n0, calls: L.length, msgs, callP50: q(L, 0.5), callP95: q(L, 0.95), callMax: q(L, 1), callsPerHour: Math.round((L.length / 180) * 3600) }; }); }
+await phase("rest of the backlog, read ahead, no pause", async () => { const L = [], by = []; while (qi < queue.length) for (const i of [...queue[qi++].m].reverse()) { const w = await warm(i), x = await del(i); gone.add(i); L.push(x); by.push([S[i][1], +w.toFixed(1), +x.toFixed(1)]); } writeFileSync(`${OUT}/calls.json`, JSON.stringify(by)); return { calls: L.length, callP50: q(L, 0.5), callP95: q(L, 0.95), callP99: q(L, 0.99), callMax: q(L, 1) }; });
+}
 await phase("after (chats only)", () => sleep(90000));
 
 // ---- is it clean? ----
@@ -118,6 +138,8 @@ const verify = (name, want) => {
   r.pages = one("pragma page_count"); r.free = one("pragma freelist_count"); r.inUseGB = +(((r.pages - r.free) * 4096) / 1e9).toFixed(2); r.fileGB = +(statSync(DB).size / 1e9).toFixed(2); d.close(); say(name, r); return r;
 };
 verify("verify after the backlog", [...gone]);
+// ---- the biggest single conversations of the box (still kept today): the freeze they will cause the day they are 30 days idle ----
+if (process.env.RIOPS) for (const [i, ahead] of S.map((s, i) => i).filter((i) => !gone.has(i) && !kidsOf[i].length).sort((a, b) => S[b][1] - S[a][1]).slice(0, 3).map((i, k) => [i, k !== 1])) { cold(); await phase(`single conversation of ${S[i][1]} messages, ${ahead ? "read ahead" : "cold"}`, async () => { const w = ahead ? await warm(i) : 0, x = await del(i); gone.add(i); return { readMs: Math.round(w), callMs: Math.round(x) }; }); await sleep(5000); }
 // ---- cut off in the middle: what is left behind? (on kept trees; the first by a dropped call, the second by a killed OpenCode) ----
 const many = kept.filter((t) => t.m.length > 60 && !t.m.some((i) => gone.has(i))).sort((a, b) => b.m.length - a.m.length), left = (t) => { const d = new DatabaseSync(DB, { readOnly: true }), s = d.prepare("select count(*) n from session_v2 where id=?"); const o = { root: s.get(id[t.r]).n, sessions: t.m.filter((i) => s.get(id[i]).n).length, of: t.m.length }; d.close(); return o; };
 if (many[0]) { cold(); const ac = new AbortController(), p = oc("DELETE", `/api/session/${id[many[0].r]}`, undefined, ac.signal).catch((e) => e.name); await sleep(150); ac.abort(); await p; await sleep(8000); say("caller gave up after 150 ms", left(many[0])); }

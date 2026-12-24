@@ -9,6 +9,7 @@ Fix design: `docs/reviews/2026-12-22-fix-design-no-trash-left-behind.md`, briefs
 | 2026-12-22 | B3 one scratch place per task (#116, #205) | scratch has no owner | specced | do not merge `116-rebuild-scratch-sweeper-onto` | after B2 |
 | 2026-12-22 | B4 unsaved work kept as a git reference | whole folder kept for small changes | specced | after "Failed tasks, brief 3" merges | after B3 |
 | 2026-12-22 | B5 history limit (#93) | OpenCode data never removed | specced, tech check done | flat at about 15 GB with 30 days | after B1; user decision on 14 days open |
+| 2026-12-24 | B5 history limit (#93) | OpenCode data never removed | tech check complete, brief ready | `2026-12-24-tech-check-history-retention.md`: size matters more than pace; three protections missing; +0.53 GB/day | lead launches @dev; on return @tech-lead |
 | 2026-12-22 | B6 room before a start (#58) | no budget | specced | takes the size check of #2048 | after B3 |
 | 2026-12-22 | B7 smaller task checkouts (#138) | tasks get data they don't need | specced | Envie 920 to about 211 MB | after B4 |
 | 2026-12-22 | B8 this box's scripts (#140, #195) | box scripts | specced | Leasebot and shared repositories | any time; retention part after B4 |

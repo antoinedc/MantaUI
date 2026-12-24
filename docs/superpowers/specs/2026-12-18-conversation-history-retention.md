@@ -1,6 +1,6 @@
 # Conversation history stops growing without limit — spec
 
-Status: ready for a tech check, then @dev; checked by @reviewer. No screens to design (one message's wording changes).
+Status: tech check done (2026-12-24), ready for @dev; checked by @reviewer. No screens to design (one message's wording changes).
 **Decided 2026-12-18 (Q1):** the rule covers every conversation not open in the sidebar, after 30 idle days (the recommended
 option; settled by Manta under the user's settings, the user is told afterwards).
 Tracker: #93 (parent #92). Builds on: `docs/reviews/2026-12-18-fix-design-data-volume.md` (on main, commit 96c3b934: triage of the dev
@@ -149,13 +149,14 @@ log.
   messages of deleted conversations were left behind — checked 2026-12-18). Same path the internal reaper and "Delete session" use.
 - **Pattern to follow:** the internal-session retirement poller (bounded batch per pass, persisted state, never acts on an
   `unknown` answer) and the tmux sidecar rule "a failed listing never prunes".
-- **Pace:** a tech check sets the batch size and pause by deleting from a copy of the dev box history while a chat runs on it.
-  Starting point to test: one conversation at a time, a pass every few minutes, at most a few hundred conversations per hour.
+- **Tech check done 2026-12-24** (`docs/reviews/2026-12-24-tech-check-history-retention.md`): its section 5 changes this spec and wins where they differ.
+- **Pace:** one conversation per call, deepest subagents first and the parent last, read ahead by the background database worker, 2 s pause, up to 100
+  per pass, a pass every 5 minutes. A delete over 1 s ends the pass. The call is never aborted. Trees with a conversation over 1,000 messages wait for a
+  moment with nothing running, else 02:00-05:00 box time, at most 5 a night.
 - **Removal record (FR-005):** a small file under the box's state directory (`statePath`, so the test sandbox covers it),
   bounded by age.
-- **No new route.** The existing "open a conversation" refusal (`not-found`) gains a second wording when the id is in the removal
-  record. No client change is needed beyond showing the box's message, which both clients already do. [Tech check: confirm the
-  iPhone shows the box's sentence and not its own text.]
+- **No new route.** The removal record is checked first, before the project lookup (which today answers "No workspace owns this session." for a removed
+  conversation), in every way of opening one. No client change: both clients show the box's sentence (confirmed for the iPhone 2026-12-24).
 - **Tests:** pure selection logic (which conversations are removable given the facts) with injected facts; each protection in
   FR-002 has a case that keeps; a "facts unreadable" case removes nothing; history reads only against the V2 test fixture, never
   the live database. Builds, full suites and typechecks run on the remote VMs, not on the box.
