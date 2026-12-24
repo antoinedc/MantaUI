@@ -20,6 +20,8 @@ import { createDefaultToolScope } from "./lib/toolScope.ts";
 import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
 import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
 import { resolveToolContext, type ExecuteContextLike } from "./lib/context.ts";
+import { callSignal } from "./lib/server.ts";
+import type { ToolDef } from "./lib/types.ts";
 import { allTools } from "./tools/index.ts";
 import { CODE_MODE_NAMESPACE, isCodeModeTool } from "./tools/codemode.ts";
 
@@ -70,6 +72,11 @@ export default Plugin.define({
     // The Code Mode trial (lib/codemode.ts): decided once, here, so the registration below and the hook agree for the life of this process.
     const codeModeTrial = trialEnabled();
 
+    const run = async (def: ToolDef, input: unknown, context: ExecuteContextLike) => {
+      const toolContext = await resolveToolContext(ctx, context);
+      return { content: await callSignal.run(context.signal, () => def.execute(input, toolContext)) };
+    };
+
     // Transforms replay on every registry rebuild, so the callback only does
     // synchronous registration over data captured here.
     await ctx.tool.transform((editor: any) => {
@@ -85,8 +92,7 @@ export default Plugin.define({
             input: def.input,
             options: { codemode: true, namespace: CODE_MODE_NAMESPACE },
             async execute(input: unknown, context: ExecuteContextLike) {
-              const toolContext = await resolveToolContext(ctx, context);
-              return { content: await def.execute(input, toolContext) };
+              return run(def, input, context);
             },
           });
         }
@@ -105,8 +111,7 @@ export default Plugin.define({
           // removed per request by lib/toolScope.ts).
           options: { codemode: false },
           async execute(input: unknown, context: ExecuteContextLike) {
-            const toolContext = await resolveToolContext(ctx, context);
-            return { content: await def.execute(input, toolContext) };
+            return run(def, input, context);
           },
         });
       }
