@@ -131,10 +131,10 @@ test("extractLastReply: the newest assistant text only while the user hasn't ans
   assert.ok(long.length <= 101);
 });
 
-test("factLines: an unanswered last reply is quoted right after the predecessor with an instruction to re-ask it", () => {
+test("factLines: an unanswered last reply is quoted right after the predecessor with an instruction to ask only what is on no card", () => {
   const lines = factLines({ predecessor: { id: "ses_p" }, lastReply: "Done.\nShould I also migrate prod?", todos: [{ content: "t" }] });
   assert.match(lines[0], /previous session: ses_p/);
-  assert.match(lines[1], /ask it again as your first action and wait for the answer/);
+  assert.match(lines[1], /not on a waiting card listed in this message, ask it once, and keep working/);
   assert.equal(lines[2], "  > Done.");
   assert.equal(lines[3], "  > Should I also migrate prod?");
   assert.deepEqual(factLines({ lastReply: "  " }), []);

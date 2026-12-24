@@ -17,6 +17,7 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {any} p.tmux  src/server/tmux.mjs namespace
  * @param {() => Promise<any>} p.configGet
  * @param {(evt: any) => void} p.publish  the bus
+ * @param {(sid: string) => Promise<any[]>} p.openQuestions  the conversation's waiting question cards (taskQuestions.openFor)
  * @param {() => any} p.delegate  lazy: the delegate engine
  * @param {(providerID: string, modelID: string) => number|null} p.contextLimitFor
  * @param {{ snapshot: () => Promise<any> }} p.constraints  the optimizer constraint store
@@ -59,6 +60,7 @@ export function createProductionHandoff(p) {
     load: p.loadState,
     save: p.saveState,
     getMode: async () => normalizeMode((await p.configGet())?.handoffMode),
+    openQuestions: p.openQuestions,
     publish: p.publish,
     contextLimitFor: p.contextLimitFor,
     inheritChatOrigin: p.inheritChatOrigin,

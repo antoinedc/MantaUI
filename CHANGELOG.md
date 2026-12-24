@@ -8,6 +8,11 @@ User-facing changes per release. Each release names the components it ships:
 Desktop and Server share one version number (`package.json`); iOS has its own
 (`MARKETING_VERSION` in `mobile/native/project.yml`).
 
+## Unreleased
+
+### Server
+- With `NoNewPrivileges=yes`, the opencode service blocks direct `sudo` by agents. Agents may still gain root through other services.
+
 ## 1.5.0 — Server + Desktop · iOS 1.4.0 — 2026-11-19
 
 <!-- highlights

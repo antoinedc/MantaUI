@@ -46,7 +46,10 @@ function AskCardShell({
   subtitle,
   body,
   actions,
+  bare = false,
 }: {
+  /** No card chrome, badge or title of its own: the page it sits in already has them (Needs you). `title` is drawn only when given. */
+  bare?: boolean;
   badge: ReactNode;
   badgeBg: string;
   badgeColor: string;
@@ -55,6 +58,15 @@ function AskCardShell({
   body?: ReactNode;
   actions: ReactNode;
 }) {
+  if (bare) {
+    return (
+      <div className="text-meta">
+        {title}
+        {body}
+        <div className="flex items-center gap-2 mt-4 flex-wrap">{actions}</div>
+      </div>
+    );
+  }
   return (
     <div className="text-meta">
       <Card
@@ -307,7 +319,13 @@ export function QuestionCard({
   answerInline = false,
   busy = null,
   describedBy,
+  bare = false,
 }: {
+  /**
+   * Needs you's card for a task's question with several parts or a multiple choice: no card chrome of its own, and several questions start folded behind the first one.
+   * While folded the primary shows them all instead of submitting: an answer the person hasn't seen (a preselected recommended one) is never sent.
+   */
+  bare?: boolean;
   request: QuestionRequest;
   /** `detail` tells the options chosen from what was typed (the answers alone can't). */
   onReply: (answers: string[][], detail: QuestionDetail) => void;
@@ -373,6 +391,8 @@ export function QuestionCard({
   const titleId = `${uid}-q`;
   const errorId = `${uid}-err`;
   const fieldRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const folded = bare && rawQuestions.length > 1 && !expanded;
   const groupRef = useRef<HTMLDivElement | null>(null);
   // an empty Submit shows what is missing (and moves focus to it, which is what announces it); typing or choosing clears it
   const [missing, setMissing] = useState(false);
@@ -381,6 +401,10 @@ export function QuestionCard({
   function handleSubmit() {
     // a press is taken once: while its call is out (`busy`) another changes nothing
     if (busy != null) return;
+    if (folded) {
+      setExpanded(true);
+      return;
+    }
     if (answerInline && !canSubmit) {
       setMissing(true);
       // a screen reader reads the error with the field it lands on; without options the field is the box
@@ -400,7 +424,7 @@ export function QuestionCard({
   const singleInfo = totalQuestions === 1 ? parsedQuestions[0]?.info : undefined;
   const recommended = parsedQuestions[0]?.options.find((o) => o.recommended);
   const goWithOn = answerInline && !!recommended && selected[0]?.size === 1 && selected[0].has(recommended.origLabel) && !(customValues[0] ?? "").trim();
-  const primaryLabel = busy === "submit" ? "Sending…" : goWithOn ? `Go with “${recommended!.displayLabel}”` : failed ? "Submit again" : "Submit";
+  const primaryLabel = folded ? `Show all ${totalQuestions} questions` : busy === "submit" ? "Sending…" : goWithOn ? `Go with “${recommended!.displayLabel}”` : failed ? "Submit again" : "Submit";
 
   // One option row — the spec's full-width `.opt` button. Selected/hover →
   // border-accent + accent-bg; the `.mk` mark is the 15px checkbox square,
@@ -447,7 +471,7 @@ export function QuestionCard({
         )}
         <input
           type={multiple ? "checkbox" : "radio"}
-          name={`q-${qIdx}`}
+          name={`${uid}-q-${qIdx}`}
           checked={isSelected}
           onChange={() => toggleOption(qIdx, opt.origLabel, multiple)}
           className="sr-only"
@@ -553,12 +577,13 @@ export function QuestionCard({
       // Single question → the header IS the question (2-line: header + question
       // sub). Multiple → keep a generic "Question" card title; each sub-question
       // renders its own numbered block in the body.
-      title={isMulti ? "Question" : answerInline ? <span id={titleId}>{singleInfo?.header ?? "Question"}</span> : singleInfo?.header ?? "Question"}
+      bare={bare}
+      title={bare ? (isMulti ? null : <h3 className="wm-ask-q mb-3">{singleInfo?.question}</h3>) : isMulti ? "Question" : answerInline ? <span id={titleId}>{singleInfo?.header ?? "Question"}</span> : singleInfo?.header ?? "Question"}
       subtitle={isMulti ? undefined : singleInfo?.question}
       body={
         <>
           <div className="space-y-3">
-            {parsedQuestions.map(({ info, options }, qIdx) => {
+            {(folded ? parsedQuestions.slice(0, 1) : parsedQuestions).map(({ info, options }, qIdx) => {
               const multiple = info.multiple ?? false;
               return (
                 <div key={qIdx}>
@@ -572,12 +597,15 @@ export function QuestionCard({
                           {qIdx + 1}
                         </span>
                         <div className="min-w-0">
+                          {/* bare: the page already says who asks (the header), so the question itself is the heading */}
                           <div className="text-text font-semibold text-label leading-snug">
-                            {info.header}
+                            {bare ? info.question : info.header}
                           </div>
-                          <div className="text-text-faint text-meta leading-snug mt-px">
-                            {info.question}
-                          </div>
+                          {!bare && (
+                            <div className="text-text-faint text-meta leading-snug mt-px">
+                              {info.question}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </>
@@ -621,16 +649,18 @@ export function QuestionCard({
             // answer-inline: Submit stays enabled and a press with nothing chosen says what is missing (the form's submit)
             type={answerInline ? "submit" : "button"}
             onClick={answerInline ? undefined : handleSubmit}
-            disabled={busy != null || (!answerInline && !canSubmit)}
+            disabled={busy != null || (!folded && !answerInline && !canSubmit)}
             describedBy={describedBy}
           >
             {primaryLabel}
-            <span className="text-on-accent opacity-70" aria-hidden="true">
-              ⏎
-            </span>
+            {!folded && (
+              <span className="text-on-accent opacity-70" aria-hidden="true">
+                ⏎
+              </span>
+            )}
           </Button>
           {/* Multi-question progress — mono `.prog`. */}
-          {isMulti && (
+          {isMulti && !folded && (
             <span className="text-text-faint text-meta font-mono ml-2">
               {answeredCount} of {totalQuestions} answered
             </span>

@@ -88,6 +88,13 @@ test("policyKey: stable, order-independent, and different when any answer differ
   assert.deepEqual(Object.keys(normalizePolicy({ merge: "auto" })), [...ACTION_KINDS], "a snapshot lists every kind, in order");
 });
 
+test("renderPolicy: only a decision that is the user's is asked; the rest the lead decides", () => {
+  const text = renderPolicy(MODES.balanced);
+  assert.match(text, /when an agent's result needs a decision that is the user's\./);
+  assert.match(text, /what users see, money, data loss, security or privacy, a promise or limit the user set, or what only they can do or know\./);
+  assert.match(text, /take the recommendation on record, else the reversible option/);
+});
+
 test("renderPolicy: byte-stable, fixed kind order, the four groups, the fixed rules", () => {
   for (const mode of MODE_NAMES) assert.equal(renderPolicy(MODES[mode]), renderPolicy({ ...MODES[mode] }), mode);
   const bal = renderPolicy(MODES.balanced);
