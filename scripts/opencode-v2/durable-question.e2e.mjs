@@ -191,8 +191,9 @@ try {
   await until("the retry noticed the form is settled", async () => (await tq.pendingReplyFormIds()).length === 0, 30_000);
   const [q2] = await tq.listOpen({ sessionID: s2 });
   check("the question is STILL `open` in Needs you after its turn died", q2?.state === "open", j(q2));
-  const answered = await tq.answer(q2.id, [["Postgres"]]);
-  check("answering it succeeded", answered.ok === true && answered.question?.state === "answered", j(answered));
+  const first = await tq.answer(q2.id, [["Postgres"]]); // replies `sending`; the delivery's outcome is its `done`
+  const answered = first.done ? await first.done : first;
+  check("answering it succeeded", first.sending === true && answered.ok === true && answered.question?.state === "answered", j({ first, answered }));
   check("the answer went into the chat as a message (the chat was idle: an ordinary send that starts a turn)", sent.some((m) => m.sessionId === s2 && /Postgres/.test(m.text)) && answered.question?.delivery === "send", j(answered.question));
   await until("the answer's turn ran", async () => mock.requests.some((r) => /SCENARIO-DEATH/.test(JSON.stringify(r.body.messages)) && /Answer from the user to your question/.test(JSON.stringify(r.body.messages)) && /Postgres/.test(JSON.stringify(r.body.messages))), 30_000);
   check("the model's next turn carried the answer", mock.requests.some((r) => /SCENARIO-DEATH/.test(JSON.stringify(r.body.messages)) && /Answer from the user to your question/.test(JSON.stringify(r.body.messages))));

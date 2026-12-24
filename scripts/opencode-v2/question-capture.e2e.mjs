@@ -167,6 +167,11 @@ try {
     oc,
   });
   engine.setTaskQuestions(tq);
+  // `answer` replies `sending` as soon as the answer is stored; the delivery's outcome is its `done`
+  const answerAndDeliver = async (qid, answers) => {
+    const first = await tq.answer(qid, answers);
+    return { ...(first.done ? await first.done : first), sending: first.sending };
+  };
 
   // the production pump rules this change touches: a question form in a job's session goes to the engine, never to a client
   const forms = [];
@@ -236,8 +241,8 @@ try {
   check("the task's milestone says it asked", (mid.jobProgress?.milestones ?? []).some((m) => /^Asked you: Create @pricing-copy/.test(m.text)), j(mid.jobProgress?.milestones));
 
   console.log("\n[2] the answer is steered into the RUNNING turn");
-  const answered = await tq.answer(open.id, [["Add to @conversion-cro"]]);
-  check("the answer was delivered by steering", answered.ok === true && answered.question?.delivery === "steer", j(answered));
+  const answered = await answerAndDeliver(open.id, [["Add to @conversion-cro"]]);
+  check("the answer was delivered by steering", answered.sending === true && answered.ok === true && answered.question?.delivery === "steer", j(answered));
   await until("the task settled", async () => ["done", "failed"].includes((await jobById(id))?.status), 90_000);
   const done = await jobById(id);
   console.log(`  [info] job: ${j({ status: done.status, endedBlocked: done.endedBlocked, error: done.error, askedUser: done.askedUser, completionDelivery: done.completionDelivery })}`);
@@ -269,8 +274,8 @@ try {
   const text = posted[0]?.body?.text ?? "";
   check("ONE result that says it is waiting for the answer, with no decision block", posted.length === 1 && text.includes(waitingLine([{ question: QUESTION }])) && !text.includes(DECISION_HEADER), text.slice(0, 700));
   const [openEnd] = await tq.listOpen({});
-  const cont = await tq.answer(openEnd.id, [["Create @pricing-copy"]]);
-  check("the answer continued the finished task", cont.ok === true && cont.question?.delivery === "continue", j(cont));
+  const cont = await answerAndDeliver(openEnd.id, [["Create @pricing-copy"]]);
+  check("the answer continued the finished task", cont.sending === true && cont.ok === true && cont.question?.delivery === "continue", j(cont));
   await until("the continuation settled", async () => (await delegateMod.loadJobs(jobsFile)).some((x) => x.continues === eid && ["done", "failed"].includes(x.status)), 90_000);
   const next = (await delegateMod.loadJobs(jobsFile)).find((x) => x.continues === eid);
   check("a new round started on the same session, carrying the answer as its first message", next?.childSessionID === echild && next.launch?.text?.startsWith("Answer from the user to your question") && next.rootJobId === eid && next.askedUser === true, j({ c: next?.childSessionID === echild, r: next?.rootJobId, t: next?.launch?.text?.slice(0, 80) }));
@@ -289,8 +294,8 @@ try {
   const mparts = await toolParts(mchild);
   const mOut = String(mparts.find((p) => /^question$/i.test(p.tool))?.state?.output ?? "");
   check("the tool call returned the placeholder for BOTH questions", (mOut.match(/Not answered yet/g) ?? []).length === 2, mOut.slice(0, 1500));
-  const manswer = await tq.answer(mq.id, [["US", "EU"], ["Later"]]);
-  check("the answer (a list for the first, one label for the second) was steered", manswer.ok === true && manswer.question?.delivery === "steer", j(manswer));
+  const manswer = await answerAndDeliver(mq.id, [["US", "EU"], ["Later"]]);
+  check("the answer (a list for the first, one label for the second) was steered", manswer.sending === true && manswer.ok === true && manswer.question?.delivery === "steer", j(manswer));
   await until("the multi task settled", async () => ["done", "failed"].includes((await jobById(mid2))?.status), 90_000);
   check("the task saw both answers (one line each) and finished", mock.requests.some((r) => /SCENARIO-MULTI/.test(JSON.stringify(r.body.messages)) && /to your question \\"Which markets first\?\\": US, EU/.test(JSON.stringify(r.body.messages)) && /to your question \\"Name it now\?\\": Later/.test(JSON.stringify(r.body.messages))) && (await jobById(mid2)).status === "done");
   mock.setDelay(0);

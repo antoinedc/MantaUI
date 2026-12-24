@@ -220,13 +220,16 @@ export function createTaskQuestions({
     return doc.questions;
   }
 
+  const unsent = (q) => Object.entries(q.notices ?? {}).filter(([, n]) => !n.sentAt);
+
   // open and in-flight questions are never evicted here (the sweep lapses the ones nothing can answer); the rest go after a week
-  // (a lapsed one counts from when it lapsed), and the cap drops the oldest of them first
+  // (a lapsed one counts from when it lapsed), and the cap drops the oldest of them first, never a withdrawn one (restorable all that week)
+  // or one whose note is still to be sent
   function prune(list) {
     const t = now();
     let out = list.filter((q) => isLive(q) || t - (q.lapsedAt ?? q.answeredAt ?? q.askedAt ?? 0) <= KEEP_MS);
     if (out.length > STORE_MAX) {
-      const droppable = out.filter((q) => !isLive(q)).sort((a, b) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
+      const droppable = out.filter((q) => !isLive(q) && !q.withdrawn && unsent(q).length === 0).sort((a, b) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
       const drop = new Set(droppable.slice(0, out.length - STORE_MAX).map((q) => q.id));
       out = out.filter((q) => !drop.has(q.id));
     }
@@ -415,10 +418,22 @@ export function createTaskQuestions({
     const card = list.find((q) => q.id === id);
     if (!card) return placeholderAnswer({ id });
     const others = list.filter((q) => q.id !== id && q.state === "open" && !q.box);
-    const ends = await liveEnds([card, ...others].flatMap((q) => [q.sessionID, q.parentSessionID]));
-    const end = (sid) => ends.get(sid) ?? sid;
-    const asker = end(card.sessionID);
-    const mine = others.filter((q) => end(q.sessionID) === asker || end(q.parentSessionID) === asker);
+    const asker = (await liveEnds([card.sessionID])).get(card.sessionID) ?? card.sessionID;
+    // the reply must go out whatever can't be read here: the list is then shorter, and the log says why
+    let records = null;
+    try {
+      records = (await delegate.loadRecords?.()) ?? null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks: ${errorText(e)}`);
+    }
+    const mine = [];
+    for (const q of others) {
+      try {
+        if (await isFromConversation(q, asker, records)) mine.push(q);
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't tell whose ${q.id} is, so it isn't listed: ${errorText(e)}`);
+      }
+    }
     return placeholderAnswer({ id, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
   }
 
@@ -741,12 +756,19 @@ export function createTaskQuestions({
     return round?.parentSessionID ?? q.parentSessionID;
   }
 
-  /** Is `caller` the card's asking session or its chat, each where it lives now? */
-  async function isFromConversation(q, caller) {
-    const records = q.rootJobId ? ((await delegate.loadRecords?.()) ?? null) : null;
-    const owners = [q.sessionID ?? q.childSessionID, chatOf(q, records)];
-    const ends = await liveEnds(owners);
-    return owners.some((sid) => sid && (ends.get(sid) ?? sid) === caller);
+  /** The conversation that has a card's chat now: a hidden one's stand-in (null: none yet), else where the chat lives. Its notes go there, and it may act on the card. */
+  async function cardChat(q, records) {
+    const chat = chatOf(q, records);
+    const standIn = await sessions?.standIn?.(chat);
+    if (standIn !== undefined) return standIn;
+    return (await liveEnds([chat])).get(chat) ?? chat;
+  }
+
+  /** Is `caller` the card's asking session (where it lives now) or its chat? */
+  async function isFromConversation(q, caller, records) {
+    const asking = q.sessionID ?? q.childSessionID;
+    if (asking && ((await liveEnds([asking])).get(asking) ?? asking) === caller) return true;
+    return (await cardChat(q, records)) === caller;
   }
 
   const revive = (q) => {
@@ -761,7 +783,8 @@ export function createTaskQuestions({
   async function cardOf(caller, id) {
     const q = (await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) })));
     if (!q) return { error: NO_SUCH_QUESTION };
-    if (!(await isFromConversation(q, caller))) return { error: NOT_YOURS };
+    const records = q.rootJobId ? ((await delegate.loadRecords?.()) ?? null) : null;
+    if (!(await isFromConversation(q, caller, records))) return { error: NOT_YOURS };
     if (q.box) return { error: BOX_CARD };
     return { q };
   }
@@ -899,17 +922,8 @@ export function createTaskQuestions({
     await sendNotes();
   }
 
-  /** The chat a card's note goes to, where it lives now; null: none yet (try again later). */
-  async function noteTarget(q, records) {
-    const chat = chatOf(q, records);
-    const standIn = await sessions.standIn?.(chat);
-    if (standIn !== undefined) return standIn;
-    return (await liveEnds([chat])).get(chat) ?? chat;
-  }
-
   async function sendNotes() {
     if (!post || !sessions) return;
-    const unsent = (q) => Object.entries(q.notices ?? {}).filter(([, n]) => !n.sentAt);
     const waiting = (await readLoose()).filter((q) => unsent(q).length > 0).sort((a, b) => a.askedAt - b.askedAt);
     if (waiting.length === 0) return;
     let records = null;
@@ -922,7 +936,7 @@ export function createTaskQuestions({
     const bundles = new Map(); // `${chat} ${messageID ?? "new"}` → the notes of one message
     for (const q of waiting) {
       try {
-        const chat = await noteTarget(q, records);
+        const chat = await cardChat(q, records); // (null: none yet, try again later)
         if (!chat) continue;
         const gone = (await sessions.exists?.(chat)) === false;
         for (const [key, n] of unsent(q)) {

@@ -2281,3 +2281,95 @@ test("a repeated question is told the card it already has; a retried reply is to
   assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_3", sessionId: CHAT, answers: [[placeholderAnswer({ id: first.id })]] });
   await r.cleanup();
 });
+
+// a task the tracker started: its "chat" is the tracker's hidden conversation, and the project's led chat stands in for it
+async function trackerTaskCard() {
+  const r = await rig({ jobs: [JOB({ item: ITEM, parentSessionID: "ses_tracker" })] });
+  r.sess.standIn.set("ses_tracker", "ses_led");
+  r.sess.standIn.set("ses_tracker_other", "ses_led_other");
+  const { id } = await r.capture();
+  return { r, id };
+}
+
+test("stand-in: the led chat told of a cleared tracker task's card can restore it; another project's led chat can't", async () => {
+  const { r, id } = await trackerTaskCard();
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  assert.equal(r.notes[0].sid, "ses_led");
+  assert.match((await r.tq.putBack("ses_led_other", id)).error, /isn't from this conversation/);
+  assert.equal((await r.tq.putBack("ses_led", id)).ok, true);
+  await r.cleanup();
+});
+
+test("stand-in: the led chat asked about a done tracker task's card can withdraw it; another project's led chat can't", async () => {
+  const { r, id } = await trackerTaskCard();
+  close(r, "done");
+  await r.tq.clearObsolete();
+  assert.equal(r.notes[0].sid, "ses_led");
+  assert.match((await r.tq.takeDown("ses_led_other", id, { reason: "done" })).error, /isn't from this conversation/);
+  assert.equal((await r.tq.takeDown("ses_led", id, { reason: "done" })).ok, true);
+  await r.cleanup();
+});
+
+test("stand-in: the led chat's new question is told about the tracker task's open card; another project's led chat isn't", async () => {
+  const { r, id } = await trackerTaskCard();
+  const asked = async (n, sid) => {
+    const fresh = await r.tq.captureSession(FORMN(n, { sessionID: sid }), chatCtx({ parentSessionID: sid }));
+    return { fresh, said: r.calls.reply.at(-1).answers[0][0] };
+  };
+  const mine = await asked(2, "ses_led");
+  const question = (await r.stored()).find((q) => q.id === id).questions[0].question;
+  assert.equal(mine.said, placeholderAnswer({ id: mine.fresh.id, others: [{ id, question }] }));
+  const other = await asked(3, "ses_led_other");
+  assert.equal(other.said, placeholderAnswer({ id: other.fresh.id }));
+  await r.cleanup();
+});
+
+// a full store: 300 closed records, all newer than the one card that matters
+async function fillStore(r) {
+  const newer = Array.from({ length: 300 }, (_, i) => stored({ id: `sq_newer_${i}`, rootJobId: "job_other", state: "answered", askedAt: T0 + 1 + i, answeredAt: T0 + 1 + i }));
+  await r.write([...(await r.stored()), ...newer]);
+}
+// another question arrives: the store is over its cap again, so a closed card goes
+const oneMore = (r) => r.tq.captureSession(CHATFORM(), chatCtx());
+
+test("full store: an old card that is cleared is kept: the note goes out and it can be restored", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  const { id } = await r.capture();
+  await fillStore(r);
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  assert.equal(r.notes.length, 1);
+  await oneMore(r);
+  assert.equal((await r.tq.putBack(PARENT, id)).ok, true);
+  await r.cleanup();
+});
+
+test("full store: a late answer to an old cleared card is delivered", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  const { id } = await r.capture();
+  await fillStore(r);
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  await oneMore(r);
+  const res = await r.answered(id, [["Add to @conversion-cro"]]);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(r.calls.deliver.length, 1);
+  await r.cleanup();
+});
+
+test("full store: a closed card whose note couldn't be sent yet is kept until it is", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  const { id } = await r.capture();
+  await fillStore(r);
+  close(r, "done");
+  r.sess.failPost = new Error("opencode is down");
+  await r.tq.clearObsolete();
+  assert.equal((await r.answered(id, [["a"]])).ok, true);
+  await oneMore(r);
+  r.sess.failPost = null;
+  await r.tq.clearObsolete();
+  assert.equal(r.notes.length, 1);
+  assert.match(r.notes[0].text, new RegExp(id));
+  await r.cleanup();
+});
