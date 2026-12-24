@@ -21,13 +21,13 @@ const PAUSE_WAIT_MS = 20_000;
 /** A snapshot build that failed is not tried again sooner than this. */
 const BUILD_RETRY_MS = 600_000;
 
-export function createPlugin({ core, store, gateway, config, provider, listWith, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
+export function createPlugin({ core, store, gateway, config, provider, listWith, onRefused, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
   let settings = m.settings;
   const state = openState(m.stateFile);
   const refused = (e) => account.refused(e);
   const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => settings, now, log, refused });
-  const account = createAccount({ keyFile: m.keyFile, usedFile: m.usedKeyFile, state, refusal: provider.refusal, listWith, idle: () => machines.idle() && images.idle(), changed: images.forget, now, log });
+  const account = createAccount({ keyFile: m.keyFile, usedFile: m.usedKeyFile, state, refusal: provider.refusal, listWith, idle: () => machines.idle() && images.idle(), changed: images.forget, onRefused, now, log });
   const machines = createMachines({
     provider,
     core,

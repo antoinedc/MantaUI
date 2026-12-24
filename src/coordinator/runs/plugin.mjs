@@ -64,7 +64,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       return row && { ...row, git: gitAfter(key, row) };
     },
   };
-  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, listWith, now, log });
+  const onRefused = (why) => void events.emit("account", { why });
+  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, listWith, onRefused, now, log });
   const { machines, account } = base;
   /** The machines' own file, as of now: it is written before anything it describes happens. */
   const state = () => openState(m.stateFile);

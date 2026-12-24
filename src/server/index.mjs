@@ -59,6 +59,10 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { randomBytes } from "node:crypto";
+import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
+import { checkKey } from "../coordinator/machines/freestyle.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -854,6 +858,7 @@ const workers = await createWorkers({
   onEvent: (raw) => onOpencodeEvent(raw),
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
+  onAccountRefused: (why) => void ownFreestyleKey.refused(why),
 });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
@@ -3165,6 +3170,31 @@ startFolderNotice(
     },
   }),
 );
+// The user's own Freestyle key (ownFreestyleKey.mjs): the secret `MANTA_FREESTYLE_KEY` turns task machines on, and Manta says in its
+// own chat what became of it. No key: no file and no timer.
+const WORKERS_FILE = statePath("workers.json");
+const ownFreestyleKey = createOwnFreestyleKey({
+  loadSecrets: loadSecretsStrict,
+  keyFile: workers.keyCopy,
+  stateFile: statePath("freestyle-notices.json"),
+  machinesFile: statePath("coordinator-machines.json"),
+  settings: workers.settings,
+  publicUrl: () => publicBaseUrl(),
+  checkKey,
+  records: () => loadDelegateJobsShared(),
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  post: async (text) => {
+    const sid = (await agentsEngine.leadConversation())?.sessionId;
+    if (!sid) return false;
+    const id = `msg_${randomBytes(16).toString("hex")}`;
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Freestyle", metadata: { source: "freestyle" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+    return true;
+  },
+});
+// at start and at every change of a secret; a message that can't be posted yet waits for the module's own next pass
+void ownFreestyleKey.sync();
+bus.subscribe((evt) => evt?.kind === "secrets.updated" && void ownFreestyleKey.sync());
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,

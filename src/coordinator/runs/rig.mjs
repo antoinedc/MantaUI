@@ -53,7 +53,7 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
         if (box.refusing) throw new Error("the server could not store it");
         await server.result?.(key, r);
       }, run: note("run"), progress: note("progress"), conv: note("conv"),
-      waiting: note("waiting"),
+      waiting: note("waiting"), account: note("account"),
     },
     scanner: { snapshot: () => ({ scan: async () => ({ clean: true }) }) },
     log: (level, msg) => logs.push(`${level} ${msg}`),
