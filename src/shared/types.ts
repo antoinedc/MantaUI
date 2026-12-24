@@ -227,13 +227,6 @@ export type AppConfig = {
   // manta credentials (ssh identity path, opencode auth). Settings UI shows
   // a masked password input. Absent → mic button is hidden in the UI.
   groqApiKey?: string;
-  // ----- Analytics (BET-217) -----
-  // When true (the default), this instance ships console.* output + a handful
-  // of structured events to Axiom for remote debugging. When false, the
-  // desktop renderer AND the server ship nothing (resolveAxiomConfig returns
-  // null). Credentials are build-time / env only — no longer user config.
-  // Mobile always ships regardless of this flag. Absent → treated as true.
-  shareAnalytics?: boolean;
   // Whisper-family transcription model. Default
   // "whisper-large-v3-turbo" balances latency (~200-500ms for short clips)
   // and accuracy. Override only if you have a reason (e.g. larger-v3 for

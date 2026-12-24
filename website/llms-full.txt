@@ -209,7 +209,7 @@ MantaMantaUI
 
       - ✓No account required. Pairing is a six-digit code the box prints. Devices exchange tokens, and that is the only credential in the loop.
 
-      - ✓Telemetry optional, no hosted control plane. The box talks to your model provider and to APNs for push fanout. The repo's log-shipper sends nothing unless you set a token.
+      - ✓No telemetry, no hosted control plane. The box talks to your model provider and to APNs for push fanout.
 
       Ingress
       ## The installer chooses how devices reach the box
@@ -354,7 +354,7 @@ MantaMantaUI
 
         ### Open source, MIT
 
-        Client and server, every line readable on GitHub. No account to create and no hosted tier waiting to upsell you. Telemetry is optional: the box sends nothing unless you set a token.
+        Client and server, every line readable on GitHub. No account to create and no hosted tier waiting to upsell you. The box sends no telemetry.
 
         ### Two-minute setup
 
@@ -447,7 +447,7 @@ MantaMantaUI
         Open source
         ## Nothing to trust us with
 
-        Manta is MIT licensed, client and server. There is no Manta account and no hosted tier. Telemetry is an optional log-shipper that sends nothing unless you set a token. Read the code, build it yourself, and run it with no connection to us at all.
+        Manta is MIT licensed, client and server. There is no Manta account and no hosted tier. The box sends no telemetry. Read the code, build it yourself, and run it with no connection to us at all.
 
           - &check;Your transcripts, uploads and secrets never leave the box
 
@@ -497,7 +497,7 @@ No. If Tailscale is already running, devices connect over your tailnet. If not, 
 
       ### Is Manta really open source?
 
-Yes: MIT licensed, client and server both. Read every line, build it yourself, run it with no connection to us. No account, no hosted tier. Telemetry is optional and sends nothing unless you set a token.
+Yes: MIT licensed, client and server both. Read every line, build it yourself, run it with no connection to us. No account, no hosted tier. The box sends no telemetry.
 
       ### Is this an alternative to Conductor or Orca?
 
@@ -588,7 +588,7 @@ MantaMantaUI
 
     # Open source and self-hosted
 
-    Manta is MIT licensed and self-hosted. No account, no vendor, no hosted control plane. Telemetry is optional and off by default. You can read every line of the server, the desktop client and the install script before you pipe it into bash. We would rather you did.
+    Manta is MIT licensed and self-hosted. No account, no vendor, no hosted control plane. The box sends no telemetry. You can read every line of the server, the desktop client and the install script before you pipe it into bash. We would rather you did.
 
       antoinedc / MantaUI
       Open-source, self-hosted Claude Code and opencode client. Agents run in real tmux on your own Linux box or Mac, and you drive them from the desktop app or the native iPhone app over HTTPS.
@@ -611,13 +611,13 @@ MantaMantaUI
       - ✓The phone app is open source. A native Swift (SwiftUI) iPhone client, source in the repo.
 
       Self-hosted
-      ## No account, no seat count, telemetry optional
+      ## No account, no seat count, no telemetry
 
-      The product runs on hardware you own. There is no hosted control plane to sign up for, no seat count to grow into a bill. Telemetry is an optional log-shipper that sends nothing unless you set a token.
+      The product runs on hardware you own. There is no hosted control plane to sign up for, no seat count to grow into a bill. The box sends no telemetry.
 
       - ✓Nothing to sign up for. Pairing is a six-digit code your box generates. Devices exchange tokens, and that is the only credential in the loop.
 
-      - ✓Telemetry optional. The repo ships a log-shipper that sends nothing unless you set a token. The box talks to your model provider and to APNs for push fanout. Nothing else.
+      - ✓No telemetry. The box talks to your model provider and to APNs for push fanout. Nothing else.
 
       - ✓Your code stays on your box. Transcripts, uploads, secrets and configuration live on your machine. The only outbound traffic is your agent talking to its model provider.
 
@@ -661,7 +661,7 @@ Yes. Fork the repo, point the push routing at your own gateway, edit the manifes
 
       ### Does the box phone home?
 
-Only to your model provider and to APNs, when you have phone notifications turned on. Telemetry is an optional, token-gated log-shipper — nothing leaves the box unless you set a token. [The pricing page](/pricing) covers what you actually pay for.
+Only to your model provider and to APNs, when you have phone notifications turned on. The box sends no telemetry. [The pricing page](/pricing) covers what you actually pay for.
 
     ## Put it on your own box
 
@@ -743,7 +743,7 @@ MantaMantaUI
 
           - ✓No hosted control plane
 
-          - ✓Optional telemetry — sends nothing unless you set a token
+          - ✓No telemetry from your box
 
           - ✓No future paid tier
 

@@ -19,7 +19,7 @@ import { readFile, stat, mkdir, rm } from "node:fs/promises";
 import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { uploadRoot, statePath, agentReposRoot } from "../shared/paths.mjs";
 import { WebSocketServer } from "ws";
@@ -68,30 +68,8 @@ import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { createCpuProfileRoute } from "./cpuProfileRoute.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
-import { createLogShipper, captureConsole, resolveAxiomConfig } from "../shared/logShip.mjs";
-import { setTelemetrySink, shipCtxEvent } from "./optimizer/telemetry.mjs";
 import { meteredRows } from "./optimizer/metered.mjs";
 
-// BET-187: ship every console.* (and any startup banner / poller log) to
-// Axiom when MANTA_AXIOM_TOKEN is set in env AND AppConfig.shareAnalytics
-// is not explicitly false (BET-217 dropped the user-typed axiomToken field;
-// the gating boolean is the sole opt-out). Without a token or when opted
-// out, resolveAxiomConfig returns null and this block is a silent no-op —
-// the server behaves EXACTLY as before, no fetches to axiom.co, no console
-// noise. Must run BEFORE createBus() / any subsequent `console.log` so the
-// existing `[push]` / `[opencode-pump]` / `[push]` / `[opencode-pump]` /
-// `[auth]` call sites ship transparently.
-{
-  const axiomCfg = resolveAxiomConfig({ env: process.env, config: await local.configGet() });
-  if (axiomCfg) {
-    // The SINGLE log shipper on the box. captureConsole wraps console.* with
-    // it; BET-1347 ALSO hands it to the optimizer's context telemetry as a
-    // reference (setTelemetrySink) — deliberately not a second instance.
-    const shipper = createLogShipper({ ...axiomCfg, source: "server", device: hostname() });
-    captureConsole(shipper);
-    setTelemetrySink(shipper);
-  }
-}
 import { createBus, handleEventsRequest, attachEventsWs, parseKindsParam } from "./events.mjs";
 import { attachPtyWs } from "./ptyWs.mjs";
 import { resolveLauncherForSpawn } from "./launchersConfig.mjs";
@@ -2771,18 +2749,6 @@ const compactionScheduler = createCompactionScheduler({
       });
     } catch (e) {
       console.warn("[optimizer] compaction activity append failed:", e?.message ?? e);
-    }
-    // Context telemetry (counts only): a background compaction shipped with its
-    // before/after token sizes when known; no session titles, no content.
-    try {
-      shipCtxEvent({
-        kind: "compaction",
-        beforeTokens: before ?? null,
-        afterTokens: after ?? null,
-        background: 1,
-      });
-    } catch {
-      /* telemetry never throws */
     }
     // Notify the OPEN conversation that it was compacted in the background —
     // a pass-by transcript one-liner. Carried on the `stream` channel so the
@@ -6250,24 +6216,6 @@ const handleRequest = async (req, res) => {
           return;
         }
         await optimizerCounterfactual.record(body);
-        // Context telemetry — a trim report from the plugin. Counts only;
-        // `sessionID` is the opaque id (never a title or content). The report
-        // is v3-validated above, so every field read here is a finite number /
-        // known literal.
-        try {
-          shipCtxEvent({
-            kind: "mask",
-            maskedTokens: body.applied.trimmedTokens,
-            maskedParts: body.applied.trimmedParts,
-            applied: body.applied.trimmedTokens > 0 ? 1 : 0,
-            change: body.change,
-            shadowChange: body.shadowChange,
-            rewarmTokens: body.rewarmTokens,
-            sessionID: body.sessionID,
-          });
-        } catch {
-          /* telemetry never throws */
-        }
         respondJson(res, 200, { ok: true });
         return;
       }

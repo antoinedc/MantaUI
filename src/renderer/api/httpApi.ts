@@ -57,7 +57,6 @@ import { getMantaPreload } from "../preloadAccess.js";
 import { useStore } from "../store.js";
 import { shouldForceReconnect } from "../chatUtils";
 import { normalizeUpgradeStatus } from "../upgradeGateLogic";
-import { ship } from "../log";
 import { onRunConnection, onRunEpoch } from "../runEpoch";
 import { PREVIEW_PATH_EVENT } from "../explorer/types";
 
@@ -297,12 +296,6 @@ async function rpcInner<T>(
   // connection was reset mid-reply and the box's answer is unknown.
   wholeReply = false,
 ): Promise<T> {
-  // BET-187: track timing so we can ship one structured warn event when an
-  // RPC call exceeds the 1s slow-call threshold. The instrumentation lives
-  // here (single dispatch path — rpcOptional delegates) so every call site
-  // is covered without per-call edits. Failures rethrow as before so the
-  // existing UI auth/network error handling is untouched.
-  const t0 = Date.now();
   const url = `${serverBase()}/rpc/${encodeURIComponent(channel)}`;
   const init: RequestInit = {
     method: "POST",
@@ -312,17 +305,10 @@ async function rpcInner<T>(
     // the body read, and it rejects with a `TimeoutError`.
     ...(wholeReply && timeoutMs != null ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   };
-  let res: Response;
-  try {
-    res =
-      timeoutMs != null && !wholeReply
-        ? await fetchWithTimeout(url, init, timeoutMs)
-        : await fetch(url, init);
-  } catch (err) {
-    ship("error", "rpc failed", { channel, ms: Date.now() - t0, error: String(err) });
-    throw err;
-  }
-  const ms = Date.now() - t0;
+  const res =
+    timeoutMs != null && !wholeReply
+      ? await fetchWithTimeout(url, init, timeoutMs)
+      : await fetch(url, init);
   // 401 → unpaired / stale token. Surface a distinguishable error so the UI
   // layer (M1-T2) can route to the pairing screen instead of showing a raw
   // "HTTP 401" toast.
@@ -332,7 +318,6 @@ async function rpcInner<T>(
     json = await res.json();
   } catch (err) {
     if (wholeReply && res.ok) {
-      ship("error", "rpc failed", { channel, ms: Date.now() - t0, error: String(err) });
       throw err instanceof Error && err.name === "TimeoutError"
         ? err
         : new Error(`connection lost while reading the reply: ${(err as Error)?.message ?? err}`);
@@ -344,12 +329,10 @@ async function rpcInner<T>(
   // app full of unexplained errors. The call still rejects as before.
   if (res.status === 503 && json.upgrade === true) noteBoxUpgrading();
   if (!res.ok || json.error) {
-    ship("error", "rpc failed", { channel, ms, error: json.error ?? `HTTP ${res.status}` });
     // The status travels with the error so a caller can tell a gateway failure
     // (502/503/504) from a refusal even when the body is JSON.
     throw Object.assign(new Error(json.error ?? `HTTP ${res.status}`), { status: res.status });
   }
-  if (ms > 1000) ship("warn", "rpc slow", { channel, ms });
   return json.result as T;
 }
 
@@ -557,7 +540,6 @@ export function fireResync() {
       for (const fn of sync) { try { fn(marker); } catch { /* listener error — ignore */ } }
     }
   }, 0);
-  ship("info", "ws resync");
 }
 
 // WS URL: same origin as serverBase(), http→ws / https→wss. Same-origin so
@@ -670,7 +652,6 @@ function getController(): WsReconnectController {
       useStore.getState().setConnectionState(s);
       // A new connection retires every answer issued before it and awaits its own `runningSet` epoch (WS11 D11).
       if (s.state === "connected") onRunConnection();
-      ship("info", "ws state", { state: s.state });
       // Fresh connect (initial or reconnect, including a forced one): reset
       // the liveness clock so the watchdog doesn't immediately re-fire while
       // the new socket is still warming up (its first heartbeat is up to 15s
@@ -698,7 +679,6 @@ function installLivenessWatchdog() {
   setInterval(() => {
     const state = getController().getState().state;
     if (shouldForceReconnect(state, lastFrameAt, Date.now(), HEARTBEAT_STALE_MS)) {
-      ship("warn", "ws heartbeat stale", { ageMs: Date.now() - lastFrameAt });
       getController().forceReconnect();
     }
   }, WATCHDOG_INTERVAL_MS);
@@ -720,7 +700,6 @@ function installLivenessWatchdog() {
 // redundant for it but harmless (markReconnectAndEnsure is idempotent).
 export function triggerResumeReconnect(): void {
   if (document.visibilityState !== "visible") return;
-  ship("info", "ws resume reconnect");
   getController().markReconnectAndEnsure();
 }
 
