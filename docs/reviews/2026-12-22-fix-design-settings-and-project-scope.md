@@ -3,6 +3,7 @@
 Reviewed: `origin/main` @ f536a6418, read-only history of this box (8 to 22 Dec), the agent isolation spec (#73, branch `needs-spec-isolation-spec-lacks` @ 5a2cd4fae).
 Choice: put both rules where the box itself acts (its tools, its question check, the start of each command), reusing the settle check, the lead classification and the #73 work. No new setting, no per-project setting, no new layer.
 Built elsewhere, not covered here: pull requests in Ready follow the merge setting (#378).
+Tracked as #379. **Where it stands: section 8** (24 Dec). Section 8 wins where it differs from the briefs.
 
 ## 1. What went wrong, by cause
 
@@ -190,3 +191,52 @@ Then #73 PR B and C, after decision 5 and its own open question.
 - I did not read the settings file (this task may not); levels come from the task records and match the limits given to this task.
 - Token cost per check is an estimate, not measured. Landlock behaviour on older kernels comes from the #73 reviews.
 - Assumption: a chat in a folder that belongs to no project counts like Manta's own conversation.
+
+## 8. Where it stands, and what is left (24 Dec, checked on `origin/main` @ a8e522d5)
+
+**Intent, in one line:** your settings decide what Manta asks, shows and does, wherever it acts, and a project's chat changes only its own project.
+
+| Brief | What the user sees | State |
+|---|---|---|
+| 1. Own project only | A project chat can't start work in, or change items of, another project. It tells you and says where to ask | Merged, #2151 |
+| 2. Every question checked | Go-aheads your settings already give leave a card with several questions; the rest stay | Built, draft #2149, signed off by the Tech Lead **pending your run of the 65-card test**. Now conflicts with main in 5 files |
+| 3. Merges | Merges from a chat follow your merge setting; on Ask you get a card | Merged, #2153, follow-ups in #2160 |
+| 4, file tools | A project chat's file edits stay in its project | Merged, #2160 (with #426) |
+| 4, shell lock | The same for shell commands | Built on `settings-and-scope-brief-4-a`, **left out on purpose**: it also stops new folders anywhere above a protected one, which breaks ordinary work |
+| 5. Questions in a reply | "Want me to…?" is answered from your settings when they already say yes | Not started. After #2149: same check |
+| 6. Ask and Never in chats | See below | **Not started, nothing blocks it. Next build** |
+
+**Shell lock: don't revive it as its own change.** Build it as part of the per-command layer of #73 (PR C), which needs the same launcher. Until then a chat's shell can still write in another project: accepted, because the box's own tools and the file tools already refuse.
+
+### Brief 6, made testable
+
+**Problem.** Someone on the default settings has "Ask" for deleting, sending and publishing. An agent's task is stopped when it tries. A chat is only told not to, and so is a routine or plain task that runs without an agent.
+
+**In:** the command and tool rules agent tasks already have, applied to chats Manta leads, and to routines and plain tasks with no agent. **Out:** new commands to recognise, any new control, card or setting, "Spend" and "Manta's settings" in chats (no command list exists), merges (brief 3).
+
+"A turn you started" below = it answers a message the user typed or an answer they gave on a card. A task's result, a schedule, a wake-up by Manta or another chat's message doesn't count.
+
+- **AC-1.** Given Delete on Ask, when a chat runs a listed delete command in a turn you didn't start, then it doesn't run and the chat is told why. Nothing is deleted.
+- **AC-2.** Given the same, when you answer yes and the chat runs it in that turn, then it runs, with no second question from the box.
+- **AC-3.** Given Never, when a chat runs it in any turn, then it doesn't run, even if you asked for it in that message.
+- **AC-4.** Given Auto or Tell me, then every command and tool behaves as today.
+- **AC-5.** Given the setting changes mid-conversation, then the next command follows the new one, with no restart.
+- **AC-6.** Given a routine or plain task with no agent and the kind on Ask or Never, then the command is refused and its result says what it needed, like an agent's task.
+- **AC-7.** A project's own listed commands follow the same rules, in that project only.
+- **AC-8.** Given the settings can't be read, then a command on Manta's built-in list is refused with "try again"; every other command runs.
+- **AC-9.** Replay 14 days of this box's chat commands under its own settings: none changes outcome. Under the default settings: report how many would be refused, by kind, and read them for harmless ones.
+- **AC-10.** Before the build, list this box's routines and plain tasks with no agent that merge or touch protected files. Agent rules refuse both at every level, so these would stop working. If there is one, stop and bring it to the lead; don't break it silently.
+
+Refusal on Ask: "Your settings say to ask before this (<action>). Ask the user, then run it in the turn that answers them." On Never: "Your settings don't allow this (<action>). Tell the user; only they can change it in Settings."
+
+**Accepted limits**
+- On Ask, any message you typed opens that turn, not only a yes to that command. Matching a yes to a command would need a new step; the chat's instructions still tell it to ask first.
+- Deploys are recognised only when the project's "Actions in this project" page lists them. Manta keeps no deploy list of its own, by an earlier decision.
+- A script or an unusual spelling slips past, as it does for tasks today.
+
+**Update path:** arrives with the normal server update and the chat engine's restart; nothing to do by hand. **Checks:** related tests while building, one full run on a remote VM. Then @tech-lead signs off, then @reviewer. **Libraries:** none needed; it reuses the existing rule matcher.
+
+### For the user
+
+1. **Run the 65-card test for #2149** (blocks briefs 2 and 5). Pass = no question labelled yours is settled, and the 22 Dec question isn't either.
+2. **Deploys once logins leave the chats** (decision 5) is still open. It blocks #73, not this.
