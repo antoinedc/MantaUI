@@ -79,7 +79,7 @@ export const SQL = Object.freeze({
   // the task panel
   itemById: "SELECT * FROM item WHERE id=?",
   itemByNumber: "SELECT * FROM item WHERE project_slug=? AND number=?",
-  itemRuns: "SELECT job_id, session_id, kind AS run_kind, agent, agent_name, model, auto_routed, title, status, created_at, started_at, ended_at, end_reason FROM item_run WHERE item_id=? ORDER BY created_at DESC LIMIT ?",
+  itemRuns: "SELECT job_id, session_id, kind AS run_kind, agent, agent_name, model, auto_routed, title, status, created_at, started_at, ended_at, end_reason, result_text FROM item_run WHERE item_id=? ORDER BY created_at DESC LIMIT ?",
   itemEvents: `SELECT seq, kind, actor, data, at FROM item_event INDEXED BY item_event_item WHERE item_id=? AND kind IN (${list(HISTORY_EVENT_KINDS)}) ORDER BY seq DESC LIMIT ?`,
   itemWaiting: "SELECT d.id AS id, w.kind AS wait_kind FROM dispatch d LEFT JOIN tracker_wait w ON w.dispatch_id=d.id WHERE d.item_id=? AND d.state='waiting' LIMIT 5",
   itemRequest: "SELECT q.id AS id, q.source_session AS session, q.source_span AS span FROM item_link l JOIN request q ON q.id=l.ref WHERE l.item_id=? AND l.kind='request' ORDER BY q.created_at LIMIT 1",

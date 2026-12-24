@@ -814,6 +814,53 @@ test("a card that was never stored is put up at the next call; one that was is n
   });
 });
 
+// The card's Result line (spec 2026-12-23-iphone-app.md C1).
+const RESULT = { text: "You can now export a report.", itemId: "itm_1", number: 12 };
+
+test("the merge card carries the Result of its commit beside the box, which stays the same with and without one", async () => {
+  const plain = world({ level: "ask" });
+  await plain.call();
+  assert.equal("result" in plain.cards[0], false, "without a Result the card is as before");
+
+  const w = world({ level: "ask" });
+  const asked = [];
+  w.deps.resultOf = (project, sha) => (asked.push([project, sha]), RESULT);
+  w.engine = createAgentMerger(w.deps);
+  await w.call({ commit: SHA.slice(0, 8) });
+  assert.deepEqual(w.cards[0].result, RESULT);
+  assert.deepEqual(asked, [["widget-1", SHA]]);
+  assert.deepEqual(w.cards[0].box, plain.cards[0].box);
+});
+
+test("a Result that can't be read leaves the card as it is today", async () => {
+  const w = world({ level: "ask" });
+  const warned = [];
+  w.deps.resultOf = () => { throw new Error("store is locked"); };
+  w.deps.log = { warn: (m) => warned.push(m) };
+  w.engine = createAgentMerger(w.deps);
+  assert.equal((await w.call()).status, "asking");
+  assert.equal("result" in w.cards[0], false);
+  assert.match(warned.join("\n"), /store is locked/);
+});
+
+test("with the real question store: a Result that appears later doesn't ask twice, and the answer still matches", async (t) => {
+  await withQuestions(t, async (w, tq) => {
+    let result = RESULT;
+    w.deps.resultOf = () => result;
+    w.engine = createAgentMerger(w.deps);
+    await w.call();
+    assert.deepEqual((await tq.listOpen())[0].result, RESULT);
+    result = { ...RESULT, text: "Something else." };
+    assert.match((await w.call({ sessionID: "ses_second" })).message, /already asked/);
+    const open = await tq.listOpen();
+    assert.equal(open.length, 1);
+    await tq.answer(open[0].id, [["Merge"]]);
+    await tq.idle();
+    await w.flush();
+    assert.equal(w.merged.length, 1);
+  });
+});
+
 test("a merge that only becomes ready after its 6 hours is not carried out, and the chat is told once", async () => {
   for (const level of ["auto", "tell", "ask"]) {
     const w = world({ level });

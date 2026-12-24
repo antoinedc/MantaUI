@@ -3598,6 +3598,7 @@ const agentMerger = createAgentMerger({
   policy: autonomyPolicy,
   forge: { gate: forgeMergeGate, merge: forgeMergeAt, reachable: forgeReachable, signedIn: forgeSignedIn },
   questions: { raise: (card) => taskQuestions.raise(card), withdraw: (id, why) => taskQuestions.withdraw(id, why) },
+  resultOf: (project, sha) => runItemSink?.resultOf(project, sha) ?? null,
   post: async (sid, text, id) => {
     const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Merge", metadata: { source: "merge" }, delivery: "queue", resume: true });
     void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");

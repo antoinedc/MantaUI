@@ -123,10 +123,12 @@ function refusedBy(done, passed) {
  * @param {{ gate(target, number), merge(target, input), reachable(target), signedIn(host) }} deps.forge
  * @param {{ raise(card): Promise<{ ok: boolean, id?: string, error?: string }>, withdraw(id: string, why: string): Promise<void> }} deps.questions
  * @param {() => Promise<string[]>} deps.projectRepositories  the repositories (`host/owner/repo`) of the projects on this box
+ * @param {(project: string|null, sha: string) => ({text: string, itemId: string, number: number}|null)} [deps.resultOf]  what the run that
+ *   left this commit says changes for the user (runItem.mjs); shown on the card, never part of its identity
  * @param {(sessionID: string, text: string, messageID: string) => Promise<void>} deps.post  one message into the chat (the same id when
  *   it is tried again); throws (`status` 404: the chat is gone)
  */
-export function createAgentMerger({ store, reach, projectFolder, projectRepositories, repository, policy, forge, questions, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
+export function createAgentMerger({ store, reach, projectFolder, projectRepositories, repository, policy, forge, questions, resultOf = () => null, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
   const storeLock = createMutex();
   const locks = new Map(); // one thing at a time per pull request
   const serial = (key, fn) => {
@@ -203,6 +205,16 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
 
   // ---- asking the user ----------------------------------------------------------------------------------------------
 
+  /** The card's Result line, or null. A read that fails is logged and leaves it off: it never keeps the user from being asked. */
+  function resultFor(entry) {
+    try {
+      return resultOf(entry.project, entry.sha);
+    } catch (e) {
+      log.warn?.(`[agent-merge] couldn't read the Result of ${entry.key}: ${errorText(e)}`);
+      return null;
+    }
+  }
+
   /**
    * Keep the request and see that its card is up, in `sessionID`'s chat unless the same card is still open somewhere.
    * `{ ok, already?, error? }` (`already`: that card was up before); a card that can't be put up keeps nothing.
@@ -211,6 +223,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const asking = { ...entry, state: "asking", askedAt: now(), approved: false };
     await save(asking);
     let raised;
+    const result = resultFor(entry);
     try {
       raised = await questions.raise({
         sessionID,
@@ -226,6 +239,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
           { label: NO, description: "Nothing is merged" },
         ],
         box: { kind: "merge", key: entry.key, sha: entry.sha, base: entry.base, ...(entry.passed && { passed: entry.passed }) },
+        ...(result && { result }),
       });
     } catch (e) {
       raised = { ok: false, error: errorText(e) };

@@ -16,7 +16,8 @@ export const WORK_SCHEMA_SQL = `
     session_id TEXT, parent_session_id TEXT, routine_id TEXT, run_id TEXT,
     status TEXT NOT NULL,
     created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, end_reason TEXT, code_version TEXT,
-    auto_routed INTEGER); -- 1: the launch named no model, so Auto chose it; 0: the caller named it; null: not recorded (older rows)
+    auto_routed INTEGER, -- 1: the launch named no model, so Auto chose it; 0: the caller named it; null: not recorded (older rows)
+    result_text TEXT); -- the run's plain "Result:" line, taken from its final message; null: it wrote none
   CREATE INDEX IF NOT EXISTS item_run_item    ON item_run(item_id, created_at);
   CREATE INDEX IF NOT EXISTS item_run_live    ON item_run(project_slug, status) WHERE status IN ('queued','running');
   CREATE INDEX IF NOT EXISTS item_run_ended   ON item_run(project_slug, ended_at);
@@ -25,6 +26,7 @@ export const WORK_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS item_run_strip   ON item_run(ended_at, project_slug, status) WHERE ended_at IS NOT NULL; -- the 24-hour strip and the failed runs: read from the index alone
   CREATE INDEX IF NOT EXISTS item_run_branch  ON item_run(project_slug, branch) WHERE branch IS NOT NULL;
   CREATE INDEX IF NOT EXISTS item_run_session ON item_run(session_id);
+  CREATE INDEX IF NOT EXISTS item_run_code    ON item_run(code_version, project_slug) WHERE code_version IS NOT NULL; -- whose Result a merge card shows
   CREATE INDEX IF NOT EXISTS item_link_ref    ON item_link(kind, ref);
   CREATE INDEX IF NOT EXISTS item_run_started ON item_run(project_slug, started_at); -- the project feed: runs that began in a time range (W4)
   CREATE INDEX IF NOT EXISTS request_project  ON request(project_slug, created_at);  -- the project feed: requests in a time range (W4; spec §3.3)
@@ -61,6 +63,7 @@ export function ensureWorkSchema(db) {
   db.exec(WORK_SCHEMA_SQL);
   if (!db.prepare("PRAGMA table_info(item_event)").all().some((c) => c.name === "project_slug")) db.exec("ALTER TABLE item_event ADD COLUMN project_slug TEXT");
   if (!db.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "auto_routed")) db.exec("ALTER TABLE item_run ADD COLUMN auto_routed INTEGER");
+  if (!db.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "result_text")) db.exec("ALTER TABLE item_run ADD COLUMN result_text TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS item_event_feed ON item_event(project_slug, kind, at)");
   // The tracker's per-item reads (`item_id=? AND kind='…'`). Without it the planner answers them from item_event_kind and walks every event of the kind for each
   // item: one pass cost 15 s of main-thread time on the live history (spec 2026-12-20-fix-design-tracker-pass-freeze).

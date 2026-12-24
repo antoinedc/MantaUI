@@ -485,6 +485,14 @@ test("a seam that fails is an error the caller sees and is not cached", withFixt
 }));
 
 // ------------------------------------------------------------------------------------------------------------------------------------------- the task panel
+test("work:item's result prefers the ended run's Result line over the note", withFixture(async (w) => {
+  const it = w.item({ number: 1, title: "Export", state: "active" });
+  w.run({ job: "r1", item: it.id, status: "done", createdAt: T - 2 * HOUR, endedAt: T - HOUR });
+  w.event({ item: it.id, kind: "handler-report", at: T - HOUR - MIN, data: { note: "Branch x, commit abc, 4 tests pass" } });
+  w.fx.handle.run("UPDATE item_run SET result_text=? WHERE job_id='r1'", "You can now export a report.");
+  assert.deepEqual((await w.feed().item({ item: it.id })).result, { status: "done", at: T - HOUR, text: "You can now export a report." });
+}));
+
 test("work:item: header pill, started-from, now, result, history (newest first, who and which model), artifacts, runs", withFixture(async (w) => {
   const it = w.item({ number: 7, title: "Add a Report button", state: "active" });
   const reqId = w.request({ id: "req_src", title: "Report button", session: "ses_lead", messageId: "msg_9", at: T - 7 * HOUR });

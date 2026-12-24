@@ -681,6 +681,7 @@ All ids live in `src/server/boxCapabilities.mjs` `BOX_CAPABILITIES`; format
 | `question-act-1` | iPhone app | B2: `act` on questions and tracker holds, `via` / `confirmed` on the answer calls | A1 | part hidden; a voice answer needs a tap |
 | `question-push-1` | iPhone app | B2: answers, `answerRef`, `confirm`, `badge`, `timeSensitive` on the decision alert | A1 | part hidden |
 | `spoken-1` | iPhone app | B2: `spoken` on `opencode:prompt` | A1 | part hidden |
+| `merge-result-1` | iPhone app | B3: `result` on the merge question, a run's `Result:` line | A6 | part hidden |
 
 ## Shared member registry
 

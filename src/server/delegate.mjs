@@ -104,9 +104,10 @@ import { ensureParentFolder } from "./parentFolder.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
-import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
+import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
 
@@ -244,10 +245,12 @@ function timeLimited(fn, ms, label, { takesOptions = true } = {}) {
     });
 }
 
+const readLimitOf = (deps) => (Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS);
+
 /** `deps` with every opencode read on the settle path under the time limit (`deps.readLimitMs`, default 15 s). */
 function limitReads(deps) {
   if (deps[READS_LIMITED]) return deps;
-  const ms = Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS;
+  const ms = readLimitOf(deps);
   // (a copy made per call: the engine's own deps object is filled in after it is created, so a cached copy would miss later additions)
   const twin = { ...deps, [READS_LIMITED]: true };
   for (const name of LIMITED_READERS) {
@@ -259,7 +262,7 @@ function limitReads(deps) {
 /** `deps` whose git runner gives up after the read limit: for the reads a job's end makes (its head, its file count), never for a cleanup. */
 function limitGit(deps) {
   if (typeof deps.gitRun !== "function") return deps;
-  const ms = Number.isFinite(deps.readLimitMs) && deps.readLimitMs > 0 ? deps.readLimitMs : READ_LIMIT_MS;
+  const ms = readLimitOf(deps);
   const run = deps.gitRun;
   return { ...deps, gitRun: timeLimited((args, opts) => run(args, { timeoutMs: ms, ...(opts ?? {}) }), ms, "git", { takesOptions: false }) };
 }
@@ -529,6 +532,12 @@ function genId() {
 // The one line a specialist is given about `deliver` (work modes W6; the lead brief has the same line in agents.mjs MECHANICS).
 const DELIVER_LINE = "When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.\n\n";
 
+// The one line the merge card shows the user (runItem.mjs `resultLineOf`; spec 2026-12-23-iphone-app.md C1).
+// (a task in a folder with no repository is told nothing about git, so its variant names none)
+const resultLineAsk = (inGit) =>
+  "In your final message, add a line of its own starting `Result: ` that says what changes for the user, in words they understand:\n" +
+  `no ${inGit ? "branches, commits, " : ""}file or test names. Leave the line out when nothing changes for the user.\n\n`;
+
 // Where a task works, the one sentence that differs between the box and a machine (whose folder and branch the box doesn't know).
 const MACHINE_WHERE =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
@@ -582,6 +591,7 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
       autonomySection +
       deliverLine +
       budget +
+      (readOnly ? "" : resultLineAsk(false)) +
       (readOnly
         ? specialist
           ? "When you are done, write a short summary of what you found and recommend."
@@ -613,6 +623,7 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
     autonomySection +
     deliverLine +
     budget +
+    (readOnly ? "" : resultLineAsk(true)) +
     (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
   );
 }
@@ -2416,6 +2427,21 @@ async function lastAssistantText(messages) {
     if (text) return text;
   }
   return "";
+}
+
+// The final message's `Result:` line, through the box's secret scanner BEFORE it is cut. With no scanner, or one that can't run or doesn't
+// answer in time, there is no line: the merge card then looks as it does without one.
+async function resultLineFor(job, text, deps) {
+  const line = resultLineOf(text);
+  if (!line) return undefined;
+  try {
+    const safe = typeof deps.redactText === "function" ? await timeLimited(deps.redactText, readLimitOf(deps), "the secret scan", { takesOptions: false })(line) : null;
+    if (safe) return redactCommandSecrets(safe).slice(0, RESULT_LINE_MAX);
+    console.warn(`[delegate] the Result line of ${job.id} is left out: no secret scanner could run`);
+  } catch (e) {
+    console.warn(`[delegate] the Result line of ${job.id} is left out: the secret scanner failed:`, e?.message ?? e);
+  }
+  return undefined;
 }
 
 // The number of UNIQUE paths the job changed against its base: the working tree vs `baseSha` (committed and uncommitted,
@@ -4811,6 +4837,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   // exactly one terminal write.
   let result = null;
   let endLine = null; // the agent's own one-liner for this round
+  let resultLine; // this round's `Result:` line
   let filesChanged = null;
   const endHead = onMachine(job) ? (ended?.endHead ?? job.endHead ?? null) : await readEndHead(job, deps); // the branch head at the end of this round, before cleanup removes the worktree
   let resultUnread = false; // the transcript read timed out: a finished job must not be written with a result that was never read
@@ -4850,6 +4877,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       filesChanged = ended.filesChanged;
     }
     if (completionOwnerOf(job) === "manta") endLine = endLineOf({ messages: attemptMessages(job, messages), resultText });
+    resultLine = await resultLineFor(job, resultText, deps);
     if (wantsActions && messages) {
       try {
         actions = actionsOf(job, messages, deps, resultText);
@@ -4930,6 +4958,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       result: outcome.status === "done" ? result : null,
       // this round's own one-liner and its commands still running (a continuation never keeps the earlier round's)
       endLine: outcome.status === "done" ? endLine : undefined,
+      resultLine: outcome.status === "done" ? resultLine : undefined,
       commandsAtEnd,
       commandWait: undefined,
       stopOwed: onMachine(live) ? undefined : stopOwedAtEnd(live, outcome, { endReason, blocked: endedBlocked, waited, endedAt }),
