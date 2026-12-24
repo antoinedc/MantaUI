@@ -1,4 +1,5 @@
 // Test support: the server stand-in as its own process, and machines that stream parts through it with the worker's real core and journal.
+import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
@@ -121,4 +122,12 @@ export async function machine(stack, dir, n, { textBytes = 500, workdir = {}, fs
       ws?.terminate();
     },
   };
+}
+
+/** A server that only passes `/worker/v1` on to `coordinator`. → { server, url } */
+export async function pipeServer(coordinator) {
+  const server = createServer((req, res) => coordinator.pipeHttp(req, res));
+  server.on("upgrade", (req, socket, head) => coordinator.pipeUpgrade(req, socket, head));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, url: `http://127.0.0.1:${server.address().port}` };
 }

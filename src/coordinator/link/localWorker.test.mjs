@@ -2,14 +2,13 @@
 // registration, which runs it is offered, and taking a run back.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startWorker } from "../../worker/index.mjs";
 import { fakeEngine, fakeRunner, makeTaskRepo } from "../../worker/testRunner.mjs";
 import { startCoordinator } from "./client.mjs";
-import { sleep, until } from "./load.mjs";
+import { pipeServer, sleep, until } from "./load.mjs";
 
 test("a folder run goes to the worker beside the server, and only there; a run nobody took is taken back", { timeout: 90_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-local-"));
@@ -33,9 +32,7 @@ export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + 
     scanner: { snapshot: () => ({}) },
     log: () => {},
   });
-  const server = createServer((req, res) => coordinator.pipeHttp(req, res));
-  server.on("upgrade", (req, socket, head) => coordinator.pipeUpgrade(req, socket, head));
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { server, url } = await pipeServer(coordinator);
   await coordinator.ready();
 
   const params = (jobId, source) => ({
@@ -59,7 +56,7 @@ export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + 
   const home = join(dir, "home");
   const profile = join(home, ".manta-worker", "default");
   mkdirSync(profile, { recursive: true });
-  writeFileSync(join(profile, "enroll.json"), JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, code, kind: "local" }));
+  writeFileSync(join(profile, "enroll.json"), JSON.stringify({ url, code, kind: "local" }));
   const seen = [];
   let release;
   const held = new Promise((r) => (release = r));

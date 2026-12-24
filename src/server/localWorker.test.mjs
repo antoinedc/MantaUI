@@ -2,11 +2,11 @@
 // only the service manager is a stand-in that runs the daemon here.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startCoordinator } from "../coordinator/link/client.mjs";
+import { pipeServer } from "../coordinator/link/load.mjs";
 import { startWorker } from "../worker/index.mjs";
 import { fakeEngine, fakeRunner, makeTaskRepo } from "../worker/testRunner.mjs";
 import { createLocalWorker, systemdService } from "./localWorker.mjs";
@@ -26,9 +26,7 @@ test("off does nothing; on, a task is handed over; a dead service is taken back 
     scanner: { snapshot: () => ({}) },
     log: () => {},
   });
-  const server = createServer((req, res) => coordinator.pipeHttp(req, res));
-  server.on("upgrade", (req, socket, head) => coordinator.pipeUpgrade(req, socket, head));
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { server, url } = await pipeServer(coordinator);
 
   const profile = join(dir, "profile");
   let daemon = null;
@@ -43,7 +41,7 @@ test("off does nothing; on, a task is handed over; a dead service is taken back 
   const stateFile = join(dir, "local-worker.json");
   local = createLocalWorker({
     settings: () => settings, link: () => coordinator, engine: () => ({ releaseLocal: async () => void steps.push("release") }),
-    records: async () => [], projectOf: async () => "p", syncControls: async () => {}, url: `http://127.0.0.1:${server.address().port}`, version: "1", service, stateFile, profile, log: () => {},
+    records: async () => [], projectOf: async () => "p", syncControls: async () => {}, url, version: "1", service, stateFile, profile, log: () => {},
   });
   t.after(async () => {
     await stopDaemon();
