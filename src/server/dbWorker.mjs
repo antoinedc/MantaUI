@@ -7,16 +7,16 @@
 import { parentPort } from "node:worker_threads";
 import { TASKS, runOverFiles } from "./dbTasks.mjs";
 import { openStoreReader } from "../coordinator/store/readers.mjs";
-import { archiveStamp, attachArchive } from "./historyArchiveFile.mjs";
+import { attachArchive } from "./historyArchiveFile.mjs";
 
 let handle = null;
 let handlePath = null;
-let handleArchive = null;
+let handleFresh = () => true;
 let sqlite = null;
 
 async function openFor(path) {
   if (!path) throw new Error("no readable opencode.db");
-  if (handle && handlePath === path && handle.isOpen !== false && archiveStamp(path) === handleArchive) return handle;
+  if (handle && handlePath === path && handle.isOpen !== false && handleFresh()) return handle;
   drop();
   sqlite ??= await import("node:sqlite");
   handle = new sqlite.DatabaseSync(path, { readOnly: true });
@@ -27,7 +27,7 @@ async function openFor(path) {
     /* non-fatal, same as opencodeDb */
   }
   try {
-    handleArchive = attachArchive(handle, path);
+    handleFresh = attachArchive(handle, path);
   } catch (e) {
     drop();
     throw e;

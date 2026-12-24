@@ -49,18 +49,21 @@ const archivedOnly = (key) => `NOT EXISTS (SELECT 1 FROM main.session_v2 l WHERE
 
 /**
  * THE reader seam, for a read-only handle on the history file at `livePath`. No archive file: the tables stay plain (only
- * `session_message_keys` is added) and null is returned. An archive that can't be opened THROWS: a reader must report "unavailable",
- * never answer from a silently shorter history. Returns the archive's stamp.
+ * `session_message_keys` is added). An archive that can't be opened THROWS: a reader must report "unavailable", never answer from a
+ * silently shorter history.
+ *
+ * Returns `fresh()`: false once the handle must be reopened — an archive has appeared, or a column was added to either file (the views
+ * name their columns).
  *
  * `session_message_keys` is the messages without their text: a walk along the time index must not unpack every older message first.
  */
 export function attachArchive(db, livePath) {
   // a test double that is no SQLite handle has nothing to attach to
-  if (typeof db?.exec !== "function" || typeof db?.prepare !== "function") return null;
+  if (typeof db?.exec !== "function" || typeof db?.prepare !== "function") return () => true;
   const stamp = archiveStamp(livePath);
   if (stamp === null) {
     db.exec(`CREATE TEMP VIEW IF NOT EXISTS session_message_keys AS SELECT ${KEY_COLUMNS} FROM main.session_message`);
-    return null;
+    return () => archiveStamp(livePath) === null;
   }
   db.function("history_unz", { deterministic: true }, unpack);
   db.prepare("ATTACH DATABASE ? AS arch").run(archivePath(livePath));
@@ -84,7 +87,11 @@ export function attachArchive(db, livePath) {
     `CREATE TEMP VIEW session_message_keys AS SELECT ${KEY_COLUMNS} FROM main.session_message
      UNION ALL SELECT ${KEY_COLUMNS} FROM arch.session_message a WHERE ${archivedOnly("session_id")}`,
   );
-  return stamp;
+  const main = db.prepare("PRAGMA main.schema_version");
+  const arch = db.prepare("PRAGMA arch.schema_version");
+  const versions = () => `${main.get()?.schema_version}/${arch.get()?.schema_version}`;
+  const opened = versions();
+  return () => archiveStamp(livePath) === stamp && versions() === opened;
 }
 
 export function hasArchive(db) {

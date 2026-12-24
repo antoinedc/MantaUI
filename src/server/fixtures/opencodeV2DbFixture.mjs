@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { partIdFor } from "../opencodeDb.mjs";
+import { copyToArchive } from "../historyArchiveFile.mjs";
 
 // The production path `resolveDbPath()` would pick with no env override and no
 // XDG_DATA_HOME. The canary proves the fixture can never resolve here.
@@ -277,6 +278,32 @@ export function setMessage(db, messageId, { type, data }) {
 export function deleteSession(db, sessionId) {
   db.prepare("DELETE FROM session_message WHERE session_id = ?").run(sessionId);
   db.prepare("DELETE FROM session_v2 WHERE id = ?").run(sessionId);
+}
+
+/**
+ * Move conversations of a fixture into the conversation archive (historyArchiveFile.mjs), as the mover will: copy, then delete from the
+ * history file. `ids` omitted: every one. `info` is a minimal session record; a test that compares records passes its own `infoOf`.
+ */
+export async function archiveFixtureSessions(dbPath, ids, infoOf = fixtureInfo) {
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    const rows = db.prepare("SELECT * FROM session_v2").all().filter((r) => !ids || ids.includes(r.id));
+    copyToArchive(sqlite, { livePath: dbPath, sessions: rows.map((r) => ({ id: r.id, info: infoOf(r) })) });
+    for (const r of rows) deleteSession(db, r.id);
+  } finally {
+    db.close();
+  }
+}
+
+function fixtureInfo(r) {
+  return {
+    id: r.id,
+    ...(r.parent_id ? { parentID: r.parent_id } : {}),
+    title: r.title ?? "",
+    location: { directory: r.directory },
+    time: { created: r.time_created, updated: r.time_updated },
+  };
 }
 
 /**
