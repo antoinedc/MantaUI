@@ -39,6 +39,7 @@ import { createConstraintStore, createConstraintExtractor } from "./optimizer/co
 import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
 import { startQuietChildren } from "./quietChildren.mjs";
 import { createHistoryArchive } from "./historyArchive.mjs";
+import { ensureHistoryCommand } from "./historyShim.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
 import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
@@ -1940,6 +1941,7 @@ delegateEngine
 onCommandWindowClosed = (w) => delegateEngine.windowClosed(w);
 // read once at boot, before the first event; a failure is logged there and tried again with the next request
 historyArchive.load().catch(() => {});
+ensureHistoryCommand(join(homedir(), ".local", "bin", "manta")).catch((e) => console.warn("[history-archive] couldn't add `manta history` to the manta command:", e?.message ?? e));
 startQuietChildren({ loadJobs: loadDelegateJobsShared, quiet: (id) => oc.quietChildSession(id) }); // tasks made before OpenCode 2.6.7 must not report twice
 // Boot recovery, in order — each step's failure is logged and the chain goes on:
 //   1. auto-handoff (§5.5): finish or roll back every start a restart interrupted, drain
