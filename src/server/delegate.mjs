@@ -5180,22 +5180,27 @@ const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === j
 
 const MAX_LISTED_CUT_COMMANDS = 20;
 
-/** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
-async function readCutCommands(job, deps) {
+/**
+ * The commands of a session that opencode's stop killed, redacted and cut to a line exactly as the commands still running at a job's end are.
+ * Throws when the history can't be read. `ran` (optional): only those started in that span.
+ */
+export async function readCutCommands(sessionId, deps, ran) {
   deps = limitReads(deps);
+  const [assistant, synthetic, inbox] = await Promise.all([
+    deps.listRawTimeline(sessionId, { type: "assistant" }),
+    deps.listRawTimeline(sessionId, { type: "synthetic" }),
+    deps.listInbox(sessionId),
+  ]);
+  const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])], ran);
+  const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sessionId }));
+  const lines = runningCommandsOf(await scanCommands(shells, deps), sessionId).map((c) => c.command);
+  return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+}
+
+/** The killed commands of a job's session; null when the history couldn't be read (the resume says so). */
+async function readJobCutCommands(job, deps) {
   try {
-    const sid = job.childSessionID;
-    const [assistant, synthetic, inbox] = await Promise.all([
-      deps.listRawTimeline(sid, { type: "assistant" }),
-      deps.listRawTimeline(sid, { type: "synthetic" }),
-      deps.listInbox(sid),
-    ]);
-    const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])]);
-    const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sid }));
-    // redacted and cut to a line exactly as the commands still running at a job's end are
-    const listed = await readCommandsAtEnd(job, { ...deps, listRunningShells: async () => shells });
-    const lines = (listed?.running ?? []).map((c) => c.command);
-    return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+    return await readCutCommands(job.childSessionID, deps);
   } catch (e) {
     console.warn(`[delegate] couldn't read which commands of ${job.id} were killed:`, e?.message ?? e);
     return null;
@@ -5226,7 +5231,7 @@ async function settleCutRound(job, deps) {
         }
         await retainRequestEvidence(live, deps);
         const sent = await deps.sentBy?.(live.id, "resume");
-        await deps.autoResume(live, { cut: await readCutCommands(live, deps), ...(sent ? { sent } : {}) });
+        await deps.autoResume(live, { cut: await readJobCutCommands(live, deps), ...(sent ? { sent } : {}) });
       } catch (e) {
         live = await read();
         // continued meanwhile (the chat, or a click): there is nothing left to do for this round

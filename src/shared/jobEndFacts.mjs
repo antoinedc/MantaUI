@@ -108,9 +108,10 @@ const toolCallsOf = (record) => (Array.isArray(record?.content) ? record.content
  * step. A call that never ran is not listed.
  * @param {object[]} assistant the session's raw assistant records
  * @param {object[]} results its raw synthetic records and pending inbox items (where a background command's result waits)
+ * @param {{ from?: number, before?: number }} [ran]  only the calls that started in this span (the life of the OpenCode process that stopped)
  * @returns {{ id: string, command: string }[]}
  */
-export function cutShellCallsOf(assistant, results) {
+export function cutShellCallsOf(assistant, results, { from = -Infinity, before = Infinity } = {}) {
   const steps = Array.isArray(assistant) ? assistant : [];
   const lastStep = steps.findLast((r) => toolCallsOf(r).some((b) => b.time?.ran));
   // (a step the stop cut has no finish: the agent has not had that turn)
@@ -125,7 +126,7 @@ export function cutShellCallsOf(assistant, results) {
   const cut = [];
   for (const record of steps) {
     for (const b of toolCallsOf(record)) {
-      if (b.name !== "shell" || !b.time?.ran) continue;
+      if (b.name !== "shell" || !b.time?.ran || b.time.ran < from || b.time.ran >= before) continue;
       const st = b.state ?? {};
       // moved to the background (asked for, or by opencode): the call "completed" while the command went on
       const backgrounded = st.status === "completed" && st.metadata?.status === "running";
