@@ -60,6 +60,16 @@ test("git_fetch returns the copy's path and the command that brings it into the 
   await assert.rejects(() => tool("git_fetch").execute({}, CONTEXT), { message: "Manta couldn't fetch the remote: boom" });
 });
 
+test("git_fetch sends the branch it was asked for, and passes on what the answer says about it", async (t) => {
+  const { calls, tool, answer } = await load(t);
+  const note = "task/other differs between Manta's box and the forge: this is the box's.";
+  answer(200, { ok: true, copyPath: "/c.git", updated: ["refs/heads/task/other"], note });
+  const out = await tool("git_fetch").execute({ branch: "task/other" }, CONTEXT);
+  assert.equal(calls[0].body.branch, "task/other");
+  assert.ok(out.split("\n").includes(note), out);
+  assert.deepEqual(Object.keys(tool("git_fetch").input.properties), ["branch"]);
+});
+
 test("git_merge sends the live call's identity with the number, commit and options, and reads back what the box says", async (t) => {
   const { calls, tool, answer } = await load(t);
   answer(200, { ok: true, status: "waiting", message: "Manta merges it once its required checks have passed." });

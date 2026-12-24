@@ -184,12 +184,12 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
       rootConversation: () => checkpoints("params").at(-1)?.[1].convId ?? null, // a machine has one task
       flush: (convId) => runner.flush(convId),
       deliver: (convId) => runner.publishDelivery(convId),
-      fetchCopy(convId) {
+      fetchCopy(convId, branch) {
         const root = convId.split("/")[0]; // a subagent works for its root conversation's run
         const key = checkpoints("params").find(([, p]) => p.convId === root)?.[0];
         if (!key) return Promise.reject(new Error("no task runs in this conversation"));
         const [jobId, attempt] = [key.split(":").slice(0, -2).join(":"), Number(key.split(":").at(-2))];
-        return git.fetchCopy({ jobId, attempt });
+        return git.fetchCopy({ jobId, attempt, branch });
       },
     });
     const address = await loopback.listen(loopbackPort);
