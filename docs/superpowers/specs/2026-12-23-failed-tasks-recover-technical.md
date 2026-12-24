@@ -311,6 +311,11 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
 - **OpenAI:** no account option until the plugin can block an OpenAI request.
 - **"Use {model}":** take the models the user approved for subagents. Remove every provider that refused this task, and every model made by the company whose model refused it, also when sold through another provider. Keep those that are signed in, not at a limit and healthy, and that meet the agent's minimum quality. The existing model router picks the best at the task's level, also when automatic routing is off. If none is left, leave the option out. Never start it without the user's answer.
 
+**Also required (second owner review of brief 5, 24 Dec):**
+- **The new Claude plugin is a precondition.** Don't offer or make an account choice while the running plugin is the old one: it mixes the task's and the chat's accounts.
+- **A later refusal of unknown kind cancels that organisation's approval** for automatic moves.
+- **When an answer says the conversation moved,** the plugin drops that conversation's other cached entries.
+
 **Also required (owner review of brief 3, 24 Dec):**
 - **The user's answer or click never goes through the automatic gate.** The gate is only for repeats the box starts by itself.
 - **Store the verdict and its evidence** on the ledger row.
