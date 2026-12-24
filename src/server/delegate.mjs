@@ -8733,6 +8733,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   if (!next) return { ok: false, status: 409, error: "that job was stopped before the new round started" };
   deps.liveness?.rootChanged(next);
   if (next.stopRequested) await deps.remote.stop(next);
+  if (next.pauseRequested) await deps.remote.pause(next);
   // (a round that just left the box carries what was said before in its own message)
   if (res.fresh && next.launch.boxText === undefined) await tellFresh(next, deps);
   return { ok: true, job: (await showWindow(next, deps)) ?? next };

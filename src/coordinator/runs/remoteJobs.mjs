@@ -335,8 +335,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const slug = await projectOf(directory);
         if (!slug || !settings()?.projects?.[slug]) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
-        // the round starts from what was delivered, so a new machine has it
-        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), () => job.endHead ?? job.baseSha);
+        // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
+        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
         return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
       });
     },

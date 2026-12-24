@@ -1948,6 +1948,21 @@ test("a follow-up paused while its machine refused it is parked, unsent, and can
   }
 });
 
+test("a follow-up paused while a machine that accepts it was being asked: the machine is told once it has it", async () => {
+  for (const where of ["machine", "box"]) {
+    const { w, job } = await finishedOn(where);
+    w.remote.nextRound = async (round) => {
+      assert.equal((await w.engine.pauseJob(round.id)).ok, true);
+      w.remote.calls.length = 0; // (a pause sent before the machine had the run reaches nothing)
+      return { accepted: true, sessionId: round.childSessionID };
+    };
+    const res = await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+    await settled();
+    assert.equal(res.ok, true, `${where}: ${JSON.stringify(res)}`);
+    assert.deepEqual(w.remote.named("pause"), [["pause", w.jobs[1].place.key]], where);
+  }
+});
+
 test("a round that ends with no git report may have left work on its machine: it stays off the box", async () => {
   for (const endCode of ["worker-forgot", "worker-revoked"]) {
     const w = world();

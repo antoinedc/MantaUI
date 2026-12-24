@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { Readable } from "node:stream";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,10 @@ import { test } from "node:test";
 import { LINK_HEADER } from "../link/common.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
 import { gitRemoveWorktree } from "../../server/local.mjs";
+import { HEAD_HEADER } from "../../shared/workerProtocol/index.mjs";
+import { createGit } from "../../worker/git.mjs";
+import { commit, git as sh, makeRemote } from "../../worker/testServer.mjs";
+import { createBundles } from "../workers/bundles.mjs";
 
 const job = { id: "j1", name: "fix", agent: "agent-dev", isolation: "worktree", parentDirectory: "/repo", childSessionID: "ses_1", launch: { messageId: "msg_1" }, place: { on: "machine", key: "j1:1", tried: 1 } };
 const opts = { model: { providerID: "anthropic", modelID: "claude-x", variant: "high" }, agent: "agent-dev", prompt: "go", baseCommit: "abc", permission: [{ permission: "*", pattern: "**", action: "deny" }, { permission: "external_directory", pattern: "/home/me/x/*", action: "allow" }] };
@@ -480,5 +485,54 @@ test("a pushed branch removed with its folder: the next round starts from the la
     assert.equal(calls[0][1].params.workdir.baseSha, endHead);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a first round whose uploads all failed: the follow-up still gets its commit to the server", async () => {
+  for (const more of [false, true]) {
+    const dir = await mkdtemp(join(tmpdir(), "remote-"));
+    try {
+      const repo = join(dir, "server");
+      const machineRepo = join(dir, "machine", "repo");
+      const baseSha = (makeRemote(repo), sh(repo, "rev-parse", "HEAD"));
+      const { remote, calls } = setup({}, { git: async (at, args) => sh(at, ...args) });
+      // the machine's git, against the server's own bundle code
+      const delivered = new Map();
+      const bundles = createBundles({ store: { getDelivered: (k) => delivered.get(k), putDelivered: (k, v) => delivered.set(k, v), tx: (f) => f() }, repoDir: () => repo, tmpRoot: () => join(dir, "tmp") });
+      let uploadsFail = true;
+      let params;
+      const api = async (path, init = {}) => {
+        const run = { key: "j1", params };
+        if (path.includes("base.bundle")) {
+          const parts = [];
+          await bundles.base(run, [], async (stream) => void parts.push(...(await stream.toArray())));
+          return new Response(Buffer.concat(parts));
+        }
+        if (uploadsFail) return new Response("no", { status: 500 });
+        await bundles.receive(run, Readable.fromWeb(init.body), init.headers[HEAD_HEADER], () => true);
+        return new Response("{}");
+      };
+      const machine = createGit({ repo: machineRepo, api, tmp: join(dir, "machine", "tmp") });
+      const round = async (attempt) => {
+        params = calls.filter(([name]) => name === "submit").at(-1)[1].params;
+        const { path } = await machine.checkout({ jobId: "j1", attempt, workdir: params.workdir });
+        return () => machine.deliver({ jobId: "j1", attempt, path, branch: params.workdir.branch, baseSha: params.workdir.baseSha });
+      };
+
+      const task = { ...job, parentDirectory: repo, branch: "task", baseSha };
+      await remote.launch(task, { ...opts, baseCommit: baseSha });
+      const first = await round(1);
+      const endHead = commit(machineRepo, "one.txt", "1");
+      assert.equal((await first()).delivered, false);
+
+      uploadsFail = false;
+      await remote.nextRound({ ...task, endHead, launch: { model: opts.model }, permission: [], place: { on: "machine", key: "j1:2" } }, { text: "again" });
+      const second = await round(2);
+      if (more) commit(machineRepo, "two.txt", "2");
+      assert.equal((await second()).delivered, true);
+      assert.doesNotThrow(() => sh(repo, "merge-base", "--is-ancestor", endHead, "refs/heads/task"), more ? "with a new commit" : "without one");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 });
