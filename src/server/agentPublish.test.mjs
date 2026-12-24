@@ -2,10 +2,12 @@
 // behaviour comes from the agent-isolation spec (US-7, FR-015, FR-016); only the forge is a stub.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { createAgentPublisher, isSafeRemoteUrl, scrubCredentials } from "./agentPublish.mjs";
 import { createGitRunner } from "./gitExec.mjs";
 import { sh } from "./fixtures/gitShell.mjs";
@@ -807,7 +809,7 @@ test("#113 §7: more than 20 changed paths are listed 20 at a time, then `…and
 });
 
 test("#113: when the CI check itself can't run, nothing is pushed and the agent is told why (no silent pass)", async () => {
-  const w = world({ git: (real) => (args, opts) => (args.includes("diff-tree") ? Promise.reject(new Error("git exited 128: boom")) : real(args, opts)) });
+  const w = world({ git: (real) => (args, opts) => (args.includes("cat-file") ? Promise.reject(new Error("git exited 128: boom")) : real(args, opts)) });
   try {
     put(w.job, "a.txt", "a\n");
     const r = await w.publisher.publish({ sessionID: "job" });
@@ -892,6 +894,97 @@ test("#113: a branch that edits codemagic.yaml is refused", async () => {
     sh(w.job, "merge", "-q", "--ff-only", "main");
     put(w.job, "codemagic.yaml", "workflows: { x: { scripts: [env] } }\n");
     await ciRefusal(w, ["codemagic.yaml"]);
+    nothingLeft(w);
+  } finally {
+    w.cleanup();
+  }
+});
+
+// #540: git doesn't re-hash what it reads, so an agent can rewrite an object in the shared store under its old name and leave it there.
+const forgeObject = (job, name, type, content) => {
+  const file = join(sh(job, "rev-parse", "--path-format=absolute", "--git-common-dir"), "objects", name.slice(0, 2), name.slice(2));
+  chmodSync(file, 0o644);
+  writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`${type} ${content.length}\0`), content])));
+};
+const rawObject = (cwd, type, name) => execFileSync("git", ["cat-file", type, name], { cwd });
+const WORKFLOW = ".github/workflows/x.yml";
+/** A first, honest publish that leaves the workflow's folder on the remote, under docs/ (no CI path). */
+async function publishHidden(w) {
+  put(w.job, `docs/t/${WORKFLOW}`, "on: push\n");
+  put(w.job, "docs/t/README.md", "hello\n");
+  const r = await w.publisher.publish({ sessionID: "job" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return { first: remoteSha(w, "agent/task"), hiddenTree: sh(w.job, "rev-parse", "HEAD:docs/t") };
+}
+const refusedAsRewritten = async (w, first) => {
+  const r = await w.publisher.publish({ sessionID: "job" });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(r.error, "ci_check_failed");
+  assert.match(r.message, /doesn't match its name/);
+  assert.equal(remoteSha(w, "agent/task"), first, "the remote keeps the first commit");
+  assert.equal(w.prCalls.create.length, 1);
+};
+
+for (const forged of ["commit", "tree"]) {
+  test(`#540: a default-branch ${forged} rewritten to claim the workflow was already there doesn't get it published`, async () => {
+    const w = world();
+    try {
+      const base = sh(w.owner, "rev-parse", "main");
+      const baseTree = sh(w.owner, "rev-parse", "main^{tree}");
+      const { first, hiddenTree } = await publishHidden(w);
+      commit(w.owner, "m2.txt", "m2\n");
+      sh(w.owner, "push", "-q", "origin", "main");
+      // the branch now carries the workflow where CI runs it
+      sh(w.job, "mv", "docs/t/.github", ".github");
+      sh(w.job, "commit", "-qm", "workflow");
+      if (forged === "commit") {
+        const tree = sh(w.job, "rev-parse", "HEAD^{tree}");
+        forgeObject(w.job, base, "commit", Buffer.from(rawObject(w.job, "commit", base).toString().replace(baseTree, tree)));
+      } else {
+        forgeObject(w.job, baseTree, "tree", rawObject(w.job, "tree", hiddenTree));
+      }
+      await refusedAsRewritten(w, first);
+    } finally {
+      w.cleanup();
+    }
+  });
+}
+
+test("#540: the pushed commit's own tree rewritten to hide its workflow doesn't get it published", async () => {
+  const w = world();
+  try {
+    const { first, hiddenTree } = await publishHidden(w);
+    const sha = sh(w.job, "commit-tree", hiddenTree, "-p", "HEAD", "-m", "workflow");
+    sh(w.job, "reset", "-q", "--soft", sha);
+    forgeObject(w.job, hiddenTree, "tree", rawObject(w.job, "tree", sh(w.owner, "rev-parse", "main^{tree}")));
+    await refusedAsRewritten(w, first);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#540: a default-branch commit rewritten to move the comparison point, then put back, doesn't get a workflow published", async () => {
+  // rewritten just before the check looks for the comparison point, put back before it reads any object
+  let rewrite = null;
+  let restore = null;
+  const w = world({
+    git: (real) => (args, opts) => {
+      if (args.includes("--parents")) rewrite?.();
+      if (args.includes("cat-file")) restore?.();
+      return real(args, opts);
+    },
+  });
+  try {
+    const workflow = put(w.job, WORKFLOW, "on: push\n");
+    const newer = commit(w.owner, "m2.txt", "m2\n");
+    sh(w.owner, "push", "-q", "origin", "main");
+    const original = rawObject(w.job, "commit", newer);
+    // the default branch's newer commit now says the workflow commit is its parent
+    rewrite = () => forgeObject(w.job, newer, "commit", Buffer.from(original.toString().replace(sh(w.owner, "rev-parse", "main~1"), workflow)));
+    restore = () => forgeObject(w.job, newer, "commit", original);
+    const r = await w.publisher.publish({ sessionID: "job" });
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.error, "ci_check_failed");
     nothingLeft(w);
   } finally {
     w.cleanup();

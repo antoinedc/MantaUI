@@ -33,6 +33,7 @@ import { mkdir, realpath as fsRealpath, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
+import { changedCiPaths } from "./agentPublishCi.mjs";
 import { normalizeRemote } from "./knowledge/identity.mjs";
 
 const NET_TIMEOUT_MS = 120_000;
@@ -125,23 +126,6 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   };
   const out = async (args, opts) => String((await git(args, opts))?.stdout ?? "").trim();
   const fail = (error, branch, detail) => ({ ok: false, error, message: messageFor(error, branch, detail) });
-
-  /**
-   * The CI paths (CI_PATHS) in which `sha` differs from the newest commit of the default branch's own first-parent line that it contains (not
-   * any merge base: a merged side branch can hold a workflow it added and removed again), or from the tip itself when it contains none. Run in
-   * Manta's copy. Content, mode, type (file / link / folder), added and removed all count; the branch's commits in between don't (a push runs
-   * the tip's workflows). Returns the paths as git prints them.
-   */
-  async function changedCiPaths(ctx, sha, defaultBranch) {
-    const tip = `refs/remotes/origin/${defaultBranch}`;
-    // the default branch's first-parent commits that `sha` lacks; the first parent of the oldest is the one to compare against.
-    // No commit-graph: the copy would read the one in the shared objects, which the agent writes and could use to move that commit
-    const missing = await gitCopy(ctx, ["-c", "core.commitGraph=false", "rev-list", "--first-parent", "--parents", tip, `^${sha}`]);
-    const base = missing.split("\n").at(-1).split(" ")[1] ?? tip;
-    // not `out`: its trim() would eat a leading space of the first path
-    const raw = String((await git(["--git-dir", ctx.copy, "diff-tree", "-r", "--name-only", "-z", "--no-renames", base, sha, "--", ...CI_PATHS.map((p) => `:(literal)${p}`)]))?.stdout ?? "");
-    return raw.split("\0").filter(Boolean);
-  }
 
   async function record(entry) {
     try {
@@ -285,7 +269,7 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
     // #113: CI runs a pushed branch's own workflow files with the repository's secrets, so a branch that changes them is not pushed
     let ciPaths;
     try {
-      ciPaths = await changedCiPaths(ctx, sha, defaultBranch);
+      ciPaths = await changedCiPaths((args, opts) => git(["--git-dir", ctx.copy, ...args], opts), { sha, tip: `refs/remotes/origin/${defaultBranch}`, ciPaths: CI_PATHS });
     } catch (e) {
       return { result: fail("ci_check_failed", branch, lastLines(e)), branch };
     }
