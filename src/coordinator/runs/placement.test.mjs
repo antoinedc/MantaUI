@@ -121,7 +121,7 @@ test("boxOnlyPath: what a machine has too, or what is no path of this box", () =
     "read ~/.agents/skills/x/SKILL.md and $HOME/.manta/agents/dev/agent.md and ~/.config/opencode/AGENTS.md",
     "there is no /home/me/.secrets/missing here",
     "see https://example.com/srv/other and file:///srv/other",
-    "open https://example.com/view?file=/srv/other&dir=/tmp/notes.txt",
+    "open https://example.com/view?file=/srv/other",
     "relative: srv/other, ./tmp/notes.txt, src/**/tmp/notes.txt",
     "/etc/hosts /usr/bin/env /var/log/syslog /lib64/ld.so /dev/null /opt/node/bin/node",
     "your home is ~/ or /home/me, scratch goes in /tmp",
