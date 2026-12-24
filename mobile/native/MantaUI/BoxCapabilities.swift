@@ -42,6 +42,7 @@ enum BoxCapability: String, CaseIterable, Sendable {
     case transcriptView = "transcript-view-1"
     case questionsPlan = "questions-plan-1"
     case transcriptRuns = "transcript-runs-1"
+    case workReads = "work-reads-1"
     case questionAct = "question-act-1"
 }
 
