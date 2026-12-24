@@ -57,3 +57,22 @@ describe("ledgerView", () => {
     assert.equal(withLedgerView(unsupported), unsupported);
   });
 });
+
+describe("ledgerView when the read ran out of time", () => {
+  const caption = "Cache is 83% of your bill — carrying the conversation, not generating answers.";
+  const now = 1_800_000_000_000;
+
+  test("says how many days are counted", () => {
+    const v = ledgerView(base({ complete: false, coveredFromMs: now - 9.5 * 86_400_000 }), now);
+    assert.equal(v.caption, `${caption} Only the last 9 days are counted: reading older history took too long.`);
+  });
+
+  test("says hours under two days", () => {
+    const v = ledgerView(base({ complete: false, coveredFromMs: now - 30 * 3_600_000 }), now);
+    assert.equal(v.caption, `${caption} Only the last 30 hours are counted: reading older history took too long.`);
+  });
+
+  test("a complete reading keeps the plain caption", () => {
+    assert.equal(ledgerView(base({ complete: true }), now).caption, caption);
+  });
+});

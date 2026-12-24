@@ -2199,6 +2199,9 @@ export type LedgerSummary = {
   }[];
   byAgent: { agent: string | null; isChild: boolean; turns: number; cost: number; costPerTurn: number }[];
   byProject: { directory: string; turns: number; cost: number }[];
+  // false: the box ran out of time, the figures cover only the turns since `coveredFromMs`. Absent on an older box.
+  complete?: boolean;
+  coveredFromMs?: number;
   // WS09 SF-M6: box-computed render model; absent on an older box.
   view?: LedgerView;
 };

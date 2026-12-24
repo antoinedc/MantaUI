@@ -16,7 +16,7 @@
 // server".
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
-import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
+import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
@@ -229,6 +229,49 @@ function ledgerStore(_db, { storePath, sinceMs = 0, known = {}, budgetMs = 3_000
   } finally {
     store.close();
   }
+}
+
+/**
+ * The spend card's summary of assistant messages created >= sinceMs, newest first, window by window; read and aggregated here.
+ * `storePath`: tasks on machines count too. The figures are aggregates, so both files' rows are folded together here (a message both
+ * hold counts once, as OpenCode has it). That read takes at most half the budget and a failure leaves this box's figures as they are.
+ * `complete:false` → the deadline hit: the figures cover the turns since `coveredFromMs` only. The newest window is always read.
+ */
+function ledgerSummary(db, { sinceMs = 0, budgetMs = 20_000, windowMessages = 400, storePath = null } = {}) {
+  const startedAt = Date.now();
+  const budget = intOr(budgetMs, 20_000);
+  const since = Math.max(0, intOr(sinceMs, 0));
+  const read = (handle, deadlineAt) => {
+    const meta = readAllSessionMeta(handle);
+    const entries = [];
+    let coveredFromMs = null;
+    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
+      if (coveredFromMs !== null && Date.now() >= deadlineAt) return { entries, complete: false, coveredFromMs };
+      for (const e of ledgerRowsBetween(handle, w.lo, w.hi, meta)) entries.push(e);
+      coveredFromMs = w.lo;
+    }
+    return { entries, complete: true, coveredFromMs };
+  };
+  const sides = [];
+  if (storePath) {
+    let store;
+    try {
+      store = openStoreReader(storePath, { abandoned: true }); // what an abandoned run's machine spent stays counted
+      sides.push(read(store, startedAt + Math.ceil(budget / 2)));
+    } catch (e) {
+      console.warn("[dbTasks] ledgerSummary: the coordinator history can't be read:", e?.message ?? e);
+    } finally {
+      store?.close();
+    }
+  }
+  sides.push(read(db, startedAt + budget));
+  // One side cut short: the totals are only true from where it got to, so both are cut there.
+  const cut = sides.filter((s) => !s.complete).map((s) => s.coveredFromMs);
+  const complete = cut.length === 0;
+  const coveredFromMs = complete ? sides.at(-1).coveredFromMs : Math.max(...cut);
+  const rows = new Map(); // message id → row
+  for (const side of sides) for (const e of side.entries) if (complete || e.createdMs >= coveredFromMs) rows.set(e.id, e.row);
+  return { ...aggregate([...rows.values()]), complete, coveredFromMs };
 }
 
 /**
@@ -689,4 +732,4 @@ export function runOverFiles(task, args, { engine, store }) {
   }
 }
 
-export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
