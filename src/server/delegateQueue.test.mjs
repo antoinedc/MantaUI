@@ -182,6 +182,22 @@ test("the 11th handoff is queued at position 1: a record with its ids, and nothi
   assert.equal("queued" in res.job, false, "the stored input stays on the box");
 });
 
+test("a queued task whose chat was replaced starts in the replacement's workspace, and its result is still the asking chat's", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const queued = (await startJob(chatInput(), w.deps)).job;
+  // the chat handed off: its successor has the window now, in a workspace that is not the folder's
+  w.deps.listProjects = async () => [
+    { tmuxSession: "folder", defaultCwd: REPO, windows: [] },
+    { tmuxSession: "successor", defaultCwd: "/elsewhere", windows: [{ index: 3, opencodeSessionId: "ses_successor", paneCurrentPath: "/elsewhere" }] },
+  ];
+  w.deps.replacementChain = (sid) => (sid === PARENT ? [PARENT, "ses_successor"] : [sid]);
+  w.jobs[0].status = "done";
+  assert.equal(await startQueued(w.deps), 1);
+  assert.equal(w.job(queued.id).status, "running");
+  assert.equal(w.job(queued.id).tmuxSession, "successor");
+  assert.equal(w.job(queued.id).parentSessionID, PARENT);
+});
+
 test("run item: a queued launch is bound while it waits and again when it starts, under the same id", async () => {
   const bound = [];
   const w = world({ running: MAX_RUNNING_JOBS, extra: { bindRun: async (job, ctx) => (bound.push([job.id, job.status, ctx.named]), { item: { id: "itm_1", number: 3, project: "p", how: "named" } }) } });

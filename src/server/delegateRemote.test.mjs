@@ -11,6 +11,8 @@ import {
   createDelegateEngine,
   loadJobs,
   MAX_RUNNING_JOBS,
+  CAP_ERROR,
+  TRACKER_MAX_RUNNING,
   saveJobs,
   settleV2Job,
   startJob as startJobEngine,
@@ -1272,4 +1274,113 @@ test("a task's prompt asks for the Result line; a read-only one is not asked", (
   // the words the user can't use are named; a task with no repository hears nothing about git
   assert.match(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), /no branches, commits, file or test names/);
   assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null }), /no file or test names/);
+});
+
+// ---- a tracker task takes a machine when the box has no slot ----
+
+const tracked = (over = {}) => input({
+  prompt: "Review the parser item",
+  name: "review",
+  parentSessionID: "ses_tracker",
+  tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: "dsp_1", project: "p" },
+  premint: { jobId: "job_aaaaaaaa-0000-4000-8000-000000000001", childSessionId: `ses_${"a".repeat(32)}`, launchMessageId: `msg_${"a".repeat(32)}`, completionMessageId: `msg_${"b".repeat(32)}` },
+  ...over,
+});
+const askTracker = (w, over) => startJobEngine(tracked(over), w.deps);
+const leftNothing = (w, records = MAX_RUNNING_JOBS) => {
+  assert.equal(w.jobs.length, records);
+  nothingOnTheBox(w);
+  assert.equal(w.calls.window.length, 0);
+};
+
+test("tracker: with the box full a machine takes the task, and it uses no slot", async () => {
+  const w = fullBox(placedRemote());
+  const res = await askTracker(w);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.queued, undefined);
+  const job = w.job(res.job.id);
+  assert.deepEqual([job.status, job.launchState, job.place.on], ["running", "running", "machine"]);
+  assert.equal(countsTowardCap(job), false);
+  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  nothingOnTheBox(w);
+});
+
+test("tracker: with the box full and no machine place, it is refused for the cap and nothing is left", async () => {
+  const w = fullBox(placedRemote({ max: 0 }));
+  assert.deepEqual(await askTracker(w), { ok: false, error: CAP_ERROR });
+  assert.equal(w.remote.named("launch").length, 0);
+  leftNothing(w);
+});
+
+test("tracker: a machine that turns it down with the box full: refused for the cap, nothing left, and the next try is a new ask", async () => {
+  const w = fullBox(placedRemote());
+  w.remote.refuse = "the machine could not be made";
+  const res = await askTracker(w);
+  assert.deepEqual([res.ok, res.error], [false, CAP_ERROR], JSON.stringify(res));
+  leftNothing(w);
+  w.state.now += 60_000;
+  await askTracker(w);
+  const keys = w.remote.named("launch").map((c) => c[1]);
+  assert.equal(new Set(keys).size, 2, "a key is used once: " + keys.join(" "));
+  leftNothing(w);
+});
+
+test("tracker: a queued chat task a machine could run goes first; one only the box can run does not", async () => {
+  const remote = placedRemote({ max: 0 });
+  const w = fullBox(remote);
+  const chat = (await ask(w, other(1))).job.id;
+  remote.room = async () => "yes";
+  assert.deepEqual(await askTracker(w), { ok: false, error: CAP_ERROR });
+  assert.deepEqual(remote.calls, [], "no machine was asked for the tracker's task");
+  assert.equal(w.job(chat).status, "queued");
+
+  remote.room = async (j) => (j.prompt.includes("number 1") ? "no" : "yes");
+  remote.launch = placedRemote().launch.bind(null);
+  const res = await askTracker(w);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.job(res.job.id).place.on, "machine");
+});
+
+test("tracker: its share of the box is full but a slot is free: a machine that turns it down does not give it that slot", async () => {
+  const jobs = Array.from({ length: TRACKER_MAX_RUNNING }, (_, i) => ({ ...boxTask(i), tracker: { itemId: "itm_9" } }));
+  const w = world({ remote: placedRemote(), jobs });
+  w.remote.refuse = "no";
+  const res = await askTracker(w);
+  assert.deepEqual([res.ok, res.error], [false, CAP_ERROR], JSON.stringify(res));
+  leftNothing(w, TRACKER_MAX_RUNNING);
+});
+
+test("tracker: a restart while its machine was asked, with the box full and the machine refusing, leaves nothing", async () => {
+  const w = fullBox(placedRemote());
+  w.deps.deferSettlement = (sid) => sid.startsWith("ses_box");
+  const launch = w.remote.launch;
+  w.remote.launch = async () => Promise.reject(new Error("killed"));
+  const restart = killAt(w, (next) => next.some((j) => j.place));
+  await assert.rejects(askTracker(w), /killed/);
+  w.remote.launch = launch;
+  w.remote.refuse = "no machine";
+  restart();
+  await w.engine.reconcileV2();
+  leftNothing(w);
+  assert.deepEqual(texts(w), []);
+});
+
+test("tracker: with machines on a full box does not hold its waiting launches back", async () => {
+  const w = fullBox(placedRemote());
+  assert.equal(await w.engine.trackerSlotFree(), true);
+});
+
+test("tracker: with no room anywhere the user is not asked to approve the task", async () => {
+  const w = fullBox(placedRemote({ max: 0 }));
+  const asked = [];
+  // (a card that is shown is declined at once, so a wrong one fails the test instead of hanging it)
+  w.deps.publish = (e) => {
+    if (e.kind !== "delegate.approval.requested") return;
+    asked.push(e);
+    queueMicrotask(() => w.engine.decline(e.payload.id));
+  };
+  w.engine = w.newEngine();
+  assert.deepEqual(await w.engine.startJobWithApproval({ ...tracked(), tools: [{ tool: "bash" }], trustMode: false }), { ok: false, error: CAP_ERROR });
+  assert.equal(asked.length, 0);
+  leftNothing(w);
 });
