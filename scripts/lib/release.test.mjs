@@ -1439,7 +1439,7 @@ test("ensure_server_heap_snapshots: a daemon-reload failure warns and still retu
   }
 });
 
-test("ensure_server_heap_snapshots (macOS): inserts the two flags after the node binary, reloads by bootout+bootstrap, and says it restarted", () => {
+test("ensure_server_heap_snapshots (macOS): inserts the flag after the node binary and never calls launchctl", () => {
   const base = mkdtempSync(join(tmpdir(), "manta-heap-mac-"));
   const plist = join(base, "com.mantaui.server.plist");
   writeFileSync(plist, "stub\n");
@@ -1467,7 +1467,7 @@ exit 0
   writeFileSync(join(binDir, "launchctl"), `#!/bin/sh\nprintf 'launchctl %s\\n' "$*" >> '${calls}'\n[ "$1" = print ] && exit 1\nexit 0\n`, { mode: 0o755 });
   const run = () =>
     sourceAndRun(
-      `ensure_server_heap_snapshots '/h/.manta/heap-snapshots' '${join(base, "absent.service")}' '${plist}' '${fakeBuddy}'\necho "RESTARTED=\${MANTA_SERVER_RESTARTED_BY_PATCH:-0}"`,
+      `ensure_server_heap_snapshots '/h/.manta/heap-snapshots' '${join(base, "absent.service")}' '${plist}' '${fakeBuddy}'`,
       { preamble: `export PATH='${binDir}':"$PATH"` },
     );
   try {
@@ -1478,17 +1478,14 @@ exit 0
       "--diagnostic-dir=/h/.manta/heap-snapshots",
       "/h/manta/src/server/index.mjs",
     ]);
-    const recorded = readFileSync(calls, "utf8");
-    assert.match(recorded, /launchctl bootout .*com\.mantaui\.server/);
-    assert.match(recorded, /launchctl bootstrap .*com\.mantaui\.server\.plist/);
-    assert.doesNotMatch(recorded, /kickstart/);
-    assert.match(r.stdout, /RESTARTED=1/);
-    // second run: already there -> no further edits, no reload, flag not set
+    // Unloading the service from inside an update kills the updater before it can load it again (#335).
+    assert.doesNotMatch(readFileSync(calls, "utf8"), /launchctl/);
+    assert.match(r.stdout, /next time launchd loads/);
+    // second run: already there -> no further edits
     writeFileSync(calls, "");
     const r2 = run();
     assert.equal(r2.status, 0);
     assert.doesNotMatch(readFileSync(calls, "utf8"), /Add|launchctl/);
-    assert.match(r2.stdout, /RESTARTED=0/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -1530,7 +1527,8 @@ test("drift guard: all THREE supervisors start the server with the heap-snapshot
     restartFn.indexOf("ensure_server_heap_snapshots") < restartFn.indexOf("systemctl --user restart manta-server.service"),
     "patch + daemon-reload must come before the restart",
   );
-  assert.match(restartFn, /MANTA_SERVER_RESTARTED_BY_PATCH/, "macOS: skip the kickstart when the reload already restarted the agent");
+  assert.doesNotMatch(restartFn, /MANTA_SERVER_RESTARTED_BY_PATCH|bootout/, "macOS: always kickstart, never unload");
+  assert.match(restartFn, /launchctl kickstart -k "gui\/\$\(id -u\)\/com\.mantaui\.server"/);
   assert.equal((su.match(/systemctl --user restart manta-server/g) ?? []).length, 1, "no extra restart");
 });
 
