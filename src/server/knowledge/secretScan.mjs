@@ -8,6 +8,7 @@
 // Fails CLOSED: when the scanner library cannot be loaded, `scan` reports
 // `unavailable: true` and callers refuse to write.
 
+import { createHash } from "node:crypto";
 import { loadSecretsStrict } from "../secrets.mjs";
 
 export const REDACTED = "[REDACTED]";
@@ -48,7 +49,8 @@ function mergeRanges(ranges) {
  * secretsPath (a test seam for the default reader).
  * `scan(text)` → `{ clean, unavailable, hits: [{ source: "secretlint"|"store", ruleId?, range }] }`
  * `redact(text)` → `{ text, redacted, unavailable }`
- * `snapshot()` → `{ scan, redact }` over ONE read of the secret values, for a caller that checks several texts of one piece of work.
+ * `snapshot()` → `{ scan, redact, valuesId }` over ONE read of the secret values, for a caller that checks several texts of one piece of
+ * work. `valuesId`: the same for the same values, so a verdict can be kept until they change; absent when they can't be read.
  */
 export function createSecretScanner({ loadLint = defaultLoadLint, secretValues: readValues, secretsPath } = {}) {
   const secretValues = readValues ?? (() => defaultSecretValues(secretsPath));
@@ -114,7 +116,8 @@ export function createSecretScanner({ loadLint = defaultLoadLint, secretValues: 
         redact: async (text) => ({ text: String(text ?? ""), redacted: 0, unavailable: true }),
       };
     }
-    return { scan: (text) => scanWith(String(text ?? ""), values), redact: (text) => redactWith(String(text ?? ""), values) };
+    const valuesId = createHash("sha256").update(JSON.stringify(values)).digest("hex");
+    return { scan: (text) => scanWith(String(text ?? ""), values), redact: (text) => redactWith(String(text ?? ""), values), valuesId };
   }
 
   return { scan: (text) => snapshot().scan(text), redact: (text) => snapshot().redact(text), snapshot };
