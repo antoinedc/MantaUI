@@ -789,28 +789,31 @@ export function createTaskQuestions({
     return { q };
   }
 
+  /** `fn(card)` (synchronous, under the store mutex) on a card `caller` may act on: what it results in, or `{ error }`. */
+  async function onOwnCard(caller, id, fn) {
+    try {
+      const found = await cardOf(caller, id);
+      if (found.error) return found;
+      return await mutate((list) => fn(list.find((x) => x.id === id)));
+    } catch (e) {
+      return { error: errorText(e) };
+    }
+  }
+
   /**
    * Take a card down because it stopped mattering. A task whose card its chat takes down is told once, by a steer, that no answer is coming.
    * @returns {Promise<{ok: true, question: object, warning?: string} | {ok: false, error: string}>}
    */
   async function takeDown(caller, id, { reason, note, replacedBy } = {}) {
     if (!Object.hasOwn(WITHDRAW_REASONS, reason)) return { ok: false, error: `reason is one of ${Object.keys(WITHDRAW_REASONS).join(", ")}` };
-    let out;
-    try {
-      const found = await cardOf(caller, id);
-      if (found.error) return { ok: false, error: found.error };
-      out = await mutate((list) => {
-        const q = list.find((x) => x.id === id);
-        if (!q) return { write: false, result: { error: NO_SUCH_QUESTION } };
-        if (q.withdrawn) return { write: false, result: { unchanged: wire(q) } };
-        if (q.delivering || (q.state === "answered" && q.delivery === "continue-pending")) return { write: false, result: { error: ON_ITS_WAY } };
-        if (q.state !== "open") return { write: false, result: { error: `That question is already ${q.state}.` } };
-        lapseAsWithdrawn(q, { by: caller, reason, note, replacedBy });
-        return { write: true, result: { question: wire(q), target: structuredClone(q) } };
-      });
-    } catch (e) {
-      return { ok: false, error: errorText(e) };
-    }
+    const out = await onOwnCard(caller, id, (q) => {
+      if (!q) return { write: false, result: { error: NO_SUCH_QUESTION } };
+      if (q.withdrawn) return { write: false, result: { unchanged: wire(q) } };
+      if (q.delivering || (q.state === "answered" && q.delivery === "continue-pending")) return { write: false, result: { error: ON_ITS_WAY } };
+      if (q.state !== "open") return { write: false, result: { error: `That question is already ${q.state}.` } };
+      lapseAsWithdrawn(q, { by: caller, reason, note, replacedBy });
+      return { write: true, result: { question: wire(q), target: structuredClone(q) } };
+    });
     if (out.error) return { ok: false, error: out.error };
     if (out.unchanged) return { ok: true, question: out.unchanged };
     hint(out.question);
@@ -840,19 +843,11 @@ export function createTaskQuestions({
 
   /** Put a withdrawn card back (same id), for 7 days after it was taken down. */
   async function putBack(caller, id) {
-    let out;
-    try {
-      const found = await cardOf(caller, id);
-      if (found.error) return { ok: false, error: found.error };
-      out = await mutate((list) => {
-        const q = list.find((x) => x.id === id);
-        if (!q?.withdrawn || q.state !== "lapsed" || now() - q.lapsedAt > KEEP_MS) return { write: false, result: { error: NOT_WITHDRAWN } };
-        revive(q);
-        return { write: true, result: { question: wire(q), target: structuredClone(q) } };
-      });
-    } catch (e) {
-      return { ok: false, error: errorText(e) };
-    }
+    const out = await onOwnCard(caller, id, (q) => {
+      if (!q?.withdrawn || q.state !== "lapsed" || now() - q.lapsedAt > KEEP_MS) return { write: false, result: { error: NOT_WITHDRAWN } };
+      revive(q);
+      return { write: true, result: { question: wire(q), target: structuredClone(q) } };
+    });
     if (out.error) return { ok: false, error: out.error };
     context?.raiseQuestion(out.target);
     hint(out.question);
