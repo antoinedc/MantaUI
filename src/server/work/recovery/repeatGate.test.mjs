@@ -1,10 +1,10 @@
 // The gate and the check (failed-tasks design §5, brief 3). Fixtures are built from the spec's facts, with invented names.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECK_LIMIT_MS, checkPermissions, createOutsideCheck } from "./outsideCheck.mjs";
+import { CHECK_LIMIT_MS, checkPermissions, createOutsideCheck, describeCalls } from "./outsideCheck.mjs";
 import { createRepeatGate } from "./repeatGate.mjs";
 
 const call = (name, input, { status = "completed", output = "ok" } = {}) => ({ type: "tool", name, state: { status, input, content: [{ type: "text", text: output }] } });
@@ -250,4 +250,76 @@ test("a run the local worker did was here: its folder is read like any run's on 
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+const inputOf = async (input, output = "ok") => promptFor(input, output);
+
+for (const [what, command] of [
+  ["escaped quotes in a nested command", 'bash -c "export API_KEY=\\"fake-one two-words\\" && run"'],
+  ["an escaped quoted flag", 'ssh host "tool --password \\"fake-one two-words\\""'],
+  ["curl -u", "curl -s -u admin:fake-one https://example.org"],
+  ["curl --user, quoted", 'curl --user "admin:fake-one two-words" https://example.org'],
+  ["curl -su, joined", "curl -suadmin:fake-one https://example.org"],
+  ["an X-Api-Key header", "curl -H 'X-Api-Key: fake-one' https://example.org"],
+  ["a YAML password", "cat <<X > c.yml\n  password: fake-one\n  db_pass: \"fake-one two-words\"\nX"],
+  ["DB_PASS=", "DB_PASS=fake-one MYSQL_PWD='fake-one two-words' ./run"],
+  ["a JSON Basic auth header", `curl -d '{"Authorization": "Basic fake-one"}' https://example.org`],
+  ["a JSON auth field", `echo '{"auths":{"r.example.org":{"auth":"fake-one"}}}'`],
+]) {
+  test(`secrets are removed: ${what}`, async () => {
+    for (const prompt of [await inputOf({ command }), await inputOf({ command: "cat log" }, command)]) assert.doesNotMatch(prompt, /fake-one|two-words/);
+  });
+}
+
+test("secret fields of structured input are removed: auth and DB_PASS", async () => {
+  // (a quote inside the value: once it is JSON, the patterns can't see where it ends)
+  const prompt = await inputOf({ env: { DB_PASS: 'a" fake-one' }, auth: 'b" fake-two' });
+  assert.doesNotMatch(prompt, /fake-(one|two)/);
+});
+
+test("ordinary text that only looks alike stays", async () => {
+  const kept = "git push -u origin main:main; docker run -u 1000:1000 img; curl -s https://example.org; PWD=/work TESTS_PASSED=7 max_tokens: 4096";
+  assert.ok((await inputOf({ url: "x" }, kept)).includes(kept));
+});
+
+test("a 100 KB text is cut before it is cleaned: fast, and both ends are kept", async () => {
+  const seen = [];
+  const long = `START ${"a.".repeat(50_000)} END`;
+  const began = Date.now();
+  const got = await describeCalls([{ name: "shell", input: long, output: long, noResult: true }], async (t) => { seen.push(t.length); return t; });
+  assert.ok(Date.now() - began < 2_000);
+  assert.ok(Math.max(...seen) < 10_000);
+  assert.match(got.text, /input: START [^]* END\noutput: START [^]* END$/);
+});
+
+test("a secret across the cut is still removed", async () => {
+  // the marker sits in what is left out, its value in the part that is kept
+  const text = `${"x ".repeat(30_000)}DB_PASS="${"y".repeat(200)} fake-one${" z".repeat(700)}"`;
+  const got = await describeCalls([{ name: "shell", input: "run", output: text, noResult: true }]);
+  assert.doesNotMatch(got.text, /fake-one/);
+});
+
+test("the run's folder: links and secret files are not readable", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "gate-"));
+  try {
+    await mkdir(join(folder, "sub"));
+    await mkdir(join(folder, "node_modules"));
+    for (const f of [".envrc", ".ENV", "sub/Secrets.JSON", "sub/send.log"]) await writeFile(join(folder, f), "x");
+    await symlink("/etc", join(folder, "sub", "away"));
+    await symlink(join(folder, ".ENV"), join(folder, "node_modules", "inner.log"));
+    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder });
+    await w.verdict();
+    const denied = new Set(w.asked[0].permissions.filter((r) => r.action === "read" && r.effect === "deny").map((r) => r.resource));
+    for (const r of [".envrc", ".ENV", "sub/Secrets.JSON", "sub/away", "sub/away/*", "node_modules/*", ".git/*", "../*"]) assert.ok(denied.has(r), r);
+    assert.ok(!denied.has("sub/send.log"));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("a folder that can't be listed: no file access", async () => {
+  const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder: "/no/such/folder" });
+  await w.verdict();
+  assert.equal(w.asked[0].directory, null);
+  assert.deepEqual(w.asked[0].permissions.filter((r) => r.effect === "allow"), []);
 });
