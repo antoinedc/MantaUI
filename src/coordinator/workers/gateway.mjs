@@ -33,6 +33,7 @@ export const GATEWAY_LIMITS = Object.freeze({
   attemptAsks: 64,
   attemptChildren: 200,
   sendBufferBytes: 16 * 1048576,
+  heldEvents: 32, // per link: events that name a subagent which has yet to be accepted
   uploadMs: 10 * 60_000,
 });
 
@@ -139,6 +140,38 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     return null;
   }
 
+  // ---- the sessions a machine may name ----
+  const warned = new Set(); // runs already told of in the log
+  function dropped(workerId, type, sessionId) {
+    const run = store.attemptOf(workerId) ?? workerId;
+    if (warned.has(run)) return;
+    warned.add(run);
+    log("warn", `worker ${workerId}: a ${type} naming a session that is not its task's, dropped (logged once per task): ${JSON.stringify(String(sessionId).slice(0, 80))}`);
+  }
+
+  /**
+   * An event and a question carry session ids of the machine's own writing, and the server takes what they name for the task's: only its
+   * conversation and its accepted subagents may be named. → null, or { sessionId, early }: `early`, an event that only points at a
+   * subagent nobody has yet — the engine says that before the machine has announced it.
+   */
+  function stranger(workerId, { type, body }) {
+    const row = store.getConv(body.convId);
+    if (!row?.conv.holders.includes(workerId)) return null; // unknown, or someone else's: the core answers that
+    const d = type === "conv.ask" ? body.body : body.event.data;
+    // every place the server reads a session from; a question must name one
+    const named = [d?.sessionID, d?.form?.sessionID, d?.info?.metadata?.sessionID, d?.parentID].filter((id, i) => (id !== undefined && id !== null) || (i === 0 && type === "conv.ask"));
+    const sub = type === "conv.event" ? d?.metadata?.sessionID : undefined; // a tool's subagent
+    const own = row.conv.open.sessionId;
+    if (named.every((id) => id === own) && (sub === undefined || sub === own)) return null;
+    const convs = store.convs();
+    const root = body.convId.split("/")[0];
+    const task = new Set(convs.filter((c) => c.id === root || c.id.startsWith(`${root}/`)).map((c) => c.sessionId));
+    const at = named.findIndex((id) => !task.has(id));
+    if (at >= 0) return { sessionId: named[at], early: false };
+    if (sub === undefined || task.has(sub)) return null;
+    return { sessionId: sub, early: SESSION_ID.test(sub) && !convs.some((c) => c.sessionId === sub) };
+  }
+
   // ---- subagents ----
   /** A new subagent whose session can't be its own: a path, or another conversation's. */
   const notItsOwn = ({ convId, sessionId }) => !SESSION_ID.test(sessionId) || store.convs().some((c) => c.sessionId === sessionId && c.id !== convId);
@@ -194,10 +227,29 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
           hand();
           return revoke(workerId, over);
         }
+        const type = g.frame.type;
+        const foreign = (type === "conv.event" || type === "conv.ask") && stranger(workerId, g.frame);
+        if (foreign && type === "conv.event") {
+          if (foreign.early) link.early.push(g.frame);
+          else dropped(workerId, type, foreign.sessionId);
+          if (link.early.length > limits.heldEvents) dropped(workerId, type, link.early.shift().body.event.data.metadata.sessionID);
+          continue;
+        }
         const refused = child && (notItsOwn(child) || link.asked.isBox);
         if (refused) log("error", `worker ${workerId}: a subagent with a session that is not its own, refused: ${JSON.stringify(child.sessionId.slice(0, 80))}`);
         // counted like a frame of an unknown type: acknowledged, never stored
-        good.push(refused ? { ...g.frame, type: "conv.child.refused" } : g.frame);
+        if (foreign) dropped(workerId, type, foreign.sessionId);
+        good.push(refused || foreign ? { ...g.frame, type: `${type}.refused` } : g.frame);
+        if (type === "conv.child") {
+          hand(); // stored before what names it is looked at again
+          link.early = link.early.filter((frame) => {
+            const still = stranger(workerId, frame);
+            if (!still) good.push(frame);
+            else if (!still.early || (refused && still.sessionId === g.frame.body.sessionId)) dropped(workerId, frame.type, still.sessionId);
+            else return true;
+            return false;
+          });
+        }
         if (g.reply) {
           hand(); // the answer carries the acknowledgement of the question with it, so neither is lost without the other
           core.send(workerId, "conv.answer", g.reply);
@@ -215,7 +267,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       links.delete(workerId);
       closeSocket(previous, 1001, "replaced");
     }
-    const link = { ws, workerId, said: false, paused: false, conn: core.connected(workerId) };
+    const link = { ws, workerId, said: false, paused: false, early: [], conn: core.connected(workerId) };
     link.source = pump.add({
       handle: (texts) => links.get(workerId) === link && handle(link, texts),
       pause: () => ((link.paused = true), ws.pause()),
