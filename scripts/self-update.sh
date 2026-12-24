@@ -627,19 +627,13 @@ restart_server() {
     fi
     systemctl --user restart manta-server.service
   elif [ "$(uname -s)" = "Darwin" ]; then
-    # Same patch for the LaunchAgent. launchd only re-reads a plist through
-    # bootout+bootstrap, which already restarts the server — so when the patch
-    # did that, kickstarting again would be a second restart.
-    MANTA_SERVER_RESTARTED_BY_PATCH=0
+    # Same patch for the LaunchAgent; launchd picks it up when it next loads the
+    # service. Never unload it from here: that can kill this script mid-update.
     if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
       ensure_server_heap_snapshots
     fi
-    if [ "$MANTA_SERVER_RESTARTED_BY_PATCH" = "1" ]; then
-      echo "▸ self-update: com.mantaui.server LaunchAgent reloaded with the updated definition (already restarted)"
-    else
-      echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
-      launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
-    fi
+    echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
+    launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
   else
     echo "⚠ self-update: no systemctl/launchctl — restart manta-server manually"
   fi
