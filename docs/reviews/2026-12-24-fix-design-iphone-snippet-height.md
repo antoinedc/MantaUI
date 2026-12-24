@@ -8,18 +8,18 @@ Not in the code. The four new-app pull requests on main (#2216, #2234, #2236, #2
 ## Problem and root cause
 1. **The height never comes from the content.** CONFIRMED (code). `WidgetCard.swift` `WidgetBoxSizeModifier` uses declared height, else ratio, else *the width as a height*, else 120. The box's height script exits when the page is not in a frame (`framedHtml.mjs`, `if (parent === window) return`), and the phone loads the snippet as the top document.
 2. **A page with no viewport tag is laid out 980 px wide and shrunk to fit.** CONFIRMED in mobile WebKit 26.5 and Chromium 149; Apple documents the 980 default ([Configuring the Viewport](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/SafariWebContent/UsingtheViewport/UsingtheViewport.html), updated 2016-12-12). Our tool text never asks for the tag. This is the more common "tall empty box", and the item did not have it.
-3. **The live card has no height at all.** CONFIRMED (code): only the dormant states are wrapped in `WidgetBox`; `LiveWidgetCard`'s `.live` case is a bare web view. The height it really gets on a phone is a HYPOTHESIS until seen in the Simulator.
+3. **The live card has no height at all.** CONFIRMED (code): only the dormant states are wrapped in `WidgetBox`; `LiveWidgetCard`'s `.live` case is a bare web view. Same finding as #570, which was folded into this item. The height it really gets on a phone is a HYPOTHESIS until seen in the Simulator.
 
 General cause: the phone kept the old "declared size" contract when the box and the desktop moved to "the page says its height".
 
 ## Measured
-Phone card 361 pt wide, real box scripts and CSP. WebKit and Chromium agree, except the first report of the late panel. "Box today" is the declared-size rule. Synthetic pages: no stored user snippets were available here. Script and output: `evidence/item-562/`.
+Phone card 361 pt wide, real box scripts and CSP. Figures are WebKit's; Chromium gives the same within 16 pt. "Box today" is the declared-size rule. Synthetic pages: no stored user snippets were available here. Script and output: `evidence/item-562/`.
 
 | Snippet | Box today | Content today | In a frame, height reported |
 |---|---|---|---|
-| Four charts, declared 1000x280 | 280 | 1020 (740 cut) | 1020 |
-| Same, no viewport tag | 280 | 97, tiny | 1020 |
-| Same, width only | 1000 | 1020 | 1020 |
+| Four charts, declared 1000x280 | 280 | 1004 (724 cut) | 1004 |
+| Same, no viewport tag | 280 | 96, tiny | 1004 |
+| Same, width only | 1000 | 1004 | 1004 |
 | Before/after, 960x260 | 260 | 604 (344 cut) | 604 |
 | Small chart, 520x196 | 196 | 190 | 190 |
 | Small chart, no viewport tag | 196 | 70, tiny | 190 |
@@ -37,12 +37,14 @@ Phone card 361 pt wide, real box scripts and CSP. WebKit and Chromium agree, exc
 ## Build brief for @dev
 **Size: M, one pull request, `mobile/native` only.** No server, desktop or tool-text change.
 
+**Start by merging #375's branch** (`needs-build-iphone-a-snippet-wit`, 5049805f5c, built and awaiting review): it already replaces "width as height" with 16:9 in the same code. It can also ship first on its own.
+
 Build
 1. **Wrapper.** The scheme handler answers `manta-widget://<id>/card` with a constant page: device-width viewport, no margin, one `<iframe sandbox="allow-scripts" src="manta-widget://<id>/">` filling it, own CSP (`default-src 'none'`, inline style, `frame-src manta-widget:`), and no script in the page. The snippet's own response and CSP stay as they are. The card and the expand sheet both load the wrapper.
 2. **Height in.** A user script in the wrapper's main frame only, in `WKContentWorld.defaultClient`, listens for `message`, checks that `event.source` is the frame, accepts exactly `{height: number}`, and passes it to one message handler registered **only in that content world**. Swift re-checks main frame, finite, and clamps to 32...6000. Hold the controller weakly from the handler. Update the "deliberately NO WKUserContentController" comment: snippets still get no bridge.
 3. **Navigation gate.** Main frame: only this id's `/card`. Child frame: only this id's document. Cancel everything else.
 4. **Height kept by snippet id** in `WidgetLiveStore`, so every state (live, snapshot, placeholder, stopped) and a recycled cell use the same height. Reports from the expand sheet are ignored.
-5. **One pure height rule** in `WidgetMetrics`, used by all states *including live*; delete the copy in `WidgetBoxSizeModifier`. Reported height if known; else declared height; else declared ratio; else 120. Never the width. Always at most 600 pt.
+5. **One pure height rule** in `WidgetMetrics`, used by all states *including live*; delete the copy in `WidgetBoxSizeModifier`. Reported height if known; else declared height; else declared ratio; else 16:9 of the card's width when only a width was declared (#375's rule, as on desktop); else 120. Always at most 600 pt.
 6. **Past 600 pt**: clip with a fade at the bottom. The existing expand button shows the rest.
 7. Apply a new height only if it differs by 2 pt or more, at most once per 100 ms, last value wins.
 8. Update the "never from content" comments and `docs/screens/widgets/conformance.md`.
@@ -61,10 +63,10 @@ Settled
 Do first: a Simulator spike of steps 1 and 2 (`ios-mantaui` plugin). Linux WebKit proves layout and reporting, not the custom scheme inside a frame or the content-world handler. **If either fails on iOS, stop and return to @tech-lead.**
 
 Acceptance
-- Unit tests (`test-unit`): the height rule for each input, width-only gives 120, cap, clamp, malformed or wrong-frame message ignored, 2 pt step, height survives live -> snapshot -> live.
+- Unit tests (`test-unit`): the height rule for each input, width-only gives 16:9, cap, clamp, malformed or wrong-frame message ignored, 2 pt step, height survives live -> snapshot -> live.
 - Simulator, light and dark, a screenshot for each table row: nothing cut below 600 pt, no empty space over 16 pt except the `100vh` page, text at normal size without a viewport tag.
 - Reader at the bottom stays at the bottom when a card grows; reader scrolled up does not jump. If the list can't hold its place, stop and return; don't patch the list.
-- Expand sheet: a 1020 pt snippet scrolls to its end; rotation re-fits.
+- Expand sheet: a 1004 pt snippet scrolls to its end; rotation re-fits.
 - Security: a snippet that reads `window.webkit.messageHandlers`, touches `parent.document`, navigates the top page or fetches a URL gets nothing.
 - Independent case (not the trigger): the late-added panel grows the card to 296 pt.
 
