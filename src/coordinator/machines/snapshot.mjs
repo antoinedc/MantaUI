@@ -19,7 +19,15 @@ const IN = "/root/manta-in";
 const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
 const BUILD_SECONDS = 3600;
 const PART_BYTES = 32 * 1048576;
-const DEFAULT_SIZE = { cpu: 8, memoryGiB: 16 };
+/** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
+const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
+const MIN_STORAGE_GIB = 32;
+/** Smallest first: a machine can grow, never shrink. */
+const BASES = [
+  { snapshotId: "freestyle/ubuntu-sm", cpu: 2, memoryGiB: 4, storageGiB: 16 },
+  { snapshotId: "freestyle/ubuntu", cpu: 4, memoryGiB: 8, storageGiB: 32 },
+  { snapshotId: "freestyle/ubuntu-lg", cpu: 8, memoryGiB: 16, storageGiB: 64 },
+];
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
 const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/opencode-plugins-v2", "package.json", "package-lock.json", "RELEASE.json"];
 
@@ -91,8 +99,8 @@ export function createSnapshots({ client, state, box, releaseRoot, settings, pre
 
   async function build(projectId, p) {
     const id = ulid().slice(-6).toLowerCase();
-    const base = p.size.cpu <= 4 && p.size.memoryGiB <= 8 ? { snapshotId: "freestyle/ubuntu", cpu: 4, memoryGiB: 8, storageGiB: 32 } : { snapshotId: "freestyle/ubuntu-lg", cpu: 8, memoryGiB: 16, storageGiB: 64 };
-    const size = { cpu: Math.max(base.cpu, p.size.cpu), memoryGiB: Math.max(base.memoryGiB, p.size.memoryGiB), storageGiB: base.storageGiB };
+    const base = BASES.find((b) => p.size.cpu <= b.cpu && p.size.memoryGiB <= b.memoryGiB) ?? BASES.at(-1);
+    const size = { cpu: Math.max(base.cpu, p.size.cpu), memoryGiB: Math.max(base.memoryGiB, p.size.memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
     const rec = { projectId, slug: `${prefix}build-${ulid().slice(-12).toLowerCase()}`, snapshotSlug: `${owned}${slugPart(projectId)}-${p.key.slice(0, 8)}-${id}`, vmId: null, billing: { ...size, since: now(), maxRunSeconds: BUILD_SECONDS } };
     assertAffordable(state, rec.billing, settings().dailyUsd);
     state.data.builds[projectId] = rec;
@@ -102,7 +110,7 @@ export function createSnapshots({ client, state, box, releaseRoot, settings, pre
       const vm = await client.createVm({ slug: rec.slug, snapshotId: base.snapshotId, ttlSeconds: BUILD_SECONDS, autoDeleteSeconds: 0, metadata: { owner: "manta", box, run: `snapshot:${projectId}`.slice(0, 63) }, firewall: INTERNET });
       rec.vmId = vm.id;
       state.save();
-      if (size.cpu > base.cpu || size.memoryGiB > base.memoryGiB) await client.resizeVm(vm.id, { cpu: size.cpu, memory: size.memoryGiB * 1024 });
+      if (["cpu", "memoryGiB", "storageGiB"].some((k) => size[k] > base[k])) await client.resizeVm(vm.id, { cpu: size.cpu, memory: size.memoryGiB * 1024, storage: size.storageGiB * 1024 });
       await client.exec(vm.id, `mkdir -p ${IN}`);
       for (const [name, bytes] of Object.entries(upload)) await client.writeFile(vm.id, `${IN}/${name}`, bytes);
       await sendProject(vm.id, p);

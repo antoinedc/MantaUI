@@ -39,7 +39,7 @@ export function createFakeFreestyle({ now = Date.now } = {}) {
     pauseVm: async (id) => void (need(id).state = "paused"),
     startVm: async (id) => void (need(id).state = "running"),
     updateVm: async (id, patch) => void need(id).patches.push(patch),
-    resizeVm: async (id, size) => void Object.assign(need(id), { cpu: size.cpu, memoryGiB: size.memory / 1024 }),
+    resizeVm: async (id, size) => void Object.assign(need(id), { cpu: size.cpu, memoryGiB: size.memory / 1024, storageGiB: size.storage / 1024 }),
     async exec(id, command, options = {}) {
       need(id).execs.push({ command, stdin: options.stdin });
       return "";
