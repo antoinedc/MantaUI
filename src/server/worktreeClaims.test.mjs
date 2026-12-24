@@ -6,7 +6,9 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
+import { gitRun } from "./gitExec.mjs";
 import { saveJobs } from "./delegate.mjs";
+import { statePath } from "../shared/paths.mjs";
 
 const sh = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8" }).trim();
 
@@ -96,5 +98,31 @@ test("a kept job whose checkout is gone still keeps its branch", async () => {
     sh(repo, "worktree", "remove", other);
     const next = await gitAddWorktree({ cwd: repo, name: "fix-bug" });
     assert.equal(next.branch, "fix-bug-2");
+  });
+});
+
+// The add lock is held while the records are read, so the cost must follow the folders, not the number of kept records.
+test("git is asked about each kept folder once, however many records name it", async () => {
+  await withRepo(async ({ dir, repo }) => {
+    const unrelated = await makeRepo(join(dir, "unrelated"));
+    const gone = join(dir, "gone");
+    const job = (parentDirectory, i) => ({ id: `job_${i}`, status: "done", parentDirectory, branch: `kept-${i}` });
+    await saveJobs([unrelated, unrelated, unrelated, gone, gone, gone].map(job));
+    const asked = [];
+    const git = (args, opts) => {
+      if (args.includes("--git-common-dir")) asked.push(args[1]);
+      return gitRun(args, opts);
+    };
+    await gitAddWorktree({ cwd: repo, name: "fix-bug" }, { git });
+    assert.deepEqual(asked.sort(), [gone, repo, unrelated].sort());
+  });
+});
+
+test("an unreadable job store refuses the worktree and creates nothing", async () => {
+  await withRepo(async ({ repo }) => {
+    await writeFile(statePath("delegate-jobs.json"), "{ not json");
+    await assert.rejects(gitAddWorktree({ cwd: repo, name: "fix-bug" }), SyntaxError);
+    assert.equal(sh(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"), "main");
+    assert.equal(sh(repo, "worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
   });
 });
