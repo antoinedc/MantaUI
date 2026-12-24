@@ -26,7 +26,7 @@ test("who is asking is written from the run, whatever the machine sends", async 
   await call("GET", "/api/optimizer/policy?sessionID=ses_lead&directory=%2Fhome", undefined);
   await call("POST", "/api/progress", { ...lies, label: "l", sinks: ["push", "forge"] });
   assert.deepEqual(forwarded.map((f) => f.payload ?? f.path), [
-    { messageID: "m", callID: "c", title: "t", why: "w", sessionID: "ses_own", project: "proj-1" },
+    { messageID: "m", callID: "c", title: "t", why: "w", sessionID: "ses_own" },
     { item: "#1", state: "done", sessionID: "ses_own" },
     { text: "did it", sessionID: "ses_own" },
     "/api/knowledge/search?query=q&sessionID=ses_own",

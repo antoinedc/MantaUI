@@ -1334,6 +1334,15 @@ test("a nudged handler that names next is accepted, nothing is held, and the swe
   assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
 });
 
+test("a handler that ran on a machine and named no next label: held at once with its report; its session is never looked for on the box", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  await w.engine.jobEnded(endJob(w, spec, { place: { on: "machine" }, result: "Tests pass, no verdict." }));
+  assert.equal(state.nudges.length + state.workingAsked.length, 0);
+  assert.equal(state.reportAsked, undefined);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  assert.match(w.engine.item(id).held.text, /Tests pass, no verdict\./);
+});
+
 test("a handler that names next before its job ends is unaffected: no follow-up turn, no hold", async (t) => {
   const { w, id, spec, state } = await itemHandled(t);
   await w.engine.label(dutyOf(id, spec.label.id), { item: id, next: "L3", note: "done" });
@@ -1401,6 +1410,10 @@ test("a code version from a handler's task closes the label the rule names and a
   assert.equal(w.launches.length, 2);
   assert.equal(w.launches[1].label.name, "L4");
   assert.equal(w.engine.item(id).held, null, "closed by the rule, so nothing is held");
+  // the same from a machine, where a task has no worktree on the box
+  const far = await itemBuilding(t);
+  await far.w.engine.jobEnded(endJob(far.w, far.w.launches[0], { place: { on: "machine" }, worktree: null, baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  assert.deepEqual(far.w.engine.item(far.id).labels.map((l) => l.name), ["L4"]);
   // a task that ended on the commit it began on left no code version
   const other = await idOf(w, "Other");
   await w.engine.label(you, { item: other, add: ["L3"], note: "n" });

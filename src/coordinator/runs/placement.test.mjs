@@ -24,7 +24,7 @@ const rows = [
   ["not a Claude model", { launch: { model: { providerID: "openai", modelID: "gpt" } } }, {}, "box"],
   ["no model named", { launch: { model: null } }, {}, "box"],
   ["a routine", { routine: { routineId: "r" } }, {}, "box"],
-  ["a tracker handler", { tracker: { item: "i" } }, {}, "box"],
+  ["a tracker handler", { tracker: { itemId: "i" } }, {}, "machine"],
   ["the Architect", { architect: { rootJobId: "a" } }, {}, "box"],
   ["a round of a task that ran on the box", { continues: "old" }, {}, "box"],
   ["a round of a task that ran on a machine", { continues: "old", place: { on: "machine" } }, {}, "machine"],

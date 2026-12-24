@@ -14,6 +14,8 @@ import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
+import { createSqliteStore } from "../coordinator/store/sqliteStore.mjs";
+import { createToolHost } from "../coordinator/workers/tools.mjs";
 import { createIsUserAuthored } from "./knowledge/integration.mjs";
 import { can } from "./tracker/rights.mjs";
 import { RequestError } from "./requests/errors.mjs";
@@ -81,6 +83,20 @@ const seat = async (f, slug, project) => { await mkdir(join(f.root, slug, "seats
 test("a task the dispatcher started calls as a handler with rights for its one item", () => run(async (f) => {
   const { caller } = await f.host.caller("label", call(f, "label", "ses_dutyjob", { item: "itm_1", note: "done" }));
   assert.deepEqual(caller, { kind: "duty", project: RONDA, scope: IN_RONDA, itemId: "itm_1", labelId: "lbl_1", round: 1, id: "dev", jobId: "job_duty", filerKind: "agent", filerId: "dev", capKey: "job_duty_root" });
+}));
+
+test("a handler on a machine: each tracker call its tool host forwards passes the check against the live call", () => run(async (f) => {
+  const store = createSqliteStore(":memory:");
+  store.tx(() => {
+    store.putRun({ key: "job_duty:1", run: { status: "running", holders: { 1: "w1" }, epoch: 1 }, params: { projectId: RONDA, workdir: {} }, convId: "c1", workerId: "w1" });
+    store.putConv({ id: "c1", runKey: "job_duty:1", conv: { workerId: "w1", open: { sessionId: "ses_dutyjob", projectId: RONDA, workdir: {} } } });
+  });
+  const machine = createToolHost({ store, forward: async ({ path, payload }) => ({ status: 200, body: await f.host.caller(path.split("/").pop(), payload) }) });
+  for (const [op, args] of [["file", { title: "t", why: "w" }], ["read", { item: "itm_1" }], ["comment", { item: "itm_1", text: "x" }], ["label", { item: "itm_1", note: "done" }]]) {
+    const { body } = await machine.callTool({ workerId: "w1", runKey: "job_duty:1", convId: "c1", method: "POST", path: `/api/tracker/${op}`, payload: call(f, op, "ses_dutyjob", args) });
+    assert.equal(body.caller?.jobId, "job_duty", `${op}: ${body.refused}`);
+    assert.equal(body.caller.project, RONDA);
+  }
 }));
 
 test("a handler's session whose job already ended still calls tracker_label as that handler, marked late; any other tool from it is not accepted", () => run(async (f) => {

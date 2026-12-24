@@ -1,23 +1,22 @@
 // The Manta tools a task on a machine may use (decision D5: they run here, for that task only). Deny by default: a route is listed or it
-// is refused. From the request only the listed arguments are taken; who is asking (session, project, folder) is written in from the run,
+// is refused. From the request only the listed arguments are taken; who is asking (session, folder) is written in from the run,
 // never read from what the machine sent. A refusal is an ordinary answer with a sentence the model can act on.
 import { bucket } from "./limits.mjs";
 
 const CALL = ["messageID", "callID"]; // the running tool call: the server checks it against the stored conversation
 const SESSION = { identity: ["sessionID"] };
-const PROJECT = { identity: ["sessionID", "project"] };
 
 const get = (args, extra = SESSION) => ({ method: "GET", args, ...extra });
 const post = (args, extra = SESSION) => ({ method: "POST", args, ...extra });
-const tracker = (args, extra) => post([...CALL, ...args], extra);
+const tracker = (args) => post([...CALL, ...args]);
 const research = (args) => post([...CALL, ...args]);
 
 export const ALLOWED = Object.freeze({
   "/api/progress": post(["label", "step", "total", "state", "detail", "milestone"]), // no `sinks`: the card only, never a notification
   "/api/requests/context": get([...CALL, "cursor"]),
   "/api/requests/report": post([...CALL, "text", "label", "codeVersionId", "refersTo"]), // no requestId: a task reports on its own
-  "/api/tracker/file": tracker(["title", "why", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority"], PROJECT),
-  "/api/tracker/read": tracker(["item", "state", "includeHidden", "cursor"], PROJECT),
+  "/api/tracker/file": tracker(["title", "why", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority"]), // no `project`: the box takes it from the task, and refuses an argument the call didn't have
+  "/api/tracker/read": tracker(["item", "state", "includeHidden", "cursor"]),
   "/api/tracker/suggest": tracker(["item", "labels", "priority", "note"]),
   "/api/tracker/comment": tracker(["item", "text"]),
   "/api/tracker/label": tracker(["item", "note", "add", "remove", "next"]),
@@ -104,7 +103,7 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
     }
     if (pathname === "/api/artifacts/deliver" && (!DELIVERABLE.includes(args.kind) || sent.path !== undefined))
       return refusal("From a task's machine only text, a report or a link can be delivered; files and pages can't.");
-    const own = { sessionID: conv.conv.open.sessionId, project: run.params.projectId, directory: directoryOf(run) };
+    const own = { sessionID: conv.conv.open.sessionId, directory: directoryOf(run) };
     for (const name of route.identity) args[name] = own[name];
 
     const u = usage(runKey);
