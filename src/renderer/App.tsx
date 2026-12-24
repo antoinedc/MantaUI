@@ -327,7 +327,11 @@ function Shell() {
   }, []);
   const openSchedules = useCallback(() => openWmPage({ page: "schedules" }), [openWmPage]);
   // What the box counts as waiting that the card can't answer: a row opens the place where it is answered.
-  const openNeed = useOpenNeed(useCallback(() => openWmPage({ page: "team" }), [openWmPage]));
+  const openNeed = useOpenNeed(
+    useCallback(() => openWmPage({ page: "team" }), [openWmPage]),
+    // still on a project's page after the window was selected: it is that project's own conversation, so show it
+    useCallback(() => setWmView((v) => (v?.page === "project" ? { ...v, tab: "conversation" } : v)), [setWmView]),
+  );
   // Under 760 px the sidebar is behind a ≡ (UI build plan row 27): the rail is hidden beside the page and shown in a drawer.
   const narrow = useNarrow();
   const [wmDrawerOpen, setWmDrawerOpen] = useState(false);

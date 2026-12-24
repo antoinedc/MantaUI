@@ -259,11 +259,21 @@ export function createTaskQuestions({
   function hint(q) {
     // every change of a question goes through here: one that is no longer open (answered, dismissed, settled by Manta, lapsed, failed) is never written about again
     if (q.state !== "open") context?.settleQuestion(q);
-    try {
-      publish({ id: q.id, parentSessionID: q.parentSessionID, rootJobId: q.rootJobId, state: q.state });
-    } catch (e) {
-      log.warn?.(`[task-questions] couldn't publish a hint: ${errorText(e)}`);
-    }
+    const say = (parentSessionID) => {
+      try {
+        publish({ id: q.id, parentSessionID, rootJobId: q.rootJobId, state: q.state });
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't publish a hint: ${errorText(e)}`);
+      }
+    };
+    say(q.parentSessionID);
+    // a chat that was handed off lives on in its successor, which only refetches on a hint naming it: say it for the live end too
+    sessions?.liveEnd?.(q.parentSessionID).then(
+      (live) => {
+        if (live && live !== q.parentSessionID) say(live);
+      },
+      (e) => log.warn?.(`[task-questions] couldn't find the live conversation of ${q.id}: ${errorText(e)}`),
+    );
   }
 
   async function milestone(jobId, text) {

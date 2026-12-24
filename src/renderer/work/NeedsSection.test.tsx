@@ -232,6 +232,65 @@ describe("NeedsSection", () => {
     });
   });
 
+  describe("a card with several questions, or a multiple choice", () => {
+    const opts = (...labels: string[]) => labels.map((label) => ({ label, description: "" }));
+    const three = () => question({ id: "sq_3q", questions: [
+      { question: "Which database?", options: opts("Postgres (Recommended)", "SQLite"), multiple: false },
+      { question: "Which region?", options: opts("EU", "US"), multiple: false },
+      { question: "Who deploys?", options: opts("Dev", "Me"), multiple: false },
+    ] });
+    const multi = () => question({ id: "sq_m", questions: [{ question: "Which checks?", options: opts("Lint", "Types", "Tests"), multiple: true }] });
+    const pick = (label: string) => press(qa("label").find((l) => l.textContent!.startsWith(label))!);
+    const submit = () => press(qa("button").find((b) => /^Submit/.test(b.textContent!))!);
+
+    it("shows the first question with the rest folded, then all of them with their options, and sends every answer at once", async () => {
+      await open(read(needsData({ questions: [three()] })));
+      expect(qa('[data-testid="wm-other-need"]')).toHaveLength(0);
+      expect(h!.container.textContent).toContain("Envie · Asked 2 days ago by tech lead");
+      expect(h!.container.textContent).toContain("Which database?");
+      expect(h!.container.textContent).not.toContain("Which region?");
+      expect(qa("button").some((b) => /^Submit/.test(b.textContent!))).toBe(false); // nothing unseen can be sent
+      await press(button(/Show all 3 questions/));
+      expect(h!.container.textContent).toContain("Who deploys?");
+      await pick("US");
+      await pick("Me");
+      await submit();
+      await settle();
+      expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_3q", answers: [["Postgres (Recommended)"], ["US"], ["Me"]] });
+      expect(q('[role="status"]')!.textContent).toContain("Answer sent · “Postgres; US; Me”.");
+    });
+    it("a multiple choice sends each option picked", async () => {
+      await open(read(needsData({ questions: [multi()] })));
+      expect(q(".wm-ask-q")!.textContent).toBe("Which checks?");
+      await pick("Lint");
+      await pick("Tests");
+      await submit();
+      await settle();
+      expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_m", answers: [["Lint", "Tests"]] });
+    });
+    it.each([["3 questions", three, "sq_3q"], ["multiple choice", multi, "sq_m"]] as const)("%s: Dismiss calls the question's dismissal", async (_name, make, id) => {
+      await open(read(needsData({ questions: [make()] })));
+      await press(button(/^Dismiss$/));
+      await settle();
+      expect(api.calls.agentsQuestionDismiss.at(-1)![0]).toEqual({ id });
+      expect(q('[role="status"]')!.textContent).toContain("Dismissed.");
+    });
+    it("a send that fails says why, keeps the choice and lets the person send again", async () => {
+      await open(read(needsData({ questions: [multi()] })), { agentsQuestionAnswer: () => Promise.reject(new Error("box unreachable.")) });
+      await pick("Types");
+      await submit();
+      await settle();
+      expect(q('[role="alert"]')!.textContent).toBe("Couldn’t send: box unreachable. Your choice is kept.");
+      expect((qa('input[type="checkbox"]') as HTMLInputElement[]).map((c) => c.checked)).toEqual([false, true, false]);
+      expect(button(/Submit again/)).toBeTruthy();
+    });
+    it("two cards on one page keep their radio groups apart", async () => {
+      await open(read(needsData({ questions: [three(), question({ ...three(), id: "sq_other" })] })));
+      const names = new Set(radios().map((r) => r.name));
+      expect(names.size).toBe(2);
+    });
+  });
+
   describe("what the card can't answer", () => {
     it("is one row that opens where it is answered (a tracker hold with no inline answer: Manta's conversation in its project); nothing the box counts goes missing", async () => {
       const unanswerable = wait({ waitId: undefined, holdSeq: undefined, next: undefined });
