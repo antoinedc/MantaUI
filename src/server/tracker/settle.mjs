@@ -24,6 +24,8 @@ export const SETTING_KINDS = Object.freeze(ACTION_KINDS.filter((k) => !SERVER_KI
 const ROUTING = Object.freeze(["no-project", "duty-conflict"]);
 export const SETTLE_BATCH_MAX = 8;
 export const RULES_MAX = 4096;
+/** The most they are raised to, so that the project's standing rules and Manta's brief both fit. */
+export const RULES_CEILING = 8192;
 
 const oneLine = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 // `kind` and `option`: the action the check found and the one answer it describes, kept although the question stays the user's
@@ -129,8 +131,8 @@ export function judgeModelAnswer(q, out, { policy = null } = {}) {
   return j;
 }
 
-/** The project's written rules for agents, as the model reads them: the first 4 KB. */
-export const cutRules = (text) => String(text ?? "").slice(0, RULES_MAX);
+/** The project's written rules for agents, as the model reads them: their first `max` characters (projectRules.mjs orders them and picks `max`). */
+export const cutRules = (text, max = RULES_MAX) => String(text ?? "").slice(0, Math.min(max, RULES_CEILING));
 
 const eventLine = (e) => `${e.on ? `${e.on} ` : ""}${e.what}${e.note ? `: ${oneLine(e.note, 200)}` : ""}`;
 
@@ -146,7 +148,7 @@ export function buildSettlePrompt({ questions, policy, rules = {} }) {
     "",
     renderLimits(policy) || "(the user's settings couldn't be read)",
     "",
-    ...projects.flatMap((p) => (rules[p] ? [`The written rules for agents of ${p || "this project"} (first ${RULES_MAX} characters):`, cutRules(rules[p]), ""] : [])),
+    ...projects.flatMap((p) => (rules[p] ? [`The written rules for agents of ${p || "this project"} (their start):`, cutRules(rules[p], RULES_CEILING), ""] : [])),
     "Work through each question in this order:",
     '1. What single action would be done if the user simply said yes (or went with the recommendation)? Name its "kind", exactly one of:',
     '   - merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff: the settings\' actions. settings is only a switch in the user\'s own Manta settings. A go-ahead to ship, release or deploy something that is already built is deploy; to merge a pull request is merge; to spend or pay is spend; to write, update or delete data (a database row, a VM) is delete_data; to send or post something outside is send_external. Approving such an action is NOT user-only: the user\'s settings above already decide it, and so does the box.',

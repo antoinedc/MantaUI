@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACTION_KINDS, LEVELS, decide, effectivePolicy } from "../autonomy.mjs";
 import { ACT_KINDS, parseBatchReply } from "./batch.mjs";
-import { actOf, voiceCovers, buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_MAX } from "./settle.mjs";
+import { actOf, voiceCovers, buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_CEILING, RULES_MAX } from "./settle.mjs";
 
 const AUTONOMOUS = effectivePolicy({ mode: "autonomous" }); // merge auto; deploy, publish, send, delete tell; spend ask
 const TELL_SPEND = effectivePolicy({ mode: "autonomous", overrides: { spend: "tell" } }); // the user's own settings (15 Dec 2026)
@@ -153,11 +153,11 @@ test("judge: an unknown kind is the user's; an irreversible delete follows its o
   assert.equal(screen(undefined).outcome, "user");
 });
 
-test("the prompt carries the settings, the project's rules cut to 4 KB, and every question with its item's facts", () => {
-  const rules = "R".repeat(RULES_MAX + 500);
+test("the prompt carries the settings, the project's rules cut to 8 KB at most, and every question with its item's facts", () => {
+  const rules = "R".repeat(RULES_CEILING + 500); // (projectRules.mjs picks the cut, up to the ceiling)
   const prompt = buildSettlePrompt({ questions: [{ id: 1, project: "p", reason: "scope", text: "Close it?", options: ["Yes", "No"], item: { title: "T", why: "W", events: [{ on: "2026-12-10", what: "commented", note: "done" }] } }], policy: AUTONOMOUS, rules: { p: rules } });
   assert.match(prompt, /What the user lets agents do/);
-  assert.ok(prompt.includes("R".repeat(RULES_MAX)) && !prompt.includes("R".repeat(RULES_MAX + 1)));
+  assert.ok(prompt.includes("R".repeat(RULES_CEILING)) && !prompt.includes("R".repeat(RULES_CEILING + 1)));
   assert.match(prompt, /"question":"Close it\?"/);
   assert.match(prompt, /2026-12-10 commented: done/);
   assert.equal(cutRules("x".repeat(9000)).length, RULES_MAX);

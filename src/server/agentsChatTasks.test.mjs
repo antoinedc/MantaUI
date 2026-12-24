@@ -996,6 +996,7 @@ test("leadBrief for an agent's own conversation is the agent guidance; for any o
     f.world.sessions.ses_manta = { id: "ses_manta", directory: join(f.root, "manta", "home") };
     const lead = await f.engine.leadBrief("ses_manta");
     assert.match(lead.text, /^You are Manta/);
+    assert.match(lead.text, /A result that "needs a decision" that is the user's goes to the user\. A decision is the user's when/);
     assert.doesNotMatch(lead.text, /agent_start_task/);
     const g = await fixture({ autonomyPolicy: async () => { throw new Error("nope"); } });
     try {
