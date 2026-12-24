@@ -565,8 +565,9 @@ const MERGES = {
 };
 
 /**
- * `task` on the coordinator's store first, then on OpenCode's database with the time left (one `budgetMs` for both), merged. `engine` and
- * `store` open the two handles. One that can't be read is named in `unreadable` and the other still answers; neither: the error is thrown.
+ * `task` on the coordinator's store first, on at most half of `budgetMs`, then on OpenCode's database with the time left, merged: OpenCode
+ * gets at least half even when the store runs past its share. `engine` and `store` open the two handles. One that can't be read is named
+ * in `unreadable` and the other still answers; neither: the error is thrown.
  */
 export function runOverFiles(task, args, { engine, store }) {
   const startedAt = Date.now();
@@ -586,8 +587,10 @@ export function runOverFiles(task, args, { engine, store }) {
   const storeDb = attempt("coordinator", store);
   try {
     if (storeDb && engineDb) attempt("opencode", () => mapProjects(storeDb, engineDb));
-    const fromStore = storeDb && attempt("coordinator", () => TASKS[task](storeDb, args));
-    const left = args.budgetMs === undefined ? args : { ...args, budgetMs: Math.max(MIN_SIDE_MS, args.budgetMs - (Date.now() - startedAt)) };
+    const half = args.budgetMs === undefined ? undefined : Math.ceil(args.budgetMs / 2);
+    const share = half === undefined || !engineDb ? args : { ...args, budgetMs: half };
+    const fromStore = storeDb && attempt("coordinator", () => TASKS[task](storeDb, share));
+    const left = half === undefined ? args : { ...args, budgetMs: Math.max(MIN_SIDE_MS, half, args.budgetMs - (Date.now() - startedAt)) };
     const fromEngine = engineDb && attempt("opencode", () => TASKS[task](engineDb, left));
     if (!fromStore && !fromEngine) throw failure;
     return { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };

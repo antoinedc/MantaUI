@@ -221,9 +221,54 @@ test("one budget for both: OpenCode gets what the store left, and always enough 
   } finally {
     TASKS.windowedRows = real;
   }
-  assert.equal(given[0], 5_000);
+  assert.equal(given[0], 2_500);
   assert.ok(given[1] <= 4_970, `the second side got ${given[1]} ms`);
   assert.equal(given[3], 1_000);
+});
+
+test("a store that uses up its share leaves OpenCode at least half, and its early stop is reported and paged on from", (t) => {
+  const real = TASKS.windowedRows;
+  const row = (id, at) => ({ part_id: id, time_created: at });
+  let clock = 0;
+  t.mock.method(Date, "now", () => clock);
+  const given = {};
+  const handle = (name) => () => ({ name, prepare: () => ({ all: () => [] }), close() {} });
+  TASKS.windowedRows = (db, { budgetMs, from = 100 }) => {
+    given[db.name] = budgetMs;
+    if (db.name === "engine") return { rows: [row("e8", 8), row("e3", 3)].filter((r) => r.time_created <= from), complete: true };
+    clock += budgetMs + 100; // a slow last window: past its own deadline
+    if (from < 6) return { rows: [row("s2", 2)].filter((r) => r.time_created <= from), complete: true };
+    return { rows: [row("s9", 9)], complete: false, limited: false, resumeAt: 5 };
+  };
+  const page = (from) => runOverFiles("windowedRows", { from, budgetMs: 30_000 }, { engine: handle("engine"), store: handle("store") });
+  try {
+    const first = page(undefined);
+    assert.equal(given.engine, 15_000);
+    assert.equal(given.store, 15_000);
+    assert.equal(first.complete, false);
+    const second = page(first.after.t - 1);
+    assert.equal(second.complete, true);
+    assert.deepEqual([...first.rows, ...second.rows].map((r) => r.part_id), ["s9", "e8", "e3", "s2"]);
+  } finally {
+    TASKS.windowedRows = real;
+  }
+});
+
+test("both sides ran out of time: the newer stopping point wins, whichever side it is", () => {
+  const real = TASKS.windowedRows;
+  const stopped = (resumeAt) => ({ rows: [{ part_id: `r${resumeAt}`, time_created: resumeAt + 1 }], complete: false, limited: false, resumeAt });
+  const handle = (name) => () => ({ name, prepare: () => ({ all: () => [] }), close() {} });
+  try {
+    for (const [store, engine] of [[5, 7], [7, 5]]) {
+      const sides = { store: stopped(store), engine: stopped(engine) };
+      TASKS.windowedRows = (db) => sides[db.name];
+      const res = runOverFiles("windowedRows", { limit: 10 }, { engine: handle("engine"), store: handle("store") });
+      assert.deepEqual(res.after, { t: 8, i: "" });
+      assert.deepEqual(res.rows.map((r) => r.part_id), ["r7"]);
+    }
+  } finally {
+    TASKS.windowedRows = real;
+  }
 });
 
 test("an unreadable store: OpenCode still answers, and the answer says so", async () => {
