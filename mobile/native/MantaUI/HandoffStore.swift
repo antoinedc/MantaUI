@@ -188,10 +188,11 @@ final class HandoffStore: ObservableObject {
                 refreshAgain = false
                 // A background re-read: a failure keeps what is on screen and the
                 // next frame or reconnect tries again.
+                let known = Set(records.keys)
                 if let result = try? await api.handoffList(sessionId: sessionId) {
                     loadedOnce = true
                     loadRetries = 0
-                    apply(result)
+                    apply(result, known: known)
                 }
             } while refreshAgain
             refreshing = false
@@ -211,7 +212,10 @@ final class HandoffStore: ObservableObject {
         }
     }
 
-    private func apply(_ result: HandoffListResult) {
+    private func apply(_ result: HandoffListResult, known: Set<String>) {
+        for id in HandoffReconcile.vanished(viewing: sessionId, cached: records, known: known, listed: result.records) {
+            records[id] = nil
+        }
         for record in result.records {
             records[record.id] = record
             expiredIDs.remove(record.id)

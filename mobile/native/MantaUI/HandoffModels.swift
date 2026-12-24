@@ -523,6 +523,24 @@ enum HandoffReconcile {
         guard let next = links?.replacedBy, !next.isEmpty, next != viewing else { return .none }
         return .switchTo(next)
     }
+
+    /// Cached records of this chat that a fresh `handoff:list` no longer has: the
+    /// box deletes an automatic handoff that finds the chat busy, so merging the
+    /// list alone would leave its card up. `known` is the ids held when the
+    /// request was SENT — one learned while it was in flight may not be in the
+    /// answer yet. An agent's record is kept: its transcript card loads it once.
+    static func vanished(
+        viewing: String,
+        cached: [String: HandoffRecord],
+        known: Set<String>,
+        listed: [HandoffRecord]
+    ) -> Set<String> {
+        let gone = known.subtracting(listed.map(\.id))
+        return gone.filter { id in
+            guard let record = cached[id] else { return false }
+            return record.fromSessionId == viewing && record.trigger != "agent"
+        }
+    }
 }
 
 // MARK: - Composer carry-over (§8)
