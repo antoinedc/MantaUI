@@ -142,7 +142,7 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
                     await NotificationAnswerService.report(
                         AnswerFailure(error: error), answer: nil, id: requestID, sessionId: sessionID)
                 }
-                await AppIconNumber.refresh(client: client)
+                _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
                 done.run()
             }
             return
@@ -154,21 +154,21 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
             let done = NotificationCompletionHandler(completionHandler)
             Task {
                 let client = MantaAPIClient.background()
-                var failure: AnswerFailure?
+                let id = ref?.id ?? "unknown"
+                let report: @Sendable (AnswerFailure) async -> Void = { failure in
+                    await NotificationAnswerService.report(failure, answer: answer, id: id, sessionId: sessionID)
+                }
                 if let ref, let answer {
-                    do {
-                        failure = AnswerFailure.of(reply: try await client.answer(ref, with: answer), to: ref, sent: answer)
-                    } catch {
-                        failure = AnswerFailure(error: error)
-                    }
+                    await AnswerPress.run(
+                        ref: ref, answer: answer,
+                        send: { try await client.answer(ref, with: answer) },
+                        questions: { try await client.openQuestions() },
+                        report: report,
+                        refreshIcon: { await AppIconNumber.refresh(client: client) })
                 } else {
-                    failure = .refused("The notification couldn’t be read. Open Manta to answer.")
+                    await report(.refused("The notification couldn’t be read. Open Manta to answer."))
+                    _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
                 }
-                if let failure {
-                    await NotificationAnswerService.report(
-                        failure, answer: answer, id: ref?.id ?? "unknown", sessionId: sessionID)
-                }
-                await AppIconNumber.refresh(client: client)
                 done.run()
             }
             return

@@ -77,9 +77,120 @@ final class NotificationAnswerTests: XCTestCase {
         XCTAssertEqual(AnswerFailure(error: MantaError.transport("x")).title, "Your answer may not have been sent")
     }
 
+    // The acknowledgement of a question's answer that the box has yet to deliver.
+    private let sending: [String: JSONValue] = [
+        "state": .string("open"),
+        "delivering": .object(["messageID": .string("msg_1")]),
+        "answer": .array([.array([.string("Yes")])]),
+    ]
+
+    private var quick: PressBudget {
+        PressBudget(
+            send: .milliseconds(200), lookAfter: Array(repeating: .milliseconds(5), count: 4),
+            lookUntil: .milliseconds(400), icon: .milliseconds(100))
+    }
+
+    /// The failures one press reports, with the box listing `lists` on successive reads (nil = the read fails).
+    private func press(
+        reply: [String: JSONValue], lists: [[ListedQuestion]?], budget: PressBudget? = nil
+    ) async -> (reported: [AnswerFailure], reads: Int) {
+        let box = FakeBox(lists: lists)
+        await AnswerPress.run(
+            ref: AnswerRef(id: "sq_1", kind: .question), answer: "Yes", budget: budget ?? quick,
+            send: { reply },
+            questions: { try await box.read() },
+            report: { await box.report($0) },
+            refreshIcon: {})
+        return (await box.reported, await box.reads)
+    }
+
+    func testAQuestionListedAgainAfterTheAcknowledgementReportsItsReason() async {
+        let reason = "This task is paused; resume it first, then answer."
+        let back = ListedQuestion(id: "sq_1", error: reason)
+        let result = await press(reply: sending, lists: [[], [back]])
+        XCTAssertEqual(result.reported, [.refused(reason)])
+        XCTAssertEqual(result.reads, 2)
+    }
+
+    func testAQuestionThatStaysGoneReportsNothing() async {
+        let another = ListedQuestion(id: "sq_2", error: "x")
+        let result = await press(reply: sending, lists: [[], [another], [], []])
+        XCTAssertEqual(result.reported, [])
+        XCTAssertEqual(result.reads, 4)
+    }
+
+    func testAListThatCannotBeReadClaimsNothingButALaterReadStillCounts() async {
+        let unread = await press(reply: sending, lists: [nil, nil, nil, nil])
+        XCTAssertEqual(unread.reported, [])
+        let later = await press(reply: sending, lists: [nil, [ListedQuestion(id: "sq_1", error: "No")]])
+        XCTAssertEqual(later.reported, [.refused("No")])
+    }
+
+    func testADeliveredAcknowledgementIsNotLookedUp() async {
+        let done: [String: JSONValue] = ["state": .string("answered"), "answer": .array([.array([.string("Yes")])])]
+        let result = await press(reply: done, lists: [])
+        XCTAssertEqual(result.reads, 0)
+        XCTAssertEqual(result.reported, [])
+    }
+
+    func testAPressEndsInTimeWhenTheBoxNeverAnswers() async {
+        // Calls that neither return nor honour cancellation.
+        let never: @Sendable () async -> Void = {
+            await withCheckedContinuation { (stuck: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 30) { stuck.resume() }
+            }
+        }
+        let budget = quick
+        let ref = AnswerRef(id: "sq_1", kind: .question)
+        let reply = sending
+        let box = FakeBox(lists: [])
+        let clock = ContinuousClock()
+        var took = await clock.measure {
+            await AnswerPress.run(
+                ref: ref, answer: "Yes", budget: budget,
+                send: { await never(); return reply },
+                questions: { [] }, report: { await box.report($0) }, refreshIcon: never)
+        }
+        XCTAssertLessThan(took, .seconds(2), "the answer call and the icon number are both limited")
+        let reported = await box.reported
+        XCTAssertEqual(reported.map(\.title), ["Your answer may not have been sent"])
+        took = await clock.measure {
+            await AnswerPress.run(
+                ref: ref, answer: "Yes", budget: budget,
+                send: { reply },
+                questions: { await never(); return [] }, report: { _ in }, refreshIcon: never)
+        }
+        XCTAssertLessThan(took, .seconds(2), "the reads are limited")
+    }
+
+    func testTheRealLimitsAddUpToUnder25Seconds() {
+        let budget = PressBudget()
+        XCTAssertLessThanOrEqual(max(budget.send, budget.lookUntil) + budget.icon, .seconds(25))
+    }
+
     func testATapOpensTheSessionElseHome() {
         XCTAssertEqual(AlertDestination.of(userInfo: ["sessionId": "ses_1", "target": ["kind": "decision"]]), .session("ses_1"))
         XCTAssertEqual(AlertDestination.of(userInfo: ["target": ["kind": "artifact", "id": "a"]]), .home)
         XCTAssertEqual(AlertDestination.of(userInfo: ["sessionId": ""]), .home)
+    }
+}
+
+private actor FakeBox {
+    private var lists: [[ListedQuestion]?]
+    private(set) var reads = 0
+    private(set) var reported: [AnswerFailure] = []
+
+    init(lists: [[ListedQuestion]?]) {
+        self.lists = lists
+    }
+
+    func read() throws -> [ListedQuestion] {
+        reads += 1
+        guard !lists.isEmpty, let list = lists.removeFirst() else { throw MantaError.transport("unreadable") }
+        return list
+    }
+
+    func report(_ failure: AnswerFailure) {
+        reported.append(failure)
     }
 }

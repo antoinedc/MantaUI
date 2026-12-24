@@ -30,6 +30,11 @@ extension MantaAPIClient {
         }
     }
 
+    /// `agents:questions` — the questions waiting for the user, every chat's.
+    func openQuestions() async throws -> [ListedQuestion] {
+        try await callRequired("agents:questions", args: [], as: [ListedQuestion].self)
+    }
+
     /// `work:counts` → `box.needs`: the desktop's "Needs you".
     func needsYouCount() async throws -> Int {
         struct Counts: Decodable {
