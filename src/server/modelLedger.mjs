@@ -474,7 +474,8 @@ export function ledgerRowsBetween(db, lo, hi, metaById) {
     SELECT id AS msg_id, time_created AS created_at, session_id, ${LEDGER_COLUMNS}
     FROM (SELECT id, time_created, session_id, CASE WHEN ${sizeFn}(data) <= ${LEDGER_MAX_ROW_BYTES} AND json_valid(data) = 1 THEN data END AS d
           FROM session_message
-          WHERE type = 'assistant' AND time_created >= ? AND time_created <= ?)`;
+          WHERE type = 'assistant' AND time_created >= ? AND time_created <= ?
+          ORDER BY time_created, id LIMIT 1000000)`;
   let stmt;
   try {
     stmt = db.prepare(sql("octet_length"));

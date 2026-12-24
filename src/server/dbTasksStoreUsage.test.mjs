@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { aggregate, createLedgerRowCache, endpointSummary, ledgerSummary, _resetEndpointSummaryCache } from "./modelLedger.mjs";
 import { getDb } from "./opencodeDb.mjs";
 import { closeDbWorkers, runDbTask } from "./dbOffload.mjs";
+import { TASKS } from "./dbTasks.mjs";
 import { createUserMessageReader } from "./knowledge/corrections.mjs";
 import { createSkillLoadReader } from "./knowledge/readers.mjs";
 import { createTranscriptSearchIndex } from "./knowledge/transcriptSearchIndex.mjs";
@@ -139,6 +140,22 @@ test("the spend card cut short on either side counts both only from where that s
   // the machines' history is cut: this box's older turn is left out
   const machine = await cut(conv("ses_mine", 200), conv("ses_task", 100, 30_000));
   assert.deepEqual([machine.complete, machine.coveredFromMs, machine.totals.turns], [false, T + 30_000, 1]);
+  // this box holds nothing: the machines' cut still shows
+  const empty = await withFiles({ stored: stored(conv("ses_task", 100, 30_000)) }, () =>
+    runDbTask("ledgerSummary", { budgetMs: 0, windowMessages: 1, storePath: STORE }),
+  );
+  assert.deepEqual([empty.complete, empty.coveredFromMs, empty.totals.turns], [false, T + 30_000, 1]);
+});
+
+test("the spend card gives the machines' history half the budget at most", async (t) => {
+  const records = [step("msg_old", T + 100), step("msg_new", T + 30_000)];
+  await withFiles({ stored: stored({ id: "ses_task", updated: T, records }) }, async () => {
+    const db = await getDb();
+    let clock = 0;
+    t.mock.method(Date, "now", () => (clock += 600)); // the second window starts past half of the budget, within all of it
+    const r = TASKS.ledgerSummary(db, { budgetMs: 1000, windowMessages: 1, storePath: STORE });
+    assert.deepEqual([r.complete, r.coveredFromMs, r.totals.turns], [false, T + 30_000, 1]);
+  });
 });
 
 // The knowledge readers, as the engine builds them.
