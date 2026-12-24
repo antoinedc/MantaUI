@@ -7345,10 +7345,10 @@ const steerChild = (sessionId, text, messageID, deps) => deps.sendChildPrompt({ 
  * first round is `rootJobId`. It first marks the newest round `askedUser` (so a continuation inherits it), then, under the session's lock, reads the LIVE
  * newest round and decides:
  *   - running, busy, not `ending` → STEERED into the turn (`{delivery:"steer"}`);
- *   - running but `ending`, or still idle after one 2 s re-read → `{delivery:"continue-pending"}`: the round ends first and `onRoundSettled` sends it (the
- *     round is marked `continueAfter`, which its terminal write reads);
- *   - finished with its result still being delivered → a sentence; with `kept` (the caller holds the text and sends it again: a user's answer, by
- *     taskQuestions' sweep) → `{delivery:"continue-pending"}`;
+ *   - running but `ending` or being handed off, or still idle after one 2 s re-read → a sentence; with `kept` (the caller holds the text and sends it
+ *     again: a user's answer, by taskQuestions) → `{delivery:"continue-pending"}`: the round ends first and `onRoundSettled` sends it (the round is
+ *     marked `continueAfter`, which its terminal write reads);
+ *   - finished with its result still being delivered → the same: a sentence, or with `kept` → `{delivery:"continue-pending"}` (the sweep sends it);
  *   - finished (done / failed / stopped) → `continueJob` (`{delivery:"continue"}`). The lock is RELEASED first: `continueJob` takes it itself and it is not re-entrant;
  *   - paused / gone → a sentence.
  * `steerOnly` (a dismissal): never starts a round and never marks the task answered — anything but a steer is `{delivery:"none"}`.
@@ -7370,6 +7370,13 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
     }
   };
 
+  // the round must end before the text can go: only a caller that keeps the text can be told "sent later"
+  const afterRound = async (round) => {
+    if (!kept) return { error: `${what}: the task is just finishing a round; try again in a moment` };
+    await patchJob(round.id, { continueAfter: true }, deps);
+    return { delivery: "continue-pending" };
+  };
+
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       const peek = newestRoundOf((await load()) ?? [], rootJobId);
@@ -7385,15 +7392,13 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
           if (live.status === "running") {
             if (live.ending) {
               if (steerOnly) return { out: { delivery: "none" } };
-              await patchJob(live.id, { continueAfter: true }, deps);
-              return { out: { delivery: "continue-pending" } };
+              return { out: await afterRound(live) };
             }
             // a child that is being handed off is about to be replaced: a steer would land in the predecessor nobody reads. The round goes on in its
             // successor (its settlement is deferred until the commit), so the answer waits for the round to end like any other.
             if (deps.deferSettlement?.(live.childSessionID)) {
               if (steerOnly) return { out: { delivery: "none" } };
-              await patchJob(live.id, { continueAfter: true }, deps);
-              return { out: { delivery: "continue-pending" } };
+              return { out: await afterRound(live) };
             }
             // waiting for its commands, the session is idle: a message starts a turn at once
             if (live.commandWait || offBox(live)) return { out: await steerInto(live) };
@@ -7406,8 +7411,7 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
             if (busy) return { out: await steerInto(live) };
             if (!final) return { recheck: true };
             if (steerOnly) return { out: { delivery: "none" } };
-            await patchJob(live.id, { continueAfter: true }, deps);
-            return { out: { delivery: "continue-pending" } };
+            return { out: await afterRound(live) };
           }
           if (steerOnly) return { out: { delivery: "none" } };
           if (kept && live.completionDelivery === "pending") return { out: { delivery: "continue-pending" } };

@@ -381,7 +381,8 @@ export function createTaskQuestions({
       }
       if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
       // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
-      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" });
+      // (a dismissed question keeps no text: nothing would send it later)
+      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" && !dismissed });
       return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin });
     }
     return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });

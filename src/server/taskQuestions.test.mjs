@@ -807,6 +807,29 @@ test("settle while the round's result is still being delivered is refused and th
   await r.cleanup();
 });
 
+test("settle just as the task's round ends is refused and the question stays open: nothing would send it later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "running", ending: true })] });
+  const { id } = await r.capture();
+  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+  const res = await r.tq.settle(id, { option: "a", kind: "close-item", level: "tracker", why: "the work shipped" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /finishing a round/);
+  assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("dismissing an ended subagent's question while the task's result is being delivered warns: a dismissal is not kept to be sent later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
+  await r.write([stored({ sessionID: "ses_kid", owner: { kind: "subagent", title: "Check the roster", parentSessionID: CHILD } })]);
+  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+  const res = await r.tq.dismiss("tq_0123456789abcdef");
+  assert.equal(res.ok, true);
+  assert.match(res.warning ?? "", /still being delivered/);
+  await r.cleanup();
+});
+
 test("sweep: a continue-pending answer on a deferred round is the engine's to send (onRoundSettled), not the sweep's", async () => {
   const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "deferred" })] });
   await r.write([stored({ state: "answered", answeredAt: T0, answer: [["a"]], delivery: "continue-pending" })]);
