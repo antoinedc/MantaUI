@@ -29,10 +29,14 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     return cached;
   }
 
+  /** A connection that broke before an answer came is tried once more, unless `once`: what may not happen twice. `again`: how, if not the same call. */
   async function call(op, fn, opts = {}) {
     const { key, api } = await sdk();
     try {
-      return await fn(api);
+      return await fn(api).catch((e) => {
+        if (opts.once || e?.name !== "FreestyleTransportError") throw e;
+        return (opts.again ?? fn)(api);
+      });
     } catch (e) {
       if ("gone" in opts && e?.status === 404) return opts.gone;
       const text = [key, ...secretsOf(opts.args)].filter(Boolean).reduce((m, s) => m.replaceAll(s, "***"), String(e?.message ?? e));
@@ -49,8 +53,18 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     }
   }
 
+  const create = async (f, spec) => view((await f.vms.create(spec)).data);
+  // the machine may have been made without us hearing it: its slug is ours alone
+  const createdOrCreate = async (f, spec) => {
+    const made = await f.vms.get(spec.slug).catch((e) => {
+      if (e?.status !== 404) throw e;
+      return null;
+    });
+    return made ? view(made) : create(f, spec);
+  };
+
   return {
-    createVm: (spec) => call("createVm", async (f) => view((await f.vms.create(spec)).data), { args: spec }),
+    createVm: (spec) => call("createVm", (f) => create(f, spec), { args: spec, again: (f) => createdOrCreate(f, spec) }),
     getVm: (id) => call("getVm", async (f) => view(await f.vms.get(id)), { gone: null }),
     listVms: () => call("listVms", async (f) => {
       const { items, last } = await pages((o) => f.vms.list(o), "vms");
@@ -62,7 +76,7 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     updateVm: (id, patch) => call("updateVm", (f) => f.vms.ref(id).update(patch)),
     resizeVm: (id, size) => call("resizeVm", (f) => f.vms.ref(id).resize(size)),
     async exec(id, command, { stdin, timeoutMs = 60000 } = {}) {
-      const r = await call("exec", (f) => f.vms.ref(id).exec({ command, linuxUser: "root", timeoutMs, ...(stdin ? { stdin: Buffer.from(stdin).toString("base64") } : {}) }));
+      const r = await call("exec", (f) => f.vms.ref(id).exec({ command, linuxUser: "root", timeoutMs, ...(stdin ? { stdin: Buffer.from(stdin).toString("base64") } : {}) }), { once: true });
       // what a command read from stdin is secret: nothing it printed goes into the error
       if (r.statusCode !== 0) throw new Error(`freestyle exec failed with status ${r.statusCode}${stdin ? "" : `: ${`${r.stdout ?? ""}\n${r.stderr ?? ""}`.slice(-1500)}`}`);
       return (r.stdout ?? "").trim();
@@ -70,7 +84,7 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
     writeFile: (id, path, bytes) => call("writeFile", (f) => f.vms.ref(id).fs.writeFile(path, bytes)),
     listRules: (vmId) => call("listRules", async (f) => (await pages((o) => f.tls.rules.list({ vmId, ...o }), "rules")).items),
     updateRule: (ruleId, rule) => call("updateRule", (f) => f.tls.rules.update(ruleId, rule), { args: rule }),
-    snapshotVm: (id, options) => call("snapshotVm", async (f) => ({ id: (await f.vms.ref(id).snapshot(options)).snapshotId })),
+    snapshotVm: (id, options) => call("snapshotVm", async (f) => ({ id: (await f.vms.ref(id).snapshot(options)).snapshotId }), { once: true }),
     listSnapshots: () => call("listSnapshots", async (f) => (await pages((o) => f.vms.snapshots.list(o), "snapshots")).items.map((s) => ({ id: s.id, slug: s.slug ?? "" }))),
     deleteSnapshot: (id) => call("deleteSnapshot", (f) => f.vms.snapshots.delete(id), { gone: undefined }),
   };

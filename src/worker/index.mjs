@@ -186,7 +186,7 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
       deliver: (convId) => runner.publishDelivery(convId),
       fetchCopy(convId, branch) {
         const root = convId.split("/")[0]; // a subagent works for its root conversation's run
-        const key = checkpoints("params").find(([, p]) => p.convId === root)?.[0];
+        const key = checkpoints("params").findLast(([, p]) => p.convId === root)?.[0]; // the round that runs now: the box refuses an ended one
         if (!key) return Promise.reject(new Error("no task runs in this conversation"));
         const [jobId, attempt] = [key.split(":").slice(0, -2).join(":"), Number(key.split(":").at(-2))];
         return git.fetchCopy({ jobId, attempt, branch });

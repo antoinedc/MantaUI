@@ -76,3 +76,37 @@ test("no key file: a plain error naming the file, not a request", async () => {
   const client = createFreestyleClient({ keyFile: () => `${s.keyFile}-missing`, load: async () => assert.fail("loaded without a key") });
   await assert.rejects(client.listVms(), /API key file .*-missing/);
 });
+
+const dropped = () => Object.assign(new TypeError("fetch failed (ERR_HTTP2_STREAM_ERROR)"), { name: "FreestyleTransportError" });
+const VM = { id: "vm-1", resources: { cpu: 8, memory: 16384 }, metadata: {} };
+
+test("a dropped connection is tried once more, not twice", async () => {
+  let calls = 0;
+  const s = setup({ get: async () => { if (++calls === 1) throw dropped(); return VM; } });
+  assert.equal((await s.client.getVm("vm-1")).id, "vm-1");
+  let failed = 0;
+  const down = setup({ get: async () => { failed++; throw dropped(); } });
+  await assert.rejects(down.client.getVm("vm-1"), /getVm failed.*fetch failed/);
+  assert.equal(failed, 2);
+});
+
+test("a command or a snapshot whose connection dropped may have run: neither is sent again", async () => {
+  let calls = 0;
+  const drop = async () => { calls++; throw dropped(); };
+  const s = setup({ vm: { exec: drop, snapshot: drop } });
+  await assert.rejects(s.client.exec("vm-1", "do it"), /exec failed/);
+  await assert.rejects(s.client.snapshotVm("vm-1", {}), /snapshotVm failed/);
+  assert.equal(calls, 2);
+});
+
+test("a create whose connection dropped takes the machine if it was made, and makes it if it wasn't", async () => {
+  for (const made of [true, false]) {
+    let creates = 0;
+    const s = setup({
+      create: async () => { if (++creates === 1) throw dropped(); return { data: VM }; },
+      get: async (ref) => { assert.equal(ref, "slug-1"); if (!made) throw apiError(404, "NOT_FOUND", "no such vm"); return VM; },
+    });
+    assert.equal((await s.client.createVm({ slug: "slug-1" })).id, "vm-1");
+    assert.equal(creates, made ? 1 : 2);
+  }
+});
