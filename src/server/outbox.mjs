@@ -19,7 +19,7 @@
 import { readdir, stat, copyFile, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { outboxRoot as defaultOutboxRoot } from "../shared/paths.mjs";
-import { startPoller } from "./startPoller.mjs";
+import { startPoller, sweepTimer } from "./startPoller.mjs";
 
 const POLL_MS = 3000;
 // Default tenure of a pushed artifact (7 days). Overridable per push via
@@ -146,23 +146,27 @@ async function statRow(path, name, sessionID, now) {
 
 // Copy a local file into the workspace-linked mailbox and return its row. The
 // source is NOT removed (the push is a copy; the AI keeps its working copy). `name`: the file name the person sees, when the copy is read from
-// another path than the one the sender named (a resolved symlink).
+// another path than the one the sender named (a resolved symlink). `readFrom`: where the bytes are, when `filePath` is a path on a task's machine.
 // Used by the `send_file` tool via POST /api/outbox/push.
 export async function pushArtifact(
   filePath,
   sessionID,
-  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture, name } = {},
+  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture, name, readFrom } = {},
 ) {
   if (!sessionID || typeof sessionID !== "string" || !sessionID.trim()) {
     return { ok: false, error: "sessionID is required" };
+  }
+  // it names a folder of the mailbox
+  if (sessionID === "." || sessionID === ".." || /[/\\\0]/.test(sessionID)) {
+    return { ok: false, error: "sessionID must be a plain folder name" };
   }
   // The integration registrar verifies the real tool call before capturing.
   // Media is a different surface and is never inferred as a request output.
   const capture = !media && deliveryCapture ? await deliveryCapture.prepare({
     tool: "send_file", input: { path: filePath, ttlHours, notify: announce === true },
-    filePath, sessionID, messageID, callID,
+    filePath: readFrom ?? filePath, sessionID, messageID, callID,
   }) : null;
-  const sourcePath = capture?.path ?? filePath;
+  const sourcePath = capture?.path ?? readFrom ?? filePath;
   let src;
   try {
     src = await stat(sourcePath);
@@ -246,7 +250,6 @@ export function createArtifactSweep({
   intervalMs = SWEEP_MS,
   ttlMs = DEFAULT_TTL_MS,
 } = {}) {
-  let timer = null;
   let running = false;
   const sweep = async () => {
     if (running) return;
@@ -257,18 +260,7 @@ export function createArtifactSweep({
       running = false;
     }
   };
-  return {
-    start() {
-      void sweep();
-      timer = setInterval(() => void sweep(), intervalMs);
-      if (timer.unref) timer.unref();
-    },
-    stop() {
-      if (timer) clearInterval(timer);
-      timer = null;
-    },
-    sweep,
-  };
+  return sweepTimer(sweep, intervalMs);
 }
 
 /**

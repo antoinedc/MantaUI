@@ -2,11 +2,13 @@
 // passes `/worker/v1` through to it, and joins the job engine (`remote`), the session host and the server's own readers to it. Off (no
 // `workers.json` saying `enabled: true`, no task on a machine): nothing starts, no timer runs, no file is written.
 import { unwatchFile, watchFile } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startCoordinator } from "../coordinator/link/client.mjs";
+import { FILE_HEADER, SESSIONS_HEADER } from "../coordinator/link/common.mjs";
 import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
 import { createLocalWorker } from "./localWorker.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
@@ -104,6 +106,14 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const boxed = new Set();
   const asked = new Map(); // ask id → when it was passed on
 
+  /** Set while the box's own engine is asked about a session: no machine's session host takes that request. */
+  const ofBox = new AsyncLocalStorage();
+  async function boxSession(sessionId) {
+    const { state } = await ofBox.run(true, () => oc.readSession(sessionId));
+    if (state === "unknown") throw new Error(`opencode can't say whose session ${sessionId} is`);
+    return state === "found";
+  }
+
   const limits = (s) => ({ projects: s?.projects ?? {}, maxMachines: s?.maxMachines, dailyUsd: s?.dailyUsd });
 
   /** A question or permission request of a machine's task takes the box's own path, as if its event had just arrived. */
@@ -178,7 +188,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     const sessions = createSessionHost({ engine: () => link?.engine() ?? null, onEvent: liveEvent, onResync });
     host = {
       ...sessions,
-      owns: (id) => !boxed.has(id) && sessions.owns(id),
+      owns: (id) => !ofBox.getStore() && !boxed.has(id) && sessions.owns(id),
       running: () => sessions.running().filter((id) => !boxed.has(id)),
     };
     const forge = createForgeFetch({ git, copiesDir, storePath: statePath("coordinator-forge.json"), allowLocalRemotes: testOverrides.allowLocalRemotes });
@@ -190,6 +200,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         dbPath: statePath("coordinator.sqlite"),
         logDir: statePath("coordinator-logs"),
         tmpDir: statePath("coordinator-tmp"),
+        filesDir: statePath("coordinator-files"),
         // a kept machine may run an older release of this box
         accept: { min: "0.0.0", max: version },
         desired: { build: version, sha256: "0".repeat(64), url },
@@ -203,6 +214,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       },
       handlers,
       fetchForge: forge,
+      boxSession,
     });
     link = startNow();
     before?.close().catch((e) => log(`[workers] the earlier coordinator did not close: ${e?.message ?? e}`));
@@ -324,6 +336,9 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     },
   };
 
+  /** Is this the coordinator's own call of the server's API, for a machine? */
+  const fromMachine = (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req);
+
   return {
     /** The engine's `deps.remote`: nothing while workers are off and nothing was started. Read at every use. */
     remote: () => (withMachines || wantedAtBoot || enabled() ? remote : undefined),
@@ -348,7 +363,11 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       return true;
     },
     /** The coordinator's own calls of the server's API for a machine's tools: its token, the allowlisted routes, this machine only. */
-    authorizes: (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req),
+    authorizes: fromMachine,
+    /** The uploaded copy a machine's tool call names, to be read in place of the path in the call. Only on the coordinator's own call. */
+    fileOf: (req) => (req.headers[FILE_HEADER] && fromMachine(req) ? decodeURIComponent(req.headers[FILE_HEADER]) : undefined),
+    /** The sessions whose hosted pages a machine's call covers; undefined for the box's own calls, which cover all. */
+    pageOwners: (req) => (fromMachine(req) ? new Set(String(req.headers[SESSIONS_HEADER] ?? "").split(",").filter(Boolean)) : undefined),
     /** Of these running sessions, the ones that run on this box. */
     localSessions: (ids) => (host ? ids.filter((id) => !host.owns(id)) : ids),
     /** Of these live task ids (a Set, taken from), the ones that run on this box. */

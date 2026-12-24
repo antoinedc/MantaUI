@@ -35,6 +35,7 @@ import { join, basename, resolve, extname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { pushArtifact as defaultPushArtifact } from "./outbox.mjs";
 import { MIME_BY_EXT } from "../shared/mediaMime.mjs";
+import { sweepTimer } from "./startPoller.mjs";
 
 export { MIME_BY_EXT };
 
@@ -330,22 +331,29 @@ export async function showMedia(
   if (typeof path !== "string" || !path.trim()) {
     return { ok: false, error: 'path is required — pass a local path to an existing file.' };
   }
-  const resolved = resolvePathWithinHome(path, deps.home ?? homedir());
+  const resolved = deps.readFrom ?? resolvePathWithinHome(path, deps.home ?? homedir());
   if (!resolved) {
     return { ok: false, error: "path must be inside the user's home directory." };
   }
+  // a file of a task's machine: its uploaded copy goes into the mailbox, which the transcript can read for as long as any media
+  let shown = resolved;
+  if (deps.readFrom) {
+    const pushed = await (deps.pushArtifact || defaultPushArtifact)(deps.readFrom, sessionID, { messageID, media: true });
+    if (!pushed?.ok) return { ok: false, error: pushed?.error ?? "Failed to write into the artifact mailbox." };
+    shown = pushed.row.path;
+  }
   let buf;
   try {
-    buf = await readForMeasure(resolved, deps);
+    buf = await readForMeasure(shown, deps);
   } catch (err) {
     return { ok: false, error: srcReadError(path, err) };
   }
   if (handle && pending) pending.delete(handle);
   const dim = readImageSize(buf);
-  const mime = guessMime(resolved);
+  const mime = guessMime(shown);
   const payload = {
     action: "show",
-    path: resolved,
+    path: shown,
     handle: handle ?? null,
     title: typeof title === "string" && title ? title : null,
     sessionID,
@@ -379,7 +387,6 @@ export function createMediaSweep({
   intervalMs = MEDIA_SWEEP_MS,
   now = Date.now,
 } = {}) {
-  let timer = null;
   let running = false;
   const sweep = () => {
     if (running) return;
@@ -400,18 +407,7 @@ export function createMediaSweep({
       running = false;
     }
   };
-  return {
-    start() {
-      void sweep();
-      timer = setInterval(() => void sweep(), intervalMs);
-      if (timer.unref) timer.unref();
-    },
-    stop() {
-      if (timer) clearInterval(timer);
-      timer = null;
-    },
-    sweep,
-  };
+  return sweepTimer(sweep, intervalMs);
 }
 
 // Dispatch an /api/media request on its `action` (`save` | `begin` | `show`),
@@ -421,7 +417,7 @@ export function createMediaSweep({
 export async function dispatch(action, body = {}, deps = {}) {
   switch (action) {
     case "save":
-      return saveMedia(body, deps);
+      return saveMedia(deps.readFrom ? { ...body, sourcePath: deps.readFrom } : body, deps);
     case "begin":
       return beginMedia(body, deps);
     case "show":

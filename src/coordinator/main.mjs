@@ -15,6 +15,8 @@ import { createBundles } from "./workers/bundles.mjs";
 import { createToolHost } from "./workers/tools.mjs";
 import { createRemoteHost } from "./sessions/remoteHost.mjs";
 import { createLinkServer, forFolder } from "./link/serve.mjs";
+import { FILE_HEADER, SESSIONS_HEADER } from "./link/common.mjs";
+import { createRunFiles } from "./workers/files.mjs";
 
 const log = (level, msg) => process.stderr.write(`${level} ${msg}\n`);
 const die = (e) => {
@@ -23,16 +25,18 @@ const die = (e) => {
 };
 
 export async function run(config) {
-  const { secret, api, toolToken, dbPath, logDir, tmpDir, accept, desired, kinds = ["freestyle-task", "local"], limits } = config;
+  const { secret, api, toolToken, dbPath, logDir, tmpDir, filesDir, accept, desired, kinds = ["freestyle-task", "local"], limits } = config;
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};
   const link = createLinkServer({ secret, store, core: () => core, gateway: () => gateway, plugin: () => plugin, log });
 
+  const files = createRunFiles(filesDir ? { dir: filesDir } : {});
   const tools = createToolHost({
     store,
-    forward: async ({ method, path, payload, signal }) => {
-      const r = await fetch(`${api}${path}`, { method, signal, headers: { authorization: `Bearer ${toolToken}`, ...(payload ? { "content-type": "application/json" } : {}) }, body: payload && JSON.stringify(payload) });
+    files,
+    forward: async ({ method, path, payload, signal, file, sessions }) => {
+      const r = await fetch(`${api}${path}`, { method, signal, headers: { authorization: `Bearer ${toolToken}`, ...(payload ? { "content-type": "application/json" } : {}), ...(file ? { [FILE_HEADER]: encodeURIComponent(file) } : {}), ...(sessions ? { [SESSIONS_HEADER]: sessions.join(",") } : {}) }, body: payload && JSON.stringify(payload) });
       return { status: r.status, body: await r.json().catch(() => null) };
     },
   });
@@ -85,11 +89,12 @@ export async function run(config) {
   };
   const repoDir = (row) => row.params.workdir?.localPath;
   gateway = createWorkerGateway({
+    files,
     core,
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });
@@ -100,6 +105,7 @@ export async function run(config) {
   core.restore(); // before anything can reach the endpoint
   setInterval(() => (core.tick(), link.usage()), 1000);
   setInterval(() => void gateway.sweepLogs().catch((e) => log("warn", `log sweep: ${e.message}`)), 86_400_000).unref();
+  setInterval(() => void files.sweep().catch((e) => log("warn", `file sweep: ${e.message}`)), 3_600_000).unref();
   await new Promise((resolve) => link.server.listen(0, "127.0.0.1", resolve));
   return link.server.address().port;
 }

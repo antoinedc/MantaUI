@@ -1,7 +1,11 @@
 // The Manta tools a task on a machine may use (decision D5: they run here, for that task only). Deny by default: a route is listed or it
 // is refused. From the request only the listed arguments are taken; who is asking (session, folder) is written in from the run,
 // never read from what the machine sent. A refusal is an ordinary answer with a sentence the model can act on.
-import { bucket } from "./limits.mjs";
+import { stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { outboxRoot } from "../../shared/paths.mjs";
+import { fileArg } from "../../worker/toolFileArgs.mjs";
+import { ATTEMPT_BYTES, bucket } from "./limits.mjs";
 
 const CALL = ["messageID", "callID"]; // the running tool call: the server checks it against the stored conversation
 const SESSION = { identity: ["sessionID"] };
@@ -32,7 +36,12 @@ export const ALLOWED = Object.freeze({
   "/api/research-library/find": research(["query"]),
   "/api/research-library/save": research(["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"]),
   "/api/research/outside-check": post(["tool", "input"]),
-  "/api/artifacts/deliver": post([...CALL, "kind", "title", "body", "url", "for_user"]),
+  "/api/artifacts/deliver": post([...CALL, "kind", "title", "body", "url", "path", "for_user", "changes"]),
+  "/api/outbox/push": post([...CALL, "filePath", "ttlHours", "notify"]),
+  "/api/media": post(["messageID", "action", "data", "sourcePath", "filename", "kind", "width", "height", "aspectRatio", "count", "title", "path", "handle"]),
+  "/api/widgets": post(["messageID", "html", "title", "width", "height", "aspectRatio", "ttlHours"]),
+  "/api/serve-page": [post([...CALL, "subdomain", "filePath", "ttlHours"]), get([], { identity: [] }), { method: "DELETE", args: ["subdomain"], identity: [] }],
+  "/api/plan-render": post(["file"]),
   "/api/agent/publish": post([...CALL, "title", "body"]),
   "/api/agent/fetch": post(CALL),
   "/api/agent/merge": post([...CALL, "number", "commit", "whenChecksPass", "method"]),
@@ -42,6 +51,9 @@ export const ALLOWED = Object.freeze({
   "/api/optimizer/constraints": get([]),
   "/api/optimizer/prices": get([], { identity: [] }),
 });
+
+/** The allowed route for this method and path, or null. */
+export const routeOf = (path, method) => (Object.hasOwn(ALLOWED, path) ? ([ALLOWED[path]].flat().find((r) => r.method === method) ?? null) : null);
 
 /** Questions the add-ons ask on their own that have one answer for a task, so the server isn't asked. */
 const FIXED = Object.freeze({
@@ -53,32 +65,39 @@ const FIXED = Object.freeze({
 });
 
 const REFUSALS = [
-  [/^\/api\/secrets(\/|$)/, "Secrets stay on the box: a task on its own machine can't read them."],
-  [/^\/api\/(outbox|media)(\/|$)/, "Sending files to the user isn't possible from a task's machine yet. Put the result in your final message, or deliver it as text or a report."],
-  [/^\/api\/(serve-page|widgets|plan-render)(\/|$)/, "Pages can't be hosted from a task's machine. Deliver a report instead."],
+  [/^\/api\/secrets(\/|$)/, "Secrets stay on the box: a task on its own machine can't read them. A task that needs one runs on the box."],
   [/^\/api\/delegate(\/|$)/, "A task on its own machine can't start other tasks."],
   [/^\/api\/routines(\/|$)/, "A task on its own machine can't manage routines."],
   [/^\/api\/resource-snapshot$/, "The box's resources are not this machine's: use `free -h` and `df -h` here."],
 ];
 const BOX = "That controls the box, which a task on its own machine can't do.";
 
-const DELIVERABLE = ["text", "report", "link"];
 const answer = (status, body) => ({ status, body });
 const refusal = (sentence, status = 403) => answer(status, { ok: false, error: sentence, message: sentence });
 const refuseRoute = (path) => refusal(REFUSALS.find(([re]) => re.test(path))?.[1] ?? BOX);
+
+/** The routes that write or list hosted pages: the server is told whose pages the call covers. */
+const HOSTS_PAGES = ["/api/serve-page", "/api/plan-render"];
 
 const TOOL_LIMITS = Object.freeze({ perSecond: 5, burst: 30, atOnce: 8, timeoutMs: 55_000, perAttempt: 5000 });
 
 /**
  * `forward({ method, path, payload, signal, runKey }) → { status, body }` runs an allowed call on the server (unit F wires it to the
- * server's own routes). `directoryOf(run)` is the run's folder on the box. → { callTool }, the coordinator core's `host.callTool`.
+ * server's own routes). `directoryOf(run)` is the run's folder on the box. `attemptBytes`: what an attempt may send, the files its calls
+ * use included. → { callTool }, the coordinator core's `host.callTool`.
  */
-export function createToolHost({ store, forward, directoryOf = (run) => run.params.workdir?.localPath ?? "", limits = TOOL_LIMITS, now = Date.now }) {
+export function createToolHost({ store, forward, directoryOf = (run) => run.params.workdir?.localPath ?? "", limits = TOOL_LIMITS, now = Date.now, files, attemptBytes = ATTEMPT_BYTES }) {
   const busy = new Map();
   const usage = (key) => {
     if (!busy.has(key)) busy.set(key, { rate: bucket({ rate: limits.perSecond, burst: limits.burst, now }), open: 0 });
     return busy.get(key);
   };
+
+  /** The sessions of the run's conversations: its own and its subagents'. */
+  function sessionsOf(convId) {
+    const [root] = convId.split("/");
+    return store.convs().filter((c) => c.id === root || c.id.startsWith(`${root}/`)).map((c) => c.sessionId);
+  }
 
   async function callTool({ workerId, runKey, convId, method, path, payload }) {
     const run = runKey ? store.getRun(runKey) : null;
@@ -90,10 +109,10 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
 
     const [pathname, query = ""] = String(path).split(/\?(.*)/s);
     if (method === "GET" && Object.hasOwn(FIXED, pathname)) return answer(200, FIXED[pathname]);
-    const route = Object.hasOwn(ALLOWED, pathname) ? ALLOWED[pathname] : null;
-    if (!route || route.method !== method) return refuseRoute(pathname);
+    const route = routeOf(pathname, method);
+    if (!route) return refuseRoute(pathname);
 
-    const sent = method === "GET" ? Object.fromEntries(new URLSearchParams(query)) : payload;
+    const sent = method !== "POST" ? Object.fromEntries(new URLSearchParams(query)) : payload;
     if (!sent || typeof sent !== "object" || Array.isArray(sent)) return refusal("That call has no usable arguments.", 400);
     const args = {};
     for (const name of route.args) {
@@ -101,23 +120,40 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
       if (CALL.includes(name) && !(typeof sent[name] === "string" && sent[name].length <= 256)) continue;
       args[name] = sent[name];
     }
-    if (pathname === "/api/artifacts/deliver" && (!DELIVERABLE.includes(args.kind) || sent.path !== undefined))
-      return refusal("From a task's machine only text, a report or a link can be delivered; files and pages can't.");
     const own = { sessionID: conv.conv.open.sessionId, directory: directoryOf(run) };
     for (const name of route.identity) args[name] = own[name];
 
+    // (a copy the box itself made for this conversation, as `media_save` answers with, is the box's own to read again)
+    const inOwnOutbox = (p) => typeof p === "string" && isAbsolute(p) && dirname(resolve(p)) === join(outboxRoot(), own.sessionID);
+    let file;
+    const arg = method === "POST" ? fileArg(pathname, args) : null;
+    if (arg && args[arg] !== undefined && args[arg] !== "" && !(sent.mantaFile === undefined && inOwnOutbox(args[arg]))) {
+      if (pathname === "/api/media" && args.action === "save" && args.data) return refusal('Pass exactly one of "data" (base64) or "sourcePath", not both.', 400);
+      file = await files?.take(runKey, sent.mantaFile, args[arg]);
+      if (!file) return refusal(sent.mantaFile === undefined ? `No file at "${args[arg]}".` : "That file didn't arrive from this task's machine; nothing was done. Try again.", 400);
+    }
+
+    // each use of a file may make the server keep a copy of it
+    const used = file ?? (arg && inOwnOutbox(args[arg]) ? args[arg] : null);
+    const size = used ? await stat(used).then((s) => s.size, () => 0) : 0; // gone: the server says so
+
     const u = usage(runKey);
     if (u.open >= limits.atOnce || !u.rate.take(1)) return refusal("Too many tool calls at once from this task; wait a moment.", 429);
+    if (size) {
+      if (store.quota(runKey).bytes + size > attemptBytes) return refusal("With this file the task would send more than a task can; nothing was done.", 429);
+      store.spend(runKey, size);
+      store.flush();
+    }
     u.open += 1;
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), limits.timeoutMs);
     try {
       const call =
-        method === "GET"
-          ? { method, path: `${pathname}?${new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)]))}`, payload: undefined }
-          : { method, path: pathname, payload: args };
+        method === "POST"
+          ? { method, path: pathname, payload: args, ...(file ? { file } : {}) }
+          : { method, path: `${pathname}?${new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)]))}`, payload: undefined };
       const r = await Promise.race([
-        forward({ ...call, signal: stop.signal, runKey }),
+        forward({ ...call, signal: stop.signal, runKey, ...(HOSTS_PAGES.includes(pathname) ? { sessions: sessionsOf(convId) } : {}) }),
         new Promise((resolve) => stop.signal.addEventListener("abort", () => resolve(refusal("Manta didn't answer in time; check whether it took effect before doing it again.", 504)))),
       ]);
       return r;
