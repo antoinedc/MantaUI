@@ -304,6 +304,7 @@ import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
 import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
+import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
@@ -1564,6 +1565,7 @@ let agentLearningSink = null; // set once the agents engine exists (Architect v2
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
 let recoverySink = null; // set once the request store exists: the recovery ledger (src/server/work/recovery), which only records failures
+let refusalsSink = null; // and what each account organisation has refused, or passed (work/recovery/refusals.mjs)
 let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
 const earlyContext = []; // what happened before that (a job that ended, a question stored during start-up): kept in order and applied the moment it exists
 const withQuestionContext = (fn) => { if (questionContext) fn(questionContext); else earlyContext.push(fn); };
@@ -1638,6 +1640,7 @@ const delegateEngine = createDelegateEngine({
     if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
     // after the tracker, which has by now closed or kept the step the task was for; not awaited, so the result isn't held up
     if (recoverySink) void recoverySink.jobEnded(job).catch((e) => console.warn("[recovery] recording an end failed (the sweep tries again):", e?.message ?? e));
+    if (refusalsSink) void refusalsSink.jobEnded(job).catch((e) => console.warn("[refusals] recording an end failed:", e?.message ?? e));
     // a run that left commits while a PR is open for its branch records a link artifact (work modes W6). One forge question, never waited on: the
     // 10-minute catch-up pass finds what this misses.
     if (pullArtifactsSink) void pullArtifactsSink(job).catch((e) => console.warn("[pull-artifacts] couldn't record a PR for a finished task:", e?.message ?? e));
@@ -3625,6 +3628,8 @@ recoverySink = createRecoveryLedger({
   },
 });
 startPoller(() => recoverySink.sweep(), { intervalMs: 60_000, label: "recovery-sweep", immediate: false });
+refusalsSink = createRefusals({ handle: requestsEngine.store.trackerHandle(), loadJobs: () => delegateEngine.loadRecordsStrict(), seats: seatAssigner });
+startPoller(() => refusalsSink.sweep(), { intervalMs: 60_000, label: "refusals-sweep", immediate: false });
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));

@@ -4980,8 +4980,22 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   return tail();
 }
 
+/** The refusal categories Anthropic names (platform.claude.com, "Refusal categories"). */
+const REFUSAL_CATEGORIES = new Set(["cyber", "bio", "cryptanalysis", "frontier_llm", "reasoning_extraction", "general_harms"]);
+
 /**
- * What a failed end was, typed: `{ type, status, provider, model, seatId }`. Never the provider's text. The type and status are the
+ * The category OpenCode put in its refusal sentence, the only place it is: `response (cyber): …` or `… (cyber)` at the end.
+ * Anything else is null (not known): nothing is guessed.
+ */
+export function refusalCategoryOf(message) {
+  const text = String(message ?? "");
+  const found = /\bresponse \(([a-z_ ]+)\):/i.exec(text) ?? /\(([a-z_ ]+)\)\s*\.?\s*$/i.exec(text);
+  const category = found?.[1].trim().toLowerCase().replaceAll(" ", "_");
+  return REFUSAL_CATEGORIES.has(category) ? category : null;
+}
+
+/**
+ * What a failed end was, typed: `{ type, status, provider, model, seatId }`, and a refusal's `category`. Never the provider's text. The type and status are the
  * session's last turn's, and only when that turn itself failed this attempt (a job ended by the box, `endReason`, has none). A read
  * that fails leaves them null (the cause is then not confirmed) and says so.
  */
@@ -5004,6 +5018,7 @@ async function readFailure(job, endReason, deps) {
       if (!endReason && end?.outcome === "failed") {
         const error = end.error ?? step?.error;
         Object.assign(failure, { type: error?.type ?? null, status: error?.status ?? null });
+        if (failure.type === "provider.content-filter") failure.category = refusalCategoryOf(error?.message ?? step?.error?.message);
       }
     }
   } catch (e) {
@@ -7024,7 +7039,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
