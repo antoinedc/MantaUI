@@ -56,3 +56,19 @@ test("a round already started is not started twice: the second Resume finds the 
   await assert.rejects(actions.resume("fail0001"), /newer run|still working|busy/i);
   assert.equal(w.calls.send.length, 1);
 });
+
+// A task the local worker ran (`place.local`) has its session and folder here: it is judged and resumed like any task on this server.
+const localPlace = { place: { on: "machine", local: true, key: "fail0001:1", session: CHILD } };
+
+test("a failed local task whose session moved to another folder is refused, as any task here", async () => {
+  const w = world(localPlace);
+  w.sessions.get(CHILD).directory = "/somewhere/else";
+  await assert.rejects(actionsOf(w).resume("fail0001"), /session now works in another folder/);
+  assert.equal(w.calls.send.length, 0);
+});
+
+test("a local task cut off by a restart is told OpenCode restarted, never that a machine was lost", async () => {
+  const w = world(localPlace);
+  await actionsOf(w).resumeAfterRestart("fail0001", [], null);
+  assert.match(w.calls.send[0].text, /^OpenCode restarted while you were working/);
+});

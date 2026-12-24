@@ -449,3 +449,27 @@ for (const step of ["prepare", "launch", "running", "finish", "delivered"]) {
     assert.equal(state.sessions["ses-job-1"].records.length, 2, "one session, one message");
   });
 }
+
+test("an attached worker beside Manta: its engine is the attached one, and it listens on no port", async (t) => {
+  const { server, root } = await world(t);
+  const home = join(root, "beside", "home");
+  const dir = join(home, ".manta-worker", "default");
+  mkdirSync(dir, { recursive: true });
+  // the port the daemon would listen on is taken, as Manta's own is on its server
+  const taken = createServer();
+  await new Promise((r) => taken.listen(0, "127.0.0.1", r));
+  const made = [];
+  const create = fakeEngine(join(root, "beside-engine.json"));
+  const worker = startWorker({
+    dir, home, loopbackPort: taken.address().port, log: () => {},
+    createEngine: () => assert.fail("an engine of its own"),
+    createAttached: (o) => (made.push(o), create(o)),
+    createRunner: fakeRunner(),
+  });
+  t.after(async () => (await worker.stop(), taken.close()));
+  writeEnroll(dir, server);
+  writeFileSync(join(dir, "enroll.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "enroll.json"), "utf8")), kind: "local" }));
+  await until("the link", () => server.online());
+  assert.equal(made.length, 1);
+  assert.equal(made[0].env.MANTA_SERVER_URL, process.env.MANTA_SERVER_URL);
+});

@@ -79,12 +79,14 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
   const progress = [];
   const fs = memFs();
   const timers = new Set();
+  const retention = new Map(); // "<job>:<attempt>" → what forgets that attempt's record, an hour after its end
   const timer = () => {
     const map = new Map();
     return {
       setTimer(k, ms, fn) {
         clearTimeout(map.get(k));
         const t = setTimeout(fn, ms);
+        if (k.endsWith("/gc")) retention.set(k.split("/")[1].split(":").slice(0, 2).join(":"), fn);
         timers.add(t);
         map.set(k, t);
       },
@@ -216,22 +218,28 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     C.disconnected(conn);
   }
 
-  function submit(jobId, text, { limits = {}, setup, attachments, ruleset = [{ action: "*", resource: "*", effect: "allow" }] } = {}) {
+  function submit(jobId, text, { attempt = 1, limits = {}, setup, attachments, workdir, ruleset = [{ action: "*", resource: "*", effect: "allow" }] } = {}) {
     C.submit({
       jobId,
-      attempt: 1,
+      attempt,
       params: {
         kind: "job",
         convId: `conv-${jobId}`,
         projectId: "p",
-        workdir: { source: "bundle", branch: `task/${jobId}`, baseSha: repos.baseSha, ...(setup ? { setup } : {}) },
-        session: { id: `ses_${jobId.padEnd(26, "0")}`, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, ruleset, title: jobId, prompt: { messageId: `msg_first_${jobId}`, text, ...(attachments ? { attachments } : {}) } },
+        workdir: workdir ?? { source: "bundle", branch: `task/${jobId}`, baseSha: repos.baseSha, ...(setup ? { setup } : {}) },
+        session: { id: `ses_${jobId.padEnd(26, "0")}`, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, ruleset, title: jobId, prompt: { messageId: `msg_first_${jobId}${attempt > 1 ? `_${attempt}` : ""}`, text, ...(attachments ? { attachments } : {}) } },
         limits: { ceilingMs: 4 * 3_600_000, stallMs: 900_000, ...limits },
         credMode: "local",
       },
     });
     daemon.core.claim();
   }
+  /** The hour a finished attempt's record is kept has passed. false: the record is not waiting for that yet. */
+  const forget = (jobId, attempt = 1) => {
+    const run = retention.get(`${jobId}:${attempt}`);
+    run?.();
+    return Boolean(run);
+  };
 
   async function until(test, ms = 60_000, what = "the condition") {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
@@ -259,6 +267,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     silence: (on) => (silent = on),
     redial,
     submit,
+    forget,
     until,
     result: (jobId, ms) => until(() => results.get(jobId), ms, `the result of ${jobId}`),
     jobState: (jobId) => Object.values(daemon.core.jobs()).find((j) => j.jobId === jobId)?.status,

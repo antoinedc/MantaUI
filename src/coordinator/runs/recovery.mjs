@@ -3,6 +3,7 @@
 import { condenseTranscript } from "../../server/handoff/condense.mjs";
 import { parseWorktrees } from "../../server/local.mjs";
 import { canonicalPath } from "../../server/worktreeLock.mjs";
+import { offBox } from "../../shared/jobPlace.mjs";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 
 const SUMMARY_TOKENS = 12_000;
@@ -36,7 +37,7 @@ export function leftOnlyThere({ git, endCode }) {
  */
 export function allBackFromMachine(jobs, job) {
   for (let at = jobs.find((j) => j.id === job.continues); at; at = jobs.find((j) => j.id === at.continues)) {
-    if (at.place?.on !== "machine") return true;
+    if (!offBox(at)) return true;
     if (at.place.onlyThere !== undefined) return !at.place.onlyThere;
   }
   return false;

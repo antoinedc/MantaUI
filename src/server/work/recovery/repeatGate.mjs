@@ -1,6 +1,7 @@
 // The gate every AUTOMATIC repeat of a failed task asks first (failed-tasks design §5). `how`: "resume" (the same session goes on) or
 // "retry" (a fresh one). "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
 // Verdicts live in memory: after a restart of the box the check is made again, and nothing is repeated meanwhile.
+import { offBox } from "../../../shared/jobPlace.mjs";
 import { callsInDoubt, canActOutside, CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 
 const SUBAGENT_DEPTH = 3;
@@ -57,7 +58,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     if (!canActOutside(calls)) return settle("yes");
     entry.running = true;
     // (a run on a machine left its files there: a folder of this box would answer for another run's)
-    const folder = job.place?.on === "machine" ? null : ([job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null);
+    const folder = offBox(job) ? null : ([job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null);
     void check({ calls, folder }).then(
       (answer) => settle(verdictOf(answer, how), answer),
       (e) => settle("ask", { effect: "unknown", why: String(e?.message ?? e) }),

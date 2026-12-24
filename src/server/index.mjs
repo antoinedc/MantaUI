@@ -1577,6 +1577,9 @@ const delegateEngine = createDelegateEngine({
   get remote() {
     return workers.remote();
   },
+  get local() {
+    return workers.local();
+  },
   // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
   autoResume: async (job, { cut, sent }) => (await handedActionsLater).resumeAfterRestart(job.id, cut, sent),
   // nothing that may have gone out is repeated (work/recovery)

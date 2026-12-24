@@ -1,5 +1,6 @@
 // Test support, not API: a scripted stand-in for unit B's engine and runner. The engine is a file (it "survives" a daemon that dies);
 // the runner performs each step of a task for real against the daemon's git, and its "agent" commits one file.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { jobKey, splitRecord } from "../shared/workerProtocol/index.mjs";
@@ -120,4 +121,15 @@ export function fakeRunner({ script = async () => {}, at = () => {}, seen = [], 
       },
     };
   };
+}
+
+/** A folder as a task of the worker beside the server has it: on its own branch with one commit. → `git(...args)` in it */
+export function makeTaskRepo(dir, branch = "task-a") {
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env }).trim();
+  execFileSync("git", ["init", "-q", "-b", branch, dir]);
+  writeFileSync(join(dir, "a"), "a");
+  git("add", "a");
+  git("commit", "-qm", "one");
+  return git;
 }

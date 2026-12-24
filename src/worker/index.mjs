@@ -9,6 +9,11 @@
 //   The runner owns a dead engine: it notices and decides, and calls `startEngine()` where it would call `engine.start()`.
 //   `conversationOf` announces a subagent's session (`core.child`) if it isn't yet, and answers its conversation id, or null.
 //
+// Two facts about where a worker runs, each with its own consequences; a worker of kind `local` has both:
+//   attached   its engine already runs and is somebody else's (`createAttached`): never started or stopped, no pack written into its home.
+//   colocated  it is on the same server as Manta: the task's code is the folder already there (folderGit.mjs), no loopback listener (the
+//              port is Manta's and the add-ons talk to it), and once refused it exits, for Manta to start again.
+//
 // Profile folder `~/.manta-worker/<profile>/` (0700): enroll.json (dropped by the provider), credential.json (0600, the only place
 // the credential is), attachments/, journal-<workerId>/, engine.json, engine.log, state.json (what `status` prints).
 import { createHash } from "node:crypto";
@@ -22,6 +27,7 @@ import { createToolFiles } from "./files.mjs";
 import { createGit, runPath } from "./git.mjs";
 import { createApi, createLink } from "./link.mjs";
 import { createLoopback } from "./loopback.mjs";
+import { createFolderGit } from "./folderGit.mjs";
 import { installPack } from "./pack.mjs";
 
 const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
@@ -56,7 +62,7 @@ async function writeJson(path, value) {
 /**
  * @returns {{ done: Promise<number>, stop(): Promise<number> }} `done`: the daemon's exit code.
  */
-export function startWorker({ dir, createEngine, createRunner, env = process.env, home = homedir(), now = Date.now, log = console.log, loopbackPort = LOOPBACK_PORT, pollMs = TASKS_POLL_MS, random, tickMs }) {
+export function startWorker({ dir, createEngine, createAttached, createRunner, env = process.env, home = homedir(), now = Date.now, log = console.log, loopbackPort = LOOPBACK_PORT, pollMs = TASKS_POLL_MS, random, tickMs }) {
   const say = (level, msg) => log(`${new Date(now()).toISOString()} ${level} ${msg}`);
   const file = (name) => join(dir, name);
   const stopping = new AbortController();
@@ -158,6 +164,8 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
     }
     const ulid = () => ids();
     state.worker = { id: workerId, kind: cred.kind };
+    const attached = cred.kind === "local"; // its engine already runs
+    const colocated = cred.kind === "local"; // on the same server as Manta
 
     const journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
     await journal.load();
@@ -169,7 +177,7 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
     const checkpoints = (kind) => Object.entries(journal.state()).filter(([k]) => k.startsWith(`${kind}:`)).map(([k, v]) => [k.slice(kind.length + 1), v]);
     const api = createApi({ url: () => cred.url, credential: () => cred.credential });
     const repo = env.MANTA_WORKER_CLONE ?? join(home, "manta-work", "repo");
-    const git = createGit({ repo, api, tmp: file("tmp"), log: say });
+    const git = colocated ? createFolderGit() : createGit({ repo, api, tmp: file("tmp"), log: say });
     const { fetchAttachment, sendLog } = createAttachments({ api, dir: file("attachments") });
 
     const toolFiles = createToolFiles({ api, folder: repo });
@@ -180,7 +188,7 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
       return key ? { jobId: key.split(":").slice(0, -2).join(":"), attempt: Number(key.split(":").at(-2)) } : null;
     };
 
-    loopback = createLoopback({
+    const toolServer = () => createLoopback({
       prepareFile: (convId, pathname, payload) => toolFiles.prepare(runOf(convId), pathname, payload),
       core: { toolCall: (call) => core.toolCall(call) },
       ready: isReady,
@@ -201,14 +209,21 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
         return git.fetchCopy({ ...run, branch });
       },
     });
-    const address = await loopback.listen(loopbackPort);
-    if (stopping.signal.aborted) return loopback.close();
-
-    const engineEnv = { ...env, HOME: home, MANTA_SERVER_URL: address };
-    delete engineEnv.MANTA_BOX_TOKEN;
-    // the daemon's own settings: a task that starts a daemon (this repository's tests do) must not get this machine's clone
-    for (const name of Object.keys(engineEnv)) if (name.startsWith("MANTA_WORKER_")) delete engineEnv[name];
-    engine = createEngine({ binary: env.MANTA_OPENCODE_BIN || "opencode", env: engineEnv, cwd: home, logFile: file("engine.log") });
+    let address = null;
+    if (!colocated) {
+      loopback = toolServer();
+      address = await loopback.listen(loopbackPort);
+      if (stopping.signal.aborted) return loopback.close();
+    }
+    // (an engine that already runs has its own environment)
+    if (attached) engine = createAttached({ env: { ...env, HOME: home }, log: (m) => say("warn", m) });
+    else {
+      const engineEnv = { ...env, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
+      delete engineEnv.MANTA_BOX_TOKEN;
+      // the daemon's own settings: a task that starts a daemon (this repository's tests do) must not get this machine's clone
+      for (const name of Object.keys(engineEnv)) if (name.startsWith("MANTA_WORKER_")) delete engineEnv[name];
+      engine = createEngine({ binary: env.MANTA_OPENCODE_BIN || "opencode", env: engineEnv, cwd: home, logFile: file("engine.log") });
+    }
 
     async function launchEngine() {
       note("engine", "starting");
@@ -234,7 +249,8 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
     if (stopping.signal.aborted) return;
 
     async function perform(action) {
-      if (action.step === "prepare" && action.params?.pack?.length) {
+      // (never into the home of an engine that isn't this daemon's)
+      if (!attached && action.step === "prepare" && action.params?.pack?.length) {
         try {
           await installPack({
             files: action.params.pack,
@@ -316,6 +332,8 @@ export function startWorker({ dir, createEngine, createRunner, env = process.env
       say("warn", `the server refused this worker (${reason})`);
       link = null;
       if (reason !== "version") await unlink(file("credential.json")).catch((e) => e.code === "ENOENT" || Promise.reject(e));
+      // Manta, on this server, starts it again when it wants one
+      if (colocated) return void stop(1);
       const next = await enrol();
       if (!next) return;
       // another worker's journal is its own: start over, as that worker (the service manager restarts the daemon)
@@ -376,9 +394,9 @@ export async function main(argv) {
     console.error("usage: manta worker <run|status>");
     return 2;
   }
-  const [{ createEngine }, { createRunner }] = await Promise.all([import("./engine.mjs"), import("./runner.mjs")]);
+  const [{ createEngine }, { createAttachedEngine }, { createRunner }] = await Promise.all([import("./engine.mjs"), import("./attached.mjs"), import("./runner.mjs")]);
   const port = Number(process.env.MANTA_WORKER_LOOPBACK_PORT) || LOOPBACK_PORT;
-  const worker = startWorker({ dir: profileDir(), createEngine, createRunner, loopbackPort: port });
+  const worker = startWorker({ dir: profileDir(), createEngine, createAttached: createAttachedEngine, createRunner, loopbackPort: port });
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => void worker.stop());
   const code = await worker.done;
   setTimeout(() => process.exit(code), 2000).unref(); // whatever still holds the loop must not hold the service

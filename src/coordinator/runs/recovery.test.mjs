@@ -19,6 +19,10 @@ test("work left on a machine keeps the task there, also past a round that never 
   assert.equal(allBackFromMachine([], round("c", "gone", {})), false, "nothing says, so nothing is assumed");
 });
 
+test("a round the local worker ran was made here: everything is on the box's branch", () => {
+  assert.equal(allBackFromMachine([round("a", undefined, { local: true })], round("b", "a", {})), true);
+});
+
 test("a box worktree on another branch, or with a command still running, stays on the box", async () => {
   const job = { id: "j", isolation: "worktree", worktree: "/wt", branch: "b", parentDirectory: "/repo" };
   const ask = ({ head = "refs/heads/b", running = null } = {}) =>

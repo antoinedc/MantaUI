@@ -240,3 +240,14 @@ test("a run on a machine is judged on its calls alone: a folder of this box says
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test("a run the local worker did was here: its folder is read like any run's on this server", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "gate-"));
+  try {
+    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder, job: { place: { on: "machine", local: true, key: "job_1:1" } } });
+    assert.equal(await w.verdict(), "ask");
+    assert.equal(w.asked[0].directory, folder);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
