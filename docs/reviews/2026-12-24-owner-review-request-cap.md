@@ -7,8 +7,8 @@ CORPUS: gate.mjs re-run on a fresh copy of the live store + two replays it lacke
 UNVERIFIED: the real model's answers on the backlog (no model was called)
 ```
 
-The fix does what the brief asked, and the brief's gate was too kind: its scripted model never fails. The live model fails the first try on 43% of messages
-(249 of 578 settled messages needed a retry or were given up). The catch-up over the 8 long chats happens once and its answers are never asked again, so what it gets wrong stays wrong.
+The fix does what the brief asked, and the brief's gate was too kind: its scripted model never fails. The live model fails the first try on 42% of messages
+(370 of 881 settled messages needed a retry or were given up; the replays used 43%). The catch-up over the 8 long chats happens once and its answers are never asked again, so what it gets wrong stays wrong.
 That gap is in my brief, not in @dev's work.
 
 ## Required changes
