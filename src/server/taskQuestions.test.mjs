@@ -1884,3 +1884,196 @@ test("re-home: a card moved to a chat still lapses after 7 days", async () => {
   assert.deepEqual((await r.stored()).map((q) => [q.state, q.error]), [["lapsed", "It was left unanswered for 7 days"]]);
   await r.cleanup();
 });
+
+// ---------------------------------------------------------------------------
+// withdraw and restore (an agent takes down a card that stopped mattering)
+// ---------------------------------------------------------------------------
+
+async function twoChatCards(r) {
+  const a = await r.tq.captureSession(CHATFORM(), chatCtx());
+  const b = await r.tq.captureSession(FORMN(2, { sessionID: CHAT }), chatCtx());
+  return [a.id, b.id];
+}
+
+test("withdraw: the chat takes down both its cards — they leave the list, no answer is recorded and nothing is sent", async () => {
+  const r = await rig({ jobs: [] });
+  const ids = await twoChatCards(r);
+  for (const id of ids) assert.equal((await r.tq.takeDown(CHAT, id, { reason: "answered_in_chat", note: "approved" })).ok, true);
+  assert.deepEqual(await r.tq.listOpen(), []);
+  for (const q of await r.stored()) {
+    assert.equal(q.state, "lapsed");
+    assert.equal(q.answer, null);
+    assert.deepEqual(q.withdrawn, { by: CHAT, reason: "answered_in_chat", note: "approved", at: T0 });
+  }
+  assert.deepEqual(r.sess.sent, []);
+  assert.deepEqual(r.calls.deliver, []);
+  await r.cleanup();
+});
+
+test("withdraw: the successor of a handed-off chat withdraws its predecessor's card", async () => {
+  const r = await rig({ jobs: [] });
+  const [id] = await twoChatCards(r);
+  r.sess.liveEnd.set(CHAT, "ses_next");
+  assert.equal((await r.tq.takeDown("ses_next", id, { reason: "done" })).ok, true);
+  await r.cleanup();
+});
+
+test("withdraw: another conversation, a card the box put up, an answer on its way and an unknown id are all refused, and nothing changes", async () => {
+  const r = await rig({ jobs: [] });
+  const [id, other] = await twoChatCards(r);
+  const merge = await r.tq.raise({ sessionID: CHAT, question: "Merge it?", options: [{ label: "Yes", description: "" }], box: { kind: "merge", pr: 1 } });
+  r.sess.failSend = null;
+  const gate = Promise.withResolvers();
+  r.sess.busy.add(CHAT);
+  r.tq.answer(other, [["a"]]).then(() => gate.resolve());
+  await gate.promise;
+  const stranger = await r.tq.takeDown("ses_elsewhere", id, { reason: "done" });
+  assert.equal(stranger.ok, false);
+  assert.match(stranger.error, /isn't from this conversation/);
+  const box = await r.tq.takeDown(CHAT, merge.id, { reason: "done" });
+  assert.equal(box.ok, false);
+  assert.match(box.error, /only the user can/);
+  const none = await r.tq.takeDown(CHAT, "sq_none", { reason: "done" });
+  assert.equal(none.ok, false);
+  assert.deepEqual((await r.stored()).filter((q) => q.id !== other).map((q) => q.state), ["open", "open"]);
+  await r.tq.idle();
+  await r.cleanup();
+});
+
+test("withdraw: a card whose answer is being sent is refused", async () => {
+  const r = await rig();
+  const { id, pending, release } = await inFlight(r);
+  const res = await r.tq.takeDown(PARENT, id, { reason: "done" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /answer/i);
+  release();
+  assert.equal((await pending).question.state, "answered");
+  await r.cleanup();
+});
+
+test("withdraw: a reason outside the four is refused", async () => {
+  const r = await rig({ jobs: [] });
+  const [id] = await twoChatCards(r);
+  const res = await r.tq.takeDown(CHAT, id, { reason: "approved" });
+  assert.equal(res.ok, false);
+  assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("restore: the same id comes back, even a week-old card, and is not lapsed by the next sweep", async () => {
+  const r = await rig({ jobs: [] });
+  const [id] = await twoChatCards(r);
+  r.state.now += 6 * DAY;
+  await r.tq.takeDown(CHAT, id, { reason: "plan_changed" });
+  r.state.now += 2 * DAY;
+  const back = await r.tq.putBack(CHAT, id);
+  assert.equal(back.ok, true);
+  await r.tq.sweep();
+  const open = await r.tq.listOpen();
+  assert.equal(open.find((q) => q.id === id)?.state, "open");
+  assert.equal(open.find((q) => q.id === id).withdrawn, undefined);
+  await r.cleanup();
+});
+
+test("restore: refused for another conversation, for a card nobody withdrew, and after 7 days", async () => {
+  const r = await rig({ jobs: [] });
+  const [id, open] = await twoChatCards(r);
+  await r.tq.takeDown(CHAT, id, { reason: "done" });
+  assert.equal((await r.tq.putBack("ses_elsewhere", id)).ok, false);
+  assert.equal((await r.tq.putBack(CHAT, open)).ok, false);
+  r.state.now += 7 * DAY + MIN;
+  assert.equal((await r.tq.putBack(CHAT, id)).ok, false);
+  await r.cleanup();
+});
+
+test("a late answer from a screen that still shows a withdrawn card is delivered", async () => {
+  const r = await rig({ jobs: [] });
+  const [id] = await twoChatCards(r);
+  await r.tq.takeDown(CHAT, id, { reason: "done" });
+  const res = await r.answered(id, [["Add to @conversion-cro"]]);
+  assert.equal(res.ok, true);
+  assert.equal(res.question.state, "answered");
+  assert.equal(r.sess.sent.length, 1);
+  assert.match(r.sess.sent[0].text, /Add to @conversion-cro/);
+  await r.cleanup();
+});
+
+test("a card lapsed for another reason still refuses an answer", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored({ state: "lapsed", lapsedAt: T0, error: "Its conversation no longer exists" })]);
+  assert.equal((await r.tq.answer("tq_0123456789abcdef", [["Add"]])).ok, false);
+  await r.cleanup();
+});
+
+test("a dismissal from a screen that still shows a withdrawn card sticks: it can't be restored", async () => {
+  const r = await rig({ jobs: [] });
+  const [id] = await twoChatCards(r);
+  await r.tq.takeDown(CHAT, id, { reason: "done" });
+  assert.equal((await r.tq.dismiss(id)).ok, true);
+  assert.equal((await r.tq.putBack(CHAT, id)).ok, false);
+  assert.equal((await r.stored())[0].withdrawn, undefined, "it is the user's dismissal now, not a withdrawal");
+  await r.cleanup();
+});
+
+test("two answers racing a withdraw end in exactly one outcome", async () => {
+  for (const order of ["withdraw-first", "answer-first"]) {
+    const r = await rig({ jobs: [] });
+    const [id] = await twoChatCards(r);
+    const answer = () => r.answered(id, [["Add to @conversion-cro"]]);
+    const down = () => r.tq.takeDown(CHAT, id, { reason: "done" });
+    const out = await Promise.all(order === "withdraw-first" ? [down(), answer(), answer()] : [answer(), down(), answer()]);
+    await r.tq.idle();
+    const [q] = await r.stored();
+    assert.equal(q.state, "answered", order);
+    assert.equal(q.withdrawn, undefined, order);
+    assert.equal(r.sess.sent.length, 1, order);
+    assert.deepEqual(out.filter((_, i) => i !== (order === "withdraw-first" ? 0 : 1)).map((x) => x.ok), [true, true], order);
+    await r.cleanup();
+  }
+});
+
+test("a task's card withdrawn by its chat: the running task is steered once that no answer is coming and it is not approval", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const res = await r.tq.takeDown(PARENT, id, { reason: "plan_changed", note: "we dropped the idea" });
+  assert.equal(res.ok, true);
+  assert.equal(r.calls.deliver.length, 1);
+  assert.equal(r.calls.deliver[0].steerOnly, true);
+  assert.match(r.calls.deliver[0].text, /no answer is coming/i);
+  assert.match(r.calls.deliver[0].text, /not (an )?approval/i);
+  await r.cleanup();
+});
+
+test("a task withdrawing its own card steers nobody; a failed steer is said", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  assert.equal((await r.tq.takeDown(CHILD, id, { reason: "done" })).ok, true);
+  assert.equal(r.calls.deliver.length, 0);
+  await r.tq.putBack(PARENT, id);
+  r.out.deliverResult = { error: "the task is paused" };
+  const res = await r.tq.takeDown(PARENT, id, { reason: "done" });
+  assert.equal(res.ok, true);
+  assert.match(res.warning, /paused/);
+  await r.cleanup();
+});
+
+test("a withdrawn task card is not an open question, but says the user never answered it (held proposals wait for the user)", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  assert.equal(r.tq.hasWithdrawn("job1"), false);
+  await r.tq.takeDown(PARENT, id, { reason: "done" });
+  assert.equal(r.tq.hasOpen("job1"), false);
+  assert.equal(r.tq.hasWithdrawn("job1"), true);
+  assert.equal((await r.tq.settle(id, { option: "x", kind: "edit_code", level: "auto", why: "" })).ok, false);
+  await r.cleanup();
+});
+
+test("a card withdrawn while its form's reply is still owed still gets that reply after a restart", async () => {
+  const r = await rig({ jobs: [] });
+  await r.write([stored({ id: "sq_owed", rootJobId: "", jobId: "", owner: { kind: "chat" }, sessionID: CHAT, childSessionID: CHAT, parentSessionID: CHAT, pendingReply: true })]);
+  await r.tq.takeDown(CHAT, "sq_owed", { reason: "done" });
+  r.state.now += 5 * MIN;
+  await r.tq.sweep();
+  assert.equal(r.calls.reply.length, 1);
+  await r.cleanup();
+});
