@@ -48,9 +48,9 @@ const isRefused = (e: any): boolean =>
 
 /**
  * `fetch` to manta-server that waits out its restart. Only a refused connection is tried again: nothing was sent, so nothing
- * can happen twice. Any other failure is thrown at once.
+ * can happen twice. Any other failure is thrown at once. MANTA_SERVER_WAIT_MS replaces the wait (the test sandbox sets 0).
  */
-export async function reach(url: string, init: RequestInit = {}, waitMs = RESTART_WAIT_MS, everyMs = RETRY_EVERY_MS): Promise<Response> {
+export async function reach(url: string, init: RequestInit = {}, waitMs = Number(process.env.MANTA_SERVER_WAIT_MS ?? RESTART_WAIT_MS), everyMs = RETRY_EVERY_MS): Promise<Response> {
   const until = Date.now() + waitMs;
   for (;;) {
     try {
