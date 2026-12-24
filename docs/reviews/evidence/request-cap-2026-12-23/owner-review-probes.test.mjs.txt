@@ -1,0 +1,20 @@
+import { test } from "node:test"; import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
+import { createRequestStore } from "./store.mjs"; import { createRequestsEngine } from "./engine.mjs";
+const SID="lead"; const span=(x)=>({start:0,end:x.length,quote:x});
+const I=(k,p,o={})=>({v:1,intents:[{kind:k,title:k==="new"||k==="revise"?p.source.text.slice(0,100):null,reason:"r",requestId:null,resolvesIntakeId:null,span:span(p.source.text),...o}]});
+const nothing=(p)=>p.source.userMessageId?{v:1,intents:[]}:{v:1,answers:[],unassignedReceiptIds:[]};
+function world(t,reply=nothing,projects=[]){const dir=mkdtempSync(join(tmpdir(),"or-"));const c={now:1000};const store=createRequestStore({path:join(dir,"s.sqlite"),now:()=>c.now++});const packets=[],warnings=[];
+const engine=createRequestsEngine({store,now:()=>c.now++,warn:(...a)=>warnings.push(a.join(" ")),classifySession:async()=>"led",listProjects:async()=>projects,oc:{listMessagesSince:async()=>({messages:[],records:[],hasMore:false}),getMessage:async()=>null},resolveWriter:async()=>({providerID:"f",modelID:"m"}),generate:async({instruction})=>{const p=JSON.parse(instruction.slice(instruction.indexOf("\nPACKET=")+8));packets.push(p);return JSON.stringify(reply(p,packets));}});
+t.after(async()=>{await engine.idle();engine.stop();store.close();rmSync(dir,{recursive:true,force:true});});
+store.enroll({sessionId:SID,projectSlug:"pilot-0123456789",enabled:true,sinceAt:0});
+const say=(id,text,at)=>{store.reserveHuman({sessionId:SID,messageId:id,text,createdAt:at});store.delivered({sessionId:SID,messageId:id,origin:"user"});};
+const cls=(id,text,at,k)=>{say(id,text,at);return store.classify({sessionId:SID,messageId:id,intents:[{kind:k,...(k==="new"?{title:text.slice(0,100)}:{}),span:span(text)}]})[0];};
+return{c,store,engine,packets,warnings,say,cls,event:async()=>{await engine.observeRaw({type:"session.step.ended",data:{sessionID:SID}});await engine.idle();}};}
+test("O1 a retried older message must not replace the text a newer message gave the request",async(t)=>{let failed=false;
+ const w=world(t,(p)=>{if(!p.source.userMessageId)return nothing(p);if(p.source.userMessageId==="m1"&&!failed){failed=true;throw new Error("timeout");}return I("revise",p,{requestId:p.candidates[0].request.requestId});});
+ w.cls("m0","Table",10,"new");w.say("m1","Older wording",20);w.say("m2","Newer wording",30);await w.event();w.c.now+=10_000;await w.event();
+ const o=w.store.attributionList(SID);const rows=o.rows??o.asOf(1e15);assert.equal(rows[0].objective,"Newer wording");});
+test("O2 one large open clarification leaves room for requests",async(t)=>{const w=world(t);w.cls("u","u".repeat(58_000),5,"uncertain");for(let i=0;i<5;i++)w.cls(`m${i}`,`Request ${i} ${"r".repeat(1500)}`,10+i,"new");w.say("n","Change request 4",100);await w.event();const p=w.packets.find(p=>p.source.userMessageId==="n");console.log("O2",p?.candidates.length,p?.pendingClarifications.length);assert.ok(p.candidates.length>0);});
+test("O3 long message + 50 projects + reply is read",async(t)=>{for(const n of [33_698,45_000,50_000,55_000,60_000]){const w=world(t,nothing,Array.from({length:50},(_,i)=>({slug:`project-${i}-0123456789`,name:"n".repeat(80),brief:"b".repeat(160)})));w.say("n","x".repeat(n),100);await w.event();console.log("O3",n,w.packets.length?"read":"given up");}});
+test("O4 no hot loop: huge message, failing message and 60 unread",async(t)=>{const w=world(t,(p)=>{if(p.source.text?.startsWith("bad"))throw new Error("x");return nothing(p);});for(let i=0;i<60;i++)w.say(`m${i}`,i%7===0?`bad ${i}`:`ok ${i}`,10+i);const s=performance.now();for(let k=0;k<7;k++){await w.event();w.c.now+=400_000;}console.log("O4",w.packets.length,"calls",Math.round(performance.now()-s),"ms unread",w.store.unclassified(SID).length,w.store.enrollment(SID).tracking);assert.equal(w.store.unclassified(SID).length,0);assert.equal(w.store.enrollment(SID).tracking.state,"current");});
