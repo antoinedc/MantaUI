@@ -509,16 +509,6 @@ export const SETTINGS: SettingEntry[] = [
     platform: "mobile",
     default: null,
   },
-  {
-    id: "launcherFlagsMobile",
-    section: "extensions",
-    label: "CLI launch options",
-    help: "Flags used when a session starts an AI CLI such as Claude Code.",
-    control: "custom",
-    configKey: null,
-    platform: "mobile",
-    default: null,
-  },
 
   // ----- voice (Groq STT) -----
   {
