@@ -77,7 +77,9 @@ const netErr = () => new Error("fetch failed");
 
 // a job's ruleset as it is created now: the catch-all deny first, then the question tool granted under it (a question is captured, never left pending)
 const QUESTION_ALLOW = { permission: "question", pattern: "*", action: "allow" };
-const askable = (rules) => [rules[0], QUESTION_ALLOW, ...rules.slice(1)];
+// a job that may ask may also take its own card down
+const WITHDRAW_ALLOW = { permission: "question_withdraw", pattern: "*", action: "allow" };
+const askable = (rules) => [rules[0], QUESTION_ALLOW, WITHDRAW_ALLOW, ...rules.slice(1)];
 
 function world({ jobs: seed = [], git = true } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
@@ -362,7 +364,7 @@ test("C1 startJob: a non-repository job (no worktree) is NOT moved", async () =>
 
 // ---- agent jobs (agents phase 1): `agent`, `isolation`, `agentName`, `request` ----
 
-const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "question"];
+const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "question", "question_withdraw"];
 
 test("agent job, isolation none: no worktree, no move, the agent reaches create AND send, a read-only ruleset, no commit advice", async () => {
   const w = world();
@@ -2477,7 +2479,7 @@ test("reconstruction leaves a background slash-command job's pending asks alone 
 test("normalizeJobRuleset with allowQuestion (every job, FR-7): under a leading catch-all deny the question tool is granted right below it, once; no question deny remains; a list with no catch-all is left alone", () => {
   const grants = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
   const once = normalizeJobRuleset([...grants, { permission: "question", pattern: "*", action: "deny" }], { allowQuestion: true });
-  assert.deepEqual(once, [grants[0], { permission: "question", pattern: "*", action: "allow" }, grants[1]]);
+  assert.deepEqual(once, [grants[0], QUESTION_ALLOW, WITHDRAW_ALLOW, grants[1]]);
   assert.deepEqual(normalizeJobRuleset(once, { allowQuestion: true }), once, "idempotent");
   assert.deepEqual(normalizeJobRuleset([grants[1]], { allowQuestion: true }), [grants[1]]);
   assert.deepEqual(normalizeJobRuleset(null, { allowQuestion: true }), []);
@@ -2765,7 +2767,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 6 + 2);
+  assert.equal(withResearch.length, caller.length + 7 + 2);
   for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
@@ -3768,7 +3770,7 @@ test("question: buildCompletionText shows the block only for a finished task tha
 // ---------------------------------------------------------------------------
 import { createTaskQuestions } from "./taskQuestions.mjs";
 import { deliverToTask, rootJobOf, addJobMilestone, getJob } from "./delegate.mjs";
-import { waitingLine, PLACEHOLDER_ANSWER, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
+import { waitingLine, placeholderAnswer, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
 
 // a plain job whose child succeeded, settled through the engine
 const finishPlain = async (w, id, at = T0 + 1) => {
@@ -4007,7 +4009,7 @@ test("question (non-blocking): the question is captured and answered with the pl
   assert.ok(!j.askedUser, "askedUser means the user ANSWERED");
   assert.deepEqual(w.calls.abort, [], "no interrupt");
   assert.deepEqual(w.calls.rejected, [], "no rejection: the form was answered");
-  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[placeholderAnswer({ id: (await w.tq.listOpen({}))[0].id })]] }]);
   assert.equal(j.status, "running");
   assert.equal(w.tq.hasOpen(id), true);
   assert.ok(j.jobProgress.milestones.some((m) => /^Asked you: Create @pricing-copy as its own agent\?/.test(m.text)), JSON.stringify(j.jobProgress.milestones));
@@ -4026,7 +4028,7 @@ test("question after a restart: a question still pending in a job's session is s
   const { w, id, child } = await tqTask();
   await restartWithPending(w, [FORM(child)]);
   assert.deepEqual((await w.tq.listOpen()).map((q) => [q.jobId, q.sessionID]), [[id, child]]);
-  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[placeholderAnswer({ id: (await w.tq.listOpen({}))[0].id })]] }]);
   assert.deepEqual(w.calls.rejected, []);
   assert.deepEqual(w.calls.abort, []);
   await closeTq(w);
@@ -4142,7 +4144,7 @@ test("AC-4 question (plain job): a plain background job's question is captured â
   assert.notEqual(j.jobProgress.modelState, "blocked");
   assert.deepEqual(plain.calls.abort, []);
   assert.deepEqual(plain.calls.rejected, []);
-  assert.deepEqual(plain.calls.replied, [{ requestId: "frm_1", sessionId: pc, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(plain.calls.replied, [{ requestId: "frm_1", sessionId: pc, answers: [[placeholderAnswer({ id: (await plain.tq.listOpen({}))[0].id })]] }]);
   assert.equal(plain.tq.hasOpen(pid), true);
   for (const n of [2, 3]) await plain.engine.handleQuestion(FORM(pc, { id: `frm_${n}`, fields: [{ ...FORM(pc).fields[0], description: `Another question ${n}?` }] }));
   assert.equal(plain.calls.abort.length, 0, "three open questions are all captured");
@@ -4182,7 +4184,7 @@ test("AC-7 question (routine run): a routine run's job (#1931) captures its ques
   assert.equal(w.job(id).status, "running");
   assert.equal(w.job(id).decision, undefined);
   assert.deepEqual(w.calls.abort, []);
-  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[placeholderAnswer({ id: (await w.tq.listOpen({}))[0].id })]] }]);
   const [q] = await w.tq.listOpen({});
   assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId], ["job", id, id]);
   w.active.add(child);

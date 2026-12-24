@@ -10,6 +10,7 @@ import { HTTP, createCoordinatorCore, createUlid, draft, encode, stamp } from ".
 import { createSqliteStore } from "../store/sqliteStore.mjs";
 import { createBundles } from "./bundles.mjs";
 import { createEngineLogs } from "./engineLogs.mjs";
+import { createRunFiles } from "./files.mjs";
 import { GATEWAY_LIMITS, createWorkerGateway } from "./gateway.mjs";
 
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -36,12 +37,14 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
   const results = [];
   const calls = [];
   const fatals = [];
+  const boxSessions = new Set();
   const host = {
     pick: () => [],
     onResult: async (r) => void results.push(r),
     callTool: async (c) => (calls.push(c), forward ? forward(c) : { status: 200, body: { ok: true } }),
     repoDir: () => repo,
     fetchForge,
+    boxSession: async (id) => boxSessions.has(id),
     fatal: (e) => fatals.push(e),
   };
   let gateway;
@@ -51,7 +54,8 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
     transmit: (w, f) => gateway.transmit(w, f), close: (w, c, r) => gateway.close(w, c, r),
     setTimer: (k, ms, fn) => (clearTimeout(timers.get(k)), timers.set(k, setTimeout(fn, ms).unref())), clearTimer: (k) => clearTimeout(timers.get(k)),
   });
-  gateway = createWorkerGateway({ core, store, host, log, limits: { ...GATEWAY_LIMITS, ...limits }, bundles: createBundles({ store, repoDir: host.repoDir, fetchForge, tmpRoot: () => join(dir, "tmp"), log, maxBytes: limits.bundleBytes, maxUnpackedBytes: limits.unpackedBytes }), logs: createEngineLogs({ store, dir: () => join(dir, "logs"), maxBytes: logLimit, log }) });
+  const files = createRunFiles({ dir: join(dir, "files"), maxBytes: limits.fileBytes });
+  gateway = createWorkerGateway({ files, core, store, host, log, limits: { ...GATEWAY_LIMITS, ...limits }, bundles: createBundles({ store, repoDir: host.repoDir, fetchForge, tmpRoot: () => join(dir, "tmp"), log, maxBytes: limits.bundleBytes, maxUnpackedBytes: limits.unpackedBytes }), logs: createEngineLogs({ store, dir: () => join(dir, "logs"), maxBytes: logLimit, log }) });
   const server = createServer(async (req, res) => {
     if (!(await gateway.handleHttp(req, res, new URL(req.url, "http://x").pathname))) res.writeHead(418).end();
   });
@@ -143,7 +147,7 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
     return { ...creds, key, worker, branch, params };
   }
 
-  return { dir, repo, baseSha, store, core, gateway, host, port, http, enrol, link, task, logs, results, calls, fatals };
+  return { dir, files, repo, baseSha, store, core, gateway, host, port, http, enrol, link, task, logs, results, calls, fatals, boxSessions };
 }
 
 export async function until(check, ms = 8000) {

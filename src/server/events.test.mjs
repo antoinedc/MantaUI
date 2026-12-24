@@ -283,6 +283,22 @@ test("attachEventsWs: no focus message or no reader means no replay; a reader th
   assert.equal(noStream.sent.length, 0, "a connection that excluded `stream` gets no replay");
 });
 
+test("handleEventsRequest: an event after the response was ended is not written", () => {
+  const bus = createBus();
+  const written = [];
+  const req = new EventEmitter();
+  req.url = "/events";
+  const res = { writeHead() {}, write: (s) => written.push(s), flushHeaders() {}, writableEnded: false };
+  handleEventsRequest(bus, req, res);
+  bus.publish({ kind: "status", payload: 1 });
+  const before = written.length;
+  res.writableEnded = true;
+  bus.publish({ kind: "status", payload: 2 });
+  req.emit("close");
+  assert.equal(before, 2);
+  assert.equal(written.length, before);
+});
+
 test("handleEventsRequest: ?kinds narrows the SSE stream; no param delivers everything", () => {
   const run = (url) => {
     const bus = createBus();

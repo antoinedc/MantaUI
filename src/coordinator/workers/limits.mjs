@@ -1,6 +1,9 @@
 // What keeps a failing or flooding worker from costing the server: token buckets, a count of failed sign-ins per address, and one fair
 // queue for every worker's frames that may only use a fixed share of the main thread.
 
+/** What one attempt may send: frames, uploads, and the files its tool calls use. */
+export const ATTEMPT_BYTES = 1024 * 1048576;
+
 export function bucket({ rate, burst, now = Date.now }) {
   let tokens = burst;
   let at = now();

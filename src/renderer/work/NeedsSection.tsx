@@ -8,9 +8,9 @@ import { nowMs } from "../clock";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { Button } from "../Button";
 import { useBoxCapability } from "../hooks/useBoxCapabilities";
-import { DecisionCard, DoneRow, type Answer } from "./DecisionCard";
+import { DecisionCard, DoneRow, FormCard, type Answer } from "./DecisionCard";
 import { contextRefOf, openDecisionContext } from "./decisionContextStore";
-import { answeredRow, dismissedRow, needCards, settledRow, type Decision, type OtherNeed, type Settled } from "./needsCards";
+import { answeredRow, dismissedRow, needCards, settledRow, stripRecommended, type Decision, type OtherNeed, type Settled } from "./needsCards";
 import { ReadState } from "./ReadState";
 import { NEEDS_CONTEXT_CAPABILITY } from "./workModes";
 
@@ -51,6 +51,11 @@ export function NeedsSection({ needs, projectName, leadName, onOpenNeed }: {
   const { decisions, others } = useMemo(() => needCards(needs.data, nowMs(), leadName), [needs.data, leadName]);
 
   const answer = useCallback(async (d: Decision, a: Answer): Promise<Settled> => {
+    if ("answers" in a) {
+      if (d.source.kind !== "question") throw new Error("This question has one answer");
+      await window.api.agentsQuestionAnswer({ id: d.source.question.id, answers: a.answers });
+      return answeredRow(d, a.answers.flat().map(stripRecommended).join("; "));
+    }
     const shown = "option" in a ? a.option.label : a.text;
     if (d.source.kind === "wait") {
       const w = d.source.wait;
@@ -100,7 +105,9 @@ export function NeedsSection({ needs, projectName, leadName, onOpenNeed }: {
   const items: Array<{ key: string; at: number; node: JSX.Element }> = [];
   for (const d of decisions) {
     const row = dealt.get(d.key);
-    items.push({ key: d.key, at: d.at, node: row ? <DoneRow key={d.key} settled={row.settled} /> : <DecisionCard key={d.key} decision={d} projectName={projectName(d.project)} onAnswer={answer} onDismiss={dismiss} onDone={done} onContext={contextCap && d.contextKey ? showContext : undefined} /> });
+    const shared = { decision: d, projectName: projectName(d.project), onAnswer: answer, onDismiss: dismiss, onDone: done };
+    const card = d.form && d.source.kind === "question" ? <FormCard key={d.key} {...shared} question={d.source.question} /> : <DecisionCard key={d.key} {...shared} onContext={contextCap && d.contextKey ? showContext : undefined} />;
+    items.push({ key: d.key, at: d.at, node: row ? <DoneRow key={d.key} settled={row.settled} /> : card });
   }
   for (const [key, row] of dealt) if (!decisions.some((d) => d.key === key)) items.push({ key, at: row.at, node: <DoneRow key={key} settled={row.settled} /> });
   items.sort((a, b) => a.at - b.at);

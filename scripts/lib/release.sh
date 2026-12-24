@@ -1066,11 +1066,10 @@ reload_launch_agent() {
 #   * systemd unit present: patch text identical -> return 0, write nothing, no
 #     reload; changed -> write, mkdir 0700 the dir, `systemctl --user daemon-reload`
 #   * macOS plist present: --diagnostic-dir already in ProgramArguments -> return 0; else insert
-#     it after the node binary with PlistBuddy, then bootout + bootstrap (launchd
-#     keeps its own copy of the job, `kickstart -k` would restart the STALE one).
-#     That reload IS a restart of the server, so it sets
-#     MANTA_SERVER_RESTARTED_BY_PATCH=1 and restart_server skips its kickstart
-#     (one restart, not two).
+#     it after the node binary with PlistBuddy. No bootout/bootstrap: run from
+#     inside an update, bootout can kill the updater before it loads the service
+#     again (#335). launchd keeps its own copy of the job, so the flag applies
+#     the next time it loads the service (login or reboot).
 #   * neither present (nohup fallback) -> return 0, write nothing
 ensure_server_heap_snapshots() {
   local dir="${1:-$(heap_snapshot_dir)}"
@@ -1121,14 +1120,7 @@ ensure_server_heap_snapshots() {
       warn "ensure_server_heap_snapshots: could not patch $plist"
       return 0
     fi
-    local uid label="com.mantaui.server"
-    uid="$(id -u)"
-    if ! reload_launch_agent "$label" "$plist"; then
-      warn "ensure_server_heap_snapshots: could not reload $label — start it with: launchctl bootstrap gui/$uid $plist"
-      return 0
-    fi
-    MANTA_SERVER_RESTARTED_BY_PATCH=1
-    log "manta-server LaunchAgent now has --diagnostic-dir=$dir (the server arms the out-of-memory heap snapshot at start, when there is room)"
+    log "manta-server LaunchAgent now has --diagnostic-dir=$dir; it applies the next time launchd loads the service (the server then arms the out-of-memory heap snapshot at start, when there is room)"
     return 0
   fi
 
@@ -1296,6 +1288,61 @@ ensure_cli_version_text() {
     return 0
   fi
   printf '%s' "$text" | sed "/^\[Service\]$/a Environment=ANTHROPIC_CLI_VERSION=$version"
+  return 0
+}
+
+# ensure_no_new_privs_text — echo unit text with `NoNewPrivileges=yes` in
+# [Service]. With it, the opencode service blocks direct `sudo` by agents. Agents
+# may still gain root through other services.
+# $1 = full unit file text. Behaviour, exhaustively:
+#   * text already containing any line matching `^NoNewPrivileges=` -> echo
+#     unchanged, byte for byte (an operator's explicit choice wins)
+#   * otherwise -> insert `NoNewPrivileges=yes` right after [Service]
+#   * no [Service] section -> echo unchanged (nothing safe to anchor on)
+ensure_no_new_privs_text() {
+  local text="$1"
+  if grep -q '^NoNewPrivileges=' <<<"$text"; then
+    printf '%s' "$text"
+    return 0
+  fi
+  if ! grep -q '^\[Service\]' <<<"$text"; then
+    printf '%s' "$text"
+    return 0
+  fi
+  printf '%s' "$text" | sed '/^\[Service\]$/a NoNewPrivileges=yes'
+  return 0
+}
+
+# ensure_opencode_no_new_privileges — patch the INSTALLED opencode systemd unit
+# in place (+ daemon-reload) so the NEXT restart runs with NoNewPrivileges=yes.
+# Call it BEFORE restarting opencode, like ensure_opencode_cli_version, and for
+# the same reason: self-update.sh never re-renders units, so a template change
+# alone would reach fresh installs only.
+# Linux/systemd only: launchd has no equivalent, and sudo is not the public-path
+# install there.
+# Never fatal: a failure leaves the pre-existing behaviour, warns, returns 0.
+# $1 = systemd unit path, default ~/.config/systemd/user/opencode-serve.service.
+ensure_opencode_no_new_privileges() {
+  local unit="${1:-$HOME/.config/systemd/user/opencode-serve.service}"
+  local current patched
+  [ -f "$unit" ] || return 0
+  if ! current="$(cat "$unit")"; then
+    warn "ensure_opencode_no_new_privileges: could not read $unit"
+    return 0
+  fi
+  patched="$(ensure_no_new_privs_text "$current")" || return 0
+  if [ "$patched" = "$current" ]; then
+    return 0
+  fi
+  if ! printf '%s' "$patched" > "$unit"; then
+    warn "ensure_opencode_no_new_privileges: could not write $unit"
+    return 0
+  fi
+  if ! systemctl --user daemon-reload; then
+    warn "ensure_opencode_no_new_privileges: daemon-reload failed for $unit"
+    return 0
+  fi
+  log "opencode unit patched with NoNewPrivileges=yes ($unit)"
   return 0
 }
 

@@ -30,8 +30,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { contextProjects, contextSearch, contextAround, CONTEXT_LIMITS } from "./boxReadContext.mjs";
-import { _resetDbHandle, _setSqliteModuleOverride } from "./opencodeDb.mjs";
+import { _resetDbHandle, _setSqliteModuleOverride, getDb } from "./opencodeDb.mjs";
+import { _setOffloadMode, _setWorkerFactory, closeDbWorkers } from "./dbOffload.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb, partId as pid, rawPart } from "./fixtures/opencodeV2DbFixture.mjs";
 
 const hasSqlite = await sqliteAvailable();
@@ -199,6 +201,51 @@ test("listSessions: server-side limit clamp + keyset cursor pagination with zero
     }
     assert.equal(new Set(seen).size, seen.length, "keyset cursor pages must never repeat a session");
     assert.equal(seen.length, 61, "pagination must cover every historical session exactly once");
+  });
+});
+
+test("listSessions: the table is read in the db worker, not on the main-thread handle, with the same answers", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withFixture(seedRows(), async () => {
+    const db = await getDb();
+    const prepare = db.prepare.bind(db);
+    const onMain = [];
+    db.prepare = (sql) => (onMain.push(sql), prepare(sql));
+    const pages = async () => {
+      const first = await contextProjects({ limit: 3, projectId: "prj_a" });
+      const next = await contextProjects({ limit: 3, projectId: "prj_a", cursor: first.nextCursor });
+      return [first, next].map(({ observedAt: _, ...page }) => page);
+    };
+    try {
+      const offloaded = await pages();
+      assert.deepEqual(onMain.filter((sql) => /session_v2/.test(sql)), []);
+      assert.equal(offloaded[0].sessions.length, 3);
+      _setOffloadMode("inline");
+      assert.deepEqual(offloaded, await pages());
+    } finally {
+      _setOffloadMode("worker");
+      await closeDbWorkers();
+    }
+  });
+});
+
+test("listSessions: a worker that can't answer is a source that can't be read", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withFixture(seedRows(), async () => {
+    _setWorkerFactory(() => {
+      const worker = new EventEmitter();
+      worker.postMessage = ({ id }) => queueMicrotask(() => worker.emit("message", { id, ok: false, error: { message: "worker is stuck" } }));
+      worker.terminate = async () => {};
+      return worker;
+    });
+    try {
+      const res = await contextProjects({});
+      assert.deepEqual([res.status, res.sessions], ["source_unavailable", []]);
+      assert.match(res.detail, /worker is stuck/);
+    } finally {
+      await closeDbWorkers();
+      _setWorkerFactory(null);
+    }
   });
 });
 

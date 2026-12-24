@@ -19,7 +19,7 @@ import { readFile, stat, mkdir, rm } from "node:fs/promises";
 import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { uploadRoot, statePath, agentReposRoot } from "../shared/paths.mjs";
 import { WebSocketServer } from "ws";
@@ -36,14 +36,14 @@ import {
   COMPACT_CACHE_TTL_FALLBACK_MS,
 } from "./optimizer/compaction.mjs";
 import { createConstraintStore, createConstraintExtractor } from "./optimizer/constraints.mjs";
-import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
 import { startQuietChildren } from "./quietChildren.mjs";
+import { createHistoryArchive } from "./historyArchive.mjs";
+import { ensureHistoryCommand } from "./historyShim.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
 import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
 import {
   resolvePolicy,
-  validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
 import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesIn } from "./jsonStore.mjs";
@@ -59,7 +59,12 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
+import { isPrivateServerUrl } from "../shared/transport.mjs";
+import { checkKey } from "../coordinator/machines/freestyle.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
+import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
@@ -67,30 +72,8 @@ import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { createCpuProfileRoute } from "./cpuProfileRoute.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
-import { createLogShipper, captureConsole, resolveAxiomConfig } from "../shared/logShip.mjs";
-import { setTelemetrySink, shipCtxEvent } from "./optimizer/telemetry.mjs";
 import { meteredRows } from "./optimizer/metered.mjs";
 
-// BET-187: ship every console.* (and any startup banner / poller log) to
-// Axiom when MANTA_AXIOM_TOKEN is set in env AND AppConfig.shareAnalytics
-// is not explicitly false (BET-217 dropped the user-typed axiomToken field;
-// the gating boolean is the sole opt-out). Without a token or when opted
-// out, resolveAxiomConfig returns null and this block is a silent no-op —
-// the server behaves EXACTLY as before, no fetches to axiom.co, no console
-// noise. Must run BEFORE createBus() / any subsequent `console.log` so the
-// existing `[push]` / `[opencode-pump]` / `[push]` / `[opencode-pump]` /
-// `[auth]` call sites ship transparently.
-{
-  const axiomCfg = resolveAxiomConfig({ env: process.env, config: await local.configGet() });
-  if (axiomCfg) {
-    // The SINGLE log shipper on the box. captureConsole wraps console.* with
-    // it; BET-1347 ALSO hands it to the optimizer's context telemetry as a
-    // reference (setTelemetrySink) — deliberately not a second instance.
-    const shipper = createLogShipper({ ...axiomCfg, source: "server", device: hostname() });
-    captureConsole(shipper);
-    setTelemetrySink(shipper);
-  }
-}
 import { createBus, handleEventsRequest, attachEventsWs, parseKindsParam } from "./events.mjs";
 import { attachPtyWs } from "./ptyWs.mjs";
 import { resolveLauncherForSpawn } from "./launchersConfig.mjs";
@@ -196,6 +179,7 @@ import { createAccountsEvents } from "./accountsEvents.mjs";
 import { createAccountsManager } from "./accountsManager.mjs";
 import { createLimitSignalHandler } from "./seatLimitSignal.mjs";
 import { createSeatAssigner, seatMoveActivityEntry } from "./seatAssignment.mjs";
+import { readSeatStatesFrom } from "./seatTable.mjs";
 import { installShutdownFlush } from "./shutdownFlush.mjs";
 import { createDrain } from "./drain.mjs";
 import { createUsageCalibration } from "./usageCalibration.mjs";
@@ -312,7 +296,7 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
-import { createReadMemos } from "./work/needsMemo.mjs";
+import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
@@ -321,7 +305,7 @@ import { createAgentLearning, createLearningStore, createUserCommitReader } from
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
 import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs";
 import { makeTrackerAsk } from "./tracker/ask.mjs";
-import { cutRules } from "./tracker/settle.mjs";
+import { createProjectRules } from "./projectRules.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
 import { createAbortedQuestionKeeper, createMissedQuestionSweep } from "./chatQuestionRescue.mjs";
@@ -509,6 +493,12 @@ const commandCorrelator = createCommandCorrelator({
   onTag: (t) => streamInterp.emitCommandExecuted(t.sessionId, t),
 });
 oc.setCommandCorrelator(commandCorrelator);
+// The conversation archive (#93): requests about archived conversations. `onDeleted` takes the same path as OpenCode's own event.
+const historyArchive = createHistoryArchive({
+  chainOf: (id) => handoffEngine.chainOf(id),
+  onDeleted: (sessionID) => onOpencodeEvent({ id: `evt_archive_${sessionID}`, type: "session.deleted", created: Date.now(), data: { sessionID } }),
+});
+oc.setHistoryArchive(historyArchive);
 // BET-913 + BET-916 + BET-922: when a client (re)connects mid-state, replay the
 // current edge-only state so frames that only fire on an edge aren't lost —
 // the COMPLETE running picture as one authoritative `runningSet` frame (the
@@ -740,6 +730,7 @@ const handoffEngine = createProductionHandoff({
   configGet: () => local.configGet(),
   publish: (evt) => bus.publish(evt),
   delegate: () => delegateEngine,
+  openQuestions: (sid) => taskQuestions.openFor(sid), // (built further down: a handoff resumed before that says the cards couldn't be read)
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
@@ -846,6 +837,12 @@ const opencodeService = createOpencodeService();
 const boxAuth = await ensureAuth();
 const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
 const bootConfig = await local.configGet();
+// The address a task's machine calls back, "" without one: a private one (Tailscale) can't be reached from there, and on macOS the
+// installer sets up no public one.
+function machineAddress() {
+  const url = publicBaseUrl();
+  return process.platform === "darwin" || isPrivateServerUrl(url) ? "" : url;
+}
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -860,13 +857,14 @@ const workers = await createWorkers({
     const offRefresh = accountsService.onRefreshOutcome(() => listener());
     return () => (off(), offRefresh());
   },
-  publicUrl: () => publicBaseUrl(),
+  publicUrl: machineAddress,
   boxId: () => boxAuth.box_id,
   api: `http://127.0.0.1:${Number(process.env.MANTA_MOBILE_PORT ?? 8787)}`,
   releaseRoot: PROJECT_ROOT,
   onEvent: (raw) => onOpencodeEvent(raw),
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
+  onAccountRefused: (why) => void ownFreestyleKey.refused(why),
 });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
@@ -925,7 +923,7 @@ let routinePagesSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
-// poller reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
+// poller (started further down) reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
 // queue); the opencode pump feeds the engine raw + lifecycle events (observeRaw /
 // observeLifecycle below); `routines:*` rpc channels and /api/routines* serve the UI and the AI.
 const routinesEngine = createRoutinesEngine({
@@ -1009,9 +1007,6 @@ const routinesEngine = createRoutinesEngine({
 });
 // A store written by an older release is brought down to what the retention rules keep today before anything else reads it (never throws).
 compactRoutinesStore(routinesEngine).catch((e) => console.warn("[routines] boot compaction failed:", e?.message ?? e));
-// eslint-disable-next-line no-unused-vars
-const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine);
-
 // Deferred mobile-push deliveries (BET-1044): every 30s, resolve notifications
 // parked by the router (deferMobile) against the live desktop state and deliver
 // the ones whose user has gone away. See push.mjs / startDeferredMobilePoller.
@@ -1146,6 +1141,9 @@ const accountsManager = createAccountsManager({
   accounts: accountsService,
   seatAssigner,
   listSeatSnapshots,
+  // The Settings views read the seat table (memory), not disk + opencode on every click (#76).
+  readSeatStates: readSeatStatesFrom(seatAssigner.seatTable, (provider) => accountsService.seatStates(provider)),
+  refreshSeatStates: () => seatAssigner.refreshSeatTable(),
   kFor: (provider) => usageCalibration.readerFor(provider),
   claudeLogin: {
     start: (configDir, seatId) => startClaudeLogin("anthropic", { configDir, seatId }),
@@ -1600,6 +1598,9 @@ const delegateEngine = createDelegateEngine({
   get remote() {
     return workers.remote();
   },
+  get local() {
+    return workers.local();
+  },
   // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
   autoResume: async (job, { cut, sent }) => (await handedActionsLater).resumeAfterRestart(job.id, cut, sent),
   // nothing that may have gone out is repeated (work/recovery)
@@ -1809,6 +1810,18 @@ const taskQuestions = createTaskQuestions({
     },
     exists: (sid) => oc.sessionExists(handoffEngine.resolveAdmissionTarget(sid).target),
     liveEnd: async (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+    // the tracker's hidden conversation is not a chat: the project's most recent led chat takes its place (both are built further down)
+    standIn: async (sid) => {
+      const project = trackerEngine.projectOfTrackerSession(sid);
+      if (!project) return undefined;
+      return (await agentsEngine.ledChatsByProject([project]))[project] ?? null;
+    },
+  },
+  // a card whose item closed is cleared, or its chat asked about it (the tracker is built further down; a pass before that is retried)
+  itemFacts: (ref) => trackerEngine.itemFacts(ref),
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Questions", metadata: { source: "questions" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
   },
   // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
@@ -1917,6 +1930,9 @@ delegateEngine
   .then(() => delegateEngine.reconcileJobsOnBoot())
   .catch((e) => console.warn("[delegate] boot reconciliation failed:", e?.message ?? e));
 onCommandWindowClosed = (w) => delegateEngine.windowClosed(w);
+// read once at boot, before the first event; a failure is logged there and tried again with the next request
+historyArchive.load().catch(() => {});
+ensureHistoryCommand(join(homedir(), ".local", "bin", "manta")).catch((e) => console.warn("[history-archive] couldn't add `manta history` to the manta command:", e?.message ?? e));
 startQuietChildren({ loadJobs: loadDelegateJobsShared, quiet: (id) => oc.quietChildSession(id) }); // tasks made before OpenCode 2.6.7 must not report twice
 // Boot recovery, in order — each step's failure is logged and the chain goes on:
 //   1. auto-handoff (§5.5): finish or roll back every start a restart interrupted, drain
@@ -2321,7 +2337,7 @@ const optimizerCounterfactual = createCounterfactualStore({
 
 // Optimizer P2.5 (BET-1347): the activity log store — the trust surface that
 // lists every parameter change the optimizer made on its own. Wired so the
-// tuner, the compaction scheduler and the eco recorder can append, and exposed
+// compaction scheduler and the eco recorder can append, and exposed
 // on the `optimizer:summary` read model's `activity` slice.
 const optimizerActivity = createActivityLog({
   load: () => readJsonSync(statePath("optimizer-log.json"), []),
@@ -2383,6 +2399,11 @@ const optimizerSummary = createOptimizerSummary({
   // session (1 hour for conversations, 5 minutes for the rest), so there is no single configured value to compare against.
   readCacheTtl: async () => (explicitCacheTtl(await local.configGet()) ? readProvidersCacheTtl() : null),
   activityStore: optimizerActivity,
+  // The last built cache lifetime, for callers that ask before the first build after a restart is done.
+  ttlStore: {
+    load: () => readJsonSync(statePath("optimizer-ttl.json"), null),
+    save: (ttl) => writeJsonAtomic(statePath("optimizer-ttl.json"), JSON.stringify(ttl)),
+  },
   // BET-1347: per-window pacing pressure (deficit / tokens-per-pct) for the
   // chips under each gauge.
   pressureWindows: async () => {
@@ -2662,7 +2683,8 @@ async function compactionCandidates() {
       if (db) {
         // Bounded: sessions with ledger activity in the last few days, served
         // from the incremental cache — never a full-history scan.
-        const rows = await fetchLedgerRows(db, Date.now() - COMPACT_COLD_START_WINDOW_MS);
+        // (tasks on machines are not this box's to compact)
+        const rows = await fetchLedgerRows(db, Date.now() - COMPACT_COLD_START_WINDOW_MS, { machines: false });
         const seen = new Set();
         for (const r of rows) {
           if (typeof r.sessionID !== "string" || !r.sessionID || seen.has(r.sessionID)) continue;
@@ -2755,18 +2777,6 @@ const compactionScheduler = createCompactionScheduler({
     } catch (e) {
       console.warn("[optimizer] compaction activity append failed:", e?.message ?? e);
     }
-    // Context telemetry (counts only): a background compaction shipped with its
-    // before/after token sizes when known; no session titles, no content.
-    try {
-      shipCtxEvent({
-        kind: "compaction",
-        beforeTokens: before ?? null,
-        afterTokens: after ?? null,
-        background: 1,
-      });
-    } catch {
-      /* telemetry never throws */
-    }
     // Notify the OPEN conversation that it was compacted in the background —
     // a pass-by transcript one-liner. Carried on the `stream` channel so the
     // renderer's scoped stream handler (useSseBus) routes it to the active
@@ -2809,83 +2819,6 @@ const stopCompactionScheduler = startPoller(() => compactionScheduler.tick(), {
 });
 // eslint-disable-next-line no-unused-vars
 void stopCompactionScheduler;
-
-// ---------------------------------------------------------------------------
-// Optimizer P2.5 (BET-1347) — the tuner + guardrails + telemetry wiring.
-//
-// The tuner is the conservative bandit that earns its own parameter changes.
-// It ONLY runs when the optimizer switch is on; with it off it neither
-// observes nor writes (`createTuner` guards this internally). It is the ONLY
-// writer of `optimizer-policy.json`. Guardrails trip -> instant revert + a
-// rolled-back activity entry naming which.
-// ---------------------------------------------------------------------------
-
-// Cache-hit guardrail reader. Tracks a rolling per-hour history of the
-// summary's cache-hit %; trips when the CURRENT rate has fallen more than
-// GUARD_CACHE_HIT_DROP_PTS below the value ~GUARD_SUSTAIN_MS ago, sustained.
-// Churn and cost-per-turn guardrails are not derived here — the ledger/parts
-// the plugin would need to report do not exist on the server yet, so those
-// two default to no-trip (fail-open: the bandit only acts on evidence).
-const cacheHitHistory = []; // { at, pct }
-function readGuardrails() {
-  const summary = optimizerSummaryCached();
-  let hitPct = null;
-  try {
-    const s = summary?.cacheShare;
-    const denom = (s?.cacheRead ?? 0) + (s?.cacheWrite ?? 0) + (s?.input ?? 0);
-    if (denom > 0) hitPct = ((s.cacheRead ?? 0) / denom) * 100;
-  } catch {
-    hitPct = null;
-  }
-  const t = Date.now();
-  if (typeof hitPct === "number") {
-    cacheHitHistory.push({ at: t, pct: hitPct });
-    while (cacheHitHistory.length && t - cacheHitHistory[0].at > GUARD_SUSTAIN_MS * 4) cacheHitHistory.shift();
-    const earlier = cacheHitHistory.find((e) => t - e.at >= GUARD_SUSTAIN_MS - 5_000);
-    if (earlier && earlier.pct - hitPct >= GUARD_CACHE_HIT_DROP_PTS) {
-      return { tripped: true, which: "cache-hit", evidence: { hitDropPts: Math.round((earlier.pct - hitPct) * 10) / 10 } };
-    }
-  }
-  return null;
-}
-let optimizerSummaryCachedValue = null;
-function optimizerSummaryCached() {
-  return optimizerSummaryCachedValue;
-}
-
-// The repo the tuner tunes: the box's primary project directory (config's
-// first project), or "" -> no tuning. Single-primary on a single-user box; the
-// policy route reads this same repo table by directory.
-const tunerDirectory = (bootConfig?.projects?.[0]?.defaultCwd ?? "").trim();
-
-const optimizerTuner = createTuner({
-  directory: tunerDirectory,
-  enabled: async () => (await local.configGet())?.optimizerEnabled === true,
-  now: Date.now,
-  activityLog: optimizerActivity,
-  sessionCount: async () => (await optimizerSummary())?.bySession?.length ?? 0,
-  observeGuardrails: readGuardrails,
-  loadTunerState: () => readJsonSync(statePath("optimizer-tuner.json"), {}),
-  saveTunerState: (s) => writeJsonAtomic(statePath("optimizer-tuner.json"), JSON.stringify(s, null, 2)),
-});
-
-// Backstop sweep only — the event-driven triggers (new sessions, regime change,
-// guardrail trip) also call tune() from their publish points; this is just the
-// floor that guarantees a box seeing none of them still gets evaluated.
-const stopTuner = startPoller(async () => {
-  // Refresh the cached summary the guardrail reader peeks at.
-  try {
-    optimizerSummaryCachedValue = await optimizerSummary();
-  } catch {
-    optimizerSummaryCachedValue = null;
-  }
-  await optimizerTuner.tune();
-}, {
-  intervalMs: TUNE_IDLE_SWEEP_MS,
-  label: "optimizer-tuner",
-});
-// eslint-disable-next-line no-unused-vars
-void stopTuner;
 
 // The internal-session provenance list is bounded: 50 ids per 5 min are checked against opencode (each id about every 40 min), and an id is
 // dropped only once its session is confirmed gone twice, at least 6 h apart (internalSessions.mjs), so more reads than that buy nothing.
@@ -3243,6 +3176,30 @@ startFolderNotice(
     },
   }),
 );
+// The user's own Freestyle key (ownFreestyleKey.mjs): the secret `MANTA_FREESTYLE_KEY` turns task machines on, and Manta says in its
+// own chat what became of it. No key: no file and no timer.
+const WORKERS_FILE = statePath("workers.json");
+const ownFreestyleKey = createOwnFreestyleKey({
+  loadSecrets: loadSecretsStrict,
+  keyFile: workers.keyCopy,
+  stateFile: statePath("freestyle-notices.json"),
+  machinesFile: statePath("coordinator-machines.json"),
+  settings: workers.settings,
+  publicUrl: machineAddress,
+  checkKey,
+  records: () => loadDelegateJobsShared(),
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  post: async (text, id) => {
+    const sid = (await agentsEngine.leadConversation())?.sessionId;
+    if (!sid) return false;
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Freestyle", metadata: { source: "freestyle" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+    return true;
+  },
+});
+// at start and at every change of a secret; a message that can't be posted yet waits for the module's own next pass
+void ownFreestyleKey.sync();
+bus.subscribe((evt) => evt?.kind === "secrets.updated" && void ownFreestyleKey.sync());
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
@@ -3261,9 +3218,9 @@ let agentNames = new Map();
 let summarySessionLookup = null;
 // The heavy agent reads (Needs-you, `agents:conversations` per `lines`, `agents:tasks`) are single-flight: ONE computation at a time and per 3 s window, shared by every
 // caller; a hint marks the running read stale and costs at most one trailing read (src/server/work/needsMemo.mjs). Needs-you is shared by the RPC, the project
-// summaries and the status reads' per-project counts.
+// summaries and the status reads' per-project counts; Home waits for it, so it is read in the people's lane to opencode (inPeopleLane).
 const agentReads = createReadMemos();
-const needsYouMemo = { get: () => agentReads.get("agents:needs-you", () => agentsEngine.needsYou()) };
+const needsYouMemo = { get: () => agentReads.get("agents:needs-you", inPeopleLane(() => agentsEngine.needsYou())) };
 bus.subscribe((evt) => agentReads.observe(evt));
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
@@ -3485,20 +3442,14 @@ process.once("exit", () => topicsEngine.stop());
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = makeTrackerAsk(knowledgeRunner);
-// the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): its AGENTS.md, then Manta's brief for the project; the first 4 KB
-const projectRulesFor = async (project) => {
-  const parts = [];
-  const folder = await trackerHost.folderOf(project); // throws when the project's folder can't be established: its rules are then unknown, not absent
-  try {
-    parts.push(await readFile(join(folder, "AGENTS.md"), "utf-8"));
-  } catch (e) {
-    if (e?.code !== "ENOENT") throw e; // only a missing file is "no AGENTS.md"; an unreadable one is rules that can't be read
-  }
-  if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
-  const brief = await readProjectBriefing(project);
-  if (brief) parts.push(`Manta's brief for this project:\n${brief}`);
-  return cutRules(parts.join("\n\n"));
-};
+// the project's written rules for agents, as the settle check reads them (spec 2026-12-15 §5.3 line 6): see projectRules.mjs
+const projectRulesFor = createProjectRules({
+  folderOf: (project) => trackerHost.folderOf(project), // throws when the project's folder can't be established: its rules are then unknown, not absent
+  readBrief: async (project) => {
+    if (!knowledgeEngine.store) throw new Error("the knowledge store isn't available, so Manta's brief for the project can't be read"); // (a missing page is "no brief"; no store is unknown)
+    return readProjectBriefing(project);
+  },
+});
 // the per-project version of the work-modes reads: every writer names the projects it touched; `work.changed {projects, version}` goes out coalesced (src/server/work/versions.mjs)
 const workVersions = createWorkVersions({ publish: BUS_PUBLISH_DEPS.publish });
 const trackerEngine = createTrackerEngine({
@@ -3551,7 +3502,7 @@ const trackerEngine = createTrackerEngine({
   lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "tracker-task", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
-  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
+  onChange: (info) => { requestHint(); agentReads.invalidate(); decisionWatch?.poke(); void taskQuestions.clearObsolete().catch((e) => console.warn("[task-questions] clearing obsolete cards failed:", e?.message ?? e)); if (info?.unknown) workVersions.touch([]); else if (info?.projects?.length) workVersions.touch(info.projects); }, // (a write of a table no work read shows moves no version)
   log: console,
 });
 // a question a session asked with the `question` tool (a chat's, a job's, a subagent's) is looked at right after it is captured; one the settings already answer is settled
@@ -3760,6 +3711,9 @@ routineReportSink = (a) => artifactWork.routineReports.deliver(a);
 routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
 routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
+// The routines poller starts here, not beside its engine: its first tick reads the engines and sinks built since, and the project
+// registry, which the knowledge layer is still opening.
+const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine, { ready: () => knowledgeEngine.ready() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle" });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
@@ -3835,7 +3789,7 @@ const workFeed = createBoxWorkFeed({
   listAgents: () => agentsEngine.list(),
 });
 const requestArtifacts = registerRequestArtifacts({
-  recorder: artifactWork.recorder, deliver: artifactWork.deliver,
+  recorder: artifactWork.recorder, deliver: artifactWork.deliver, fileOf: (req) => workers.fileOf(req), pageOwners: (req) => workers.pageOwners(req),
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
@@ -3885,7 +3839,8 @@ rpcHandlers = buildHandlers({
   push,
   serverVersion: SERVER_VERSION,
   opencodeVersion: OPENCODE_VERSION,
-  delegate: delegateEngine,
+  // (the user's own Stop of a task also clears the questions it was waiting on)
+  delegate: { ...delegateEngine, stopJob: (id) => taskQuestions.userStop(id, () => delegateEngine.stopJob(id)) },
   handoff: handoffEngine,
   summaryModel,
   delegateView,
@@ -4443,6 +4398,8 @@ foreignResume.start();
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
 let onOpencodeEvent; // named: a question from a machine takes the same path (workers.mjs)
 const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcSource("event-pump", () => {
+  // the archive's own comings and goings are not a conversation being deleted or created
+  if (historyArchive.swallows(raw)) return;
   pendingAsks.observe(raw);
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
@@ -6092,6 +6049,22 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // POST /api/agent/question-withdraw body {sessionID, messageID, callID, id, reason?, note?, replacedBy?, restore?} → {ok, message?, error?}  (`question_withdraw`)
+  if (path === "/api/agent/question-withdraw") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await questionWithdrawResponse(await readJsonBody(req), { questions: taskQuestions, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): the question_withdraw opencode tool — relays the message to the model.
+      respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
   // ---------- Writing files stays in the chat's project (projectLock.mjs) ----------
   // POST /api/agent/write-check  body {sessionID, paths} → {refuse: string|null}       (the plugin, before edit / write / patch)
   const lockCall = matchProjectLockPath(path);
@@ -6127,11 +6100,12 @@ const handleRequest = async (req, res) => {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
         const sessionID = body?.sessionID;
-        const sessionDir = await oc.getSessionDirectory(sessionID);
+        const copy = workers.fileOf(req); // a task's machine: the upload stands for the file in its folder
+        const sessionDir = copy ? dirname(copy) : await oc.getSessionDirectory(sessionID);
         const ref = (loadAuthFile(DEFAULT_AUTH_PATH) ?? {}).box_id ?? "";
         const result = await publishPlanBundle(
-          { sessionID, file: body?.file, sessionDir, ref },
-          { ...BUS_PUBLISH_DEPS, baseUrl },
+          { sessionID, file: copy ?? body?.file, sessionDir, ref },
+          { ...BUS_PUBLISH_DEPS, baseUrl, owners: workers.pageOwners(req) },
         );
         if (!result.ok) {
           respondJson(res, 400, { ok: false, error: result.error });
@@ -6218,24 +6192,6 @@ const handleRequest = async (req, res) => {
           return;
         }
         await optimizerCounterfactual.record(body);
-        // Context telemetry — a trim report from the plugin. Counts only;
-        // `sessionID` is the opaque id (never a title or content). The report
-        // is v3-validated above, so every field read here is a finite number /
-        // known literal.
-        try {
-          shipCtxEvent({
-            kind: "mask",
-            maskedTokens: body.applied.trimmedTokens,
-            maskedParts: body.applied.trimmedParts,
-            applied: body.applied.trimmedTokens > 0 ? 1 : 0,
-            change: body.change,
-            shadowChange: body.shadowChange,
-            rewarmTokens: body.rewarmTokens,
-            sessionID: body.sessionID,
-          });
-        } catch {
-          /* telemetry never throws */
-        }
         respondJson(res, 200, { ok: true });
         return;
       }
@@ -6273,26 +6229,20 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Optimizer policy (BET-1343, READ-ONLY) ----------
-  // GET /api/optimizer/policy?sessionID=&directory= → the resolved policy
+  // GET /api/optimizer/policy?sessionID= → the resolved policy
   // (resolvePolicy result) plus `sessionID` echoed back. The route is on the
   // observe plugin's refresh path, so it must answer in single-digit ms:
   // `cacheTtlMs` is read from the SHARED memoized optimizer:summary's `ttl`
-  // slice (never re-measured, never a DB query here), config is the in-memory
-  // AppConfig, and the per-repo tuner table is a tiny `optimizer-policy.json`
-  // read through the shared readJsonSync. `directory` (empty allowed) is used
-  // only as the repo-table key. An absent file is the normal case and is
-  // silent (validateRepoTable → {repos:{}}). Nothing writes the table in this
-  // stage. Behind the /api/* Bearer gate (no exemption).
+  // slice (never re-measured, never a DB query here) and config is the in-memory
+  // AppConfig. Behind the /api/* Bearer gate (no exemption).
   if (path === "/api/optimizer/policy") {
     try {
       if (req.method === "GET") {
         const sessionID = url.searchParams.get("sessionID") || "";
-        const directory = url.searchParams.get("directory") || undefined;
         const summary = await optimizerSummary();
         const cacheTtlMs = optimizerCacheTtlMs(summary?.ttl ?? null);
-        const repoTable = validateRepoTable(readJsonSync(statePath("optimizer-policy.json"), {}));
         const config = await local.configGet();
-        const policy = resolvePolicy({ config, repoTable, directory, cacheTtlMs });
+        const policy = resolvePolicy({ config, cacheTtlMs });
         // §15: the handoff budget block — authoritative for THIS session only (null when unmeasured).
         respondJson(res, 200, { ...policy, sessionID, handoff: sessionID ? await handoffEngine.policyFor(sessionID) : null });
         return;
@@ -6537,6 +6487,7 @@ const handleRequest = async (req, res) => {
         const deps = {
           publish: (payload) => bus.publish({ kind: "media", payload }),
           pending: mediaPending,
+          readFrom: workers.fileOf(req),
         };
         const result = await mediaDispatch(body?.action, body || {}, deps);
         respondJson(res, result.ok ? 200 : 400, result);

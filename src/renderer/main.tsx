@@ -9,7 +9,6 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./index.css";
 import type { PreloadApi } from "../shared/api";
-import { initRendererLogging } from "./log";
 import { desktopHttpClientSeed } from "../shared/transport.mjs";
 import { installHttpTransport, setWindowApi } from "./transportInstall";
 import { applyTheme } from "./theme";
@@ -83,11 +82,6 @@ async function bootDemo(): Promise<void> {
   const demoParams = new URLSearchParams(window.location.search);
   const { ROUTINES_T0 } = await import("./api/demoRoutines");
   pinDemoClock(demoParams.get("state")?.startsWith("routines") ? ROUTINES_T0 : DEMO_T0);
-  // Initialize renderer logging AFTER window.api is wired so configGet
-  // works. The demo branch makes logging a no-op (no real token), but we
-  // still call it for parity with the real boot path so future log-target
-  // side effects don't diverge.
-  void initRendererLogging("desktop");
   // BET-409: demo has no config — default to "system" so the demo shell still
   // follows the OS (and re-themes live) without needing a configGet.
   applyTheme();
@@ -177,10 +171,6 @@ async function boot(): Promise<void> {
     setWindowApi(preload);
     await chooseDesktopTransport(preload);
     // chooseDesktopTransport already assigned window.__mantaPreload.
-    // Initialize renderer logging AFTER window.api is wired so configGet
-    // works — but BEFORE React mounts so early-render errors still ship.
-    // Fire-and-forget; initRendererLogging is no-op when no token is set.
-    void initRendererLogging("desktop");
   }
 
   ReactDOM.createRoot(document.getElementById("root")!).render(

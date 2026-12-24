@@ -158,6 +158,19 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(byText("Delete session")).toBeTruthy();
   });
 
+  it.each([
+    ["is still pending", () => new Promise<never>(() => {})],
+    ["failed", () => Promise.reject(new Error("box unreachable"))],
+  ])("while the agent list %s, Manta's conversation menu still has no Delete session; a plain chat keeps it", async (_, agentsList) => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME, over: { agentsList } });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    expect([...document.body.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent ?? "").trim())).toEqual(["Summarize earlier messages now"]);
+    h!.unmount();
+    await open({ tmux: "proj", session: "ses_plain", cwd: "/projects/proj", over: { agentsList } });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    expect(byText("Delete session")).toBeTruthy();
+  });
+
   it("hides what doesn't apply: Explorer, plan chip, trust toggle, secrets; and schedules / webhooks while there are none", async () => {
     await open();
     expect(labels()).not.toContain("Show file explorer");

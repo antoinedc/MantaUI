@@ -16,7 +16,7 @@ struct GitForgeClient: Sendable {
     var status: @Sendable () async throws -> ForgeConnectionStatus
     var pullRequest: @Sendable (_ cwd: String) async throws -> GitPullRequestResult
     var shipPreview: @Sendable (_ cwd: String, _ model: OpencodeModelID?, _ sessionId: String?) async throws -> GitShipPreviewResult
-    var ship: @Sendable (_ cwd: String, _ title: String, _ body: String) async throws -> GitShipResult
+    var ship: @Sendable (_ cwd: String, _ title: String, _ body: String, _ pushAnywaySha: String?) async throws -> GitShipResult
     var merge: @Sendable (_ cwd: String, _ number: Int, _ sha: String) async throws -> GitMergeResult
     /// `config:get().forgeConnectOfferDismissed`.
     var offerDismissed: @Sendable () async throws -> Bool
@@ -28,7 +28,7 @@ struct GitForgeClient: Sendable {
             status: { try await api.forgeStatus(validate: false) },
             pullRequest: { try await api.forgePullRequest(cwd: $0) },
             shipPreview: { try await api.forgeShipPreview(cwd: $0, model: $1, sessionId: $2) },
-            ship: { try await api.forgeShip(cwd: $0, title: $1, body: $2) },
+            ship: { try await api.forgeShip(cwd: $0, title: $1, body: $2, pushAnywaySha: $3) },
             merge: { try await api.forgeMerge(cwd: $0, number: $1, sha: $2) },
             offerDismissed: {
                 if case .bool(let dismissed)? = try await api.configGet()?[GitConnectOffer.configKey] { return dismissed }
@@ -83,6 +83,8 @@ final class GitForgeStore: ObservableObject {
     @Published private(set) var offerDismissed = false
     @Published private(set) var shipPreview: GitShipPreviewState = .idle
     @Published private(set) var shipBusy = false
+    /// The push the box stopped, until the owner chooses.
+    @Published private(set) var secretWarning: GitSecretCheck?
     @Published private(set) var mergeBusy = false
     /// The PR number just created ("Opened #N"), cleared after a few seconds.
     @Published private(set) var justShipped: Int?
@@ -161,6 +163,7 @@ final class GitForgeStore: ObservableObject {
         state = .empty
         loadedOnce = false
         shipPreview = .idle
+        secretWarning = nil
         pinned = nil
     }
 
@@ -206,6 +209,7 @@ final class GitForgeStore: ObservableObject {
         if kept != shipPreview {
             previewTask?.cancel()
             shipPreview = kept
+            secretWarning = nil // it was about the branch that was left
             if previewRequest != nil { startPreviewIfNeeded() }
         }
     }
@@ -254,6 +258,7 @@ final class GitForgeStore: ObservableObject {
     /// The sheet closed: stop re-drafting on branch changes.
     func releaseShipPreview() {
         previewRequest = nil
+        secretWarning = nil
     }
 
     /// "Try again" after a failed preview or create.
@@ -294,14 +299,21 @@ final class GitForgeStore: ObservableObject {
         shipPreview = .failed(key, message)
     }
 
+    /// "Cancel" on the secret warning: nothing was pushed.
+    func dismissSecretWarning() {
+        secretWarning = nil
+    }
+
     /// Create the pull request from the ready preview of the current branch.
-    func createPullRequest() async {
+    /// `pushAnywaySha`: the owner's "Push anyway" for a warning.
+    func createPullRequest(pushAnywaySha: String? = nil) async {
         guard !shipBusy, let cwd, case .ready(let key, let preview) = shipPreview,
               shipPreview.canCreate(current: currentShipKey) else { return }
         shipBusy = true
         defer { shipBusy = false }
+        secretWarning = nil
         do {
-            switch try await client.ship(cwd, preview.effectiveTitle, preview.body) {
+            switch try await client.ship(cwd, preview.effectiveTitle, preview.body, pushAnywaySha) {
             case .ok(let pr, _):
                 shipPreview = .idle
                 if let pr {
@@ -315,6 +327,9 @@ final class GitForgeStore: ObservableObject {
                 Task { [weak self] in await self?.refreshNow() }
             case .failed(let failure):
                 shipPreview = .failed(key, failure.display)
+            case .stopped(let check):
+                // The preview stays ready: Create works again after Cancel.
+                secretWarning = check
             }
         } catch {
             shipPreview = .failed(key, GitForgeText.describe(error))

@@ -703,8 +703,8 @@ test("a transition already seen to be the frame's stays the frame's when the fra
   assert.deepEqual(f.posted.map(([m]) => m.height), [232, 300, 448], "the wrapper's growth is the frame's own: not told");
 });
 
-/** An element as the script sees one in a mutation record: it contains itself and the ones given. */
-const element = (...inside) => ({ contains(other) { return other === this || inside.includes(other); } });
+/** An element as the script sees one in a mutation record: it contains itself and the ones given. A change on or around it starts its height transition (just created, so still pending), unless a test says otherwise. */
+const element = (...inside) => ({ contains(other) { return other === this || inside.includes(other); }, getAnimations: () => [{ transitionProperty: "height", pending: true }] });
 
 /** A transition on `el` that grows the content, seen by the observer halfway (150) and ending at 300. */
 function playTransition(f, el) {
@@ -777,6 +777,33 @@ test("after a change on an ancestor, a transition on an element once seen as the
   playTransition(f, el);
   assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
 });
+
+// #232: `body.o .p`: the class is set on an ancestor of the wrapper too, but starts no transition on it. Forgetting the wrapper there ratcheted the card (Chrome: ~830 px instead of ~470).
+for (const [what, running] of [["has no transition", []], ["is still running an earlier one", [{ transitionProperty: "height", pending: false }]], ["only starts one of another property", [{ transitionProperty: "color", pending: true }]]]) {
+  test(`a change on an ancestor after which a remembered element ${what} leaves it the frame's`, () => {
+    const f = heightFrame({ content: 232 });
+    f.env.now += 1000;
+    f.env.innerHeight = 232;
+    f.frameResized();
+    const wrapper = element(), body = element(wrapper);
+    f.transition("transitionrun", wrapper);
+    f.env.content = 248;
+    f.transition("transitionend", wrapper);
+    wrapper.getAnimations = () => running;
+    f.env.now += 1000;
+    f.env.content = 448;
+    f.mutate(body); // the script sets the body's class, which opens the panel
+    assert.deepEqual(f.posted.at(-1), [{ height: 448 }, "*"], "the panel is told");
+    f.env.now += 30;
+    f.env.innerHeight = 448; // the app follows
+    f.frameResized();
+    f.transition("transitionrun", wrapper);
+    f.env.content = 664;
+    f.resize();
+    f.transition("transitionend", wrapper);
+    assert.deepEqual(f.posted.map(([m]) => m.height), [232, 448], "the wrapper's growth is the frame's own: not told");
+  });
+}
 
 // The other side of the rule above: what the page or the person starts on that same element is still the page's.
 for (const [who, act] of [["a person's input", (f) => f.input("pointerdown")], ["a change on the element", (f, el) => { f.mutate(el); }]]) {

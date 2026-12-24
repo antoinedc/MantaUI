@@ -17,8 +17,8 @@ export function useAgentConversation(
   return agentOfHome(cwd, agents);
 }
 
-/** Manta's own conversation by where it runs alone, so it is named while the agent list is pending or failed. Display only: what the
- *  conversation may do comes from useAgentConversation. */
+/** Manta's own conversation by where it runs alone, so it is named, and its menu has no Delete session, while the agent list is
+ *  pending or failed. Only takes away: what the conversation can do comes from useAgentConversation. */
 export function isLeadConversationWindow(tmuxSession: string | null | undefined, cwd: string | null | undefined): boolean {
   return tmuxSession === AGENTS_TMUX_SESSION && agentOfHome(cwd, [{ slug: LEAD_SLUG, name: "Manta" }]) !== null;
 }

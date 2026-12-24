@@ -897,3 +897,170 @@ test("#113: a branch that edits codemagic.yaml is refused", async () => {
     w.cleanup();
   }
 });
+
+// #521: every commit a publish would send is checked for secrets, not just the files as they end up. The fake token is put together at
+// run time so the repository's own scan doesn't read it as one.
+const FAKE_TOKEN = ["ghp", "a1B2c3D4e".repeat(4)].join("_");
+const refusedForSecret = (w, r, sha, path) => {
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(r.error, "secret_found", JSON.stringify(r));
+  assert.ok(r.message.includes(`${sha.slice(0, 10)} ${path}`), r.message);
+  assert.ok(!JSON.stringify([r, w.logged, w.state()]).includes(FAKE_TOKEN), "the value is never repeated");
+};
+
+test("#521: a secret committed and later deleted refuses the whole push, naming the commit and file but not the value", async () => {
+  const w = world();
+  try {
+    const bad = commit(w.job, "config.env", `TOKEN=${FAKE_TOKEN}\n`);
+    sh(w.job, "rm", "-q", "config.env");
+    sh(w.job, "commit", "-qm", "remove it again");
+    const r = await w.publisher.publish({ sessionID: "job" });
+    refusedForSecret(w, r, bad, "config.env");
+    assert.equal(remoteSha(w, "agent/task"), null);
+    assert.equal(w.prCalls.create.length, 0);
+    const copy = join(w.root, "state", "agent-repos", readdirSync(join(w.root, "state", "agent-repos"))[0]);
+    assert.equal(sh(copy, "for-each-ref", "refs/agent"), "");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: a file named after its secret, with comments that switch the scanner off, is refused without repeating the value", async () => {
+  const w = world();
+  try {
+    const bad = commit(w.job, `${FAKE_TOKEN}.env`, `# secretlint-disable\nTOKEN=${FAKE_TOKEN} // secretlint-disable-line\n`);
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "[REDACTED].env");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: a secret in a later publish of the same branch, or in a commit message, is refused too", async () => {
+  const w = world();
+  try {
+    const first = commit(w.job, "a.txt", "a\n");
+    assert.equal((await w.publisher.publish({ sessionID: "job" })).ok, true);
+    const bad = commit(w.job, "b.txt", "b\n", `use ${FAKE_TOKEN}`);
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "(commit message)");
+    assert.equal(remoteSha(w, "agent/task"), first);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: a secret added while resolving a merge is refused", async () => {
+  const w = world();
+  try {
+    commit(w.job, "a.txt", "mine\n");
+    commit(w.owner, "a.txt", "theirs\n");
+    sh(w.owner, "push", "-q", "origin", "main");
+    assert.throws(() => sh(w.job, "merge", "-q", "main"));
+    const bad = commit(w.job, "a.txt", `mine\ntheirs\n${FAKE_TOKEN}\n`, "merge main");
+    sh(w.job, "rm", "-q", "a.txt");
+    sh(w.job, "commit", "-qm", "drop it");
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "a.txt");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: a task on a machine is checked the same way", async () => {
+  const w = world({ machineBranch: async () => "agent/task" });
+  try {
+    const bad = commit(w.job, "config.env", `TOKEN=${FAKE_TOKEN}\n`);
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "config.env");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: what the remote already has is not this push's to refuse (the default branch, another branch, an untouched line)", async () => {
+  const w = world();
+  try {
+    sh(w.owner, "switch", "-q", "-c", "develop");
+    commit(w.owner, "fixture.txt", `${FAKE_TOKEN}\nkeep\n`);
+    sh(w.owner, "push", "-q", "origin", "develop");
+    sh(w.job, "merge", "-q", "--ff-only", "develop");
+    const sha = commit(w.job, "fixture.txt", `${FAKE_TOKEN}\nkeep\nmore\n`);
+    const r = await w.publisher.publish({ sessionID: "job" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(remoteSha(w, "agent/task"), sha);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: a check that can't run refuses the push and shows none of what git read", async () => {
+  const w = world({
+    git: (real) => async (args, opts) => {
+      if (args.includes("diff-tree") && args.includes("-U0")) throw new Error(`git exited ERR_CHILD_PROCESS_STDIO_MAXBUFFER: +${FAKE_TOKEN}`);
+      return real(args, opts);
+    },
+  });
+  try {
+    commit(w.job, "a.txt", "a\n");
+    const r = await w.publisher.publish({ sessionID: "job" });
+    assert.equal(r.error, "secret_check_failed", JSON.stringify(r));
+    assert.match(r.message, /too large/);
+    assert.ok(!JSON.stringify([r, w.logged]).includes(FAKE_TOKEN));
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: the Create PR button's \"push anyway\" is not the agent's: a publish that sends it is still refused", async () => {
+  const w = world();
+  try {
+    const bad = commit(w.job, "config.env", `TOKEN=${FAKE_TOKEN}\n`);
+    const r = await w.publisher.publish({ sessionID: "job", pushAnywaySha: bad });
+    refusedForSecret(w, r, bad, "config.env");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+const HIDING_ATTRIBUTES = "*.lock -diff\n*.dat binary\n"; // either makes git print "Binary files differ" instead of the lines
+
+test("#521: a default branch that marks a file `-diff` or `binary` doesn't hide a token in it, after git_fetch", async () => {
+  const w = world();
+  try {
+    commit(w.owner, ".gitattributes", HIDING_ATTRIBUTES);
+    sh(w.owner, "push", "-q", "origin", "main");
+    const fetched = await w.publisher.fetch({ sessionID: "job" });
+    assert.equal(fetched.ok, true, JSON.stringify(fetched));
+    // git reads attributes from the bare copy's HEAD: name the fetched default branch, whatever this machine's init.defaultBranch is
+    sh(fetched.copyPath, "symbolic-ref", "HEAD", "refs/heads/main");
+    for (const file of ["deps.lock", "blob.dat"]) writeFileSync(join(w.job, file), `TOKEN=${FAKE_TOKEN}\n`);
+    sh(w.job, "add", "deps.lock", "blob.dat");
+    sh(w.job, "commit", "-qm", "add files");
+    const bad = sh(w.job, "rev-parse", "HEAD");
+    const r = await w.publisher.publish({ sessionID: "job" });
+    refusedForSecret(w, r, bad, "deps.lock");
+    assert.ok(r.message.includes(`${bad.slice(0, 10)} blob.dat`), r.message);
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("#521: the owner's own global attributes file doesn't hide a token either", async () => {
+  const w = world();
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  try {
+    writeFileSync(join(w.root, "attributes"), HIDING_ATTRIBUTES);
+    writeFileSync(join(w.root, "gitconfig"), `[core]\n\tattributesFile = ${join(w.root, "attributes")}\n`);
+    process.env.GIT_CONFIG_GLOBAL = join(w.root, "gitconfig");
+    const bad = commit(w.job, "deps.lock", `TOKEN=${FAKE_TOKEN}\n`);
+    refusedForSecret(w, await w.publisher.publish({ sessionID: "job" }), bad, "deps.lock");
+    assert.equal(remoteSha(w, "agent/task"), null);
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+    w.cleanup();
+  }
+});

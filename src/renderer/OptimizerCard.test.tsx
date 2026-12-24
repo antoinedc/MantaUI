@@ -374,7 +374,7 @@ describe("OptimizerCard — BET-1369 range selector + windowed stats", () => {
     h = mount(<OptimizerCard />);
     await h.flush();
     const text = h.text();
-    expect(text).toContain("Nothing changed yet. Manta needs a few days of your usage before it starts tuning anything.");
+    expect(text).toContain("Nothing changed yet. When Manta changes something to save usage, it shows up here.");
     expect(h.container.querySelectorAll(".opt-ev").length).toBe(0);
   });
 

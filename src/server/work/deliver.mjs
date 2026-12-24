@@ -11,7 +11,7 @@
 // Unlike the automatic writers, a failure here is the tool's failure: the model asked for this record, so it is told when there isn't one.
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { verifyRequestCall } from "../requests/delivery.mjs";
 import { RequestError } from "../requests/errors.mjs";
 import { mimeForName } from "../media.mjs";
@@ -161,7 +161,8 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
     catch (e) { console.warn("[deliver] couldn't tell which research library entry this task saved, so the delivery carries no research link:", e?.message ?? e); return null; }
   }
 
-  async function deliver(request) {
+  // `readFrom`: the box's copy of the file, when the call's `path` is on a task's machine (checked there to be inside its folder)
+  async function deliver(request, { readFrom } = {}) {
     try {
       const { sessionID, messageID, callID, ...args } = request && typeof request === "object" ? request : {};
       for (const [k, v] of Object.entries({ sessionID, messageID, callID })) if (typeof v !== "string" || !v) throw bad(`${k} is required`);
@@ -185,14 +186,14 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       } else if (spec.kind === "link") {
         payload = { url: spec.url };
       } else if (spec.kind === "page") {
-        const html = await readPage(await folderOf(sessionID), spec.path);
+        const html = readFrom ? await readPage(dirname(readFrom), basename(readFrom)) : await readPage(await folderOf(sessionID), spec.path);
         // the box keeps its own copy (what was checked is what is stored), under an id nobody can guess; the marked feedback spots are read now, once
         pageId = genPageId();
         await writePage(pageId, html);
         size = html.length;
         payload = { pageId, size, feedback: feedbackSpots(html), ...(research ? { research } : {}) };
       } else {
-        const source = await fileInside(await folderOf(sessionID), spec.path);
+        const source = readFrom ? { real: readFrom, name: basename(spec.path) } : await fileInside(await folderOf(sessionID), spec.path);
         // what was checked is what is copied (the resolved path), shown under the name the model gave
         const pushed = await pushFile(source.real, sessionID, { messageID, callID, announce: false, name: source.name });
         if (!pushed?.ok) throw bad(pushed?.error ?? "The file couldn't be delivered");

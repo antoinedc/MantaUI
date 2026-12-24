@@ -1,7 +1,7 @@
 // The runner's branches the real engine can't easily be made to take (runner.e2e.mjs covers it on the real one): the real worker and
 // coordinator cores and real git, with a fake engine and a moved clock.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -528,6 +528,23 @@ describe("subagents", () => {
     expect(joinRecords(stack.store.parts("conv-sub"))).toEqual(engine.sessions.get(SID("sub")).records);
     expect(stack.statuses.some((x) => x.convId === convId && x.outcome === "succeeded")).toBe(true);
     expect(stack.store.usage()).toHaveLength(2);
+  });
+
+  it("are still read when a later round goes on with them, after the round that made them is forgotten", async () => {
+    await withChild("again");
+    const convId = `conv-again/${CHILD}`;
+    engine.reply(CHILD, "first look");
+    engine.reply(SID("again"), "round one");
+    await stack.result("again", 10_000);
+    await stack.until(() => stack.forget("again"), 10_000, "the record to be kept");
+    await stack.until(() => !readdirSync(join(root, "runner", "tasks")).length, 10_000, "the record to go");
+    stack.results.clear();
+    stack.submit("again", "go on", { attempt: 2 });
+    await stack.until(() => engine.sessions.get(SID("again")).active, 10_000, "round two");
+    await engine.prompt(CHILD, { id: "msg_child_two", parts: [{ type: "text", text: "look again" }] });
+    engine.reply(CHILD, "second look");
+    await stack.until(() => joinRecords(stack.store.parts(convId)).length === 4, 5000, "the subagent's new messages");
+    expect(joinRecords(stack.store.parts(convId))).toEqual(engine.sessions.get(CHILD).records);
   });
 
   it("are announced once when the daemon asks for one", async () => {

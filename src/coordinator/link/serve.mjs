@@ -3,23 +3,30 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { BadInput } from "../../shared/workerProtocol/frames.mjs";
+import { createUlid } from "../../shared/workerProtocol/ids.mjs";
+import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
 import { LINK_HEADER, MAX_SUBMIT_BYTES, readJson } from "./common.mjs";
 
 const RESEND_MS = 5000;
 const FORGE_WAIT_MS = 90_000;
+const SESSION_WAIT_MS = 10_000;
 const digest = (s) => createHash("sha256").update(String(s ?? "")).digest();
+/** A run for the worker beside the server: it takes a folder that is there, and no machine is ever made for it. */
+export const forFolder = (params) => params?.workdir?.source === "local";
 
 export function createLinkServer({ secret, store, core: coreOf, gateway: gatewayOf, plugin: pluginOf = () => ({}), log }) {
   let stream = null;
   let seq = 0;
   const waiting = new Map(); // result key → { row, resolve }
-  const forges = new Map(); // id → { resolve, reject }
+  const asks = new Map(); // id → { resolve, reject }: what only the server can answer
 
   /** Its task runs on the box: the server hears nothing more of it. */
   const abandoned = (key) => Boolean(key && pluginOf().abandoned?.(key));
   function emit(type, body) {
     if (!stream || abandoned(body.key)) return false;
-    stream.write(`${JSON.stringify({ seq: ++seq, type, ...body })}\n`);
+    // readline, which reads this on the other end, also ends a line at U+2028 and U+2029; JSON leaves both as they are
+    const line = JSON.stringify({ seq: ++seq, type, ...body }).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029"));
+    stream.write(`${line}\n`);
     return true;
   }
   function resend() {
@@ -43,15 +50,18 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       emit("result", { id: `result:${row.key}`, key: row.key, result: row });
     });
 
-  /** Ask the server to fetch the forge with the owner's login. → { repo, branch } */
-  const fetchForge = (directory) =>
+  const ask = (type, body, waitMs) =>
     new Promise((resolve, reject) => {
-      const id = `forge:${++seq}`;
-      const give = setTimeout(() => (forges.delete(id), reject(new Error("the server didn't answer the forge fetch"))), FORGE_WAIT_MS);
+      const id = `${type}:${++seq}`;
+      const give = setTimeout(() => (asks.delete(id), reject(new Error(`the server didn't answer the ${type}`))), waitMs);
       give.unref();
-      forges.set(id, { resolve: (v) => (clearTimeout(give), resolve(v)), reject: (e) => (clearTimeout(give), reject(e)) });
-      if (!emit("forge-fetch", { id, directory })) forges.get(id).reject(new Error("the server isn't listening"));
+      asks.set(id, { resolve: (v) => (clearTimeout(give), resolve(v)), reject: (e) => (clearTimeout(give), reject(e)) });
+      if (!emit(type, { id, ...body })) asks.get(id).reject(new Error("the server isn't listening"));
     });
+  /** Ask the server to fetch the forge with the owner's login. → { repo, branch } */
+  const fetchForge = (directory) => ask("forge-fetch", { directory }, FORGE_WAIT_MS);
+  /** Is this a session of the box's own engine? → boolean */
+  const boxSession = async (sessionId) => (await ask("session-check", { sessionId }, SESSION_WAIT_MS)).box;
 
   function ack(ids) {
     for (const id of ids) {
@@ -65,6 +75,39 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     }
   }
 
+  /** The worker beside the server: a new one at each switch-on, with the code it enrols with. */
+  const ulid = createUlid({ now: Date.now });
+  function addLocalWorker() {
+    const workerId = `local-${ulid()}`;
+    coreOf().addWorker({ id: workerId, kind: "local" });
+    return { workerId, code: gatewayOf().mintEnrol({ workerId }).code };
+  }
+
+  /** A queued run goes to that worker now: it asks by itself only when it connects and when a task of its ends. */
+  function offerToFolderWorker(key) {
+    const up = store.workers().findLast((w) => w.link.kind === "local" && ["online", "idle"].includes(coreOf().linkState(w.id)));
+    if (up) coreOf().offer(key, up.id);
+  }
+
+  /**
+   * The server takes a run back: only while no worker has it, looked at and ended in one step. A key that never arrived is closed, so
+   * it can't start later. → { withdrawn }
+   */
+  function withdraw(key) {
+    const row = store.getRun(key);
+    if (!row) {
+      const at = key.lastIndexOf(":");
+      const run = { ...initialRun({ jobId: key.slice(0, at), attempt: Number(key.slice(at + 1)) }), status: "terminal" };
+      store.tx(() => store.putRun({ key, run, params: {}, convId: null, workerId: null, startedAt: null, withdrawn: true }));
+      return { withdrawn: true };
+    }
+    // asked again (the server was cut off before it wrote the answer down): the same answer
+    if (!["queued", "waking", "offered"].includes(row.run.status)) return { withdrawn: Boolean(row.withdrawn) };
+    store.tx(() => store.putRun({ ...row, withdrawn: true }));
+    coreOf().command(key, "stop");
+    return { withdrawn: true };
+  }
+
   const send = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -72,14 +115,16 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
 
   async function submit(req, res) {
     const { jobId, attempt, params, blobs = {}, login } = await readJson(req, MAX_SUBMIT_BYTES);
-    const refused = pluginOf().admit?.({ jobId, attempt, params });
+    const here = forFolder(params);
+    const refused = here ? null : pluginOf().admit?.({ jobId, attempt, params });
     if (refused) return send(res, 200, { ok: false, ...refused });
     try {
       store.tx(() => {
         for (const [sha, data] of Object.entries(blobs)) store.putBlob(sha, Buffer.from(data, "base64"));
       });
       const key = coreOf().submit({ jobId, attempt, params });
-      const more = await pluginOf().submitted?.(key, login);
+      if (here) offerToFolderWorker(key);
+      const more = here ? {} : await pluginOf().submitted?.(key, login);
       send(res, 200, { ok: true, key, ...more });
     } catch (e) {
       if (!(e instanceof BadInput)) throw e;
@@ -96,6 +141,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
 
   const routes = {
     "POST /runs": submit,
+    "POST /workers/local": async (req, res) => send(res, 200, addLocalWorker()),
     "POST /prepare": ofPlugin("prepare", async (plugin, req) => plugin.prepare(await readJson(req))),
     "GET /capacity": ofPlugin("capacity", (plugin) => plugin.capacity()),
     "POST /settings": async (req, res) => (await pluginOf().settings?.(await readJson(req)), send(res, 200, { ok: true })),
@@ -107,11 +153,11 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       send(res, 200, { ok: true });
     },
     "POST /events/ack": async (req, res) => (ack((await readJson(req)).ids ?? []), send(res, 200, { ok: true })),
-    "POST /forge-fetched": async (req, res) => {
-      const { id, ok, repo, branch, error } = await readJson(req);
-      const w = forges.get(id);
-      forges.delete(id);
-      if (w) ok ? w.resolve({ repo, branch }) : w.reject(new Error(String(error)));
+    "POST /answered": async (req, res) => {
+      const { id, ok, error, ...value } = await readJson(req);
+      const w = asks.get(id);
+      asks.delete(id);
+      if (w) ok ? w.resolve(value) : w.reject(new Error(String(error)));
       send(res, 200, { ok: true });
     },
     "GET /events": (req, res) => {
@@ -134,9 +180,19 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     delete req.headers[LINK_HEADER];
     const { pathname } = new URL(req.url, "http://x");
     if (await gatewayOf().handleHttp(req, res, pathname)) return;
-    const run = /^\/runs\/([^/]+)\/(stop|pause|limits|remove|abandon)$/.exec(pathname);
+    const state = /^\/workers\/(local-[0-9A-Z]+)$/i.exec(pathname);
+    if (state && req.method === "GET") return send(res, 200, { state: coreOf().linkState(state[1]) ?? null });
+    const gone = /^\/workers\/(local-[0-9A-Z]+)\/gone$/i.exec(pathname);
+    if (gone && req.method === "POST") {
+      if (store.getWorker(gone[1])) coreOf().worker(gone[1], "gone", { reason: "switched off" });
+      // its tasks are today's path's now: a run still waiting for a worker must not reach the next one
+      for (const r of store.liveRuns()) if (r.run.status === "queued" && forFolder(r.params)) withdraw(r.key);
+      return send(res, 200, { ok: true });
+    }
+    const run = /^\/runs\/([^/]+)\/(stop|pause|limits|remove|abandon|withdraw)$/.exec(pathname);
     if (run && req.method === "POST") {
       const key = decodeURIComponent(run[1]);
+      if (run[2] === "withdraw") return send(res, 200, withdraw(key));
       if (run[2] === "abandon") {
         if (!pluginOf().abandon) return send(res, 404, { error: "nothing here does abandon" });
         const done = await pluginOf().abandon(key);
@@ -172,5 +228,5 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     if (!gatewayOf().handleUpgrade(req, socket, head)) socket.destroy();
   });
 
-  return { server, emit, usage, result, fetchForge };
+  return { server, emit, usage, result, fetchForge, boxSession };
 }

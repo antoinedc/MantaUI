@@ -7,7 +7,7 @@
 //     wording change is a review-visible event)
 //   - the underlying error text NEVER reaches the body
 //   - the underlying error IS carried on console.warn with an `[api/<route>]`
-//     tag (server-side diagnosis for log shipping)
+//     tag (server-side diagnosis in the service journal)
 //   - non-Error throws (strings) don't crash the writer
 //
 // Run via `npm run test:server` (node:test; in-memory, touches no state).

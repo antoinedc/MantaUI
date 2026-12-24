@@ -1,0 +1,19 @@
+[wm-chrome] CONTRAST light home grey sidebar labels: 4.61
+[wm-chrome] CONTRAST light home body text: 6.82
+[wm-chrome] FAIL  light: the empty part of the project bar is draggable and a tab is not  ({"empty":"none","emptyIsBar":false,"tab":"no-drag"})
+[wm-chrome] CONTRAST light project grey sidebar labels: 4.61
+[wm-chrome] FAIL  light project page: breadcrumb: the worst background pixel under the text is 4.5:1 or more (rendered pixels)  (no text box on screen)
+[wm-chrome] CONTRAST light project breadcrumb: n/a
+[wm-chrome] CONTRAST light project body text: 6.82
+[wm-chrome] CONTRAST light chat grey sidebar labels: 4.61
+[wm-chrome] CONTRAST light chat grey sidebar labels: 4.61
+[wm-chrome] CONTRAST dark home grey sidebar labels: 5.06
+[wm-chrome] CONTRAST dark home body text: 7.88
+[wm-chrome] FAIL  dark: the empty part of the project bar is draggable and a tab is not  ({"empty":"none","emptyIsBar":false,"tab":"no-drag"})
+[wm-chrome] CONTRAST dark project grey sidebar labels: 5.06
+[wm-chrome] FAIL  dark project page: breadcrumb: the worst background pixel under the text is 4.5:1 or more (rendered pixels)  (no text box on screen)
+[wm-chrome] CONTRAST dark project breadcrumb: n/a
+[wm-chrome] CONTRAST dark project body text: 7.88
+[wm-chrome] CONTRAST dark chat grey sidebar labels: 5.06
+[wm-chrome] CONTRAST dark chat grey sidebar labels: 5.06
+[wm-chrome] 4 FAILED; screenshots in /work/.visual-out/wm-chrome

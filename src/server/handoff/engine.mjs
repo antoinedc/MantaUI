@@ -19,7 +19,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isTaskChild, jobCompletionOwner, SUBAGENT_HANDOFF_MESSAGE } from "./taskChild.mjs";
 import { COOLDOWN_MS, DEFAULT_HANDOFF_MODE, HANDOFF_MODES, chooseWriter, decideAutoTrigger, entryPlan, estimateRewriteCostUsd, handoffBudget, normalizeMode } from "./policy.mjs";
-import { buildCondensedPrompt, buildGeneratePrompt, buildReminder, composeHandoffText, estimateTokens, factGroups, missingHeadings } from "./text.mjs";
+import { buildCondensedPrompt, buildGeneratePrompt, buildReminder, composeHandoffText, estimateTokens, factGroups, missingHeadings, openCardsText } from "./text.mjs";
 import { condenseBudget, condenseTranscript, inputBudget, lastAssistantCompletedAt } from "./condense.mjs";
 import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, pruneRelays, publicEvent, publicRecord, relayUnresolved, rewriteBlockedReason } from "./state.mjs";
 import { priceForPrompt } from "../optimizer/prices.mjs";
@@ -136,6 +136,7 @@ export function createHandoffEngine(deps = {}) {
     onPendingSendCleared = () => {},
     onHeldFailure = () => {},
     gather = {},
+    openQuestions = async () => [], // (sessionId) → the conversation's waiting question cards; throws when they can't be read
     contextLimitFor = () => null,
     isExcluded = () => false,
     runningJobOwner = async () => null, // sid -> "manta" | "opencode" | null (null = not a running job)
@@ -771,6 +772,17 @@ export function createHandoffEngine(deps = {}) {
       warn("[handoff] gathering facts failed:", e?.message ?? e);
       return { protectedFacts: [], facts: [] };
     }
+  }
+
+  /** The waiting cards, as the successor is told them: read when the prompt is sent, since cards are asked and answered while it is written. */
+  async function openCards(rec) {
+    let cards = null;
+    try {
+      cards = await openQuestions(rec.fromSessionId);
+    } catch (e) {
+      warn("[handoff] reading the waiting question cards failed:", e?.message ?? e);
+    }
+    return openCardsText(cards, { branch: rec.how === "new-session" });
   }
 
   /** The transcript, read ONCE per produced text (null when it can't be read). */
@@ -1611,7 +1623,7 @@ export function createHandoffEngine(deps = {}) {
       if (await mustCancelStart(rec)) return await cancelStart(rec);
       // 3. prepare delivery
       if (!state.continuations[succ]) {
-        const payload = j.textOverride ?? rec.text;
+        const payload = (j.textOverride ?? rec.text) + (await openCards(rec));
         const cont = { recordId: rec.id };
         if (rec.disposition === "send") cont.send = { messageId: rec.messageId, text: payload, attempted: false, confirmed: false };
         else if (rec.disposition === "armed") cont.preamble = payload;

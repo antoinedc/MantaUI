@@ -34,7 +34,7 @@ import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
-import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
+import { acceptsFreeText, answerText, decisionFromForm, dismissText, placeholderAnswer, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
 /** Questions one session (one task, one chat, one subagent) may have waiting at the same time; the next one takes the old path (a job ends "needs a decision"; a chat leaves the form pending, and Needs you lists it). */
@@ -67,6 +67,15 @@ const TASK_GONE = "Its task no longer exists";
 const CHAT_GONE = "Its conversation no longer exists";
 const SETTLED_ALREADY = (why) => `Manta already settled it${why ? `: ${why}` : ""}`;
 const TOO_OLD = "It was left unanswered for 7 days";
+const WITHDRAWN = "It was withdrawn: it stopped mattering";
+/** Why an agent may take its own card down, and what the asker is told. */
+export const WITHDRAW_REASONS = Object.freeze({ answered_in_chat: "it was answered in the chat", done: "the work is done", plan_changed: "the plan changed", replaced: "another question replaced it" });
+const NOT_YOURS = "That question isn't from this conversation, so it was left as it is.";
+const BOX_CARD = "That card was put up by Manta (a merge or a setting): only the user can answer or dismiss it.";
+const NOTE_HEAD = "Manta, about your waiting questions:";
+const NOTE_FOOT = "A cleared question was not answered and this is not approval. To put one back, call question_withdraw with its id and restore: true.";
+const ON_ITS_WAY = "The user's answer to that question is on its way, so it was left as it is.";
+const NOT_WITHDRAWN = "That question wasn't withdrawn, so there is nothing to restore.";
 
 class StoreError extends Error {}
 
@@ -79,7 +88,7 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, fromTask, restoredAt, item, notices, ...q }) => structuredClone(q);
 // what answering would do: a card the box put up says it in `box.kind` (merge, settings); a captured question in what the settle check found
 // (a box card's covered answer is its yes button, the first option)
 const actFor = (q, settings) => actOf(q.box?.kind ?? q.actKind ?? null, settings, q.box ? q.questions[0]?.options?.[0]?.label : q.actOption);
@@ -109,7 +118,9 @@ const shortAnswer = (answer) =>
  * @param {object} deps.delegate     { rootJobOf(job), loadRecords(), deliverToTask(rootJobId, text, {messageID, steerOnly?, kept?}), addJobMilestone(rootJobId, text) — on the task's newest round }
  * @param {object} deps.oc           { replyQuestion({requestId, answers, sessionId}), readMessageStrict(sessionId, messageId), listQuestions(sessionId) }
  * @param {{ isBusy(sessionID: string): Promise<boolean>, send(a: {sessionId: string, text: string, messageID?: string, delivery?: "steer", origin?: string}): Promise<void>,
- *          exists?(sessionID: string): Promise<boolean>, liveEnd?(sessionID: string): Promise<string> } | null} [deps.sessions]
+ *          exists?(sessionID: string): Promise<boolean>, liveEnd?(sessionID: string): Promise<string>,
+ *          standIn?(sessionID: string): Promise<string | null | undefined> } | null} [deps.sessions]
+ *   (`standIn`: for a hidden conversation no user reads, the chat that takes its place, null when there is none yet; undefined for any other session)
  *   what a chat's or a subagent's answer needs: is a session running, send a message into one (through the handoff admission seam), does it still exist,
  *   and where a handed-off chat lives now
  * @param {{ runExclusive(fn: () => Promise<any>): Promise<any> }} [deps.mutex]  the store mutex (a test seam)
@@ -133,6 +144,8 @@ export function createTaskQuestions({
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
+  itemFacts = null, // ({ itemId } | { project, number }) → { id, number, project, state, mergedInto, closedAt } | null (the tracker's read)
+  post = null, // (sessionID, text, messageID) → one message of Manta's into a chat (the clearing notes); throws when it can't be sent
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
@@ -207,13 +220,16 @@ export function createTaskQuestions({
     return doc.questions;
   }
 
+  const unsent = (q) => Object.entries(q.notices ?? {}).filter(([, n]) => !n.sentAt);
+
   // open and in-flight questions are never evicted here (the sweep lapses the ones nothing can answer); the rest go after a week
-  // (a lapsed one counts from when it lapsed), and the cap drops the oldest of them first
+  // (a lapsed one counts from when it lapsed), and the cap drops the oldest of them first, never a withdrawn one (restorable all that week)
+  // or one whose note is still to be sent
   function prune(list) {
     const t = now();
     let out = list.filter((q) => isLive(q) || t - (q.lapsedAt ?? q.answeredAt ?? q.askedAt ?? 0) <= KEEP_MS);
     if (out.length > STORE_MAX) {
-      const droppable = out.filter((q) => !isLive(q)).sort((a, b) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
+      const droppable = out.filter((q) => !isLive(q) && !q.withdrawn && unsent(q).length === 0).sort((a, b) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
       const drop = new Set(droppable.slice(0, out.length - STORE_MAX).map((q) => q.id));
       out = out.filter((q) => !drop.has(q.id));
     }
@@ -259,11 +275,21 @@ export function createTaskQuestions({
   function hint(q) {
     // every change of a question goes through here: one that is no longer open (answered, dismissed, settled by Manta, lapsed, failed) is never written about again
     if (q.state !== "open") context?.settleQuestion(q);
-    try {
-      publish({ id: q.id, parentSessionID: q.parentSessionID, rootJobId: q.rootJobId, state: q.state });
-    } catch (e) {
-      log.warn?.(`[task-questions] couldn't publish a hint: ${errorText(e)}`);
-    }
+    const say = (parentSessionID) => {
+      try {
+        publish({ id: q.id, parentSessionID, rootJobId: q.rootJobId, state: q.state });
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't publish a hint: ${errorText(e)}`);
+      }
+    };
+    say(q.parentSessionID);
+    // a chat that was handed off lives on in its successor, which only refetches on a hint naming it: say it for the live end too
+    sessions?.liveEnd?.(q.parentSessionID).then(
+      (live) => {
+        if (live && live !== q.parentSessionID) say(live);
+      },
+      (e) => log.warn?.(`[task-questions] couldn't find the live conversation of ${q.id}: ${errorText(e)}`),
+    );
   }
 
   async function milestone(jobId, text) {
@@ -275,6 +301,20 @@ export function createTaskQuestions({
   }
 
   const rootOf = (job) => delegate.rootJobOf(job);
+
+  /** Where each of these conversations lives now (a handed-off one: its successor). One that can't be resolved stands for itself. */
+  async function liveEnds(sessionIds) {
+    const live = new Map();
+    if (!sessions?.liveEnd) return live;
+    for (const sid of new Set(sessionIds)) {
+      try {
+        live.set(sid, (await sessions.liveEnd(sid)) ?? sid);
+      } catch {
+        live.set(sid, sid);
+      }
+    }
+    return live;
+  }
 
   /**
    * Send a word to the task, no lock held. A refusal — a returned sentence or a throw — is `{ failed: true, error }`. `kept`: this store holds the text
@@ -372,6 +412,31 @@ export function createTaskQuestions({
   const retrying = new Set();
   const replyTries = new Map();
 
+  /** What the form of card `id` is answered with: it names the card and the other open ones its asker may take down. */
+  async function cardNote(id) {
+    const list = await readLoose();
+    const card = list.find((q) => q.id === id);
+    if (!card) return placeholderAnswer({ id });
+    const others = list.filter((q) => q.id !== id && q.state === "open" && !q.box);
+    const asker = (await liveEnds([card.sessionID])).get(card.sessionID) ?? card.sessionID;
+    // the reply must go out whatever can't be read here: the list is then shorter, and the log says why
+    let records = null;
+    try {
+      records = (await delegate.loadRecords?.()) ?? null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks: ${errorText(e)}`);
+    }
+    const mine = [];
+    for (const q of others) {
+      try {
+        if (await isFromConversation(q, asker, records)) mine.push(q);
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't tell whose ${q.id} is, so it isn't listed: ${errorText(e)}`);
+      }
+    }
+    return placeholderAnswer({ id, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
+  }
+
   /** One stored question's bookkeeping after its form's reply: `fn(q)` edits it. No-op (null) when it is gone or no longer waiting on the reply. */
   async function updateWaiting(recId, fn) {
     try {
@@ -389,7 +454,7 @@ export function createTaskQuestions({
   }
 
   /**
-   * One placeholder reply that is being retried. `target`: `{ formID, sessionId, fields, recId (null: no record of its own), since }`.
+   * One placeholder reply that is being retried. `target`: `{ formID, sessionId, fields, recId (null: no record of its own), cardId (the card the form is told about), since }`.
    * @returns {Promise<"done" | "retry">}
    */
   async function attemptReply(target) {
@@ -408,7 +473,8 @@ export function createTaskQuestions({
     }
     say(`[supervise] question-reply-retry form=${target.formID} try=${n}`);
     try {
-      await oc.replyQuestion({ requestId: target.formID, sessionId: target.sessionId, answers: Array.from({ length: target.fields }, () => [PLACEHOLDER_ANSWER]) });
+      const note = await cardNote(target.cardId ?? target.recId);
+      await oc.replyQuestion({ requestId: target.formID, sessionId: target.sessionId, answers: Array.from({ length: target.fields }, () => [note]) });
     } catch (e) {
       log.warn?.(`[task-questions] retrying the reply to ${target.formID} failed: ${errorText(e)}`);
       if ((await formState(target.sessionId, target.formID, e)) === "gone") {
@@ -508,7 +574,11 @@ export function createTaskQuestions({
       fieldCount: fields,
       pendingReply: reply,
     };
-    const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && oneLine(q.questions?.[0]?.question) === oneLine(decision.questions[0].question);
+    // (a handed-off conversation's successor asking the card it already has: compared where the conversation lives now, resolved before the mutex)
+    const ends = await liveEnds([rec.sessionID, ...(await readLoose()).filter((q) => q.state === "open").map((q) => q.sessionID)]);
+    const end = (sid) => ends.get(sid) ?? sid;
+    const words = (q) => JSON.stringify((q.questions ?? []).map((x) => oneLine(x.question)));
+    const sameQuestion = (q) => q.state === "open" && end(q.sessionID) === end(rec.sessionID) && words(q) === words(rec);
 
     let stored;
     try {
@@ -516,7 +586,8 @@ export function createTaskQuestions({
         // the same session asking the same thing again while it is still open: no second card; the model hears the placeholder again
         const again = list.find(sameQuestion);
         if (again) return { write: false, result: { dup: again.id } };
-        const mine = (q) => q.state === "open" && (rec.rootJobId ? q.rootJobId === rec.rootJobId : q.sessionID === rec.sessionID);
+        // (a card moved here from a finished task is not one of this session's own questions)
+        const mine = (q) => q.state === "open" && !q.fromTask && (rec.rootJobId ? q.rootJobId === rec.rootJobId : q.sessionID === rec.sessionID);
         if (!bypassLimit && list.filter(mine).length >= QUESTIONS_OPEN_MAX) return { write: false, result: "limit" };
         list.push(rec);
         return { write: true, result: "stored" };
@@ -532,7 +603,8 @@ export function createTaskQuestions({
     let replied = reply ? "no" : "n/a";
     if (reply) {
       try {
-        await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [PLACEHOLDER_ANSWER]) });
+        const note = await cardNote(stored?.dup ?? rec.id);
+        await oc.replyQuestion({ requestId: form.id, sessionId: form.sessionID, answers: form.fields.map(() => [note]) });
         replied = "yes";
       } catch (e) {
         log.warn?.(`[task-questions] replying to the question of ${rec.sessionID} failed: ${errorText(e)}`);
@@ -542,7 +614,7 @@ export function createTaskQuestions({
           replied = "gone";
         } else {
           // a hiccup of opencode's HTTP surface: the question stays stored and the reply is retried; the old blocking path is never taken for it
-          startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, since: stored?.dup ? now() : rec.askedAt });
+          startReplyRetry({ formID: form.id, sessionId: form.sessionID, fields, recId: stored?.dup ? null : rec.id, cardId: stored?.dup ?? rec.id, since: stored?.dup ? now() : rec.askedAt });
         }
       }
     }
@@ -579,6 +651,7 @@ export function createTaskQuestions({
     return store(form, {
       rootJobId: rootOf(job),
       jobId: job.id,
+      ...(job.item?.id ? { item: { id: job.item.id } } : {}),
       owner: subagent ? { kind: "subagent", jobId: job.id, title: subagent.title ?? "", parentSessionID: subagent.parentSessionID ?? job.childSessionID } : { kind: "job", jobId: job.id },
       sessionID: form.sessionID,
       parentSessionID: job.parentSessionID,
@@ -673,6 +746,279 @@ export function createTaskQuestions({
   }
 
   // ---------------------------------------------------------------------------------------------------------------------
+  // withdraw / restore: an agent takes down a card of its own conversation that stopped mattering. A withdrawn card is `lapsed` with `withdrawn`:
+  // it is never an answer or an approval.
+  // ---------------------------------------------------------------------------------------------------------------------
+
+  /** The chat a card belongs to (a task's card: where the task's newest round reports, which a handoff re-points). */
+  function chatOf(q, records) {
+    const round = q.rootJobId && records ? newestRound(records, q.rootJobId) : null;
+    return round?.parentSessionID ?? q.parentSessionID;
+  }
+
+  /** The conversation that has a card's chat now: a hidden one's stand-in (null: none yet), else where the chat lives. Its notes go there, and it may act on the card. */
+  async function cardChat(q, records) {
+    const chat = chatOf(q, records);
+    const standIn = await sessions?.standIn?.(chat);
+    if (standIn !== undefined) return standIn;
+    return (await liveEnds([chat])).get(chat) ?? chat;
+  }
+
+  /** Is `caller` the card's asking session (where it lives now) or its chat? */
+  async function isFromConversation(q, caller, records) {
+    const asking = q.sessionID ?? q.childSessionID;
+    if (asking && ((await liveEnds([asking])).get(asking) ?? asking) === caller) return true;
+    return (await cardChat(q, records)) === caller;
+  }
+
+  const revive = (q) => {
+    q.state = "open";
+    q.error = null;
+    q.restoredAt = now();
+    delete q.lapsedAt;
+    delete q.withdrawn;
+  };
+
+  /** One stored card `caller` may act on, as it is now: `{ q }` or `{ error }`. */
+  async function cardOf(caller, id) {
+    const q = (await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) })));
+    if (!q) return { error: NO_SUCH_QUESTION };
+    const records = q.rootJobId ? ((await delegate.loadRecords?.()) ?? null) : null;
+    if (!(await isFromConversation(q, caller, records))) return { error: NOT_YOURS };
+    if (q.box) return { error: BOX_CARD };
+    return { q };
+  }
+
+  /** `fn(card)` (synchronous, under the store mutex) on a card `caller` may act on: what it results in, or `{ error }`. */
+  async function onOwnCard(caller, id, fn) {
+    try {
+      const found = await cardOf(caller, id);
+      if (found.error) return found;
+      return await mutate((list) => fn(list.find((x) => x.id === id)));
+    } catch (e) {
+      return { error: errorText(e) };
+    }
+  }
+
+  /**
+   * Take a card down because it stopped mattering. A task whose card its chat takes down is told once, by a steer, that no answer is coming.
+   * @returns {Promise<{ok: true, question: object, warning?: string} | {ok: false, error: string}>}
+   */
+  async function takeDown(caller, id, { reason, note, replacedBy } = {}) {
+    if (!Object.hasOwn(WITHDRAW_REASONS, reason)) return { ok: false, error: `reason is one of ${Object.keys(WITHDRAW_REASONS).join(", ")}` };
+    const out = await onOwnCard(caller, id, (q) => {
+      if (!q) return { write: false, result: { error: NO_SUCH_QUESTION } };
+      if (q.withdrawn) return { write: false, result: { unchanged: wire(q) } };
+      if (q.delivering || (q.state === "answered" && q.delivery === "continue-pending")) return { write: false, result: { error: ON_ITS_WAY } };
+      if (q.state !== "open") return { write: false, result: { error: `That question is already ${q.state}.` } };
+      lapseAsWithdrawn(q, { by: caller, reason, note, replacedBy });
+      return { write: true, result: { question: wire(q), target: structuredClone(q) } };
+    });
+    if (out.error) return { ok: false, error: out.error };
+    if (out.unchanged) return { ok: true, question: out.unchanged };
+    hint(out.question);
+    const warning = out.target.rootJobId && caller !== out.target.sessionID ? await tellNoAnswer(out.target) : null;
+    return { ok: true, question: out.question, ...(warning ? { warning } : {}) };
+  }
+
+  function lapseAsWithdrawn(q, { by, reason, note, replacedBy }) {
+    q.state = "lapsed";
+    q.lapsedAt = now();
+    q.error = WITHDRAWN;
+    const said = oneLine(note);
+    q.withdrawn = { by, reason, ...(said ? { note: cut(said, 200) } : {}), at: now(), ...(replacedBy ? { replacedBy: cut(oneLine(replacedBy), 40) } : {}) };
+  }
+
+  /** The one steer a running task gets when its chat takes its card down. The sentence, or null when it went through. */
+  async function tellNoAnswer(q) {
+    const why = [WITHDRAW_REASONS[q.withdrawn.reason], q.withdrawn.note].filter(Boolean).join(": ");
+    const text = `${q.questions.map((x) => `Your question "${cut(oneLine(x.question), 300)}" was withdrawn (${why}).`).join("\n")} No answer is coming. This is not an answer and not approval: don't act as if the user agreed; do what doesn't need it and say what is left.`;
+    try {
+      const sent = await deliver(q, { text, parentText: `Your subagent “${oneLine(q.owner?.title)}”: ${text}`, messageID: mintMessageId(), steerOnly: true, origin: "settled" });
+      return sent.failed ? `The card was taken down, but its task couldn't be told: ${sent.error}` : null;
+    } catch (e) {
+      return `The card was taken down, but its task couldn't be told: ${errorText(e)}`;
+    }
+  }
+
+  /** Put a withdrawn card back (same id), for 7 days after it was taken down. */
+  async function putBack(caller, id) {
+    const out = await onOwnCard(caller, id, (q) => {
+      if (!q?.withdrawn || q.state !== "lapsed" || now() - q.lapsedAt > KEEP_MS) return { write: false, result: { error: NOT_WITHDRAWN } };
+      revive(q);
+      return { write: true, result: { question: wire(q), target: structuredClone(q) } };
+    });
+    if (out.error) return { ok: false, error: out.error };
+    context?.raiseQuestion(out.target);
+    hint(out.question);
+    return { ok: true, question: out.question };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------
+  // clearing on facts: the task's item was dropped or merged, or the user stopped the task → the card is withdrawn; its item is done, or an item a
+  // chat's question names closed → the chat is only asked. One note per card and item, ever (`notices`, kept on the card): it also keeps a restored
+  // card from being cleared again. Notes for one chat go out in one message.
+  // ---------------------------------------------------------------------------------------------------------------------
+
+  const clearable = (q) => q.state === "open" && !q.box && !q.delivering;
+  const quoted = (q) => `"${cut(oneLine(q.questions?.[0]?.question), 200)}" (${q.id})`;
+  const named = (q) => [...new Set((q.questions ?? []).flatMap((x) => [...String(x.question ?? "").matchAll(/(?<![\w/&])#(\d+)\b/g)].map((m) => Number(m[1]))))];
+
+  /** What the tracker's facts say about one open card: `[{ key, line, reason? }]` (`reason`: it is withdrawn). */
+  async function obsolete(q) {
+    const found = [];
+    const closedSince = (i) => !!i && (i.state === "done" || i.state === "dropped") && i.closedAt > q.askedAt;
+    if (q.item) {
+      const i = await itemFacts({ itemId: q.item.id });
+      if (closedSince(i) && i.state === "dropped") {
+        const why = i.mergedInto ? `#${i.number} was merged into #${i.mergedInto}` : `#${i.number} was dropped`;
+        found.push({ key: `item:${i.id}`, reason: i.mergedInto ? "item_merged" : "item_dropped", line: `Cleared ${quoted(q)}: ${why}.` });
+      } else if (closedSince(i)) found.push({ key: `item:${i.id}`, line: `#${i.number} is done. Is ${quoted(q)} still needed? If not, withdraw it.` });
+    } else if (!q.rootJobId && q.project) {
+      for (const number of named(q)) {
+        const i = await itemFacts({ project: q.project, number });
+        if (closedSince(i)) found.push({ key: `item:${i.id}`, line: `#${i.number} is ${i.state}. Is ${quoted(q)} still needed? If not, withdraw it.` });
+      }
+    }
+    return found.filter((f) => !q.notices?.[f.key]);
+  }
+
+  async function clearPass() {
+    const open = (await readLoose()).filter(clearable);
+    if (itemFacts && open.length > 0) {
+      let records = null;
+      try {
+        records = (await delegate.loadRecords?.()) ?? null;
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't read the tasks: ${errorText(e)}`);
+      }
+      for (const q of open) {
+        try {
+          // the item the task was started for, kept on the card: the task's record is pruned within hours
+          const item = q.item ?? (q.rootJobId && records ? newestRound(records, q.rootJobId)?.item : null);
+          const facts = await obsolete({ ...q, ...(item ? { item: { id: item.id } } : {}) });
+          if (facts.length === 0 && !(item && !q.item)) continue;
+          const changed = await mutate((list) => {
+            const x = list.find((y) => y.id === q.id);
+            if (!x || !clearable(x)) return { write: false, result: null };
+            if (item) x.item = { id: item.id };
+            for (const f of facts) {
+              x.notices = { ...x.notices, [f.key]: { line: f.line, messageID: null, sentAt: null } };
+              if (f.reason && x.state === "open") lapseAsWithdrawn(x, { by: "manta", reason: f.reason });
+            }
+            return { write: true, result: wire(x) };
+          });
+          if (changed && changed.state !== "open") hint(changed);
+        } catch (e) {
+          log.warn?.(`[task-questions] couldn't check ${q.id} against the tracker (the next pass tries again): ${errorText(e)}`);
+        }
+      }
+    }
+    await sendNotes();
+  }
+
+  async function sendNotes() {
+    if (!post || !sessions) return;
+    const waiting = (await readLoose()).filter((q) => unsent(q).length > 0).sort((a, b) => a.askedAt - b.askedAt);
+    if (waiting.length === 0) return;
+    let records = null;
+    try {
+      records = (await delegate.loadRecords?.()) ?? null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks: ${errorText(e)}`);
+      return; // (a task card's chat can't be told apart from a replaced one: later)
+    }
+    const bundles = new Map(); // `${chat} ${messageID ?? "new"}` → the notes of one message
+    for (const q of waiting) {
+      try {
+        const chat = await cardChat(q, records); // (null: none yet, try again later)
+        if (!chat) continue;
+        const gone = (await sessions.exists?.(chat)) === false;
+        for (const [key, n] of unsent(q)) {
+          const at = `${chat} ${n.messageID ?? "new"}`;
+          const bundle = bundles.get(at) ?? { chat, gone, messageID: n.messageID ?? mintMessageId(), notes: [] };
+          bundle.notes.push({ id: q.id, key, line: n.line, cleared: !!q.withdrawn });
+          bundles.set(at, bundle);
+        }
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't find a chat for the note on ${q.id} (the next pass tries again): ${errorText(e)}`);
+      }
+    }
+    for (const bundle of bundles.values()) {
+      const mark = (sentAt) =>
+        mutate((list) => {
+          for (const note of bundle.notes) {
+            const n = list.find((x) => x.id === note.id)?.notices?.[note.key];
+            if (n) Object.assign(n, { messageID: bundle.messageID, sentAt });
+          }
+          return { write: true, result: null };
+        });
+      try {
+        // the message id is stored before the send: a retry is the same message
+        await mark(null);
+        if (!bundle.gone) {
+          const text = [NOTE_HEAD, ...bundle.notes.map((n) => `- ${n.line}`), ...(bundle.notes.some((n) => n.cleared) ? [NOTE_FOOT] : [])].join("\n");
+          await post(bundle.chat, text, bundle.messageID);
+        }
+        await mark(now());
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't send a note to ${bundle.chat} (the next pass tries again): ${errorText(e)}`);
+      }
+    }
+  }
+
+  // one pass at a time (the tracker pokes this on every change): a call during a pass asks for one more
+  let clearing = null;
+  let again = false;
+  function clearObsolete() {
+    again = true;
+    clearing ??= (async () => {
+      try {
+        while (again) {
+          again = false;
+          await clearPass();
+        }
+      } finally {
+        clearing = null;
+      }
+    })();
+    return clearing;
+  }
+
+  /**
+   * The user's own stop of a task (`stop` does it): when it went through, the task's waiting cards are cleared and its chat gets one line.
+   * The task's root is read before the stop, which takes a queued round's record away. Returns what `stop` returned.
+   */
+  async function userStop(jobId, stop) {
+    let rootJobId = null;
+    try {
+      const job = ((await delegate.loadRecords?.()) ?? []).find((r) => r.id === jobId);
+      rootJobId = job ? rootOf(job) : null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks, so the questions of ${jobId} stay: ${errorText(e)}`);
+    }
+    const result = await stop();
+    if (!result?.ok || !rootJobId) return result;
+    try {
+      const cleared = await mutate((list) => {
+        const hit = [];
+        for (const q of list.filter((x) => x.rootJobId === rootJobId && clearable(x))) {
+          q.notices = { ...q.notices, [`stop:${jobId}`]: { line: `Cleared ${quoted(q)}: its task was stopped.`, messageID: null, sentAt: null } };
+          lapseAsWithdrawn(q, { by: "manta", reason: "task_stopped" });
+          hit.push(wire(q));
+        }
+        return { write: hit.length > 0, result: hit };
+      });
+      for (const q of cleared) hint(q);
+      await clearObsolete();
+    } catch (e) {
+      // the task is stopped; its card stays in front of the user, who can dismiss it
+      log.warn?.(`[task-questions] couldn't clear the questions of the stopped task ${jobId}: ${errorText(e)}`);
+    }
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------
   // answer / dismiss
   // ---------------------------------------------------------------------------------------------------------------------
 
@@ -712,7 +1058,8 @@ export function createTaskQuestions({
         if (q.state === "answered") return { write: false, result: { unchanged: wire(q) } };
         if (q.state === "dismissed") return { write: false, result: { refusal: "That question was dismissed.", q: wire(q) } };
         if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why), q: wire(q) } };
-        if (q.state === "failed" || q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
+        // (a card an agent took down can still be answered from a screen that shows it: the user's answer outranks the withdrawal)
+        if (q.state === "failed" || (q.state === "lapsed" && !q.withdrawn)) return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
         if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
@@ -720,7 +1067,8 @@ export function createTaskQuestions({
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
         if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
         const messageID = mintMessageId();
-        const text = answerText(q.questions, picked);
+        const text = answerText(q.questions, picked, { fromTask: q.fromTask });
+        if (q.withdrawn) revive(q);
         q.delivering = { messageID, at: now() };
         q.answer = picked;
         q.sent = { messageID, text };
@@ -808,9 +1156,10 @@ export function createTaskQuestions({
         const q = list.find((x) => x.id === id);
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why) } };
-        if (q.state === "lapsed") return { write: false, result: { refusal: q.error ?? "That question can't be answered any more." } };
+        if (q.state === "lapsed" && !q.withdrawn) return { write: false, result: { refusal: q.error ?? "That question can't be answered any more." } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING } };
         if (q.state === "answered" || q.state === "dismissed") return { write: false, result: { unchanged: wire(q) } };
+        if (q.withdrawn) revive(q);
         q.state = "dismissed";
         q.error = null;
         return { write: true, result: { question: wire(q), target: structuredClone(q), questions: q.questions } };
@@ -825,7 +1174,7 @@ export function createTaskQuestions({
     try {
       // a task is told by a steer only (a finished one is left as is); a chat hears of it as a message, a subagent's parent too once it has ended
       const sent = await deliver(out.target, {
-        text: out.questions.map(dismissText).join("\n"),
+        text: out.questions.map((q) => dismissText(q, { fromTask: out.target.fromTask })).join("\n"),
         parentText: out.questions.map((q) => subagentDismissText(out.target.owner?.title, q)).join("\n"),
         messageID: mintMessageId(),
         steerOnly: ownerKind(out.target) === "job",
@@ -892,28 +1241,22 @@ export function createTaskQuestions({
   // ---------------------------------------------------------------------------------------------------------------------
 
   /** The questions waiting for the user, newest first: one chat's (`sessionID`), or every chat's. */
-  async function listOpen({ sessionID } = {}) {
+  async function listOpen({ sessionID, strict = false } = {}) {
     // (a question whose answer is being sent has left the user's list: it comes back, with the reason, if the delivery fails)
-    const open = (await readLoose()).filter((q) => q.state === "open" && !q.delivering);
+    // `strict`: a store or jobs list that can't be read throws, instead of looking like "nothing is waiting"
+    const all = strict ? await mutate((list) => ({ write: false, result: [...list] })) : await readLoose();
+    const open = all.filter((q) => q.state === "open" && !q.delivering);
     if (open.length === 0) return [];
     // a handoff re-points the task's records to the successor chat, not the questions: ask the task where it lives now
     let records = null;
     try {
       records = (await delegate.loadRecords?.()) ?? null;
-    } catch {
+    } catch (e) {
+      if (strict) throw e;
       records = null;
     }
     // (a chat that was handed off lives on in its successor: its questions show there)
-    const live = new Map();
-    if (sessions?.liveEnd) {
-      for (const sid of new Set(open.filter((q) => !q.rootJobId).map((q) => q.parentSessionID))) {
-        try {
-          live.set(sid, (await sessions.liveEnd(sid)) ?? sid);
-        } catch {
-          live.set(sid, sid);
-        }
-      }
-    }
+    const live = await liveEnds(open.filter((q) => !q.rootJobId).map((q) => q.parentSessionID));
     const settings = await readPolicy();
     const out = open.map((q) => {
       const act = actFor(q, settings);
@@ -922,6 +1265,16 @@ export function createTaskQuestions({
       return { ...wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q), act };
     });
     return out.filter((q) => sessionID === undefined || q.parentSessionID === sessionID).sort((a, b) => b.askedAt - a.askedAt);
+  }
+
+  /**
+   * The cards a conversation has waiting right now, oldest first: its own and its tasks', or (a task's own session) the ones it asked. What a handoff
+   * tells the successor. Throws when they can't be read.
+   */
+  async function openFor(sessionID) {
+    const open = await listOpen({ strict: true });
+    const asked = await liveEnds(open.map((q) => q.sessionID));
+    return open.filter((q) => q.parentSessionID === sessionID || (asked.get(q.sessionID) ?? q.sessionID) === sessionID).sort((a, b) => a.askedAt - b.askedAt);
   }
 
   /** The forms of stored questions whose placeholder reply is still owed: they are still pending in opencode, and already listed as stored questions (Needs you shows each once). */
@@ -944,6 +1297,9 @@ export function createTaskQuestions({
   const hasOpen = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && isLive(q));
   /** How many questions of this task are waiting for the user (a card each: the same ones `listOpen` lists, so an answer being sent is not counted). */
   const openCountFor = (rootJobId) => primeSync().filter((q) => q.rootJobId === rootJobId && q.state === "open" && !q.delivering).length;
+
+  /** Was a card of this task taken down unanswered? (what the task holds for the user's approval stays held) */
+  const hasWithdrawn = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && !!q.withdrawn);
 
   /**
    * The questions of this task still waiting for the user's answer — the first question of each card — as the result of a round that ended
@@ -1066,10 +1422,12 @@ export function createTaskQuestions({
    *  - a capture whose reply never happened: the reply is tried again; the form is gone (answered, aborted with its turn) → the question stays open;
    *    still unanswered after 15 minutes of trying → failed (Needs you then lists the pending form itself);
    *  - an answer waiting for a finished task that isn't being deferred → sent now;
-   *  - an open question whose task has no record at all any more (the delegate prunes finished tasks within hours, and Answer / Open session
-   *    can then do nothing), or that has waited 7 days → lapsed (never shown, never answerable). A task that still exists keeps its question:
-   *    answering it continues the task. A jobs store that can't be read proves nothing, so only the age limit applies then. A question stored
-   *    after this pass read the store is left to the next pass, and one being answered or already answered is never touched.
+   *  - an open question whose task has no record at all any more (the delegate prunes finished tasks within hours) → moved to the chat that
+   *    started the task (the hidden tracker conversation: the project's stand-in chat), so the answer still has somewhere to go; with that chat
+   *    gone too → lapsed (never shown, never answerable), and with no stand-in yet, or a chat that can't be checked, it waits for the next pass.
+   *    A question that has waited 7 days lapses. A task that still exists keeps its question: answering it continues the task. A jobs store
+   *    that can't be read proves nothing, so only the age limit applies then. A question stored after this pass read the store is left to the
+   *    next pass, and one being answered or already answered is never touched.
    */
   async function sweep() {
     const t = now();
@@ -1133,7 +1491,7 @@ export function createTaskQuestions({
     }
 
     // 2. captures whose reply is still owed: it is retried now (the timers cover the first two minutes; this covers a restart and what is left after them)
-    for (const q of list.filter((x) => x.pendingReply && x.state !== "failed" && x.state !== "lapsed" && t - x.askedAt > REPLY_GRACE_MS && !retrying.has(x.formID))) {
+    for (const q of list.filter((x) => x.pendingReply && x.state !== "failed" && (x.state !== "lapsed" || x.withdrawn) && t - x.askedAt > REPLY_GRACE_MS && !retrying.has(x.formID))) {
       try {
         const outcome = await attemptReply({ formID: q.formID, sessionId: q.sessionID ?? q.childSessionID, fields: q.fieldCount ?? q.questions.length, recId: q.id, since: q.askedAt });
         if (outcome === "done") replyTries.delete(q.formID);
@@ -1152,7 +1510,10 @@ export function createTaskQuestions({
       }
     }
 
-    // 4. questions nothing can answer any more
+    // 4. cards the tracker's facts have made obsolete, and notes still owed (before 5: it needs the tasks' records)
+    await clearObsolete();
+
+    // 5. questions nothing can answer any more
     await retireUnanswerable(new Set(list.map((q) => q.id)));
   }
 
@@ -1163,6 +1524,21 @@ export function createTaskQuestions({
       if (Array.isArray(all)) tasks = new Set(all.map(rootOf));
     } catch (e) {
       log.warn?.(`[task-questions] couldn't read the tasks to retire gone ones: ${errorText(e)}`);
+    }
+    // a task whose record is gone: where its question can go on (a chat), or that nowhere is left
+    const homes = new Map(); // question id → { chat } | { gone: true }
+    if (tasks && sessions?.exists) {
+      // (a reply still owed goes to the task's own form: it is moved once that is done)
+      for (const q of (await readLoose()).filter((x) => x.state === "open" && x.rootJobId && !tasks.has(x.rootJobId) && !x.pendingReply && seen.has(x.id))) {
+        try {
+          const standIn = await sessions.standIn?.(q.parentSessionID);
+          if (standIn === null) continue;
+          const chat = standIn ?? (await liveEnds([q.parentSessionID])).get(q.parentSessionID) ?? q.parentSessionID;
+          homes.set(q.id, (await sessions.exists(chat)) === false ? { gone: true } : { chat });
+        } catch (e) {
+          log.warn?.(`[task-questions] couldn't find a chat for ${q.id} (the next pass tries again): ${errorText(e)}`);
+        }
+      }
     }
     // a conversation (chat, agent chat, subagent) that is definitely gone can't be answered: only a definite "no" counts
     const gone = new Set();
@@ -1181,9 +1557,15 @@ export function createTaskQuestions({
         const hit = [];
         for (const q of list) {
           if (q.state !== "open" || q.delivering || !seen.has(q.id)) continue;
-          // a job's question lapses with its task; a chat's or a subagent's with its conversation (checked below), and any with age
-          const why = q.rootJobId && tasks && !tasks.has(q.rootJobId) ? TASK_GONE : !q.rootJobId && gone.has(q.id) ? CHAT_GONE : t - (q.askedAt ?? t) > KEEP_MS ? TOO_OLD : null;
-          if (!why) continue;
+          // a job's question moves to a chat once its task is gone, and lapses with that chat; a chat's or a subagent's with its conversation; any with age
+          const home = q.rootJobId ? homes.get(q.id) : null;
+          const why = home?.gone ? TASK_GONE : !q.rootJobId && gone.has(q.id) ? CHAT_GONE : t - Math.max(q.askedAt ?? t, q.restoredAt ?? 0) > KEEP_MS ? TOO_OLD : null;
+          if (!why && !home) continue;
+          if (!why) {
+            Object.assign(q, { fromTask: q.taskName || "a task", rootJobId: "", jobId: "", owner: { kind: "chat" }, sessionID: home.chat, childSessionID: home.chat, parentSessionID: home.chat, error: null });
+            hit.push(wire(q));
+            continue;
+          }
           q.state = "lapsed";
           q.lapsedAt = t;
           q.error = why;
@@ -1191,7 +1573,7 @@ export function createTaskQuestions({
         }
         return { write: hit.length > 0, result: hit };
       });
-      for (const q of lapsed) hint(q);
+      for (const q of lapsed) hint(q); // (lapsed, or moved to a chat)
     } catch (e) {
       log.warn?.(`[task-questions] sweep: ${errorText(e)}`);
     }
@@ -1213,8 +1595,14 @@ export function createTaskQuestions({
     noteKind,
     dismiss,
     listOpen,
+    openFor,
     openCountFor,
     hasOpen,
+    hasWithdrawn,
+    takeDown,
+    putBack,
+    clearObsolete,
+    userStop,
     waitingFor,
     onRoundSettled,
     sweep,

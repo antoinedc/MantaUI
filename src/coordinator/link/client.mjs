@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
 import { buildPack } from "../workers/packs.mjs";
-import { ALLOWED } from "../workers/tools.mjs";
+import { routeOf } from "../workers/tools.mjs";
 import { LINK_HEADER, readJson } from "./common.mjs";
 
 const MAIN = fileURLToPath(new URL("../main.mjs", import.meta.url));
@@ -20,8 +20,9 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * over GATEWAY_LIMITS, for measurements).
  * `handlers`: result(key, result), usage(row) — taken when they resolve, sent again until then — and, live only: run, progress, conv,
  * question, waiting; and connected({ reconnect }) each time the event stream opens. `fetchForge(directory)` → { repo, branch }: the server's own fetch of the forge.
+ * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -73,11 +74,11 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
   async function take(event) {
     after = event.seq;
     const { type, id } = event;
-    if (type === "forge-fetch") {
+    if (type === "forge-fetch" || type === "session-check") {
       const answer = await Promise.resolve()
-        .then(() => fetchForge(event.directory))
-        .then((r) => ({ id, ok: true, repo: r.repo, branch: r.branch }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));
-      return void (await call("POST", "/forge-fetched", answer));
+        .then(async () => (type === "forge-fetch" ? fetchForge(event.directory) : { box: await boxSession(event.sessionId) }))
+        .then((r) => ({ id, ok: true, ...r }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));
+      return void (await call("POST", "/answered", answer));
     }
     if (type === "result") await handlers.result?.(event.key, event.result);
     else if (type === "usage") await handlers.usage?.(event.usage);
@@ -111,13 +112,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     req.end();
   }
 
+  const checked = new Map(); // the files of earlier packs
   /** `packSources`: { home, agent, seat } — scanned here, where the secrets are; the files go along with the run. */
   async function submit({ jobId, attempt, params, login, packSources }) {
     const blobs = {};
     let pack;
     if (packSources) {
       const collect = { tx: (fn) => fn(), putBlob: (sha, data) => (blobs[sha] = data.toString("base64")) };
-      ({ pack } = await buildPack({ ...packSources, store: collect, scanner, log }));
+      ({ pack } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
     }
     return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login });
   }
@@ -154,7 +156,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     const given = Buffer.from(req.headers.authorization ?? "");
     const want = Buffer.from(`Bearer ${toolToken}`);
     const path = req.url.split("?")[0];
-    return given.length === want.length && timingSafeEqual(given, want) && Object.hasOwn(ALLOWED, path) && ALLOWED[path].method === req.method;
+    return given.length === want.length && timingSafeEqual(given, want) && routeOf(path, req.method) !== null;
   }
 
   start();
@@ -162,7 +164,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     ready: () => up().then(() => {}),
     /** `key` = `<jobId>:<attempt>` in every call below. → { ready }: at once; not ready means a build is on its way. */
     prepare: (source) => call("POST", "/prepare", source),
-    /** → { machines: running or being made, spentUsd: today's }. */
+    /** → { machines: running or being made, spentUsd: what today can come to, with one more machine }. */
     capacity: () => call("GET", "/capacity"),
     /** → { ok, key, fresh } or { ok: false, code, error }. Again with the same key: the same answer. */
     submit,
@@ -172,6 +174,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, scanner = 
     abandon: (key) => call("POST", `/runs/${encodeURIComponent(key)}/abandon`),
     /** The run's branch was merged or dropped: → { ok, note? } (a note: its machine is kept all the same). */
     remove: (key) => call("POST", `/runs/${encodeURIComponent(key)}/remove`),
+    /** A new worker beside the server → { workerId, code }, the code it enrols with. */
+    addLocalWorker: () => call("POST", "/workers/local"),
+    /** That worker is switched off for good: its credential ends. */
+    localWorkerGone: (workerId) => call("POST", `/workers/${encodeURIComponent(workerId)}/gone`),
+    /** → { state }: "online", "idle", "unreachable", "revoked"…, null: no such worker. */
+    localWorkerState: (workerId) => call("GET", `/workers/${encodeURIComponent(workerId)}`),
+    /** Takes back a run no worker has yet → { withdrawn }. */
+    withdraw: (key) => call("POST", `/runs/${encodeURIComponent(key)}/withdraw`),
     limits: (key, limits) => call("POST", `/runs/${encodeURIComponent(key)}/limits`, limits),
     settings: (settings) => call("POST", "/settings", settings),
     login: (login) => call("POST", "/login", login),

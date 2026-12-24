@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { Readable } from "node:stream";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { LINK_HEADER } from "../link/common.mjs";
 import { createRemoteJobs } from "./remoteJobs.mjs";
+import { gitRemoveWorktree } from "../../server/local.mjs";
+import { HEAD_HEADER } from "../../shared/workerProtocol/index.mjs";
+import { createGit } from "../../worker/git.mjs";
+import { commit, git as sh, makeRemote } from "../../worker/testServer.mjs";
+import { createBundles } from "../workers/bundles.mjs";
 
 const job = { id: "j1", name: "fix", agent: "agent-dev", isolation: "worktree", parentDirectory: "/repo", childSessionID: "ses_1", launch: { messageId: "msg_1" }, place: { on: "machine", key: "j1:1", tried: 1 } };
 const opts = { model: { providerID: "anthropic", modelID: "claude-x", variant: "high" }, agent: "agent-dev", prompt: "go", baseCommit: "abc", permission: [{ permission: "*", pattern: "**", action: "deny" }, { permission: "external_directory", pattern: "/home/me/x/*", action: "allow" }] };
@@ -75,6 +85,23 @@ test("a refused or failing submission is abandoned; a box placement submits noth
   assert.deepEqual(await remote.launch(job, opts), { accepted: false, why: "the machine limit" });
   // nothing is submitted; the key is given up, because a launch repeated after a restart may find its own run counted in the limit
   assert.deepEqual(calls, [["abandon", "j1:1"]]);
+});
+
+test("an account that takes no task: no machine is free, none is asked for", async () => {
+  const { remote, calls } = setup({ capacity: async () => ({ machines: 0, spentUsd: 0, blocked: "refused" }) });
+  assert.equal(await remote.free(), false);
+  assert.equal(await remote.room(job), "full");
+  assert.deepEqual(await remote.launch(job, opts), { accepted: false, why: "the account takes no task now (refused)" });
+  assert.deepEqual(calls, [["abandon", "j1:1"]]);
+});
+
+test("every project and agent: a project without a recipe is submitted with nothing to set up, for a task and its next round", async () => {
+  const all = () => ({ enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 30 });
+  const { remote, calls } = setup({}, { settings: all });
+  assert.equal(await remote.room(job), "yes");
+  assert.equal((await remote.launch(job, opts)).accepted, true);
+  assert.equal((await remote.nextRound({ ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] }, { text: "again" })).accepted, true);
+  assert.deepEqual(calls.map(([, s]) => s.params.workdir.setup), ["true", "true"]);
 });
 
 test("the next round is the next attempt, from the delivered tip", async () => {
@@ -370,6 +397,26 @@ test("the definition goes with the pack as the machine's agent file, the box's h
   });
 });
 
+test("free: a machine is open only under both limits", async () => {
+  for (const [capacity, open] of [[{ machines: 2, spentUsd: 29 }, true], [{ machines: 3, spentUsd: 0 }, false], [{ machines: 0, spentUsd: 30 }, false]]) {
+    assert.equal(await setup({ capacity: async () => capacity }).remote.free(), open, JSON.stringify(capacity));
+  }
+});
+
+test("free: a coordinator that fails or says nothing is no machine, said once per change", async () => {
+  const lines = [];
+  let capacity = () => new Promise(() => {});
+  const { remote } = setup({ capacity: () => capacity() }, { askMs: 20, log: (line) => lines.push(line) });
+  assert.deepEqual([await remote.free(), await remote.free()], [false, false]);
+  capacity = async () => ({ machines: 0, spentUsd: 0 });
+  assert.deepEqual([await remote.free(), await remote.free()], [true, true]);
+  capacity = async () => Promise.reject(new Error("link down"));
+  assert.equal(await remote.free(), false);
+  assert.equal(lines.length, 3, lines.join("\n"));
+  assert.match(lines[0], /did not answer in time/);
+  assert.match(lines[2], /link down/);
+});
+
 test("room: whether a machine can take a queued task now, without submitting anything", async () => {
   const ask = (over, task = job, extra) => setup(over, extra).remote.room(task);
   assert.equal(await ask(), "yes");
@@ -378,6 +425,7 @@ test("room: whether a machine can take a queued task now, without submitting any
   assert.equal(await ask({ prepare: async () => ({ ready: false }) }), "no");
   assert.equal(await ask({}, { ...job, agent: "agent-other" }), "no");
   assert.equal(await ask({}, { ...job, tracker: { itemId: "i" } }), "yes");
+  assert.equal(await ask({}, { ...job, launch: { model: { providerID: "openai", modelID: "gpt-5" } } }), "no", "not a Claude model");
   await assert.rejects(ask({ capacity: () => new Promise(() => {}) }, job, { launchMs: 30 }), /did not answer in time/);
   const { remote, calls } = setup();
   await remote.room(job);
@@ -423,4 +471,85 @@ test("only the plain brief is looked at, not what Manta put around it", async ()
   // nor the composed text of the launch itself
   const { remote } = setup({}, { realpath });
   assert.equal((await remote.launch({ ...job, prompt: "fix the parser" }, { ...opts, prompt: "work in /sibling" })).accepted, true);
+});
+
+test("a round that came back to a machine has a conversation of its own", async () => {
+  const { remote, calls } = setup();
+  await remote.nextRound({ ...round("j1:3"), place: { on: "machine", key: "j1:3", conv: "job-j1-3" } }, { text: "again" });
+  assert.equal(calls[0][1].params.convId, "job-j1-3");
+});
+
+test("a pushed branch removed with its folder: the next round starts from the last round's commit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "remote-"));
+  try {
+    const [repo, origin, wt] = ["repo", "origin.git", "wt"].map((n) => join(dir, n));
+    const git = (args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const head = (at) => git(["-C", at, "rev-parse", "HEAD"]).trim();
+    git(["init", "-q", "--bare", "-b", "main", origin]);
+    git(["init", "-q", "-b", "main", repo]);
+    git(["-C", repo, "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(["-C", repo, "remote", "add", "origin", origin]);
+    git(["-C", repo, "push", "-q", "origin", "main"]);
+    const baseSha = head(repo);
+    git(["-C", repo, "worktree", "add", "-q", "-b", "task", wt]);
+    git(["-C", wt, "commit", "-q", "--allow-empty", "-m", "round 1"]);
+    git(["-C", wt, "push", "-q", "-u", "origin", "task"]);
+    const endHead = head(wt);
+    await gitRemoveWorktree({ path: wt, force: false }, { git: async (a) => ({ stdout: git(a) }) });
+    assert.equal(git(["-C", repo, "branch", "--list", "task"]), "", "the branch went with its folder");
+    const { remote, calls } = setup({}, { git: async (at, args) => git(["-C", at, ...args]) });
+    await remote.nextRound({ ...job, parentDirectory: repo, branch: "task", baseSha, endHead, launch: { model: opts.model }, permission: [], place: { on: "machine", key: "j1:2" } }, { text: "again" });
+    assert.equal(calls[0][1].params.workdir.baseSha, endHead);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a first round whose uploads all failed: the follow-up still gets its commit to the server", async () => {
+  for (const more of [false, true]) {
+    const dir = await mkdtemp(join(tmpdir(), "remote-"));
+    try {
+      const repo = join(dir, "server");
+      const machineRepo = join(dir, "machine", "repo");
+      const baseSha = (makeRemote(repo), sh(repo, "rev-parse", "HEAD"));
+      const { remote, calls } = setup({}, { git: async (at, args) => sh(at, ...args) });
+      // the machine's git, against the server's own bundle code
+      const delivered = new Map();
+      const bundles = createBundles({ store: { getDelivered: (k) => delivered.get(k), putDelivered: (k, v) => delivered.set(k, v), tx: (f) => f() }, repoDir: () => repo, tmpRoot: () => join(dir, "tmp") });
+      let uploadsFail = true;
+      let params;
+      const api = async (path, init = {}) => {
+        const run = { key: "j1", params };
+        if (path.includes("base.bundle")) {
+          const parts = [];
+          await bundles.base(run, [], async (stream) => void parts.push(...(await stream.toArray())));
+          return new Response(Buffer.concat(parts));
+        }
+        if (uploadsFail) return new Response("no", { status: 500 });
+        await bundles.receive(run, Readable.fromWeb(init.body), init.headers[HEAD_HEADER], () => true);
+        return new Response("{}");
+      };
+      const machine = createGit({ repo: machineRepo, api, tmp: join(dir, "machine", "tmp") });
+      const round = async (attempt) => {
+        params = calls.filter(([name]) => name === "submit").at(-1)[1].params;
+        const { path } = await machine.checkout({ jobId: "j1", attempt, workdir: params.workdir });
+        return () => machine.deliver({ jobId: "j1", attempt, path, branch: params.workdir.branch, baseSha: params.workdir.baseSha });
+      };
+
+      const task = { ...job, parentDirectory: repo, branch: "task", baseSha };
+      await remote.launch(task, { ...opts, baseCommit: baseSha });
+      const first = await round(1);
+      const endHead = commit(machineRepo, "one.txt", "1");
+      assert.equal((await first()).delivered, false);
+
+      uploadsFail = false;
+      await remote.nextRound({ ...task, endHead, launch: { model: opts.model }, permission: [], place: { on: "machine", key: "j1:2" } }, { text: "again" });
+      const second = await round(2);
+      if (more) commit(machineRepo, "two.txt", "2");
+      assert.equal((await second()).delivered, true);
+      assert.doesNotThrow(() => sh(repo, "merge-base", "--is-ancestor", endHead, "refs/heads/task"), more ? "with a new commit" : "without one");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
 });

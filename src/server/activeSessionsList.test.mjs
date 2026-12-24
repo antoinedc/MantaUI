@@ -1,6 +1,7 @@
 // The running-sessions list the backstop sweeps (missed-question capture, foreign-resume) start from. Every outside read is a fake.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createActiveSessionsList } from "./activeSessionsList.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -86,4 +87,14 @@ test("the warning repeats at most every ten minutes while reads keep failing; a 
   s.now += 30_000;
   await list();
   assert.equal(s.warn.length, 2);
+});
+
+// index.mjs cannot be imported (it boots the server), so the wiring is read from its source.
+test("index.mjs: both backstop sweeps (missed questions, foreign resume) start from the 25 s running-sessions list", () => {
+  const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const call = (factory) => index.match(new RegExp(`${factory}\\(\\{[^]*?\\n\\s*\\}\\);`))?.[0] ?? "";
+  assert.match(index, /const backstopActiveSessions = createActiveSessionsList\(/);
+  assert.match(call("createActiveSessionsList"), /read: \(\) => oc\.listActiveSessionIds\(\{ timeoutMs: 25_000 \}\),/);
+  assert.match(call("createMissedQuestionSweep"), /\blistSessionIds: backstopActiveSessions,/);
+  assert.match(call("createForeignResumeWatch"), /\blistRunning: backstopActiveSessions,/);
 });

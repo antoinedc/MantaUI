@@ -1,0 +1,143 @@
+// One image per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
+// No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
+// after the new one has started a machine.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
+import { gitRun } from "../../server/gitExec.mjs";
+import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
+import { recipeOf } from "../runs/settings.mjs";
+import { assertAffordable } from "./machines.mjs";
+import { book } from "./spend.mjs";
+
+const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
+const BUILD_SECONDS = 3600;
+/** A build that found the account full is not tried again sooner: every try uses up its allowance. */
+const FULL_WAIT_MS = 3_600_000;
+/** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
+const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
+const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
+const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/opencode-plugins-v2", "package.json", "package-lock.json", "RELEASE.json"];
+
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+
+export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {} }) {
+  const building = new Map(); // projectId → promise
+  const fullAt = new Map(); // projectId → when its build found the account full
+  const out = async (dir, ...args) => (await git(["-C", dir, ...args], { timeoutMs: 300000 })).stdout.trim();
+
+  async function releaseId(root) {
+    const file = join(root, "RELEASE.json");
+    const sha = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).git_sha : null;
+    return sha || out(root, "rev-parse", "HEAD");
+  }
+
+  async function plan(projectId, { repoDir, ref }) {
+    const recipe = recipeOf(settings(), projectId);
+    if (!recipe?.setup) throw new Error(`project ${projectId} has no machine recipe (a setup command) in the settings`);
+    const size = { cpu: recipe.cpu ?? DEFAULT_SIZE.cpu, memoryGiB: recipe.memoryGiB ?? DEFAULT_SIZE.memoryGiB };
+    const fullRef = await out(repoDir, "rev-parse", "--symbolic-full-name", ref);
+    if (!fullRef.startsWith("refs/")) throw new Error(`${ref} is not a branch of ${repoDir}`);
+    const root = releaseRoot();
+    const assets = ["provision.sh", "manta-worker.service"].map((n) => readFileSync(new URL(n, ASSETS)));
+    const key = hash(JSON.stringify({ release: await releaseId(root), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
+    return { recipe, size, fullRef, root, assets, key, repoDir };
+  }
+
+  async function files({ recipe, root, assets }) {
+    const dir = await mkdtemp(join(tmpdir(), "manta-snapshot-"));
+    try {
+      await promisify(execFile)("tar", ["-czf", join(dir, "release.tgz"), "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
+      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async function build(projectId, p) {
+    const id = ulid().slice(-6).toLowerCase();
+    const size = provider.sizes(p.size);
+    const rec = { projectId, slug: provider.machineName("build", ulid()), snapshotSlug: provider.imageName(projectId, p.key, id), vmId: null, billing: { ...size, since: now(), maxRunSeconds: BUILD_SECONDS } };
+    assertAffordable(state, rec.billing, settings().dailyUsd);
+    state.data.builds[projectId] = rec;
+    state.save();
+    try {
+      const upload = await files(p);
+      const made = (vmId) => {
+        rec.vmId = vmId;
+        state.save();
+      };
+      const imageId = await provider.buildImage({ name: rec.slug, image: rec.snapshotSlug, size, limitMs: BUILD_SECONDS * 1000, project: { id: projectId, repoDir: p.repoDir, ref: p.fullRef }, files: upload, made });
+      const entry = (state.data.snapshots[projectId] ??= { current: null, old: [] });
+      if (entry.current) entry.old.push(entry.current);
+      entry.current = { id: imageId, slug: rec.snapshotSlug, key: p.key, ...size };
+      state.save();
+      return entry.current;
+    } finally {
+      await dropBuild(projectId).catch((e) => log("error", `builder machine of ${projectId} not deleted yet: ${e.message}`));
+    }
+  }
+
+  /** The record stays until the machine is gone, so a failed delete is tried again. */
+  async function dropBuild(projectId) {
+    const rec = state.data.builds[projectId];
+    await provider.remove(rec.vmId ?? rec.slug);
+    book(state.data.days, rec.billing, now());
+    delete state.data.builds[projectId];
+    state.save();
+  }
+
+  async function ensure(projectId, source) {
+    const p = await plan(projectId, source);
+    // (looked up after the awaits above: two calls at once must end in one build)
+    if (!building.has(projectId)) {
+      const work = async () => {
+        const current = state.data.snapshots[projectId]?.current;
+        if (current?.key === p.key && (await provider.images()).some((s) => s.id === current.id)) return current;
+        // (a plain error: a remembered refusal must not pause the account again)
+        if (now() - fullAt.get(projectId) < FULL_WAIT_MS) throw new Error("the account was full at its last snapshot build: not tried again within the hour");
+        return build(projectId, p).catch((e) => {
+          if (provider.refusal(e) === "full") fullAt.set(projectId, now());
+          throw e;
+        });
+      };
+      const told = work().catch((e) => {
+        refused(e);
+        throw e;
+      });
+      building.set(projectId, told.finally(() => building.delete(projectId)));
+    }
+    return building.get(projectId);
+  }
+
+  return {
+    ensure,
+    idle: () => building.size === 0,
+    /** The key changed: what its account refused says nothing about the new one. */
+    forget: () => fullAt.clear(),
+    ready: (projectId) => state.data.snapshots[projectId]?.current ?? null,
+    /** A machine started from the image `imageId`: if that is the newest, the ones before it go. */
+    async started(projectId, imageId) {
+      const entry = state.data.snapshots[projectId];
+      if (entry?.current?.id !== imageId) return;
+      for (const old of [...entry.old]) {
+        await provider.dropImage(old);
+        entry.old = entry.old.filter((s) => s.id !== old.id);
+        state.save();
+      }
+    },
+    /** What a dead process left: its builder machine, and a snapshot it never recorded. */
+    async sweep() {
+      for (const projectId of Object.keys(state.data.builds)) if (!building.has(projectId)) await dropBuild(projectId);
+      const known = new Set(Object.values(state.data.snapshots).flatMap((e) => [e.current, ...e.old]).map((s) => s?.id));
+      const listed = await provider.images();
+      if (building.size) return; // one may be seconds away from being recorded
+      for (const image of listed) if (image.ours && !known.has(image.id)) await provider.dropImage({ id: image.id, slug: image.name });
+    },
+  };
+}

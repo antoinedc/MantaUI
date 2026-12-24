@@ -10,13 +10,11 @@
 // Damage discipline: `evidence` is a FLAT object of counts and measurements
 // ONLY — numbers and short strings that name a metric, never conversation
 // content, never file paths, never session titles. This is the "counts only,
-// never content" boundary for the on-box log; the shipped telemetry
-// (telemetry.mjs) enforces the same boundary for what leaves the box.
+// never content" boundary for the on-box log.
 //
-// Concurrency: several subsystems append (the tuner, the compaction scheduler,
-// the eco/regime recorder). Appends serialize through a shared `createMutex`
+// Concurrency: several subsystems append (the compaction scheduler, the
+// eco/regime recorder). Appends serialize through a shared `createMutex`
 // so read-modify-write of the store can never interleave and lose an entry.
-// The same mutex guards `markReverted`, which mutates an existing entry.
 
 import { statePath } from "../../shared/paths.mjs";
 import { createMutex } from "../jsonStore.mjs";
@@ -44,8 +42,7 @@ const ENTRY_KEYS = new Set(["id", "ts", "kind", "subject", "from", "to", "verdic
 const isStr = (v) => typeof v === "string";
 const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
 
-// A short, unique-enough id for an entry (8 hex chars) — the handle the tuner
-// passes to markReverted.
+// A short, unique-enough id for an entry (8 hex chars).
 function newId() {
   return Math.random().toString(16).slice(2, 10);
 }
@@ -103,11 +100,9 @@ function pack(entry) {
  * zero-arg fn, for tests). Pure logic — no fs access unless the injected
  * load/save touch it.
  *
- * Returns { append, markReverted, recent, snapshot }:
+ * Returns { append, recent, snapshot }:
  *   append(entry) — validate + normalize, prepend (newest first), enforce
  *     retention (MAX_ENTRIES / RETAIN_DAYS), persist. Returns {ok, entry?}.
- *   markReverted(id, at) — stamp revertedAt on an existing entry (the tuner
- *     uses this when a kept-then-reverted change settles).
  *   recent(n) — the newest n entries.
  *   snapshot() — the whole log (tests).
  */
@@ -150,17 +145,6 @@ export function createActivityLog({ load, save, now, maxEntries = MAX_ENTRIES, r
     });
   }
 
-  async function markReverted(id, at) {
-    return mutex.runExclusive(async () => {
-      await ensureLoaded();
-      const entry = state.find((e) => e.id === id);
-      if (!entry) return { ok: false, error: "not-found" };
-      entry.revertedAt = isFiniteNum(at) ? at : nowMs();
-      await persist();
-      return { ok: true, entry };
-    });
-  }
-
   async function recent(n) {
     const s = await ensureLoaded();
     return isFiniteNum(n) ? s.slice(0, n) : s.slice();
@@ -171,5 +155,5 @@ export function createActivityLog({ load, save, now, maxEntries = MAX_ENTRIES, r
     return s.map((e) => ({ ...e }));
   }
 
-  return { append, markReverted, recent, snapshot };
+  return { append, recent, snapshot };
 }

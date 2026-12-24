@@ -29,8 +29,10 @@
 // time_created, role, V1-shaped JSON `data` — so the match logic below is
 // unchanged: only text parts that are not synthetic are searched.
 
+import { CLOSE, OPEN, splitAttachedFiles } from "../shared/attachedFiles.mjs";
 import { getDb, PART_SQL } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { storeFile } from "../coordinator/store/readers.mjs";
 
 const SNIPPET_PRE_CHARS = 60;
 const SNIPPET_POST_CHARS = 200;
@@ -40,6 +42,11 @@ const SNIPPET_POST_CHARS = 200;
 const MAX_LIMIT = 800;
 // Wall-clock budget of one search scan (in the db worker, not on the event loop).
 export const SEARCH_BUDGET_MS = 8_000;
+// A part's text without the attached-files note, in SQL: a row that matched only in the note must not use up the
+// scan's row limit (and so hide older matches).
+const TEXT_SQL = "json_extract(p.data, '$.text')";
+const TYPED_SQL = `CASE WHEN p.role = 'user' AND ${TEXT_SQL} LIKE '%${CLOSE}'
+  THEN substr(${TEXT_SQL}, 1, instr(${TEXT_SQL}, '${OPEN}') - 1) ELSE ${TEXT_SQL} END`;
 // One session's text parts matching the pattern, newest first. `/*RANGE*/` is where the
 // worker injects the time window (dbTasks.scanWindows); params: session id, LIKE pattern.
 const PART_SEARCH_SQL = `
@@ -47,7 +54,7 @@ const PART_SEARCH_SQL = `
          json_object('role', p.role) AS msg_data, p.time_created
   FROM ${PART_SQL} p
   WHERE p.session_id = ?
-    AND json_extract(p.data, '$.text') LIKE ? ESCAPE '\\' /*RANGE*/
+    AND ${TYPED_SQL} LIKE ? ESCAPE '\\' /*RANGE*/
   ORDER BY p.time_created DESC, p.id DESC`;
 
 // Pure: the search scope for scope:"all" (D23/D24, spec 06 Q1). The primary
@@ -188,7 +195,7 @@ export async function searchMessages(input = {}, deps = {}) {
   if (scope.length === 0) return EMPTY();
 
   const db = await getDb();
-  if (!db) return { supported: false, hits: [], groups: [] };
+  if (!db && !storeFile()) return { supported: false, hits: [], groups: [] };
 
   try {
     const pattern = likePattern(q);
@@ -198,6 +205,7 @@ export async function searchMessages(input = {}, deps = {}) {
     // it takes seconds to minutes. Newest first, per session, in time windows, under
     // a hard budget — a hit-poor query on a huge history returns the newest matches
     // with `truncated:true` instead of freezing the server.
+    // tasks that ran on a machine are in the coordinator's store: both histories are searched
     const { rows, complete } = await run("sessionSearch", {
       scope,
       sql: PART_SEARCH_SQL,
@@ -206,6 +214,7 @@ export async function searchMessages(input = {}, deps = {}) {
       perSessionLimit: Math.min(limit, Math.max(maxPrimary, maxPerSession) * 4),
       budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : SEARCH_BUDGET_MS, SEARCH_BUDGET_MS),
     }, {
+      store: true,
       replaceKey: typeof screenId === "string" && screenId !== "" ? `search:${screenId}` : undefined,
       replaceOrder: Number.isFinite(screenSeq) ? screenSeq : undefined,
     });
@@ -281,9 +290,6 @@ export function buildHits(rows, query, opts = {}) {
     // One hit per message — first match wins.
     if (byMessage.has(row.message_id)) continue;
 
-    const idx = part.text.toLowerCase().indexOf(q);
-    if (idx < 0) continue;
-
     // role from message blob; a parse failure elsewhere skips this row but
     // must never throw.
     let role = "assistant";
@@ -295,6 +301,10 @@ export function buildHits(rows, query, opts = {}) {
     }
     if (!msg || typeof msg !== "object") continue;
     role = msg.role === "user" ? "user" : "assistant";
+
+    const text = role === "user" ? splitAttachedFiles(part.text).text : part.text;
+    const idx = text.toLowerCase().indexOf(q);
+    if (idx < 0) continue;
 
     // Per-session hit cap.
     const sid = row.session_id;
@@ -310,10 +320,10 @@ export function buildHits(rows, query, opts = {}) {
       sessionId: sid,
       messageId: row.message_id,
       role,
-      pre: (start > 0 ? "…" : "") + clean(part.text.slice(start, idx)),
-      match: clean(part.text.slice(idx, idx + query.length)),
+      pre: (start > 0 ? "…" : "") + clean(text.slice(start, idx)),
+      match: clean(text.slice(idx, idx + query.length)),
       post: clean(
-        part.text.slice(idx + query.length, idx + query.length + SNIPPET_POST_CHARS),
+        text.slice(idx + query.length, idx + query.length + SNIPPET_POST_CHARS),
       ),
       timeCreated: row.time_created ?? null,
     });

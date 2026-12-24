@@ -17,3 +17,6 @@ tools still use their existing copy instructions.
 
 Current Manta boxes install and update the V2 plugin automatically, entirely
 from `docs/opencode-plugins-v2/manta`; they do not use this script.
+
+Some tools exist only in the V2 plugin and have nothing to copy here, for example `question_withdraw` (a conversation takes down, or restores,
+one of its own question cards). A box gets them with the plugin update; restart OpenCode to load it.

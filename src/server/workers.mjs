@@ -1,16 +1,19 @@
 // Tasks on Freestyle machines, as the server sees them (docs/proposals/v3-briefs/M1-F-split.md): starts the coordinator's process,
 // passes `/worker/v1` through to it, and joins the job engine (`remote`), the session host and the server's own readers to it. Off (no
-// `workers.json` saying `enabled: true`, no task on a machine): nothing starts, no timer runs, no file is written.
-import { unwatchFile, watchFile } from "node:fs";
+// `workers.json` saying `enabled: true` and no saved key, no task on a machine): nothing starts, no timer runs, no file is written.
+import { existsSync, unwatchFile, watchFile } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startCoordinator } from "../coordinator/link/client.mjs";
+import { FILE_HEADER, SESSIONS_HEADER } from "../coordinator/link/common.mjs";
 import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
+import { createLocalWorker } from "./localWorker.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
-import { createWorkerSettings } from "../coordinator/runs/settings.mjs";
-import { statePath } from "../shared/paths.mjs";
+import { createWorkerSettings, OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
+import { serverOnlyRoot, statePath } from "../shared/paths.mjs";
 import { describeBuild } from "../cli/manta.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
 import { readClaudeCredentialsFile } from "./accounts.mjs";
@@ -34,6 +37,8 @@ const isWorkerPath = (path) => path === "/worker/v1" || path.startsWith("/worker
 const runRoot = (key) => key.slice(0, key.lastIndexOf(":"));
 const runAttempt = (key) => Number(key.slice(key.lastIndexOf(":") + 1));
 const onMachine = (job) => job.place?.on === "machine";
+/** On another computer (not the local worker's). */
+const offBox = (job) => onMachine(job) && !job.place.local;
 const newestAttempt = (jobs) => jobs.reduce((a, b) => (runAttempt(b.place.key) > runAttempt(a.place.key) ? b : a));
 
 /**
@@ -80,17 +85,20 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
  * deps, all read at call time: oc (opencode.mjs), engine() (the delegate engine), records() (the job records), git(args, opts),
  * copiesDir, registry() (the knowledge registry, opened), seats() (the seat assigner), onAccounts(listener) → unsubscribe,
  * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
- * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID).
+ * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID), onAccountRefused(why) (the Freestyle account said no).
  */
-export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
-  const read = createWorkerSettings({ file: settingsFile, log });
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, onAccountRefused = () => {}, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+  // Manta's own copy of the key (`ownFreestyleKey.mjs`), and beside it the one in use
+  const keyCopy = join(serverOnlyRoot(), "freestyle-key");
+  const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
   const enabled = () => read()?.enabled === true;
   // tasks already on a machine finish, also when workers were turned off before this start
-  const busyAtBoot = async () => ((await records()) ?? []).some((j) => j.status === "running" && (onMachine(j) || j.launchState === "placing"));
+  const busyAtBoot = async () => ((await records()) ?? []).some((j) => j.status === "running" && (offBox(j) || j.launchState === "placing"));
   const wantedAtBoot = enabled() || (await busyAtBoot());
   const version = (await describeBuild(releaseRoot)).version;
 
   let link = null;
+  let withMachines = false;
   let jobs = null;
   let host = null; // the session host, with the sessions that went back to the box taken out
   let unsubscribe = null;
@@ -99,6 +107,14 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   /** Sessions whose machine launch was refused or given up: they are this box's, whatever the coordinator once said of them. */
   const boxed = new Set();
   const asked = new Map(); // ask id → when it was passed on
+
+  /** Set while the box's own engine is asked about a session: no machine's session host takes that request. */
+  const ofBox = new AsyncLocalStorage();
+  async function boxSession(sessionId) {
+    const { state } = await ofBox.run(true, () => oc.readSession(sessionId));
+    if (state === "unknown") throw new Error(`opencode can't say whose session ${sessionId} is`);
+    return state === "found";
+  }
 
   const limits = (s) => ({ projects: s?.projects ?? {}, maxMachines: s?.maxMachines, dailyUsd: s?.dailyUsd });
 
@@ -157,39 +173,55 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   }
 
   /** → the running link, started now if it isn't, or null when a machine could not reach this box. */
-  function ensure() {
-    if (link) return link;
-    const url = testOverrides.publicUrl ?? publicUrl();
-    if (!url) {
+  function ensure({ machines = true } = {}) {
+    if (link && (withMachines || !machines)) return link;
+    const address = enabled() || wantedAtBoot || machines ? (testOverrides.publicUrl ?? publicUrl()) : null;
+    if (machines && !address) {
       log("[workers] this box has no address a machine can reach, so tasks run on the box");
       return null;
     }
+    // started for the local worker alone, and machines are wanted now: started again with them (nothing it holds is lost)
+    const before = link;
+    unsubscribe?.();
+    withMachines = !!address;
+    const url = address || api;
     const s = read();
+    // without a path written by hand: the copy
+    const keys = s?.keyFile ? { keyFile: s.keyFile } : { keyFile: keyCopy, usedKeyFile: `${keyCopy}.used` };
     sentSettings = JSON.stringify(limits(s));
     const sessions = createSessionHost({ engine: () => link?.engine() ?? null, onEvent: liveEvent, onResync });
     host = {
       ...sessions,
-      owns: (id) => !boxed.has(id) && sessions.owns(id),
+      owns: (id) => !ofBox.getStore() && !boxed.has(id) && sessions.owns(id),
       running: () => sessions.running().filter((id) => !boxed.has(id)),
     };
     const forge = createForgeFetch({ git, copiesDir, storePath: statePath("coordinator-forge.json"), allowLocalRemotes: testOverrides.allowLocalRemotes });
     const handlers = {};
-    link = start({
+    link = null;
+    const startNow = () => start({
       config: {
         api,
         dbPath: statePath("coordinator.sqlite"),
         logDir: statePath("coordinator-logs"),
         tmpDir: statePath("coordinator-tmp"),
+        filesDir: statePath("coordinator-files"),
         // a kept machine may run an older release of this box
         accept: { min: "0.0.0", max: version },
         desired: { build: version, sha256: "0".repeat(64), url },
-        plugin: testOverrides.plugin ?? PLUGIN,
-        machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), keyFile: s?.keyFile, releaseRoot, settings: limits(s), ...testOverrides.machines },
+        ...(withMachines
+          ? {
+              plugin: testOverrides.plugin ?? PLUGIN,
+              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...testOverrides.machines },
+            }
+          : {}),
         ...testOverrides.config,
       },
       handlers,
       fetchForge: forge,
+      boxSession,
     });
+    link = startNow();
+    before?.close().catch((e) => log(`[workers] the earlier coordinator did not close: ${e?.message ?? e}`));
     jobs = createRemoteJobs({
       link,
       engine: () => ({
@@ -208,18 +240,20 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       git: async (directory, args) => String((await git(["-C", directory, ...args]))?.stdout ?? ""),
       loginFor,
       onLoginChange,
-      liveRuns: async () => ((await records()) ?? []).filter((j) => j.status === "running" && onMachine(j)),
+      liveRuns: async () => ((await records()) ?? []).filter((j) => j.status === "running" && offBox(j)),
       packFor: async (job, slug) => ({ home: homedir(), agent: job.agent.replace(/^agent-/, ""), seat: `${slug}.md`, definition: await agentDefinition(job.agent) }),
       question,
       conv: (event) => sessions.conv(event),
       keyOfSession: async (sessionId) => {
-        const mine = ((await records()) ?? []).filter((j) => onMachine(j) && j.childSessionID === sessionId);
+        const mine = ((await records()) ?? []).filter((j) => offBox(j) && j.childSessionID === sessionId);
         return mine.length ? newestAttempt(mine).place.key : null;
       },
     });
     Object.assign(handlers, jobs.handlers, {
       // both: each reads its own part of what the link sends only once
       connected: (at) => Promise.all([jobs.handlers.connected(at), sessions.connected(at)]),
+      run: ({ key, status }) => local?.ran(key, status),
+      account: ({ why }) => onAccountRefused(why),
     });
     oc.setSessionHost(host);
     return link;
@@ -251,8 +285,26 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     return jobs;
   };
 
+  const local = createLocalWorker({
+    settings: () => read()?.local,
+    link: () => ensure({ machines: false }),
+    engine,
+    records,
+    projectOf: async (directory) => (await (await registry())?.lookup(directory))?.slug ?? null,
+    syncControls: (job) => oc.syncSessionControls(job.childSessionID, { model: job.launch.model, agent: job.agent }),
+    url: api,
+    version,
+    releaseRoot,
+    log,
+    ...testOverrides.local,
+  });
+
   /** `deps.remote` of the job engine. */
   const remote = {
+    /** Is any machine open to a task now? */
+    async free() {
+      return enabled() && ensure() ? jobs.free() : false;
+    },
     /** → "yes": a machine can take this task now; "no": not this task; "full": no machine for any. */
     async room(job) {
       if (!enabled() || !ensure()) return "full";
@@ -289,12 +341,22 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     },
   };
 
+  /** Is this the coordinator's own call of the server's API, for a machine? */
+  const fromMachine = (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req);
+
   return {
+    keyCopy,
+    /** The machines' settings in force: `workers.json`, or what a saved key turns on. */
+    settings: read,
     /** The engine's `deps.remote`: nothing while workers are off and nothing was started. Read at every use. */
-    remote: () => (link || wantedAtBoot || enabled() ? remote : undefined),
+    remote: () => (withMachines || wantedAtBoot || enabled() ? remote : undefined),
+    /** The engine's `deps.local`: the worker beside this server. */
+    local: () => (local.wanted() ? local : undefined),
     /** Called once the server listens: with workers on, runs that survived a restart report to it from here on. */
     start() {
       if (wantedAtBoot) ensure();
+      // one left running by an earlier server reports to this one from here on, or is switched off
+      if (local.wanted()) void local.sweep().catch((e) => log(`[workers] the local worker at start: ${e?.message ?? e}`));
       testOverrides.started?.({ engine, registry });
     },
     /** `/worker/v1` goes to the coordinator, whose own token check decides. → false: not ours, the server's gates apply. */
@@ -309,12 +371,16 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       return true;
     },
     /** The coordinator's own calls of the server's API for a machine's tools: its token, the allowlisted routes, this machine only. */
-    authorizes: (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req),
+    authorizes: fromMachine,
+    /** The uploaded copy a machine's tool call names, to be read in place of the path in the call. Only on the coordinator's own call. */
+    fileOf: (req) => (req.headers[FILE_HEADER] && fromMachine(req) ? decodeURIComponent(req.headers[FILE_HEADER]) : undefined),
+    /** The sessions whose hosted pages a machine's call covers; undefined for the box's own calls, which cover all. */
+    pageOwners: (req) => (fromMachine(req) ? new Set(String(req.headers[SESSIONS_HEADER] ?? "").split(",").filter(Boolean)) : undefined),
     /** Of these running sessions, the ones that run on this box. */
     localSessions: (ids) => (host ? ids.filter((id) => !host.owns(id)) : ids),
     /** Of these live task ids (a Set, taken from), the ones that run on this box. */
     boxTasks(ids, jobRecords) {
-      for (const j of jobRecords) if (onMachine(j)) ids.delete(j.id);
+      for (const j of jobRecords) if (offBox(j)) ids.delete(j.id);
       return ids;
     },
     async close() {

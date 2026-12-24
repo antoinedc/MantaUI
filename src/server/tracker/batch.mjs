@@ -2,6 +2,7 @@
 // validates and applies with the sorter's or chaser's rights. Pure: prompts are built here, the model call is injected into the engine.
 import Ajv from "ajv";
 import { ACTION_KINDS, KIND_LABELS, SERVER_KINDS, decide } from "../autonomy.mjs";
+import { WORTH_AN_ITEM } from "../../../docs/opencode-plugins-v2/manta/lib/filingRule.mjs";
 
 export const PRIORITIES = Object.freeze(["urgent", "high", "normal", "low"]);
 export const ASK_REASONS = Object.freeze(["scope", "priority", "user-visible", "no-handler", "label-repeat", "no-next-label", "stuck", "no-project", "duty-conflict"]);
@@ -65,6 +66,7 @@ const sortEntry = {
   properties: {
     item: { type: "integer", minimum: 1 },
     priority: { enum: PRIORITIES },
+    note: { type: ["string", "null"] },
     owner: { type: ["string", "null"], maxLength: 100 },
     labels: { type: "array", maxItems: 5, items: { type: "string", maxLength: 80 } },
     mergeInto: { type: "integer", minimum: 1 },
@@ -179,10 +181,12 @@ const itemBlock = (i) => ({
   suggested: i.suggested, labels: i.labels, owner: i.owner, priority: i.priority, notes: i.notes ?? [],
   ...(i.stopped ? { stopped: oneLine(i.stopped, 900) } : {}),
   ...(i.noStep ? { noStep: true } : {}),
+  ...(i.gathered ? { gathered: true } : {}),
+  ...(i.serious ? { serious: i.serious } : {}),
 });
 
 /** The sorter's prompt: its instructions, the closed lists, the items. */
-export function buildSortPrompt({ instructions, labels, owners, items, limits = "" }) {
+export function buildSortPrompt({ instructions, labels, owners, items, others = [], limits = "" }) {
   return [
     String(instructions || "You sort new work items for a project.").trim(),
     "",
@@ -195,11 +199,16 @@ export function buildSortPrompt({ instructions, labels, owners, items, limits = 
     ...(items.some((i) => i.noStep) ? ["An item with \"noStep\": true was filed for a task that is already under way, and nobody asked for more work on it: give it no labels."] : []),
     ...(limits ? ["", limits] : []),
     "",
-    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), close (the work is finished, for example a note says it shipped; with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
+    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item: the same work, one this is a small part of, or one about the same place), drop (with a one-line reason), close (the work is finished, for example a note says it shipped; with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
+    "",
+    `The test for keeping an item. ${WORTH_AN_ITEM} For one that fails it, drop is the normal answer.`,
+    'Never drop on your own an item filedBy "user", or a security, privacy, money or data-loss problem reachable today. Never drop one for failing the test when it has labels or "noStep": true (its work is under way). Never merge an item filedBy "user", or one with "serious", into an item that is neither. When the item does not say enough to tell, give it priority low and no labels.',
+    ...(items.some((i) => i.gathered) ? ['An item with "gathered": true holds, in its notes, the lines noted while a finished item was worked on. Read them all together: drop is the normal answer, and mergeInto is not one. Otherwise keep this one item only: give it a priority, give it the label that decides the technical approach when the list has one, and put in "note" (at most 1000 characters) which lines are worth doing.'] : []),
     ASK_RULE,
     "",
     "Items:",
     JSON.stringify(items.map(itemBlock)),
+    ...(others.length ? ["", "Other open items of this project (number and title only). You may name one in mergeInto; decide nothing else about them.", JSON.stringify(others.map((o) => ({ item: o.item, title: oneLine(o.title, 120) })))] : []),
     "",
     // last, so it is the final thing the model reads, after whatever the agent's own instructions say about how it answers
     'Reply with ONLY a JSON array, with no other text before or after it, one entry per item you decide: [{"item": 12, "priority": "normal", "owner": null, "labels": ["<a label from the list>"]}].',

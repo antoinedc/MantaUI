@@ -13,15 +13,16 @@
 //
 // Split strictly into pure (`aggregate`) and I/O (`ledgerSummary`):
 //   • aggregate — all arithmetic. Pure; no DB. Exported for tests.
-//   • ledgerSummary — SQL via getDb() + JSON.parse, then aggregate().
+//   • ledgerSummary — reads and aggregates in the db worker (dbTasks).
 //
-// Degradation: mirrors messageSearch.mjs — when getDb() yields null (no Node
-// 24 runtime, or no opencode.db at the resolved path) ledgerSummary returns
-// { supported:false } and never throws. Read-only is a hard invariant; the
+// Degradation: when there is no readable opencode.db (no Node 24 runtime, or
+// none at the resolved path) ledgerSummary returns { supported:false }; a
+// failed read throws. Read-only is a hard invariant; the
 // shared handle from opencodeDb.mjs is opened read-only and stays so.
 
 import { getDb, isSharedHandle } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { storeFile } from "../coordinator/store/readers.mjs";
 import { aggregateReliability } from "../shared/toolReliability.mjs";
 import { dayKey, hourKey, recentBucketKeys } from "../shared/timeBuckets.mjs";
 
@@ -292,8 +293,8 @@ export function tokensSent(row) {
  * `= 'assistant'` predicate. Never throws. Query/parse scaffolding lives in
  * the callers.
  */
-export async function fetchLedgerRows(db, sinceMs) {
-  return defaultLedgerCache.fetchRows(db, sinceMs);
+export async function fetchLedgerRows(db, sinceMs, opts) {
+  return defaultLedgerCache.fetchRows(db, sinceMs, opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -422,8 +423,7 @@ export const LEDGER_MAX_ROW_BYTES = 131_072;
 // (session_id, time_created, id) index; malformed JSON yields d = NULL (role
 // NULL → skipped in JS) but still advances the cursor. Non-assistant rows come
 // back with role != 'assistant' and are filtered in JS for the same reason.
-const ledgerPageSql = (sizeFn) => `
-  SELECT id AS msg_id, time_created AS created_at,
+const LEDGER_COLUMNS = `
          json_extract(d,'$.agent')                   AS msgAgent,
          json_extract(d,'$.model.providerID')        AS providerID,
          json_extract(d,'$.model.id')                AS modelID,
@@ -434,7 +434,10 @@ const ledgerPageSql = (sizeFn) => `
          json_extract(d,'$.tokens.cache.read')       AS cacheRead,
          json_extract(d,'$.tokens.cache.write')      AS cacheWrite,
          json_extract(d,'$.time.created')            AS startedMs,
-         json_extract(d,'$.time.completed')          AS completedMs
+         json_extract(d,'$.time.completed')          AS completedMs`;
+
+const ledgerPageSql = (sizeFn) => `
+  SELECT id AS msg_id, time_created AS created_at, ${LEDGER_COLUMNS}
   FROM (SELECT id, time_created, CASE WHEN ${sizeFn}(data) <= ${LEDGER_MAX_ROW_BYTES} AND json_valid(data) = 1 THEN data END AS d
         FROM session_message
         WHERE session_id = ? AND type = 'assistant' AND time_created >= ? AND time_created < ?
@@ -460,6 +463,37 @@ function ledgerRowFrom(r, sessionId, meta) {
     startedMs: r.startedMs,
     completedMs: r.completedMs,
   };
+}
+
+/**
+ * SYNC. The ledger entries (`{ id, createdMs, row }`) of every session's assistant messages created in [lo, hi] (the time-window read
+ * of the whole-history summary, dbTasks.ledgerSummary). `metaById` maps session id → { parentId, agent, directory }.
+ */
+export function ledgerRowsBetween(db, lo, hi, metaById) {
+  const sql = (sizeFn) => `
+    SELECT id AS msg_id, time_created AS created_at, session_id, ${LEDGER_COLUMNS}
+    FROM (SELECT id, time_created, session_id, CASE WHEN ${sizeFn}(data) <= ${LEDGER_MAX_ROW_BYTES} AND json_valid(data) = 1 THEN data END AS d
+          FROM session_message
+          WHERE type = 'assistant' AND time_created >= ? AND time_created <= ?
+          ORDER BY time_created, id LIMIT 1000000)`;
+  let stmt;
+  try {
+    stmt = db.prepare(sql("octet_length"));
+  } catch {
+    stmt = db.prepare(sql("length")); // SQLite < 3.43: no octet_length
+  }
+  const out = [];
+  for (const r of stmt.all(lo, hi)) {
+    if (r.providerID == null && r.modelID == null && r.startedMs == null) continue;
+    const meta = metaById.get(String(r.session_id));
+    if (meta) out.push({ id: String(r.msg_id), createdMs: r.created_at, row: ledgerRowFrom(r, String(r.session_id), meta) });
+  }
+  return out;
+}
+
+/** SYNC. Every session's metadata, by id. */
+export function readAllSessionMeta(db) {
+  return new Map(readSessionList(db).map((s) => [s.id, s.meta]));
 }
 
 /**
@@ -571,6 +605,57 @@ export function latestRowsSync(db, sid, meta = {}, n = 50) {
   return out;
 }
 
+const STORE_WAIT_MS = 3_000; // under half of the optimizer's 10 s build budget, the tightest caller
+
+/**
+ * The rows of tasks on machines, kept beside the OpenCode cache with a position of their own (a version per session), so a store that
+ * is unreadable, behind, or appears later never moves or restarts OpenCode's. A failed read keeps what is already held.
+ */
+function createStoreRows({ run, path, ttlMs, now }) {
+  let sessions = new Map(); // id → { version, from, meta, entries }: its rows created >= `from`
+  let covered = Infinity; // every session is held from here on
+  let checkedAt = 0;
+  let failed = false; // a store that can't be read is tried again once per TTL, not on every call
+  let inflight = null;
+  // never the whole of a caller's time: what OpenCode holds is not kept back by a slow or queued store read
+  const wait = () => inflight && awaitWithin(inflight, STORE_WAIT_MS);
+  async function read(storePath, sinceMs) {
+    const from = Math.min(sinceMs, covered);
+    const known = Object.fromEntries([...sessions].filter(([, s]) => s.from <= from).map(([id, s]) => [id, s.version]));
+    const listed = (await run("ledgerStore", { storePath, sinceMs: from, known }, { timeoutMs: 8_000 })).sessions;
+    const next = new Map();
+    for (const s of listed) {
+      const before = sessions.get(s.id);
+      if (s.entries) next.set(s.id, { version: s.version, from, meta: s.meta, entries: s.entries });
+      else if (before) next.set(s.id, { ...before, meta: s.meta });
+    }
+    // one not read in time is asked again: what was read stays known, so each pass gets further
+    if (listed.every((s) => next.get(s.id)?.from <= from)) covered = from;
+    sessions = next;
+  }
+  return async function rows(sinceMs) {
+    const storePath = path();
+    if (!storePath) return [];
+    await wait();
+    if (!inflight && (now() - checkedAt >= ttlMs || (!failed && sinceMs < covered))) {
+      inflight = read(storePath, sinceMs)
+        .then(() => (failed = false))
+        .catch((e) => {
+          failed = true;
+          console.warn("[modelLedger] tasks on machines can't be read:", e?.message ?? e);
+        })
+        .finally(() => {
+          checkedAt = now();
+          inflight = null;
+        });
+      await wait();
+    }
+    return [...sessions].flatMap(([sid, s]) =>
+      s.entries.filter((e) => e.createdMs >= sinceMs).map((e) => ({ id: e.id, sid, createdMs: e.createdMs, row: { ...e.row, agent: s.meta.agent ?? e.row.agent, parentId: s.meta.parentId, directory: s.meta.directory } })),
+    );
+  };
+}
+
 /**
  * Build a ledger row cache. One instance per process in production
  * (`defaultLedgerCache`); tests build their own with a fake clock / small
@@ -601,8 +686,10 @@ export function createLedgerRowCache({
   offload = false,
   chunkBudgetMs = 750, // small chunks keep each result message (and its main-thread deserialize + merge) short
   run = runDbTask,
+  storePath = storeFile,
 } = {}) {
   const states = new WeakMap();
+  const storeRows = createStoreRows({ run, path: storePath, ttlMs, now });
 
   function stateFor(db) {
     let st = states.get(db);
@@ -766,13 +853,19 @@ export function createLedgerRowCache({
 
   return {
     /** Same contract as the old query: flat rows with message time_created >= sinceMs. */
-    async fetchRows(db, sinceMs) {
+    async fetchRows(db, sinceMs, { machines = true } = {}) {
       const since = num(sinceMs);
       await ensureFresh(db, since);
       const out = [];
       for (const c of stateFor(db).sessions.values()) {
         for (const e of c.rows.values()) {
           if (typeof e.createdMs === "number" && e.createdMs >= since) out.push({ ...e.row });
+        }
+      }
+      if (machines && offload && isSharedHandle(db)) {
+        for (const e of await storeRows(since)) {
+          // a message OpenCode holds too counts once
+          if (e.createdMs >= since && !stateFor(db).sessions.get(e.sid)?.rows.has(e.id)) out.push(e.row);
         }
       }
       return out;
@@ -942,7 +1035,7 @@ export function extractEndpointRow(dataJson) {
 
 /**
  * I/O. Per-endpoint measurement (reliability, speed, latency, mix) over a
- * rolling window of assistant rows. Degrades exactly like `ledgerSummary`:
+ * rolling window of assistant rows. Degrades quietly:
  * returns { supported:false } — never throws — when there is no readable
  * opencode.db or the scan fails. Read-only.
  *
@@ -1031,7 +1124,7 @@ function awaitWithin(promise, ms, fallback) {
 
 async function endpointSummaryCompute({ sinceMs = 0 } = {}) {
   try {
-    const r = await runDbTask("endpointStats", { sinceMs, budgetMs: ENDPOINT_SCAN_BUDGET_MS });
+    const r = await runDbTask("endpointStats", { sinceMs, budgetMs: ENDPOINT_SCAN_BUDGET_MS, storePath: storeFile() });
     return r.complete ? { supported: true, endpoints: r.endpoints } : { supported: true, endpoints: r.endpoints, partial: true, coveredFromMs: r.coveredFromMs };
   } catch (e) {
     // No database → quietly unsupported. Anything else: log once and degrade to
@@ -1042,29 +1135,21 @@ async function endpointSummaryCompute({ sinceMs = 0 } = {}) {
   }
 }
 
-/**
- * I/O. Reads assistant rows via the shared getDb() handle, parses their JSON,
- * and folds them through aggregate(). Returns { supported:false } — never
- * throws — when getDb() yields null, mirroring searchMessages. Rows whose data
- * fails JSON.parse or whose role !== "assistant" are skipped silently.
- */
-export async function ledgerSummary({ sinceMs = 0 } = {}) {
-  const db = await getDb();
-  if (!db) return { supported: false };
+// The card is waiting on this one; a history too big to read in time answers with its newest part (`complete:false`).
+export const LEDGER_SUMMARY_BUDGET_MS = 20_000;
 
+/**
+ * I/O. The spend card's read: every assistant turn since `sinceMs` (0 = all history), tasks on machines included, folded through aggregate() in the db worker
+ * (dbTasks.ledgerSummary) under a time budget. `complete:false` + `coveredFromMs`: the budget ran out, the figures cover only the
+ * turns since then. { supported:false } only when there is no readable opencode.db; a failed read throws a message for the user.
+ */
+export async function ledgerSummary({ sinceMs = 0 } = {}, { budgetMs = LEDGER_SUMMARY_BUDGET_MS, windowMessages } = {}) {
   try {
-    const rows = await fetchLedgerRows(db, sinceMs);
-    return { supported: true, ...aggregate(rows) };
+    return { supported: true, ...(await runDbTask("ledgerSummary", { sinceMs, budgetMs, windowMessages, storePath: storeFile() })) };
   } catch (e) {
-    // Query error: log once, drop the handle so the next call reopens, and
-    // degrade to { supported:false } — never an exception.
-    console.error("[modelLedger] query failed:", e?.message ?? e);
-    try {
-      db.close();
-    } catch {
-      /* already closed */
-    }
-    return { supported: false };
+    if (e?.code === "no_db") return { supported: false };
+    console.warn("[modelLedger] spend summary failed:", e?.message ?? e);
+    throw new Error("Your spend history couldn't be read. Try again.");
   }
 }
 

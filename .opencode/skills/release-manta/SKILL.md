@@ -92,6 +92,8 @@ theme, then a short per-surface section (Desktop / iOS / Server); merge related
 commits into one bullet; skip internal refactors unless they change behaviour;
 name both platforms when a feature landed on both.
 
+**Fold in `## Unreleased`.** If `CHANGELOG.md` has a `## Unreleased` section, move its bullets word for word into the new release section (under the matching `### Server` / `### Desktop` / `### iOS` heading) and delete the `## Unreleased` heading.
+
 **Write "server", never "box"**, in every user-facing line. The heading's
 component label is `Server` (e.g. `## 1.4.0 — Server + Desktop — 2026-11-10`).
 Tag names (`server-v1.4.0`) stay as they are.

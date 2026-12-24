@@ -76,7 +76,7 @@ test("the production engine builds a ready card from the box's real-shaped reads
   assert.match(done.text, /- \(observed\) branch: feat\/x/);
   assert.match(done.text, /  - M src\/a\.ts/);
   assert.match(done.text, /files this session edited: 1/);
-  assert.match(done.text, /ask it again as your first action/);
+  assert.match(done.text, /not on a waiting card listed in this message, ask it once/);
   assert.match(done.text, /  > Patched\. Should I also run the migration\?/);
   assert.match(done.text, /- \(inferred\) standing instructions/);
   assert.ok(f.calls.some((c) => c[0] === "extract" && c[1] === "ses_p"), "the constraints (at=5) predate the last user message (100): re-extracted first");
@@ -223,7 +223,7 @@ test("index.mjs: the engine is wired into every seam the spec names", () => {
   // REST routes behind the same gate as every /api route
   assert.match(index, /if \(await handoffHandler\(req, res, url\)\) return;/);
   // rpc channels
-  assert.match(index, /delegate: delegateEngine,\s*handoff: handoffEngine,/);
+  assert.match(index, /delegate: \{ \.\.\.delegateEngine, stopJob: [^\n]*delegateEngine\.stopJob\(id\)\) \},\s*handoff: handoffEngine,/);
   // triggers: the lifecycle tap
   assert.match(index, /handoffEngine\.observeEvent\(evt\)/);
   // §4.5: idle compaction stands aside per session unless that session's mode is off, and shares the operation registry (§6.2)

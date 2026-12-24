@@ -16,7 +16,7 @@ import { closeWorkItem } from "./work/taskPanelStore";
 import { resetInstructDrafts } from "./work/instructDraft";
 import { endVisit } from "./work/projectVisit";
 import { pushPingToast, resetPingToasts } from "./work/pingToasts";
-import { art, countsData, homeData } from "./work/homeFixtures";
+import { art, countsData, homeData, needsData } from "./work/homeFixtures";
 import { itemData, projectData } from "./work/projectFixtures";
 import { closeArtifactContext } from "./work/artifactPanelStore";
 import { endedTask, fleet, runTask } from "./work/sessionFixtures";
@@ -262,6 +262,22 @@ describe("a project's page in App", () => {
     await h!.flush();
     expect(q('[data-testid="wm-project-bar"]')).toBeNull(); // the other conversation is on screen, with no project page over it
     expect(panelOf("chat-ses_other").style.display).toBe("block");
+  });
+
+  it("Open on the Overview shows the project's conversation even when its window is the one already selected (a handoff keeps the window)", async () => {
+    await mountApp({
+      agentsNeedsYou: () => Promise.resolve(needsData({ chatPermissions: [{ id: "per_1", sessionId: "ses_envie", project: "envie", chatTitle: "Manta", permission: "bash", target: "npm test", askedAt: 1 }] })),
+    });
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    await press(tab("Conversation")); // the project's window has been opened once
+    await h!.flush();
+    await press(tab("Overview"));
+    await h!.flush();
+    await press(q('[data-testid="wm-other-need"] button'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+    expect(panelOf("chat-ses_envie").style.display).not.toBe("none");
   });
 
   it("the Home row leaves the project page for Home", async () => {

@@ -60,13 +60,13 @@ export function storeContract(name, make, reopen) {
     const row = { ...run("a:1", "running"), params: { session: { parentId: "ses_p", title: "Fix it" } } };
     assert.equal(s.runBrief("a:1"), null);
     tx(s, () => s.putRun(row));
-    assert.deepEqual(s.runBrief("a:1"), { status: "running", abandoned: false, parentId: "ses_p", title: "Fix it" });
+    assert.deepEqual(s.runBrief("a:1"), { status: "running", abandoned: false, parentId: "ses_p", title: "Fix it", folder: false });
     s.runBrief("a:1").status = "mutated";
     const ended = { ...row, run: { ...row.run, status: "terminal" }, abandoned: true };
     assert.throws(() => tx(s, () => { s.putRun(ended); assert.equal(s.runBrief("a:1").status, "terminal"); throw new Error("no"); }), /no/);
     assert.equal(s.runBrief("a:1").status, "running");
     tx(s, () => s.putRun(ended));
-    assert.deepEqual(s.runBrief("a:1"), { status: "terminal", abandoned: true, parentId: "ses_p", title: "Fix it" });
+    assert.deepEqual(s.runBrief("a:1"), { status: "terminal", abandoned: true, parentId: "ses_p", title: "Fix it", folder: false });
   });
 
   t("convs() lists every conversation, also after a restart one whose task was stopped before it had a machine", async (s) => {
@@ -93,6 +93,20 @@ export function storeContract(name, make, reopen) {
     } finally {
       if (after !== s) after.close?.();
     }
+  });
+
+  t("convIdsOfSession() names the conversations of one session, as their rows now read", (s) => {
+    const of = (id, sessionId) => ({ ...conv(id, "w1"), conv: { ...conv(id, "w1").conv, open: { convId: id, sessionId } } });
+    tx(s, () => {
+      s.putConv(of("a", "ses_1"));
+      s.putConv(of("b", "ses_2"));
+      s.putConv(of("c", "ses_1"));
+    });
+    assert.deepEqual(s.convIdsOfSession("ses_1"), ["a", "c"]);
+    assert.deepEqual(s.convIdsOfSession("ses_3"), []);
+    tx(s, () => s.putConv(of("a", "ses_3")));
+    assert.deepEqual(s.convIdsOfSession("ses_1"), ["c"]);
+    assert.deepEqual(s.convIdsOfSession("ses_3"), ["a"]);
   });
 
   t("the newest revision of a part wins, and putPart says whether something visible changed", (s) => {

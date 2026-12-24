@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
 import { createRequestStore } from "../requests/store.mjs";
 import { TASKS } from "../dbTasks.mjs";
+import { attachArchive } from "../historyArchiveFile.mjs";
 import { buildHandlers, handleRpcRequest } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createTopicsEngine } from "./wiring.mjs";
@@ -30,6 +31,7 @@ async function box({ now, onDbTask, windowStatus = () => ({}), postSynthetic, so
     parts: [{ id: "p1", messageId: "m1", sessionId: "ses_a", timeCreated: 1000, data: { type: "text", text: "fix the thing" } }, { id: "p2", messageId: "m2", sessionId: "ses_a", timeCreated: 2000, data: { type: "text", text: "and the other" } }],
   });
   const db = new DatabaseSync(fx.dbPath);
+  attachArchive(db, fx.dbPath); // the views every history handle has
   const requestPath = join(dir, "requests.sqlite");
   const rs = createRequestStore({ path: requestPath });
   rs.available();
@@ -305,6 +307,18 @@ test("the chat chain the box wires reads the real topics engine's lineage: a /cl
     const handoff = { chainOf: (sid) => [sid] };
     assert.deepEqual([...chatChainOf("ses_cleared", { handoff, topics: b.engine })].sort(), ["ses_a", "ses_cleared"], "the lineage is read from engine.live, not skipped");
     assert.deepEqual(chatChainOf("ses_stranger", { handoff, topics: b.engine }), ["ses_stranger"]);
+  } finally {
+    b.done();
+  }
+});
+
+test("the history reads ask for both files, so tasks that ran on machines are read too", async () => {
+  const asked = [];
+  const b = await box({ onDbTask: (task, _args, opts) => asked.push([task, opts?.store === true]) });
+  try {
+    await b.engine.sweep();
+    assert.deepEqual(asked.filter(([task, both]) => !both && task.startsWith("topic")), []);
+    assert.deepEqual([...new Set(asked.map(([task]) => task))].filter((t) => t.startsWith("topic")).sort(), ["topicSessionFacts", "topicUnitMessages"]);
   } finally {
     b.done();
   }

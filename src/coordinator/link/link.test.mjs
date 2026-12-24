@@ -5,8 +5,10 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
 import { startCoordinator } from "./client.mjs";
+import { coordinatorProcess } from "./process.fixture.mjs";
 import { createLinkServer } from "./serve.mjs";
 import { machine, sleep, startStack, until } from "./load.mjs";
 
@@ -87,6 +89,14 @@ test("through the server: the worker routes, the forge fetch, a tool call with t
   assert.deepEqual(answer, { status: 200, body: { ok: true } });
   assert.deepEqual(stack.notes().filter((n) => n.type === "api"), [{ type: "api", url: "/api/progress", body: { label: "l", sessionID: "ses_j1" }, elsewhere: [false, false, false] }]);
 
+  // a subagent's session is checked against the box's own, over the link
+  for (const [sessionId, status] of [["ses_boxchat", undefined], ["ses_sub", 200]]) {
+    const convId = await m.core.child("conv-j1", { sessionId });
+    const r = await m.core.toolCall({ callId: `c-${sessionId}`, convId, method: "POST", path: "/api/progress", payload: { label: "l" } });
+    assert.equal(r.status, status, JSON.stringify(r));
+  }
+  assert.deepEqual(stack.notes().filter((n) => n.type === "box-session").map((n) => n.sessionId), ["ses_boxchat", "ses_sub"]);
+
   await m.core.emit("job.usage", { jobId: "j1", attempt: 1, epoch: 1, usageSeq: 1, model: "m", tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 } });
   await m.finish();
   const of = (type) => stack.notes().filter((n) => n.type === type).length;
@@ -104,7 +114,7 @@ test("every link route needs the secret; only the tool token passes the server's
   await coordinator.ready();
   const { port, secret } = coordinator.link();
   const get = (path, headers = {}, method = "GET") => new Promise((resolve) => request({ port, path, method, headers }, (res) => (res.resume(), resolve(res.statusCode))).end());
-  for (const [method, path] of [["GET", "/events"], ["POST", "/runs"], ["POST", "/runs/j:1/stop"], ["POST", "/settings"], ["POST", "/login"], ["POST", "/events/ack"], ["POST", "/forge-fetched"], ["GET", "/engine/x"], ["POST", "/worker/v1/enroll"]]) {
+  for (const [method, path] of [["GET", "/events"], ["POST", "/runs"], ["POST", "/runs/j:1/stop"], ["POST", "/settings"], ["POST", "/login"], ["POST", "/events/ack"], ["POST", "/answered"], ["GET", "/engine/x"], ["POST", "/worker/v1/enroll"]]) {
     assert.equal(await get(path, {}, method), 401, path);
     assert.equal(await get(path, { "x-manta-link": "x".repeat(secret.length) }, method), 401, path);
   }
@@ -131,6 +141,20 @@ test("a login is answered ok only when something applied it", async (t) => {
   applied = false;
   assert.equal(await post(), 404);
   assert.deepEqual(got[0], { key: "j:1", token: "tok" });
+});
+
+test("a text with the Unicode line and paragraph separators reaches the server whole", { timeout: 30_000 }, async (t) => {
+  const got = [];
+  let connected = false;
+  const { coordinator } = coordinatorProcess(t, { plugin: fileURLToPath(new URL("./testPlugin.fixture.mjs", import.meta.url)), handlers: { connected: () => (connected = true), conv: (e) => got.push(e.text) } });
+  await coordinator.ready();
+  await until(() => connected);
+  const { port, headers } = coordinator.engine();
+  const say = "one\u2028two\u2029three";
+  const res = await fetch(`http://127.0.0.1:${port}/engine/say`, { method: "POST", headers, body: JSON.stringify({ say }) });
+  assert.equal(await res.json(), true);
+  await until(() => got.length > 0, 5000);
+  assert.deepEqual(got, [say]);
 });
 
 test("off: importing the link starts no process and writes nothing", async (t) => {

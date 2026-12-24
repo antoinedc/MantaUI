@@ -227,13 +227,6 @@ export type AppConfig = {
   // manta credentials (ssh identity path, opencode auth). Settings UI shows
   // a masked password input. Absent → mic button is hidden in the UI.
   groqApiKey?: string;
-  // ----- Analytics (BET-217) -----
-  // When true (the default), this instance ships console.* output + a handful
-  // of structured events to Axiom for remote debugging. When false, the
-  // desktop renderer AND the server ship nothing (resolveAxiomConfig returns
-  // null). Credentials are build-time / env only — no longer user config.
-  // Mobile always ships regardless of this flag. Absent → treated as true.
-  shareAnalytics?: boolean;
   // Whisper-family transcription model. Default
   // "whisper-large-v3-turbo" balances latency (~200-500ms for short clips)
   // and accuracy. Override only if you have a reason (e.g. larger-v3 for
@@ -884,11 +877,16 @@ export type ForgeShipInput = {
   cwd: string;
   title: string;
   body?: string;
+  /** "Push anyway": the `secretCheck.sha` the owner was warned about. A newer commit is checked again. */
+  pushAnywaySha?: string;
 };
+
+/** The push was stopped by the secret check (nothing was sent). The box's words; never a secret's value. */
+export type ForgeSecretCheck = { sha: string; title: string; detail: string };
 
 export type ForgeShipResult =
   | { ok: true; pr: PullRequest; url: string }
-  | { ok: false; error: string; message?: string };
+  | { ok: false; error: string; message?: string; secretCheck?: ForgeSecretCheck };
 
 // forge:ship-preview — the facts the confirm card needs BEFORE anything is
 // pushed: the head branch, the base branch (PR target), a best-effort count
@@ -2206,6 +2204,9 @@ export type LedgerSummary = {
   }[];
   byAgent: { agent: string | null; isChild: boolean; turns: number; cost: number; costPerTurn: number }[];
   byProject: { directory: string; turns: number; cost: number }[];
+  // false: the box ran out of time, the figures cover only the turns since `coveredFromMs`. Absent on an older box.
+  complete?: boolean;
+  coveredFromMs?: number;
   // WS09 SF-M6: box-computed render model; absent on an older box.
   view?: LedgerView;
 };

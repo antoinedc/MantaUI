@@ -10,7 +10,7 @@
 //             panel's attachment chips and load-error
 //             states, the iOS composer): the body carries a SAFE LITERAL and
 //             the underlying error goes to console.warn server-side with a
-//             `[api/<route>]` tag for log shipping. Every class-1 route MUST
+//             `[api/<route>]` tag (service journal). Every class-1 route MUST
 //             write its 500 through respondSafe500 — never respondJson with
 //             String(e?.message ?? e).
 //   class 2 — routes consumed only by an AI tool registrar (a manta-native

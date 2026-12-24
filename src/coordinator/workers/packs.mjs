@@ -28,22 +28,28 @@ export function packSources({ agent, seat }) {
 /**
  * `definition`: { name, text } — the agent's OpenCode definition, written from the box's (not a file read here). Scanned like the
  * others, but never left out: without it no task of the agent can run, so this throws.
+ * `checked`: a Map the caller keeps between packs. A file that hasn't changed since is not read and scanned again (each launch needs a
+ * pack, and hundreds of files take seconds of the server's one thread); it is emptied when the secrets do change.
  * → { pack: [{ path, sha256, bytes }], skipped: [{ path, reason }] }. The files are stored in `store` under their hash.
  * Throws when the secret scanner can't run: nothing leaves this box unchecked.
  */
-export async function buildPack({ home, agent, seat, definition, store, scanner = createSecretScanner(), limits = PACK_LIMITS, log = () => {} }) {
+export async function buildPack({ home, agent, seat, definition, store, scanner = createSecretScanner(), limits = PACK_LIMITS, checked = new Map(), log = () => {} }) {
   const scan = scanner.snapshot();
+  if (checked.valuesId !== scan.valuesId) checked.clear();
+  checked.valuesId = scan.valuesId;
   const pack = [];
   const skipped = [];
   const blobs = new Map();
   const realRoots = [];
   for (const root of PACK_ROOTS) realRoots.push(await realpath(join(home, root)).catch(() => null));
   const inside = (p) => realRoots.some((r) => r && (p === r || p.startsWith(r + sep)));
+  const FULL = "the pack is full";
   const skip = (path, reason) => {
     skipped.push({ path, reason });
-    log("warn", `pack: ${path} is left out (${reason})`);
+    if (reason !== FULL) log("warn", `pack: ${path} is left out (${reason})`);
   };
   let total = 0;
+  const full = (bytes) => pack.length >= limits.files || total + bytes > limits.totalBytes;
 
   async function take(path, depth) {
     let real;
@@ -66,18 +72,29 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
     }
     if (!info.isFile()) return skip(path, "not a file");
     if (info.size > limits.fileBytes) return skip(path, "too large");
-    const why = await keep(path, await readFile(real));
+    if (full(info.size)) return skip(path, FULL);
+    const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
+    let file = checked.get(real);
+    if (file?.stamp !== stamp) {
+      file = { stamp, ...(await check(await readFile(real))) };
+      if (scan.valuesId && checked.valuesId === scan.valuesId) checked.set(real, file);
+    }
+    const why = keep(path, file);
     if (why) skip(path, why);
   }
 
-  /** Scanned and kept, or the reason it isn't. */
-  async function keep(path, data) {
-    if (data.length > limits.fileBytes) return "too large";
-    if (pack.length >= limits.files || total + data.length > limits.totalBytes) return "the pack is full";
+  /** → { data, sha256 }, or { why } when it may not leave this box. */
+  async function check(data) {
+    if (data.length > limits.fileBytes) return { why: "too large" };
     const verdict = await scan.scan(data.toString("utf8"));
     if (verdict.unavailable) throw new Error("pack: the secret scanner can't run, so no file is sent to a machine");
-    if (!verdict.clean) return "it looks like it holds a secret";
-    const sha256 = createHash("sha256").update(data).digest("hex");
+    return verdict.clean ? { data, sha256: createHash("sha256").update(data).digest("hex") } : { why: "it looks like it holds a secret" };
+  }
+
+  /** Kept, or the reason it isn't. */
+  function keep(path, { why, data, sha256 }) {
+    if (why) return why;
+    if (full(data.length)) return FULL;
     total += data.length;
     blobs.set(sha256, data);
     pack.push({ path, sha256, bytes: data.length });
@@ -86,10 +103,12 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
   const sources = packSources({ agent, seat });
   if (definition) {
     if (!NAME.test(definition.name)) throw new Error("pack: that is not an agent or brief name");
-    const why = await keep(`.config/opencode/agents/${definition.name}.md`, Buffer.from(definition.text));
+    const why = keep(`.config/opencode/agents/${definition.name}.md`, await check(Buffer.from(definition.text)));
     if (why) throw new Error(`pack: the definition of "${definition.name}" is not sent (${why})`);
   }
   for (const source of sources) await take(source, 0);
+  const left = skipped.filter((s) => s.reason === FULL).length;
+  if (left) log("warn", `pack: ${left} files are left out (${FULL})`);
   store.tx(() => {
     for (const [sha256, data] of blobs) store.putBlob(sha256, data);
   });

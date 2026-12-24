@@ -1115,7 +1115,7 @@ const MECHANICS = [
   "- A code change is yours when it is small and low-risk (about 5 files or fewer; no dependency, database schema, login/auth or payment changes), the project folder is safe to write to (check what is in it first; in a git repository, `git status` and the branch: not on the main/default branch, no uncommitted changes of the user's) and you can check the result quickly. Otherwise hand it to the code-editing teammate; if no teammate edits code, do it yourself. Say when you made a change yourself and list the files. If it grows beyond small while you work, stop and hand it off with what you learned.",
   "- One specialist per handoff; several when the parts are independent, including several tasks for the same specialist at once (in a git repository each code task gets its own branch).",
   "- The brief stands alone, because the specialist has not seen this conversation beyond its last few messages: goal, why, done when, output wanted, scope (in / out), decisions already made in this chat.",
-  "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" goes to the user.",
+  "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" that is the user's goes to the user. " + autonomy.USER_DECISION,
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
   "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
   "- Waits for CI, deploys, builds and test runs go in the background: do what doesn't depend on them, then end your turn; the result comes back as a message.",
@@ -1332,6 +1332,8 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
 }
 
 const isPlanName = (name) => name === "plan" || name === "manta-plan";
+/** How far up its parent sessions a subagent's task is looked for. */
+const SUBAGENT_DEPTH = 5;
 /** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 const LEAD_PRINCIPALS = new Set(["build", "plan", "manta-plan"]);
 const TRACKER_NOT_WANTED = "This work isn't wanted any more";
@@ -3438,7 +3440,8 @@ export function createAgentsEngine({
 
   /** The id of the project a stored task belongs to: its record's own, else the project owning the folder it ran in (null: unknown). */
   async function storedProjectId(stored) {
-    if (typeof stored?.project?.slug === "string" && stored.project.slug) return stored.project.slug;
+    const recorded = stored?.projectKey || stored?.project?.slug;
+    if (typeof recorded === "string" && recorded) return recorded;
     try {
       return (await registry?.identify?.(stored?.parentDirectory))?.slug ?? null;
     } catch {
@@ -5741,6 +5744,15 @@ export function createAgentsEngine({
     }
   }
 
+  /** A question of the task that was withdrawn was never answered: it approves nothing, so what was proposed still waits for a click. */
+  function hasUnansweredQuestion(job) {
+    try {
+      return taskQuestions?.hasWithdrawn?.(rootJobOf(job)) === true;
+    } catch {
+      return true;
+    }
+  }
+
   /** Does this record add or change a script file in a skill? Read from the server's own diff on the record, never from the model's words. */
   const changesScripts = (rec) => (Array.isArray(rec?.skillsDiff) ? rec.skillsDiff : []).some((d) => Array.isArray(d?.scripts) && d.scripts.length > 0);
 
@@ -5888,7 +5900,7 @@ export function createAgentsEngine({
     if (level === "never") return { action: "discard", error: AGENT_CHANGE_OFF };
     // 4. the round did not end cleanly (a later round replaced it, it didn't finish, it ended asking a question, or it is gone)
     // (a question of the task still open, being delivered or answered but not yet sent holds everything it proposed: nothing applies under it)
-    if (!job || attempt > origin.attempt || job.status !== "done" || job.endedBlocked === true || hasOpenQuestion(job)) return { action: "pending", reason: "unfinished" };
+    if (!job || attempt > origin.attempt || job.status !== "done" || job.endedBlocked === true || hasOpenQuestion(job) || hasUnansweredQuestion(job)) return { action: "pending", reason: "unfinished" };
     // 5. a build-mode hand-off and a routine round (the monthly refresh, the weekly check-up) release by level; plan mode and an unknown mode wait
     if (rec.mode !== "build" && !isRoutineMode(rec.mode)) return { action: "pending", reason: "plan" };
     // 6. power changes
@@ -9663,6 +9675,20 @@ export function createAgentsEngine({
   async function trackerScope(caller, sessionID) {
     return caller.jobId ? recordedScope(caller.project) : projectScope(sessionID);
   }
+  /** The running task a session is a subagent of, up its parent sessions (at most SUBAGENT_DEPTH); null when there is none or a parent can't be read. */
+  async function taskAbove(jobs, sessionID) {
+    let id = sessionID;
+    for (let depth = 0; depth < SUBAGENT_DEPTH; depth += 1) {
+      let read;
+      try { read = await oc.readSession(id); } catch (e) { log.warn?.(`[agents] couldn't read session ${id} to find the task above it: ${e?.message ?? e}`); return null; }
+      id = read?.state === "found" ? read.session.parentID : null;
+      if (!id) return null;
+      const job = jobs.find((j) => j.childSessionID === id);
+      if (job) return job.status === "running" ? job : null; // a task's own parent is the chat that started it: never climb past one
+    }
+    return null;
+  }
+
   async function bindTrackerCaller(op, b) {
     const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
     if (verified.refused) return { refused: verified.refused, check: verified.check ?? "call-not-verified" };
@@ -9672,7 +9698,8 @@ export function createAgentsEngine({
     } catch {
       return { refused: "Couldn't read the task list; try again", check: "task-list-unreadable" };
     }
-    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? null;
+    // a subagent inside a task files as that task (only filing: its other calls stay its own)
+    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? (op === "file" ? await taskAbove(jobs, b.sessionID) : null);
     if (job?.tracker) {
       const root = job.rootJobId ?? job.id;
       return { caller: { kind: "duty", project: job.tracker.project, itemId: job.tracker.itemId, labelId: job.tracker.labelId, round: job.tracker.round, id: slugOfJob(job) ?? "agent", jobId: job.id, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", capKey: root } };
@@ -9711,8 +9738,9 @@ export function createAgentsEngine({
       return { refused: `Your task${late.number != null ? ` for #${late.number}` : ""} has ended; you can still close your step with tracker_label`, check: "task-ended" };
     }
     if (job) {
-      const project = job.project?.slug ?? (await trackerProjectOf(job.executionDirectory ?? job.parentDirectory));
-      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id } };
+      // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
+      const project = await storedProjectId(job);
+      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
     try {
@@ -10292,7 +10320,7 @@ export function createAgentsEngine({
       return { ok: false, code: "DECLINED", error: `The user declined the task for "${spec.label.name}" on #${spec.number}` };
     }
     // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
-    if (!res?.ok) return { ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), error: handoffError(res?.error, "The task couldn't be started") };
+    if (!res?.ok) return { ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") };
     await countLaunchForProject(spec.handler, project.id);
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
   }

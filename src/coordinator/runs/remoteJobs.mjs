@@ -1,6 +1,7 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
 import { boxOnlyPath, placeRun } from "./placement.mjs";
+import { recipeOf } from "./settings.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
 const MACHINE_HOME = "/home/manta-worker";
@@ -9,6 +10,16 @@ const LAUNCH_MS = 45_000;
 const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
+const ASK_MS = 2000;
+const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
+
+/** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
+function within(asked, ms) {
+  let timer;
+  const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the coordinator did not answer in time")), ms)));
+  return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
 
 /** `job.place.key` names the run: the task's first job id and the attempt. */
@@ -42,7 +53,7 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
  * realpath(path) → where it really is, or null (only for tests; the disk by default).
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
   /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it. */
   const boxOnly = (job) => boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath });
@@ -236,9 +247,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
     const params = {
       kind: "job",
-      convId: `job-${jobId}`,
+      // (a task that came back to a machine after a round on the box starts a conversation of its own)
+      convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
-      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: s.projects[slug].setup, author: await author(directory) },
+      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: recipeOf(s, slug).setup, author: await author(directory) },
       session: {
         id: job.childSessionID,
         agent,
@@ -267,7 +279,23 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     return { accepted: true, sessionId: job.childSessionID, fresh: res.fresh === true };
   }
 
+  let answering = true; // one log line per change
+
   return {
+    /** Is any machine open to a task now (under the machine and daily limits)? Which task is `room`'s question. */
+    async free() {
+      try {
+        const open = underLimits(await within(link.capacity(), askMs), settings());
+        if (!answering) log("[workers] the coordinator answers again");
+        answering = true;
+        return open;
+      } catch (e) {
+        if (answering) log(`[workers] the coordinator can't be asked for a free machine: ${e?.message ?? e}`);
+        answering = false;
+        return false;
+      }
+    },
+
     /**
      * Before a queued task is taken out of its line for a machine: is there one for it now? → "yes", "no" (not this task) or
      * "full" (none for any). `launch` still decides; what only it knows (the routed model, the base commit) is taken as fine here.
@@ -275,15 +303,13 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     async room(job) {
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
-      const asTask = { ...job, launch: { model: { providerID: "anthropic" } }, continues: null };
+      const asTask = { ...job, launch: { model: job.launch?.model ?? { providerID: "anthropic" } }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
-      // the link's calls have no time limit of their own, and a launch waits for this answer
-      let timer;
+      // a launch waits for this answer
       const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
-      const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the coordinator did not answer in time")), launchMs)));
-      const [{ ready }, { machines, spentUsd }] = await Promise.race([asked, late]).finally(() => clearTimeout(timer));
-      if (!(machines < s.maxMachines) || !(spentUsd < s.dailyUsd)) return "full";
+      const [{ ready }, capacity] = await within(asked, launchMs);
+      if (!underLimits(capacity, s)) return "full";
       return ready ? "yes" : "no";
     },
 
@@ -291,7 +317,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
-        const listed = slug && Object.hasOwn(settings()?.projects ?? {}, slug);
+        const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
           listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
           link.capacity(),
@@ -308,10 +334,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       return inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
-        if (!slug || !settings()?.projects?.[slug]) return { accepted: false, why: "the project is not listed" };
+        if (!recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
-        // the round starts from what was delivered, so a new machine has it
-        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), () => job.baseSha);
+        // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
+        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
         return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
       });
     },

@@ -8,7 +8,7 @@
 //   - at the top of a page nothing sits under the fade (the heading is drawn at full ink, the fade's size is 0);
 //   - scrolled, nothing of the page shows behind the top bar: the bar's pixels and the 5 px under it equal the same pixels with the page hidden; the page is fully back one fade height (--wm-fade-h) below the bar;
 //   - one fade height for both edges: it equals the band between the last message and the composer box, the bottom fade is there only while a conversation has more below (`fades`, CHROME_ONLY=fades);
-//   - the drag regions (computed `-webkit-app-region`) of the top bars and the update row, and that their buttons, tabs and inputs opt out;
+//   - the drag regions (computed `-webkit-app-region`) of the top bars and the update row, and that their buttons, tabs and inputs opt out (the project's bar is also pressed for real: `projectBar`, below);
 //   - the traffic-light clearance: with the sidebar hidden and the inset the macOS build sets, the menu button and the title start to its right;
 //   - every update state (available, in progress, failed, must update): tone, no border, contrast, the "!" mark, no dismiss on must, the row above the top bar;
 //   - the lead's chat (Manta, "your chat") and an agent's conversation (Dev), under the update row of the box's tools ("Claude Code has an update available"), light and dark: one wash (the sidebar and
@@ -19,6 +19,8 @@
 //   - ONE bar (`oneBar`): a project's Conversation tab with a branch and no conversation title, at 1440 and 1024 px, and its File explorer tab: a single bar (no second header under it), every former control in it and in
 //     order, the meter's number gone at 1024, nothing wrapping, a NATIVE click (xdotool, frameless window) on "…" opens its menu and on a menu item works, the empty part of the bar
 //     still drags (the press never reaches the page), nothing of the transcript behind the bar when scrolled; and the same count for an agent's conversation and the Sessions → session view. Needs `xdotool`.
+//     With it, the project page's bar at 1120 and 1440 px (`projectBar`): a NATIVE press on its empty part and on the project's name drags, one on the current tab reaches it; the breadcrumb is hidden at 1120
+//     and its contrast is measured at 1440.
 //   - 40 px bars (`bars`, CHROME_ONLY=bars): the project's bar on every tab and a conversation's header, the other pages' 52 px; the transcript 10 px up under them without being clipped, the bar above it
 //     (a native click on the bottom pixel row of a tab and of "…" works, the empty part still drags), messages seen up to the bar's bottom edge and not behind its text, the first message clear at the
 //     top, nothing over a connect offer or run bar between them, the narrow layout and the Windows inset.
@@ -262,8 +264,8 @@ async function pageFade(ctx, scheme, name, page, tag) {
 
 /**
  * Text contrast on the rendered pixels, as the designer measured it: for each label at the top of the page, the worst background pixel inside the box of its text. The labels' text is made transparent, the
- * window is captured, and every pixel under a line of the label's text is compared with the label's own colour. Groups: grey sidebar labels (--tx3 on the wash), the breadcrumb (--tx3 on the page) and body
- * text (--tx2 on the page). Prints the worst ratio of each group; each must be 4.5:1 or more.
+ * window is captured, and every pixel under a line of the label's text is compared with the label's own colour. Groups: grey sidebar labels (--tx3 on the wash), body text (--tx2 on the page) and the project
+ * bar's breadcrumb (its own computed colour; only in a window where the bar is 900 px or more, under that it is hidden). Prints the worst ratio of each group; each must be 4.5:1 or more.
  */
 const CONTRAST_GROUPS = {
   home: [
@@ -272,9 +274,10 @@ const CONTRAST_GROUPS = {
   ],
   project: [
     ["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"],
-    ["breadcrumb", '[data-testid="wm-project-bar"] .wm-crumb'],
     ["body text", '[data-screen="wm-project"] .wm-sec h2'],
   ],
+  // on its own, in a window wide enough to show it (`projectBar`)
+  crumb: [["breadcrumb", '[data-testid="wm-project-bar"] .wm-crumb']],
   chat: [["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"]],
 };
 async function washContrast(ctx, scheme, name, page) {
@@ -344,14 +347,6 @@ async function dragRegions(ctx, scheme) {
   await openProject(ctx);
   check(`${scheme}: the project top bar is a drag region`, (await region('[data-testid="wm-project-bar"]')) === "drag");
   check(`${scheme}: the project's tabs opt out`, (await region('[data-testid="wm-project-bar"] .wm-seg')) === "no-drag" && (await region('[data-testid="wm-project-bar"] .wm-seg button')) === "no-drag");
-  // the empty part of the bar: the point left of the tabs is the bar itself (drag), the tabs' point is a control (no-drag)
-  const hit = await ctx.js(`(() => {
-    const bar = document.querySelector('[data-testid="wm-project-bar"]'), seg = bar.querySelector('.wm-seg'), r = bar.getBoundingClientRect(), s = seg.getBoundingClientRect();
-    const empty = document.elementFromPoint((r.left + s.left) / 2 + 40, r.top + r.height / 2);
-    const tab = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2);
-    return { empty: getComputedStyle(empty).getPropertyValue("-webkit-app-region"), emptyIsBar: empty === bar, tab: getComputedStyle(tab).getPropertyValue("-webkit-app-region") };
-  })()`);
-  check(`${scheme}: the empty part of the project bar is draggable and a tab is not`, hit.emptyIsBar && hit.empty === "drag" && hit.tab === "no-drag", JSON.stringify(hit));
   await openHome(ctx);
 }
 
@@ -1072,11 +1067,41 @@ async function oneBarOthers(scheme) {
   ctx.win.destroy();
 }
 
+/**
+ * The project's bar with real input, at a width that hides the breadcrumb and one that shows it: a press on its empty part or on the project's name drags the window (the page sees nothing), whatever element
+ * is under the pointer, and a press on a tab reaches the tab. The breadcrumb's contrast is measured where it is shown.
+ */
+async function projectBar(scheme) {
+  for (const width of [1120, 1440]) {
+    const tag = `${scheme} ${width}px project bar`;
+    const ctx = await open(scheme, "", { width, frameless: true });
+    await openProject(ctx);
+    const g = await ctx.js(`(() => {
+      const bar = document.querySelector('${PROJECT_BAR}'), name = bar.querySelector(".wm-top-lead > b"), seg = bar.querySelector(".wm-seg");
+      const tab = [...seg.querySelectorAll("button")].find((e) => e.getAttribute("aria-current") === "page");
+      const box = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, width: r.width, height: r.height }; };
+      return { name: box(name), seg: box(seg), tab: box(tab), tabText: tab.textContent, crumbs: [...bar.querySelectorAll(".wm-crumb")].map((e) => e.getClientRects().length) };
+    })()`);
+    if (width === 1120) check(`${tag}: narrow bar: the breadcrumb is hidden and the project's name is visible`, g.crumbs.length > 0 && g.crumbs.every((n) => n === 0) && g.name.width > 0 && g.name.height > 0, JSON.stringify({ crumbs: g.crumbs, name: g.name }));
+    else await washContrast(ctx, scheme, "project page", "crumb");
+    const y = g.tab.top + g.tab.height / 2;
+    const empty = await nativeClickAt(ctx, (g.name.right + g.seg.left) / 2, y);
+    check(`${tag}: a press on the empty part drags the window (it never reaches the page)`, g.seg.left - g.name.right > 20 && empty.length === 0, JSON.stringify({ empty, gap: g.seg.left - g.name.right }));
+    const onName = await nativeClickAt(ctx, g.name.left + g.name.width / 2, y);
+    check(`${tag}: a press on the project's name drags the window`, onName.length === 0, JSON.stringify(onName));
+    // the control: without a press that arrives, a press that was never made would pass as "drags"
+    const onTab = await nativeClickAt(ctx, g.tab.left + g.tab.width / 2, y);
+    check(`${tag}: a press on the current tab reaches that tab`, onTab.length === 1 && onTab[0].tag === "BUTTON" && onTab[0].label === g.tabText, JSON.stringify(onTab));
+    ctx.win.destroy();
+  }
+}
+
 async function oneBar(scheme) {
   await oneBarConversation(scheme, 1440);
   await oneBarConversation(scheme, 1024);
   await oneBarFiles(scheme);
   await oneBarOthers(scheme);
+  await projectBar(scheme);
 }
 
 // ---- the two fades: one height, the band under the last message; the bottom one only while there is more below ----------------------------------------------------------------

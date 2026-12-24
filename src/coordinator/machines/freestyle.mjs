@@ -1,0 +1,189 @@
+// Task machines on Freestyle: the provider of `provider.mjs`. Ids and slugs, ownership, the machines' own timers, the firewall,
+// the login rule at Freestyle's edge, the enrol command, pause and wake, and how a project's image is built on a throwaway machine.
+// Every machine carries its own expiry (ttl, max run, auto delete), so nothing stays when this server is down.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { hardenGitArgs } from "../../server/gitHardening.mjs";
+import { createFreestyleClient } from "./client.mjs";
+import { checkRules, edgeRules, HOSTS, OPENCODE_GO, rotate } from "./edge.mjs";
+
+const HOUR = 3600;
+const TTL_SECONDS = 30 * HOUR;
+const FREE_FOR_OTHERS = 10; // the account is shared
+const INTERNET = Object.freeze({ rules: [{ action: "allow", source: {}, destination: { public: true } }] });
+const KIND = "freestyle-task";
+const WORKER_HOME = "/home/manta-worker"; // made by scripts/worker/snapshot/provision.sh
+const PROFILE = `${WORKER_HOME}/.manta-worker/default`;
+const IN = "/root/manta-in";
+const PART_BYTES = 32 * 1048576;
+const MIN_STORAGE_GIB = 32;
+/** Smallest first: a machine can grow, never shrink. */
+const BASES = [
+  { snapshotId: "freestyle/ubuntu-sm", cpu: 2, memoryGiB: 4, storageGiB: 16 },
+  { snapshotId: "freestyle/ubuntu", cpu: 4, memoryGiB: 8, storageGiB: 32 },
+  { snapshotId: "freestyle/ubuntu-lg", cpu: 8, memoryGiB: 16, storageGiB: 64 },
+];
+const PROVIDERS = { anthropic: HOSTS, "opencode-go": OPENCODE_GO };
+
+const sh = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const slugPart = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 16).replace(/-$/, "") || "project";
+const baseFor = ({ cpu, memoryGiB }) => BASES.find((b) => cpu <= b.cpu && memoryGiB <= b.memoryGiB) ?? BASES.at(-1);
+const viewOf = ({ id, slug, state, cpu, memoryGiB, storageGiB }) => ({ id, name: slug, state, cpu, memoryGiB, storageGiB });
+
+/** The enrol code arrives on standard input, never in an argument; the worker starts once it is there. */
+const enrolCommand = (hosts) => [
+  ...modelEnv(hosts),
+  "umask 077",
+  `install -d -m 700 -o manta-worker -g manta-worker ${WORKER_HOME}/.manta-worker ${PROFILE}`,
+  `cat > ${PROFILE}/enroll.tmp`,
+  `chown manta-worker:manta-worker ${PROFILE}/enroll.tmp`,
+  `mv ${PROFILE}/enroll.tmp ${PROFILE}/enroll.json`,
+  // machines cloned from one snapshot must not share an identity
+  "rm -f /etc/machine-id",
+  "systemd-machine-id-setup >/dev/null 2>&1",
+  "systemctl enable -q --now manta-worker",
+].join(" && ");
+/** A provider's variables for the engine, as a drop-in of the worker's service. Never a credential. */
+function modelEnv(hosts) {
+  const vars = hosts.flatMap((h) => Object.entries(h.env ?? {}));
+  if (!vars.length) return [];
+  const dir = "/etc/systemd/system/manta-worker.service.d";
+  return [`mkdir -p ${dir}`, `printf '%s\\n' '[Service]' ${vars.map(([k, v]) => `'Environment=${k}=${v}'`).join(" ")} > ${dir}/model.conf`, "systemctl daemon-reload"];
+}
+
+/** Ours = our slug AND this box's id. A delete that isn't sure does nothing. */
+const ownsVm = (vm, { prefix, box }) => (vm.slug.startsWith(`${prefix}task-`) || vm.slug.startsWith(`${prefix}build-`)) && vm.metadata.owner === "manta" && vm.metadata.box === box;
+
+export function createFreestyleProvider({ client, box, prefix = "manta-", hosts = HOSTS, runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, log = () => {} }) {
+  if (!box || box.length > 63) throw new Error("machines need this box's id (1 to 63 characters)");
+  const scope = { prefix, box };
+  const owned = `${prefix}snap-${hash(box).slice(0, 8)}-`;
+
+  /** The project goes straight from git to the machine in parts: a big one (1 GB) fits neither one request nor this box's memory and disk. */
+  async function sendProject(vmId, { repoDir, ref }, limitMs) {
+    const child = spawn("git", hardenGitArgs(["-C", repoDir, "bundle", "create", "-q", "-", ref]), { stdio: ["ignore", "pipe", "pipe"], signal: AbortSignal.timeout(limitMs) });
+    let err = "";
+    child.stderr.on("data", (d) => (err = (err + d).slice(-1500)));
+    const ended = new Promise((resolve, reject) => child.on("error", reject).on("close", (code) => (code === 0 ? resolve() : reject(new Error(`git bundle failed with status ${code}: ${err}`)))));
+    ended.catch(() => {}); // awaited below; a failed upload must not leave it unhandled
+    let parts = 0;
+    const send = (chunks) => client.writeFile(vmId, `${IN}/project.bundle.${String(parts++).padStart(5, "0")}`, Buffer.concat(chunks));
+    try {
+      let chunks = [];
+      let size = 0;
+      for await (const chunk of child.stdout) {
+        chunks.push(chunk);
+        size += chunk.length;
+        if (size < partBytes) continue;
+        await send(chunks);
+        chunks = [];
+        size = 0;
+      }
+      if (size) await send(chunks);
+      await ended;
+    } finally {
+      child.kill();
+    }
+    await client.exec(vmId, `cd ${IN} && cat project.bundle.* >joined && rm project.bundle.* && mv joined project.bundle`, { timeoutMs: 300000 });
+  }
+
+  return {
+    machineName: (kind, id) => `${prefix}${kind}-${id.slice(-12).toLowerCase()}`,
+    imageName: (projectId, key, id) => `${owned}${slugPart(projectId)}-${key.slice(0, 8)}-${id}`,
+    refusal,
+    checkLogin: (login) => void edgeRules(login, {}, hosts),
+    sizes({ cpu, memoryGiB }) {
+      const base = baseFor({ cpu, memoryGiB });
+      return { cpu: Math.max(base.cpu, cpu), memoryGiB: Math.max(base.memoryGiB, memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
+    },
+    async room({ id } = {}) {
+      const account = await client.listVms();
+      const vm = account.vms.find((v) => v.id === id);
+      return { more: runningLimit - FREE_FOR_OTHERS - account.busy, why: `the Freestyle account has ${account.busy} machines running, ${FREE_FOR_OTHERS} of ${runningLimit} are left free`, machine: vm ? viewOf(vm) : null };
+    },
+
+    async buildImage({ name, image, size, limitMs, project, files, made }) {
+      const base = baseFor(size);
+      const vm = await client.createVm({ slug: name, snapshotId: base.snapshotId, ttlSeconds: limitMs / 1000, autoDeleteSeconds: 0, metadata: { owner: "manta", box, run: `snapshot:${project.id}`.slice(0, 63) }, firewall: INTERNET });
+      made(vm.id);
+      if (["cpu", "memoryGiB", "storageGiB"].some((k) => size[k] > base[k])) await client.resizeVm(vm.id, { cpu: size.cpu, memory: size.memoryGiB * 1024, storage: size.storageGiB * 1024 });
+      await client.exec(vm.id, `mkdir -p ${IN}`);
+      for (const [file, bytes] of Object.entries(files)) await client.writeFile(vm.id, `${IN}/${file}`, bytes);
+      await sendProject(vm.id, project, limitMs);
+      await client.exec(vm.id, `NODE_VERSION=${sh(process.versions.node)} BASE_REF=${sh(project.ref)} BRANCH=${sh(project.ref.replace(/^refs\/(heads|remotes\/[^/]+)\//, ""))} bash ${IN}/provision.sh 2>&1`, { timeoutMs: 1800000 });
+      const snap = await client.snapshotVm(vm.id, { slug: image, ...(imageTtlSeconds ? { ttlSeconds: imageTtlSeconds } : {}) });
+      return snap.id;
+    },
+    images: async () => (await client.listSnapshots()).map((s) => ({ id: s.id, name: s.slug, ours: s.slug.startsWith(owned) })),
+    async dropImage(snap) {
+      if (!snap.slug.startsWith(owned)) return void log("error", `snapshot ${snap.id} is not this box's: not deleted`);
+      await client.deleteSnapshot(snap.id);
+    },
+
+    async make({ name, image, limitMs, tag, login, made }) {
+      const rules = edgeRules(login, {}, hosts);
+      const vm = await client.createVm({ slug: name, snapshotId: image, ttlSeconds: TTL_SECONDS, maxRunSeconds: limitMs / 1000, metadata: { owner: "manta", box, run: tag }, firewall: INTERNET, tls: { rules } });
+      made(vm.id);
+      await checkRules(client, vm.id, hosts);
+      return { id: vm.id, kind: KIND };
+    },
+    async start(id, { url, code, workerId }, { timeoutMs }) {
+      await client.exec(id, enrolCommand(hosts), { stdin: JSON.stringify({ url, code, kind: KIND, vmId: id, workerId }), timeoutMs });
+    },
+    async rest(id, { forMs, ageMs, expiring, unsure }) {
+      const seconds = Math.ceil(forMs / 1000);
+      await client.updateVm(id, { autoDeleteSeconds: seconds, ttlSeconds: Math.ceil(ageMs / 1000) + seconds + 6 * HOUR });
+      expiring();
+      // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first
+      if ((await client.getVm(id))?.state === "running") await client.exec(id, "systemctl stop manta-worker && ss -K -tn state established >/dev/null").catch(unsure);
+      try {
+        await client.pauseVm(id);
+      } catch (e) {
+        if ((await client.getVm(id))?.state !== "paused") throw e; // its own time cap may have paused it first
+      }
+    },
+    async wake(id, { limitMs, ageMs, tag, login, ready }) {
+      await client.updateVm(id, { autoDeleteSeconds: -1, maxRunSeconds: limitMs / 1000, ttlSeconds: Math.ceil(ageMs / 1000) + TTL_SECONDS, metadata: { run: tag } });
+      await rotate(client, id, login, hosts);
+      ready();
+      await client.startVm(id);
+      await client.exec(id, "systemctl start manta-worker");
+    },
+    login: (id, login) => rotate(client, id, login, hosts),
+    async remove(ref) {
+      const vm = await client.getVm(ref);
+      if (!vm) return;
+      if (!ownsVm(vm, scope)) return void log("error", `machine ${ref} is not this box's: not deleted`);
+      await client.deleteVm(vm.id);
+    },
+    async get(ref) {
+      const vm = await client.getVm(ref);
+      return vm && viewOf(vm);
+    },
+    list: async () => (await client.listVms()).vms.filter((vm) => ownsVm(vm, scope)).map(viewOf),
+  };
+}
+
+/** Why the account said no, from a client's error. What it answers when the month's allowance is spent isn't documented: null. */
+function refusal(error) {
+  if (error?.status === 401) return "refused";
+  return error?.status === 429 && error.code === "LIMIT_EXCEEDED" ? "full" : null;
+}
+
+/** One read call with `key` → "ok", "refused" or "unknown". */
+export async function checkKey(key, { client = createFreestyleClient({ key: () => key }) } = {}) {
+  try {
+    await client.check();
+    return "ok";
+  } catch (e) {
+    return refusal(e) === "refused" ? "refused" : "unknown";
+  }
+}
+
+/** The provider of the plugin's `config.machines`. `client`: the fake, in tests, or one that asks for another key. */
+export function freestyleFromConfig(m, { client, log }) {
+  const hosts = PROVIDERS[m.provider ?? "anthropic"];
+  if (!hosts) throw new Error(`unknown model provider ${m.provider}`);
+  return createFreestyleProvider({ client: client ?? createFreestyleClient({ keyFile: () => m.keyFile }), box: m.box, prefix: m.prefix, hosts, imageTtlSeconds: m.snapshotTtlSeconds, log });
+}

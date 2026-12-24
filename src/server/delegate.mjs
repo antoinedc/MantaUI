@@ -102,6 +102,9 @@ import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitState.mjs";
 import { ensureParentFolder } from "./parentFolder.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
+import { allBackFromMachine, branchForMachine, earlierConversation, FRESH_NOTE, leftOnlyThere, NO_SUMMARY, ON_MACHINE, onBox } from "../coordinator/runs/recovery.mjs";
+import { deriveWorktree } from "../shared/worktree.mjs";
+import { offBox, onMachine } from "../shared/jobPlace.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
@@ -850,7 +853,8 @@ export function normalizeJobRuleset(rules, { allowQuestion = false } = {}) {
   const first = list[0];
   const denyFirst = first?.permission === "*" && first.pattern === "**" && first.action === "deny";
   if (!denyFirst || list.some((r) => r?.permission === "question" && r.pattern === "*" && r.action === "allow")) return list;
-  return [first, { permission: "question", pattern: "*", action: "allow" }, ...list.slice(1)];
+  // (with `question_withdraw`, so the job can take its own card down)
+  return withToolAllows(list, ["question", "question_withdraw"]);
 }
 
 /**
@@ -3161,7 +3165,8 @@ async function nextForMachine(waiting, held, deps) {
 
 /**
  * A tracker launch the box's caps refuse may still start on a machine. null: the question doesn't come up (no machines, not the tracker's,
- * the box takes it). true: a machine can take it now. false: none can, or a queued chat task that a machine could run goes first.
+ * the box takes it). "yes": a machine can take it now. "never": no machine may take this task. "wait": the machines are full, or a queued
+ * chat task that a machine could run goes first.
  * Asks the coordinator: never call it under the jobs lock.
  */
 async function trackerMachineRoom(input, deps) {
@@ -3169,12 +3174,17 @@ async function trackerMachineRoom(input, deps) {
   const at = (deps.now ?? Date.now)();
   const jobs = (await (deps.load ?? loadJobs)()) ?? [];
   if (launchRefusal(jobs, input.parentSessionID, input, at)?.error !== CAP_ERROR) return null;
-  if ((await machineRoom({ agent: launchAgentOf(input), queued: { input } }, deps)) !== "yes") return false;
+  const model = toDeliverModel(input.model) ?? parseModelString(input.model) ?? undefined;
+  const room = await machineRoom({ agent: launchAgentOf(input), queued: { input }, launch: { model } }, deps);
+  if (room !== "yes") return room === "no" ? "never" : "wait";
   for (const record of queuedInOrder(jobs)) {
-    if (waitsForSlot(record, at) && (await machineRoom(record, deps)) === "yes") return false;
+    if (waitsForSlot(record, at) && (await machineRoom(record, deps)) === "yes") return "wait";
   }
-  return true;
+  return "yes";
 }
+
+/** The cap's refusal of a tracker launch; `noMachine` tells the tracker that no machine may take this task either. */
+const trackerCapRefusal = (machine, refusal = { ok: false, error: CAP_ERROR }) => (machine === "never" ? { ...refusal, noMachine: true } : refusal);
 
 // One record's start: its stored input, back as the launch's own, through startJob.
 async function startQueuedJob(stub, deps, { machineOnly = false } = {}) {
@@ -3377,8 +3387,8 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
   // race another writer into a half-state. The N7 / admission delivery happens
   // after the lock is released.
   const target = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id);
-  if (onMachine(target) && target.status === "running") return askMachine(id, "stop", deps);
-  if (onMachine(target) && target.status === "paused" && deps.remote) {
+  if (onMachine(target) && target.status === "running" && target.launchState !== "never_started") return askMachine(id, "stop", deps);
+  if (offBox(target) && target.status === "paused" && deps.remote) {
     const told = await tellMachine(target, "stop", deps);
     if (!told.ok) return told;
   }
@@ -3412,7 +3422,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
       completionMessageId: manta ? (job.completionMessageId ?? mintMessageId()) : (job.completionMessageId ?? null),
       completionDelivery: resultDeliveryFor(job, manta),
       commandWait: undefined,
-      ...(manta && job.childSessionID && !onMachine(job) && job.launchState !== "placing" ? { stopOwed: { why: "with", at: now() } } : {}),
+      ...(manta && job.childSessionID && !offBox(job) && job.launchState !== "placing" ? { stopOwed: { why: "with", at: now() } } : {}),
     };
     jobs[idx] = updated;
     await save(jobs);
@@ -3568,7 +3578,7 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
     }
 
     // (with workers off there is nobody to tell; a kept machine has its own expiry)
-    if (onMachine(job) && deps.remote) {
+    if (offBox(job) && deps.remote) {
       const told = await tellMachine(job, "remove", deps);
       if (!told.ok) return told;
     }
@@ -3754,7 +3764,7 @@ export async function resumeJob(id, deps = {}) {
     }
     if (peek?.status === "paused") {
       // The resumed attempt's child session id, minted now because its rules name the secrets folder of that session.
-      const nextChildId = currentRequestLaunch()?.operation.childSessionId ?? (onMachine(peek) ? peek.childSessionID : mintSessionId());
+      const nextChildId = currentRequestLaunch()?.operation.childSessionId ?? (offBox(peek) ? peek.childSessionID : mintSessionId());
       // A specialist's task (Agents Phase 3 §4): the resumed child is a FRESH session, so it gets the CURRENT settings —
       // the final ruleset is recomputed from the base it started with. A task from before the settings existed has no
       // base to recompute from.
@@ -3792,7 +3802,7 @@ export async function resumeJob(id, deps = {}) {
           allowPr: peek.allowPr !== false,
           autonomy: autonomy?.text ?? "",
           specialist: peek.specialist === true,
-          machine: onMachine(peek),
+          machine: offBox(peek),
         }),
       };
     }
@@ -3811,7 +3821,7 @@ export async function resumeJob(id, deps = {}) {
     // paused and let the caller retry.
     const running = jobs.filter(countsTowardCap).length;
     // (a resumed tracker task is in the tracker's lane like a new one: at most 8 of them, and not into a slot a queued chat task waits for)
-    if (!onMachine(job) && (running >= MAX_RUNNING_JOBS || (trackerRefOf(job) && trackerLaneFull(jobs, (deps.now ?? Date.now)())))) {
+    if (!offBox(job) && (running >= MAX_RUNNING_JOBS || (trackerRefOf(job) && trackerLaneFull(jobs, (deps.now ?? Date.now)())))) {
       return { ok: false, error: CAP_ERROR, retriable: true };
     }
     return registerV2Resume(jobs, idx, job, preparedResume, deps);
@@ -3821,7 +3831,7 @@ export async function resumeJob(id, deps = {}) {
   // (the same record, so its run is already bound; a record from before runs had items is bound now)
   reg.job = await bindRunFor(reg.job, deps, { named: reg.job.itemRef });
   await lockRunWorktree(reg.job, deps); // the parked worktree is in use again
-  if (onMachine(reg.job)) {
+  if (offBox(reg.job)) {
     try {
       return wireResult(await startRemoteRound(reg.job, deps));
     } finally {
@@ -4033,12 +4043,11 @@ const isTerminal = (j) => j?.status === "done" || j?.status === "failed" || j?.s
 
 /** The ONE accounting predicate: does this record use one of the box-wide job slots? A session Manta merely observes never does. */
 export function countsTowardCap(job) {
-  return job?.status === "running" && job?.origin !== "observed" && !onMachine(job) && !job.noSlot;
+  return job?.status === "running" && job?.origin !== "observed" && !offBox(job) && !job.noSlot;
 }
 
 /** Who reports this job's result to its parent. Records from before the field existed: adopted subagents were always opencode's. */
-/** The task runs on a machine (`deps.remote`): this field alone decides. Only its result (`remoteResult`) ends it. */
-export const onMachine = (job) => job?.place?.on === "machine";
+export { onMachine, offBox };
 
 export function completionOwnerOf(job) {
   return job?.completionOwner ?? (job?.origin === "subagent" ? "opencode" : "manta");
@@ -4152,7 +4161,7 @@ export async function jobProjectDirectory(sessionId, deps = {}) {
  */
 export async function jobMachineBranch(sessionId, deps = {}) {
   const job = newestRecordFor((await (deps.load ?? loadJobs)()) ?? [], sessionId);
-  if (!job || !(onMachine(job) || job.launchState === "placing")) return null;
+  if (!job || !(offBox(job) || job.launchState === "placing")) return null;
   return job.branch ?? `${job.name}-${rootJobOf(job)}`;
 }
 
@@ -4502,7 +4511,7 @@ async function taskSessions(job, deps) {
  * a command ends → an inbox item → a turn. A list that can't be read counts as still working: a folder is never removed blind.
  */
 async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
-  if (!job.childSessionID || onMachine(job)) return null; // (its commands ran, and ended, on its machine)
+  if (!job.childSessionID || offBox(job)) return null; // (its commands ran, and ended, on its machine)
   deps = limitReads(deps);
   let asking = COMMANDS_RUNNING; // (what an unreadable answer is recorded as)
   try {
@@ -4865,7 +4874,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   let endLine = null; // the agent's own one-liner for this round
   let resultLine; // this round's `Result:` line
   let filesChanged = null;
-  const endHead = onMachine(job) ? (ended?.endHead ?? job.endHead ?? null) : await readEndHead(job, deps); // the branch head at the end of this round, before cleanup removes the worktree
+  const endHead = offBox(job) ? (ended?.endHead ?? job.endHead ?? null) : await readEndHead(job, deps); // the branch head at the end of this round, before cleanup removes the worktree
   let resultUnread = false; // the transcript read timed out: a finished job must not be written with a result that was never read
   let actions = null; // a specialist's told / blocked / exceeded actions (Agents Phase 3 §5), read from this attempt's transcript
   const wantsActions = job.specialist === true && !!job.childSessionID && typeof listMessages === "function" && !(interrupted && job.pauseRequested);
@@ -4929,9 +4938,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
 
   // What the job's session still had running when it ended, read BEFORE the lock (one opencode read must not hold up every job write) and
   // never a reason to delay or change the end: a failed read is recorded as "couldn't check".
-  const commandsAtEnd = !onMachine(job) && completionOwnerOf(job) === "manta" && !(interrupted && job.pauseRequested) ? await readCommandsAtEnd(job, deps) : undefined;
+  const commandsAtEnd = !offBox(job) && completionOwnerOf(job) === "manta" && !(interrupted && job.pauseRequested) ? await readCommandsAtEnd(job, deps) : undefined;
 
-  const failure = status === "failed" && !onMachine(job) ? await readFailure(job, endReason, deps) : undefined;
+  const failure = status === "failed" && !offBox(job) ? await readFailure(job, endReason, deps) : undefined;
 
   let paused = null;
   let guardSkipped = false;
@@ -4987,7 +4996,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       resultLine: outcome.status === "done" ? resultLine : undefined,
       commandsAtEnd,
       commandWait: undefined,
-      stopOwed: onMachine(live) ? undefined : stopOwedAtEnd(live, outcome, { endReason, blocked: endedBlocked, waited, endedAt }),
+      stopOwed: offBox(live) ? undefined : stopOwedAtEnd(live, outcome, { endReason, blocked: endedBlocked, waited, endedAt }),
       filesChanged: outcome.status === "done" ? filesChanged : null,
       finishedAt: endedAt,
       endHead: endHead ?? undefined,
@@ -6353,7 +6362,8 @@ async function settleUnadmitted(job, deps) {
  *   - a RUNNING job's worktree that is gone from disk (something removed it behind the run's back) is put back from the job's branch,
  *     locked, and the job says so (`restoreRemovedWorktree`); one whose disk may only be unmounted is left alone (`restoreWorktree`);
  *   - a worktree that carries Manta's lock but belongs to no running job (a crash between the end and the unlock) is unlocked.
- * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on.
+ * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on. A repository folder that is
+ * verifiably gone (`folderIsGone`) is not asked (the command could never succeed) and is reported once per process, not every pass.
  */
 export async function reconcileWorktreeLocks(deps = {}) {
   if (typeof deps.gitRun !== "function") return;
@@ -6372,6 +6382,11 @@ export async function reconcileWorktreeLocks(deps = {}) {
   const locksOf = new Map(); // repository directory → { locks } | { error }
   const locksIn = async (dir) => {
     if (!locksOf.has(dir)) {
+      if (await folderIsGone(dir, deps)) {
+        warnOnce(`worktree-locks-gone:${dir}`, `[delegate] ${dir} no longer exists: the worktree locks of its tasks can't be checked`);
+        locksOf.set(dir, {});
+        return null;
+      }
       try {
         locksOf.set(dir, { locks: parseWorktreeLocks((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout) });
       } catch (e) {
@@ -6437,7 +6452,8 @@ async function restoreRemovedWorktree(job, deps) {
     }
     console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed while it ran; restored from branch ${live.branch}`);
     const from = restored.recreatedAt ? `${live.branch}, remade at ${restored.recreatedAt.slice(0, 9)}` : live.branch;
-    const note = `Worktree ${live.worktree} was removed mid-run; put back from ${from}. Uncommitted work is gone.`;
+    // a milestone is cut at 160 characters: the lost work first and the path last, so only the path can be cut
+    const note = `Uncommitted work is gone. Worktree removed mid-run, put back from ${from}: ${live.worktree}`;
     const next = await patchJob(
       live.id,
       (j) => ({ worktreeRestoredAt: [...(Array.isArray(j.worktreeRestoredAt) ? j.worktreeRestoredAt : []), at], jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }),
@@ -6464,9 +6480,15 @@ export async function reconcileV2Jobs(deps = {}) {
   if (!deps.detachCleanup) await cleaning; // (the settle pass never waits for a big folder to be deleted: slots are released first)
   // (a paused job has no run to re-check: it is parked until someone resumes it)
   await dropStoppedPlacements(deps);
+  // the local worker's switch and health are looked at here too; not waited for
+  void deps.local?.sweep().catch((e) => console.warn("[delegate] the local worker's check failed:", e?.message ?? e));
   const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
-  await settlePool(targets, async (job) => {
+  await settlePool(targets, async ({ id }) => {
+    let job;
     try {
+      // as it is now: the pass can reach a task long after it read the list, and a launch may have finished since
+      job = (await peekJobs(deps)).find((j) => j.id === id && j.status === "running" && j.childSessionID);
+      if (!job) return;
       if (job.launchState === "request-reserved") {
         await settleLeftoverReservation(job, deps);
         return;
@@ -6474,6 +6496,17 @@ export async function reconcileV2Jobs(deps = {}) {
       if (inLaunch.has(job.id) || resuming.has(job.id)) return;
       if (job.launchState === "placing" || job.launchState === "box-fallback") {
         await recoverPlacement(job, deps);
+        return;
+      }
+      // cut off while it was being handed to the local worker: it has it, or it is taken back
+      if (job.place?.local && job.launchState !== "running" && deps.local) {
+        if (await deps.local.settle(job)) await patchJob(job.id, { launchState: "running" }, deps, { onlyIf: (j) => !isTerminal(j) });
+        else await patchJob(job.id, { place: undefined }, deps);
+        return;
+      }
+      // its run was given up, so no result will come
+      if (onMachine(job) && job.launchState === "never_started") {
+        await finishV2Job(job, job.stopRequested ? "stopped" : "failed", job.stopRequested ? "stopped by user" : LOST_RUN_MESSAGE, deps, { settledBy: "sweep", detachTail: true });
         return;
       }
       // a launched task on a machine is left to its result; a round that was never sent is sent again (the same key: no second run)
@@ -6502,7 +6535,7 @@ export async function reconcileV2Jobs(deps = {}) {
       await settleV2Job(job, deps, { settledBy: "sweep", detachTail: true });
       if (job.launchState === "uncertain" && job.submittedAt != null) await settleUnadmitted(job, deps);
     } catch (e) {
-      console.warn(`[delegate] reconcile of ${job.id} failed:`, e?.message ?? e);
+      console.warn(`[delegate] reconcile of ${id} failed:`, e?.message ?? e);
     }
   });
   return targets.length;
@@ -6629,13 +6662,21 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
       // A delegate job's opening prompt goes straight to the child (never through
       // promptDelivery, which swallows the failure this has to classify). The
       // persisted message id makes a retry after an unknown outcome admit once.
-      await deps.sendChildPrompt({
-        sessionId: job.childSessionID,
-        text: job.launch.text,
-        ...(job.launch.model ? { model: job.launch.model } : {}),
-        agent: job.agent,
-        messageID: job.launch.messageId,
-      });
+      // the local worker sends it, or it is taken back and sent from here under the same message id: one turn either way
+      let handed = false;
+      if (job.place?.local) {
+        handed = !!(await deps.local?.hand(job));
+        if (!handed) job = (await patchJob(job.id, { place: undefined }, deps)) ?? job;
+      }
+      if (!handed) {
+        await deps.sendChildPrompt({
+          sessionId: job.childSessionID,
+          text: job.launch.text,
+          ...(job.launch.model ? { model: job.launch.model } : {}),
+          agent: job.agent,
+          messageID: job.launch.messageId,
+        });
+      }
     } else {
       await deps.runCommandOnChild({
         sessionId: job.childSessionID,
@@ -6846,7 +6887,7 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
       .map((j) => {
         if (j.id !== job.continues || j.supersededBy !== job.id) return j;
         const { supersededBy: _drop, ...rest } = j;
-        return onMachine(job) ? { ...rest, place: { ...rest.place, tried: job.place.tried } } : rest;
+        return onMachine(job) && rest.place ? { ...rest, place: { ...rest.place, tried: job.place.tried } } : rest;
       });
     await save(next);
     deps.liveness?.drop(job.id);
@@ -6908,7 +6949,10 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
   if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, status: 400, error: "prompt is required" };
   if (!callerOwnsJob(job, sessionID, deps)) return NOT_YOURS;
   if (job.supersededBy && jobs.some((j) => j.id === job.supersededBy)) {
-    const newest = newestRecordFor(jobs, job.childSessionID);
+    // (a later round may run on another session: a task that moved between the box and a machine)
+    let last = job;
+    for (let next; (next = jobs.find((j) => j.id === last.supersededBy)); ) last = next;
+    const newest = newestRecordFor(jobs, last.childSessionID);
     const eligible = newest && newest.origin !== "observed" && completionOwnerOf(newest) === "manta";
     return {
       ok: false,
@@ -6994,7 +7038,7 @@ function queuedRoundRefusal(jobs, stub) {
 function roundTrackingOf(old, round, deps) {
   if (!old.requestTracking || !deps.requestDelivery?.reserveRound) return {};
   try {
-    const reserved = deps.requestDelivery.reserveRound(old, { jobId: round.id, launchMessageId: round.launch?.messageId });
+    const reserved = deps.requestDelivery.reserveRound({ ...old, childSessionID: trackedSessionOf(old) }, { jobId: round.id, launchMessageId: round.launch?.messageId });
     return reserved ? { requestTracking: reserved.requestTracking, inputHash: reserved.inputHash } : {};
   } catch (e) {
     console.warn(`[delegate] couldn't give the round of ${old.id} its own request tracking; it runs untracked:`, e?.message ?? e);
@@ -7038,7 +7082,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
 
   let effortNote;
   const noted = (res) => (effortNote ? { ...res, effortNote } : res);
-  const notesLater = !stub && input?.queueIfFull === true && !onMachine(peeked.job) && (await notesDelayed(peeked.job.knowledgeProject, peeked.job.parentDirectory, deps));
+  const notesLater = !stub && input?.queueIfFull === true && !offBox(peeked.job) && (await notesDelayed(peeked.job.knowledgeProject, peeked.job.parentDirectory, deps));
   return withSessionResources(child, async () => {
     // A specialist's task keeps the permissions it was created with (OpenCode installs them at creation), so another
     // round only runs under the very settings that started it (Agents Phase 3 §4).
@@ -7051,7 +7095,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     }
     // Who else is driving the session, and does it still exist? (async reads, so outside the store lock)
     // (a task on a machine: its record decides; the box's session list can't say anything about it)
-    const remoteRound = onMachine(peeked.job);
+    const remoteRound = offBox(peeked.job);
     let active;
     try {
       active = remoteRound ? [] : await deps.listActiveIds();
@@ -7099,9 +7143,9 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const recheck = stub ? queuedRoundRefusal(jobs, stub) : continueRefusal(jobs, id, args, deps);
       if (!recheck.ok) return recheck;
       // a chat's round that finds the box full (or older queued work waiting) is kept as a queued round, like a new launch
-      const full = !onMachine(recheck.job) && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
+      const full = !offBox(recheck.job) && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
       if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
-      const queueIt = !stub && input?.queueIfFull === true && !onMachine(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
+      const queueIt = !stub && input?.queueIfFull === true && !offBox(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
       if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };
       const old = recheck.job;
       if (admit) {
@@ -7144,7 +7188,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...topicStampOf(input),
         // the item this round names, when it names one (else the box takes the item of the run it continues)
         ...itemRefOf(input),
-        ...(onMachine(old) ? { place: roundPlace(old) } : {}),
+        ...(offBox(old) ? { place: roundPlace(old) } : {}),
         status: "running",
         createdAt: t,
         startedAt: t,
@@ -7214,70 +7258,82 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     }
 
     const job = reg.job;
-    if (onMachine(job)) {
+    if (offBox(job)) {
       try {
         return await startRemoteRound(job, deps);
       } finally {
         inLaunch.delete(job.id);
       }
     }
-    const undo = { createdWindow: null, worktreeRestored: false };
-    try {
-      // 1. the worktree a finished run's cleanup removed
-      if (job.worktree && !(await pathExistsVia(deps, job.worktree))) {
-        const restored = await restoreWorktree(job, deps);
-        if (!restored.ok) {
-          await rollbackContinuation(job, deps, undo);
-          let error = restored.error; // an unmounted disk: the message is complete as it is
-          if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
-          else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
-          return { ok: false, status: 409, error };
-        }
-        undo.worktreeRestored = true;
-        if (restored.recreatedAt) {
-          // the task is told: whatever was committed on the deleted branch after that commit isn't on the new one
-          const note = `Note: the branch ${job.branch} had been deleted. It was made again at commit ${restored.recreatedAt}; anything committed on it after that commit is not on it.`;
-          await patchJob(job.id, (j) => ({ launch: { ...j.launch, text: `${j.launch.text}\n\n${note}` } }), deps);
-        }
-      } else {
-        await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
-      }
-      // 2. its window
-      let placed;
-      try {
-        placed = await ensureContinuationWindow(job, sessionDirectory, deps);
-      } catch (e) {
-        await rollbackContinuation(job, deps, undo);
-        return { ok: false, status: 500, error: `couldn't send to the job: ${String(e?.message ?? e)}` };
-      }
-      if (placed.created) undo.createdWindow = { tmuxSession: placed.tmuxSession, windowIndex: placed.windowIndex };
-      // 2b. a tracked round: its job receipt (where it starts from), so its end can record what it committed
-      if (job.requestTracking) {
-        try {
-          await deps.requestDelivery.jobPrepared(job);
-        } catch (e) {
-          // tracking never stands in the way of the work: the round runs untracked, its request tracking given back
-          console.warn(`[delegate] the round ${job.id} couldn't be recorded on its request; it runs untracked:`, e?.message ?? e);
-          deps.requestDelivery.releaseRound?.(job.requestTracking.operationId);
-          await patchJob(job.id, { requestTracking: undefined, inputHash: undefined }, deps);
-        }
-      }
-      // 3. claim, then send (the one place a definite refusal is told to the caller)
-      const claimed = await patchJob(
-        job.id,
-        () => ({ tmuxSession: placed.tmuxSession, windowIndex: placed.windowIndex, launchState: "submitting", submittedAt: now() }),
-        deps,
-        { onlyIf: (j) => j.status === "running" && j.submittedAt == null },
-      );
-      // Ended meanwhile (stopped / timed out): that record carries the terminal state and its one result.
-      if (!claimed) return { ok: false, status: 409, error: "that job was stopped before the new round started" };
-      const sent = await submitCommand(claimed, deps, { undo, mayWait: input?.queueIfFull === true || !!stub });
-      if (!sent.ok) return { ok: false, status: 500, error: `couldn't send to the job: ${sent.error}` };
-      return noted({ ok: true, job: sent.job, ...(sent.uncertain ? { uncertain: true } : {}) });
-    } finally {
+    const moved = await roundToMachine(job, peeked.job, input, deps);
+    if (moved) {
       inLaunch.delete(job.id);
+      return noted(moved);
     }
+    const res = await runBoxRound(job, sessionDirectory, deps, { mayWait: input?.queueIfFull === true || !!stub });
+    return res.ok ? noted(res) : res;
   });
+}
+
+// A follow-up round on the box, its session's lock held: the worktree, the window, then the message.
+async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}) {
+  const { now = () => Date.now() } = deps;
+  const undo = { createdWindow: null, worktreeRestored: false };
+  try {
+    // 1. the worktree a finished run's cleanup removed
+    if (job.worktree && !(await pathExistsVia(deps, job.worktree))) {
+      const restored = await restoreWorktree(job, deps);
+      if (!restored.ok) {
+        await rollbackContinuation(job, deps, undo);
+        let error = restored.error; // an unmounted disk: the message is complete as it is
+        if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
+        else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
+        return { ok: false, status: 409, error };
+      }
+      undo.worktreeRestored = true;
+      if (restored.recreatedAt) {
+        // the task is told: whatever was committed on the deleted branch after that commit isn't on the new one
+        const note = `Note: the branch ${job.branch} had been deleted. It was made again at commit ${restored.recreatedAt}; anything committed on it after that commit is not on it.`;
+        await patchJob(job.id, (j) => ({ launch: { ...j.launch, text: `${j.launch.text}\n\n${note}` } }), deps);
+      }
+    } else {
+      await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
+    }
+    // 2. its window
+    let placed;
+    try {
+      placed = await ensureContinuationWindow(job, sessionDirectory, deps);
+    } catch (e) {
+      await rollbackContinuation(job, deps, undo);
+      return { ok: false, status: 500, error: `couldn't send to the job: ${String(e?.message ?? e)}` };
+    }
+    if (placed.created) undo.createdWindow = { tmuxSession: placed.tmuxSession, windowIndex: placed.windowIndex };
+    // 2b. a tracked round: its job receipt (where it starts from), so its end can record what it committed
+    if (job.requestTracking) {
+      try {
+        await deps.requestDelivery.jobPrepared(job);
+      } catch (e) {
+        // tracking never stands in the way of the work: the round runs untracked, its request tracking given back
+        console.warn(`[delegate] the round ${job.id} couldn't be recorded on its request; it runs untracked:`, e?.message ?? e);
+        deps.requestDelivery.releaseRound?.(job.requestTracking.operationId);
+        await patchJob(job.id, { requestTracking: undefined, inputHash: undefined }, deps);
+      }
+    }
+    // 3. claim, then send (the one place a definite refusal is told to the caller)
+    const claimed = await patchJob(
+      job.id,
+      () => ({ tmuxSession: placed.tmuxSession, windowIndex: placed.windowIndex, launchState: "submitting", submittedAt: now() }),
+      deps,
+      { onlyIf: (j) => j.status === "running" && j.submittedAt == null },
+    );
+    // Ended meanwhile (stopped / timed out): that record carries the terminal state and its one result.
+    if (!claimed) return { ok: false, status: 409, error: "that job was stopped before the new round started" };
+    const sent = await submitCommand(claimed, deps, { undo, mayWait });
+    if (!sent.ok) return { ok: false, status: 500, error: `couldn't send to the job: ${sent.error}` };
+    return { ok: true, job: sent.job, ...(sent.uncertain ? { uncertain: true } : {}) };
+  } finally {
+    inLaunch.delete(job.id);
+  }
 }
 
 // ---- deliverToTask: the user's word reaches a task (spec docs/superpowers/specs/2026-11-26-agents-screens.md §4.2) ----
@@ -7340,7 +7396,7 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
               return { out: { delivery: "continue-pending" } };
             }
             // waiting for its commands, the session is idle: a message starts a turn at once
-            if (live.commandWait || onMachine(live)) return { out: await steerInto(live) };
+            if (live.commandWait || offBox(live)) return { out: await steerInto(live) };
             let busy;
             try {
               busy = (await deps.listActiveIds()).includes(live.childSessionID);
@@ -7936,8 +7992,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       const refused = launchRefusal(jobs, parentSessionID, input, now());
       if (refused) {
         if (input?.queueIfFull === true && refused.error === CAP_ERROR && !trackerRefOf(input)) queueIt = true;
-        else if (refused.error === CAP_ERROR && trackerMachine) machineOnly = true;
-        else return refused;
+        else if (refused.error === CAP_ERROR && trackerMachine === "yes") machineOnly = true;
+        else return trackerCapRefusal(trackerMachine, refused);
       } else if (input?.queueIfFull === true && jobs.some((j) => waitsForSlot(j, now()))) queueIt = true; // older queued work starts first: never jump the line
       if (notesLater) queueIt = true;
     }
@@ -8152,8 +8208,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // the record it goes back to when no machine takes it and no slot is free (`takeLocalSlot`); only a launch that may be queued has one
       ...(placing && (queuedStub || input?.queueIfFull === true) ? { requeue: requeueOf(queuedStub ?? queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t })) } : {}),
       ...(queuedStub?.placeAttempt ? { placeAttempt: queuedStub.placeAttempt } : {}),
-      // the tracker asks again with the same ids after a refusal, and a machine's key is used once: each ask has its own
-      ...(placing && trackerRefOf(input) ? { placeAttempt: now() } : {}),
+      // the tracker asks again with the same ids after a refusal, and a machine's key is used once: its row's try number names each ask
+      ...(placing && trackerRefOf(input) && input.tracker.tries ? { placeAttempt: input.tracker.tries } : {}),
       ...(machineOnly ? { noSlot: true } : {}),
       launchState: placing ? "placing" : "creating",
       submittedAt: null,
@@ -8368,7 +8424,16 @@ const firstAttempt = (job) => job.placeAttempt ?? job.attempt ?? 1;
 const placed = (job) => ({ ...job, place: { on: "machine", key: `${rootJobOf(job)}:${firstAttempt(job)}`, tried: firstAttempt(job) } });
 // A key is used once: `place.tried` keeps the highest attempt ever asked for, also by a round that was refused.
 const nextAttempt = (job) => (onMachine(job) ? Math.max(job.place.tried ?? 1, job.attempt ?? 1) : (job.attempt ?? 1)) + 1;
-const roundPlace = (old) => ({ on: "machine", key: `${rootJobOf(old)}:${nextAttempt(old)}`, tried: nextAttempt(old) });
+// What a round's place keeps of the one before: its conversation on the coordinator and, for a task that began here, where it was.
+const PLACE_KEPT = ["conv", "bound", "boxSession", "boxWorktree"];
+const roundPlace = (old) => ({
+  on: "machine",
+  key: `${rootJobOf(old)}:${nextAttempt(old)}`,
+  tried: nextAttempt(old),
+  ...Object.fromEntries(PLACE_KEPT.filter((k) => old.place?.[k] !== undefined).map((k) => [k, old.place[k]])),
+});
+/** The session a tracked task's request holds: not the machine's own, when it answers on another. */
+const trackedSessionOf = (job) => job.place?.bound ?? job.childSessionID;
 // A tracked task's end is recorded against the session its request reserved; a machine may answer with another.
 const placeFor = (job, sessionId) =>
   job.requestTracking && job.childSessionID !== sessionId ? { ...job.place, bound: job.place.bound ?? job.childSessionID } : job.place;
@@ -8632,8 +8697,9 @@ async function dropPlacement(job, deps) {
 /** `remote.stop` / `pause` / `remove`, with a failure answered rather than swallowed. */
 async function tellMachine(job, name, deps) {
   try {
-    if (!deps.remote) throw new Error(NOT_CONNECTED);
-    await deps.remote[name](job);
+    const to = job.place?.local ? deps.local : deps.remote;
+    if (!to) throw new Error(NOT_CONNECTED);
+    await to[name](job);
     return { ok: true };
   } catch (e) {
     console.warn(`[delegate] ${name} of ${job.id} did not reach its machine:`, e?.message ?? e);
@@ -8652,15 +8718,13 @@ async function askMachine(id, name, deps) {
   return told;
 }
 
-const FRESH_NOTE = "Your earlier conversation isn't loaded on this machine; what you committed is on your branch.";
-
-/** Send a follow-up or resumed round to its task's machine. A round never moves to the box. */
+/** Send a follow-up or resumed round to its task's machine. Turned down, it goes to the box only when nothing is left on a machine. */
 async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   // a tracked round's receipt: it starts where the last round's commits end
   if (job.requestTracking && job.launch.continuation && !reconciled) {
     try {
       await evidenceCheckout(job, job.endHead ?? job.baseSha, deps);
-      await deps.requestDelivery.jobPrepared(job);
+      await deps.requestDelivery.jobPrepared({ ...job, childSessionID: trackedSessionOf(job) });
     } catch (e) {
       console.warn(`[delegate] the round ${job.id} couldn't be recorded on its request; it runs untracked:`, e?.message ?? e);
       deps.requestDelivery?.releaseRound?.(job.requestTracking.operationId);
@@ -8669,6 +8733,8 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   }
   const res = deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
+    const here = await roundToBox(job, res.why, deps, { reconciled });
+    if (here) return here;
     const error = `couldn't send to the job: ${res.why}`;
     if (job.launch.restore) {
       const { restore } = job.launch;
@@ -8692,18 +8758,183 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
   if (!next) return { ok: false, status: 409, error: "that job was stopped before the new round started" };
   deps.liveness?.rootChanged(next);
   if (next.stopRequested) await deps.remote.stop(next);
-  if (res.fresh) await tellFresh(next, deps);
+  if (next.pauseRequested) await deps.remote.pause(next);
+  // (a round that just left the box carries what was said before in its own message)
+  if (res.fresh && next.launch.boxText === undefined) await tellFresh(next, deps);
   return { ok: true, job: (await showWindow(next, deps)) ?? next };
 }
 
-async function tellFresh(job, deps) {
+/** The earlier rounds in short, up to the message `until`; a read that fails is said, never left out. */
+async function summaryOf(sessionId, deps, until) {
   try {
-    await steerChild(job.childSessionID, FRESH_NOTE, `msg_${createHash("sha256").update(`${job.place.key}:fresh`).digest("hex").slice(0, 32)}`, deps);
+    const all = (await deps.listMessages(sessionId)) ?? [];
+    const at = until ? all.findIndex((m) => m.info?.id === until) : -1;
+    const text = earlierConversation(at < 0 ? all : all.slice(0, at));
+    if (!text) return "";
+    // it holds commands and error output: nothing is stored or sent that the secret scanner didn't see
+    const safe = typeof deps.redactText === "function" ? await timeLimited(deps.redactText, readLimitOf(deps), "the secret scan", { takesOptions: false })(text) : null;
+    return safe ? redactCommandSecrets(safe) : NO_SUMMARY;
+  } catch (e) {
+    console.warn(`[delegate] reading the earlier conversation of ${sessionId} failed:`, e?.message ?? e);
+    return NO_SUMMARY;
+  }
+}
+
+async function tellFresh(job, deps) {
+  const note = [FRESH_NOTE, await summaryOf(job.childSessionID, deps, job.launch.messageId)].filter(Boolean).join("\n\n");
+  try {
+    await steerChild(job.childSessionID, note, `msg_${createHash("sha256").update(`${job.place.key}:fresh`).digest("hex").slice(0, 32)}`, deps);
   } catch (e) {
     console.warn(`[delegate] telling ${job.id} its conversation is new failed:`, e?.message ?? e);
     const at = (deps.now ?? (() => Date.now()))();
     await patchJob(job.id, (j) => ({ jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, "The new machine was not told that the earlier conversation isn't loaded", at) }), deps);
   }
+}
+
+/**
+ * A follow-up of a task that ran on the box, given to a machine when one takes it and everything is on its branch. The machine gets a
+ * new session: the box keeps the old one as it is. null: it goes on here, on the record as it is.
+ */
+async function roundToMachine(job, old, input, deps) {
+  // (a task on no named model never goes to a machine, at its launch either)
+  if (!deps.remote || input?.boxResume === true || !job.launch.model) return null;
+  const tip = await branchForMachine(old, {
+    git: async (args) => String((await deps.gitRun(args))?.stdout ?? ""),
+    pathExists: (p) => pathExistsVia(deps, p),
+    stillWorking: () => taskStillWorking(old, deps, { commandsOnly: true }),
+  });
+  if (!tip) return null;
+  const root = rootJobOf(job);
+  const place = { on: "machine", key: `${root}:${job.attempt}`, tried: job.attempt, conv: `job-${root}-${job.attempt}`, boxSession: old.childSessionID, boxWorktree: job.worktree };
+  const sessionId = mintSessionId();
+  try {
+    // (`plainBrief`: what placement reads for files only this box has — the task's own brief counts, not just this follow-up)
+    if ((await deps.remote.room({ ...job, plainBrief: `${old.plainBrief ?? old.prompt}\n${job.prompt}` })) !== "yes") return null;
+    await pinKnowledgeSession(deps, { ...job, childSessionID: sessionId, executionDirectory: job.parentDirectory });
+    // (the cleanup a finished task gets: it keeps a folder something is still using)
+    if ((await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, deps)).cleanedUp) return null;
+  } catch (e) {
+    console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
+    return null;
+  }
+  const summary = await summaryOf(old.childSessionID, deps);
+  const next = await patchJob(
+    job.id,
+    (j) => ({
+      place: placeFor({ ...j, place }, sessionId),
+      childSessionID: sessionId,
+      worktree: null,
+      executionDirectory: j.requestTracking ? evidenceDirectory(root) : j.parentDirectory,
+      endHead: tip,
+      launch: { ...j.launch, boxText: j.launch.text, text: [j.launch.text, ON_MACHINE, summary].filter(Boolean).join("\n\n") },
+    }),
+    deps,
+    { onlyIf: (j) => j.status === "running" },
+  );
+  if (!next) return { ok: false, status: 409, error: "that job was stopped before the new round started" };
+  await closeJobWindowLocked(old, deps);
+  return startRemoteRound(next, deps);
+}
+
+/**
+ * A machine turned a follow-up round down: the box takes it, when everything the rounds before made is on the box's side of the branch
+ * and a slot is free. A round stopped or paused meanwhile ends unsent. null: it can't.
+ */
+async function roundToBox(job, why, deps, { reconciled }) {
+  if (!job.launch.continuation) return null;
+  const jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  if (!allBackFromMachine(jobs, job)) return null;
+  const before = jobs.find((j) => j.id === job.continues);
+  const fromMachine = offBox(before);
+  const branch = job.branch ?? `${job.name}-${rootJobOf(job)}`;
+  const sessionId = job.place.boxSession ?? job.childSessionID;
+  let worktree = job.place.boxWorktree;
+  let session;
+  let summary = "";
+  try {
+    worktree ??= deriveWorktree({
+      repoRoot: String((await deps.gitRun(["-C", job.parentDirectory, "rev-parse", "--show-toplevel"]))?.stdout ?? "").trim(),
+      name: branch,
+      root: worktreeRootFromEnv(process.env),
+      dirExists: existsSync,
+      branchExists: () => false,
+    }).path;
+    if (fromMachine) {
+      summary = await summaryOf(before.childSessionID, deps);
+      // the coordinator gives the session up, so this box's OpenCode answers for it (also after a restart)
+      await deps.remote?.remove({ ...before, status: "running" });
+    }
+    session = await deps.readSession(sessionId);
+    if (session.state !== "found" && session.state !== "missing") return null;
+  } catch (e) {
+    console.warn(`[delegate] the round ${job.id} can't move to the box:`, e?.message ?? e);
+    return null;
+  }
+  const exists = session.state === "found";
+  const text = job.launch.boxText ?? job.launch.text;
+  const next = await jobsLock.runExclusive(async () => {
+    const live = (await (deps.load ?? loadJobs)()) ?? [];
+    const at = live.findIndex((j) => j.id === job.id && j.status === "running");
+    if (at === -1) return null;
+    const halted = live[at].stopRequested || live[at].pauseRequested;
+    if (halted && fromMachine) return live[at];
+    if (!halted && live.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return null;
+    live[at] = {
+      ...live[at],
+      place: undefined,
+      childSessionID: sessionId,
+      worktree,
+      branch,
+      executionDirectory: worktree,
+      windowIndex: null,
+      launchState: "creating",
+      launch: { ...live[at].launch, boxText: undefined, continuation: exists, text: fromMachine ? [text, onBox(worktree), summary].filter(Boolean).join("\n\n") : text },
+    };
+    await (deps.save ?? saveJobs)(live);
+    return live[at];
+  });
+  if (!next) return null;
+  // (a follow-up being placed holds its earlier round's session: ending it must not wait for that lock)
+  const end = () => endUnsentRound(next, deps, { resourcesHeld: !reconciled && next.childSessionID === before.childSessionID });
+  if (onMachine(next)) return end();
+  console.info(`[delegate] ${job.id} goes on on the box: ${why}`);
+  if (job.executionDirectory === evidenceDirectory(rootJobOf(job))) await removeEvidenceCheckout(job, deps);
+  if (next.stopRequested || next.pauseRequested) return end();
+  if (exists) return runBoxRound(next, session.session?.directory || next.parentDirectory, deps);
+  // no session of this task ever ran here: it is made as a first launch makes one
+  const restored = await restoreWorktree(next, deps);
+  if (!restored.ok) {
+    await finishV2Job(next, "failed", `couldn't send to the job: ${restored.error}`, deps);
+    return { ok: false, status: 409, error: `couldn't put that job's worktree back: ${restored.error}` };
+  }
+  if (next.requestTracking) {
+    try {
+      await deps.requestDelivery.jobPrepared(next);
+    } catch (e) {
+      console.warn(`[delegate] the round ${next.id} couldn't be recorded on its request; it runs untracked:`, e?.message ?? e);
+      deps.requestDelivery.releaseRound?.(next.requestTracking.operationId);
+      await patchJob(next.id, { requestTracking: undefined, inputHash: undefined }, deps);
+    }
+  }
+  return launchDelegate(next, deps, { reconciled: true });
+}
+
+/** The end of a round stopped or paused before its message was sent. */
+async function endUnsentRound(job, deps, held) {
+  // (a box round ends or parks in its worktree, which the move to a machine removed)
+  const restored = onMachine(job) || (await pathExistsVia(deps, job.worktree)) ? { ok: true } : await restoreWorktree(job, deps);
+  if (!restored.ok) console.warn(`[delegate] couldn't put the worktree of ${job.id} back: ${restored.error}`);
+  if (job.stopRequested) {
+    await finishV2Job(job, "stopped", "stopped by user", deps, held);
+    return { ok: false, status: 409, error: "that job was stopped before the new round started" };
+  }
+  if (!restored.ok) {
+    const error = `couldn't put that job's worktree back: ${restored.error}`;
+    await finishV2Job(job, "failed", error, deps, held);
+    return { ok: false, status: 409, error };
+  }
+  await finishV2Job(job, "failed", null, deps, { ...held, interrupted: true }); // (with a pause asked, this parks it)
+  return { ok: true, job: ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id) };
 }
 
 /** The one line for the lead when a machine holds work that is nowhere else. */
@@ -8766,12 +8997,20 @@ async function remoteResult(jobId, attempt, result, deps) {
     return;
   }
   if (job.status !== "running") return;
+  // the local worker did not take it in time and the run was withdrawn: the prompt goes from here, so this ends nothing
+  if (job.place.local && result.endCode === "cancelled-before-start" && !job.stopRequested && !job.pauseRequested) return;
+  // the local worker's result that today's path must finish: an engine that died (today's one automatic resume) or a session that moved on
+  if (job.place.local && (result.endCode === "engine-lost" || deps.deferSettlement?.(job.childSessionID) || job.childSessionID !== job.place.session)) {
+    await patchJob(job.id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.key === job.place.key });
+    return;
+  }
   if (result.endCode === "prepare-failed" && !job.continues && (job.attempt ?? 1) === 1 && !job.stopRequested) return prepareFailed(job, result, deps);
   const end = endOfResult(job, result);
   if (end.blocked) await patchJob(job.id, (j) => ({ jobProgress: { ...withLivenessDefaults(j).jobProgress, modelState: "blocked" } }), deps);
   if (end.status === "done") await runEndingGate(job, deps);
   const git = result.git;
-  const note = keptNote(result);
+  const note = offBox(job) ? keptNote(result) : undefined;
+  const left = offBox(job) ? leftOnlyThere(result) : undefined;
   const res = await finishV2Job(job, end.status, end.error ?? null, deps, {
     interrupted: !!end.interrupted,
     lostRun: !!end.lostRun,
@@ -8783,7 +9022,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       text: result.resultText || "",
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
-      fields: { ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}) } },
+      fields: { ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);
@@ -8856,7 +9095,7 @@ async function remoteWaiting(jobId, deps) {
     const read = async () => newestRoundOf((await (deps.load ?? loadJobs)()) ?? [], jobId);
     let round = await read();
     // (running: the message reaches it or comes back after its result; paused: the resume takes it)
-    if (!onMachine(round) || !isTerminal(round)) return;
+    if (!offBox(round) || !isTerminal(round)) return;
     if (round.completionDelivery === "pending") await deliverJobResult(round.id, deps);
     round = await read();
     const res = await continueJob(round.id, { prompt: WAITING_ROUND, sessionID: round.parentSessionID, requestedBy: "manta" }, deps);
@@ -8952,9 +9191,11 @@ async function launchDelegate(job, deps, { reconciled = false, mayWait = false }
 
   // (c) persist submittedAt BEFORE sending; never rewritten for this attempt. A job
   // that was ended while the window was being made gets nothing sent.
+  // (in the same write, whether the local worker runs it: one record never says both)
+  const place = !reconciled ? await deps.local?.claim(job) : null;
   const submitting = await patchJob(
     job.id,
-    { windowIndex, launchState: "submitting", submittedAt: now() },
+    { windowIndex, launchState: "submitting", submittedAt: now(), ...(place ? { place } : {}) },
     deps,
     { onlyIf: (j) => j.status === "running" && j.childSessionID === job.childSessionID },
   );
@@ -9116,7 +9357,9 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     decision: undefined, // the question the previous attempt ended with is answered by resuming
     rootJobId: rootJobOf(job),
     // (the usage rows stay with the progress they were added to)
-    ...(onMachine(job) ? { place: { ...roundPlace(job), ...(job.place.usageRows ? { usageRows: job.place.usageRows } : {}) } } : {}),
+    // (the same record: what its machine is known to hold stays true until a result says otherwise. A local worker's place is
+    // dropped: a resume is today's path)
+    place: offBox(job) ? { ...roundPlace(job), ...(job.place.usageRows ? { usageRows: job.place.usageRows } : {}), ...(job.place.onlyThere === undefined ? {} : { onlyThere: job.place.onlyThere }) } : undefined,
     ending: undefined,
     continueAfter: undefined,
     gateFailed: undefined,
@@ -9159,7 +9402,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
         ...(job.requestTracking ? { requestTracking: job.requestTracking } : {}),
         childSessionID: job.childSessionID,
         attempt: job.attempt ?? 1,
-        ...(onMachine(job) ? { place: job.place } : {}),
+        ...(offBox(job) ? { place: job.place } : {}),
         tmuxSession: job.tmuxSession ?? null,
         windowIndex: job.windowIndex ?? null,
         pausedAt: job.pausedAt ?? null,
@@ -9951,6 +10194,7 @@ export function createDelegateEngine(baseDeps) {
   const deps = { ...baseDeps, liveness, jobViews, livenessLog: baseDeps.livenessLog ?? null, lifecycleGet: (sid) => lifecycle.get(sid), onSubagentClaim: noteClaim };
   // read at every use, not copied: workers can be turned on while the server runs (workers.mjs)
   Object.defineProperty(deps, "remote", { enumerable: true, get: () => baseDeps.remote });
+  Object.defineProperty(deps, "local", { enumerable: true, get: () => baseDeps.local });
   // Every running job is known to the index before the first event can arrive for it. (The events that decide from the index wait for this.)
   const liveReady = Promise.resolve()
     .then(async () => liveness.syncRoots((await (deps.load ?? loadJobs)()) ?? []))
@@ -10169,7 +10413,8 @@ export function createDelegateEngine(baseDeps) {
       }
       if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
       // (nor about a tracker task there is no room for: with machines on it is tried again while the box is full)
-      if ((await trackerMachineRoom(input, deps)) === false) return { ok: false, error: CAP_ERROR };
+      const machine = await trackerMachineRoom(input, deps);
+      if (machine === "never" || machine === "wait") return trackerCapRefusal(machine);
       const approval = approvals.create({
         // the card shows in the chat the user is looking at: a task started for a hidden conversation names the visible chat to ask in
         parentSessionID: input.approvalSessionID ?? input.parentSessionID,
@@ -10216,6 +10461,12 @@ export function createDelegateEngine(baseDeps) {
     remoteUsage: (key, row) => remoteUsage(key, row, deps),
     remoteProgress: (jobId, progress) => remoteProgress(jobId, progress, deps),
     remoteWaiting: (jobId) => remoteWaiting(jobId, deps),
+    /** The local worker is gone: its running tasks are today's again, on the same session. */
+    releaseLocal: async () => {
+      for (const job of ((await peekJobs(deps)) ?? []).filter((j) => j.status === "running" && j.place?.local)) {
+        await patchJob(job.id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.local });
+      }
+    },
     stopOwnedJob: (id, input) => stopOwnedJob(id, input, deps),
     steerOwnedJob: (id, input) => steerOwnedJob(id, input, deps),
     /** May `sessionID` act on this job (stop, steer, continue)? The session that started it, or any part of the same conversation. */
@@ -10335,10 +10586,13 @@ export function createDelegateEngine(baseDeps) {
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
     /**
-     * Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. With machines
-     * on, a full box holds nothing back: whether a machine can take a task depends on the task, so the launch asks.
+     * Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. → "box": the
+     * box has a slot. "machine": it has none, but a machine is open (whether it may take a given task, the launch asks). null: neither.
      */
-    trackerSlotFree: async () => !!deps.remote || trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)()),
+    trackerSlotFree: async () => {
+      if (trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)())) return "box";
+      return deps.remote && (await deps.remote.free()) ? "machine" : null;
+    },
     /**
      * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
      * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.

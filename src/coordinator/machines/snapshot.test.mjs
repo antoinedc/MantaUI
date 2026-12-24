@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
-import { createSnapshots } from "./snapshot.mjs";
+import { createFreestyleProvider } from "./freestyle.mjs";
+import { createImages } from "./images.mjs";
 import { openState } from "./state.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "d-s-"));
@@ -34,7 +35,8 @@ function world(options = {}) {
   w.repo = repo({ "package-lock.json": "{}" });
   w.boot = () => {
     w.state = openState(w.file);
-    w.s = createSnapshots({ client: w.f.client, state: w.state, box: "box-1", releaseRoot: () => w.release, settings: () => w.settings, log: (l, m) => w.logs.push(`${l} ${m}`), ...options });
+    const log = (l, m) => w.logs.push(`${l} ${m}`);
+    w.s = createImages({ provider: createFreestyleProvider({ client: w.f.client, box: "box-1", log, ...options }), state: w.state, releaseRoot: () => w.release, settings: () => w.settings, log });
     return w.s;
   };
   w.boot();
@@ -62,6 +64,19 @@ test("a project's snapshot is built on a throwaway machine with no login, from a
   assert.match(w.f.snapshots.get(snap.id).slug, /^manta-snap-[0-9a-f]{8}-proj-/);
   assert.deepEqual(w.s.ready("proj"), snap);
 });
+
+for (const [title, asked, base, got] of [
+  ["a recipe that names no size gets the smallest machine, with room on its disk", {}, "freestyle/ubuntu-sm", [2, 4, 32]],
+  ["a recipe that asks for more gets the first machine that fits", { cpu: 4, memoryGiB: 4 }, "freestyle/ubuntu", [4, 8, 32]],
+])
+  test(title, async () => {
+    const w = world();
+    w.settings.projects.proj = { setup: "npm ci", ...asked };
+    const snap = await w.ensure();
+    assert.equal(w.creates()[0].snapshotId, base);
+    assert.deepEqual([snap.cpu, snap.memoryGiB, snap.storageGiB], got);
+    assert.deepEqual(w.f.calls.filter(([n]) => n === "resizeVm").map((c) => c.at(-1)), base === "freestyle/ubuntu-sm" ? [{ cpu: 2, memory: 4096, storage: 32768 }] : []);
+  });
 
 test("rebuilt when the lock file, the release or the recipe changes, and only then", async () => {
   const w = world();

@@ -72,7 +72,7 @@ after(async () => {
 });
 
 // Tools that never had a V1 file: V2 introduced them (routines: spec 2026-10-30; knowledge: spec 2026-11-16; agent_handoff: agents phase 2; agent_change: agents phase 4; agent_propose and research_*: agents phase 5A; agent_trial*: Architect v2; research_library_*: the research library).
-const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "deliver", "git_fetch", "git_merge", "git_publish", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "project_remove", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "research_source", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "secret_share", "session_link", "session_unlink", "skills_installed", "todo_write", "topic_done", "topic_start", "topic_suggest", "topic_title", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
+const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "deliver", "git_fetch", "git_merge", "git_publish", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "project_remove", "question_withdraw", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "research_source", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "secret_share", "session_link", "session_unlink", "skills_installed", "todo_write", "topic_done", "topic_start", "topic_suggest", "topic_title", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
 
 describe("tool inventory", () => {
   test("V1 inventory is the 43 tools the spec names", async () => {
@@ -418,6 +418,22 @@ describe("session-link tools", () => {
       installFakeFetch(() => ({ status: 400, body: { ok: false, error: "This link would create a cycle." } }));
       await assert.rejects(() => tool.execute({ sessionId: "ses_driven" }, CTX), /cycle/);
     }
+  });
+});
+
+describe("question_withdraw", () => {
+  test("posts the call's own ids with the arguments and answers the box's sentence; a refusal is a sentence", async () => {
+    const tool = v2.allTools.find((t) => t.name === "question_withdraw");
+    assert.deepEqual(tool.input.required, ["id"]);
+    let calls = installFakeFetch(() => ({ status: 200, body: { ok: true, message: "Withdrawn: sq_1." } }));
+    assert.equal(await tool.execute({ id: "sq_1", reason: "done" }, { ...CTX, callID: "call_1" }), "Withdrawn: sq_1.");
+    assert.equal(calls[0].url, "http://manta.test/api/agent/question-withdraw");
+    assert.equal(calls[0].headers.authorization, `Bearer ${TOKEN}`);
+    assert.deepEqual(calls[0].body, { id: "sq_1", reason: "done", sessionID: CTX.sessionID, messageID: CTX.messageID, callID: "call_1" });
+    installFakeFetch(() => ({ status: 200, body: { ok: false, error: "That question isn't from this conversation" } }));
+    assert.equal(await tool.execute({ id: "sq_1" }, CTX), "Not done: That question isn't from this conversation");
+    installFakeFetch(() => ({ status: 403, body: { ok: false, error: "Couldn't verify which session is withdrawing this question" } }));
+    assert.match(await tool.execute({ id: "sq_1" }, CTX), /^Not done: Couldn't verify/);
   });
 });
 

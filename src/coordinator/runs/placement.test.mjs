@@ -12,6 +12,10 @@ const facts = { settings, projectId: "app", snapshotReady: true, machines: 2, sp
 
 const rows = [
   ["all conditions hold", {}, {}, "machine"],
+  ["every project and agent", { agent: "agent-qa" }, { projectId: "other", settings: { ...settings, projects: "all", agents: "all" } }, "machine"],
+  ["every project, project unknown", {}, { projectId: null, settings: { ...settings, projects: "all" } }, "box"],
+  ["every agent, not an agent's task", { agent: "build" }, { settings: { ...settings, agents: "all" } }, "box"],
+  ["the account takes no task now", {}, { blocked: "full" }, "box"],
   ["no settings", {}, { settings: null }, "box"],
   ["turned off", {}, { settings: { ...settings, enabled: false } }, "box"],
   ["project not listed", {}, { projectId: "other" }, "box"],

@@ -1,0 +1,6 @@
+[Unit]
+Description=manta: expire task workspaces
+
+[Service]
+Type=oneshot
+ExecStart=@RELEASES@/current/node/bin/node @RELEASES@/current/app/scripts/worker/server/manta-workspace expire

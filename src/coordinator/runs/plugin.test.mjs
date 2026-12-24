@@ -1,9 +1,14 @@
 // Seam 1 of docs/proposals/v3-briefs/M1-F-split.md, asked over the link as the server does, of the coordinator's real process.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createBox, until } from "./rig.mjs";
+import { keyHash } from "../machines/account.mjs";
+import { hourlyUsd } from "../machines/spend.mjs";
+import { createRemoteJobs } from "./remoteJobs.mjs";
+import { createBox, LOGIN, until } from "./rig.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LONG = { timeout: 60_000 };
@@ -27,7 +32,7 @@ async function heldAt(box, op, start) {
   return { pending };
 }
 
-test("prepare answers at once and builds in the background; capacity counts the machines and the day's spend", LONG, async (t) => {
+test("prepare answers at once and builds in the background; capacity counts the machines and what the day can come to", LONG, async (t) => {
   const box = await createBox(t);
   const source = { projectId: "proj-1", repoDir: box.repo };
   assert.deepEqual(await box.link.prepare(source), { ready: false });
@@ -40,7 +45,10 @@ test("prepare answers at once and builds in the background; capacity counts the 
   assert.equal((await box.submit()).ok, true);
   const after = await box.link.capacity();
   assert.equal(after.machines, 1);
-  assert.ok(after.spentUsd >= before.spentUsd && after.spentUsd < 1, `${after.spentUsd}`);
+  assert.ok(before.spentUsd > 0.1, `one more machine is counted: ${before.spentUsd}`);
+  // the default machine, for the task's one hour and the 15 minutes of margin
+  const cap = hourlyUsd({ cpu: 2, memoryGiB: 4, storageGiB: 32 }) * 1.25;
+  assert.ok(Math.abs(after.spentUsd - before.spentUsd - cap) < 0.001, `the open machine counts up to its cap: ${before.spentUsd} → ${after.spentUsd}`);
 });
 
 test("submit without a snapshot: refused, nothing stored, nothing built", LONG, async (t) => {
@@ -385,4 +393,88 @@ test("abandon when the delete fails: ok at once, the machine still counts, and t
     assert.equal(box.vms().length, 0);
     assert.equal((await box.link.capacity()).machines, 0);
   }
+});
+
+/** The server's half over the box's real link, with a task of project proj-1 to launch. */
+function server(box) {
+  const abandoned = [];
+  const link = { ...box.link, abandon: async (key) => (abandoned.push(key), box.link.abandon(key)) };
+  const remote = createRemoteJobs({
+    link, engine: () => ({}), settings: () => ({ enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 30 }), home: "/home/me",
+    projectOf: async () => "proj-1", author: async () => ({ name: "n", email: "e@x" }),
+    git: async (dir, args) => execFileSync("git", ["-C", dir, ...args]).toString(), loginFor: async () => LOGIN, onLoginChange: () => {},
+    liveRuns: async () => [], packFor: async () => undefined, log: () => {},
+  });
+  const launch = (id) => remote.launch(
+    { id, name: id, agent: "agent-qa", isolation: "worktree", parentDirectory: box.repo, childSessionID: `ses_${id}`, launch: {}, place: { on: "machine", key: `${id}:1` } },
+    { model: { providerID: "anthropic", modelID: "claude-x" }, agent: "agent-qa", prompt: "go", baseCommit: box.baseSha, permission: [] },
+  );
+  return { remote, abandoned, launch };
+}
+
+for (const [kind, answer, blocked] of [["refused", { status: 401 }, "refused"], ["full", { status: 429, code: "LIMIT_EXCEEDED" }, "full"], ["unknown", { status: 500 }, undefined]]) {
+  test(`${kind} at the machine: the task goes to the box once, no machine is left, and the next one is held back only by a known refusal`, LONG, async (t) => {
+    const box = await createBox(t);
+    await box.ready();
+    const s = server(box);
+    box.control({ fail: { createVm: answer } });
+    assert.equal((await s.launch("j1")).accepted, false);
+    assert.deepEqual(s.abandoned, ["j1:1"]);
+    assert.equal(box.vms().length, 0);
+    assert.equal((await box.link.capacity()).blocked, blocked);
+    // what the server is told, for Manta's message
+    assert.deepEqual(box.events.filter((e) => e.type === "account").map((e) => e.why), blocked ? [blocked] : []);
+    box.control({});
+    assert.equal((await s.launch("j2")).accepted, !blocked);
+    assert.equal(await s.remote.free(), !blocked);
+  });
+
+  test(`${kind} at the image build: the task goes to the box once and no machine is left`, LONG, async (t) => {
+    const box = await createBox(t);
+    box.control({ fail: { createVm: answer } });
+    const s = server(box);
+    assert.equal((await s.launch("j1")).accepted, false);
+    assert.deepEqual(s.abandoned, ["j1:1"]);
+    await until(() => box.logs.some((l) => /its snapshot is not built/.test(l)));
+    assert.equal(box.account().vms.length, 0);
+    assert.equal((await box.link.capacity()).blocked, blocked);
+    assert.deepEqual(box.events.filter((e) => e.type === "account").map((e) => e.why), blocked ? [blocked] : []);
+  });
+}
+
+test("every project: one without a recipe gets its image and runs a task", LONG, async (t) => {
+  const box = await createBox(t, { settings: { projects: "all" } });
+  await box.ready("proj-9");
+  assert.equal((await box.submit("j1", 1, { projectId: "proj-9" })).ok, true);
+  assert.equal(box.vms().length, 1);
+});
+
+test("a key file written by hand that is not there: the account takes no task, and nothing is asked of it", LONG, async (t) => {
+  const box = await createBox(t, { machines: { keyFile: "/nonexistent" } });
+  assert.equal((await box.link.capacity()).blocked, "no-key");
+  assert.deepEqual(await box.link.prepare({ projectId: "proj-1", repoDir: box.repo }), { ready: false });
+  assert.deepEqual(await box.submit(), { ok: false, code: "blocked", error: "the account takes no task now (no-key)" });
+  await sleep(1000); // a build would have started in the background
+  assert.deepEqual(box.account().creates, []);
+});
+
+test("Manta's own key swapped for another account's while a task runs: its machine is still reached with the old one, then put aside", LONG, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-keys-"));
+  const [keyFile, usedKeyFile] = [join(dir, "key"), join(dir, "key.used")];
+  writeFileSync(keyFile, "MARKER-key-A");
+  const box = await createBox(t, { machines: { keyFile, usedKeyFile } });
+  await box.ready();
+  await box.submit();
+  writeFileSync(keyFile, "MARKER-key-B");
+  box.control({ elsewhere: "MARKER-key-B" });
+  assert.equal((await box.link.capacity()).blocked, "switching");
+  assert.equal((await box.submit("j2")).code, "blocked");
+  await endRound(box);
+  await until(() => box.vms()[0].state === "paused");
+  await until(async () => (await box.link.capacity()).blocked === undefined);
+  assert.equal(readFileSync(usedKeyFile, "utf8"), "MARKER-key-B");
+  assert.deepEqual(JSON.parse(readFileSync(join(box.dir, "machines.json"), "utf8")).machines, {});
+  assert.equal(existsSync(join(box.dir, `machines.${keyHash("MARKER-key-A")}.json`)), true);
+  const seen = readFileSync(join(box.dir, "machines.json"), "utf8") + box.logs.join("\n") + readFileSync(`/proc/${box.link.child().pid}/cmdline`, "utf8") + readFileSync(`/proc/${box.link.child().pid}/environ`, "utf8");
+  assert.doesNotMatch(seen, /MARKER-key/);
 });

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { savePages } from "../../server/servePage.mjs";
+import { outboxRoot } from "../../shared/paths.mjs";
 import { HTTP } from "../../shared/workerProtocol/index.mjs";
+import { createSessionHost } from "../link/sessionHost.mjs";
 import { ENROL_TTL_MS, GATEWAY_LIMITS } from "./gateway.mjs";
 import { PACK_LIMITS } from "./packs.mjs";
 import { createRig, until } from "./rig.mjs";
@@ -73,7 +76,7 @@ test("frames are applied through the link, and a second socket replaces the firs
   const again = rig.link(a.credential);
   await again.open;
   assert.equal(await a.worker.closed, 1001);
-  again.hello("w1", { lastAck: 2 });
+  again.hello("w1", { lastAck: 3 }); // accept, job.state and the child were taken
   await until(() => again.got.some((f) => f.type === "welcome"));
 });
 
@@ -147,7 +150,7 @@ test("the run's own worker gets its pack files, and only those listed", async (t
   assert.equal(got.status, 200);
   assert.equal(got.bytes.toString(), "instructions");
   assert.equal((await rig.http("GET", bundlePath("j1", `pack/${unlisted}`), { credential: a.credential })).status, 404);
-  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 403);
+  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 400, "bytes that don't match their hash");
   assert.equal(rig.core.linkState("w1"), "online");
 });
 
@@ -190,7 +193,11 @@ test("a flood is read no faster than its limit, the event loop stays free and an
   const applied = count();
   t.diagnostic(`applied ${applied} of ${flood} after ${Math.round(performance.now() - started)} ms; other worker answered in ${Math.round(otherMs)} ms; worst event-loop lateness ${worst.toFixed(1)} ms`);
   assert.ok(applied < 450, `${applied} frames applied`);
-  assert.ok(worst < 250, `the loop was held ${worst} ms`);
+  // The pump drains one batch per setImmediate turn, so the loop is never held long by design;
+  // this guards against the flood being processed in one synchronous pass, which would hold it for
+  // multiple seconds. A tighter budget is flaky on loaded shared runners, where one batch's SQLite
+  // write plus GC/scheduling jitter alone can exceed a few hundred ms (seen at 372 ms in CI).
+  assert.ok(worst < 1000, `the loop was held ${worst} ms`);
 });
 
 test("what a link has queued is stored in one turn", async (t) => {
@@ -241,7 +248,7 @@ test("chunks that don't make a record close the link once, and revoke a worker t
 });
 
 for (const [name, limits, send] of [
-  ["questions", { attemptAsks: 2 }, (w, i) => w.durable("conv.ask", { convId: "conv-j1", askId: `q${i}`, kind: "question", body: {} })],
+  ["questions", { attemptAsks: 2 }, (w, i) => w.durable("conv.ask", { convId: "conv-j1", askId: `q${i}`, kind: "question", body: { sessionID: "ses_j1" } })],
   ["subagents", { attemptChildren: 2 }, (w, i) => w.durable("conv.child", { convId: `conv-j1/ses_${i}`, parentConvId: "conv-j1", sessionId: `ses_${i}` })],
 ]) {
   test(`an attempt has only so many ${name}; one more revokes it`, async (t) => {
@@ -257,6 +264,80 @@ for (const [name, limits, send] of [
     assert.equal(rig.store.quota("j1:1")[name === "questions" ? "asks" : "children"], 2);
   });
 }
+
+const child = (worker, sessionId, parent = "conv-j1") => worker.durable("conv.child", { convId: `${parent}/${sessionId}`, parentConvId: parent, sessionId });
+
+test("a subagent is taken only with a session id of its own: not a path, not another conversation's, not the box's", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  await rig.task("w2", "j2");
+  rig.boxSessions.add("ses_boxchat");
+  const refused = ["..", ".", "child", "ses_", "ses_a.b", "ses_j2", "ses_j1", "ses_boxchat"];
+  for (const sessionId of refused) child(a.worker, sessionId);
+  child(a.worker, "ses_0123456789abCDEFGHIJKLMNOP"); // the shape OpenCode mints, as earlier releases send it
+  await until(() => rig.store.getConv("conv-j1/ses_0123456789abCDEFGHIJKLMNOP"));
+  for (const sessionId of refused) assert.equal(rig.store.getConv(`conv-j1/${sessionId}`), null, sessionId);
+  assert.equal(rig.core.linkState("w1"), "online", "refused, not punished");
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("a new subagent is refused when its id already has a mailbox folder, in any case, or a hosted page on the box", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  rig.boxSessions.add("ses_boxchat"); // the box's engine knows only this exact id
+  // a chat's mailbox, under another case: a disk that ignores case would give `ses_BOXCHAT` this very folder
+  mkdirSync(join(outboxRoot(), "ses_boxchat"), { recursive: true });
+  mkdirSync(join(outboxRoot(), "ses_forgotten"), { recursive: true }); // OpenCode no longer knows this chat
+  await savePages([{ id: "p1", subdomain: "left-over", sessionID: "ses_paged" }]);
+  const refused = ["ses_BOXCHAT", "ses_forgotten", "ses_paged"];
+  for (const sessionId of refused) child(a.worker, sessionId);
+  child(a.worker, "ses_fresh");
+  await until(() => rig.store.getConv("conv-j1/ses_fresh"));
+  for (const sessionId of refused) assert.equal(rig.store.getConv(`conv-j1/${sessionId}`), null, sessionId);
+  assert.equal(rig.core.linkState("w1"), "online", "refused, not punished");
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("a subagent already accepted for this task is accepted again after a dropped link, its mailbox and page notwithstanding", async (t) => {
+  const rig = await createRig(t);
+  const told = [];
+  rig.host.onChild = (c) => told.push(c.sessionId);
+  const a = await rig.task("w1", "j1");
+  a.worker.durable("job.state", { jobId: "j1", attempt: 1, epoch: 1, state: "running", at: 1 });
+  child(a.worker, "ses_sent");
+  await until(() => told.length === 1);
+  mkdirSync(join(outboxRoot(), "ses_sent"), { recursive: true }); // it handed over a file
+  await savePages([{ id: "p2", subdomain: "its-own", sessionID: "ses_sent" }]); // and hosted a page
+  a.worker.ws.terminate();
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 3 }); // accept, job.state and the child were taken
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  again.send("conv.child", { convId: "conv-j1/ses_sent", parentConvId: "conv-j1", sessionId: "ses_sent" }, { seq: 4 });
+  await until(() => told.length === 2);
+  assert.deepEqual(told, ["ses_sent", "ses_sent"]);
+  assert.deepEqual(rig.fatals, []);
+});
+
+test("while the server can't say whose a session is, the link drops and the subagent is taken when it comes again", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  let down = true;
+  rig.host.boxSession = async () => {
+    if (down) throw new Error("the server isn't listening");
+    return false;
+  };
+  child(a.worker, "ses_sub");
+  assert.equal(await a.worker.closed, 1011);
+  assert.equal(rig.store.getConv("conv-j1/ses_sub"), null);
+  down = false;
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 1 });
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  again.send("conv.child", { convId: "conv-j1/ses_sub", parentConvId: "conv-j1", sessionId: "ses_sub" }, { seq: 2 });
+  await until(() => rig.store.getConv("conv-j1/ses_sub"));
+});
 
 test("what an attempt has used is read from the store, so a restart resets nothing", async (t) => {
   const rig = await createRig(t, { limits: { attemptBytes: 100_000 } });
@@ -329,4 +410,153 @@ for (const [kind, body, check] of [
 
 test("a machine may fetch the largest pack twice in a minute", () => {
   assert.ok(GATEWAY_LIMITS.requestsPerMinute >= 2 * PACK_LIMITS.files + 100);
+});
+
+// ---- the sessions a machine may name ----
+/** A running task, with everything the server hears of it collected, its live events through the server's own session host. */
+async function heard(t, more) {
+  const rig = await createRig(t, more);
+  const events = [];
+  const asks = [];
+  const statuses = [];
+  const sessions = createSessionHost({ engine: () => null, onEvent: (e) => events.push(e), onResync() {} });
+  rig.host.onEvent = (event) => sessions.conv({ kind: "event", event });
+  rig.host.onAsk = (ask) => asks.push(ask);
+  rig.host.onStatus = (status) => statuses.push(status);
+  const a = await rig.task("w1", "j1");
+  await rig.task("w2", "j2");
+  a.worker.durable("job.state", { jobId: "j1", attempt: 1, epoch: 1, state: "running", at: 1 });
+  const event = (type, data, convId = "conv-j1", worker = a.worker) => worker.send("conv.event", { convId, event: { type, data } });
+  const ask = (askId, sessionID, convId = "conv-j1", worker = a.worker) => worker.durable("conv.ask", { convId, askId, kind: "question", body: { id: askId, sessionID, fields: [] } });
+  const sync = async (id, worker = a.worker) => {
+    event("session.step.started", { sessionID: "ses_j1", n: id }, "conv-j1", worker);
+    await until(() => events.some((e) => e.data.n === id));
+  };
+  const names = () => events.filter((e) => e.data.n === undefined).map((e) => e.type);
+  const warnings = () => rig.logs.filter((l) => l.includes("not its task's"));
+  return { rig, a, sessions, events, asks, statuses, event, ask, sync, names, warnings };
+}
+
+test("an event or a status of the engine that names another conversation is dropped, whatever field names it, and logged once", async (t) => {
+  const { rig, a, sessions, event, sync, names, warnings } = await heard(t);
+  child(a.worker, "ses_sub");
+  await until(() => rig.store.getConv("conv-j1/ses_sub"));
+  event("session.execution.started", { sessionID: "ses_boxchat" }); // the status the server's lists go by
+  event("session.text.delta", { sessionID: "ses_j2" }); // another task's
+  event("form.created", { sessionID: "ses_j1", form: { id: "frm_x", sessionID: "ses_boxchat" } });
+  event("shell.started", { info: { id: "sh_x", metadata: { sessionID: "ses_boxchat" } } });
+  event("session.created", { sessionID: "ses_j1", parentID: "ses_boxchat" });
+  event("session.tool.progress", { sessionID: "ses_j1", metadata: { sessionID: "ses_j2" } });
+  event("session.text.delta", { sessionID: 7 });
+  event("session.created", { sessionID: "ses_sub", info: { parentID: "ses_boxchat" } }, "conv-j1/ses_sub"); // the knowledge base files it under its parent
+  event("session.execution.started", { info: { id: "ses_boxchat" } });
+  event("session.moved", { session: { id: "ses_boxchat" } });
+  a.worker.send("conv.event", { convId: "conv-j1", event: { type: "session.updated", data: {}, properties: { sessionID: "ses_boxchat" } } });
+  event("session.tool.success", { sessionID: "ses_j1", metadata: { sessionId: "ses_boxchat" } });
+  await sync(1);
+  assert.deepEqual(names(), []);
+  for (const id of ["ses_boxchat", "ses_j2", 7]) assert.equal(sessions.owns(id), false, `${id} is not treated as running on a machine`);
+  assert.equal(warnings().length, 1);
+  assert.equal(rig.core.linkState("w1"), "online");
+});
+
+test("a session id that is not a string is another conversation's: dropped, and nothing ends the process", async (t) => {
+  const { rig, event, ask, sync, asks, names, warnings } = await heard(t);
+  const id = { toString: 1 }; // turning this into a string throws
+  event("session.text.delta", { sessionID: id });
+  ask("frm_bad", id);
+  event("session.tool.progress", { sessionID: "ses_j1", metadata: { sessionID: id } });
+  await sync(1);
+  assert.deepEqual(rig.fatals, []);
+  assert.equal(rig.core.linkState("w1"), "online");
+  assert.deepEqual(names(), []);
+  assert.deepEqual(asks, []);
+  assert.equal(warnings().length, 1);
+});
+
+test("the engine's events that carry their session outside data.sessionID arrive", async (t) => {
+  const { event, sync, names, warnings } = await heard(t);
+  event("form.created", { form: { id: "frm_1", sessionID: "ses_j1" } });
+  event("shell.created", { info: { id: "sh_1", metadata: { sessionID: "ses_j1" } } });
+  await sync(1);
+  assert.deepEqual(names(), ["form.created", "shell.created"]);
+  assert.deepEqual(warnings(), []);
+});
+
+test("a question naming another conversation, or none, is not stored and not passed on; the frame is still acknowledged", async (t) => {
+  const { rig, ask, sync, asks, warnings } = await heard(t);
+  ask("frm_box", "ses_boxchat");
+  ask("frm_other", "ses_j2");
+  ask("frm_none", undefined);
+  ask("frm_own", "ses_j1");
+  await until(() => asks.length === 1);
+  await sync(1);
+  assert.deepEqual(asks.map((q) => q.askId), ["frm_own"]);
+  assert.deepEqual(rig.store.getConv("conv-j1").conv.asks.map((q) => q.askId), ["frm_own"]);
+  assert.equal(rig.store.getWorker("w1").applied, 6); // accept, the state and four questions
+  assert.equal(warnings().length, 1);
+});
+
+test("the task's own and its accepted subagents' events, questions and statuses arrive, also after a dropped link", async (t) => {
+  const { rig, a, event, ask, sync, events, asks, statuses, warnings } = await heard(t);
+  const conv = "conv-j1/ses_sub";
+  const all = async (worker, round) => {
+    event("session.step.ended", { sessionID: "ses_j1", r: round }, "conv-j1", worker);
+    event("session.text.delta", { sessionID: "ses_sub", r: round }, conv, worker);
+    event("session.created", { sessionID: "ses_sub", parentID: "ses_j1", r: round }, conv, worker);
+    event("session.tool.progress", { sessionID: "ses_j1", metadata: { sessionID: "ses_sub" }, r: round }, "conv-j1", worker);
+    ask(`frm_root${round}`, "ses_j1", "conv-j1", worker);
+    ask(`frm_sub${round}`, "ses_sub", conv, worker);
+    worker.durable("conv.status", { convId: conv, state: "busy", at: round });
+    await until(() => asks.length === round * 2 && statuses.length === round && events.filter((e) => e.data.r === round).length === 4);
+  };
+  child(a.worker, "ses_sub");
+  await all(a.worker, 1);
+  a.worker.ws.terminate();
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 6, runs: [{ jobId: "j1", attempt: 1, epoch: 1, state: "running" }] }); // accept, the state, the child, two questions and the status
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  let seq = 6;
+  again.durable = (type, body) => again.send(type, body, { seq: ++seq });
+  await all(again, 2);
+  await sync(1, again);
+  assert.deepEqual(warnings(), []);
+  // and another conversation's still don't
+  event("session.text.delta", { sessionID: "ses_boxchat" }, conv, again);
+  ask("frm_box", "ses_boxchat", conv, again);
+  await sync(2, again);
+  assert.equal(events.some((e) => e.data.sessionID === "ses_boxchat"), false);
+  assert.equal(asks.length, 4);
+  assert.equal(warnings().length, 1);
+});
+
+test("an event naming a subagent ahead of its announcement waits for it to be accepted", async (t) => {
+  const { a, rig, event, sync, names, events } = await heard(t);
+  let answer;
+  rig.host.boxSession = () => new Promise((r) => (answer = r)); // accepting it waits for the server
+  event("session.tool.progress", { sessionID: "ses_j1", metadata: { sessionID: "ses_sub" } });
+  await sync(1);
+  assert.deepEqual(names(), []);
+  child(a.worker, "ses_sub");
+  await until(() => answer);
+  answer(false);
+  await until(() => names().length === 1);
+  assert.equal(events.at(-1).data.metadata.sessionID, "ses_sub");
+});
+
+test("an event naming a subagent that is refused is never passed on, and held events are bounded", async (t) => {
+  const { a, rig, event, sync, names, warnings } = await heard(t, { limits: { heldEvents: 2 } });
+  rig.boxSessions.add("ses_boxchat");
+  const progress = (sessionID) => event(`progress ${sessionID}`, { sessionID: "ses_j1", metadata: { sessionID } });
+  progress("ses_boxchat");
+  await sync(1);
+  assert.deepEqual(warnings(), []);
+  child(a.worker, "ses_boxchat");
+  await until(() => warnings().length === 1);
+  for (const id of ["ses_one", "ses_two", "ses_three"]) progress(id);
+  for (const id of ["ses_one", "ses_three"]) child(a.worker, id);
+  await until(() => names().length === 1);
+  await sync(2);
+  assert.deepEqual(names(), ["progress ses_three"], "the oldest of three made room for the third");
 });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createRig, until } from "../workers/rig.mjs";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
+import { freestyleFromConfig } from "./freestyle.mjs";
 import { createPlugin } from "./plugin.mjs";
 
 const LOGIN = { token: "MARKER-model-token" };
@@ -21,14 +22,16 @@ async function world(t, extra = {}, deps = {}) {
   fake.hooks.exec = (_vm, _command, o) => void (o?.stdin && setImmediate(() => plugin.worker("online", JSON.parse(o.stdin).workerId)));
   const stateFile = join(rig.dir, "machines.json");
   const logs = [];
+  const config = { machines: { url: "https://relay.example", box: "join-x", prefix: "dev-mantaui-join-", stateFile, releaseRoot: release, settings: { maxMachines: 2, dailyUsd: 30, projects: { "proj-1": { setup: "true" } } }, ...extra } };
+  const log = (level, msg) => logs.push(`${level} ${msg}`);
   plugin = createPlugin({
     core: rig.core,
     store: rig.store,
     gateway: rig.gateway,
-    client: fake.client,
+    provider: freestyleFromConfig(config.machines, { client: fake.client, log }),
     ...deps,
-    log: (level, msg) => logs.push(`${level} ${msg}`),
-    config: { machines: { url: "https://relay.example", box: "join-x", prefix: "dev-mantaui-join-", stateFile, releaseRoot: release, settings: { maxMachines: 2, dailyUsd: 30, projects: { "proj-1": { setup: "true" } } }, ...extra } },
+    log,
+    config,
   });
   t.after(() => plugin.stop());
   const submit = (jobId = "j1") => rig.core.submit({ jobId, attempt: 1, params: { kind: "job", convId: `conv-${jobId}`, projectId: "proj-1", credMode: "edge", workdir: { source: "bundle", branch: `task/${jobId}`, baseSha: rig.baseSha, localPath: rig.repo }, session: { id: `ses_${jobId}`, agent: "build", model: "m", ruleset: "job", title: jobId, prompt: { messageId: `msg_${jobId}`, text: "go" } }, limits: { ceilingMs: 3600000, stallMs: 60000 } } });

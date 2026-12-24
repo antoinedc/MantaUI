@@ -16,7 +16,10 @@
 // server".
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
-import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
+import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
+import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
+import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
+import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -34,8 +37,8 @@ function windowEdge(db, dir, edge, windowMessages, sessionId) {
   const scope = sessionId ? "session_id = ? AND " : "";
   const sql =
     dir === "desc"
-      ? `SELECT time_created AS t FROM session_message WHERE ${scope}time_created <= ? ORDER BY time_created DESC LIMIT 1 OFFSET ?`
-      : `SELECT time_created AS t FROM session_message WHERE ${scope}time_created >= ? ORDER BY time_created ASC LIMIT 1 OFFSET ?`;
+      ? `SELECT time_created AS t FROM session_message_keys WHERE ${scope}time_created <= ? ORDER BY time_created DESC LIMIT 1 OFFSET ?`
+      : `SELECT time_created AS t FROM session_message_keys WHERE ${scope}time_created >= ? ORDER BY time_created ASC LIMIT 1 OFFSET ?`;
   const row = db.prepare(sql).get(...(sessionId ? [sessionId] : []), edge, windowMessages - 1);
   return row && typeof row.t === "number" ? row.t : null;
 }
@@ -97,6 +100,59 @@ export function scanWindows(db, o) {
   return { rows, complete: true, limited: false, resumeAt: null, windows };
 }
 
+/** A caller's one read-only statement, as is (contextProjects). */
+function allRows(db, { sql, params = [] }) {
+  return db.prepare(sql).all(...params);
+}
+
+/** One page of the agents' session list (contextProjects): the caller's statement, newest update first, cut at `limit`. */
+function historySessions(db, { sql, params = [], limit }) {
+  return { rows: db.prepare(sql).all(...params, limit) };
+}
+
+/**
+ * The rows around one message, for contextAround: its session, the message, the asked part, and the neighbours with their parts, oldest
+ * first. A message's parts are cut at `partsPerMessage`; around an asked part they are centred on it. `capped`: some were left out.
+ */
+function messagesAround(db, { columns, sessionId, messageId, partId, before, after, maxNeighbors, partsPerMessage }) {
+  const found = { session: db.prepare(`SELECT ${columns} FROM session_v2 WHERE id = ?`).get(sessionId) ?? null, anchor: null, anchorPart: null, messages: [] };
+  if (!found.session) return found;
+  const messageSql = `SELECT id, time_created, time_updated, role FROM ${MESSAGE_SQL}`;
+  const anchor = db.prepare(`${messageSql} WHERE id = ? AND session_id = ?`).get(messageId, sessionId);
+  if (!anchor) return found;
+  found.anchor = anchor;
+  const partSql = `SELECT id, time_created, data FROM ${PART_SQL}`;
+  if (partId != null) {
+    found.anchorPart = db.prepare(`${partSql} WHERE message_id = ? AND id = ? AND session_id = ?`).get(messageId, partId, sessionId) ?? null;
+    if (!found.anchorPart) return found;
+  }
+  const beside = (sql, row, op, order, ...rest) =>
+    db
+      .prepare(`${sql} AND ((time_created ${op} ?) OR (time_created = ? AND id ${op} ?)) ORDER BY time_created ${order}, id ${order} LIMIT ?`)
+      .all(...rest.slice(0, -1), row.time_created ?? 0, row.time_created ?? 0, row.id, rest.at(-1));
+  const older = before > 0 ? beside(`${messageSql} WHERE session_id = ?`, anchor, "<", "DESC", sessionId, before) : [];
+  const newerCount = Math.min(after, maxNeighbors - older.length);
+  const newer = newerCount > 0 ? beside(`${messageSql} WHERE session_id = ?`, anchor, ">", "ASC", sessionId, newerCount) : [];
+
+  // around the asked part: this many on each side of it
+  const side = Math.floor((partsPerMessage - 1) / 2);
+  const partsOf = (row) => {
+    const at = row === anchor ? found.anchorPart : null;
+    if (at) {
+      const earlier = beside(`${partSql} WHERE message_id = ?`, at, "<", "DESC", row.id, side + 1);
+      const later = beside(`${partSql} WHERE message_id = ?`, at, ">", "ASC", row.id, side + 1);
+      const parts = [...earlier.slice(0, side).reverse(), at, ...later.slice(0, side)];
+      // a centred window may leave parts outside it (60 parts, window 49): one bounded count says so
+      const capped = earlier.length > side || later.length > side || db.prepare(`SELECT count(*) AS n FROM ${PART_SQL} WHERE message_id = ?`).get(row.id).n > parts.length;
+      return { row, parts, capped };
+    }
+    const parts = db.prepare(`${partSql} WHERE message_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`).all(row.id, partsPerMessage + 1);
+    return { row, parts: parts.slice(0, partsPerMessage), capped: parts.length > partsPerMessage };
+  };
+  found.messages = [...older.reverse(), anchor, ...newer].map(partsOf);
+  return found;
+}
+
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
 function windowedRows(db, args) {
   return scanWindows(db, { ...args, deadlineAt: Date.now() + intOr(args.budgetMs, 15_000) });
@@ -108,26 +164,114 @@ function windowedRows(db, args) {
  * happen HERE, off the main thread; only the small result crosses back.
  * `complete:false` → the deadline hit: the figures cover the NEWEST part of the
  * window only (`coveredFromMs` says how far back).
+ * `storePath`: tasks on machines are measured too (the figures are aggregates, so both files' rows are folded together here
+ * rather than merged afterwards). That read takes at most half the budget and a failure leaves this box's figures as they are.
  */
-function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 400 } = {}) {
-  const deadlineAt = Date.now() + intOr(budgetMs, 60_000);
+function endpointStats(db, { sinceMs = 0, budgetMs = 60_000, windowMessages = 400, storePath = null } = {}) {
+  const startedAt = Date.now();
+  const budget = intOr(budgetMs, 60_000);
   const since = Math.max(0, intOr(sinceMs, 0));
-  const stmtText = (w) => `SELECT m.data AS data FROM session_message m WHERE m.type = 'assistant' AND m.time_created >= ${w.lo} AND m.time_created <= ${w.hi}`;
-  const rows = [];
-  let coveredFromMs = null;
-  let complete = true;
-  for (const w of windowRanges(db, { dir: "desc", to: since, windowMessages })) {
-    if (Date.now() >= deadlineAt) {
-      complete = false;
-      break;
+  const rows = new Map(); // message id → row: one both files hold counts once
+  const read = (handle, deadlineAt) => {
+    let coveredFromMs = null;
+    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
+      if (Date.now() >= deadlineAt) return { complete: false, coveredFromMs };
+      const sql = `SELECT m.id AS id, m.data AS data FROM session_message m WHERE m.type = 'assistant' AND m.time_created >= ${w.lo} AND m.time_created <= ${w.hi}`;
+      for (const { id, data } of handle.prepare(sql).all()) {
+        const row = extractEndpointRow(data);
+        if (row) rows.set(id, row);
+      }
+      coveredFromMs = w.lo;
     }
-    for (const { data } of db.prepare(stmtText(w)).all()) {
-      const row = extractEndpointRow(data);
-      if (row) rows.push(row);
+    return { complete: true, coveredFromMs };
+  };
+  if (storePath) {
+    let store;
+    try {
+      store = openStoreReader(storePath, { abandoned: true });
+      read(store, startedAt + Math.ceil(budget / 2));
+    } catch (e) {
+      console.warn("[dbTasks] endpointStats: the coordinator history can't be read:", e?.message ?? e);
+    } finally {
+      store?.close();
     }
-    coveredFromMs = w.lo;
   }
-  return { endpoints: aggregateEndpointStats(rows), complete, coveredFromMs };
+  const { complete, coveredFromMs } = read(db, startedAt + budget);
+  return { endpoints: aggregateEndpointStats([...rows.values()]), complete, coveredFromMs };
+}
+
+/**
+ * The model ledger's rows of tasks on machines (the coordinator's store). Each session has a `version` (its message count and newest
+ * write): one that `known` already has is not read again, one that changed is read whole from `sinceMs`, so a machine that sends
+ * old messages late is not missed. Past `budgetMs` a changed session comes back without `entries`, to be read next time.
+ */
+function ledgerStore(_db, { storePath, sinceMs = 0, known = {}, budgetMs = 3_000 }) {
+  const deadlineAt = Date.now() + intOr(budgetMs, 3_000);
+  const store = openStoreReader(storePath, { abandoned: true });
+  try {
+    const listed = store
+      .prepare(
+        `SELECT s.id, s.parent_id, s.agent, s.directory,
+           (SELECT count(*) || ':' || max(m.time_updated) FROM main.message m WHERE m.conv_id = s.slug) AS version
+         FROM session_v2 s`,
+      )
+      .all();
+    let read = 0;
+    const sessions = listed.map((r) => {
+      const id = String(r.id);
+      const meta = { parentId: r.parent_id ?? null, agent: r.agent ?? null, directory: r.directory ?? null };
+      const version = r.version ?? "0:";
+      if (known[id] === version || (read > 0 && Date.now() >= deadlineAt)) return { id, meta, version, entries: null };
+      read++;
+      return { id, meta, version, entries: scanSessionSync(store, id, meta, Math.max(0, intOr(sinceMs, 0)), Number.MAX_SAFE_INTEGER) };
+    });
+    return { sessions };
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * The spend card's summary of assistant messages created >= sinceMs, newest first, window by window; read and aggregated here.
+ * `storePath`: tasks on machines count too. The figures are aggregates, so both files' rows are folded together here (a message both
+ * hold counts once, as OpenCode has it). That read takes at most half the budget and a failure leaves this box's figures as they are.
+ * `complete:false` → the deadline hit: the figures cover the turns since `coveredFromMs` only. The newest window is always read.
+ */
+function ledgerSummary(db, { sinceMs = 0, budgetMs = 20_000, windowMessages = 400, storePath = null } = {}) {
+  const startedAt = Date.now();
+  const budget = intOr(budgetMs, 20_000);
+  const since = Math.max(0, intOr(sinceMs, 0));
+  const read = (handle, deadlineAt) => {
+    const meta = readAllSessionMeta(handle);
+    const entries = [];
+    let coveredFromMs = null;
+    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
+      if (coveredFromMs !== null && Date.now() >= deadlineAt) return { entries, complete: false, coveredFromMs };
+      for (const e of ledgerRowsBetween(handle, w.lo, w.hi, meta)) entries.push(e);
+      coveredFromMs = w.lo;
+    }
+    return { entries, complete: true, coveredFromMs };
+  };
+  const sides = [];
+  if (storePath) {
+    let store;
+    try {
+      store = openStoreReader(storePath, { abandoned: true }); // what an abandoned run's machine spent stays counted
+      sides.push(read(store, startedAt + Math.ceil(budget / 2)));
+    } catch (e) {
+      console.warn("[dbTasks] ledgerSummary: the coordinator history can't be read:", e?.message ?? e);
+    } finally {
+      store?.close();
+    }
+  }
+  sides.push(read(db, startedAt + budget));
+  // One side cut short: the totals are only true from where it got to, so both are cut there.
+  const cut = sides.filter((s) => !s.complete).map((s) => s.coveredFromMs);
+  const complete = cut.length === 0;
+  const coveredFromMs = complete ? sides.at(-1).coveredFromMs : Math.max(...cut);
+  const rows = new Map(); // message id → row
+  for (const side of sides) for (const e of side.entries) if (complete || e.createdMs >= coveredFromMs) rows.set(e.id, e.row);
+  return { ...aggregate([...rows.values()]), complete, coveredFromMs };
 }
 
 /**
@@ -337,6 +481,8 @@ function topicSessionFacts(db, { ids = [], scanHomes = false }) {
  * @returns {{ sessions: Record<string, { id: string, at: number, text: string, answer: string }[]>, complete: boolean }}
  */
 const ANSWER_ROWS = 4;
+// Over the conversation archive a query on `session_message` is a UNION of both files. It stays an indexed walk only when the column it is
+// ORDERED BY is also selected (otherwise SQLite reads the whole conversation first): hence the `seq` in the selects below.
 function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 240, answersFor = 400, budgetMs = 10_000 }) {
   const deadlineAt = Date.now() + intOr(budgetMs, 10_000);
   const users = db.prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq");
@@ -344,7 +490,7 @@ function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 
   // and reading them all for one line of excerpt made a 2,800-message conversation take half a minute cold.
   const answer = db.prepare(
     `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
-       (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq LIMIT ${ANSWER_ROWS}) m,
+       (SELECT data, seq FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq LIMIT ${ANSWER_ROWS}) m,
        json_each(m.data, '$.content') j
      WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
   );
@@ -392,7 +538,7 @@ function topicHistory(db, args) {
     }
     case "humansBefore": {
       const rows = db
-        .prepare("SELECT id, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created <= ? ORDER BY seq DESC LIMIT ?")
+        .prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created <= ? ORDER BY seq DESC LIMIT ?")
         .all(cut, args.sessionId, intOr(args.at, 0), Math.min(20, intOr(args.limit, 8)));
       return { rows: rows.map((r) => ({ id: String(r.id), at: r.time_created, text: typeof r.text === "string" ? r.text : "" })) };
     }
@@ -408,20 +554,20 @@ function topicHistory(db, args) {
     case "assistantAfter": {
       const seq = seqOf(args.sessionId, args.messageId);
       if (seq === undefined) return { id: null };
-      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? ORDER BY seq LIMIT 1").get(args.sessionId, seq);
+      const r = db.prepare("SELECT id, seq FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? ORDER BY seq LIMIT 1").get(args.sessionId, seq);
       return { id: r ? String(r.id) : null };
     }
     case "userBefore": {
       const seq = seqOf(args.sessionId, args.messageId);
       if (seq === undefined) return { id: null };
-      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1").get(args.sessionId, seq);
+      const r = db.prepare("SELECT id, seq FROM session_message WHERE session_id = ? AND type = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1").get(args.sessionId, seq);
       return { id: r ? String(r.id) : null };
     }
     case "lastAnswer": {
       const r = db
         .prepare(
           `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
-             (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 4) m,
+             (SELECT data, seq FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 4) m,
              json_each(m.data, '$.content') j
            WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
         )
@@ -430,7 +576,7 @@ function topicHistory(db, args) {
     }
     case "lastExchanges": {
       const rows = db
-        .prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC LIMIT ?")
+        .prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text, seq FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC LIMIT ?")
         .all(cut, args.sessionId, Math.min(6, intOr(args.n, 3)));
       return { lines: rows.reverse().map((r) => String(r.text ?? "").split("\n")[0].trim()).filter(Boolean) };
     }
@@ -452,4 +598,138 @@ function sessionPaused(db, { sessionId }) {
   return { paused: false };
 }
 
-export const TASKS = { sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
+// ---------------------------------------------------------------------------
+// The same task over both histories: the coordinator's store (tasks on machines) and OpenCode's database.
+// ---------------------------------------------------------------------------
+
+/** The least a side gets when the other has used up the budget: it must read something, or a paged search would never move on. */
+const MIN_SIDE_MS = 1_000;
+
+/** Newest first by (`time`, `id`), one row per id. */
+function mergeRows(sides, time, id) {
+  const all = sides.flatMap((s) => s?.rows ?? []).sort((a, b) => b[time] - a[time] || (a[id] < b[id] ? 1 : a[id] > b[id] ? -1 : 0));
+  const seen = new Set();
+  return all.filter((r) => !seen.has(r[id]) && seen.add(r[id]));
+}
+
+/** For an answer where a conversation missing from OpenCode's side would read as deleted or unused: the store alone is no answer. */
+function needEngine(engine) {
+  if (!engine) throw new Error("no readable opencode.db");
+}
+
+/** `topicHistory`'s answer from both sides, by the shape of its `op`; OpenCode's wins where both have one. */
+function mergeHistory(store, engine, { op, limit = 8 }) {
+  needEngine(engine);
+  if (!store) return { ...engine };
+  if (op === "texts") return { texts: { ...store.texts, ...engine.texts } };
+  if (op === "humansBefore") return { rows: mergeRows([engine, store], "at", "id").slice(0, Math.min(20, intOr(limit, 8))) };
+  if (op === "firstAfter") return { first: !engine.first || (store.first && store.first.at < engine.first.at) ? store.first : engine.first };
+  const has = (side) => side.id || side.text || side.lines?.length;
+  return { ...(has(engine) ? engine : store) };
+}
+
+/**
+ * One page of two paged reads. `reach(side)` is the oldest (t, i) an unfinished side covered: older rows of the other side are dropped,
+ * or the next page (which starts below the last row of this one) would skip what this side had not read yet. `after`: where to go on.
+ */
+function mergePage(sides, { time, id, limit, reach }) {
+  let after = null;
+  for (const s of sides) {
+    const r = s && reach(s);
+    if (r && (!after || r.t > after.t || (r.t === after.t && r.i > after.i))) after = r;
+  }
+  let rows = mergeRows(sides, time, id);
+  if (after) rows = rows.filter((r) => r[time] > after.t || (r[time] === after.t && r[id] >= after.i));
+  return { rows: rows.slice(0, limit), after };
+}
+
+const MERGES = {
+  sessionSearch(store, engine, { limit = 800 }) {
+    const sides = [store, engine];
+    // a part's row is named `part_id`, a message's or a knowledge reader's `id`
+    const key = sides.some((s) => s?.rows[0]?.part_id !== undefined) ? "part_id" : "id";
+    return { rows: mergeRows(sides, "time_created", key).slice(0, limit), complete: sides.every((s) => s?.complete) };
+  },
+  sessionsInRange(store, engine) {
+    needEngine(engine);
+    const seen = new Set(engine.map((s) => s.sid));
+    const all = [...engine, ...(store ?? []).filter((s) => !seen.has(s.sid))];
+    return { sessions: all.sort((a, b) => a.first_ts - b.first_ts || (a.sid < b.sid ? -1 : 1)) };
+  },
+  topicSessionFacts(store, engine) {
+    needEngine(engine);
+    const own = Object.keys(store?.sessions ?? {}).filter((id) => !engine.sessions[id]).length;
+    return {
+      sessions: { ...store?.sessions, ...engine.sessions },
+      homeIds: [...new Set([...engine.homeIds, ...(store?.homeIds ?? [])])],
+      // only the asked sessions of the store are added: the totals say what of the whole history is left alone
+      totals: { sessions: engine.totals.sessions + own, topLevel: engine.totals.topLevel },
+    };
+  },
+  topicUnitMessages(store, engine) {
+    needEngine(engine);
+    const sessions = { ...engine.sessions };
+    // each side answers an empty list for a session it doesn't hold
+    for (const [id, list] of Object.entries(store?.sessions ?? {})) if (!sessions[id]?.length) sessions[id] = list;
+    return { sessions, complete: engine.complete && store?.complete !== false };
+  },
+  topicHistory: mergeHistory,
+  windowedRows(store, engine, { limit = 800 }) {
+    const reach = (s) => {
+      if (s.complete) return null;
+      const last = s.rows.at(-1);
+      // stopped at its row limit: its last row; out of time: everything newer than where it would resume
+      return s.limited ? { t: last.time_created, i: last.part_id } : { t: s.resumeAt + 1, i: "" };
+    };
+    const page = mergePage([store, engine], { time: "time_created", id: "part_id", limit, reach });
+    return { ...page, complete: !page.after, limited: page.rows.length >= limit };
+  },
+  historySessions(store, engine, { limit }, db) {
+    const reach = (s) => (s.rows.length >= limit ? { t: s.rows.at(-1).time_updated, i: s.rows.at(-1).id } : null);
+    // a session OpenCode also has is listed once, at OpenCode's place: at two places it would come back on a later page
+    const theirs = db && db.prepare("SELECT 1 FROM session_v2 WHERE id = ?");
+    const own = store && theirs ? { rows: store.rows.filter((r) => !theirs.get(r.id)), full: reach(store) } : store;
+    return mergePage([own, engine], { time: "time_updated", id: "id", limit, reach: (s) => (s.full !== undefined ? s.full : reach(s)) });
+  },
+  messagesAround(store, engine) {
+    const rank = (s) => (!s ? -1 : s.messages.length ? 3 : s.anchor ? 2 : s.session ? 1 : 0);
+    return { ...(rank(store) > rank(engine) ? store : engine ?? store) };
+  },
+};
+
+/**
+ * `task` on the coordinator's store first, on at most half of `budgetMs`, then on OpenCode's database with the time left, merged: OpenCode
+ * gets at least half even when the store runs past its share. `engine` and `store` open the two handles. One that can't be read is named
+ * in `unreadable` and the other still answers; neither: the error is thrown.
+ */
+export function runOverFiles(task, args, { engine, store }) {
+  const startedAt = Date.now();
+  const unreadable = new Set();
+  let failure = null;
+  const attempt = (name, fn) => {
+    try {
+      return fn();
+    } catch (e) {
+      console.warn(`[dbTasks] ${task}: the ${name} history can't be read:`, e?.message ?? e);
+      failure ??= e;
+      unreadable.add(name);
+      return null;
+    }
+  };
+  const engineDb = attempt("opencode", engine);
+  const storeDb = attempt("coordinator", store);
+  try {
+    if (storeDb && engineDb) attempt("opencode", () => mapProjects(storeDb, engineDb));
+    const half = args.budgetMs === undefined ? undefined : Math.ceil(args.budgetMs / 2);
+    const share = half === undefined || !engineDb ? args : { ...args, budgetMs: half };
+    const fromStore = storeDb && attempt("coordinator", () => TASKS[task](storeDb, share));
+    const left = half === undefined ? args : { ...args, budgetMs: Math.max(MIN_SIDE_MS, half, args.budgetMs - (Date.now() - startedAt)) };
+    const fromEngine = engineDb && attempt("opencode", () => TASKS[task](engineDb, left));
+    if (!fromStore && !fromEngine) throw failure;
+    return { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };
+  } finally {
+    storeDb?.close();
+  }
+}
+
+export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

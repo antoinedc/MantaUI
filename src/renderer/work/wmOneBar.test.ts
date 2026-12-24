@@ -93,3 +93,13 @@ describe("the one bar: what shrinks, in what order, and what never wraps", () =>
     expect(decl(rule(".wm-bar-controls"), "-webkit-app-region")).toBe("no-drag");
   });
 });
+
+// "Projects /" in this bar can't be pressed, so it keeps the bar's grey; the accent is for the crumbs that are links (the Team, schedule and report pages share `.wm-crumb`).
+describe("the breadcrumb's colour", () => {
+  const team = readFileSync(resolve(process.cwd(), "src/renderer/work/wmTeam.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const painted = [...team.matchAll(/([^{}]*\.wm-crumb\b[^{}]*)\{([^}]*)\}/g)].filter((m) => /(?:^|[;\s])color\s*:/.test(m[2])).map((m) => m[1].trim());
+
+  it("only a crumb that is a link is painted accent", () => {
+    expect(painted).toEqual([".wm-link.wm-crumb"]);
+  });
+});

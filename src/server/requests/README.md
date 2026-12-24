@@ -69,7 +69,10 @@ Attribution never blocks a subsequent ordinary send or launches a job.
 is refused or parked for tracking, and a launch never waits for classification
 (spec §4.4). `store.attachTarget` picks the request, first match wins: the
 caller's valid source (its latest revision if it moved on) → the named request →
-the most recent ask about the named `project` → the most recent ask → an
+(when a `project` is named) the ask of the message the launching turn answers, if
+that message is classified with exactly one non-follow-up intent (an unresolved
+uncertain span counts), which the named project then labels unless it already has an
+explicit label → the most recent ask about the named `project` → the most recent ask → an
 **implicit request** from the latest delivered human message (reused for later
 launches from it; classification's first `new` ask for that message adopts it,
 same ID; one later read as a revision or follow-up stays a separate entry) →
@@ -97,7 +100,24 @@ carry it; anything started or unconfirmed is never relaunched. Spec:
 
 Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
 given up after five attempts (an ask becomes "no request"; an answer
-check is skipped), and never hold up later messages. The same per-message
+check is skipped), and never hold up later messages. A model call has 60 s. From
+the third attempt an ask is offered only the 5 most recently active requests, so a
+slow writer can still read it. Once per server start, unfinished extractions with
+more than two attempts used go back to two. A retry with no accepted
+output asks a freshly built question, so an older ask never revises a request a
+newer one has revised. A failed message holds back only the answers that finished
+after it, until it is read or given up: an answer's saved list is fixed for good.
+
+A conversation's size never stops tracking. A message or answer of time T is offered
+the 20 most recently updated requests whose current source message is not newer than T
+(never a later one) and the 20 open clarifications asked most recently by T; a saved
+answer list is reused as stored. Only the last 50 delivered human messages are read,
+and an answer never asked about that finished before them is left alone. Over 64 KB the
+least recently active requests are dropped, then the oldest clarifications; a message
+or answer too large on its own is given up at once and logged. A pass lets other
+work on the server run between two answers.
+
+The same per-message
 intent call labels each `new`/`revise` ask with one known project or none
 (`request_label`, per request, independent of the conversation's project; an
 explicit handoff project wins and inference never overwrites it; unknown slugs

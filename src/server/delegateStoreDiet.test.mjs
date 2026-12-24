@@ -223,13 +223,13 @@ test("trackerSlotFree: the box's cap, the tracker's share and a chat's queued ta
   const engine = createDelegateEngine({ storePath: path, publish: () => {}, now: () => NOW });
   const running = (n, extra) => Array.from({ length: n }, (_, i) => rec(`r${i}`, { status: "running", ...extra }));
   for (const [jobs, free] of [
-    [[], true],
-    [running(9), true],
-    [running(10), false],
-    [running(7, { tracker: { itemId: "i" } }), true],
-    [running(8, { tracker: { itemId: "i" } }), false], // the tracker's share is full, the box is not
-    [[rec("q", { status: "queued" })], false],
-    [[rec("q", { status: "queued", waitReason: "budget" })], true],
+    [[], "box"],
+    [running(9), "box"],
+    [running(10), null],
+    [running(7, { tracker: { itemId: "i" } }), "box"],
+    [running(8, { tracker: { itemId: "i" } }), null], // the tracker's share is full, the box is not
+    [[rec("q", { status: "queued" })], null],
+    [[rec("q", { status: "queued", waitReason: "budget" })], "box"],
   ]) {
     await saveJobs(jobs, path);
     assert.equal(await engine.trackerSlotFree(), free, JSON.stringify(jobs.map((j) => [j.id, j.status])));

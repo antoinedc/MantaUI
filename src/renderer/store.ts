@@ -448,10 +448,6 @@ type State = {
   // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
   // Settings reads it off the store (config-only — no wiring yet).
   modelRouting: AppConfig["modelRouting"];
-  // Analytics opt-out (BET-217). Default true; false = this instance ships
-  // nothing to Axiom (desktop renderer + server). Mobile always ships
-  // regardless. Mirror of AppConfig.shareAnalytics.
-  shareAnalytics: boolean;
   // BET-409: colour theme preference. "system" follows the OS and re-themes
   // live; "light"/"dark" pin. Mirror of AppConfig.theme. applyConfig pushes
   // the resolved value to <html data-theme> via applyTheme so every config
@@ -533,6 +529,9 @@ type State = {
   // Accounts opens. Empty = no seat info (older box, or nothing connected) —
   // every consumer then falls back to the plain provider snapshot above.
   accounts: ProviderView[];
+  // True once the box has answered accountsList() at least once (an empty list is an answer too). Connect opens at
+  // once from a loaded list instead of waiting on the box's slow seat read.
+  accountsLoaded: boolean;
   // Per-conversation seat cache (window.api.accountsSessionSeat), keyed by the
   // opencode session id. `null` = fetched, the conversation has no assignment;
   // a missing key = not fetched yet. Refreshed on `accounts.moved` for that
@@ -906,7 +905,6 @@ export const useStore = create<State>((set, get) => ({
   groqApiKey: "",
   voiceTranscriptionModel: "",
   modelRouting: undefined,
-  shareAnalytics: true,
   theme: "system",
   pinnedWindows: [],
   recentWindows: [],
@@ -926,6 +924,7 @@ export const useStore = create<State>((set, get) => ({
   windowStatusBySession: {},
   usage: [],
   accounts: [],
+  accountsLoaded: false,
   sessionSeats: {},
   usageStopped: [],
   lastLookedStopped: null,
@@ -1197,7 +1196,6 @@ export const useStore = create<State>((set, get) => ({
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
-      shareAnalytics: c.shareAnalytics ?? true,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],
       theme:
         c.theme === "light" || c.theme === "dark" || c.theme === "system"
@@ -1364,7 +1362,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setUsage: (usage) => set({ usage }),
-  setAccounts: (accounts) => set({ accounts: Array.isArray(accounts) ? accounts : [] }),
+  setAccounts: (accounts) => set({ accounts: Array.isArray(accounts) ? accounts : [], accountsLoaded: true }),
   upsertProviderView: (view) =>
     set((prev) => {
       const i = prev.accounts.findIndex((p) => p.provider === view.provider);

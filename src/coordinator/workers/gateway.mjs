@@ -7,16 +7,20 @@
 // Nothing here is started by importing it, and nothing is stored before a machine enrols. The unit that wires it gives the core
 // `transmit` and `close` from the returned object and calls `core.restore()` and, every second, `core.tick()`.
 import { createHash, randomBytes } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
+import { loadPages } from "../../server/servePage.mjs";
+import { outboxRoot } from "../../shared/paths.mjs";
 import { BRANCH_DIFFERS_HEADER, CLOSE, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, REFS_HEADER, SUBPROTOCOL } from "../../shared/workerProtocol/constants.mjs";
 import { encode } from "../../shared/workerProtocol/frames.mjs";
 import { formatRefs } from "../../shared/workerProtocol/refs.mjs";
 import { runKey } from "../../shared/workerProtocol/coordinatorCore.mjs";
 import { BundleError, MAX_BUNDLE_BYTES, createBundles } from "./bundles.mjs";
 import { createEngineLogs } from "./engineLogs.mjs";
+import { FileError, MAX_FILE_BYTES, createRunFiles } from "./files.mjs";
 import { guardFrame } from "./frameGuard.mjs";
-import { FRAME_LIMITS, createPump, perMinute } from "./limits.mjs";
+import { ATTEMPT_BYTES, FRAME_LIMITS, createPump, perMinute } from "./limits.mjs";
 
 export const ENROL_TTL_MS = 10 * 60_000;
 export const GATEWAY_LIMITS = Object.freeze({
@@ -25,14 +29,17 @@ export const GATEWAY_LIMITS = Object.freeze({
   connectsPerMinute: 30,
   requestsPerMinute: 1200, // a pack is one request per file, up to 500, and a machine may have to start over
   /** Per attempt, kept in the store (tool calls: tools.mjs): frames and uploads, questions, subagents. Over one: revoked. */
-  attemptBytes: 1024 * 1048576,
+  attemptBytes: ATTEMPT_BYTES,
   attemptAsks: 64,
   attemptChildren: 200,
   sendBufferBytes: 16 * 1048576,
+  heldEvents: 32, // per link: events that name a subagent which has yet to be accepted
   uploadMs: 10 * 60_000,
 });
 
 const PREFIX = HTTP.link;
+/** An OpenCode session id. It names folders on the box, so a machine's own word is held to it. */
+const SESSION_ID = /^ses_[A-Za-z0-9]+$/;
 const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|engine\.log\.gz|(pack|attachments|files)\/([0-9a-f]{64}))$/;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
@@ -41,6 +48,15 @@ const reply = (res, status, body, headers = {}) => {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(body === undefined ? "" : JSON.stringify(body));
 };
+
+/** Has the box a mailbox folder or a hosted page under this session id already? The folder counts in any case: some disks ignore it. */
+async function hasBoxFiles(sessionId) {
+  const folders = await readdir(outboxRoot()).catch((e) => {
+    if (e.code === "ENOENT") return [];
+    throw e;
+  });
+  return folders.some((name) => name.toLowerCase() === sessionId.toLowerCase()) || loadPages().some((p) => p.sessionID === sessionId);
+}
 
 /** The caller's address. Behind the box's own proxy (loopback) it is the last one the proxy appended. */
 export function addressOf(req) {
@@ -52,9 +68,9 @@ export function addressOf(req) {
 
 /**
  * `host.repoDir(run)` → the run's repository on the box; `host.fetchForge(dir)` → { repo, branch }: the server's own fetch of the forge
- * into its copy of the project; `host.fatal(error)`: the core could not write, the process must end.
+ * into its copy of the project; `host.boxSession(sessionId)` → is it a session of the box's own engine (rejects when it can't say); `host.fatal(error)`: the core could not write, the process must end.
  */
-export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }) }) {
+export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }), files = createRunFiles() }) {
   const fatal = host.fatal ?? ((e) => queueMicrotask(() => { throw e; }));
   const failures = perMinute({ max: limits.failuresPerMinute, now });
   const connects = perMinute({ max: limits.connectsPerMinute, now });
@@ -124,8 +140,73 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     return null;
   }
 
+  // ---- the sessions a machine may name ----
+  const warned = new Set(); // runs already told of in the log
+  function dropped(workerId, type, sessionId) {
+    // the machine's own value: turning an object into a string can throw
+    const shown = typeof sessionId === "string" ? JSON.stringify(sessionId.slice(0, 80)) : sessionId === undefined ? "none" : `not a string (${typeof sessionId})`;
+    const run = store.attemptOf(workerId) ?? workerId;
+    if (warned.has(run)) return;
+    warned.add(run);
+    log("warn", `worker ${workerId}: a ${type} naming a session that is not its task's, dropped (logged once per task): ${shown}`);
+  }
+
+  /**
+   * An event and a question carry session ids of the machine's own writing, and the server takes what they name for the task's: only its
+   * conversation and its accepted subagents may be named. → null, or { sessionId, early }: `early`, an event that only points at a
+   * subagent nobody has yet — the engine says that before the machine has announced it.
+   */
+  function stranger(workerId, { type, body }) {
+    const row = store.getConv(body.convId);
+    if (!row?.conv.holders.includes(workerId)) return null; // unknown, or someone else's: the core answers that
+    const d = type === "conv.ask" ? body.body : body.event.data;
+    // where this kind of frame says whose it is: it must, since readers further on each look somewhere else when it doesn't
+    const kind = type === "conv.event" ? body.event.type : null;
+    const carried = kind === "form.created" ? d?.form?.sessionID : typeof kind === "string" && kind.startsWith("shell.") ? d?.info?.metadata?.sessionID : d?.sessionID;
+    if (typeof carried !== "string") return { sessionId: carried, early: false };
+    // every other place the server reads a session from
+    const named = [d?.sessionID, d?.form?.sessionID, d?.info?.metadata?.sessionID, d?.parentID, d?.info?.parentID].filter((id) => id !== undefined && id !== null);
+    const subs = type === "conv.event" ? [d?.metadata?.sessionID, d?.metadata?.sessionId].filter((id) => id !== undefined) : []; // a tool's subagent
+    const own = row.conv.open.sessionId;
+    if ([...named, ...subs].every((id) => id === own)) return null;
+    const root = body.convId.split("/")[0];
+    const outside = (id) => typeof id !== "string" || !store.convIdsOfSession(id).some((c) => c === root || c.startsWith(`${root}/`));
+    const at = named.findIndex(outside);
+    if (at >= 0) return { sessionId: named[at], early: false };
+    const sub = subs.findIndex(outside);
+    if (sub < 0) return null;
+    const sessionId = subs[sub];
+    return { sessionId, early: typeof sessionId === "string" && SESSION_ID.test(sessionId) && store.convIdsOfSession(sessionId).length === 0 };
+  }
+
+  // ---- subagents ----
+  /** A new subagent whose session can't be its own: a path, or another conversation's. */
+  const notItsOwn = ({ convId, sessionId }) => !SESSION_ID.test(sessionId) || store.convIdsOfSession(sessionId).some((id) => id !== convId);
+
+  /** Is a new subagent's session the box's: known to its engine (only the server knows), or with files here? The link waits for the answer, then goes on with `rest`, the subagent first. */
+  function askBox(link, sessionId, rest) {
+    link.held = rest;
+    link.ws.pause();
+    const current = () => links.get(link.workerId) === link;
+    host.boxSession(sessionId).then(async (known) => known || hasBoxFiles(sessionId)).then(
+      (isBox) => {
+        if (!current()) return;
+        link.asked = { sessionId, isBox };
+        const held = link.held;
+        link.held = null;
+        handle(link, held);
+        if (!link.held && !link.paused) link.ws.resume();
+      },
+      (e) => {
+        log("warn", `worker ${link.workerId}: a subagent's session could not be checked (${e?.message ?? e}); it comes again`);
+        if (current()) close(link.workerId, 1011, "try again");
+      },
+    );
+  }
+
   /** What a link had queued: the sound frames go to the core together, in their order, to be stored in one transaction. */
   function handle(link, texts) {
+    if (link.held) return void link.held.push(...texts);
     const { workerId, conn } = link;
     const key = store.attemptOf(workerId);
     const batch = {};
@@ -135,7 +216,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       good = [];
     };
     try {
-      for (const text of texts) {
+      for (const [i, text] of texts.entries()) {
         const g = guardFrame(text);
         const hello = g.frame?.type === "hello";
         const refuse = g.refuse ?? (hello && link.said ? "a second hello" : null);
@@ -144,12 +225,43 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
           return core.bad(conn, refuse); // closes the link, or revokes a worker that would send it for ever
         }
         link.said ||= hello;
+        let child = g.frame?.type === "conv.child" ? g.frame.body : null;
+        if (child) hand(); // what came before it says which sessions are taken
+        if (child && store.getConv(child.convId)) child = null; // already taken
+        if (child && !notItsOwn(child) && link.asked?.sessionId !== child.sessionId) return askBox(link, child.sessionId, texts.slice(i));
         const over = key && overQuota(key, batch, g.frame, Buffer.byteLength(text));
         if (over) {
           hand();
           return revoke(workerId, over);
         }
-        good.push(g.frame);
+        const type = g.frame.type;
+        const foreign = (type === "conv.event" || type === "conv.ask") && stranger(workerId, g.frame);
+        if (foreign && type === "conv.event") {
+          if (foreign.early) link.early.push({ frame: g.frame, sessionId: foreign.sessionId });
+          else dropped(workerId, type, foreign.sessionId);
+          if (link.early.length > limits.heldEvents) dropped(workerId, type, link.early.shift().sessionId);
+          continue;
+        }
+        const refused = child && (notItsOwn(child) || link.asked.isBox);
+        if (refused) log("error", `worker ${workerId}: a subagent with a session that is not its own, refused: ${JSON.stringify(child.sessionId.slice(0, 80))}`);
+        // counted like a frame of an unknown type: acknowledged, never stored
+        if (foreign) dropped(workerId, type, foreign.sessionId);
+        good.push(refused || foreign ? { ...g.frame, type: `${type}.refused` } : g.frame);
+        if (type === "conv.child") {
+          hand(); // stored before what names it is looked at again
+          const { sessionId } = g.frame.body;
+          link.early = link.early.filter((held) => {
+            if (held.sessionId !== sessionId) return true; // nothing has changed for it
+            const still = stranger(workerId, held.frame);
+            if (!still) good.push(held.frame);
+            else if (!still.early || (refused && still.sessionId === sessionId)) dropped(workerId, held.frame.type, still.sessionId);
+            else {
+              held.sessionId = still.sessionId; // it waits for another one now
+              return true;
+            }
+            return false;
+          });
+        }
         if (g.reply) {
           hand(); // the answer carries the acknowledgement of the question with it, so neither is lost without the other
           core.send(workerId, "conv.answer", g.reply);
@@ -167,7 +279,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       links.delete(workerId);
       closeSocket(previous, 1001, "replaced");
     }
-    const link = { ws, workerId, said: false, paused: false, conn: core.connected(workerId) };
+    const link = { ws, workerId, said: false, paused: false, early: [], conn: core.connected(workerId) };
     link.source = pump.add({
       handle: (texts) => links.get(workerId) === link && handle(link, texts),
       pause: () => ((link.paused = true), ws.pause()),
@@ -298,7 +410,6 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (!run) return reply(res, 403, { error: sentence });
     const upload = what === "work.bundle" || what === "engine.log.gz" || kind === "files";
     if (req.method !== (upload ? "PUT" : "GET")) return reply(res, 405, { error: "method not allowed" });
-    if (kind === "files") return reply(res, 403, { error: "Files can't be handed over from a task's machine yet." });
     if (kind === "pack") return sendBlob(res, run.params.pack?.some((f) => f.sha256 === sha256), sha256);
     if (kind === "attachments") return sendBlob(res, core.attachments(key).some((f) => f.sha256 === sha256), sha256);
     if (!upload) {
@@ -312,12 +423,13 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       if (!(await build(run, have, (stream, size) => sendBundle(res, stream, size), positions, query.get("branch")))) reply(res, 204);
       return;
     }
-    const max = what === "engine.log.gz" ? logs.maxBytes : MAX_BUNDLE_BYTES;
+    const max = what === "engine.log.gz" ? logs.maxBytes : kind === "files" ? MAX_FILE_BYTES : MAX_BUNDLE_BYTES;
     if (Number(req.headers["content-length"] ?? 0) > max) return reply(res, 413, { error: "The upload is over the size limit." }, { connection: "close" });
     const timer = setTimeout(() => req.destroy(), limits.uploadMs);
     const counted = (bytes) => count(workerId, key, bytes);
     try {
-      if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
+      if (kind === "files") reply(res, 200, await files.receive(key, sha256, req, counted));
+      else if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
       else reply(res, 200, await bundles.receive(run, req, req.headers[HEAD_HEADER], () => Boolean(standing(workerId, key).run), counted));
     } finally {
       clearTimeout(timer);
@@ -341,7 +453,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
         else reply(res, 404, { error: "not found" });
       }
     } catch (e) {
-      if (e instanceof BundleError) reply(res, e.status, { error: e.message }, { connection: "close" });
+      if (e instanceof BundleError || e instanceof FileError) reply(res, e.status, { error: e.message }, { connection: "close" });
       else {
         log("error", `${path}: ${e?.message ?? e}`);
         reply(res, 500, { error: "the server could not do that" }, { connection: "close" });

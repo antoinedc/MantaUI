@@ -1,11 +1,15 @@
 // workers.mjs beside the end-to-end run (workers.e2e.mjs): what a real start can't easily show, with the coordinator's link faked.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import ts from "typescript";
+import { isPrivateServerUrl } from "../shared/transport.mjs";
+import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { _setWorkerTestOverrides, agentDefinition, createForgeFetch, createWorkers } from "./workers.mjs";
 
 const temp = (t) => {
@@ -14,7 +18,7 @@ const temp = (t) => {
   return dir;
 };
 
-async function world(t, { settings, jobs = [], forms = [] } = {}) {
+async function world(t, { settings, jobs = [], forms = [], readSession, refused, publicUrl = () => "" } = {}) {
   const dir = temp(t);
   const settingsFile = join(dir, "workers.json");
   if (settings) writeFileSync(settingsFile, JSON.stringify(settings));
@@ -33,7 +37,7 @@ async function world(t, { settings, jobs = [], forms = [] } = {}) {
   _setWorkerTestOverrides({ publicUrl: "https://box.example" });
   t.after(() => _setWorkerTestOverrides(null));
   const workers = await createWorkers({
-    oc: { setSessionHost: (h) => (seen.host = h), listQuestionForms: async (sid) => forms.filter((f) => f.sessionID === sid), listPermissions: async () => [] },
+    oc: { readSession, setSessionHost: (h) => (seen.host = h), listQuestionForms: async (sid) => forms.filter((f) => f.sessionID === sid), listPermissions: async () => [] },
     engine: () => ({ remoteUsage: async (key, row) => void seen.usage.push([key, row.id]) }),
     records: async () => jobs,
     git: async (args) => ({ stdout: execFileSync("git", args, { encoding: "utf8" }) }),
@@ -41,13 +45,14 @@ async function world(t, { settings, jobs = [], forms = [] } = {}) {
     registry: async () => ({ lookup: async () => ({ slug: "proj" }) }),
     seats: () => ({}),
     onAccounts: () => () => {},
-    publicUrl: () => "",
+    publicUrl,
     boxId: () => "box-1",
     api: "http://127.0.0.1:1",
     releaseRoot: join(import.meta.dirname, "..", ".."),
     onEvent: (e) => seen.events.push(e),
     resync: async (ids) => void seen.resynced.push(ids),
     hasForm: async () => false,
+    onAccountRefused: refused,
     settingsFile,
     log: () => {},
     start: (opts) => (seen.starts.push(opts), link),
@@ -68,6 +73,37 @@ test("off: no coordinator, no remote, every gate and list as today", async (t) =
   assert.equal(workers.pipeHttp({}, {}, "/worker/v1/enroll"), false);
   assert.equal(workers.authorizes({ socket: { remoteAddress: "127.0.0.1" }, headers: {} }), false);
   assert.deepEqual(workers.localSessions(["a"]), ["a"]);
+});
+
+/** Manta's copy of a saved key, as `ownFreestyleKey.mjs` writes it (the state folder here is the test's sandbox). */
+function savedKey(t, workers) {
+  mkdirSync(dirname(workers.keyCopy), { recursive: true });
+  writeFileSync(workers.keyCopy, "MARKER-key");
+  t.after(() => rmSync(workers.keyCopy, { force: true }));
+}
+
+test("a saved key and no workers.json: every project and agent, 5 machines and $5 a day, with Manta's copy of the key", async (t) => {
+  const said = [];
+  const { workers, seen } = await world(t, { refused: (why) => said.push(why) });
+  savedKey(t, workers);
+  assert.deepEqual(workers.settings(), { enabled: true, projects: "all", agents: "all", maxMachines: 5, dailyUsd: 5 });
+  assert.ok(workers.remote());
+  await workers.remote().free();
+  const { machines } = seen.starts[0].config;
+  assert.deepEqual([machines.keyFile, machines.usedKeyFile, machines.settings], [workers.keyCopy, `${workers.keyCopy}.used`, { projects: "all", maxMachines: 5, dailyUsd: 5 }]);
+  await seen.starts[0].handlers.account({ why: "full" });
+  assert.deepEqual(said, ["full"]);
+  rmSync(workers.keyCopy);
+  assert.equal(workers.settings(), null);
+  assert.equal(await workers.remote().free(), false);
+});
+
+test("a workers.json written by hand wins over a saved key, also one that can't be read", async (t) => {
+  const { workers, settingsFile } = await world(t, { settings: ON });
+  savedKey(t, workers);
+  assert.deepEqual(workers.settings(), ON);
+  writeFileSync(settingsFile, "{ not json");
+  assert.equal(workers.settings(), null);
 });
 
 test("turned on in the file while the server runs: there is a remote at the next use", async (t) => {
@@ -189,4 +225,90 @@ test("a question or permission request from a machine reaches the server once, f
     await handlers.question({ ask });
     assert.deepEqual(seen.events, [{ type, data }], `${ask.askId}: the stored one`);
   }
+});
+
+test("a machine's uploaded copy is taken only from the coordinator's own call on this machine", async (t) => {
+  const { workers } = await world(t, { settings: ON });
+  const req = (remoteAddress, headers = { "x-manta-file": encodeURIComponent("/box/a b.csv") }) => ({ socket: { remoteAddress }, headers });
+  assert.equal(workers.fileOf(req("127.0.0.1")), undefined, "nothing is started");
+  workers.start();
+  assert.equal(workers.fileOf(req("127.0.0.1")), "/box/a b.csv");
+  assert.equal(workers.fileOf(req("10.0.0.9")), undefined);
+  assert.equal(workers.fileOf(req("127.0.0.1", {})), undefined);
+});
+
+test("a machine's call covers only the pages of the sessions the coordinator names; a call of the box's own, all", async (t) => {
+  const { workers } = await world(t, { settings: ON });
+  const req = (remoteAddress, headers = { "x-manta-sessions": "ses_a,ses_b" }) => ({ socket: { remoteAddress }, headers });
+  assert.equal(workers.pageOwners(req("127.0.0.1")), undefined, "nothing is started");
+  workers.start();
+  assert.deepEqual(workers.pageOwners(req("127.0.0.1")), new Set(["ses_a", "ses_b"]));
+  assert.deepEqual(workers.pageOwners(req("127.0.0.1", {})), new Set(), "the coordinator named none: none");
+  assert.equal(workers.pageOwners(req("10.0.0.9")), undefined);
+});
+
+test("whether a session is the box's is asked of the box's own engine, past the machines' sessions", async (t) => {
+  const answers = { ses_box: "found", ses_sub: "missing", ses_dunno: "unknown" };
+  const routed = [];
+  const { workers, seen } = await world(t, {
+    settings: ON,
+    readSession: async (id) => {
+      await null;
+      routed.push(seen.host.owns(id));
+      return { state: answers[id] };
+    },
+  });
+  workers.start();
+  // a machine's event named the box's session before: it would be sent to the coordinator
+  seen.starts[0].handlers.conv({ kind: "status", status: { id: "ses_box", state: "busy" } });
+  await new Promise((r) => setImmediate(r));
+  const { boxSession } = seen.starts[0];
+  assert.equal(await boxSession("ses_box"), true);
+  assert.equal(await boxSession("ses_sub"), false);
+  await assert.rejects(boxSession("ses_dunno"), /ses_dunno/);
+  assert.deepEqual(routed, [false, false, false]);
+  assert.equal(seen.host.owns("ses_box"), true, "as before outside the question");
+});
+
+// index.mjs can't be imported (it boots the server): its `machineAddress` is read out of it and run, and both users of it are checked
+test("a server on Tailscale or macOS has no address for machines: Manta says so and no coordinator starts", async (t) => {
+  const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const nodes = [];
+  const walk = (node) => (nodes.push(node), ts.forEachChild(node, walk));
+  walk(ts.createSourceFile("index.mjs", index, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  const passed = (factory) => {
+    const call = nodes.find((n) => ts.isCallExpression(n) && n.expression.getText() === factory);
+    return call.arguments[0].properties.find((p) => p.name.getText() === "publicUrl").getText();
+  };
+  assert.deepEqual([passed("createWorkers"), passed("createOwnFreestyleKey")], ["publicUrl: machineAddress", "publicUrl: machineAddress"]);
+  const source = nodes.find((n) => ts.isFunctionDeclaration(n) && n.name.text === "machineAddress").getText();
+
+  const box = temp(t);
+  const ingress = (value) => writeFileSync(join(box, "ingress.json"), JSON.stringify(value));
+  writeFileSync(join(box, "auth.json"), JSON.stringify({ gateway_host: "box.example" }));
+  const on = (platform) => new Function("process", "publicBaseUrl", "isPrivateServerUrl", `return ${source}`)({ platform }, () => publicBaseUrl(join(box, "auth.json")), isPrivateServerUrl);
+  ingress({ mode: "public" });
+  assert.equal(on("linux")(), "https://box.example");
+  assert.equal(on("darwin")(), "");
+
+  ingress({ mode: "tailscale", serverUrl: "http://box.tail1234.ts.net:8787" });
+  const { workers, seen } = await world(t, { settings: ON, publicUrl: on("linux") });
+  _setWorkerTestOverrides(null);
+  const posts = [];
+  const own = createOwnFreestyleKey({
+    loadSecrets: () => [{ key: "MANTA_FREESTYLE_KEY", value: "MARKER-key", scope: "shared" }],
+    keyFile: join(box, "key"),
+    stateFile: join(box, "notices.json"),
+    machinesFile: join(box, "machines.json"),
+    settings: () => ({ enabled: true }),
+    publicUrl: on("linux"),
+    checkKey: async () => "ok",
+    records: async () => [],
+    post: async (text) => (posts.push(text), true),
+    setTimer: () => ({}),
+  });
+  await own.sync();
+  assert.match(posts.join(), /machines can't reach this server, so tasks still run here/);
+  assert.equal(await workers.remote().room({ id: "j1" }), "full");
+  assert.equal(seen.starts.length, 0);
 });

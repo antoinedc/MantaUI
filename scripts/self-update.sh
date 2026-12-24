@@ -573,6 +573,16 @@ restart_opencode() {
   if declare -F ensure_opencode_cli_version >/dev/null 2>&1; then
     ensure_opencode_cli_version
   fi
+  # #84: with NoNewPrivileges=yes, the opencode service blocks direct `sudo` by
+  # agents. Agents may still gain root through other services.
+  # Same ordering and same guard as above (patch + daemon-reload before restart).
+  # The FIRST update to a release runs the OLD copy of this script, which never
+  # gets here: there, `upgradeV2Prepare.mjs prepare` (new payload) patched the
+  # unit and flagged the opencode restart. This call covers the later updates of
+  # a git checkout, whose missing vendored binary makes prepare leave the unit alone.
+  if declare -F ensure_opencode_no_new_privileges >/dev/null 2>&1; then
+    ensure_opencode_no_new_privileges
+  fi
   if [ -n "$RECENT_FIX" ]; then
     "$NODE_CMD" --input-type=module -e "$RECENT_FIX"$'\n''fillCompactionRecent(process.argv[1]);' "$HISTORY_DB" \
       || warn "self-update: could not prepare compacted chats for a rollback (they may not open on an older OpenCode)"
@@ -617,19 +627,13 @@ restart_server() {
     fi
     systemctl --user restart manta-server.service
   elif [ "$(uname -s)" = "Darwin" ]; then
-    # Same patch for the LaunchAgent. launchd only re-reads a plist through
-    # bootout+bootstrap, which already restarts the server — so when the patch
-    # did that, kickstarting again would be a second restart.
-    MANTA_SERVER_RESTARTED_BY_PATCH=0
+    # Same patch for the LaunchAgent; launchd picks it up when it next loads the
+    # service. Never unload it from here: that can kill this script mid-update.
     if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
       ensure_server_heap_snapshots
     fi
-    if [ "$MANTA_SERVER_RESTARTED_BY_PATCH" = "1" ]; then
-      echo "▸ self-update: com.mantaui.server LaunchAgent reloaded with the updated definition (already restarted)"
-    else
-      echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
-      launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
-    fi
+    echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
+    launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
   else
     echo "⚠ self-update: no systemctl/launchctl — restart manta-server manually"
   fi
