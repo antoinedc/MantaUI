@@ -613,7 +613,7 @@ test("/limit reason:auth on a single-seat box marks that seat: the answer is no-
   await r.ready();
   const post = limitRoute(r);
   const out = await post({ provider: "claude", sessionID: "c", reason: "auth" });
-  assert.deepEqual(out[1], { seatId: null, live: true, reason: "no-usable-seat", moved: false });
+  assert.deepEqual(out[1], { seatId: null, live: true, reason: "no-usable-seat", conversation: "c", moved: false });
   r.svc.noteRefreshOutcome("claude", "seat-1", { ok: true });
   assert.equal((await r.svc.resolve("claude", "c")).seatId, "seat-1");
 });

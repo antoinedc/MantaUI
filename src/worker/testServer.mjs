@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { WebSocketServer } from "ws";
-import { createCoordinatorCore, decode, encode, formatRefs, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, memStore, REFS_HEADER, SUBPROTOCOL } from "../shared/workerProtocol/index.mjs";
+import { BRANCH_DIFFERS_HEADER, createCoordinatorCore, decode, encode, formatRefs, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, memStore, REFS_HEADER, SUBPROTOCOL } from "../shared/workerProtocol/index.mjs";
 
 const IDENTITY = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always"];
 export const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...IDENTITY, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -32,6 +32,7 @@ export function serveGit(remote) {
     baseRequests: [],
     latestRequests: [],
     refsHeader: null, // what `latest` says instead of the branches' positions; "" = no header
+    branchDiffers: false, // what `latest` says of the asked branch
     uploads: [],
     uploadAttempts: 0,
     failUploads: 0,
@@ -40,7 +41,8 @@ export function serveGit(remote) {
       const latest = url.pathname.endsWith("/latest.bundle");
       if (latest || url.pathname.endsWith("/base.bundle")) {
         const have = (url.searchParams.get("have") ?? "").split(",").filter(Boolean);
-        served[latest ? "latestRequests" : "baseRequests"].push({ have });
+        const asked = url.searchParams.get("branch");
+        served[latest ? "latestRequests" : "baseRequests"].push({ have, ...(asked === null ? {} : { asked }) });
         const known = have.filter((sha) => {
           try {
             git(remote.dir, "cat-file", "-e", `${sha}^{commit}`);
@@ -53,9 +55,10 @@ export function serveGit(remote) {
         const branch = `refs/heads/manta/${url.pathname.split("/")[4]}`;
         const has = (ref) => git(remote.dir, "for-each-ref", ref) !== "";
         if (!latest) git(remote.dir, "update-ref", "refs/manta/base", "main");
-        const refs = latest ? ["refs/heads/main", ...(has(branch) ? [branch] : [])] : ["refs/manta/base"];
+        if (asked !== null && !has(`refs/heads/${asked}`)) return Response.json({ error: `There is no branch "${asked}".` }, { status: 404 });
+        const refs = latest ? ["refs/heads/main", ...(has(branch) ? [branch] : []), ...(asked === null ? [] : [`refs/heads/${asked}`])] : ["refs/manta/base"];
         const said = served.refsHeader ?? formatRefs(refs.map((ref) => ({ sha: git(remote.dir, "rev-parse", ref), ref: ref.startsWith("refs/") ? ref : `refs/heads/${ref}` })));
-        const headers = latest && said ? { [REFS_HEADER]: said } : {};
+        const headers = latest && said ? { [REFS_HEADER]: said, ...(asked !== null && served.branchDiffers ? { [BRANCH_DIFFERS_HEADER]: "1" } : {}) } : {};
         const file = join(remote.dir, ".git", `base-${randomBytes(4).toString("hex")}.bundle`);
         try {
           git(remote.dir, "bundle", "create", file, ...refs, ...known.map((s) => `^${s}`));
@@ -114,6 +117,8 @@ export async function startTestServer({ remote }) {
   const frames = [];
   const errors = [];
   let blockedUntil = 0;
+  let httpsBlockedUntil = 0;
+  let loseAnswerFor = 0; // ms of cut that follows the next accepted upload, whose answer is lost with it
   let workers = 0;
 
   const setTimer = (k, ms, fn) => {
@@ -133,6 +138,10 @@ export async function startTestServer({ remote }) {
     codes,
     /** (call) → may delay the answer, or give its own `{ status, body }`. */
     onTool: null,
+    /** Every time a result was handed on. */
+    deliveries: [],
+    /** HTTPS requests a cut destroyed. */
+    dropped: 0,
   };
   const C = createCoordinatorCore({
     store,
@@ -140,7 +149,7 @@ export async function startTestServer({ remote }) {
     close: (w, code, reason) => sockets.get(w)?.close(code, reason),
     host: {
       pick: () => store.liveRuns().filter((r) => r.run.status === "queued").map((r) => r.key),
-      onResult: async ({ key, ...r }) => void results.set(key, r),
+      onResult: async ({ key, ...r }) => void (results.set(key, r), server.deliveries.push(key)),
       callTool: async (call) => {
         toolCalls.push(call);
         return (await server.onTool?.(call)) ?? { status: 200, body: { ran: call.path, payload: call.payload ?? null } };
@@ -156,6 +165,7 @@ export async function startTestServer({ remote }) {
 
   const workerOf = (req) => credentials.get(/^Worker (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "");
   const http = createServer(async (req, res) => {
+    if (Date.now() < httpsBlockedUntil) return void (server.dropped++, req.socket.destroy());
     const reply = (status, body, type = "application/json", headers = {}) => {
       res.writeHead(status, { ...headers, ...(body === undefined ? {} : { "content-type": type }) });
       res.end(body);
@@ -181,6 +191,11 @@ export async function startTestServer({ remote }) {
       return reply(200, "{}");
     }
     const r = await served.api(req.url, { method: req.method, headers: req.headers, ...(req.method === "PUT" ? { body } : {}) });
+    if (loseAnswerFor && req.url.endsWith("/work.bundle")) {
+      server.cut(loseAnswerFor, { https: true });
+      loseAnswerFor = 0;
+      return void req.socket.destroy();
+    }
     reply(r.status, r.status === 204 ? undefined : Buffer.from(await r.arrayBuffer()), "application/octet-stream", Object.fromEntries(r.headers));
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, handleProtocols: () => SUBPROTOCOL });
@@ -241,10 +256,14 @@ export async function startTestServer({ remote }) {
       for (const w of store.workers()) if (w.link.status === "online") C.offer(key, w.id);
       return key;
     },
-    /** Cut every link and refuse new ones for `ms` (the HTTPS addresses beside it stay reachable). */
-    cut(ms) {
+    /** Cut every link and refuse new ones for `ms`. `https`: the addresses beside it are cut too, else they stay reachable. */
+    cut(ms, { https = false } = {}) {
       blockedUntil = Date.now() + ms;
+      if (https) httpsBlockedUntil = blockedUntil;
       for (const ws of sockets.values()) ws.terminate();
+    },
+    loseNextUploadAnswer(cutMs) {
+      loseAnswerFor = cutMs;
     },
     revoke(workerId = "w1") {
       for (const [c, w] of credentials) if (w === workerId) credentials.delete(c);

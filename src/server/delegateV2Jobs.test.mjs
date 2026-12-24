@@ -3872,12 +3872,13 @@ test("deliverToTask: a finished task is CONTINUED with the text under the given 
   assert.equal(w.calls.send.at(-1).sessionId, next.childSessionID);
 });
 
-test("deliverToTask: refusals come back as sentences — a result still being delivered, a paused task, a task that is gone", async () => {
+test("deliverToTask: refusals come back as sentences — a result still being delivered (unless the caller keeps the text), a paused task, a task that is gone", async () => {
   const w = specialistWorld();
   const id = await finishedSpecialist(w, { isolation: "none" });
   w.jobs.find((j) => j.id === id).completionDelivery = "pending";
   const busy = await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps);
   assert.match(busy.error, /still being delivered/);
+  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.equal(w.jobs.some((j) => j.continues === id), false, "nothing continued");
   const paused = specialistWorld();
   const pid = await pausedJob(paused, autonomyInput(paused, { isolation: "none" }));

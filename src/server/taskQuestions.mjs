@@ -106,7 +106,7 @@ const shortAnswer = (answer) =>
  * @param {object} [deps.fs]         node:fs/promises
  * @param {() => number} [deps.now]
  * @param {(payload: {id: string, parentSessionID: string, rootJobId: string, state: string}) => void} deps.publish  a hint that a question changed
- * @param {object} deps.delegate     { rootJobOf(job), loadRecords(), deliverToTask(rootJobId, text, {messageID, steerOnly?}), addJobMilestone(rootJobId, text) — on the task's newest round }
+ * @param {object} deps.delegate     { rootJobOf(job), loadRecords(), deliverToTask(rootJobId, text, {messageID, steerOnly?, kept?}), addJobMilestone(rootJobId, text) — on the task's newest round }
  * @param {object} deps.oc           { replyQuestion({requestId, answers, sessionId}), readMessageStrict(sessionId, messageId), listQuestions(sessionId) }
  * @param {{ isBusy(sessionID: string): Promise<boolean>, send(a: {sessionId: string, text: string, messageID?: string, delivery?: "steer", origin?: string}): Promise<void>,
  *          exists?(sessionID: string): Promise<boolean>, liveEnd?(sessionID: string): Promise<string> } | null} [deps.sessions]
@@ -276,11 +276,14 @@ export function createTaskQuestions({
 
   const rootOf = (job) => delegate.rootJobOf(job);
 
-  /** Send the user's word to the task, no lock held. A refusal — a returned sentence or a throw — is `{ failed: true, error }`. */
-  async function sendToTask(rootJobId, text, messageID) {
+  /**
+   * Send a word to the task, no lock held. A refusal — a returned sentence or a throw — is `{ failed: true, error }`. `kept`: this store holds the text
+   * as an answer, so the sweep can send it later.
+   */
+  async function sendToTask(rootJobId, text, messageID, { kept }) {
     let res;
     try {
-      res = await delegate.deliverToTask(rootJobId, text, { messageID });
+      res = await delegate.deliverToTask(rootJobId, text, { messageID, kept });
     } catch (e) {
       res = { error: `Couldn't send your answer: ${errorText(e)}` };
     }
@@ -327,7 +330,7 @@ export function createTaskQuestions({
     }
     const kind = ownerKind(q);
     if (kind === "job") {
-      return steerOnly ? sendToTaskSteerOnly(q.rootJobId, text, messageID) : sendToTask(q.rootJobId, text, messageID);
+      return steerOnly ? sendToTaskSteerOnly(q.rootJobId, text, messageID) : sendToTask(q.rootJobId, text, messageID, { kept: origin === "user" });
     }
     if (kind === "subagent") {
       let busy;
@@ -338,7 +341,7 @@ export function createTaskQuestions({
       }
       if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
       // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
-      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID);
+      if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" });
       return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin });
     }
     return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
@@ -1018,7 +1021,7 @@ export function createTaskQuestions({
     }
     if (!claim) return { continued: false };
 
-    const sent = await sendToTask(rootJobId, claim.text, claim.messageID);
+    const sent = await sendToTask(rootJobId, claim.text, claim.messageID, { kept: true });
     const failed = sent.failed;
     const error = failed ? sent.error : null;
     let changed = [];

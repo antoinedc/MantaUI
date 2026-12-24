@@ -29,10 +29,18 @@ test("publish: a verified call reaches the publisher with the session and the ti
 
 test("fetch: a verified call reaches the publisher with the session only", async () => {
   const publisher = publisherSpy();
-  // a field the tool doesn't have (a `branch`) is dropped, never handed on
-  const ok = await agentGitResponse("fetch", { ...ids, branch: "main" }, { publisher, listMessages: transcript({ tool: "git_fetch", input: {} }) });
+  // a field the tool doesn't have is dropped, never handed on
+  const ok = await agentGitResponse("fetch", { ...ids, remote: "elsewhere" }, { publisher, listMessages: transcript({ tool: "git_fetch", input: {} }) });
   assert.deepEqual(ok, { status: 200, body: { ok: true, copyPath: "/c", updated: [] } });
   assert.deepEqual(publisher.calls, [["fetch", { sessionID: "ses_a" }]]);
+});
+
+test("fetch: a named branch is part of the verified input", async () => {
+  const publisher = publisherSpy();
+  const listMessages = transcript({ tool: "git_fetch", input: { branch: "task/other" } });
+  const r = await agentGitResponse("fetch", { ...ids, branch: "task/other" }, { publisher, listMessages });
+  assert.equal(r.status, 200);
+  assert.deepEqual(publisher.calls, [["fetch", { sessionID: "ses_a", branch: "task/other" }]]);
 });
 
 test("a caller that isn't the running call of that session pushes nothing: no tool call, another tool, a finished call, another input", async () => {

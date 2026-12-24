@@ -262,7 +262,7 @@ import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
-import { createPendingWork, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
+import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
@@ -304,6 +304,9 @@ import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
 import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
+import { createOutsideCheck, createCheckAsk } from "./work/recovery/outsideCheck.mjs";
+import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
+import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
@@ -836,6 +839,11 @@ promptDelivery.startStaleSweep();
 // definition, restarting opencode only while no session is running. Started BEFORE the
 // schedule poller so cron is evaluated in the stored zone from its very first tick.
 const opencodeService = createOpencodeService();
+// What the rest of this module needs read from disk is read HERE, before any boot work (recoveries, pollers) is started: a
+// top-level `await` further down lets that work run while the constants below it don't exist yet. Add none there.
+const boxAuth = await ensureAuth();
+const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
+const bootConfig = await local.configGet();
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -1560,6 +1568,7 @@ let agentLearningSink = null; // set once the agents engine exists (Architect v2
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
 let recoverySink = null; // set once the request store exists: the recovery ledger (src/server/work/recovery), which only records failures
+let refusalsSink = null; // and what each account organisation has refused, or passed (work/recovery/refusals.mjs)
 let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
 const earlyContext = []; // what happened before that (a job that ended, a question stored during start-up): kept in order and applied the moment it exists
 const withQuestionContext = (fn) => { if (questionContext) fn(questionContext); else earlyContext.push(fn); };
@@ -1584,12 +1593,16 @@ const projectActions = createProjectActions({
   },
 });
 const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
+const { promise: repeatGateLater, resolve: repeatGateBuilt } = Promise.withResolvers(); // built further down too
 const delegateEngine = createDelegateEngine({
   get remote() {
     return workers.remote();
   },
   // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
-  autoResume: async (job, { cut }) => (await handedActionsLater).resumeAfterRestart(job.id, cut),
+  autoResume: async (job, { cut, sent }) => (await handedActionsLater).resumeAfterRestart(job.id, cut, sent),
+  // nothing that may have gone out is repeated (work/recovery)
+  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
+  sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
@@ -1634,6 +1647,7 @@ const delegateEngine = createDelegateEngine({
     if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
     // after the tracker, which has by now closed or kept the step the task was for; not awaited, so the result isn't held up
     if (recoverySink) void recoverySink.jobEnded(job).catch((e) => console.warn("[recovery] recording an end failed (the sweep tries again):", e?.message ?? e));
+    if (refusalsSink) void refusalsSink.jobEnded(job).catch((e) => console.warn("[refusals] recording an end failed:", e?.message ?? e));
     // a run that left commits while a PR is open for its branch records a link artifact (work modes W6). One forge question, never waited on: the
     // 10-minute catch-up pass finds what this misses.
     if (pullArtifactsSink) void pullArtifactsSink(job).catch((e) => console.warn("[pull-artifacts] couldn't record a PR for a finished task:", e?.message ?? e));
@@ -2246,7 +2260,6 @@ async function resolveForgeSinkTarget(childSessionID) {
 // existing self-hoster mid-upgrade who hasn't paired yet — it disables the gate
 // and prints a loud warning. New deployments should never set it.
 const authEnforced = process.env.MANTA_AUTH_DISABLED !== "1";
-const boxAuth = await ensureAuth();
 const authEngine = createAuthEngine({ auth: boxAuth, enforce: authEnforced });
 // Rate limiter for the unauthenticated /auth/* surface (the brute-force target).
 const authRateLimit = createRateLimiter({
@@ -2272,7 +2285,6 @@ if (!authEnforced) {
 // never drift apart on a given box. The renderer goes through the RPC channel
 // (in-process, no HTTP round-trip); curl + future non-renderer clients use the
 // REST route.
-const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
 // BET-428: the opencode version surfaced in the same `server:version` RPC
 // response + `/api/version` body. It is the PINNED version this release ships
 // (never a `opencode --version` shell-out — the binary is not on the service's
@@ -2842,7 +2854,7 @@ function optimizerSummaryCached() {
 // The repo the tuner tunes: the box's primary project directory (config's
 // first project), or "" -> no tuning. Single-primary on a single-user box; the
 // policy route reads this same repo table by directory.
-const tunerDirectory = ((await local.configGet())?.projects?.[0]?.defaultCwd ?? "").trim();
+const tunerDirectory = (bootConfig?.projects?.[0]?.defaultCwd ?? "").trim();
 
 const optimizerTuner = createTuner({
   directory: tunerDirectory,
@@ -2928,7 +2940,7 @@ oc.setOcFolderUseObserver((request) => {
   if (currentOcSourceLabel() !== UNLOAD_SOURCE) return locationUnloader.noteRequest(request);
 });
 startPoller(() => locationUnloader.pass(), { intervalMs: PASS_MS, label: UNLOAD_SOURCE, immediate: false, skip: backoffWhileOcQueued(UNLOAD_SOURCE) });
-const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());
+const cpuProfileDir = resolveProfileDir(process.env, bootConfig);
 const stopBlockProfiler = startBlockProfiler({ dir: cpuProfileDir }); // also the on-demand capture: POST /api/diagnostics/cpu-profile
 
 // Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
@@ -2981,7 +2993,7 @@ const agentTrials = createAgentTrials({
   root: statePath("agents"),
   home: homedir(),
   // test copies go to MANTA_TRIAL_DIR, else config `trialDir`, else the OS temp folder (read once, at start)
-  scratchRoot: trialScratchRoot({ env: process.env, config: await local.configGet() }),
+  scratchRoot: trialScratchRoot({ env: process.env, config: bootConfig }),
   agents: () => agentsEngine,
   oc,
   local: { gitAddWorktree: (a) => local.gitAddWorktree(a), gitRemoveWorktree: (a) => local.gitRemoveWorktree(a) },
@@ -3510,6 +3522,7 @@ const trackerEngine = createTrackerEngine({
   // the tasks live now (running, or queued for a slot): a queued launch of an item a chat handed to one of them does not start beside it
   runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
+  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
   isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
   // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
   limitOfJob: (job) => providerLimits.limitOfJob(job),
@@ -3548,6 +3561,20 @@ settleCapturedRef.current = createCapturedSettler({
   noteKind: (id, kind) => taskQuestions.noteKind(id, kind),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+// The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery).
+repeatGateBuilt(createRepeatGate({
+  loadJobs: () => delegateEngine.loadRecordsStrict(),
+  readHistory: (sid) => oc.listRawTimeline(sid, { type: "assistant" }),
+  listChildSessions: (sid) => oc.listChildSessions(sid),
+  folderExists: existsSync,
+  check: createOutsideCheck({
+    redact: async (text) => {
+      const r = await trialScanner.redact(text);
+      return r.unavailable ? null : r.text;
+    },
+    ask: createCheckAsk(knowledgeRunner),
+  }),
+}));
 // Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are
 // applied by the box. What waits (for checks, or for the user's yes) is kept in one small file and finished here, also after a restart.
 const AGENT_MERGES_PATH = statePath("agent-merges.json");
@@ -3625,6 +3652,8 @@ recoverySink = createRecoveryLedger({
   },
 });
 startPoller(() => recoverySink.sweep(), { intervalMs: 60_000, label: "recovery-sweep", immediate: false });
+refusalsSink = createRefusals({ handle: requestsEngine.store.trackerHandle(), loadJobs: () => delegateEngine.loadRecordsStrict(), seats: seatAssigner });
+startPoller(() => refusalsSink.sweep(), { intervalMs: 60_000, label: "refusals-sweep", immediate: false });
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
@@ -4343,7 +4372,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
   };
   chatSupervisor = createChatSupervisor({
-    isSupervised: (sid) => agentsEngine.supervisedChat(sid),
+    isSupervised: createIsSupervised({ isSupervised: (sid) => agentsEngine.supervisedChat(sid), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
     pendingWork: createPendingWork({
       loadJobs: loadSupervisorJobs,

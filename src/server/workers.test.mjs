@@ -165,3 +165,28 @@ test("an agent's definition is the box's block with its compiled prompt; missing
   await assert.rejects(agentDefinition("agent-ops", { readConfig }), /no definition of "agent-ops"/);
   await assert.rejects(agentDefinition("agent-gone", { readConfig }), /compiled prompt of "agent-gone"/);
 });
+
+test("a question or permission request from a machine reaches the server once, from the stored event and not from the live one", async (t) => {
+  const { workers, seen } = await world(t, { settings: ON });
+  workers.start();
+  const { handlers } = seen.starts[0];
+  await handlers.conv({ kind: "status", status: { id: "ses_a", state: "busy" } });
+  await handlers.conv({ kind: "status", status: { id: "ses_sub", parentID: "ses_a", state: "busy" } });
+  const live = async (type, data) => {
+    await handlers.conv({ kind: "event", event: { event: { type, data } } });
+    await new Promise((r) => setImmediate(r));
+  };
+  const form = (id, sessionID) => ({ id, sessionID, mode: "form", metadata: { kind: "question" }, fields: [] });
+  const asks = [
+    ["form.created", { form: form("frm_a", "ses_a") }, { askId: "frm_a", kind: "question", body: form("frm_a", "ses_a") }],
+    ["permission.asked", { id: "per_a", sessionID: "ses_a" }, { askId: "per_a", kind: "permission", body: { id: "per_a", sessionID: "ses_a" } }],
+    ["form.created", { form: form("frm_sub", "ses_sub") }, { askId: "frm_sub", kind: "question", body: form("frm_sub", "ses_sub") }],
+  ];
+  for (const [type, data, ask] of asks) {
+    seen.events.length = 0;
+    await live(type, data);
+    assert.deepEqual(seen.events, [], `${ask.askId}: the live event alone`);
+    await handlers.question({ ask });
+    assert.deepEqual(seen.events, [{ type, data }], `${ask.askId}: the stored one`);
+  }
+});

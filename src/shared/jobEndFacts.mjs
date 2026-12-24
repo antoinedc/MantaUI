@@ -62,6 +62,8 @@ const CREDENTIAL_FORMS = [
   new RegExp(String.raw`(--(?:password|passwd|token|secret|api-?key|access-?key|auth-?token)(?:=|\s+))(?:${VALUE})`, "gi"),
   new RegExp(String.raw`(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)[A-Za-z0-9_]*=)(?:${VALUE})`, "gi"),
   /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi,
+  // a JSON-style field with a secret name and a text value, escaped or not (counts such as "max_tokens": 4 stay)
+  /(\\?["'][A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*\\?["']\s*:\s*)(?:\\"(?:(?!\\").)*\\"|"(?:\\.|[^"\\])*"|'[^']*')/gi,
 ];
 /** A command line with the values of credential forms (an Authorization header, Bearer text, --token flags, SECRET=… variables, user:pass@ in a URL) replaced. */
 export function redactCommandSecrets(command) {

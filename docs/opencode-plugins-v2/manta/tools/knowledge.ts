@@ -3,7 +3,7 @@
 // Thin registrars over /api/knowledge/*. A server refusal is returned to the model
 // as plain text (it can act on it), never thrown.
 
-import { authHeaders, serverUrl } from "../lib/server.ts";
+import { authHeaders, reach, serverUrl } from "../lib/server.ts";
 import { arr, input, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
@@ -17,7 +17,7 @@ type Reply = { status: number; json: any } | null;
 async function request(method: "GET" | "POST", path: string, query?: Record<string, string>, body?: unknown): Promise<Reply> {
   try {
     const qs = query ? `?${new URLSearchParams(query)}` : "";
-    const res = await fetch(`${serverUrl()}${path}${qs}`, {
+    const res = await reach(`${serverUrl()}${path}${qs}`, {
       method,
       headers: authHeaders(body),
       body: body ? JSON.stringify(body) : undefined,

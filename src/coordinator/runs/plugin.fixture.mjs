@@ -38,7 +38,7 @@ export function createPlugin(deps) {
         while (read(control, {}).hold === name) await new Promise((r) => setTimeout(r, 20));
       }
       const made = name === "createVm";
-      if (made) saved.made += 1;
+      if (made || name === "snapshotVm") saved.made += 1; // both take the fake's next number
       const value = await op(...args);
       if (made) saved.creates.push(args[0].slug);
       save();

@@ -532,6 +532,7 @@ const DELIVER_LINE = "When the founder asks for text to paste or a document to r
 // Where a task works, the one sentence that differs between the box and a machine (whose folder and branch the box doesn't know).
 const MACHINE_WHERE =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
   "Run tests directly here, not through fs-run: this machine has no key for it.\n" +
   "Add new commits; don't amend or rebase commits already made. " +
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
@@ -603,12 +604,12 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
         "never merge, never force-push, and never touch any other checkout.\n" +
         // publishing goes through Manta (agent-isolation spec, US-7): it pushes with the owner's credentials, under its own branch rules
         "To publish it, use the git_publish tool: Manta pushes the branch and opens the draft pull request. Use git_fetch, not git fetch, to get\n" +
-        "the remote's latest work.\n\n"
+        "the remote's latest work (and, naming it in `branch`, another task's branch of this project).\n\n"
       : // An instruction, not an enforcement: the shell grants are unchanged, so a job could still run `gh pr create`.
         "Do not open pull requests; the lead and the user decide what ships.\n" +
         "Never merge, never force-push, and never touch any other checkout.\n" +
         "To publish the branch (no pull request), use the git_publish tool: Manta pushes it. Use git_fetch, not git fetch, to get the remote's\n" +
-        "latest work.\n\n") +
+        "latest work (and, naming it in `branch`, another task's branch of this project).\n\n") +
     autonomySection +
     deliverLine +
     budget +
@@ -3101,16 +3102,26 @@ async function machineRoom(record, deps) {
   }
 }
 
+// One pass at a time asks: behind a coordinator that doesn't answer, the others leave the machines to it instead of piling up
+// (with a slot of the box free they never ask, so they still start what the box can run).
+const askingMachines = new WeakSet(); // `deps.remote`
+
 /** The oldest queued record a machine can take now, or null. A record it can't is added to `held`. */
 async function nextForMachine(waiting, held, deps) {
-  for (const record of waiting) {
-    if (held.has(record.id)) continue;
-    const room = await machineRoom(record, deps);
-    if (room === "full") return null;
-    if (room === "yes") return record;
-    held.add(record.id);
+  if (askingMachines.has(deps.remote)) return null;
+  askingMachines.add(deps.remote);
+  try {
+    for (const record of waiting) {
+      if (held.has(record.id)) continue;
+      const room = await machineRoom(record, deps);
+      if (room === "full") return null;
+      if (room === "yes") return record;
+      held.add(record.id);
+    }
+    return null;
+  } finally {
+    askingMachines.delete(deps.remote);
   }
-  return null;
 }
 
 // One record's start: its stored input, back as the launch's own, through startJob.
@@ -4980,8 +4991,22 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   return tail();
 }
 
+/** The refusal categories Anthropic names (platform.claude.com, "Refusal categories"). */
+const REFUSAL_CATEGORIES = new Set(["cyber", "bio", "cryptanalysis", "frontier_llm", "reasoning_extraction", "general_harms"]);
+
 /**
- * What a failed end was, typed: `{ type, status, provider, model, seatId }`. Never the provider's text. The type and status are the
+ * The category OpenCode put in its refusal sentence, the only place it is: `response (cyber): …` or `… (cyber)` at the end.
+ * Anything else is null (not known): nothing is guessed.
+ */
+export function refusalCategoryOf(message) {
+  const text = String(message ?? "");
+  const found = /\bresponse \(([a-z_ ]+)\):/i.exec(text) ?? /\(([a-z_ ]+)\)\s*\.?\s*$/i.exec(text);
+  const category = found?.[1].trim().toLowerCase().replaceAll(" ", "_");
+  return REFUSAL_CATEGORIES.has(category) ? category : null;
+}
+
+/**
+ * What a failed end was, typed: `{ type, status, provider, model, seatId }`, and a refusal's `category`. Never the provider's text. The type and status are the
  * session's last turn's, and only when that turn itself failed this attempt (a job ended by the box, `endReason`, has none). A read
  * that fails leaves them null (the cause is then not confirmed) and says so.
  */
@@ -5004,6 +5029,7 @@ async function readFailure(job, endReason, deps) {
       if (!endReason && end?.outcome === "failed") {
         const error = end.error ?? step?.error;
         Object.assign(failure, { type: error?.type ?? null, status: error?.status ?? null });
+        if (failure.type === "provider.content-filter") failure.category = refusalCategoryOf(error?.message ?? step?.error?.message);
       }
     }
   } catch (e) {
@@ -5162,8 +5188,16 @@ async function settleCutRound(job, deps) {
     if (live?.completionDelivery !== "deferred") return true;
     if (!live.supersededBy) {
       try {
+        // nothing that may have gone out is repeated (work/recovery/repeatGate.mjs): "checking" is asked again by the sweep
+        const may = deps.mayRepeat ? await deps.mayRepeat({ jobId: live.id, how: "resume" }) : "yes";
+        if (may === "checking") return true;
+        if (may !== "yes") {
+          await patchJob(job.id, { completionDelivery: "pending" }, deps, deferred);
+          return false;
+        }
         await retainRequestEvidence(live, deps);
-        await deps.autoResume(live, { cut: await readCutCommands(live, deps) });
+        const sent = await deps.sentBy?.(live.id, "resume");
+        await deps.autoResume(live, { cut: await readCutCommands(live, deps), ...(sent ? { sent } : {}) });
       } catch (e) {
         live = await read();
         // continued meanwhile (the chat, or a click): there is nothing left to do for this round
@@ -7024,7 +7058,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
@@ -7202,6 +7236,8 @@ const steerChild = (sessionId, text, messageID, deps) => deps.sendChildPrompt({ 
  *   - running, busy, not `ending` → STEERED into the turn (`{delivery:"steer"}`);
  *   - running but `ending`, or still idle after one 2 s re-read → `{delivery:"continue-pending"}`: the round ends first and `onRoundSettled` sends it (the
  *     round is marked `continueAfter`, which its terminal write reads);
+ *   - finished with its result still being delivered → a sentence; with `kept` (the caller holds the text and sends it again: a user's answer, by
+ *     taskQuestions' sweep) → `{delivery:"continue-pending"}`;
  *   - finished (done / failed / stopped) → `continueJob` (`{delivery:"continue"}`). The lock is RELEASED first: `continueJob` takes it itself and it is not re-entrant;
  *   - paused / gone → a sentence.
  * `steerOnly` (a dismissal): never starts a round and never marks the task answered — anything but a steer is `{delivery:"none"}`.
@@ -7209,7 +7245,7 @@ const steerChild = (sessionId, text, messageID, deps) => deps.sendChildPrompt({ 
  * Never throws; a refusal is `{error: "<sentence>"}`.
  * @returns {Promise<{delivery: "steer" | "continue" | "continue-pending" | "none"} | {error: string}>}
  */
-export async function deliverToTask(rootJobId, text, { messageID, steerOnly = false } = {}, deps = {}) {
+export async function deliverToTask(rootJobId, text, { messageID, steerOnly = false, kept = false } = {}, deps = {}) {
   const { load = loadJobs } = deps;
   const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const what = steerOnly ? "Couldn't tell the task" : "Couldn't send your answer";
@@ -7263,6 +7299,7 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
             return { out: { delivery: "continue-pending" } };
           }
           if (steerOnly) return { out: { delivery: "none" } };
+          if (kept && live.completionDelivery === "pending") return { out: { delivery: "continue-pending" } };
           return { continueRound: live };
         });
 
@@ -8352,7 +8389,8 @@ async function placeTask(job, deps, local = {}) {
   );
   // stopped while the machine was being asked: the record has ended, so only the machine is told
   if (!next) {
-    await deps.remote.stop({ ...asked, childSessionID: res.sessionId });
+    const dropped = dropPlacement({ ...asked, childSessionID: res.sessionId }, deps);
+    if (local.input) await dropped; // (without a call waiting this is the settle pass, which must not wait)
     return { ok: false, error: "the job was stopped before it started" };
   }
   deps.liveness?.rootChanged(next);
@@ -8513,12 +8551,18 @@ async function recoverPlacement(job, deps) {
 async function dropStoppedPlacements(deps) {
   if (!deps.remote) return;
   for (const job of ((await peekJobs(deps)) ?? []).filter((j) => isTerminal(j) && j.launchState === "placing" && !inLaunch.has(j.id))) {
-    try {
-      await deps.remote.stop(placed(job));
-      await patchJob(job.id, { launchState: "never_started" }, deps);
-    } catch (e) {
-      console.warn(`[delegate] stopping the machine run of the stopped task ${job.id} failed (tried again):`, e?.message ?? e);
-    }
+    void dropPlacement(placed(job), deps); // (not awaited: a silent coordinator must not hold the settle pass)
+  }
+}
+
+/** Give up the run a stopped task asked for, so no machine stays for a task that never started. A failure is tried again by the sweep. */
+async function dropPlacement(job, deps) {
+  try {
+    // ("running": the run is abandoned and its machine deleted; an ended task's `remove` keeps a machine that holds work)
+    await deps.remote.remove({ ...job, status: "running" });
+    await patchJob(job.id, { launchState: "never_started" }, deps);
+  } catch (e) {
+    console.warn(`[delegate] giving up the machine run of the stopped task ${job.id} failed (tried again):`, e?.message ?? e);
   }
 }
 

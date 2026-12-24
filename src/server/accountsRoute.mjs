@@ -72,8 +72,8 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
   // conversation is the ROOT: a sub-agent's id (or, for a child not linked yet,
   // its parent's) resolves to it, because assignments are per conversation.
   async function handleLimit(provider, sessionID, parentSessionID, model, reason = "limit") {
-    const children = seatAssigner._store?.()?.children ?? {};
-    const { root } = resolveRoot({ sessionID, parentSessionID, children });
+    const { children = {}, own } = seatAssigner._store?.() ?? {};
+    const { root } = resolveRoot({ sessionID, parentSessionID, children, own });
     if (reason === "auth") {
       // Dead credentials, not a full seat: the seat is unusable for a few minutes
       // (the assigner also rebuilds the table and retries a refresh of it itself).
@@ -88,7 +88,13 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
     }
     const reconsidered = await seatAssigner.reconsider(provider, root, { model });
     const resolved = await seatAssigner.resolve(provider, sessionID, parentSessionID, { model });
-    return { ...resolved, moved: !!reconsidered?.moved };
+    return { ...named(resolved, sessionID, parentSessionID), moved: !!reconsidered?.moved };
+  }
+
+  // Every answer names the conversation it belongs to: the plugin caches per session, and drops all of a conversation's together.
+  function named(answer, sessionID, parentSessionID) {
+    const conversation = seatAssigner.rootOf?.(sessionID, parentSessionID);
+    return conversation ? { ...answer, conversation } : answer;
   }
 
   /** @returns {Promise<boolean>} true when the path was one of ours (and answered) */
@@ -114,7 +120,8 @@ export function createAccountsRouteHandler({ seatAssigner, readJson, respondJson
         return true;
       }
       try {
-        respondJson(res, 200, await seatAssigner.resolve(provider, sessionID, parentSessionID, { model: validModel(url.searchParams.get("model")) }));
+        const answer = await seatAssigner.resolve(provider, sessionID, parentSessionID, { model: validModel(url.searchParams.get("model")) });
+        respondJson(res, 200, named(answer, sessionID, parentSessionID));
       } catch (e) {
         if (e?.code !== SEAT_TABLE_WARMING_CODE) throw e;
         respondJson(res, 503, { error: "warming" });

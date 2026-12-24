@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { joinRecords } from "../shared/workerProtocol/index.mjs";
 import { createEngine } from "./engine.mjs";
-import { recordSetup } from "./runner.mjs";
+import { startWorker } from "./index.mjs";
+import { createRunner, recordSetup } from "./runner.mjs";
+import { commit, git as gitIn, makeRemote, startTestServer, writeEnroll } from "./testServer.mjs";
 import { createStack, makeGit, makeRepos } from "./testStack.mjs";
 
 const MIN = 60_000;
@@ -405,18 +407,54 @@ describe("while it runs", () => {
 });
 
 describe("delivery and preparation", () => {
-  it("tries three times, then reports the commits as not delivered", async () => {
+  it("tries three times with the link up, then reports the commits as not delivered", async () => {
     await running("keep");
     const path = join(root, "work", "keep.1");
     writeFileSync(join(path, "a.txt"), "a");
     execFileSync("git", ["-C", path, "add", "-A"]);
     execFileSync("git", ["-C", path, "commit", "-qm", "a"]);
-    git.failures = 3;
+    git.failures = 5;
     engine.reply(SID("keep"), "done");
     const r = await stack.result("keep", 15_000);
     expect(r.git).toMatchObject({ delivered: false, commits: 1 });
     expect(r.git.headSha).toMatch(/^[0-9a-f]{40}$/);
-    expect(git.failures).toBe(0);
+    expect(git.failures).toBe(2);
+  });
+
+  /** A task whose finished turn left one commit, with a link that says nothing any more without having noticed. */
+  async function cutSilently(id) {
+    await running(id);
+    const path = join(root, "work", `${id}.1`);
+    writeFileSync(join(path, "a.txt"), "a");
+    execFileSync("git", ["-C", path, "add", "-A"]);
+    execFileSync("git", ["-C", path, "commit", "-qm", "a"]);
+    git.failures = Infinity;
+    stack.silence(true);
+    engine.reply(SID(id), "done");
+  }
+
+  it("does not count attempts the server can't be heard after, also before the link has noticed", async () => {
+    await cutSilently("silent");
+    await new Promise((r) => setTimeout(r, 4000)); // three counted tries are over in 3 s
+    git.failures = 0;
+    stack.silence(false);
+    stack.redial();
+    const r = await stack.result("silent", 15_000);
+    expect(r.git).toMatchObject({ delivered: true, commits: 1 });
+    expect(git.head("task/silent")).toBe(r.git.headSha);
+    expect(stack.deliveries.length).toBe(1);
+  });
+
+  it("stops waiting for the link when the coordinator gives up on the machine, and reports the commits as not delivered", async () => {
+    await cutSilently("gone");
+    await settleTime();
+    stack.advance(4 * HOUR + 31 * MIN); // the time limit and the coordinator's 30 minutes
+    await new Promise((r) => setTimeout(r, 1000));
+    git.failures = 0; // a wait still going would send them now
+    stack.silence(false);
+    stack.redial();
+    const r = await stack.result("gone", 15_000);
+    expect(r.git).toMatchObject({ delivered: false, commits: 1 });
   });
 
   it("runs the setup command only when the lock file differs from what was set up", async () => {
@@ -505,6 +543,20 @@ describe("finishing", () => {
     expect(engine.reaped).toEqual([]);
   });
 
+  it("names the commits left on another branch, and delivers the task's own", async () => {
+    await running("left");
+    const path = join(root, "work", "left.1");
+    const step = (...args) => execFileSync("git", ["-C", path, ...args]);
+    step("commit", "-q", "--allow-empty", "-m", "report");
+    step("checkout", "-q", "-b", "scratch", "HEAD~1"); // at the base: nothing of HEAD's is left to send
+    engine.emit({ kind: "toolEnded", sessionId: SID("left"), callId: "c1", raw: null }); // own commit, then away, in one step
+    await stack.until(() => git.deliveries.length === 1, 10_000, "the step's delivery");
+    step("commit", "-q", "--allow-empty", "-m", "elsewhere");
+    engine.reply(SID("left"), "done");
+    const r = await stack.result("left", 10_000);
+    expect(r.git).toMatchObject({ delivered: true, commits: 1, uncommitted: { count: 1, paths: ["1 commit on branch scratch"] } });
+  });
+
   it("says nothing was left where no folder was made", async () => {
     git.checkout = async () => {
       throw new Error("no such commit");
@@ -573,5 +625,94 @@ describe("attachments", () => {
     await stack.until(() => engine.prompts.length === 2, 10_000, "the message");
     expect(engine.prompts[1].parts[1]).toEqual({ type: "file", uri: pathToFileURL(path).href, name: "b.txt" });
     expect(fetched).toEqual([{ jobId: "files", attempt: 1, sha256: sha }, { jobId: "files", attempt: 1, sha256: sha }]);
+  });
+});
+
+// The real daemon, its real link and git, against a server over HTTP: what a cut link does to the end of a task.
+describe("a link cut at the end of a turn", () => {
+  let world;
+  beforeEach(async () => {
+    const dir = await mkdtemp(join(tmpdir(), "manta-cut-"));
+    const remote = makeRemote(join(dir, "remote"));
+    const server = await startTestServer({ remote });
+    const home = join(dir, "home");
+    const profile = join(home, ".manta-worker", "default");
+    const agent = fakeEngine(Date.now);
+    Object.assign(agent, { events: agent.subscribe, attach: async () => true });
+    const logs = [];
+    const workers = [];
+    const start = () => {
+      const made = startWorker({
+        dir: profile,
+        home,
+        loopbackPort: 0,
+        log: (l) => logs.push(l),
+        createEngine: () => agent,
+        createRunner: (o) => createRunner({ ...o, settleMs: 20, quietMs: 20, log: (l) => logs.push(l) }),
+      });
+      workers.push(made);
+      return made;
+    };
+    const worker = start();
+    writeEnroll(profile, server);
+    server.submit();
+    const until = async (what, fn, ms = 20_000) => {
+      for (const end = Date.now() + ms; !fn(); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    };
+    await until("the turn", () => agent.sessions.get("ses-job-1")?.active);
+    commit(join(home, "manta-work", "repo"), "work.txt", "the agent's work\n");
+    world = { dir, remote, server, agent, logs, workers, worker, start, until };
+  });
+  afterEach(async () => {
+    for (const w of world.workers) await w.stop();
+    await world.server.close();
+    await rm(world.dir, { recursive: true, force: true });
+    assert.deepEqual(world.server.errors, []);
+  });
+
+  /** The one result, with the commit on the run's branch of the server. */
+  async function delivered(ms) {
+    const { server, remote, until } = world;
+    await until("the result", () => server.results.has("job-1:1"), ms);
+    const r = server.results.get("job-1:1");
+    expect([r.outcome, r.git.delivered, r.git.commits]).toEqual(["done", true, 1]);
+    expect(gitIn(remote.dir, "rev-parse", "refs/heads/manta/job-1")).toBe(r.git.headSha);
+    await new Promise((res) => setTimeout(res, 500));
+    expect(server.deliveries).toEqual(["job-1:1"]);
+  }
+
+  for (const seconds of [5, 40]) {
+    it(`of ${seconds} s: the commits arrive once it is back, with one result`, { timeout: 120_000 }, async () => {
+      const { server, agent } = world;
+      server.cut(seconds * 1000, { https: true });
+      agent.reply("ses-job-1", "all done");
+      await delivered((seconds + 40) * 1000);
+    });
+  }
+
+  it("when the upload was taken but its answer lost: one branch, one result", { timeout: 60_000 }, async () => {
+    const { server, agent } = world;
+    server.loseNextUploadAnswer(5000);
+    agent.reply("ses-job-1", "all done");
+    await delivered(40_000);
+  });
+
+  it("a stop asked during the wait: the commits are kept, with one result", { timeout: 60_000 }, async () => {
+    const { server, agent, until } = world;
+    server.cut(6000, { https: true });
+    agent.reply("ses-job-1", "all done");
+    await until("an upload the cut took", () => server.dropped > 0);
+    server.core.command("job-1:1", "stop");
+    await delivered(40_000);
+  });
+
+  it("the daemon restarted during the wait: the next one delivers, with one result", { timeout: 60_000 }, async () => {
+    const { server, agent, until, worker, start } = world;
+    server.cut(8000, { https: true });
+    agent.reply("ses-job-1", "all done");
+    await until("an upload the cut took", () => server.dropped > 0);
+    await worker.stop();
+    start();
+    await delivered(45_000);
   });
 });

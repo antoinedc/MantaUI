@@ -157,3 +157,6 @@ sandboxStateHome();
 // Shared store snapshots (src/server/fileSnapshot.mjs) are frozen all the way down under the test runners, so a read-only
 // caller that mutates one fails a test instead of corrupting every other reader; production freezes the list + records only.
 process.env.MANTA_FREEZE_SNAPSHOTS = "1";
+
+// A test's box that isn't there answers at once: the tools don't wait for it to come back from a restart (manta/lib/server.ts).
+process.env.MANTA_SERVER_WAIT_MS ??= "0";

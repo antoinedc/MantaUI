@@ -163,6 +163,7 @@ test("deliver: a history that no longer holds the run's base is reported before 
   const { served, machine, repo, args } = await checkedOut(t);
   git(repo, "checkout", "-q", "--orphan", "elsewhere");
   git(repo, "commit", "-qm", "unrelated");
+  git(repo, "branch", "-f", "manta/job-1", "elsewhere");
   await assert.rejects(machine.deliver(args), (e) => e.code === "rewritten");
   assert.equal(served.uploadAttempts, 0);
 });
@@ -174,6 +175,56 @@ test("deliver: an upload that fails says so and is tried again by the next call"
   assert.deepEqual(await machine.deliver(args), { headSha: head, commits: 1, delivered: false });
   served.failUploads = 0;
   assert.equal((await machine.deliver(args)).delivered, true);
+});
+
+test("deliver: only the task's own branch leaves the machine, whatever is checked out", async (t) => {
+  const { remote, served, machine, repo, base, args } = await checkedOut(t);
+  const nothing = { headSha: base, commits: 0, delivered: true };
+  git(repo, "checkout", "-q", "--orphan", "without-the-base");
+  git(repo, "commit", "-qm", "unrelated");
+  assert.deepEqual(await machine.deliver(args), nothing);
+  git(repo, "checkout", "-q", "-b", "review", base);
+  commit(repo, "theirs.txt", "t\n");
+  assert.deepEqual(await machine.deliver(args), nothing);
+  git(repo, "checkout", "-q", "--detach");
+  commit(repo, "loose.txt", "l\n");
+  assert.deepEqual(await machine.deliver(args), nothing);
+  assert.equal(served.uploadAttempts, 0);
+  git(repo, "checkout", "-q", "manta/job-1");
+  const report = commit(repo, "report.txt", "r\n");
+  git(repo, "checkout", "-q", "review"); // what is checked out when it is sent doesn't matter
+  assert.deepEqual(await machine.deliver(args), { headSha: report, commits: 1, delivered: true });
+  assert.equal(git(remote.dir, "rev-parse", "refs/heads/manta/job-1"), report);
+});
+
+test("deliver: a task branch that is gone is said, nothing else is sent in its place", async (t) => {
+  const { served, machine, repo, args } = await checkedOut(t);
+  git(repo, "branch", "-m", "renamed");
+  commit(repo, "a.txt", "a\n");
+  await assert.rejects(machine.deliver(args), { message: "the task's branch manta/job-1 no longer exists; nothing was sent" });
+  assert.equal(served.uploadAttempts, 0);
+});
+
+test("stranded: commits on another branch or a detached HEAD are named; what was fetched or delivered is not; a next round keeps them", async (t) => {
+  const { remote, machine, repo, base, args } = await checkedOut(t);
+  commit(repo, "report.txt", "r\n");
+  await machine.deliver(args);
+  git(remote.dir, "checkout", "-q", "-b", "task/other");
+  remote.commit("other.txt", "o\n");
+  git(remote.dir, "checkout", "-q", "main");
+  const { copyPath } = await machine.fetchCopy({ ...run, branch: "task/other" });
+  git(repo, "fetch", "-q", copyPath, "task/other");
+  git(repo, "checkout", "-q", "-b", "scratch", "FETCH_HEAD"); // a local name for what was fetched
+  assert.deepEqual(await machine.stranded(args), []);
+  commit(repo, "mine.txt", "m\n");
+  git(repo, "checkout", "-q", "--detach");
+  assert.deepEqual(await machine.stranded(args), ["1 commit on branch scratch"]);
+  commit(repo, "loose.txt", "l\n");
+  const loose = git(repo, "rev-parse", "HEAD");
+  assert.deepEqual(await machine.stranded(args), ["1 commit on branch scratch", "1 commit on a detached HEAD"]);
+  await machine.checkout({ ...run, workdir: workdir(base) });
+  assert.equal(git(repo, "rev-parse", `manta-left-${loose.slice(0, 10)}`), loose);
+  assert.equal((await machine.stranded(args)).length, 2);
 });
 
 /** The agent's own repository, brought up to the copy. */
@@ -207,6 +258,26 @@ test("fetchCopy: main moved to a commit the machine already has: nothing to send
   const r = await machine.fetchCopy(run);
   assert.deepEqual(r.updated, ["refs/heads/main", "refs/heads/manta/job-1"]);
   assert.equal(agentFetch(root, repo, r.copyPath)("main"), mine);
+});
+
+test("fetchCopy with a branch: the copy holds it, says when the box's won; an unknown one is refused and the next fetch works", async (t) => {
+  const { root, remote, served, machine, repo } = setup(t, { seedAt: true });
+  await machine.checkout({ ...run, workdir: workdir(remote.head()) });
+  git(remote.dir, "checkout", "-q", "-b", "task/other");
+  const tip = remote.commit("other.txt", "o\n");
+  git(remote.dir, "checkout", "-q", "main");
+  const r = await machine.fetchCopy({ ...run, branch: "task/other" });
+  assert.equal(served.latestRequests.at(-1).asked, "task/other");
+  assert.equal(agentFetch(root, repo, r.copyPath)("task/other"), tip);
+  assert.equal(r.note, undefined);
+  served.branchDiffers = true;
+  assert.equal((await machine.fetchCopy({ ...run, branch: "task/other" })).note, "task/other differs between Manta's box and the forge: this is the box's.");
+  await assert.rejects(machine.fetchCopy({ ...run, branch: "nope" }), { message: 'There is no branch "nope".' });
+  assert.deepEqual((await machine.fetchCopy(run)).updated, []);
+  assert.equal("asked" in served.latestRequests.at(-1), false);
+  // a server from before `branch` answers without it
+  served.refsHeader = `${remote.head()}=refs%2Fheads%2Fmain`;
+  await assert.rejects(machine.fetchCopy({ ...run, branch: "task/other" }), /did not send branch task\/other/);
 });
 
 test("fetchCopy: no usable positions, or a commit that never came, is an error, not an old copy", async (t) => {

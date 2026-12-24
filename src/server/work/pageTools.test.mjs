@@ -9,6 +9,7 @@ import { ArtifactError, createArtifactBook } from "./artifactBook.mjs";
 import { createPageStore, genPageId } from "./pageStore.mjs";
 import { createPageShare, SHARE_TTL_HOURS } from "./pageShare.mjs";
 import { createPageFeedback } from "./pageFeedback.mjs";
+import { deliverToTask } from "../delegate.mjs";
 import { buildArtifactHandlers } from "./artifactRpc.mjs";
 import { readPage, resolveExpiresAt } from "../servePage.mjs";
 import { dispatch } from "../rpc.mjs";
@@ -173,6 +174,16 @@ test("a routine's page goes to the project chat, a page made in a conversation g
     const fbC = createPageFeedback({ book: c.book, delegate: delegateOf({}) });
     assert.deepEqual(await fbC.feedbackTarget({ id: c.row.id }), { to: "chat", sessionId: "ses_chat", agent: "product-designer", agentName: "Product designer", number: null, project: "envie" });
   } finally { w.close(); c.close(); }
+});
+
+test("feedback sent while the task's result is still being delivered is refused: nothing keeps the words to send them later", async () => {
+  const jobs = [{ id: "job_1", childSessionID: "ses_child", parentSessionID: "ses_parent", status: "done", completionDelivery: "pending" }];
+  const store = { load: async () => structuredClone(jobs), save: async (next) => void jobs.splice(0, jobs.length, ...next) };
+  const w = world({ rowOver: { jobId: "job_1" } });
+  try {
+    const delegate = { getJob: async () => jobs[0], rootJobOf: (j) => j.id, deliverToTask: (root, text, o) => deliverToTask(root, text, o, store) };
+    await assert.rejects(createPageFeedback({ book: w.book, delegate }).sendFeedback({ id: w.row.id, text: "Shorter" }), (e) => e.rpcStatus === 409 && /still being delivered/.test(e.message));
+  } finally { w.close(); }
 });
 
 test("feedback that can't go anywhere says so: a vanished task, a page with no producer, a refused delivery, empty or oversized words, a bad message id, an artifact that is not a page", async () => {

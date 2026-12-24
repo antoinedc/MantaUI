@@ -1,13 +1,19 @@
 // A handed-off task on a machine (M1-F-split.md, "Seam 2"): `deps.remote` is a fake of the coordinator's side.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   _resetLostRuns,
   countsTowardCap,
   createDelegateEngine,
+  loadJobs,
   MAX_RUNNING_JOBS,
+  saveJobs,
   settleV2Job,
   startJob as startJobEngine,
+  startSweeper,
 } from "./delegate.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
@@ -770,13 +776,86 @@ test("stopped while asking for a machine: whatever the ask made is stopped, also
   await w.engine.stopJob(w.jobs[0].id);
   release();
   assert.equal((await first).ok, false);
-  assert.equal(w.remote.named("stop").length, 1);
+  // given up, not only stopped: a stopped run keeps its machine
+  assert.equal(w.remote.named("remove").length, 1);
   assert.equal(w.jobs[0].status, "stopped");
   assert.equal(w.calls.abort.length, 0);
 
   w.engine = w.newEngine();
   await w.engine.reconcileV2();
   assert.equal(w.jobs[0].launchState, "never_started");
+});
+
+test("a clean-up the coordinator never answers doesn't hold the settle pass: queued work starts, and it is tried again", async (t) => {
+  const w = world();
+  // stopped while the machine was asked, and giving its run up failed: left for the settle pass
+  const launch = w.remote.launch;
+  let release;
+  w.remote.launch = async (...a) => {
+    await new Promise((r) => (release = r));
+    return launch(...a);
+  };
+  const remove = w.remote.remove;
+  w.remote.remove = async () => {
+    throw new Error("unreachable");
+  };
+  const first = startJobEngine(input(), w.deps);
+  await settled(() => release);
+  const { id } = w.jobs[0];
+  await w.engine.stopJob(id);
+  release();
+  await first;
+  assert.equal(w.job(id).launchState, "placing");
+
+  let asked = 0;
+  w.remote.remove = () => new Promise(() => asked++); // silent: no answer, ever
+  // a task only the box can run, waiting while a slot is free
+  w.jobs.push({ id: "waiting1", name: "waiting", prompt: "Look at it", status: "queued", queuedAt: T0, parentSessionID: PARENT, parentDirectory: REPO, childSessionID: "ses_waiting", completionMessageId: "msg_result", launch: { messageId: "msg_open" }, queued: { input: input({ isolation: "none" }) } });
+  const dir = await mkdtemp(join(tmpdir(), "delegate-remote-"));
+  const storePath = join(dir, "jobs.json");
+  await saveJobs(structuredClone(w.jobs), storePath);
+  Object.assign(w.deps, { storePath, load: () => loadJobs(storePath), save: (jobs) => saveJobs(jobs, storePath) });
+  const stored = async (jobId) => (await loadJobs(storePath)).find((j) => j.id === jobId);
+  const until = async (check) => {
+    for (const end = Date.now() + 3000; !(await check()); ) {
+      assert.ok(Date.now() < end, "timed out");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const sweeper = startSweeper(w.deps, { intervalMs: 600_000, settleIntervalMs: 20 });
+  t.after(async () => {
+    sweeper.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  });
+  await until(async () => (await stored("waiting1")).launchState === "running");
+  assert.ok(asked >= 1);
+  assert.equal((await stored(id)).launchState, "placing");
+
+  w.remote.remove = remove; // the coordinator answers again
+  await until(async () => (await stored(id)).launchState === "never_started");
+  assert.deepEqual(w.remote.named("remove"), [["remove", `${id}:1`]]);
+});
+
+test("a restart's repeated ask for a stopped task doesn't wait for the clean-up either", async () => {
+  const w = world();
+  const launch = w.remote.launch;
+  w.remote.launch = async () => Promise.reject(new Error("killed"));
+  const restart = killAt(w, (next) => next.some((j) => j.place));
+  await assert.rejects(startJobEngine(input(), w.deps), /killed/);
+  restart();
+  let release;
+  w.remote.launch = async (...a) => {
+    await new Promise((r) => (release = r));
+    return launch(...a);
+  };
+  w.remote.remove = () => new Promise(() => {});
+  let done = false;
+  void w.engine.reconcileV2().then(() => (done = true));
+  await settled(() => release);
+  await w.engine.stopJob(w.jobs[0].id);
+  release();
+  await settled(() => done);
+  assert.equal(done, true);
 });
 
 test("workers turned off after a restart: a task that was still being placed goes on the box", async () => {

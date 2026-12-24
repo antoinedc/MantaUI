@@ -62,3 +62,24 @@ test("a file that is not what its hash says is refused", async (t) => {
   await assert.rejects(install([entry(".agents/a", "right")]), /hash/);
   assert.equal(existsSync(join(home, ".agents/a")), false);
 });
+
+test("fetches several files at once, and one that fails stops the rest and is the error", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "manta-pack-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const sha = createHash("sha256").update("x").digest("hex");
+  const files = Array.from({ length: 100 }, (_, i) => ({ path: `.agents/skills/s/${i}.md`, sha256: sha, bytes: 1 }));
+  let open = 0;
+  let most = 0;
+  let asked = 0;
+  const fetchFile = async () => {
+    asked++;
+    most = Math.max(most, ++open);
+    await new Promise((r) => setTimeout(r, 1));
+    open--;
+    if (asked > 40) throw new Error("the box is gone");
+    return Buffer.from("x");
+  };
+  await assert.rejects(installPack({ files, home, fetchFile }), /the box is gone/);
+  assert.equal(most, 8);
+  assert.ok(asked < 60, `${asked} files were asked for`);
+});

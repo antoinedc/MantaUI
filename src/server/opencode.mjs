@@ -2008,7 +2008,7 @@ const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*"
  *                   (excluded from register statistics; no operation_outcome row)
  *   attempts        §4 recorder injection (default: the real endpoint-attempts store)
  *
- * @param {{ directory: string, instruction: string, agent?: string, model?: any, title?: string, pollIntervalMs?: number, maxAttempts?: number, onCreated?: (sid: string) => any, trackCreation?: () => any, operation?: string, probe?: boolean, attempts?: any, denyTools?: boolean }} a
+ * @param {{ directory: string, instruction: string, agent?: string, model?: any, title?: string, pollIntervalMs?: number, maxAttempts?: number, onCreated?: (sid: string) => any, trackCreation?: () => any, operation?: string, probe?: boolean, attempts?: any, denyTools?: boolean, permissions?: any[] }} a
  * @returns {Promise<any>} `{ text, sid, ok, code, … }` — the result the caller reads
  */
 export async function runSynchronousSession({
@@ -2025,6 +2025,7 @@ export async function runSynchronousSession({
   probe = false,
   attempts = endpointAttempts,
   denyTools = false,
+  permissions,
 }) {
   const absDir = expandTilde(directory);
 
@@ -2087,7 +2088,7 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
+    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
       signal: AbortSignal.timeout(10_000),
       onHttpError: () => {
         createRefused = true;
@@ -3781,12 +3782,13 @@ function logAndReturn(result) {
 // the next, immediate `sweep()` at startup, `setInterval` with `unref()` so
 // the timer never holds the event loop open.
 //
-// Default interval: 10 min. Default lead time (inside `shouldRefreshAhead`):
-// 30 min. With Claude tokens living ~8h, those defaults give us >= 1
-// refresh-ahead per token window while limiting the cost of an unexpected
-// loopback FS read to ~144/day. Not configurable per the issue spec.
+// Every minute, because the `claude` CLI only renews a token in its last 5
+// minutes (the lead time inside `shouldRefreshAhead`): a slower sweep left a
+// login expired for minutes, and a task on a machine, which can't renew it
+// itself, failed. What is already expired, and Codex, is tried every 10 min.
 
-const CREDENTIAL_REFRESH_MS = 10 * 60 * 1000;
+const CREDENTIAL_REFRESH_MS = 60 * 1000;
+const EXPIRED_RETRY_MS = 10 * 60 * 1000;
 
 export function createCredentialRefreshSweep({
   readCreds = readCredsSnapshot,
@@ -3817,13 +3819,20 @@ export function createCredentialRefreshSweep({
   liveRefreshWorthIt = (creds) => liveRefreshWorthTrying({ creds }),
 } = {}) {
   let inFlight = false;
+  const tried = new Map(); // login → its last try
+  const mayTry = (key, waits) => {
+    if (waits && now() - (tried.get(key) ?? -Infinity) < EXPIRED_RETRY_MS) return false;
+    tried.set(key, now());
+    return true;
+  };
+  const isDue = (key, creds) => shouldRefresh(creds, now()) && mayTry(key, !(creds?.expiresAt > now()));
 
   async function sweep() {
     if (inFlight) return;
     inFlight = true;
     try {
       const creds = readCreds();
-      if (liveRefreshWorthIt(creds) && shouldRefresh(creds, now())) {
+      if (liveRefreshWorthIt(creds) && isDue("live", creds)) {
         try {
           await refresh();
         } catch {
@@ -3838,11 +3847,12 @@ export function createCredentialRefreshSweep({
       }
       for (const target of targets) {
         try {
-          if (shouldRefresh(readSeatCreds(target.dir), now())) await refreshSeat(target);
+          if (isDue(target.dir, readSeatCreds(target.dir))) await refreshSeat(target);
         } catch {
           // one seat failing must not stop the next
         }
       }
+      if (!mayTry("codex", true)) return;
       if (refreshLiveCodex) {
         try {
           await refreshLiveCodex();

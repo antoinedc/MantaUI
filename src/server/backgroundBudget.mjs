@@ -612,7 +612,7 @@ export function createBackgroundBudget({
     };
   }
 
-  async function decide({ workType, model, quiet = false }) {
+  async function decide({ workType, model, quiet = false, evenWhenBusy = false }) {
     const cls = WORK_CLASS[workType];
     if (!cls) {
       const d = unavailable();
@@ -626,17 +626,20 @@ export function createBackgroundBudget({
     const bm = billingFor(m, await snapshots());
     const r = bm.mode === "payg"
       ? paygDecision({ cfg, cls, fallback: bm.fallback, ts })
-      : await planDecision({ snapshot: bm.snapshot, windows: bm.windows, cls, level: cfg.level, runWhenBusy: cfg.runWhenBusy, ts });
+      : await planDecision({ snapshot: bm.snapshot, windows: bm.windows, cls, level: cfg.level, runWhenBusy: cfg.runWhenBusy || evenWhenBusy, ts });
     if (!r.d.ok && !quiet) noteRefusal(workType, cls, r.d, { cap: r.cap, ceiling: r.ceiling });
     return { ...r, cls };
   }
 
   const unavailable = () => ({ ok: false, mode: "payg", fallback: true, reason: "unavailable", resumesAt: null });
 
-  /** May this work start now? Never throws. `quiet`: a page asking, not work starting: a refusal is not written to the evidence log. */
-  async function check({ workType, model, quiet = false } = {}) {
+  /**
+   * May this work start now? Never throws. `quiet`: a page asking, not work starting: a refusal is not written to the evidence log.
+   * `evenWhenBusy`: skip the plan-busy rules (window-busy, projected-high) for this call, as the `runWhenBusy` setting does for all.
+   */
+  async function check({ workType, model, quiet = false, evenWhenBusy = false } = {}) {
     try {
-      return (await decide({ workType, model, quiet })).d;
+      return (await decide({ workType, model, quiet, evenWhenBusy })).d;
     } catch (e) {
       warn("check failed, refusing:", e?.message ?? e);
       const d = unavailable();

@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCoordinatorCore, createJournal, createWorkerCore, decode, encode, memFs, memStore } from "../shared/workerProtocol/index.mjs";
 import { createRunner } from "./runner.mjs";
+import { createGit } from "./git.mjs";
 
 const g = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 
@@ -45,11 +46,12 @@ export function makeGit(root, repos) {
         git.failures--;
         throw new Error("upload failed");
       }
-      g(path, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
-      const headSha = g(path, "rev-parse", "HEAD");
+      g(path, "push", "-q", "origin", `${branch}:refs/heads/${branch}`);
+      const headSha = g(path, "rev-parse", `refs/heads/${branch}`);
       git.deliveries.push(headSha);
-      return { headSha, commits: Number(g(path, "rev-list", "--count", `${baseSha}..HEAD`)), delivered: true };
+      return { headSha, commits: Number(g(path, "rev-list", "--count", `${baseSha}..refs/heads/${branch}`)), delivered: true };
     },
+    stranded: (args) => createGit({ repo: args.path }).stranded(args), // the real one
     head: (branch) => g(repos.origin, "rev-parse", `refs/heads/${branch}`),
   };
   return git;
@@ -92,6 +94,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
   let daemon = null;
   let conn = null; // the coordinator's handle on the daemon's present connection
   let generation = 0;
+  let silent = false; // the link says nothing either way, and neither side has noticed
   const hooks = { onStep: null };
 
   let down = Promise.resolve();
@@ -106,6 +109,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     transmit: (_w, frame) => {
       const d = daemon;
       const text = encode(frame);
+      if (silent) return;
       down = down.then(() => d === daemon && !d.dead && d.core.onFrame(decode(text, { requireAck: true }).frame)).catch((e) => log(`down: ${e.message}`));
     },
     // as a real link does: the coordinator drops a worker it hasn't heard from (the moved clock makes that happen), and it dials again
@@ -154,7 +158,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
       ...own,
       identity: { protocol: 1, build: "1.4.0", workerId: "w1", kind: "local", credMode: "local", os: "linux", arch: "x64", opencode: engine.info },
       transmit: (frame) => {
-        if (d !== daemon || d.dead) return;
+        if (d !== daemon || d.dead || silent) return;
         const text = encode(frame);
         up = up.then(() => d === daemon && C.onFrame(conn, decode(text).frame)).catch((e) => log(`up: ${e.message}`));
       },
@@ -193,6 +197,13 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     conn = C.connected("w1");
     up = up.then(() => d === daemon && C.onFrame(conn, decode(encode(d.core.hello())).frame));
     return up;
+  }
+
+  /** Notices the dead link and dials again, as `link.mjs` does. */
+  function redial() {
+    daemon.core.offline();
+    C.disconnected(conn);
+    return connect(daemon);
   }
 
   function killDaemon() {
@@ -245,6 +256,8 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     daemon: () => daemon,
     startDaemon,
     killDaemon,
+    silence: (on) => (silent = on),
+    redial,
     submit,
     until,
     result: (jobId, ms) => until(() => results.get(jobId), ms, `the result of ${jobId}`),

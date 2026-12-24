@@ -3,10 +3,10 @@
 // git_publish / git_fetch (V2 only; no V1 twin) — an agent publishes and fetches THROUGH MANTA instead of with `git push` / `git fetch`
 // (agent-isolation spec 2026-12-17, US-7, FR-015, FR-016). Thin registrars over POST /api/agent/publish and /api/agent/fetch: the box does
 // the git with the owner's credentials, from its own copy of the repository, under fixed branch rules. The calling session is the live
-// call's own (messageID + callID), which the box verifies against the transcript; the model never names a session or a branch.
+// call's own (messageID + callID), which the box verifies against the transcript; the model never names a session, or a branch to publish.
 
 import { call } from "../lib/server.ts";
-import { bool, input, noInput, oneOf, posInt, str } from "../lib/schema.ts";
+import { bool, input, oneOf, posInt, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
 /** A refusal comes back as 200 `{ ok: false, error, message }`: the message says what to do next, so it is what the model reads. */
@@ -58,7 +58,9 @@ export const tools: ToolDef[] = [
       "only commits are published. The branch is the one this folder has checked out (you can't name another). Rules: never the default",
       "branch; only a branch that doesn't exist on the remote yet or that you published with this tool before; fast-forward only (never a",
       "force push, a tag or a deletion). When the work moved on the remote, `git_fetch`, rebase, then publish again. A job that may not open",
-      "pull requests gets its branch pushed and is told so. Merging is not done here (git_merge, in a chat Manta leads).",
+      "pull requests gets its branch pushed and is told so. A branch that changes CI configuration (.github/, .gitlab-ci.yml, .circleci/ and",
+      "the like) is refused: CI runs a pushed branch's own configuration with the repository's secrets, so report the CI change you need to",
+      "the user, who pushes it themselves. Merging is not done here (git_merge, in a chat Manta leads).",
     ].join(" "),
     input: input(
       {
@@ -86,19 +88,23 @@ export const tools: ToolDef[] = [
       "Fetch the remote through Manta: Manta fetches it with the owner's credentials into its own copy of this project's repository and",
       "returns that copy's path. Use this instead of `git fetch` against the remote. Then bring it into your repository from that path, which",
       "needs no credentials: git fetch <path> '+refs/heads/*:refs/remotes/origin/*', and rebase on refs/remotes/origin/<default branch>.",
+      "To get another task's branch of this project, even one never pushed, name it in `branch`: it is then refs/remotes/origin/<branch>",
+      "(or, when your repository already has it locally, that local branch).",
     ].join(" "),
-    input: noInput(),
-    async execute(_args, context) {
+    input: input({ branch: str("A branch of this project to get too, for example another task's.") }, ["branch"]),
+    async execute(args, context) {
       const r = await call("POST", "/api/agent/fetch", {
         sessionID: context.sessionID,
         messageID: context.messageID,
         callID: context.callID,
+        branch: args.branch,
       });
       if (r?.ok !== true) throw failure(r, "fetch");
       const updated: string[] = Array.isArray(r.updated) ? r.updated : [];
       return [
         updated.length ? `Manta fetched the remote. Updated in its copy: ${updated.join(", ")}.` : "Manta fetched the remote. Nothing new.",
         `Bring it into this repository with: git fetch ${r.copyPath} '+refs/heads/*:refs/remotes/origin/*'`,
+        ...(r.note ? [r.note] : []),
       ].join("\n");
     },
   },

@@ -3,7 +3,8 @@
 //
 //   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha }
 //   deliver({ jobId, attempt, path, branch, baseSha }) → { headSha, commits, delivered }     delivered:false = the upload failed
-//   fetchCopy({ jobId, attempt }) → { ok: true, copyPath, updated }                          what `git_fetch` gives the agent: `HTTP.latest`
+//   stranded({ path, branch, baseSha }) → string[]                                          commits that are on no branch `deliver` sends
+//   fetchCopy({ jobId, attempt, branch? }) → { ok: true, copyPath, updated, note? }          what `git_fetch` gives the agent: `HTTP.latest`
 //
 // A branch that was rewritten is reported (an error with code "rewritten"), never forced.
 import { execFile } from "node:child_process";
@@ -14,7 +15,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { HEAD_HEADER, HTTP, parseRefs, REFS_HEADER } from "../shared/workerProtocol/index.mjs";
+import { BRANCH_DIFFERS_HEADER, HEAD_HEADER, HTTP, parseRefs, REFS_HEADER } from "../shared/workerProtocol/index.mjs";
 
 const run = promisify(execFile);
 /** The address every remote of the machine's clone is given: it resolves to nothing. */
@@ -66,11 +67,15 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   }
 
   /** Ask the coordinator for the commits we lack and add them to `dir`. → the response, for its headers. */
-  function download(dir, route, ids, have, signal) {
+  function download(dir, route, ids, have, signal, branch) {
     return scratch("base", async (file) => {
-      const query = have.length ? `?have=${[...new Set(have)].slice(0, HAVE_LIMIT).join(",")}` : "";
-      const res = await api(`${runPath(route, ids)}${query}`, { signal });
+      const query = [];
+      if (have.length) query.push(`have=${[...new Set(have)].slice(0, HAVE_LIMIT).join(",")}`);
+      if (branch !== undefined) query.push(`branch=${encodeURIComponent(branch)}`);
+      const res = await api(`${runPath(route, ids)}${query.length ? `?${query.join("&")}` : ""}`, { signal });
       if (res.status !== 204) {
+        // a refusal of the asked branch is said in the server's words
+        if (branch !== undefined && (res.status === 400 || res.status === 404)) throw failure("download", (await res.json()).error);
         if (!res.ok) throw failure("download", `the code could not be fetched (HTTP ${res.status})`);
         await pipeline(Readable.fromWeb(res.body), createWriteStream(file, { mode: 0o600 }), { signal });
         if ((await stat(file)).size) await git(dir, ["bundle", "unbundle", file], { signal });
@@ -85,6 +90,9 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       await git(repo, ["config", "--unset-all", `remote.${name}.pushurl`]).catch((e) => (e.code === 5 ? null : Promise.reject(e)));
     }
   }
+
+  const lines = async (dir, args) => (await git(dir, args)).split("\n").filter(Boolean);
+  const detached = async (dir) => !(await git(dir, ["branch", "--show-current"]));
 
   async function checkout({ jobId, attempt, workdir, signal }) {
     const { source, branch, baseSha } = workdir;
@@ -106,6 +114,9 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
       if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
     }
     const tip = await revParse(repo, `refs/heads/${branch}`);
+    // switching away from a detached HEAD an earlier round left would drop its commits out of sight: they get a branch
+    const loose = tip && (await detached(repo)) ? await revParse(repo, "HEAD") : null;
+    if (loose) await git(repo, ["branch", "-f", `manta-left-${loose.slice(0, 10)}`, loose]);
     if (!tip) await git(repo, ["checkout", "-q", "-b", branch, baseSha], { signal });
     else if (await isAncestor(repo, baseSha, tip)) await git(repo, ["checkout", "-q", branch], { signal }); // done before: keep what was made since
     else if (await isAncestor(repo, tip, baseSha)) {
@@ -116,7 +127,10 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
   }
 
   async function deliver({ jobId, attempt, path, branch, baseSha }) {
-    const headSha = await git(path, ["rev-parse", "HEAD"]);
+    // the task's own branch, whatever the agent has checked out
+    const own = `refs/heads/${branch}`;
+    const headSha = await revParse(path, own);
+    if (!headSha) throw failure("no_branch", `the task's branch ${branch} no longer exists; nothing was sent`);
     const mark = `refs/manta/delivered/${createHash("sha256").update(jobId).digest("hex").slice(0, 16)}-${attempt}`;
     const sent = await revParse(path, mark);
     if (!(await isAncestor(path, baseSha, headSha)) || (sent && !(await isAncestor(path, sent, headSha)))) {
@@ -127,7 +141,7 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     const done = { headSha, commits, delivered: true };
     if (headSha === (sent ?? baseSha)) return done;
     return scratch("work", async (file) => {
-      await git(path, ["bundle", "create", file, `${baseSha}..HEAD`]);
+      await git(path, ["bundle", "create", file, `${baseSha}..${own}`]);
       let res;
       try {
         res = await api(runPath(HTTP.work, { jobId, attempt }), {
@@ -150,27 +164,49 @@ export function createGit({ repo, api, tmp, log = () => {} }) {
     });
   }
 
-  async function fetchCopy({ jobId, attempt }) {
+  /** Per other local branch (and a detached HEAD): how many of its commits are in neither the task's branch nor anything fetched. */
+  async function stranded({ path, branch, baseSha }) {
+    const own = `refs/heads/${branch}`;
+    const fetched = existsSync(copy) ? await lines(copy, ["for-each-ref", "--format=%(objectname)", "refs/heads"]) : [];
+    const have = [baseSha];
+    for (const rev of [own, ...fetched]) {
+      const sha = await revParse(path, rev); // null: the branch is gone, or the agent never took that commit in
+      if (sha) have.push(sha);
+    }
+    const places = (await lines(path, ["for-each-ref", "--format=%(refname)", "refs/heads"])).filter((ref) => ref !== own).map((ref) => [ref, `branch ${ref.slice("refs/heads/".length)}`, []]);
+    if (await detached(path)) places.push(["HEAD", "a detached HEAD", ["--branches"]]);
+    const found = [];
+    for (const [rev, name, also] of places) {
+      const n = Number(await git(path, ["rev-list", "--count", rev, "--not", ...have, "--remotes", ...also]));
+      if (n) found.push(`${n} commit${n === 1 ? "" : "s"} on ${name}`);
+    }
+    return found;
+  }
+
+  async function fetchCopy({ jobId, attempt, branch }) {
     if (!existsSync(join(copy, "HEAD"))) await git(dirname(repo), ["init", "-q", "--bare", copy]);
     await mkdir(join(copy, "objects", "info"), { recursive: true });
     await writeFile(join(copy, "objects", "info", "alternates"), `${join(repo, ".git", "objects")}\n`);
     const heads = async () => Object.fromEntries((await git(copy, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"])).split("\n").filter(Boolean).map((l) => l.split(" ")));
     const before = await heads();
-    const res = await download(copy, HTTP.latest, { jobId, attempt }, [...(await tips(repo)), ...(await tips(copy))]);
+    const res = await download(copy, HTTP.latest, { jobId, attempt }, [...(await tips(repo)), ...(await tips(copy))], undefined, branch);
     // the branches move by what the server says, never by the bundle: main may have moved to a commit already here
     const refs = parseRefs(res.headers.get(REFS_HEADER));
     if (!refs) throw failure("download", "the server did not say where its branches are (no usable positions)");
+    if (branch !== undefined && !refs.some((r) => r.ref === `refs/heads/${branch}`)) throw failure("download", `the server did not send branch ${branch}`);
     for (const { sha, ref } of refs) {
       if (!(await revParse(copy, sha))) throw failure("download", `the commit of ${ref} did not arrive`);
     }
     for (const { sha, ref } of refs) await git(copy, ["update-ref", ref, sha]);
     const after = await heads();
-    return { ok: true, copyPath: copy, updated: Object.keys(after).filter((r) => before[r] !== after[r]).sort() };
+    const note = res.headers.get(BRANCH_DIFFERS_HEADER) ? { note: `${branch} differs between Manta's box and the forge: this is the box's.` } : {};
+    return { ok: true, copyPath: copy, updated: Object.keys(after).filter((r) => before[r] !== after[r]).sort(), ...note };
   }
 
   return {
     checkout: (args) => serial(() => checkout(args)),
     deliver: (args) => serial(() => deliver(args)),
+    stranded: (args) => serial(() => stranded(args)),
     fetchCopy: (args) => serial(() => fetchCopy(args)),
   };
 }

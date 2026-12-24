@@ -21,6 +21,8 @@ import {
   FALLBACK_RATES,
 } from "./backgroundBudget.mjs";
 
+import { createKnowledgeRunner } from "./knowledge/integration.mjs";
+import { createCheckAsk } from "./work/recovery/outsideCheck.mjs";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const T0 = new Date(2026, 10, 17, 12, 0, 0).getTime();
@@ -977,6 +979,24 @@ test("runWhenBusy skips exactly the plan-busy rules (short window-busy, weekly p
   assert.equal((await off([claude([week({ pct: 50 })])])).reason, "projected-high");
   assert.equal((await off([claude([week({ pct: 92, resetsAt: T0 + 12 * HOUR })])])).reason, "projected-high");
   assert.equal((await off([claude([week({ pct: 75, resetsAt: T0 + 6.5 * DAY })])])).reason, "window-busy");
+});
+
+test("the check for what already went out is not held back by the two plan-busy rules; off still holds it", async () => {
+  // through the real runner, standing in only for the model call: what the preflight says is what the check gets
+  const run = async (o) => {
+    const r = rig(o);
+    const runner = createKnowledgeRunner({
+      backgroundBudget: r.b,
+      runEphemeral: async ({ deps }) => {
+        const gate = await deps.preflight({ model: OPUS });
+        return gate.ok ? { ok: true, text: "answer" } : { ok: false, code: "budget" };
+      },
+    });
+    return createCheckAsk(runner)({ instruction: "probe", directory: null, permissions: [] });
+  };
+  assert.equal(await run({ snaps: [claude([week(), five({ pct: 74 })])] }), "answer", "short window busy");
+  assert.equal(await run({ snaps: [claude([week({ pct: 50 })])] }), "answer", "weekly projection");
+  await assert.rejects(run({ bw: { level: "off" } }), /didn't run: budget/);
 });
 
 test("runWhenBusy still enforces off, exhausted, level caps (incl. the batch ceiling) and the pay-per-token cap", async () => {

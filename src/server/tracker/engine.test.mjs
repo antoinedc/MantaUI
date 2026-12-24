@@ -11,6 +11,7 @@ import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, HOUR, SORT_DEBOUNCE_MS, UNSO
 const LONG = 60 * 60_000;
 import { parseSetup } from "./setup.mjs";
 import { effectivePolicy } from "../autonomy.mjs";
+import { createRepeatGate } from "../work/recovery/repeatGate.mjs";
 
 const T0 = 1_800_000_000_000;
 const P = "proj-1";
@@ -4729,4 +4730,107 @@ test("C2: an Auto recommendation doesn't open the other choice on a tracker hold
   assert.deepEqual(posts, []);
   assert.equal((await w.engine.answerWait(answerOf(w, id, { choice: "Fix it first", via: "voice" }))).ok, true);
   assert.equal(posts.length, 1);
+});
+
+// ---- nothing that may have gone out is repeated (failed-tasks design, brief 3): the gate in front of the retry ----
+
+/** A build task that ran out of time, its retry delay over; `w.may` is what the gate answers. */
+async function failedOnce(t, extra = {}) {
+  const gate = { asked: [], may: "checking" };
+  const { w, id } = await itemBuilding(t, { mayRepeat: async (a) => (gate.asked.push(a), gate.may), ...extra });
+  const spec = w.launches[0];
+  const job = { id: spec.ids.jobId, status: "failed", endReason: "time-limit", tracker: spec.tracker };
+  w.jobs.set(job.id, job);
+  assert.equal(gate.asked.length, 0, "a first launch repeats nothing");
+  await w.engine.jobEnded(job);
+  w.now += 2 * HOUR; // past the retry delay
+  return { w, id, gate, job };
+}
+
+test("a retry waits for the gate: not launched while it checks, launched on yes", async (t) => {
+  const { w, gate, job } = await failedOnce(t);
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1);
+  assert.deepEqual(gate.asked, [{ jobId: job.id, how: "retry", ran: { sessionId: null, started: false } }]);
+  gate.may = "yes";
+  w.now += 60_001;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+});
+
+for (const [may, why] of [["ask", "part of it may already have gone out"], ["done", "already went out"]]) {
+  test(`a retry the gate answers "${may}" is never launched; the lead has the item`, async (t) => {
+    const { w, id, gate } = await failedOnce(t);
+    gate.may = may;
+    await w.engine.dispatchDue();
+    w.now += DAY;
+    await w.engine.sweep();
+    assert.equal(w.launches.length, 1);
+    assert.match(sql(w, "SELECT held FROM item WHERE id=?", id).held, new RegExp(why));
+  });
+}
+
+/** The failed run as the work records it (the binder writes these on a box): what "Run again" reads. */
+const recordFailedRun = (w, itemId, jobId) => w.store.trackerHandle().run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,?,?,?,?,?,?)", jobId, itemId, P, "task", "filed", "Build", "failed", w.now, w.now);
+
+test("the user's own Run again starts without asking the gate", async (t) => {
+  const { w, id, gate, job } = await failedOnce(t, { isInfrastructureEnd: () => false });
+  gate.may = "ask";
+  recordFailedRun(w, id, job.id);
+  w.engine.rerun(you, { item: id });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+  assert.deepEqual(gate.asked, []);
+});
+
+test("an automatic retry after the user's Run again asks the gate", async (t) => {
+  const { w, id, gate } = await failedOnce(t, { isInfrastructureEnd: (job) => job.endReason === "time-limit" });
+  gate.may = "yes"; // the first retry
+  await w.engine.dispatchDue();
+  w.launches.length = 1; // keep counting from the run that fails for good
+  const second = { id: [...w.jobs.keys()].at(-1), status: "failed", tracker: w.jobs.get([...w.jobs.keys()].at(-1)).tracker };
+  w.jobs.set(second.id, second);
+  await w.engine.jobEnded(second);
+  recordFailedRun(w, id, second.id);
+  w.engine.rerun(you, { item: id });
+  w.now += HOUR; // past the spacing between launches
+  await w.engine.dispatchDue();
+  const clicked = w.launches.at(-1);
+  const third = { id: clicked.ids.jobId, status: "failed", endReason: "time-limit", tracker: clicked.tracker };
+  w.jobs.set(third.id, third);
+  await w.engine.jobEnded(third);
+  w.now += 2 * HOUR;
+  gate.asked.length = 0;
+  gate.may = "ask";
+  await w.engine.dispatchDue();
+  assert.deepEqual(gate.asked.map((a) => a.jobId), [third.id]);
+  assert.equal(w.launches.length, 2);
+});
+
+test("a plan-limited task with no calls still starts after its record was cleaned up", async (t) => {
+  const resetsAt = T0 + 3 * HOUR;
+  const limit = { limited: true, provider: "codex", label: "Codex", resetsAt, source: "refusal" };
+  const read = [];
+  let w;
+  // the real gate, over a job store that no longer holds the failed run
+  const gate = createRepeatGate({
+    loadJobs: async () => [],
+    readHistory: async (sid) => (read.push(sid), [{ type: "assistant", content: [] }]),
+    folderExists: () => false,
+    check: async () => assert.fail("nothing to check"),
+    log: { log() {}, warn() {} },
+  });
+  const made = await itemBuilding(t, { mayRepeat: gate.mayRepeat, isInfrastructureEnd: () => true, limitOfJob: () => limit, limitForHandler: async () => (w && w.now < resetsAt ? limit : null) });
+  w = made.w;
+  const id = made.id;
+  const spec = w.launches[0];
+  const job = { id: spec.ids.jobId, status: "failed", error: "usage limit", childSessionID: "ses_child", submittedAt: T0, tracker: spec.tracker };
+  w.jobs.set(job.id, job);
+  await w.engine.jobEnded(job);
+  w.jobs.delete(job.id);
+  w.now = resetsAt + HOUR;
+  await w.engine.dispatchDue();
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+  assert.deepEqual(read, ["ses_child"]);
 });

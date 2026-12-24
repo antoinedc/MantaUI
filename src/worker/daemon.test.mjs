@@ -57,7 +57,7 @@ async function world(t) {
         const made = [];
         const worker = startWorker({ dir, home, ...(env ? { env: { ...process.env, ...env } } : {}), loopbackPort: 0, pollMs: 100, log: (l) => logs.push(l), createEngine: (o) => (made.push(o), create(o)), createRunner: fakeRunner(opts) });
         running.push(() => worker.stop());
-        return Object.assign(worker, { loopback: () => made[0]?.env.MANTA_SERVER_URL });
+        return Object.assign(worker, { loopback: () => made[0]?.env.MANTA_SERVER_URL, engineEnv: () => made[0].env });
       },
     };
     return m;
@@ -288,6 +288,9 @@ test("git_fetch is answered on the machine with a local copy", async (t) => {
       answer = await res.json();
       git(path, "fetch", "-q", answer.copyPath, "+refs/heads/*:refs/remotes/origin/*");
       assert.equal(git(path, "rev-parse", "origin/main"), moved);
+      git(remote.dir, "branch", "task/other", moved);
+      const named = await fetch(`${worker.loopback()}/api/agent/fetch`, { method: "POST", body: JSON.stringify({ sessionID: action.params.session.id, branch: "task/other" }) });
+      assert.ok((await named.json()).updated.includes("refs/heads/task/other"));
     },
   });
   writeEnroll(m.dir, server);
@@ -380,7 +383,7 @@ test("the clone is MANTA_WORKER_CLONE; the runner can fetch an attachment and se
   const clone = join(root, "project");
   const attached = server.addPack("unused", "a picture");
   let got;
-  m.start({
+  const worker = m.start({
     env: { MANTA_WORKER_CLONE: clone },
     script: async ({ path, action, fetchAttachment, sendLog }) => {
       const run = { jobId: action.jobId, attempt: action.attempt };
@@ -394,6 +397,7 @@ test("the clone is MANTA_WORKER_CLONE; the runner can fetch an attachment and se
   server.submit();
   await result();
   assert.deepEqual(got, { path: clone, attachment: "a picture" });
+  assert.deepEqual(Object.keys(worker.engineEnv()).filter((k) => k.startsWith("MANTA_WORKER_")), [], "the task doesn't see the daemon's own settings");
   assert.equal(existsSync(m.repo), false);
   assert.equal(gunzipSync(server.logs[0].body).toString(), "the engine said\n");
 });

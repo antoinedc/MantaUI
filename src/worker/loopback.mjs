@@ -63,7 +63,7 @@ export function createLoopback({ core, conversationOf, rootConversation, flush, 
     if (!convId) return [409, { error: "no conversation on this worker matches this session" }];
     if (req.method === "POST" && url.pathname === "/api/agent/fetch") {
       try {
-        return [200, await fetchCopy(convId)];
+        return [200, await fetchCopy(convId, payload?.branch)];
       } catch (e) {
         log("warn", `git_fetch failed: ${e?.message}`);
         return [200, { ok: false, error: "fetch_failed", message: `The fetch failed: ${e?.message}` }];

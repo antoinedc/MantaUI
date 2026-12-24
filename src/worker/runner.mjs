@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { TOOL_SILENCE_MS, TOOL_TIMEOUT_GRACE_MS } from "../server/jobLiveness.mjs";
 import { decideEnd, stoppedLine, WAIT_MS } from "../shared/jobEnd.mjs";
 import { COULDNT_CHECK_COMMANDS, firstLine, redactCommandSecrets } from "../shared/jobEndFacts.mjs";
+import { UNREACHABLE_GRACE_MS } from "../shared/workerProtocol/constants.mjs";
 import { BadInput } from "../shared/workerProtocol/frames.mjs";
 import { chunkPart, splitRecord } from "../shared/workerProtocol/records.mjs";
 import { jobKey } from "../shared/workerProtocol/workerJobReducer.mjs";
@@ -365,7 +366,8 @@ export function createRunner({
   /** After a finished tool step: what the agent committed leaves the machine now, so losing it costs at most uncommitted edits. */
   async function checkpoint(t) {
     if (!t.path || !t.params.workdir.branch) return;
-    const head = await gitOut(t.path, "rev-parse", "HEAD");
+    // empty when the branch is gone: `deliver` says so
+    const head = await gitOut(t.path, "for-each-ref", "--format=%(objectname)", `refs/heads/${t.params.workdir.branch}`);
     if (head === t.baseSha || head === t.deliveredHead) return;
     const r = await deliver(t);
     if (r.delivered) {
@@ -374,11 +376,32 @@ export function createRunner({
     } else log(`task ${t.key}: the commits up to ${head} were not delivered; tried again at the next step`);
   }
 
+  /**
+   * → the link's connection once the server is heard on it; null when the step is called off, or at `until`.
+   */
+  async function linkBack(signal, until) {
+    const givenUp = new AbortController();
+    const check = () => now() >= until && givenUp.abort();
+    const timer = setInterval(check, tickMs);
+    timer.unref?.();
+    try {
+      return await core.answered(AbortSignal.any([givenUp.signal, ...(signal ? [signal] : [])]));
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  /**
+   * The task's last commits leave the machine. An attempt made while the link was down, or cut during it, doesn't count: it is made
+   * again once the server is heard. That wait ends when the coordinator stops waiting for this machine (the task's time limit and
+   * its grace for an unreachable one).
+   */
   async function finalDelivery(t, signal) {
     const none = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
     if (!t.path || !t.params.workdir.branch) return none;
     const branch = t.params.workdir.branch;
-    for (let attempt = 1; attempt <= 3 && !signal?.aborted; attempt++) {
+    for (let attempt = 1; attempt <= 3 && !signal?.aborted; ) {
+      const on = core.connection();
       try {
         const r = await orAbort(deliver(t), signal);
         if (r.delivered) return { branch, baseSha: t.baseSha, headSha: r.headSha, delivered: true, commits: r.commits };
@@ -386,26 +409,32 @@ export function createRunner({
       } catch (e) {
         log(`task ${t.key}: delivery ${attempt}/3 failed: ${clean(e)}`);
       }
-      if (attempt < 3) await sleep(1000 * attempt, signal);
+      const still = await linkBack(signal, ceilingAt(t) + UNREACHABLE_GRACE_MS);
+      if (still === null) break;
+      if (still !== on) log(`task ${t.key}: the link was down during that attempt, which doesn't count`);
+      else if (attempt++ < 3) await sleep(1000 * (attempt - 1), signal);
     }
     let headSha = null;
     let commits = 0;
     try {
-      headSha = await gitOut(t.path, "rev-parse", "HEAD");
-      commits = Number(await gitOut(t.path, "rev-list", "--count", `${t.baseSha}..HEAD`));
+      headSha = await gitOut(t.path, "rev-parse", `refs/heads/${branch}`);
+      commits = Number(await gitOut(t.path, "rev-list", "--count", `${t.baseSha}..${headSha}`));
     } catch (e) {
       log(`task ${t.key}: the folder can't be read: ${clean(e)}`);
     }
     return { branch, baseSha: t.baseSha, headSha, delivered: false, commits };
   }
 
-  /** Files that are in no commit (never committed, stashed or cleaned here). null: nobody could look. */
+  /**
+   * What would be lost with the machine: commits on no branch that is delivered, and files in no commit (never committed, stashed
+   * or cleaned here). null: nobody could look.
+   */
   async function uncommittedOf(t) {
     if (!t.path) return { count: 0, paths: [] };
     try {
       const { stdout } = await run("git", ["-C", t.path, "status", "--porcelain", "-z", "--untracked-files=all"], { maxBuffer: 1 << 26 });
       const entries = stdout.split("\0").filter(Boolean);
-      const paths = [];
+      const paths = t.params.workdir.branch ? await git.stranded(deliveryOf(t)) : []; // first: only the first few are named
       for (let i = 0; i < entries.length; i++) {
         paths.push(entries[i].slice(3));
         if (/^[RC]|^.[RC]/.test(entries[i])) i++; // a rename or copy is followed by the name it came from

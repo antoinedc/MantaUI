@@ -44,6 +44,8 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
   let boot = 0; // how many times this profile's daemon started: see `nextRev`
   let rev = 0;
   let online = false;
+  let connection = 0; // how many connections were welcomed
+  const listening = new Set(); // who waits to hear from the server
   let dead = null; // the error that made the journal unusable: nothing is accepted after it
 
   // ---- the commit loop ----
@@ -254,6 +256,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
   function onFrame(f) {
     const b = f.body;
     return op((tx) => {
+      tx.after.push(() => online && [...listening].forEach((heard) => heard(connection)));
       if (f.ack > journal.ackedSeq()) {
         const upTo = Math.min(f.ack, journal.lastSeq());
         void journal.trim(upTo).then(() => waiting.length && op(admitWaiting), (e) => void op(() => { throw e; }));
@@ -275,6 +278,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
           // after this batch is on disk: everything still owed, in order; then live
           tx.after.unshift(() => {
             online = true;
+            connection += 1;
             for (const p of journal.pending()) transmit(p);
             pendingCalls();
             claim();
@@ -377,6 +381,26 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       online = false;
     },
     onFrame,
+    /** The number of the connection the link is on, or null while there is none. */
+    connection: () => (online ? connection : null),
+    /**
+     * → the number of the connection the server is next heard on: a ping goes now if the link is up (a dead one the link has yet to
+     * notice stays silent), else it is after the link is back. → null when `signal` aborts first.
+     */
+    answered(signal) {
+      return new Promise((resolve) => {
+        if (signal?.aborted) return resolve(null);
+        const done = (n) => {
+          listening.delete(done);
+          signal?.removeEventListener("abort", aborted);
+          resolve(n);
+        };
+        const aborted = () => done(null);
+        listening.add(done);
+        signal?.addEventListener("abort", aborted);
+        sendNow(draft("ping", { t: now() }));
+      });
+    },
     /** The daemon's answer about a task: prepared, launched, outcome, limit, aborted, boundary, opencodeLost, finished. */
     job: (key, name, args = {}) => op((tx) => {
       if (name === "outcome" && args.version !== undefined && args.version !== (versions.get(params.get(key)?.convId) ?? 0)) return false;
