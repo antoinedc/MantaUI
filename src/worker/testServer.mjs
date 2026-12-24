@@ -114,6 +114,8 @@ export async function startTestServer({ remote }) {
   const frames = [];
   const errors = [];
   let blockedUntil = 0;
+  let httpsBlockedUntil = 0;
+  let loseAnswerFor = 0; // ms of cut that follows the next accepted upload, whose answer is lost with it
   let workers = 0;
 
   const setTimer = (k, ms, fn) => {
@@ -133,6 +135,10 @@ export async function startTestServer({ remote }) {
     codes,
     /** (call) → may delay the answer, or give its own `{ status, body }`. */
     onTool: null,
+    /** Every time a result was handed on. */
+    deliveries: [],
+    /** HTTPS requests a cut destroyed. */
+    dropped: 0,
   };
   const C = createCoordinatorCore({
     store,
@@ -140,7 +146,7 @@ export async function startTestServer({ remote }) {
     close: (w, code, reason) => sockets.get(w)?.close(code, reason),
     host: {
       pick: () => store.liveRuns().filter((r) => r.run.status === "queued").map((r) => r.key),
-      onResult: async ({ key, ...r }) => void results.set(key, r),
+      onResult: async ({ key, ...r }) => void (results.set(key, r), server.deliveries.push(key)),
       callTool: async (call) => {
         toolCalls.push(call);
         return (await server.onTool?.(call)) ?? { status: 200, body: { ran: call.path, payload: call.payload ?? null } };
@@ -156,6 +162,7 @@ export async function startTestServer({ remote }) {
 
   const workerOf = (req) => credentials.get(/^Worker (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "");
   const http = createServer(async (req, res) => {
+    if (Date.now() < httpsBlockedUntil) return void (server.dropped++, req.socket.destroy());
     const reply = (status, body, type = "application/json", headers = {}) => {
       res.writeHead(status, { ...headers, ...(body === undefined ? {} : { "content-type": type }) });
       res.end(body);
@@ -181,6 +188,11 @@ export async function startTestServer({ remote }) {
       return reply(200, "{}");
     }
     const r = await served.api(req.url, { method: req.method, headers: req.headers, ...(req.method === "PUT" ? { body } : {}) });
+    if (loseAnswerFor && req.url.endsWith("/work.bundle")) {
+      server.cut(loseAnswerFor, { https: true });
+      loseAnswerFor = 0;
+      return void req.socket.destroy();
+    }
     reply(r.status, r.status === 204 ? undefined : Buffer.from(await r.arrayBuffer()), "application/octet-stream", Object.fromEntries(r.headers));
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, handleProtocols: () => SUBPROTOCOL });
@@ -241,10 +253,14 @@ export async function startTestServer({ remote }) {
       for (const w of store.workers()) if (w.link.status === "online") C.offer(key, w.id);
       return key;
     },
-    /** Cut every link and refuse new ones for `ms` (the HTTPS addresses beside it stay reachable). */
-    cut(ms) {
+    /** Cut every link and refuse new ones for `ms`. `https`: the addresses beside it are cut too, else they stay reachable. */
+    cut(ms, { https = false } = {}) {
       blockedUntil = Date.now() + ms;
+      if (https) httpsBlockedUntil = blockedUntil;
       for (const ws of sockets.values()) ws.terminate();
+    },
+    loseNextUploadAnswer(cutMs) {
+      loseAnswerFor = cutMs;
     },
     revoke(workerId = "w1") {
       for (const [c, w] of credentials) if (w === workerId) credentials.delete(c);

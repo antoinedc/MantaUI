@@ -837,6 +837,11 @@ promptDelivery.startStaleSweep();
 // definition, restarting opencode only while no session is running. Started BEFORE the
 // schedule poller so cron is evaluated in the stored zone from its very first tick.
 const opencodeService = createOpencodeService();
+// What the rest of this module needs read from disk is read HERE, before any boot work (recoveries, pollers) is started: a
+// top-level `await` further down lets that work run while the constants below it don't exist yet. Add none there.
+const boxAuth = await ensureAuth();
+const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
+const bootConfig = await local.configGet();
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -2250,7 +2255,6 @@ async function resolveForgeSinkTarget(childSessionID) {
 // existing self-hoster mid-upgrade who hasn't paired yet — it disables the gate
 // and prints a loud warning. New deployments should never set it.
 const authEnforced = process.env.MANTA_AUTH_DISABLED !== "1";
-const boxAuth = await ensureAuth();
 const authEngine = createAuthEngine({ auth: boxAuth, enforce: authEnforced });
 // Rate limiter for the unauthenticated /auth/* surface (the brute-force target).
 const authRateLimit = createRateLimiter({
@@ -2276,7 +2280,6 @@ if (!authEnforced) {
 // never drift apart on a given box. The renderer goes through the RPC channel
 // (in-process, no HTTP round-trip); curl + future non-renderer clients use the
 // REST route.
-const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
 // BET-428: the opencode version surfaced in the same `server:version` RPC
 // response + `/api/version` body. It is the PINNED version this release ships
 // (never a `opencode --version` shell-out — the binary is not on the service's
@@ -2846,7 +2849,7 @@ function optimizerSummaryCached() {
 // The repo the tuner tunes: the box's primary project directory (config's
 // first project), or "" -> no tuning. Single-primary on a single-user box; the
 // policy route reads this same repo table by directory.
-const tunerDirectory = ((await local.configGet())?.projects?.[0]?.defaultCwd ?? "").trim();
+const tunerDirectory = (bootConfig?.projects?.[0]?.defaultCwd ?? "").trim();
 
 const optimizerTuner = createTuner({
   directory: tunerDirectory,
@@ -2932,7 +2935,7 @@ oc.setOcFolderUseObserver((request) => {
   if (currentOcSourceLabel() !== UNLOAD_SOURCE) return locationUnloader.noteRequest(request);
 });
 startPoller(() => locationUnloader.pass(), { intervalMs: PASS_MS, label: UNLOAD_SOURCE, immediate: false, skip: backoffWhileOcQueued(UNLOAD_SOURCE) });
-const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());
+const cpuProfileDir = resolveProfileDir(process.env, bootConfig);
 const stopBlockProfiler = startBlockProfiler({ dir: cpuProfileDir }); // also the on-demand capture: POST /api/diagnostics/cpu-profile
 
 // Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
@@ -2985,7 +2988,7 @@ const agentTrials = createAgentTrials({
   root: statePath("agents"),
   home: homedir(),
   // test copies go to MANTA_TRIAL_DIR, else config `trialDir`, else the OS temp folder (read once, at start)
-  scratchRoot: trialScratchRoot({ env: process.env, config: await local.configGet() }),
+  scratchRoot: trialScratchRoot({ env: process.env, config: bootConfig }),
   agents: () => agentsEngine,
   oc,
   local: { gitAddWorktree: (a) => local.gitAddWorktree(a), gitRemoveWorktree: (a) => local.gitRemoveWorktree(a) },

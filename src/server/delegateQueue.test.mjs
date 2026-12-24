@@ -1267,11 +1267,13 @@ test("a tracked task accepted by a machine holding the last slot: the queued tas
 test("a full box: a tracked launch leaves an older task a machine can take as itself", async (t) => {
   let open = false;
   const { extra } = machines(() => open);
-  const { w, delivery, body, launch, repo } = await trackedWorld(t, { extra });
+  const { w, store, delivery, body, launch, repo } = await trackedWorld(t, { extra });
   const other = await startJob(untracked(repo), w.deps);
   open = true;
   const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
   await bothIntact(w, delivery, reply, other.job.id);
+  // the tracked task is queued behind the older one, and its start still runs git in the repository: cleanup waits for it
+  await until(() => store.resolvePending(reply.operationId).status === "started");
 });
 
 test("machines off: a slot just freed goes to the older queued task as itself, not as the tracked launch", async (t) => {

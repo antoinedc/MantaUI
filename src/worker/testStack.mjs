@@ -92,6 +92,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
   let daemon = null;
   let conn = null; // the coordinator's handle on the daemon's present connection
   let generation = 0;
+  let silent = false; // the link says nothing either way, and neither side has noticed
   const hooks = { onStep: null };
 
   let down = Promise.resolve();
@@ -106,6 +107,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     transmit: (_w, frame) => {
       const d = daemon;
       const text = encode(frame);
+      if (silent) return;
       down = down.then(() => d === daemon && !d.dead && d.core.onFrame(decode(text, { requireAck: true }).frame)).catch((e) => log(`down: ${e.message}`));
     },
     // as a real link does: the coordinator drops a worker it hasn't heard from (the moved clock makes that happen), and it dials again
@@ -154,7 +156,7 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
       ...own,
       identity: { protocol: 1, build: "1.4.0", workerId: "w1", kind: "local", credMode: "local", os: "linux", arch: "x64", opencode: engine.info },
       transmit: (frame) => {
-        if (d !== daemon || d.dead) return;
+        if (d !== daemon || d.dead || silent) return;
         const text = encode(frame);
         up = up.then(() => d === daemon && C.onFrame(conn, decode(text).frame)).catch((e) => log(`up: ${e.message}`));
       },
@@ -193,6 +195,13 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     conn = C.connected("w1");
     up = up.then(() => d === daemon && C.onFrame(conn, decode(encode(d.core.hello())).frame));
     return up;
+  }
+
+  /** Notices the dead link and dials again, as `link.mjs` does. */
+  function redial() {
+    daemon.core.offline();
+    C.disconnected(conn);
+    return connect(daemon);
   }
 
   function killDaemon() {
@@ -245,6 +254,8 @@ export function createStack({ engine, git, repos, root, subscribe = (fn) => engi
     daemon: () => daemon,
     startDaemon,
     killDaemon,
+    silence: (on) => (silent = on),
+    redial,
     submit,
     until,
     result: (jobId, ms) => until(() => results.get(jobId), ms, `the result of ${jobId}`),

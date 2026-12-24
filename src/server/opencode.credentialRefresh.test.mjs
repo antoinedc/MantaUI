@@ -70,6 +70,7 @@ test("createCredentialRefreshSweep: a thrown refresh never kills the sweep (sing
   // can't crash the polling loop. If a future change made refresh throw
   // synchronously, the sweep must still complete (next tick recovers).
   let calls = 0;
+  let now = 1_000_000;
   const sweep = createCredentialRefreshSweep({
     readCreds: () => ({ accessToken: "live-tok", expiresAt: 1, refreshTokenExpiresAt: 9_999_999_999_999 }),
     refresh: async () => {
@@ -77,11 +78,12 @@ test("createCredentialRefreshSweep: a thrown refresh never kills the sweep (sing
       throw new Error("simulated refresh failure");
     },
     shouldRefresh: () => true,
-    now: () => 1_000_000,
+    now: () => now,
   });
   await sweep.sweep();
   assert.equal(calls, 1);
   // Re-running must still complete without unhandled rejection.
+  now += 10 * 60_000;
   await sweep.sweep();
   assert.equal(calls, 2);
 });
@@ -127,4 +129,25 @@ test("backupClaudeCredentials: a non-existent source path is 'no existing file',
   });
   assert.equal(r.backedUp, false);
   assert.equal(r.reason, "no existing file");
+});
+
+test("createCredentialRefreshSweep: a login about to expire is tried every minute; one that has expired, and Codex, every 10 minutes", async () => {
+  let now = 1_000_000;
+  const tries = { live: 0, seat: 0, codex: 0 };
+  const count = (name) => async () => void tries[name]++;
+  const { sweep } = createCredentialRefreshSweep({
+    readCreds: () => ({ accessToken: "live-tok", expiresAt: 1_000_000 + 5 * 60_000 - 1 }),
+    refresh: count("live"),
+    liveRefreshWorthIt: () => true,
+    listSeatTargets: async () => [{ seatId: "seat-1", dir: "/seat-1" }],
+    readSeatCreds: () => ({ expiresAt: 1 }),
+    refreshSeat: count("seat"),
+    refreshLiveCodex: count("codex"),
+    now: () => now,
+  });
+  for (let minute = 0; minute < 5; minute++, now += 60_000) await sweep();
+  assert.deepEqual(tries, { live: 5, seat: 1, codex: 1 });
+  now += 5 * 60_000;
+  await sweep();
+  assert.deepEqual(tries, { live: 5, seat: 2, codex: 2 });
 });
