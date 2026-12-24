@@ -4,9 +4,10 @@
 
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { mkdirSync, appendFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, appendFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   restartOpencode,
@@ -98,6 +99,50 @@ describe("restartOpencode", () => {
       assert.equal(typeof arg, "string");
     }
     assert.equal(calls[0].args.join(" "), "--user restart opencode-serve");
+  });
+});
+
+// #335: the update restarts the server that started it, and launchd kills whatever is left in the server's process
+// group. A real server stand-in leads its own group, starts an updater the way production does, and its group is killed.
+describe("the updater outlives the server's process group", () => {
+  async function waitFor(file) {
+    for (let i = 0; i < 1000 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 20));
+    return existsSync(file);
+  }
+
+  async function updaterSurvivesGroupKill(t, moduleName, call) {
+    const dir = mkdtempSync(join(tmpdir(), "manta-updater-"));
+    const [started, go, marker, script, server] = ["started", "go", "marker", "update.sh", "server.mjs"].map((n) => join(dir, n));
+    // Waits for "go" (written after the kill), so the outcome never depends on timing; gives up after 10 s.
+    writeFileSync(
+      script,
+      `#!/bin/sh\n: > "${started}"\ni=0\nwhile [ ! -e "${go}" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done\n[ -e "${go}" ] && : > "${marker}"\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      server,
+      `import * as m from ${JSON.stringify(new URL(moduleName, import.meta.url).href)};\nconst script = ${JSON.stringify(script)};\nsetInterval(() => {}, 1000);\nawait ${call};\n`,
+    );
+    const child = spawn(process.execPath, [server], { detached: true, stdio: "ignore" });
+    t.after(() => {
+      writeFileSync(go, ""); // releases an updater left waiting
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+      rmSync(dir, { recursive: true, force: true });
+    });
+    assert.ok(await waitFor(started), "the updater never started");
+    const exited = once(child, "exit");
+    process.kill(-child.pid, "SIGKILL");
+    await exited;
+    writeFileSync(go, "");
+    assert.ok(await waitFor(marker), "the updater was killed with the server's process group");
+  }
+
+  it("a box update (runServerSelfUpdate, default launcher)", async (t) => {
+    await updaterSurvivesGroupKill(t, "./opencodeAdmin.mjs", "m.runServerSelfUpdate(script)");
+  });
+
+  it("a rollback re-install (runSelfUpdateTo)", async (t) => {
+    await updaterSurvivesGroupKill(t, "./upgradeV2.mjs", 'm.runSelfUpdateTo({ script, sha: "abc1234" })');
   });
 });
 
@@ -222,7 +267,7 @@ describe("runServerSelfUpdate", () => {
   });
 
   // #288: after the watch window the caller has already been told "ok", so a later failure must go out on the bus.
-  // Real script and real execFile: it is the child outliving the answer that matters.
+  // Real script and real spawn: it is the child outliving the answer that matters.
   async function runLateScript(exitCode) {
     const logPath = statePath("self-update.log");
     mkdirSync(dirname(logPath), { recursive: true });
@@ -235,8 +280,8 @@ describe("runServerSelfUpdate", () => {
     );
     const events = [];
     let child;
-    const spawn = (...args) => (child = execFile(...args));
-    const result = await runServerSelfUpdate(script, spawn, { timeoutMs: 50, publish: (e) => events.push(e) });
+    const launch = (...args) => (child = spawn(...args));
+    const result = await runServerSelfUpdate(script, launch, { timeoutMs: 50, publish: (e) => events.push(e) });
     assert.deepEqual(events, [], "nothing to report while the script is still running");
     await once(child, "close");
     return { result, events };

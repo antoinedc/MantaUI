@@ -18,7 +18,7 @@
 // destructive-action confirm dialog (src/renderer/SubagentsCard.tsx) or the
 // existing Providers "restart to apply" flow.
 
-import { execFile as execFileCb } from "node:child_process";
+import { execFile as execFileCb, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -226,15 +226,17 @@ export async function restartOpencode(exec = execFileAsync) {
 
 /**
  * Trigger the box's self-update script (`scripts/self-update.sh` in the
- * repo root). Fixed argv passed to execFile — never a shell string — so
+ * repo root). Fixed argv passed to spawn — never a shell string — so
  * there is no command-injection surface regardless of caller input (this
  * takes no caller input). The script updates the box (git fetch + reset on a
  * checkout, or download+verify+replace on a packaged install), runs
  * `npm ci --omit=dev`, refreshes the opencode tools + agent guidance, then
  * `systemctl --user restart manta-server`; the restart will kill this
- * manta-server process mid-run, so we spawn the child DETACHED and unref()
- * it — never await on exit. The caller (RPC handler in src/server/rpc.mjs)
- * gets the outcome back; the renderer UpdateBar fires this on click.
+ * manta-server process mid-run, so the child is spawned DETACHED (its own
+ * process group: launchd kills what is left in the server's) and unref()'d,
+ * never awaited on exit. (`execFile` silently drops `detached`.) The caller
+ * (RPC handler in src/server/rpc.mjs) gets the outcome back; the renderer
+ * UpdateBar fires this on click.
  *
  * BET-640: early failures (anything before the restart) are knowable — the
  * script writes its output to the state-dir log (`self-update.log`, truncated
@@ -250,10 +252,8 @@ export async function restartOpencode(exec = execFileAsync) {
  * With `publish`, progress reporting outlives that answer: the log is read until
  * the child exits (or the restart kills this process).
  *
- * `spawnFile` is injectable for tests; defaults to the real execFileCb (the
- * callback variant, since we DON'T want the promisified form — we need the
- * raw ChildProcess to unref + attach exit listeners). Tests inject a stub
- * whose returned child mimics the relevant surface.
+ * `spawnFile` is injectable for tests; defaults to the real spawn. Tests
+ * inject a stub whose returned child mimics the relevant surface.
  *
  * @param {string} scriptPath - absolute path to scripts/self-update.sh
  *   (resolved by the RPC handler from `import.meta.url`).
@@ -263,7 +263,7 @@ export async function restartOpencode(exec = execFileAsync) {
  */
 export async function runServerSelfUpdate(
   scriptPath,
-  spawnFile = execFileCb,
+  spawnFile = spawn,
   { timeoutMs = SELF_UPDATE_WATCH_MS, publish } = {},
 ) {
   const logPath = statePath("self-update.log");

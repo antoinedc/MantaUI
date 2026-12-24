@@ -2447,7 +2447,7 @@ export function buildHandlers({
     // manta-server process mid-run, so the child is detached via
     // `runServerSelfUpdate` rather than awaited here — the caller
     // (renderer UpdateBar) just sees the RPC promise resolve as soon as
-    // execFile returns. No caller-supplied input (no injection surface);
+    // spawn returns. No caller-supplied input (no injection surface);
     // script path is the module-level SELF_UPDATE_SCRIPT resolved from
     // `import.meta.url` so cwd never enters the calculation. The
     // `runServerSelfUpdate` reference comes from the `buildHandlers` deps
