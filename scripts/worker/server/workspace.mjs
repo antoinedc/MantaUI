@@ -273,10 +273,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
 
   async function begin(rec, url, { limitMs, keepMs }) {
     await writeDropIn(rec, await allowed(url));
-    await systemctl("enable", "--quiet", unit(rec.name));
-    await systemctl("start", unit(rec.name));
+    // recorded before it runs: cut here, it is held to these times and not to the older ones
     Object.assign(rec, { state: "running", url, limitMs, keepMs, expiresAt: now() + limitMs });
     await save(rec);
+    await systemctl("enable", "--quiet", unit(rec.name));
+    await systemctl("start", unit(rec.name));
     return view(rec);
   }
 
@@ -308,10 +309,13 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function login({ name }, stdin) {
     const token = parseToken(await stdin());
     const rec = await need(name);
-    await mkdir(paths.run, { recursive: true, mode: 0o700 });
+    // root's folder, which the proxy's group may only read
+    await mkdir(paths.run, { recursive: true });
+    await chmod(paths.run, 0o750);
     const file = loginFile(name);
     await writeFile(`${file}.tmp`, JSON.stringify({ placeholder: rec.placeholder, token }), { mode: 0o600 });
-    await exec("chown", [`${LOGIN_USER}:${LOGIN_USER}`, paths.run, `${file}.tmp`]);
+    await exec("chown", [`root:${LOGIN_USER}`, paths.run, `${file}.tmp`]);
+    await chmod(`${file}.tmp`, 0o640);
     await rename(`${file}.tmp`, file);
     return { name, login: true };
   }

@@ -21,7 +21,7 @@ function world(t, { memoryGB = 8 } = {}) {
   async function run(command, args, { input } = {}) {
     w.calls.push([command, ...args].join(" "));
     if (input !== undefined) w.inputs.push(input);
-    if (w.cutAt === command) throw new Error(`cut at ${command}`);
+    if (w.cutAt === command || w.cutAt === `${command} ${args[0]}`) throw new Error(`cut at ${command}`);
     if (command === "getent") return { status: w.users.has(args[1]) ? 0 : 2 };
     if (command === "useradd") {
       assert.ok(!w.users.has(args.at(-1)), "useradd of a user that exists");
@@ -133,6 +133,19 @@ for (const at of ["useradd", "cp", "chown", "runuser", "systemctl"]) {
     assert.deepEqual([...w.users], ["mw-a"]);
   });
 }
+
+test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("start a", ENROL);
+  await w.call("rest a --for-ms 1000");
+  w.cutAt = "systemctl start";
+  await assert.rejects(w.call("wake a --limit-ms 60000 --keep-ms 5000"), /cut at/);
+  w.cutAt = null;
+  w.clock += 2_000; // past the rest's time
+  assert.deepEqual((await w.call("expire")).expired, []);
+  assert.equal((await w.call("get a")).workspace.state, "running");
+});
 
 test("a user that was there before is not ours to take", async (t) => {
   const w = world(t);

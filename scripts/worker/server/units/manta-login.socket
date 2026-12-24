@@ -3,6 +3,8 @@
 Description=manta login proxy (socket)
 
 [Socket]
+# the logins' folder, before any workspace starts, so that the walls can hide it (memory only: gone at every boot)
+ExecStartPre=/usr/bin/install -d -o root -g manta-login -m 0750 /run/manta-login
 ListenStream=127.0.0.1:@PORT@
 
 [Install]
