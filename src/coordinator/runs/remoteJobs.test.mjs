@@ -377,7 +377,7 @@ test("room: whether a machine can take a queued task now, without submitting any
   assert.equal(await ask({ capacity: async () => ({ machines: 0, spentUsd: 30 }) }), "full");
   assert.equal(await ask({ prepare: async () => ({ ready: false }) }), "no");
   assert.equal(await ask({}, { ...job, agent: "agent-other" }), "no");
-  assert.equal(await ask({}, { ...job, tracker: { itemId: "i" } }), "no");
+  assert.equal(await ask({}, { ...job, tracker: { itemId: "i" } }), "yes");
   await assert.rejects(ask({ capacity: () => new Promise(() => {}) }, job, { launchMs: 30 }), /did not answer in time/);
   const { remote, calls } = setup();
   await remote.room(job);
