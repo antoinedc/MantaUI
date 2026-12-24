@@ -7,6 +7,7 @@ import { statePath } from "../shared/paths.mjs";
 import { createSqliteStore } from "../coordinator/store/sqliteStore.mjs";
 import { contextProjects, contextSearch, contextAround } from "./boxReadContext.mjs";
 import { searchMessages } from "./messageSearch.mjs";
+import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { registerBoxReadCoreTools } from "./boxRead.mjs";
 import { runDbTask, closeDbWorkers } from "./dbOffload.mjs";
 import { runOverFiles, TASKS } from "./dbTasks.mjs";
@@ -351,5 +352,14 @@ test("without a store file nothing changes and none is created", async () => {
     assert.equal("truncated" in got.cmdF, false);
     for (const res of [got.sessions, got.hits, got.around]) assert.equal("unreadable" in res.coverage, false);
     assert.equal(existsSync(STORE), false);
+  });
+});
+
+test("a store conversation's attached-files note is neither searched nor shown", async () => {
+  const text = withAttachedFiles("please find the needle", [{ path: "/kept/a.zip", mime: "application/zip", bytes: 1 }]);
+  const c = { id: "ses_note", updated: T, records: [{ id: "msg_note", type: "user", time: { created: T + 100 }, text }] };
+  await withFiles({ stored: [{ conv: c }] }, async () => {
+    assert.deepEqual((await search([c.id])).hits.map((h) => [h.pre, h.match, h.post]), [["please find the ", "needle", ""]]);
+    assert.deepEqual((await searchMessages({ query: "saved on this computer", sessionIds: [c.id] })).hits, []);
   });
 });
