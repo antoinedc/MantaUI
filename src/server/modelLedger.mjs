@@ -22,6 +22,7 @@
 
 import { getDb, isSharedHandle } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { storeFile } from "../coordinator/store/readers.mjs";
 import { aggregateReliability } from "../shared/toolReliability.mjs";
 import { dayKey, hourKey, recentBucketKeys } from "../shared/timeBuckets.mjs";
 
@@ -292,8 +293,8 @@ export function tokensSent(row) {
  * `= 'assistant'` predicate. Never throws. Query/parse scaffolding lives in
  * the callers.
  */
-export async function fetchLedgerRows(db, sinceMs) {
-  return defaultLedgerCache.fetchRows(db, sinceMs);
+export async function fetchLedgerRows(db, sinceMs, opts) {
+  return defaultLedgerCache.fetchRows(db, sinceMs, opts);
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +573,48 @@ export function latestRowsSync(db, sid, meta = {}, n = 50) {
 }
 
 /**
+ * The rows of tasks on machines, kept beside the OpenCode cache with a position of their own (a version per session), so a store that
+ * is unreadable, behind, or appears later never moves or restarts OpenCode's. A failed read keeps what is already held.
+ */
+function createStoreRows({ run, path, ttlMs, now }) {
+  let sessions = new Map(); // id → { version, from, meta, entries }: its rows created >= `from`
+  let covered = Infinity; // every session is held from here on
+  let checkedAt = 0;
+  let inflight = null;
+  async function read(storePath, sinceMs) {
+    const from = Math.min(sinceMs, covered);
+    const known = Object.fromEntries([...sessions].filter(([, s]) => s.from <= from).map(([id, s]) => [id, s.version]));
+    const listed = (await run("ledgerStore", { storePath, sinceMs: from, known }, { timeoutMs: 8_000 })).sessions;
+    const next = new Map();
+    for (const s of listed) {
+      const before = sessions.get(s.id);
+      if (s.entries) next.set(s.id, { version: s.version, from, meta: s.meta, entries: s.entries });
+      else if (before) next.set(s.id, { ...before, meta: s.meta });
+    }
+    // one not read in time is asked again: what was read stays known, so each pass gets further
+    if (listed.every((s) => next.get(s.id)?.from <= from)) covered = from;
+    sessions = next;
+  }
+  return async function rows(sinceMs) {
+    const storePath = path();
+    if (!storePath) return [];
+    if (inflight) await inflight;
+    if (sinceMs < covered || now() - checkedAt >= ttlMs) {
+      inflight ??= read(storePath, sinceMs)
+        .catch((e) => console.warn("[modelLedger] tasks on machines can't be read:", e?.message ?? e))
+        .finally(() => {
+          checkedAt = now();
+          inflight = null;
+        });
+      await inflight;
+    }
+    return [...sessions].flatMap(([sid, s]) =>
+      s.entries.map((e) => ({ id: e.id, sid, createdMs: e.createdMs, row: { ...e.row, agent: s.meta.agent ?? e.row.agent, parentId: s.meta.parentId, directory: s.meta.directory } })),
+    );
+  };
+}
+
+/**
  * Build a ledger row cache. One instance per process in production
  * (`defaultLedgerCache`); tests build their own with a fake clock / small
  * pages. State is keyed by db HANDLE, so a reopened handle (query-error
@@ -601,8 +644,10 @@ export function createLedgerRowCache({
   offload = false,
   chunkBudgetMs = 750, // small chunks keep each result message (and its main-thread deserialize + merge) short
   run = runDbTask,
+  storePath = storeFile,
 } = {}) {
   const states = new WeakMap();
+  const storeRows = createStoreRows({ run, path: storePath, ttlMs, now });
 
   function stateFor(db) {
     let st = states.get(db);
@@ -766,13 +811,19 @@ export function createLedgerRowCache({
 
   return {
     /** Same contract as the old query: flat rows with message time_created >= sinceMs. */
-    async fetchRows(db, sinceMs) {
+    async fetchRows(db, sinceMs, { machines = true } = {}) {
       const since = num(sinceMs);
       await ensureFresh(db, since);
       const out = [];
       for (const c of stateFor(db).sessions.values()) {
         for (const e of c.rows.values()) {
           if (typeof e.createdMs === "number" && e.createdMs >= since) out.push({ ...e.row });
+        }
+      }
+      if (machines && offload && isSharedHandle(db)) {
+        for (const e of await storeRows(since)) {
+          // a message OpenCode holds too counts once
+          if (e.createdMs >= since && !stateFor(db).sessions.get(e.sid)?.rows.has(e.id)) out.push(e.row);
         }
       }
       return out;
@@ -1031,7 +1082,7 @@ function awaitWithin(promise, ms, fallback) {
 
 async function endpointSummaryCompute({ sinceMs = 0 } = {}) {
   try {
-    const r = await runDbTask("endpointStats", { sinceMs, budgetMs: ENDPOINT_SCAN_BUDGET_MS });
+    const r = await runDbTask("endpointStats", { sinceMs, budgetMs: ENDPOINT_SCAN_BUDGET_MS, storePath: storeFile() });
     return r.complete ? { supported: true, endpoints: r.endpoints } : { supported: true, endpoints: r.endpoints, partial: true, coveredFromMs: r.coveredFromMs };
   } catch (e) {
     // No database → quietly unsupported. Anything else: log once and degrade to
