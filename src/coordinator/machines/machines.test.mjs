@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createCoordinatorCore, memStore } from "../../shared/workerProtocol/index.mjs";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
+import { createFreestyleProvider } from "./freestyle.mjs";
 import { createMachines } from "./machines.mjs";
 import { openState } from "./state.mjs";
 
@@ -19,9 +20,9 @@ function world({ settings = {}, hello = true, ...options } = {}) {
   if (hello) w.f.hooks.exec = (vmId, command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("online", JSON.parse(o.stdin).workerId)));
   w.boot = () => {
     w.m = createMachines({
-      client: w.f.client, core, state: openState(w.file), box: "box-1", settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
+      provider: createFreestyleProvider({ client: w.f.client, box: "box-1", runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
       lookup: async (runKey) => w.runs[runKey] ?? null,
-      snapshots: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
+      images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
       now: () => w.t, acquireMs: 300, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
     });
     return w.m;

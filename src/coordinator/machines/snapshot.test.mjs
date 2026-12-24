@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
-import { createSnapshots } from "./snapshot.mjs";
+import { createFreestyleProvider } from "./freestyle.mjs";
+import { createImages } from "./images.mjs";
 import { openState } from "./state.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "d-s-"));
@@ -34,7 +35,8 @@ function world(options = {}) {
   w.repo = repo({ "package-lock.json": "{}" });
   w.boot = () => {
     w.state = openState(w.file);
-    w.s = createSnapshots({ client: w.f.client, state: w.state, box: "box-1", releaseRoot: () => w.release, settings: () => w.settings, log: (l, m) => w.logs.push(`${l} ${m}`), ...options });
+    const log = (l, m) => w.logs.push(`${l} ${m}`);
+    w.s = createImages({ provider: createFreestyleProvider({ client: w.f.client, box: "box-1", log, ...options }), state: w.state, releaseRoot: () => w.release, settings: () => w.settings, log });
     return w.s;
   };
   w.boot();

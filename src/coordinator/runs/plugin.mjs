@@ -5,7 +5,7 @@
 // attempt) and `abandoned` (the task runs on the box instead).
 import { clearImmediate, setImmediate } from "node:timers";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
-import { createFreestyleClient } from "../machines/client.mjs";
+import { freestyleFromConfig } from "../machines/freestyle.mjs";
 import { createPlugin as createMachinesPlugin } from "../machines/plugin.mjs";
 import { hourlyUsd, worstCase } from "../machines/spend.mjs";
 import { openState } from "../machines/state.mjs";
@@ -39,7 +39,7 @@ async function whenFree(work) {
 
 export function createPlugin({ core, store, gateway, events, config, client, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
-  const api = client ?? createFreestyleClient({ keyFile: () => m.keyFile });
+  const provider = freestyleFromConfig(m, { client, log });
   /**
    * What is on the job's machine after this run, as a result's `git`. A run that never started added nothing: it is what the last round
    * that ran left. (The machines' own sweep must read it the same way, so they get this store.)
@@ -59,7 +59,7 @@ export function createPlugin({ core, store, gateway, events, config, client, now
       return row && { ...row, git: gitAfter(key, row) };
     },
   };
-  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, client: api, now, log });
+  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, now, log });
   const { machines } = base;
   /** The machines' own file, as of now: it is written before anything it describes happens. */
   const state = () => openState(m.stateFile);
