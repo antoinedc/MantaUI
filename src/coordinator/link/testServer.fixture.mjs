@@ -26,6 +26,7 @@ const coordinator = startCoordinator({
     usage: (u) => take({ type: "usage", usageSeq: u.usageSeq }, `u${u.id}`),
   },
   fetchForge: (directory) => (note({ type: "forge", directory }), forge),
+  boxSession: async (sessionId) => (note({ type: "box-session", sessionId }), sessionId === "ses_boxchat"),
   scanner: { snapshot: () => ({}) },
   log: () => {},
 });

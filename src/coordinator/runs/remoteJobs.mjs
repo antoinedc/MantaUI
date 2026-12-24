@@ -246,7 +246,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
     const params = {
       kind: "job",
-      convId: `job-${jobId}`,
+      // (a task that came back to a machine after a round on the box starts a conversation of its own)
+      convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
       workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: s.projects[slug].setup, author: await author(directory) },
       session: {
@@ -334,8 +335,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const slug = await projectOf(directory);
         if (!slug || !settings()?.projects?.[slug]) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
-        // the round starts from what was delivered, so a new machine has it
-        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), () => job.baseSha);
+        // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
+        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
         return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
       });
     },

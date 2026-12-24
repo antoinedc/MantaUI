@@ -7,16 +7,20 @@
 // Nothing here is started by importing it, and nothing is stored before a machine enrols. The unit that wires it gives the core
 // `transmit` and `close` from the returned object and calls `core.restore()` and, every second, `core.tick()`.
 import { createHash, randomBytes } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
+import { loadPages } from "../../server/servePage.mjs";
+import { outboxRoot } from "../../shared/paths.mjs";
 import { BRANCH_DIFFERS_HEADER, CLOSE, HEAD_HEADER, HTTP, MAX_FRAME_BYTES, REFS_HEADER, SUBPROTOCOL } from "../../shared/workerProtocol/constants.mjs";
 import { encode } from "../../shared/workerProtocol/frames.mjs";
 import { formatRefs } from "../../shared/workerProtocol/refs.mjs";
 import { runKey } from "../../shared/workerProtocol/coordinatorCore.mjs";
 import { BundleError, MAX_BUNDLE_BYTES, createBundles } from "./bundles.mjs";
 import { createEngineLogs } from "./engineLogs.mjs";
+import { FileError, MAX_FILE_BYTES, createRunFiles } from "./files.mjs";
 import { guardFrame } from "./frameGuard.mjs";
-import { FRAME_LIMITS, createPump, perMinute } from "./limits.mjs";
+import { ATTEMPT_BYTES, FRAME_LIMITS, createPump, perMinute } from "./limits.mjs";
 
 export const ENROL_TTL_MS = 10 * 60_000;
 export const GATEWAY_LIMITS = Object.freeze({
@@ -25,7 +29,7 @@ export const GATEWAY_LIMITS = Object.freeze({
   connectsPerMinute: 30,
   requestsPerMinute: 1200, // a pack is one request per file, up to 500, and a machine may have to start over
   /** Per attempt, kept in the store (tool calls: tools.mjs): frames and uploads, questions, subagents. Over one: revoked. */
-  attemptBytes: 1024 * 1048576,
+  attemptBytes: ATTEMPT_BYTES,
   attemptAsks: 64,
   attemptChildren: 200,
   sendBufferBytes: 16 * 1048576,
@@ -33,6 +37,8 @@ export const GATEWAY_LIMITS = Object.freeze({
 });
 
 const PREFIX = HTTP.link;
+/** An OpenCode session id. It names folders on the box, so a machine's own word is held to it. */
+const SESSION_ID = /^ses_[A-Za-z0-9]+$/;
 const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|engine\.log\.gz|(pack|attachments|files)\/([0-9a-f]{64}))$/;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
@@ -41,6 +47,15 @@ const reply = (res, status, body, headers = {}) => {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
   res.end(body === undefined ? "" : JSON.stringify(body));
 };
+
+/** Has the box a mailbox folder or a hosted page under this session id already? The folder counts in any case: some disks ignore it. */
+async function hasBoxFiles(sessionId) {
+  const folders = await readdir(outboxRoot()).catch((e) => {
+    if (e.code === "ENOENT") return [];
+    throw e;
+  });
+  return folders.some((name) => name.toLowerCase() === sessionId.toLowerCase()) || loadPages().some((p) => p.sessionID === sessionId);
+}
 
 /** The caller's address. Behind the box's own proxy (loopback) it is the last one the proxy appended. */
 export function addressOf(req) {
@@ -52,9 +67,9 @@ export function addressOf(req) {
 
 /**
  * `host.repoDir(run)` → the run's repository on the box; `host.fetchForge(dir)` → { repo, branch }: the server's own fetch of the forge
- * into its copy of the project; `host.fatal(error)`: the core could not write, the process must end.
+ * into its copy of the project; `host.boxSession(sessionId)` → is it a session of the box's own engine (rejects when it can't say); `host.fatal(error)`: the core could not write, the process must end.
  */
-export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }) }) {
+export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }), files = createRunFiles() }) {
   const fatal = host.fatal ?? ((e) => queueMicrotask(() => { throw e; }));
   const failures = perMinute({ max: limits.failuresPerMinute, now });
   const connects = perMinute({ max: limits.connectsPerMinute, now });
@@ -124,8 +139,34 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     return null;
   }
 
+  // ---- subagents ----
+  /** A new subagent whose session can't be its own: a path, or another conversation's. */
+  const notItsOwn = ({ convId, sessionId }) => !SESSION_ID.test(sessionId) || store.convs().some((c) => c.sessionId === sessionId && c.id !== convId);
+
+  /** Is a new subagent's session the box's: known to its engine (only the server knows), or with files here? The link waits for the answer, then goes on with `rest`, the subagent first. */
+  function askBox(link, sessionId, rest) {
+    link.held = rest;
+    link.ws.pause();
+    const current = () => links.get(link.workerId) === link;
+    host.boxSession(sessionId).then(async (known) => known || hasBoxFiles(sessionId)).then(
+      (isBox) => {
+        if (!current()) return;
+        link.asked = { sessionId, isBox };
+        const held = link.held;
+        link.held = null;
+        handle(link, held);
+        if (!link.held && !link.paused) link.ws.resume();
+      },
+      (e) => {
+        log("warn", `worker ${link.workerId}: a subagent's session could not be checked (${e?.message ?? e}); it comes again`);
+        if (current()) close(link.workerId, 1011, "try again");
+      },
+    );
+  }
+
   /** What a link had queued: the sound frames go to the core together, in their order, to be stored in one transaction. */
   function handle(link, texts) {
+    if (link.held) return void link.held.push(...texts);
     const { workerId, conn } = link;
     const key = store.attemptOf(workerId);
     const batch = {};
@@ -135,7 +176,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       good = [];
     };
     try {
-      for (const text of texts) {
+      for (const [i, text] of texts.entries()) {
         const g = guardFrame(text);
         const hello = g.frame?.type === "hello";
         const refuse = g.refuse ?? (hello && link.said ? "a second hello" : null);
@@ -144,12 +185,19 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
           return core.bad(conn, refuse); // closes the link, or revokes a worker that would send it for ever
         }
         link.said ||= hello;
+        let child = g.frame?.type === "conv.child" ? g.frame.body : null;
+        if (child) hand(); // what came before it says which sessions are taken
+        if (child && store.getConv(child.convId)) child = null; // already taken
+        if (child && !notItsOwn(child) && link.asked?.sessionId !== child.sessionId) return askBox(link, child.sessionId, texts.slice(i));
         const over = key && overQuota(key, batch, g.frame, Buffer.byteLength(text));
         if (over) {
           hand();
           return revoke(workerId, over);
         }
-        good.push(g.frame);
+        const refused = child && (notItsOwn(child) || link.asked.isBox);
+        if (refused) log("error", `worker ${workerId}: a subagent with a session that is not its own, refused: ${JSON.stringify(child.sessionId.slice(0, 80))}`);
+        // counted like a frame of an unknown type: acknowledged, never stored
+        good.push(refused ? { ...g.frame, type: "conv.child.refused" } : g.frame);
         if (g.reply) {
           hand(); // the answer carries the acknowledgement of the question with it, so neither is lost without the other
           core.send(workerId, "conv.answer", g.reply);
@@ -298,7 +346,6 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     if (!run) return reply(res, 403, { error: sentence });
     const upload = what === "work.bundle" || what === "engine.log.gz" || kind === "files";
     if (req.method !== (upload ? "PUT" : "GET")) return reply(res, 405, { error: "method not allowed" });
-    if (kind === "files") return reply(res, 403, { error: "Files can't be handed over from a task's machine yet." });
     if (kind === "pack") return sendBlob(res, run.params.pack?.some((f) => f.sha256 === sha256), sha256);
     if (kind === "attachments") return sendBlob(res, core.attachments(key).some((f) => f.sha256 === sha256), sha256);
     if (!upload) {
@@ -312,12 +359,13 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
       if (!(await build(run, have, (stream, size) => sendBundle(res, stream, size), positions, query.get("branch")))) reply(res, 204);
       return;
     }
-    const max = what === "engine.log.gz" ? logs.maxBytes : MAX_BUNDLE_BYTES;
+    const max = what === "engine.log.gz" ? logs.maxBytes : kind === "files" ? MAX_FILE_BYTES : MAX_BUNDLE_BYTES;
     if (Number(req.headers["content-length"] ?? 0) > max) return reply(res, 413, { error: "The upload is over the size limit." }, { connection: "close" });
     const timer = setTimeout(() => req.destroy(), limits.uploadMs);
     const counted = (bytes) => count(workerId, key, bytes);
     try {
-      if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
+      if (kind === "files") reply(res, 200, await files.receive(key, sha256, req, counted));
+      else if (what === "engine.log.gz") reply(res, 200, await logs.receive(run.key, req, counted));
       else reply(res, 200, await bundles.receive(run, req, req.headers[HEAD_HEADER], () => Boolean(standing(workerId, key).run), counted));
     } finally {
       clearTimeout(timer);
@@ -341,7 +389,7 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
         else reply(res, 404, { error: "not found" });
       }
     } catch (e) {
-      if (e instanceof BundleError) reply(res, e.status, { error: e.message }, { connection: "close" });
+      if (e instanceof BundleError || e instanceof FileError) reply(res, e.status, { error: e.message }, { connection: "close" });
       else {
         log("error", `${path}: ${e?.message ?? e}`);
         reply(res, 500, { error: "the server could not do that" }, { connection: "close" });
