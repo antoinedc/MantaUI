@@ -8,8 +8,8 @@ Tracker: #478 (parent #251). Reviewed: main `c04be8a6`. Related: #260, #353, #47
 ## Problem and root cause
 
 - **The check exists but can't fail.** "Server update check" opens a terminal after the update, then ignores the answer and prints "skipped" or "not judged"
-  (`scripts/smoke/box-update.sh:8`, `:113-124`). #2185 did this on the earlier decision that terminals are retired; that decision was reversed later the
-  same day, after #2185 was built. CONFIRMED by reading.
+  (`scripts/smoke/box-update.sh:8`, `:113-124`). #2185 did this on the earlier decision that terminals are retired; the user reversed that on
+  23 Dec, about an hour before #2185 merged, and the PR wasn't updated. CONFIRMED by reading.
 - **Sign-in depends on the same part.** Sign-in and the CLI install both go through `pty:spawn` (`rpc.mjs:3403`) to `node-pty` (`pty.mjs:143`). CONFIRMED by running
   this checkout's own sign-in calls:
 
