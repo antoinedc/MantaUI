@@ -462,6 +462,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     acceptExtraction(key, output) { return tx(() => { const q = get("SELECT * FROM request_extraction WHERE job_key=?", key); if (!q) refuse("not_found", "Extraction not found", 404); if (q.output && q.output !== json(output)) refuse("SOURCE_CONFLICT", "This extraction is already recorded", 409); if (!q.output) run("UPDATE request_extraction SET output=? WHERE job_key=?", json(output), key); }); },
     finishExtraction(key) { return tx(() => run("UPDATE request_extraction SET done=1 WHERE job_key=? AND done=0", key)); },
     failExtraction(key, delay) { return tx(() => run("UPDATE request_extraction SET attempts=attempts+1,next_at=? WHERE job_key=?", now() + delay, key)); },
+    // Every unfinished extraction that used more than `attempts` tries goes back to that many, due now.
+    retryPending(attempts) { return tx(() => run("UPDATE request_extraction SET attempts=?,next_at=0 WHERE done=0 AND output IS NULL AND attempts>?", attempts, attempts)); },
     resetExtractions(sessionId) { return tx(() => { const e = enrollmentOf(sessionId); if (e) run("UPDATE request_extraction SET attempts=0,next_at=0 WHERE enrollment_id=? AND done=0", e.id); }); },
     mutation(id, input, perform) { const h = hash(input), old = get("SELECT * FROM request_mutation WHERE id=?", id); if (old) { if (old.input_hash !== h) refuse("idempotency_conflict", "This mutation's input changed", 409); return parse(old.result); } const result = perform(); tx(() => run("INSERT INTO request_mutation VALUES (?,?,?)", id, h, json(result))); return result; },
     registerReceipt(receipt) {

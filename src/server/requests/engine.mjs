@@ -11,6 +11,10 @@ const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", 
 // MAX_ATTEMPTS, after which the source is skipped instead of holding the queue.
 const RETRY_DELAYS = [5_000, 30_000, 120_000, 300_000];
 const MAX_ATTEMPTS = 5;
+// A question about 20 requests can take the writer longer than the model limit. A message that failed twice is asked about only
+// the few most recently active ones: less to choose from, but it is read instead of given up.
+const SHORT_AFTER = 2;
+const SHORT_OFFER = 5;
 // One attribution question. `fits` counts the input hash checkedPacket adds.
 const PACKET_MAX_BYTES = 64 * 1024;
 const fits = (packet) => Buffer.byteLength(JSON.stringify({ ...packet, inputHash: "0".repeat(64) })) <= PACKET_MAX_BYTES;
@@ -37,12 +41,13 @@ export function excerpt(text) {
   return bytes.subarray(start).toString("utf8");
 }
 
-export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, listProjects = async () => [], hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {
+export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, listProjects = async () => [], hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 60_000, trackWaitMs = 2_000 } = {}) {
   const active = new Map(), again = new Map(), failures = new Map(), tracking = new Map();
   const adapters = { artifacts: null, delivery: null };
   const retryTimers = new Map();
   let sweepOffset = 0;
   let calls = 0;
+  let revived = false;
   const waiting = [];
   async function model(kind, packet, sessionId, instruction = null) {
     if (calls >= 2) await new Promise((resolve) => waiting.push(resolve));
@@ -85,7 +90,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       return ((await listProjects()) ?? []).filter((p) => typeof p?.slug === "string" && p.slug.length <= 63).slice(0, PROJECTS_MAX).map((p) => ({ slug: p.slug, name: clip(p.name, 80) || p.slug, brief: clip(p.brief, 160) }));
     } catch (e) { warn("[requests] couldn't list the projects:", e?.code ?? e?.message ?? e); return []; }
   }
-  async function extraction(kind, sid, sourceId, packet, apply) {
+  async function extraction(kind, sid, sourceId, packet, apply, shorter = null) {
     // An intent is one logical observation per delivered human source.
     // Reconnect must reuse the packet of an accepted result, even if the
     // candidate list changes while that result is waiting to be applied.
@@ -94,6 +99,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     // revise a request a newer one has revised since.
     const savedKey = kind === "intent" ? store.extractionForSource({ sessionId: sid, kind, sourceId }) : null;
     const saved = savedKey ? store.extraction(savedKey) : null;
+    if (shorter && saved?.attempts >= SHORT_AFTER) packet = shorter;
     // A source too large to ask about on its own is given up below, like one that keeps failing. It isn't validated: nothing is sent.
     packet = saved?.output ? saved.input : fits(packet) ? checkedPacket(kind, packet) : packet;
     const tooLarge = !fits(packet);
@@ -152,10 +158,11 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       const requests = fitting(recent, (kept) => build(kept, pending));
       const clarifications = fitting([...pending].reverse(), (kept) => build(requests, [...kept].reverse())).reverse();
       const packet = build(requests, clarifications);
+      const shorter = build(requests.slice(0, SHORT_OFFER), clarifications);
       await isolated(s.message_id, () => extraction("intent", sid, s.message_id, packet, async (output) => {
         const proposals = output.intents.map((i) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null ? { resolvesIntakeId: i.resolvesIntakeId } : {}), ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
         store.classify({ sessionId: sid, messageId: s.message_id, intents: proposals });
-      }));
+      }, shorter));
     }
     const windowStart = store.attributionStart(sid);
     // An answer's saved list is fixed for good, so one that finished after a still unread message waits until that message is
@@ -336,6 +343,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       return schedule(sid);
     },
     async reconnect() {
+      // Once per start: a source an earlier run left unread, its tries (nearly) used up, gets the shorter question's tries again.
+      if (!revived) { store.retryPending(SHORT_AFTER); revived = true; }
       // Asks sent while a conversation's scope couldn't be resolved: try again, with no new ask needed. Still failing → stays pending
       // (and shows the tracking error again after a restart); resolved → tracking starts at the recorded boundary.
       for (const p of store.pendingScopes(20)) {

@@ -100,7 +100,10 @@ carry it; anything started or unconfirmed is never relaunched. Spec:
 
 Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
 given up after five attempts (an ask becomes "no request"; an answer
-check is skipped), and never hold up later messages. A retry with no accepted
+check is skipped), and never hold up later messages. A model call has 60 s. From
+the third attempt an ask is offered only the 5 most recently active requests, so a
+slow writer can still read it. Once per server start, unfinished extractions with
+more than two attempts used go back to two. A retry with no accepted
 output asks a freshly built question, so an older ask never revises a request a
 newer one has revised. A failed message holds back only the answers that finished
 after it, until it is read or given up: an answer's saved list is fixed for good.
