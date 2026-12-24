@@ -158,6 +158,7 @@ struct MantaAppRoot: View {
         .preferredColorScheme(SettingsAppearance.preference(for: themePref).colorScheme)
         .environmentObject(navigator)
         .environmentObject(capabilities)
+        .modifier(VoiceAutoSend())
         .onReceive(store.$connectionState) { state in
             guard paired, scene == nil, state == .connected else { return }
             Task { await capabilities.refresh() }

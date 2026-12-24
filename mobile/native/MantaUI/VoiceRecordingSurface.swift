@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -341,6 +342,31 @@ enum VoiceHapticPlayer {
         case .cancelArmed:
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
         }
+    }
+}
+
+/// Voice messages go by themselves when the box can be reached again: on each
+/// (re)connect, on coming back to the app, and every 30 s for a send that failed
+/// while the connection stayed up. Applied once, at the app root.
+@MainActor
+struct VoiceAutoSend: ViewModifier {
+    @EnvironmentObject private var events: MantaEventStore
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(events.$connectionState.removeDuplicates()) { state in
+                if state == .connected { Task { await VoiceSender.shared.reconnected() } }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await VoiceSender.shared.reconnected() } }
+            }
+            .task {
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+                    await VoiceSender.shared.flush()
+                }
+            }
     }
 }
 

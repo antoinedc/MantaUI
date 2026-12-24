@@ -90,13 +90,20 @@ final class NotificationAnswerTests: XCTestCase {
             lookUntil: .milliseconds(400), icon: .milliseconds(100))
     }
 
+    /// The same short gaps with limits no slow machine reaches, for tests about what is reported.
+    private var patient: PressBudget {
+        PressBudget(
+            send: .seconds(120), lookAfter: Array(repeating: .milliseconds(5), count: 4),
+            lookUntil: .seconds(120), icon: .seconds(120))
+    }
+
     /// The failures one press reports, with the box listing `lists` on successive reads (nil = the read fails).
     private func press(
         reply: [String: JSONValue], lists: [[ListedQuestion]?], budget: PressBudget? = nil
     ) async -> (reported: [AnswerFailure], reads: Int) {
         let box = FakeBox(lists: lists)
         await AnswerPress.run(
-            ref: AnswerRef(id: "sq_1", kind: .question), answer: "Yes", budget: budget ?? quick,
+            ref: AnswerRef(id: "sq_1", kind: .question), answer: "Yes", budget: budget ?? patient,
             send: { reply },
             questions: { try await box.read() },
             report: { await box.report($0) },

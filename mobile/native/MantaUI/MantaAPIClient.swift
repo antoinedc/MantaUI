@@ -86,6 +86,9 @@ final class MantaAPIClient: Sendable {
         if let delivery = input.delivery {
             argsDict["delivery"] = delivery
         }
+        if let spoken = input.spoken {
+            argsDict["spoken"] = ["noteId": spoken.noteId, "recordedAt": spoken.recordedAt]
+        }
         if let attachments = input.attachments {
             argsDict["attachments"] = attachments.map { attachment in
                 var dict: [String: Any] = [
@@ -111,6 +114,24 @@ final class MantaAPIClient: Sendable {
             }
         }
         _ = try await callVoid("opencode:prompt", args: [argsDict])
+    }
+
+    /// `agents:question-answer`. false: the box wants a tap first.
+    func answerTaskQuestion(id: String, answers: [[String]], spoken: Bool, confirmed: Bool) async throws -> Bool {
+        try await answerCall("agents:question-answer", ["id": id, "answers": answers], spoken, confirmed)
+    }
+
+    /// `agents:item-wait-answer` with a typed or spoken answer. false: the box wants a tap first.
+    func answerItemWait(waitId: String, holdSeq: Int, answer: String, spoken: Bool, confirmed: Bool) async throws -> Bool {
+        try await answerCall("agents:item-wait-answer",
+                             ["waitId": waitId, "holdSeq": holdSeq, "answer": answer], spoken, confirmed)
+    }
+
+    private func answerCall(_ channel: String, _ payload: [String: Any], _ spoken: Bool, _ confirmed: Bool) async throws -> Bool {
+        var payload = payload
+        if spoken { payload["via"] = "voice" }
+        if confirmed { payload["confirmed"] = true }
+        return try await callRequired(channel, args: [payload], as: AnswerReply.self).accepted()
     }
 
     func permissions(sessionId: String? = nil) async throws -> [PermissionRequest] {
