@@ -1,7 +1,6 @@
 // The local worker from the server's side (M3-N), through the real coordinator process and the real daemon with a scripted engine;
 // only the service manager is a stand-in that runs the daemon here.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,18 +8,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { startCoordinator } from "../coordinator/link/client.mjs";
 import { startWorker } from "../worker/index.mjs";
-import { fakeEngine, fakeRunner } from "../worker/testRunner.mjs";
+import { fakeEngine, fakeRunner, makeTaskRepo } from "../worker/testRunner.mjs";
 import { createLocalWorker, systemdService } from "./localWorker.mjs";
-
-const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 test("off does nothing; on, a task is handed over; a dead service is taken back and the run can't start", { timeout: 90_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-localsrv-"));
   const repo = join(dir, "task");
-  execFileSync("git", ["init", "-q", "-b", "task-a", repo]);
-  writeFileSync(join(repo, "a"), "a");
-  git(repo, "add", "a");
-  git(repo, "commit", "-qm", "one");
+  const git = makeTaskRepo(repo);
 
   const steps = [];
   const results = [];
@@ -45,7 +39,7 @@ test("off does nothing; on, a task is handed over; a dead service is taken back 
   const stopDaemon = async () => (await daemon?.stop(), (daemon = null));
   const service = { supported: () => true, install: async () => void steps.push("install"), start: async () => run(), restart: async () => (steps.push("restart"), await stopDaemon(), run()), stop: async () => (steps.push("stop"), await stopDaemon()) };
   let settings;
-  const job = (id) => ({ id, agent: "agent-dev", origin: "delegate", isolation: "worktree", worktree: repo, executionDirectory: repo, parentDirectory: "/project", branch: "task-a", baseSha: git(repo, "rev-parse", "HEAD"), childSessionID: `ses_${id}`, launch: { messageId: `msg_${id}`, text: "go", model: { providerID: "anthropic", modelID: "m" } } });
+  const job = (id) => ({ id, agent: "agent-dev", origin: "delegate", isolation: "worktree", worktree: repo, executionDirectory: repo, parentDirectory: "/project", branch: "task-a", baseSha: git("rev-parse", "HEAD"), childSessionID: `ses_${id}`, launch: { messageId: `msg_${id}`, text: "go", model: { providerID: "anthropic", modelID: "m" } } });
   const stateFile = join(dir, "local-worker.json");
   local = createLocalWorker({
     settings: () => settings, link: () => coordinator, engine: () => ({ releaseLocal: async () => void steps.push("release") }),

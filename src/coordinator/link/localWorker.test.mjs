@@ -1,28 +1,22 @@
 // The worker beside the server (M3-N), through the real coordinator process and the real daemon with a scripted engine: its own
 // registration, which runs it is offered, and taking a run back.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startWorker } from "../../worker/index.mjs";
-import { fakeEngine, fakeRunner } from "../../worker/testRunner.mjs";
+import { fakeEngine, fakeRunner, makeTaskRepo } from "../../worker/testRunner.mjs";
 import { startCoordinator } from "./client.mjs";
 import { sleep, until } from "./load.mjs";
-
-const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 test("a folder run goes to the worker beside the server, and only there; a run nobody took is taken back", { timeout: 90_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-local-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, "task");
-  execFileSync("git", ["init", "-q", "-b", "task-a", repo]);
-  writeFileSync(join(repo, "a"), "a");
-  git(repo, "add", "a");
-  git(repo, "commit", "-qm", "one");
-  const baseSha = git(repo, "rev-parse", "HEAD");
+  const git = makeTaskRepo(repo);
+  const baseSha = git("rev-parse", "HEAD");
   // a machines' plugin that must hear nothing of a folder run
   const bought = join(dir, "bought");
   const plugin = join(dir, "plugin.mjs");
@@ -88,7 +82,7 @@ export const createPlugin = () => ({ admit: ({ jobId }) => void note("admit " + 
   await until(() => results.get("work:1"), 20_000);
   const [r] = results.get("work:1");
   assert.equal(r.outcome, "done");
-  assert.equal(r.git.headSha, git(repo, "rev-parse", "HEAD"));
+  assert.equal(r.git.headSha, git("rev-parse", "HEAD"));
   assert.equal(r.git.delivered, true);
   assert.equal(results.get("work:1").length, 1);
   assert.equal(results.get("early:1")[0].endCode, "cancelled-before-start");
