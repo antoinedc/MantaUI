@@ -52,7 +52,9 @@ const REPO_MESSAGES = Object.freeze({
 
 const errorText = (e) => String(e?.message ?? e);
 const refuse = (error, message) => ({ ok: false, error, message });
-const list = (checks) => checks.map((c) => `${c.name} (${{ pending: "still running", missing: "not reported yet", failed: "failed" }[c.state]})`).join(", ");
+/** A check's name as one short line: whoever opens the pull request can choose it. */
+const checkName = (name) => String(name).replace(/\s+/g, " ").trim().slice(0, 80);
+const list = (checks) => checks.map((c) => `${checkName(c.name)} (${{ pending: "still running", missing: "not reported yet", failed: "failed" }[c.state]})`).join(", ");
 
 /** With no required check: what the checks on the commit say (verdict and why), or null when they let it merge. */
 function byReported({ reported = [], updatedAt }, now) {
@@ -69,7 +71,7 @@ function byReported({ reported = [], updatedAt }, now) {
 }
 
 /** The failed checks nobody requires, in one sentence; "" for none. */
-const optionalNote = (names = []) => (names.length ? `${names.length} optional check${names.length > 1 ? "s" : ""} failed: ${names.join(", ")}.` : "");
+const optionalNote = (names = []) => (names.length ? `${names.length} optional check${names.length > 1 ? "s" : ""} failed: ${names.map(checkName).join(", ")}.` : "");
 
 /** Which rule let it merge, for the chat. */
 function basisOf({ required, reported = [], partial, optionalFailed }) {
@@ -78,7 +80,7 @@ function basisOf({ required, reported = [], partial, optionalFailed }) {
     return note ? `Its required checks had passed. ${note} Say so to the user.` : "Its required checks had passed.";
   }
   const rule = reported.length
-    ? `This branch has no required checks, so Manta went by the checks reported on this commit, all passed: ${reported.map((c) => c.name).join(", ")}.`
+    ? `This branch has no required checks, so Manta went by the checks reported on this commit, all passed: ${reported.map((c) => checkName(c.name)).join(", ")}.`
     : "This branch has no required checks and no check was reported on this commit, so none ran.";
   return partial ? `${rule} ${PARTIAL}` : rule;
 }

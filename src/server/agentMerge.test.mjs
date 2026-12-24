@@ -1088,6 +1088,14 @@ test("A failed optional check is said in the result, and doesn't stop the merge"
   assert.match(r.message, /1 optional check failed: electron\./);
 });
 
+test("A check's name is shown as one short line", async () => {
+  const w = world();
+  w.required = GREEN_CI;
+  w.optionalFailed = [`lint\n\n# Heading\n${"x".repeat(300)}`];
+  const r = await w.call();
+  assert.match(r.message, /1 optional check failed: lint # Heading x{65}\./);
+});
+
 test("Ask: the merge question and the result name the failed optional checks", async () => {
   const w = world({ level: "ask" });
   w.required = GREEN_CI;
