@@ -72,6 +72,8 @@ const WITHDRAWN = "It was withdrawn: it stopped mattering";
 export const WITHDRAW_REASONS = Object.freeze({ answered_in_chat: "it was answered in the chat", done: "the work is done", plan_changed: "the plan changed", replaced: "another question replaced it" });
 const NOT_YOURS = "That question isn't from this conversation, so it was left as it is.";
 const BOX_CARD = "That card was put up by Manta (a merge or a setting): only the user can answer or dismiss it.";
+const NOTE_HEAD = "Manta, about your waiting questions:";
+const NOTE_FOOT = "A cleared question was not answered and this is not approval. To put one back, call question_withdraw with its id and restore: true.";
 const ON_ITS_WAY = "The user's answer to that question is on its way, so it was left as it is.";
 const NOT_WITHDRAWN = "That question wasn't withdrawn, so there is nothing to restore.";
 
@@ -86,7 +88,7 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, fromTask, restoredAt, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, fromTask, restoredAt, item, notices, ...q }) => structuredClone(q);
 // what answering would do: a card the box put up says it in `box.kind` (merge, settings); a captured question in what the settle check found
 // (a box card's covered answer is its yes button, the first option)
 const actFor = (q, settings) => actOf(q.box?.kind ?? q.actKind ?? null, settings, q.box ? q.questions[0]?.options?.[0]?.label : q.actOption);
@@ -142,6 +144,8 @@ export function createTaskQuestions({
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
+  itemFacts = null, // ({ itemId } | { project, number }) → { id, number, project, state, mergedInto, closedAt } | null (the tracker's read)
+  post = null, // (sessionID, text, messageID) → one message of Manta's into a chat (the clearing notes); throws when it can't be sent
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
@@ -617,6 +621,7 @@ export function createTaskQuestions({
     return store(form, {
       rootJobId: rootOf(job),
       jobId: job.id,
+      ...(job.item?.id ? { item: { id: job.item.id } } : {}),
       owner: subagent ? { kind: "subagent", jobId: job.id, title: subagent.title ?? "", parentSessionID: subagent.parentSessionID ?? job.childSessionID } : { kind: "job", jobId: job.id },
       sessionID: form.sessionID,
       parentSessionID: job.parentSessionID,
@@ -814,6 +819,174 @@ export function createTaskQuestions({
     context?.raiseQuestion(out.target);
     hint(out.question);
     return { ok: true, question: out.question };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------
+  // clearing on facts: the task's item was dropped or merged, or the user stopped the task → the card is withdrawn; its item is done, or an item a
+  // chat's question names closed → the chat is only asked. One note per card and item, ever (`notices`, kept on the card): it also keeps a restored
+  // card from being cleared again. Notes for one chat go out in one message.
+  // ---------------------------------------------------------------------------------------------------------------------
+
+  const clearable = (q) => q.state === "open" && !q.box && !q.delivering;
+  const quoted = (q) => `"${cut(oneLine(q.questions?.[0]?.question), 200)}" (${q.id})`;
+  const named = (q) => [...new Set((q.questions ?? []).flatMap((x) => [...String(x.question ?? "").matchAll(/(?<![\w/&])#(\d+)\b/g)].map((m) => Number(m[1]))))];
+
+  /** What the tracker's facts say about one open card: `[{ key, line, reason? }]` (`reason`: it is withdrawn). */
+  async function obsolete(q) {
+    const found = [];
+    const closedSince = (i) => !!i && (i.state === "done" || i.state === "dropped") && i.closedAt > q.askedAt;
+    if (q.item) {
+      const i = await itemFacts({ itemId: q.item.id });
+      if (closedSince(i) && i.state === "dropped") {
+        const why = i.mergedInto ? `#${i.number} was merged into #${i.mergedInto}` : `#${i.number} was dropped`;
+        found.push({ key: `item:${i.id}`, reason: i.mergedInto ? "item_merged" : "item_dropped", line: `Cleared ${quoted(q)}: ${why}.` });
+      } else if (closedSince(i)) found.push({ key: `item:${i.id}`, line: `#${i.number} is done. Is ${quoted(q)} still needed? If not, withdraw it.` });
+    } else if (!q.rootJobId && q.project) {
+      for (const number of named(q)) {
+        const i = await itemFacts({ project: q.project, number });
+        if (closedSince(i)) found.push({ key: `item:${i.id}`, line: `#${i.number} is ${i.state}. Is ${quoted(q)} still needed? If not, withdraw it.` });
+      }
+    }
+    return found.filter((f) => !q.notices?.[f.key]);
+  }
+
+  async function clearPass() {
+    const open = (await readLoose()).filter(clearable);
+    if (itemFacts && open.length > 0) {
+      let records = null;
+      try {
+        records = (await delegate.loadRecords?.()) ?? null;
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't read the tasks: ${errorText(e)}`);
+      }
+      for (const q of open) {
+        try {
+          // the item the task was started for, kept on the card: the task's record is pruned within hours
+          const item = q.item ?? (q.rootJobId && records ? newestRound(records, q.rootJobId)?.item : null);
+          const facts = await obsolete({ ...q, ...(item ? { item: { id: item.id } } : {}) });
+          if (facts.length === 0 && !(item && !q.item)) continue;
+          const changed = await mutate((list) => {
+            const x = list.find((y) => y.id === q.id);
+            if (!x || !clearable(x)) return { write: false, result: null };
+            if (item) x.item = { id: item.id };
+            for (const f of facts) {
+              x.notices = { ...x.notices, [f.key]: { line: f.line, messageID: null, sentAt: null } };
+              if (f.reason && x.state === "open") lapseAsWithdrawn(x, { by: "manta", reason: f.reason });
+            }
+            return { write: true, result: wire(x) };
+          });
+          if (changed && changed.state !== "open") hint(changed);
+        } catch (e) {
+          log.warn?.(`[task-questions] couldn't check ${q.id} against the tracker (the next pass tries again): ${errorText(e)}`);
+        }
+      }
+    }
+    await sendNotes();
+  }
+
+  /** The chat a card's note goes to, where it lives now; null: none yet (try again later). */
+  async function noteTarget(q, records) {
+    const chat = chatOf(q, records);
+    const standIn = await sessions.standIn?.(chat);
+    if (standIn !== undefined) return standIn;
+    return (await liveEnds([chat])).get(chat) ?? chat;
+  }
+
+  async function sendNotes() {
+    if (!post || !sessions) return;
+    const unsent = (q) => Object.entries(q.notices ?? {}).filter(([, n]) => !n.sentAt);
+    const waiting = (await readLoose()).filter((q) => unsent(q).length > 0).sort((a, b) => a.askedAt - b.askedAt);
+    if (waiting.length === 0) return;
+    let records = null;
+    try {
+      records = (await delegate.loadRecords?.()) ?? null;
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't read the tasks: ${errorText(e)}`);
+      return; // (a task card's chat can't be told apart from a replaced one: later)
+    }
+    const bundles = new Map(); // `${chat} ${messageID ?? "new"}` → the notes of one message
+    for (const q of waiting) {
+      try {
+        const chat = await noteTarget(q, records);
+        if (!chat) continue;
+        const gone = (await sessions.exists?.(chat)) === false;
+        for (const [key, n] of unsent(q)) {
+          const at = `${chat} ${n.messageID ?? "new"}`;
+          const bundle = bundles.get(at) ?? { chat, gone, messageID: n.messageID ?? mintMessageId(), notes: [] };
+          bundle.notes.push({ id: q.id, key, line: n.line, cleared: !!q.withdrawn });
+          bundles.set(at, bundle);
+        }
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't find a chat for the note on ${q.id} (the next pass tries again): ${errorText(e)}`);
+      }
+    }
+    for (const bundle of bundles.values()) {
+      const mark = (sentAt) =>
+        mutate((list) => {
+          for (const note of bundle.notes) {
+            const n = list.find((x) => x.id === note.id)?.notices?.[note.key];
+            if (n) Object.assign(n, { messageID: bundle.messageID, sentAt });
+          }
+          return { write: true, result: null };
+        });
+      try {
+        // the message id is stored before the send: a retry is the same message
+        await mark(null);
+        if (!bundle.gone) {
+          const text = [NOTE_HEAD, ...bundle.notes.map((n) => `- ${n.line}`), ...(bundle.notes.some((n) => n.cleared) ? [NOTE_FOOT] : [])].join("\n");
+          await post(bundle.chat, text, bundle.messageID);
+        }
+        await mark(now());
+      } catch (e) {
+        log.warn?.(`[task-questions] couldn't send a note to ${bundle.chat} (the next pass tries again): ${errorText(e)}`);
+      }
+    }
+  }
+
+  // one pass at a time (the tracker pokes this on every change): a call during a pass asks for one more
+  let clearing = null;
+  let again = false;
+  function clearObsolete() {
+    again = true;
+    clearing ??= (async () => {
+      try {
+        while (again) {
+          again = false;
+          await clearPass();
+        }
+      } finally {
+        clearing = null;
+      }
+    })();
+    return clearing;
+  }
+
+  /**
+   * The user's own stop of a task (`stop` does it): when it went through, the task's waiting cards are cleared and its chat gets one line.
+   * The task's root is read before the stop, which takes a queued round's record away. Returns what `stop` returned.
+   */
+  async function userStop(jobId, stop) {
+    const job = ((await delegate.loadRecords?.()) ?? []).find((r) => r.id === jobId);
+    const result = await stop();
+    if (!result?.ok || !job) return result;
+    const rootJobId = rootOf(job);
+    try {
+      const cleared = await mutate((list) => {
+        const hit = [];
+        for (const q of list.filter((x) => x.rootJobId === rootJobId && clearable(x))) {
+          q.notices = { ...q.notices, [`stop:${jobId}`]: { line: `Cleared ${quoted(q)}: its task was stopped.`, messageID: null, sentAt: null } };
+          lapseAsWithdrawn(q, { by: "manta", reason: "task_stopped" });
+          hit.push(wire(q));
+        }
+        return { write: hit.length > 0, result: hit };
+      });
+      for (const q of cleared) hint(q);
+      await clearObsolete();
+    } catch (e) {
+      // the task is stopped; its card stays in front of the user, who can dismiss it
+      log.warn?.(`[task-questions] couldn't clear the questions of the stopped task ${jobId}: ${errorText(e)}`);
+    }
+    return result;
   }
 
   // ---------------------------------------------------------------------------------------------------------------------
@@ -1308,7 +1481,10 @@ export function createTaskQuestions({
       }
     }
 
-    // 4. questions nothing can answer any more
+    // 4. cards the tracker's facts have made obsolete, and notes still owed (before 5: it needs the tasks' records)
+    await clearObsolete();
+
+    // 5. questions nothing can answer any more
     await retireUnanswerable(new Set(list.map((q) => q.id)));
   }
 
@@ -1396,6 +1572,8 @@ export function createTaskQuestions({
     hasWithdrawn,
     takeDown,
     putBack,
+    clearObsolete,
+    userStop,
     waitingFor,
     onRoundSettled,
     sweep,

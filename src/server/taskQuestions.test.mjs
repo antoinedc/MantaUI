@@ -122,7 +122,7 @@ async function rig({ jobs = [JOB()], context = null, policy = null } = {}) {
     },
   };
   // sessions a chat's / a subagent's answer goes to: which are running, what was sent, which no longer exist
-  const sess = { busy: new Set(), sent: [], gone: new Set(), failSend: null, existsFail: null, liveEnd: new Map(), standIn: new Map() };
+  const sess = { busy: new Set(), sent: [], gone: new Set(), failSend: null, existsFail: null, liveEnd: new Map(), standIn: new Map(), tried: [] };
   const sessions = {
     isBusy: async (sid) => {
       noMutex("isBusy");
@@ -145,7 +145,19 @@ async function rig({ jobs = [JOB()], context = null, policy = null } = {}) {
   const timers = [];
   const lines = { info: [], warn: [] };
   const after = [];
+  // the tracker's items (`itemFacts`) and the one-line notes posted into chats (`post`)
+  const items = [];
+  const notes = [];
+  const post = async (sid, text, messageID) => {
+    noMutex("post");
+    sess.tried.push(messageID);
+    if (sess.failPost) throw sess.failPost;
+    notes.push({ sid, text, messageID });
+  };
+  const itemFacts = ({ itemId, project, number }) => items.find((i) => (itemId ? i.id === itemId : i.project === project && i.number === number)) ?? null;
   const tq = createTaskQuestions({
+    itemFacts,
+    post,
     root,
     now: () => state.now,
     publish: (p) => calls.publish.push(p),
@@ -162,6 +174,8 @@ async function rig({ jobs = [JOB()], context = null, policy = null } = {}) {
   });
   const file = join(root, QUESTIONS_FILE);
   return {
+    items,
+    notes,
     tq,
     // an answer and its delivery: what `answer` settles with once the delivery that follows the response is over (a refusal has no delivery)
     answered: async (id, a) => {
@@ -2075,5 +2089,154 @@ test("a card withdrawn while its form's reply is still owed still gets that repl
   r.state.now += 5 * MIN;
   await r.tq.sweep();
   assert.equal(r.calls.reply.length, 1);
+  await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// clearing on facts: the task's item, an item a chat's question names, the user's stop
+// ---------------------------------------------------------------------------
+
+const ITEM = { id: "itm_7", number: 7, project: "manta" };
+const close = (r, state, over = {}) => r.items.push({ ...ITEM, state, mergedInto: null, closedAt: r.state.now + MIN, ...over });
+
+test("item dropped: its task's card is cleared (restorable, no answer), and the chat gets one line, once", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  const { id } = await r.capture();
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  await r.tq.clearObsolete();
+  await r.tq.sweep();
+  assert.deepEqual(await r.tq.listOpen(), []);
+  const [q] = await r.stored();
+  assert.equal(q.answer, null);
+  assert.equal(q.withdrawn.by, "manta");
+  assert.equal(r.notes.length, 1);
+  assert.equal(r.notes[0].sid, PARENT);
+  assert.match(r.notes[0].text, /#7 was dropped/);
+  assert.match(r.notes[0].text, new RegExp(id));
+  assert.match(r.notes[0].text, /restore: true/);
+  assert.match(r.notes[0].text, /not approval/);
+  assert.equal(r.tq.hasWithdrawn("job1"), true);
+  assert.equal((await r.tq.putBack(PARENT, id)).ok, true);
+  await r.tq.clearObsolete();
+  assert.equal((await r.tq.listOpen()).length, 1, "a restored card is not cleared again for the same item");
+  assert.equal(r.notes.length, 1);
+  await r.cleanup();
+});
+
+test("item merged into another: cleared, the line names it", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  await r.capture();
+  close(r, "dropped", { mergedInto: 3 });
+  await r.tq.clearObsolete();
+  assert.deepEqual(await r.tq.listOpen(), []);
+  assert.match(r.notes[0].text, /#7 was merged into #3/);
+  await r.cleanup();
+});
+
+test("item done: the card stays; the chat is asked once whether it is still needed", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  await r.capture();
+  close(r, "done");
+  await r.tq.clearObsolete();
+  await r.tq.clearObsolete();
+  assert.equal((await r.tq.listOpen()).length, 1);
+  assert.equal(r.notes.length, 1);
+  assert.match(r.notes[0].text, /#7 is done/);
+  assert.match(r.notes[0].text, /still needed\? If not, withdraw it/);
+  await r.cleanup();
+});
+
+test("an item already closed when the question was asked, and an item the task wasn't started for, change nothing", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  await r.capture();
+  close(r, "dropped", { closedAt: T0 - MIN });
+  close(r, "dropped", { id: "itm_8", number: 8 });
+  await r.tq.clearObsolete();
+  assert.equal((await r.tq.listOpen()).length, 1);
+  assert.deepEqual(r.notes, []);
+  await r.cleanup();
+});
+
+test("a task's item is remembered on the card: it still counts after the task's record is pruned and the card moved to the chat", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", item: ITEM })] });
+  await r.capture();
+  r.records.length = 0;
+  await r.tq.sweep();
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  assert.deepEqual(await r.tq.listOpen(), []);
+  assert.equal(r.notes.length, 1);
+  await r.cleanup();
+});
+
+test("a chat's question naming #n: when that item closes the chat is told once, never cleared; two cards' notes go in one message", async () => {
+  const r = await rig({ jobs: [] });
+  const ask = (n, words) => r.tq.captureSession(CHATFORM({ id: `frm_${n}`, fields: [{ ...FORM().fields[0], description: words }] }), chatCtx({ project: "manta" }));
+  await ask(1, "Ship #7, and track the rest?");
+  await ask(2, "Keep the flag from #7?");
+  await ask(3, "Merge pull request 7 first?");
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  await r.tq.clearObsolete();
+  assert.equal((await r.tq.listOpen()).length, 3);
+  assert.equal(r.notes.length, 1);
+  assert.equal(r.notes[0].sid, CHAT);
+  assert.match(r.notes[0].text, /Ship #7/);
+  assert.match(r.notes[0].text, /Keep the flag from #7/);
+  assert.doesNotMatch(r.notes[0].text, /pull request/);
+  await r.cleanup();
+});
+
+test("a note that couldn't be posted is sent again with the same message id", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  await r.capture();
+  close(r, "dropped");
+  r.sess.failPost = new Error("opencode is down");
+  await r.tq.clearObsolete();
+  r.sess.failPost = null;
+  await r.tq.clearObsolete();
+  assert.equal(r.notes.length, 1);
+  assert.deepEqual(r.sess.tried, [r.notes[0].messageID, r.notes[0].messageID]);
+  assert.equal(r.lines.warn.length > 0, true);
+  await r.cleanup();
+});
+
+test("the user stops a task: its card is cleared and the chat gets one line; a stop that fails clears nothing", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const refused = await r.tq.userStop("job1", async () => ({ ok: false, error: "couldn't interrupt" }));
+  assert.deepEqual(refused, { ok: false, error: "couldn't interrupt" });
+  assert.equal((await r.tq.listOpen()).length, 1);
+  assert.deepEqual(await r.tq.userStop("job1", async () => ({ ok: true })), { ok: true });
+  assert.deepEqual(await r.tq.listOpen(), []);
+  assert.equal(r.notes.length, 1);
+  assert.match(r.notes[0].text, /its task was stopped/);
+  assert.match(r.notes[0].text, new RegExp(id));
+  await r.cleanup();
+});
+
+test("automatic clearing never touches a card the box put up or an answer on its way", async () => {
+  const r = await rig({ jobs: [JOB({ item: ITEM })] });
+  const { pending, release } = await inFlight(r);
+  await r.tq.raise({ sessionID: PARENT, project: "manta", question: "Merge #7?", options: [{ label: "Yes", description: "" }], box: { kind: "merge" } });
+  close(r, "dropped");
+  await r.tq.clearObsolete();
+  assert.deepEqual(r.notes, []);
+  assert.equal((await r.stored()).find((q) => q.box).state, "open");
+  release();
+  assert.equal((await pending).question.state, "answered");
+  await r.cleanup();
+});
+
+test("a task's item bound after the question was asked is picked up and kept", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done" })] });
+  await r.capture();
+  r.records[0].item = ITEM;
+  await r.tq.clearObsolete();
+  r.records.length = 0;
+  close(r, "dropped");
+  await r.tq.sweep();
+  assert.deepEqual(await r.tq.listOpen(), []);
   await r.cleanup();
 });
