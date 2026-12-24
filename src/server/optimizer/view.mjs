@@ -67,7 +67,7 @@ const METERED_CAPTION =
 const ACTIVITY_CAPTION =
   "Every parameter change the optimizer made on its own, with the evidence it used. Rolled-back entries stay — that is the point.";
 const ACTIVITY_EMPTY =
-  "Nothing changed yet. Manta needs a few days of your usage before it starts tuning anything.";
+  "Nothing changed yet. When Manta changes something to save usage, it shows up here.";
 
 export function summaryView(summary, { optimizerEnabled = false } = {}) {
   const windows = Array.isArray(summary?.windows) ? summary.windows : [];

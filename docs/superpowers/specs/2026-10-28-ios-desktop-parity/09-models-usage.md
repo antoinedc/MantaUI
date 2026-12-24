@@ -453,7 +453,7 @@ Registration wraps both channels (M-09-srv-1):
   "metered": [ { "name": "…", "role": "…", "price": "…" } ], "meteredCaption": "Pay-per-token endpoints have no window and never reset, …",
   "activity": [ { "id": "a1", "ts": 1761650000000, "headline": "Kept — eco level 2", "detail": "Turns 62 · Hit 74.1%", "rolledBack": false } ],
   "activityCaption": "Every parameter change the optimizer made on its own, with the evidence it used. Rolled-back entries stay — that is the point.",
-  "activityEmpty": "Nothing changed yet. Manta needs a few days of your usage before it starts tuning anything.",
+  "activityEmpty": "Nothing changed yet. When Manta changes something to save usage, it shows up here.",
   "stats": [ { "id": "cacheHit", "label": "Cache hit", "value": "74%", "detail": "TTL 5m measured · 30d", "tone": "neutral" },
              { "id": "sessions", "label": "Sessions", "value": "18", "detail": "3 of 5 in background · 30d", "tone": "neutral" } ]
 }
@@ -1272,7 +1272,7 @@ once on mount (`:119-131`) and `optimizer:series(range)` per selected range
    is the point." Rows: "HH:MM" + headline "<Kept|Rolled back|Applied> —
    <subject>" + evidence line ("Turns 62 · Hit 74.1%") (`describeActivityEntry`,
    `chatUtils.ts:290`); rolled-back rows struck/dimmed. Empty: "Nothing changed
-   yet. Manta needs a few days of your usage before it starts tuning anything."
+   yet. When Manta changes something to save usage, it shows up here."
 
 ### Wire contract
 

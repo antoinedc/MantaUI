@@ -118,7 +118,7 @@ describe("summaryView", () => {
     assert.deepEqual(v.activity[0], { id: "a1", ts: 5, headline: "Kept — eco level 2", detail: "Turns 62", rolledBack: false });
     assert.equal(v.activity[1].rolledBack, true);
     assert.match(v.activityCaption, /^Every parameter change the optimizer made on its own/);
-    assert.match(v.activityEmpty, /^Nothing changed yet\./);
+    assert.equal(v.activityEmpty, "Nothing changed yet. When Manta changes something to save usage, it shows up here.");
   });
 
   test("stats: cache hit with ttl detail; sessions with compaction detail", () => {

@@ -366,13 +366,11 @@ afterEach(() => {
 });
 
 /** A fresh plugin instance (fresh policy/price/trim state = a "restart"). */
-async function boot({ location = { directory: "/proj/v2" }, get } = {}) {
+async function boot() {
   const hooks = {};
   const ctx = {
-    location,
     session: {
       hook: async (kind, fn) => void (hooks[kind] = fn),
-      get: get ?? (async () => ({ id: "x", location: { directory: "/from/session/get" } })),
     },
   };
   await pluginDef.setup(ctx);
@@ -393,7 +391,7 @@ describe("plugin hooks", () => {
     assert.deepEqual(Object.keys(hooks).sort(), ["compaction", "context"]);
   });
 
-  test("a cold session: untouched, no report; policy fetch carries the directory, prices are fetched", async () => {
+  test("a cold session: untouched, no report; the policy and prices are fetched", async () => {
     const { run } = await boot();
     const ev = hist("ses_c", 80);
     const before = JSON.stringify(ev.messages);
@@ -402,21 +400,8 @@ describe("plugin hooks", () => {
     assert.equal(reports.length, 0);
     const policyReq = asked.find((u) => u.includes("/api/optimizer/policy"));
     assert.equal(new URL(policyReq).searchParams.get("sessionID"), "ses_c");
-    assert.equal(new URL(policyReq).searchParams.get("directory"), "/proj/v2");
     assert.ok(asked.some((u) => u.includes("/api/optimizer/prices")));
     assert.equal(existsSync(trimsDirNow()), false);
-  });
-
-  test("directory falls back to ctx.session.get(...).location.directory when the plugin context has no location", async () => {
-    const { run } = await boot({ location: null });
-    await run(hist("ses_d", 5));
-    await settle();
-    await run(hist("ses_d", 5)); // the lookup landed; the policy is refetched when stale — force that
-    clock.offset += 61_000;
-    asked.length = 0;
-    await run(hist("ses_d", 6));
-    const policyReq = asked.find((u) => u.includes("/api/optimizer/policy"));
-    assert.equal(new URL(policyReq).searchParams.get("directory"), "/from/session/get");
   });
 
   test("switch OFF (authoritative): observe-only — the SHADOW map grows, the request is never touched", async () => {
