@@ -469,6 +469,18 @@ describe("delivery and preparation", () => {
   });
 });
 
+describe("the setup command's environment", () => {
+  it("has the worker's own variables, the ones its service read from the recipe's file included", async () => {
+    process.env.RECIPE_URL = "postgres://a:p&$x=1@localhost/db";
+    try {
+      await running("envy", { setup: 'printf %s "$RECIPE_URL" > ../recipe-url' });
+      expect(readFileSync(join(root, "work", "recipe-url"), "utf8")).toBe("postgres://a:p&$x=1@localhost/db");
+    } finally {
+      delete process.env.RECIPE_URL;
+    }
+  });
+});
+
 describe("subagents", () => {
   const CHILD = "ses_child000000000000000000000";
   async function withChild(id) {

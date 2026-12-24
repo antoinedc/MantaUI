@@ -415,6 +415,7 @@ test("dispatch: builds the job input — request, seat brief, conversation — a
     assert.equal(job.agentDir, join(f.root, "dev"));
     assert.equal(job.agentName, "Dev");
     assert.equal(job.request, "@dev fix the flaky login test");
+    assert.equal(job.plainBrief, "@dev fix the flaky login test");
     assert.equal(job.name, "fix the flaky login test");
     assert.equal(job.model, undefined, "no model unless the agent names one");
     assert.ok(job.prompt.startsWith("@dev fix the flaky login test"));

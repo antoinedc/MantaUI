@@ -383,3 +383,44 @@ test("room: whether a machine can take a queued task now, without submitting any
   await remote.room(job);
   assert.deepEqual(calls, []);
 });
+
+/** The box these briefs talk about: path → where it really is. */
+const onBox = new Map(["/home/me", "/tmp", "/repo", "/home/me/.secrets/token", "/tmp/dump.sql", "/sibling", "/home/me/.local/bin/tool", "/home/me/.manta/agents/dev/agent.md"].map((p) => [p, p]));
+onBox.set("/home/me/linked-repo", "/repo");
+const realpath = (p) => onBox.get(p) ?? null;
+const briefs = [
+  ["an existing secret file", "use ~/.secrets/token", "box"],
+  ["a file under /tmp", "load /tmp/dump.sql", "box"],
+  ["a sibling folder", "copy from /sibling", "box"],
+  ["the project folder", "fix /repo/src and /repo", "machine"],
+  ["the project through a link", "fix /home/me/linked-repo", "machine"],
+  ["a tool of ~/.local/bin", "run ~/.local/bin/tool", "machine"],
+  ["a path that doesn't exist", "write /home/me/new-file", "machine"],
+  ["a URL", "read https://example.com/sibling", "machine"],
+  ["a packed agent file", "follow ~/.manta/agents/dev/agent.md", "machine"],
+];
+const ONLY_ON_BOX = "the brief names a file that is only on the box";
+
+test("room says no exactly when launch refuses a brief for naming a box-only path, and then nothing is submitted", async () => {
+  for (const [name, prompt, on] of briefs) {
+    const { remote, calls } = setup({}, { realpath });
+    const task = { ...job, prompt };
+    assert.equal(await remote.room(task), on === "box" ? "no" : "yes", name);
+    const answer = await remote.launch(task, opts);
+    assert.deepEqual([answer.accepted, answer.why], on === "box" ? [false, ONLY_ON_BOX] : [true, undefined], name);
+    assert.equal(calls.filter(([n]) => n === "submit").length, on === "box" ? 0 : 1, name);
+  }
+});
+
+test("only the plain brief is looked at, not what Manta put around it", async () => {
+  const added = "\n\n---\nYour brief for this project:\nThe token is in ~/.secrets/token";
+  for (const [plainBrief, on] of [["fix the parser", "machine"], ["read /sibling", "box"]]) {
+    const { remote } = setup({}, { realpath });
+    const task = { ...job, plainBrief, prompt: plainBrief + added };
+    assert.equal(await remote.room(task), on === "box" ? "no" : "yes");
+    assert.equal((await remote.launch(task, { ...opts, prompt: `${plainBrief}${added}` })).accepted, on === "machine");
+  }
+  // nor the composed text of the launch itself
+  const { remote } = setup({}, { realpath });
+  assert.equal((await remote.launch({ ...job, prompt: "fix the parser" }, { ...opts, prompt: "work in /sibling" })).accepted, true);
+});

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Turns a fresh Freestyle machine into a project's task-machine image. Run as root by src/coordinator/machines/snapshot.mjs,
-# with the files beside it in $IN: release.tgz, project.bundle, setup.sh (the recipe's install command), manta-worker.service.
+# with the files beside it in $IN: release.tgz, project.bundle, setup.sh (the recipe's install command), system.sh
+# (its root step, only when it has one), manta-worker.service.
 # Env: NODE_VERSION, BASE_REF (the bundle's ref), BRANCH.
 # Nothing secret is ever put here, and neither the worker nor the engine is started.
 set -euo pipefail
@@ -12,8 +13,11 @@ H=/home/$U
 # pinned Node, checked against the published sum
 f=node-v$NODE_VERSION-linux-x64.tar.xz
 cd /tmp
-curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/$f"
-curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" | grep " $f\$" | sha256sum -c -
+# a machine that has only just started may have no DNS or network for a short while. (To files: a retry into a pipe repeats data.)
+fetch() { curl -fsSL --retry 8 --retry-delay 2 --retry-all-errors --connect-timeout 10 -o "$1" "https://nodejs.org/dist/v$NODE_VERSION/$1"; }
+fetch "$f"
+fetch SHASUMS256.txt
+grep " $f\$" SHASUMS256.txt | sha256sum -c -
 mkdir -p /opt/node
 tar -xJf "$f" -C /opt/node --strip-components=1
 rm "$f"
@@ -39,6 +43,15 @@ cp -r /opt/manta/docs/opencode-plugins-v2/. "$H/.config/opencode/plugins/"
 printf '%s' '{"claudeAiOauth":{"accessToken":"placeholder-replaced-at-the-edge","refreshToken":"placeholder","expiresAt":4102444800000,"scopes":["user:inference"],"subscriptionType":"max"}}' >"$H/.claude/.credentials.json"
 chown -R "$U:$U" "$H/.config" "$H/.claude"
 
+# the recipe's root step, then what it wrote for the tasks: NAME=value lines, never sourced (a value may hold `&` or `$`)
+install -m 644 /dev/null /etc/manta-worker.env
+if [ -f "$IN/system.sh" ]; then
+  (cd /root && bash -eo pipefail "$IN/system.sh")
+fi
+env_lines=$(sed -E '/^[[:space:]]*(#|$)/d' /etc/manta-worker.env)
+recipe_env=()
+[ -z "$env_lines" ] || mapfile -t recipe_env <<<"$env_lines"
+
 # the project: cloned from the bundle, its remote leading nowhere
 as_user() { runuser -u "$U" -- env HOME="$H" PATH="/usr/local/bin:/usr/bin:/bin" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 ELECTRON_SKIP_BINARY_DOWNLOAD=1 "$@"; }
 chmod 755 "$IN"
@@ -50,7 +63,7 @@ as_user git init -q "$H/project"
 as_user git -C "$H/project" fetch -q "$IN/project.bundle" "+$BASE_REF:refs/remotes/origin/$BRANCH"
 as_user git -C "$H/project" checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH"
 as_user git -C "$H/project" remote add origin manta-no-remote:
-as_user bash -c "cd '$H/project' && bash -eo pipefail '$IN/setup.sh'"
+as_user env "${recipe_env[@]}" bash -c "cd '$H/project' && bash -eo pipefail '$IN/setup.sh'"
 # so that a task doesn't install again
 as_user node /opt/manta/scripts/worker/snapshot/record-setup.mjs /opt/manta "$H/project" "$IN/setup.sh"
 chmod 700 /root

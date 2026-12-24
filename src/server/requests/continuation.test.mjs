@@ -197,12 +197,14 @@ for (const [name, prepare] of [
 ]) {
   test(`a call that names ${name} still starts afresh, on the old task's item`, async (t) => {
     const w = await world(t);
+    w.rw.jobs[0].plainBrief = "the first round's brief";
     const res = await w.goOn(w.old, { args: prepare(w) });
     assert.equal(res.ok, true, JSON.stringify(res));
     const made = w.rw.jobs.find((j) => j.id !== w.old.id);
     assert.equal(w.rw.calls.create.length, 1, "a new session");
     assert.notEqual(made.branch, w.old.branch);
     assert.equal(made.item.id, w.old.item.id);
+    assert.equal(made.plainBrief, undefined);
     assert.equal(w.runs.items(PROJECT).length, 1);
   });
 }

@@ -384,7 +384,7 @@ test("the clone is MANTA_WORKER_CLONE; the runner can fetch an attachment and se
   const attached = server.addPack("unused", "a picture");
   let got;
   const worker = m.start({
-    env: { MANTA_WORKER_CLONE: clone },
+    env: { MANTA_WORKER_CLONE: clone, DATABASE_URL: "postgres://a:p&$x=1@localhost/db" },
     script: async ({ path, action, fetchAttachment, sendLog }) => {
       const run = { jobId: action.jobId, attempt: action.attempt };
       got = { path, attachment: readFileSync(await fetchAttachment({ ...run, sha256: attached.sha256 }), "utf8") };
@@ -398,6 +398,7 @@ test("the clone is MANTA_WORKER_CLONE; the runner can fetch an attachment and se
   await result();
   assert.deepEqual(got, { path: clone, attachment: "a picture" });
   assert.deepEqual(Object.keys(worker.engineEnv()).filter((k) => k.startsWith("MANTA_WORKER_")), [], "the task doesn't see the daemon's own settings");
+  assert.equal(worker.engineEnv().DATABASE_URL, "postgres://a:p&$x=1@localhost/db", "what the service read from the recipe's file is the task's");
   assert.equal(existsSync(m.repo), false);
   assert.equal(gunzipSync(server.logs[0].body).toString(), "the engine said\n");
 });

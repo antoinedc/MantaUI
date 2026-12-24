@@ -2,7 +2,12 @@
 // and a machine, a result pauses it, and the endpoint's news about a worker reaches the machines.
 //
 // `config.machines`: { url (where a machine reaches the server), box, prefix, stateFile, keyFile (the Freestyle key's file), releaseRoot,
-// settings: { projects: { <id>: { setup, cpu?, memoryGiB? } }, maxMachines, dailyUsd }, provider?, snapshotTtlSeconds? }.
+// settings: { projects: { <id>: { setup, system?, cpu?, memoryGiB? } }, maxMachines, dailyUsd }, provider?, snapshotTtlSeconds? }.
+//
+// `system`: a shell script run as root from /root while the project's image is built (build time only, never on a task's machine
+// start), before the project is cloned: packages, a throwaway database, browser libraries. What it writes to /etc/manta-worker.env
+// is in the environment of `setup`, the worker and its tasks: plain unquoted NAME=value lines, never a real secret, because the
+// file stays in the image. The worker keeps `MANTA_WORKER_*` and `MANTA_BOX_TOKEN` from its tasks.
 import { clearImmediate, setImmediate } from "node:timers";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { createFreestyleClient } from "./client.mjs";
