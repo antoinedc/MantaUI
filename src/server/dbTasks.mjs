@@ -19,6 +19,7 @@ import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
+import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -36,8 +37,8 @@ function windowEdge(db, dir, edge, windowMessages, sessionId) {
   const scope = sessionId ? "session_id = ? AND " : "";
   const sql =
     dir === "desc"
-      ? `SELECT time_created AS t FROM session_message WHERE ${scope}time_created <= ? ORDER BY time_created DESC LIMIT 1 OFFSET ?`
-      : `SELECT time_created AS t FROM session_message WHERE ${scope}time_created >= ? ORDER BY time_created ASC LIMIT 1 OFFSET ?`;
+      ? `SELECT time_created AS t FROM session_message_keys WHERE ${scope}time_created <= ? ORDER BY time_created DESC LIMIT 1 OFFSET ?`
+      : `SELECT time_created AS t FROM session_message_keys WHERE ${scope}time_created >= ? ORDER BY time_created ASC LIMIT 1 OFFSET ?`;
   const row = db.prepare(sql).get(...(sessionId ? [sessionId] : []), edge, windowMessages - 1);
   return row && typeof row.t === "number" ? row.t : null;
 }
@@ -686,4 +687,4 @@ export function runOverFiles(task, args, { engine, store }) {
   }
 }
 
-export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
+export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

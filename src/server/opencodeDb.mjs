@@ -33,11 +33,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { migrationStatePath } from "./upgradeV2Prepare.mjs";
+import { archiveStamp, attachArchive } from "./historyArchiveFile.mjs";
 
 let dbHandle = null;
 // The path the cached handle was opened against. The migration cutover changes
 // OPENCODE_DB while the server runs; a handle on the OLD path must not outlive it.
 let dbHandlePath = null;
+// The conversation archive it was opened with (historyArchiveFile.archiveStamp): one made since then is picked up.
+let dbHandleArchive = null;
 // The reason the last getDb() attempt could not hand out a handle — set on
 // every attempt (null on success or before the first). Additive P1a: lets
 // consumers distinguish `unsupported` (no node:sqlite on this runtime) from
@@ -140,7 +143,11 @@ export async function getDb() {
   }
   const path = resolveDbPath();
   if (dbHandle && dbHandle.isOpen !== false) {
-    if (path === dbHandlePath) return dbHandle;
+    try {
+      if (path === dbHandlePath && archiveStamp(path) === dbHandleArchive) return dbHandle;
+    } catch {
+      /* the archive can't be looked at: the reopen below says why */
+    }
     try {
       dbHandle.close();
     } catch {
@@ -191,9 +198,16 @@ export async function getDb() {
       dbHandle = null;
       return null;
     }
+    // the archived conversations read as part of the same two tables; an archive that can't be opened makes the history unavailable
+    dbHandleArchive = attachArchive(dbHandle, path);
     return dbHandle;
   } catch (e) {
     console.warn("[opencodeDb] could not open opencode.db read-only:", e?.message ?? e);
+    try {
+      dbHandle?.close();
+    } catch {
+      /* never opened */
+    }
     _openFailure = { reason: "source_unavailable", detail: e?.message ?? String(e) };
     dbHandle = null;
     return null;

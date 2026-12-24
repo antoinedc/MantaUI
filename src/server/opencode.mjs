@@ -254,6 +254,15 @@ export function setSessionHost(host) {
   remote = host;
 }
 
+// The conversation archive (historyArchive.mjs): a request about an archived conversation is answered from it, or brings it back first.
+/** @type {null | { request: (url: string, init: any, forward: (url: string, init?: any) => Promise<Response>) => Promise<Response> }} */
+let history = null;
+
+/** @param {typeof history} archive */
+export function setHistoryArchive(archive) {
+  history = archive;
+}
+
 /** The session a request is about: `/api/session/{id}…`, or the parent whose children are listed. */
 function sessionOfRequest(url) {
   const { pathname, searchParams } = new URL(url);
@@ -265,6 +274,10 @@ const commandOfRequest = (url) => /^\/api\/shell\/([^/]+)/.exec(new URL(url).pat
 
 async function sendToOpencode(url, init) {
   if (remote && (remote.owns(sessionOfRequest(url)) || remote.ownsCommand(commandOfRequest(url)))) return remote.fetch(url, init);
+  return history ? history.request(url, init, sendToEngine) : sendToEngine(url, init);
+}
+
+async function sendToEngine(url, init) {
   const authed = await withAuth(init);
   // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
   // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
