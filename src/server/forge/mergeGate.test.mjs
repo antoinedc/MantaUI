@@ -111,6 +111,32 @@ test("GitHub: a branch that must be up to date, a merge queue and required workf
   assert.match((await read(gh({ rules: [{ type: "workflows" }], branch: { protected: true } }))).blocked, /workflows/);
 });
 
+test("GitHub, with required checks: a failed check nobody requires is named, and only the latest run of it counts", async () => {
+  const required = { branch: { protected: true }, rules: ruleChecks({ context: "build" }) };
+  const job = (id, name, conclusion, suite) => ({ ...run(name, "completed", conclusion), id, check_suite: { id: suite } });
+  const clean = await read(gh({ ...required, runs: [job(1, "build", "success", 10), job(2, "extra", "success", 10), { ...job(3, "slow", null, 10), status: "in_progress" }] }));
+  assert.deepEqual(clean.optionalFailed, []);
+  const gate = await read(gh({
+    ...required,
+    // "rerun" failed, then its workflow ran again and passed; "test" is a job of two workflows and one of them failed
+    runs: [job(1, "build", "success", 10), job(2, "electron", "failure", 10), job(3, "rerun", "cancelled", 20), job(4, "rerun", "success", 21), job(5, "test", "failure", 30), job(6, "test", "success", 31)],
+    statuses: [{ context: "deploy/preview", state: "error" }, { context: "cov", state: "success" }],
+    actions: [flow("CI", "failure", { suite: 10 }), flow("W", "cancelled", { suite: 20 }), flow("W", "success", { suite: 21 }), flow("A", "failure", { suite: 30 }), flow("B", "success", { suite: 31 })],
+  }));
+  assert.deepEqual(gate.optionalFailed, ["deploy/preview", "electron", "test"]);
+  assert.deepEqual(states(gate), { build: "passed" });
+});
+
+test("GitHub, with required checks: a failed optional check is named also when this sign-in can't read Actions runs", async () => {
+  const gate = await read(gh({
+    branch: { protected: true },
+    rules: ruleChecks({ context: "build" }),
+    runs: [run("build"), { ...run("electron", "completed", "failure"), id: 2 }],
+    more: { [actionsUrl]: forbidden() },
+  }));
+  assert.deepEqual(gate.optionalFailed, ["electron"]);
+});
+
 const reported = (gate) => gate.reported.map((c) => `${c.name}:${c.state}`).sort();
 
 test("GitHub, nothing required: the checks reported on that exact commit are read; only success, neutral and skipped don't block", async () => {
@@ -329,6 +355,13 @@ test("GitLab: with 'pipelines must succeed' the head pipeline is the required ch
   assert.equal(await state(null), "missing");
   assert.equal(await state({ status: "skipped" }), "failed");
   assert.equal(await state({ status: "skipped" }, { only_allow_merge_if_pipeline_succeeds: true, allow_merge_on_skipped_pipeline: true }), "passed");
+});
+
+test("GitLab, with 'pipelines must succeed': a failed job that is allowed to fail is named", async () => {
+  const gate = await glGate({
+    statuses: [{ name: "ok", status: "success" }, { name: "electron", status: "failed", allow_failure: true }, { name: "stopped", status: "canceled", allow_failure: true }, { name: "hand", status: "manual", allow_failure: true }],
+  });
+  assert.deepEqual(gate.optionalFailed, ["electron", "stopped"]);
 });
 
 test("GitLab: without the setting nothing is required; a conflict blocks, a running pipeline does not by itself", async () => {
