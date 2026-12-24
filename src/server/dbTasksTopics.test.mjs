@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createFixtureDb, assertNoLiveDbFallback } from "./fixtures/opencodeV2DbFixture.mjs";
 import { TASKS } from "./dbTasks.mjs";
+import { attachArchive } from "./historyArchiveFile.mjs";
 
 const text = (id, messageId, t) => ({ id, messageId, sessionId: "unused", timeCreated: 1, data: { type: "text", text: t } });
 async function fixture() {
@@ -53,6 +54,7 @@ test("topicSessionFacts: the facts the planner needs per session, the agent-home
     db.exec("ALTER TABLE session_v2 ADD COLUMN metadata TEXT");
     db.prepare("UPDATE session_v2 SET metadata = ? WHERE id = 'ses_agent'").run(JSON.stringify({ manta: { routineId: "r1" } }));
     db.prepare("UPDATE session_v2 SET metadata = ? WHERE id = 'ses_home'").run(JSON.stringify({ manta: { internal: true } }));
+    attachArchive(db, fx.dbPath); // the views every history handle has
     const r = TASKS.topicSessionFacts(db, { ids: ["ses_chat", "ses_child", "ses_empty", "ses_gone"], scanHomes: true });
     assert.deepEqual(r.homeIds.sort(), ["ses_agent", "ses_home"]);
     assert.equal(r.sessions.ses_gone, undefined, "a missing session is absent");
@@ -78,6 +80,7 @@ test("topicSessionFacts works on a session table without a metadata column", asy
   const fx = await fixture();
   try {
     const db = new DatabaseSync(fx.dbPath);
+    attachArchive(db, fx.dbPath); // the views every history handle has
     const r = TASKS.topicSessionFacts(db, { ids: ["ses_chat"] });
     assert.equal(r.sessions.ses_chat.routineId, null);
     assert.equal(r.sessions.ses_chat.internal, false);
@@ -91,6 +94,7 @@ test("topicUnitMessages: human messages only, text cut to 600 characters, the an
   const fx = await fixture();
   try {
     const db = new DatabaseSync(fx.dbPath);
+    attachArchive(db, fx.dbPath); // the views every history handle has
     const r = TASKS.topicUnitMessages(db, { sessionIds: ["ses_chat", "ses_empty", "ses_gone"], maxChars: 600, answerChars: 20 });
     assert.equal(r.complete, true);
     const list = r.sessions.ses_chat;
@@ -112,6 +116,7 @@ test("topicUnitMessages stops at its time budget and says the lists are not whol
   const fx = await fixture();
   try {
     const db = new DatabaseSync(fx.dbPath);
+    attachArchive(db, fx.dbPath); // the views every history handle has
     const r = TASKS.topicUnitMessages(db, { sessionIds: ["ses_chat"], budgetMs: -1 });
     assert.equal(r.complete, false);
     db.close();
@@ -124,6 +129,7 @@ test("topicUnitMessages reads an answer excerpt only for the newest `answersFor`
   const fx = await fixture();
   try {
     const db = new DatabaseSync(fx.dbPath);
+    attachArchive(db, fx.dbPath); // the views every history handle has
     const r = TASKS.topicUnitMessages(db, { sessionIds: ["ses_chat"], answerChars: 20, answersFor: 2 });
     assert.deepEqual(r.sessions.ses_chat.map((m) => m.answer), ["", "The answer after a t", ""], "the oldest of three has none; the newest two are read (the last has no answer yet)");
     db.close();
@@ -137,6 +143,7 @@ test("topicHistory: the small indexed reads of the live topics engine, each boun
   try {
     assertNoLiveDbFallback();
     const db = new DatabaseSync(fx.dbPath);
+    attachArchive(db, fx.dbPath); // the views every history handle has
     const h = (args) => TASKS.topicHistory(db, args);
     assert.deepEqual(h({ op: "texts", sessionId: "ses_chat", ids: ["m1", "m3", "m2", "gone"], maxChars: 10 }), { texts: { m1: "xxxxxxxxxx", m3: "second hum" } }, "user messages only, cut");
     assert.deepEqual(h({ op: "humansBefore", sessionId: "ses_chat", at: 1300, limit: 8, maxChars: 600 }).rows.map((r) => [r.id, r.at, r.text.slice(0, 6)]), [["m3", 1200, "second"], ["m1", 1000, "xxxxxx"]], "newest first, nothing after `at`");

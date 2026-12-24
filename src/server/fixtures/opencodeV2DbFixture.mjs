@@ -128,6 +128,9 @@ export async function sqliteAvailable() {
  *   parts:    [{ id, messageId, sessionId, timeCreated?, timeUpdated?, data? }]
  *             text/reasoning/tool parts become content items (see contentItem).
  *   projectDirectories: [{ projectId, directory }], projects: [{ id, worktree }]
+ *
+ * `MANTA_TEST_ARCHIVE_ALL=1` moves every seeded conversation into the conversation archive, so any reader suite can be run against
+ * archived history (it must give the same answers).
  * Returns { dbPath, dir, rowCount, close } — the caller owns cleanup via
  * `close()`. Part ids are derived: use `partId(seedId)` to assert on them.
  */
@@ -200,6 +203,7 @@ export async function createFixtureDb(seed = {}) {
   } finally {
     db.close();
   }
+  if (process.env.MANTA_TEST_ARCHIVE_ALL === "1" && (seed.sessions ?? []).length) await archiveFixtureSessions(dbPath);
   return {
     dbPath,
     dir,
