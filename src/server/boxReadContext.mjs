@@ -4,7 +4,9 @@
 // `context_projects` / `context_search` / `context_around` verbs (boxRead.mjs).
 //
 // Invariants this module owns:
-//   • READ-ONLY. The only I/O is the shared read-only handle from
+//   • TWO SOURCES. Tasks that ran on a machine are in the coordinator's store: when its file exists every read covers it
+//     too (dbTasks `runOverFiles`), and `coverage.unreadable` names a source that couldn't be read.
+//   • READ-ONLY. The only I/O is the db worker's read-only handles: the one on
 //     opencodeDb.mjs (`DatabaseSync(path, {readOnly:true})`). No table, index
 //     or row is ever created/written in the source DB; no FTS index exists yet
 //     (P1b) — every answer is a bounded direct source read, and `coverage`
@@ -41,8 +43,9 @@
 //     arguments: hit/message/part limits, keyset cursors that cannot repeat
 //     rows and never end the walk while the scan window was full.
 
-import { getDb, getDbOpenFailure, PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
+import { getDb, getDbOpenFailure, PART_SQL } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { storeFile } from "../coordinator/store/readers.mjs";
 
 // Wall-clock budget of one contextSearch scan or contextProjects read (both run in the db worker, off the event loop).
 export const CONTEXT_SEARCH_BUDGET_MS = 20_000;
@@ -104,6 +107,14 @@ function sourceUnavailable() {
     return envelope("unsupported", { detail: `node:sqlite unavailable on this runtime: ${cause.detail ?? "unknown"}`, hits: [], sessions: [], messages: [], nextCursor: null, truncated: false, omittedCount: 0 });
   }
   return envelope("source_unavailable", { detail: cause?.detail ?? "no opencode source database is available on this box", hits: [], sessions: [], messages: [], nextCursor: null, truncated: false, omittedCount: 0 });
+}
+
+// The source(s) that couldn't be read: the answer is from the other one only, and says so.
+function markUnreadable(result, unreadable) {
+  if (!unreadable?.length) return result;
+  result.coverage.unreadable = unreadable;
+  result.truncated = true;
+  return result;
 }
 
 // Clamp a caller limit into [1, max]; a non-number/<=0 argument falls back to
@@ -357,6 +368,13 @@ function finishPage(result, { earlyBreak, rows, emitted, timeKey, idKey, emitted
   return result;
 }
 
+// A source stopped before its end: the page says so and, unless it already has a cursor, goes on from there.
+function continueFrom(result, after) {
+  if (!after) return;
+  result.truncated = true;
+  result.nextCursor ??= encodeCursor(after.t, after.i);
+}
+
 // ---------------------------------------------------------------------------
 // 1. listSessions — discover ALL historical sessions (incl. closed/archived
 //    and child sessions; there is no live-window requirement — the source DB
@@ -382,8 +400,7 @@ export async function contextProjects({
     cur = d;
   }
 
-  const db = await getDb();
-  if (!db) return sourceUnavailable();
+  if (!(await getDb()) && !storeFile()) return sourceUnavailable();
 
   try {
     const where = [];
@@ -403,9 +420,9 @@ export async function contextProjects({
     }
     const sql = `SELECT ${SESSION_COLS} FROM session_v2 ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY time_updated DESC, id DESC LIMIT ?`;
     // no index serves this order, so the whole table is read: in the db worker, never on the event loop
-    const rows = await runDbTask("allRows", { sql, params: [...params, CONTEXT_LIMITS.scanLimit], budgetMs: CONTEXT_SEARCH_BUDGET_MS });
+    const { rows, after, unreadable } = await runDbTask("historySessions", { sql, params, limit: CONTEXT_LIMITS.scanLimit, budgetMs: CONTEXT_SEARCH_BUDGET_MS }, { store: true });
 
-    const result = { ...envelope("ok"), sessions: [], truncated: false, omittedCount: 0, nextCursor: null };
+    const result = markUnreadable({ ...envelope("ok"), sessions: [], truncated: false, omittedCount: 0, nextCursor: null }, unreadable);
     let earlyBreak = false;
     for (const row of rows) {
       if (result.sessions.length >= cap) {
@@ -435,6 +452,7 @@ export async function contextProjects({
       finishPage(result, page);
       if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) break;
     }
+    continueFrom(result, after);
     return result;
   } catch (e) {
     if (e?.code === "no_db") return sourceUnavailable();
@@ -641,8 +659,7 @@ export async function contextSearch({ query, projectId, directory, sessionId, li
     cur = d;
   }
 
-  const db = await getDb();
-  if (!db) return sourceUnavailable();
+  if (!(await getDb()) && !storeFile()) return sourceUnavailable();
 
   try {
     // Placeholder order: the two MATCHED_ATOM_SQL subqueries in the SELECT
@@ -683,14 +700,15 @@ export async function contextSearch({ query, projectId, directory, sessionId, li
       sql,
       params,
       limit: CONTEXT_LIMITS.scanLimit,
+      from: cur?.t, // a next page starts its windows where the last one stopped
       sessionId: sessionId ?? undefined,
       windowMessages: 50,
       // A caller may only SHORTEN the budget, never extend it.
       budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : CONTEXT_SEARCH_BUDGET_MS, CONTEXT_SEARCH_BUDGET_MS),
-    });
+    }, { store: true });
     const rows = scan.rows;
 
-    const result = { ...envelope("ok"), hits: [], truncated: false, omittedCount: 0, nextCursor: null };
+    const result = markUnreadable({ ...envelope("ok"), hits: [], truncated: false, omittedCount: 0, nextCursor: null }, scan.unreadable);
     let earlyBreak = false;
     for (const row of rows) {
       if (result.hits.length >= cap) {
@@ -730,11 +748,8 @@ export async function contextSearch({ query, projectId, directory, sessionId, li
       finishPage(result, page);
       if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) break;
     }
-    if (!scan.complete && !scan.limited) {
-      // Budget exhausted before the history was: say so, and make the rest reachable.
-      result.truncated = true;
-      result.nextCursor ??= encodeCursor((scan.resumeAt ?? 0) + 1, "");
-    }
+    // Budget exhausted before the history was: say so, and make the rest reachable. Over both sources the merge says where (`after`).
+    continueFrom(result, scan.after ?? (!scan.complete && !scan.limited ? { t: (scan.resumeAt ?? 0) + 1, i: "" } : null));
     return result;
   } catch (e) {
     if (e?.code === "no_db") return sourceUnavailable();
@@ -798,13 +813,6 @@ function buildPartItem(row) {
   return item;
 }
 
-const MSG_COLS = "id, time_created, time_updated, role";
-const PART_READ_LIMIT = CONTEXT_LIMITS.partsPerMessageMax + 1; // +1 detects overflow
-// When anchored at a partId, the part window is centered: this many parts on
-// EACH side of the anchor part (+ the part itself) — all keyset reads, never
-// a full unbounded load.
-const PART_ANCHOR_SIDE = Math.floor((CONTEXT_LIMITS.partsPerMessageMax - 1) / 2);
-
 function messageRecord(row, { anchor = false } = {}) {
   return {
     id: row.id,
@@ -830,110 +838,61 @@ export async function contextAround({ sessionId, messageId, partId, before, afte
   const maxNeighbors = CONTEXT_LIMITS.aroundMessagesMax - 1;
   const useBefore = Math.min(clampCount(before ?? CONTEXT_LIMITS.aroundBeforeDefault, CONTEXT_LIMITS.aroundBeforeDefault, maxNeighbors), maxNeighbors);
 
-  const db = await getDb();
-  if (!db) return sourceUnavailable();
+  if (!(await getDb()) && !storeFile()) return sourceUnavailable();
 
   try {
-    const sess = db.prepare(`SELECT ${SESSION_COLS} FROM session_v2 WHERE id = ?`).get(sessionId);
-    if (!sess) {
-      return envelope("reference_expired", { detail: `session ${sessionId} not found in source`, messages: [], truncated: false, omittedCount: 0 });
-    }
-    const anchorRow = db.prepare(`SELECT ${MSG_COLS} FROM ${MESSAGE_SQL} WHERE id = ? AND session_id = ?`).get(messageId, sessionId);
-    if (!anchorRow) {
-      return envelope("reference_expired", { detail: `message ${messageId} not found in source session ${sessionId}`, messages: [], truncated: false, omittedCount: 0 });
-    }
-
-    // Optional partId anchor: the anchor message's evidence window centers on
-    // this exact part (the contract a search hit uses to reach its evidence
-    // even beyond the first bounded part read).
-    let anchorPartRow = null;
-    if (partId != null) {
-      anchorPartRow = db.prepare(`SELECT id, time_created, data FROM ${PART_SQL} WHERE message_id = ? AND id = ? AND session_id = ?`).get(messageId, partId, sessionId);
-      if (!anchorPartRow) {
-        return envelope("reference_expired", { detail: `part ${partId} not found in source message ${messageId}`, messages: [], truncated: false, omittedCount: 0 });
-      }
-    }
-
-    const beforeRows = useBefore > 0
-      ? db
-          .prepare(
-            `SELECT ${MSG_COLS} FROM ${MESSAGE_SQL} WHERE session_id = ? AND ((time_created < ?) OR (time_created = ? AND id < ?)) ORDER BY time_created DESC, id DESC LIMIT ?`,
-          )
-          .all(sessionId, anchorRow.time_created ?? 0, anchorRow.time_created ?? 0, anchorRow.id, useBefore)
-      : [];
-    const useAfter = Math.min(
-      clampCount(after ?? CONTEXT_LIMITS.aroundAfterDefault, CONTEXT_LIMITS.aroundAfterDefault, maxNeighbors),
-      maxNeighbors - beforeRows.length,
+    // Read in the db worker, like the other two: nothing here queries on the event loop.
+    const found = await runDbTask(
+      "messagesAround",
+      {
+        columns: SESSION_COLS,
+        sessionId,
+        messageId,
+        partId,
+        before: useBefore,
+        after: Math.min(clampCount(after ?? CONTEXT_LIMITS.aroundAfterDefault, CONTEXT_LIMITS.aroundAfterDefault, maxNeighbors), maxNeighbors),
+        maxNeighbors,
+        partsPerMessage: CONTEXT_LIMITS.partsPerMessageMax,
+      },
+      { store: true, lane: "user" },
     );
-    const afterRows = useAfter > 0
-      ? db
-          .prepare(
-            `SELECT ${MSG_COLS} FROM ${MESSAGE_SQL} WHERE session_id = ? AND ((time_created > ?) OR (time_created = ? AND id > ?)) ORDER BY time_created ASC, id ASC LIMIT ?`,
-          )
-          .all(sessionId, anchorRow.time_created ?? 0, anchorRow.time_created ?? 0, anchorRow.id, useAfter)
-      : [];
+    const sess = found.session;
+    const missing = !sess
+      ? `session ${sessionId} not found in source`
+      : !found.anchor
+        ? `message ${messageId} not found in source session ${sessionId}`
+        : partId != null && !found.anchorPart
+          ? `part ${partId} not found in source message ${messageId}`
+          : null;
+    if (missing) {
+      // with a source unread, "not found" proves nothing: it may be in that one
+      const status = found.unreadable?.length ? "source_unavailable" : "reference_expired";
+      return markUnreadable(envelope(status, { detail: missing, messages: [], truncated: false, omittedCount: 0 }), found.unreadable);
+    }
 
-    const result = {
-      ...envelope("ok"),
-      session: { ...sessionRefOf(sess), anchorMessageId: messageId, anchorPartId: partId ?? null },
-      messages: [],
-      truncated: false,
-      omittedCount: 0,
-    };
+    const result = markUnreadable(
+      {
+        ...envelope("ok"),
+        session: { ...sessionRefOf(sess), anchorMessageId: messageId, anchorPartId: partId ?? null },
+        messages: [],
+        truncated: false,
+        omittedCount: 0,
+      },
+      found.unreadable,
+    );
 
-    const chronological = [...beforeRows.slice().reverse(), anchorRow, ...afterRows];
-    const recs = chronological.map((row) => (row === anchorRow ? messageRecord(anchorRow, { anchor: true }) : messageRecord(row)));
-    result.messages = recs;
-
-    // Part reads: the anchor message first (budget priority), centered on the
-    // partId anchor when given; the neighborhood messages read their first
-    // bounded window. Items are constructed fully; the compaction below is
-    // the only budget authority.
-    const fillParts = (rec, anchored) => {
-      let itemsSource;
-      let readCapped = false;
-      if (anchored && anchorPartRow) {
-        const side = PART_ANCHOR_SIDE;
-        const beforeParts = db
-          .prepare(
-            `SELECT id, time_created, data FROM ${PART_SQL} WHERE message_id = ? AND ((time_created < ?) OR (time_created = ? AND id < ?)) ORDER BY time_created DESC, id DESC LIMIT ?`,
-          )
-          .all(rec.id, anchorPartRow.time_created ?? 0, anchorPartRow.time_created ?? 0, anchorPartRow.id, side + 1);
-        const afterParts = db
-          .prepare(
-            `SELECT id, time_created, data FROM ${PART_SQL} WHERE message_id = ? AND ((time_created > ?) OR (time_created = ? AND id > ?)) ORDER BY time_created ASC, id ASC LIMIT ?`,
-          )
-          .all(rec.id, anchorPartRow.time_created ?? 0, anchorPartRow.time_created ?? 0, anchorPartRow.id, side + 1);
-        if (beforeParts.length > side || afterParts.length > side) readCapped = true;
-        itemsSource = [...beforeParts.slice(0, side).reverse(), anchorPartRow, ...afterParts.slice(0, side)];
-        // A centered window may still leave parts of this message outside it
-        // (e.g. 60 parts, window 49) — one bounded COUNT says so honestly.
-        if (!readCapped) {
-          const total = db.prepare(`SELECT count(*) AS n FROM ${PART_SQL} WHERE message_id = ?`).get(rec.id).n;
-          readCapped = total > itemsSource.length;
-        }
-      } else {
-        const fetched = db
-          .prepare(`SELECT id, time_created, data FROM ${PART_SQL} WHERE message_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`)
-          .all(rec.id, PART_READ_LIMIT);
-        readCapped = fetched.length > CONTEXT_LIMITS.partsPerMessageMax;
-        itemsSource = readCapped ? fetched.slice(0, CONTEXT_LIMITS.partsPerMessageMax) : fetched;
-      }
-      rec.parts = [];
-      for (const partRow of itemsSource) {
+    // Items are constructed fully; the compaction below is the only budget authority.
+    for (const { row, parts, capped } of found.messages) {
+      const rec = messageRecord(row, { anchor: row.id === found.anchor.id });
+      for (const partRow of parts) {
         const item = buildPartItem(partRow);
         if (item) rec.parts.push(item);
       }
-      if (readCapped || rec.parts.some((it) => it.textTruncated)) {
-        rec.partsOmitted = rec.partsOmitted || readCapped;
+      if (capped || rec.parts.some((it) => it.textTruncated)) {
+        rec.partsOmitted = capped;
         result.truncated = true;
       }
-    };
-    const anchorRec = recs.find((r) => r.anchor === true);
-    if (anchorRec) fillParts(anchorRec, Boolean(anchorPartRow));
-    for (const rec of recs) {
-      if (rec === anchorRec) continue;
-      fillParts(rec, false);
+      result.messages.push(rec);
     }
 
     // ONE authoritative compaction over the COMPLETED response. Units remove
@@ -973,6 +932,7 @@ export async function contextAround({ sessionId, messageId, partId, before, afte
     compactToBudget(result, units);
     return result;
   } catch (e) {
+    if (e?.code === "no_db") return sourceUnavailable();
     return queryFailed(e);
   }
 }
