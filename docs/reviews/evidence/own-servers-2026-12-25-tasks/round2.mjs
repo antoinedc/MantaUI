@@ -242,9 +242,13 @@ async function running(task) {
   if (!(await until(() => srv("test -f /root/replying && echo y") === "y", 150))) say("the slow reply never started");
   check(`${task.tag}: running, a commit delivered and a file only in its workspace`, unitState(task.name) === "active" && only(task.name) === "LOCAL-ONLY" && Boolean(await until(() => onBranch(task), 60)));
 }
+let rebootAt = 0; // the last reboot (the server's clock is the machine's)
+let firstRebootAt = 0;
 async function reboot(beforeIt = () => {}) {
   beforeIt();
   say("reboot");
+  rebootAt = Date.now();
+  firstRebootAt ||= rebootAt;
   sh("docker restart -t 30 srv >/dev/null");
   if (!(await until(() => ["running", "degraded"].includes(srv("systemctl is-system-running")), 120))) say("the server is not fully up:", srv("systemctl is-system-running"));
 }
@@ -261,6 +265,44 @@ async function continuedOnce(task, workspaces) {
   check(`${task.tag}: in the same workspace, with no new one`, only(task.name) === "LOCAL-ONLY" && homes().size === workspaces, `${homes().size} of ${workspaces} workspaces`);
   check(`${task.tag}: the commit is on the box's branch once`, onBranch(task));
 }
+/** systemd's own journal of the worker's service since `since`: what systemd said (PID 1), and what the worker's processes said. */
+const journal = (name, since) =>
+  srv(`journalctl -u manta-ws@${name}.service --since @${Math.floor(since / 1000)} --no-pager -o json`)
+    .split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .map((e) => ({ at: Number(e.__REALTIME_TIMESTAMP) / 1000, systemd: e._PID === "1", message: String(e.MESSAGE) }));
+const loginAt = async (name) => 1000 * Number(await until(() => srv(`stat -c %.6Y /run/manta-login/${name}.json 2>/dev/null`), 200));
+/** Check 1: the worker's starts between the boot and the moment the login file was written. */
+function startsFromJournal(name, login) {
+  const lines = journal(name, rebootAt);
+  const started = lines.filter((e) => e.systemd && /^Started /.test(e.message));
+  const before = started.filter((e) => e.at < login).length;
+  const stamp = (at) => `+${((at - rebootAt) / 1000).toFixed(3)} s`;
+  console.log(`---- systemd's journal of manta-ws@${name}.service since the reboot; login file written at ${stamp(login)}`);
+  for (const e of lines.filter((e) => e.systemd || e.at < login).slice(0, 40)) console.log(`  ${stamp(e.at)} ${e.systemd ? "systemd" : "worker "} ${e.message.slice(0, 200)}`);
+  console.log("----");
+  return { before, after: started.length - before, processLines: lines.filter((e) => !e.systemd && e.at < login).length };
+}
+/** Check 4: what the scripted model recorded of every call since `since`. */
+function loginOnCalls(label, since) {
+  const calls = modelLog().filter((c) => c.t >= since);
+  const without = calls.filter((c) => !c.login).length;
+  check(`${label}: every model call carries the login`, calls.length > 0 && without === 0, `${calls.length} calls, ${calls.filter((c) => c.turn).length} of them turns, ${without} without it`);
+}
+async function finish() {
+  say(failed ? `${failed} FAILED` : "all passed");
+  if (failed) {
+    mkdirSync("/work/out", { recursive: true });
+    writeFileSync("/work/out/server.log", serverLog.join(""));
+    console.log("---- box server log (tail)\n" + serverLog.join("").split("\n").filter((l) => !l.startsWith("[latency]") && /delegate|recovery|workers|error|warn/i.test(l)).slice(-60).join("\n"));
+    console.log("---- records\n" + (existsSync(state("delegate-jobs.json")) ? JSON.stringify(JSON.parse(readFileSync(state("delegate-jobs.json"), "utf8")).map?.((j) => [j.title, j.status, j.error, j.completionDelivery, j.place?.key]) ?? "?") : "none"));
+  }
+  await killServer();
+  await sandbox.stop();
+  await mock.close();
+  execFileSync("tmux", ["kill-server"], { env: { ...process.env, TMUX_TMPDIR: dir } });
+  process.exit(failed ? 1 : 0);
+}
+
 const restingStayed = () => check("the resting task stayed stopped", state_(resting.name) === "resting" && processes(resting.name) === 0, `${state_(resting.name)}, ${processes(resting.name)} processes`);
 
 say("== (a)(b) the server reboots under a running task; local programs connect before its login is back");
@@ -276,8 +318,14 @@ const after = [unitState(active.name), processes(active.name), loginFile(active.
 check("(a) connections after the proof and before the login don't start the worker", after[0] !== "active" && after[1] === 0 && after[2] === "no", `${connected}/30 connected; service ${after[0]}, ${after[1]} processes, login file ${after[2]}`);
 check("(a) and the port stays held", after[3] === "active", `socket ${after[3]} ${srv(`systemctl show -p Result --value manta-ws@${active.name}.socket`)}`);
 const bootedAt = Date.now();
+const login = await loginAt(active.name);
 check("(a) it starts once the box gives the login", Boolean(await until(() => unitState(active.name) === "active" && loginFile(active.name) === "yes", 150)), `${((Date.now() - bootedAt) / 1000).toFixed(0)} s later`);
+const starts = startsFromJournal(active.name, login);
+check("check 1: the journal records the start that followed the login", starts.after >= 1, `${starts.after} after the login`);
+check("check 1: no start of the worker between the boot and the login", login > 0 && starts.before === 0, `${starts.before} starts, ${starts.processLines} lines from its processes before the login`);
+if (process.env.CONTROL) await finish();
 await continuedOnce(active, workspaces);
+loginOnCalls("check 4 (first reboot)", rebootAt);
 restingStayed();
 
 say("== (c) a reboot while the repeat check says ask");
@@ -303,6 +351,49 @@ await startServer();
 await continuedOnce(both, workspaces);
 restingStayed();
 
+// ---- check 2: part 3b of own-servers-2026-12-25/join-update-remove.sh, on a task's worker that runs with its (planted) login ----
+say("== 3b: the port is attacked while the logged-in worker is killed 15 times");
+srv("rm -f /root/replying");
+const attacked = await start("TAG-attack", `SLOWREPLY ${COMMIT}`);
+await running(attacked);
+const unit = `manta-ws@${attacked.name}`;
+const port = srv(`sed -n 's/^ListenStream=127.0.0.1://p' /etc/systemd/system/${unit}.socket.d/port.conf`);
+// the attacker itself: the program committed in part 3b, unchanged but for the port
+writeFileSync(join(dir, "att.mjs"), /cat > \/tmp\/att\.mjs <<'JS'\n([\s\S]*?)\nJS\n/.exec(readFileSync("/work/docs/reviews/evidence/own-servers-2026-12-25/join-update-remove.sh", "utf8"))[1]);
+sh(`docker cp ${join(dir, "att.mjs")} srv:/root/att.mjs`);
+srv(`id attacker >/dev/null 2>&1 || useradd -m attacker
+cp "$(find /opt -type f -name node -perm -u+x | head -1)" /tmp/node; chmod 755 /tmp/node
+sed "s/8800/${port}/g" /root/att.mjs > /tmp/att.mjs; chmod 644 /tmp/att.mjs`);
+const attack = (file, ms) => `setpriv --reuid=attacker --regid=attacker --clear-groups /tmp/node /tmp/att.mjs ${ms} > ${file} 2>&1`;
+const attackedAt = Date.now();
+srv(`nohup ${attack("/tmp/att.log", 75000)} < /dev/null & disown`);
+await sleep(2000);
+const worker = () => srv(`p=$(systemctl show -p MainPID --value ${unit}.service); [ "$p" != 0 ] && [ "$(stat -c %U /proc/$p)" = mw-${attacked.name} ] && tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'worker run' && echo $p`);
+const killed = [];
+for (let i = 1; i <= 15; i++) {
+  const pid = await until(() => { const p = worker(); return p && !killed.includes(p) && p; }, 30);
+  if (!pid) break;
+  await sleep(1000);
+  const now_ = [worker() === pid, unitState(attacked.name), loginFile(attacked.name), socketState(attacked.name)];
+  if (!now_[0]) continue;
+  srv(`kill -9 ${pid}`);
+  killed.push(pid);
+  console.log(`  kill ${i} at +${((Date.now() - attackedAt) / 1000).toFixed(1)} s: pid ${pid} (mw-${attacked.name}, worker run), service ${now_[1]}, login file ${now_[2]}, socket ${now_[3]}`);
+}
+check("check 2: the logged-in worker was running at each of 15 kills", killed.length === 15, `${killed.length} kills of ${new Set(killed).size} different processes`);
+const back = await until(() => { const p = worker(); return p && !killed.includes(p) && p; }, 60);
+check("check 2: the worker comes back", Boolean(back) && unitState(attacked.name) === "active", `pid ${back}, service ${unitState(attacked.name)}, ${srv(`systemctl show -p NRestarts --value ${unit}.service`)} restarts`);
+await until(() => /port not taken|TAKEN/.test(srv("cat /tmp/att.log")), 90);
+const attackLog = srv("cat /tmp/att.log");
+check("check 2: the port was never taken", /port not taken: [1-9]\d* connections/.test(attackLog) && !/TAKEN|STOLEN/.test(attackLog), attackLog.replace(/\n/g, " | "));
+// the attacker does take a port that is freed: a plain listener of root's, ended under it
+srv(`sed "s/8800/8899/g" /root/att.mjs > /tmp/att.mjs
+/tmp/node -e 'require("net").createServer(c=>c.on("error",()=>{})).listen(8899,"127.0.0.1"); setTimeout(()=>process.exit(), 3000)' < /dev/null > /dev/null 2>&1 &
+sleep 0.5; timeout 8 ${attack("/tmp/att-control.log", 6000)}`);
+const controlLog = srv("cat /tmp/att-control.log");
+check("check 2: the same attacker takes a port that is freed", /PORT 8899 TAKEN/.test(controlLog), controlLog.replace(/\n/g, " | "));
+check("check 2: the task goes on to its result, once", Boolean(await until(async () => (await cards("DONE TAG-attack")).length === 1, 240)), (await rounds(attacked.id)).map((j) => j.status).join(" "));
+
 say("== the server reboots and the wall proof fails");
 srv("rm -f /root/replying");
 const walled = await start("TAG-walled", `SLOWREPLY ${COMMIT}`);
@@ -320,17 +411,24 @@ check("and no model call since the boot", modelLog().slice(seen).length === 0, `
 check("its work is kept", only(walled.name) === "LOCAL-ONLY", state_(walled.name));
 restingStayed();
 
+// ---- check 3: past the 10 minutes after which the box declares a silent server's task lost ----
+say("== check 3: wait past 10 minutes for the failed safety check's report");
+const reported = await until(async () => (await cards("TAG-walled")).length > 0, 900);
+const reportedAfter = (Date.now() - rebootAt) / 1000;
+await sleep(Math.max(150_000, rebootAt + 13 * 60_000 - Date.now()));
+const report = await cards("TAG-walled");
+const walledRounds = await rounds(walled.id);
+const waited = ((Date.now() - rebootAt) / 60_000).toFixed(1);
+check("check 3: exactly one report to the lead", Boolean(reported) && report.length === 1, `${report.length} messages ${waited} min after the reboot, the first after ${reportedAfter.toFixed(0)} s`);
+check("check 3: no continuation", walledRounds.length === 1 && !(await records()).some((j) => j.continues === walled.id), walledRounds.map((j) => `${j.status} ${j.error ?? ""}`).join(" | "));
+check("check 3: the work is kept on the server, stopped", only(walled.name) === "LOCAL-ONLY" && processes(walled.name) === 0, `only.txt ${only(walled.name)}, workspace ${state_(walled.name)}, ${processes(walled.name)} processes, commit on the box's branch ${onBranch(walled)}`);
+for (const text of report) console.log("---- the report to the lead (the whole message)\n" + text + "\n----");
+console.log("---- the server's link and the box, on the failed check");
+console.log(srv(`journalctl -u manta-link --since @${Math.floor(rebootAt / 1000)} --no-pager -o short-iso | grep -i 'wall' | head -8`));
+console.log(serverLog.join("").split("\n").filter((l) => /silent for 10|wall/i.test(l) && !l.startsWith("[latency]")).slice(-8).join("\n"));
+restingStayed();
+
+loginOnCalls("check 4 (every call since the first reboot)", firstRebootAt);
 check("no call left directly, over the whole run", direct() === 0, `${direct()} to 127.0.0.1:443`);
 check("no login on the server's disk", srv(`grep -rl ${TOKEN.slice(0, 20)} /etc /var /home /opt /root /srv 2>/dev/null | head -5`) === "");
-say(failed ? `${failed} FAILED` : "all passed");
-if (failed) {
-  mkdirSync("/work/out", { recursive: true });
-  writeFileSync("/work/out/server.log", serverLog.join(""));
-  console.log("---- box server log (tail)\n" + serverLog.join("").split("\n").filter((l) => !l.startsWith("[latency]") && /delegate|recovery|workers|error|warn/i.test(l)).slice(-60).join("\n"));
-  console.log("---- records\n" + (existsSync(state("delegate-jobs.json")) ? JSON.stringify(JSON.parse(readFileSync(state("delegate-jobs.json"), "utf8")).map?.((j) => [j.title, j.status, j.error, j.completionDelivery, j.place?.key]) ?? "?") : "none"));
-}
-await killServer();
-await sandbox.stop();
-await mock.close();
-execFileSync("tmux", ["kill-server"], { env: { ...process.env, TMUX_TMPDIR: dir } });
-process.exit(failed ? 1 : 0);
+await finish();

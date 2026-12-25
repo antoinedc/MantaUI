@@ -7,6 +7,7 @@ command -v tmux >/dev/null || { apt-get update -qq && apt-get install -y -qq tmu
 if [ "${1:-}" = control ]; then
   shift
   git apply control.patch || exit 1
+  export CONTROL=1 # only the reboot under a running task, up to the journal check
   echo "## CONTROL: the old code ($(grep -c '^diff' control.patch) product files put back)"
 fi
 echo '127.0.0.1 gateway.mantaui.com' >> /etc/hosts # nothing here may reach the real gateway
@@ -19,6 +20,6 @@ for image in "${@:?image}"; do
   docker run -d --name srv --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec \
     --add-host api.anthropic.com:127.0.0.1 --add-host gateway.mantaui.com:127.0.0.1 srv >/dev/null && sleep 6
   docker exec srv sh -c '. /etc/os-release; echo "## server: $PRETTY_NAME, $(systemctl --version | head -1)"'
-  timeout 2400 node docs/reviews/evidence/own-servers-2026-12-25-tasks/round2.mjs
+  timeout 3600 node docs/reviews/evidence/own-servers-2026-12-25-tasks/round2.mjs
   echo "## $image ended with status $?"
 done
