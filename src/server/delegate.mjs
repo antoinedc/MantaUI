@@ -4593,12 +4593,13 @@ async function ownedCommands(shells, sessions, deps, { known = [], startedBefore
 const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
 
 /**
- * What OpenCode leaves in an inbox when its own stop killed a background command. It wakes nobody, now or after the restart: it says the command is
- * gone, not that something is on its way. The next turn reads it.
+ * What OpenCode leaves in an inbox when its own stop killed a background command: `killed: true`, or only the `SIGTERM` that ended it. Left unread
+ * after a restart it wakes nobody: it says the command is gone, not that something is on its way. The next turn reads it. (Outside a restart a
+ * SIGTERM notice does wake the session: its turn starts well within the wait's WAKE_CHECK_MS.)
  */
 const isKilledNotice = (i) => {
   const md = i?.metadata ?? i?.payload?.metadata;
-  return i?.type === "synthetic" && md?.source === "shell" && md.killed === true;
+  return i?.type === "synthetic" && md?.source === "shell" && (md.killed === true || md.signal === "SIGTERM");
 };
 
 /** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read; `killed`: what the killed-command notices name). */
@@ -5735,7 +5736,7 @@ async function descendantEvidence(job, active, deps) {
   const synthetics = new Map();
   const assistants = new Map();
   for (const parent of new Set(nodes.map((n) => n.parent))) {
-    if ((((await deps.listInbox?.(parent)) ?? []).length) > 0) return { complete: false, newestSyntheticAt: null };
+    if (((await deps.listInbox?.(parent)) ?? []).some((i) => !isKilledNotice(i))) return { complete: false, newestSyntheticAt: null };
     synthetics.set(parent, (await deps.listRawTimeline(parent, { type: "synthetic" })) ?? []);
     assistants.set(parent, (await deps.listRawTimeline(parent, { type: "assistant" })) ?? []);
   }
