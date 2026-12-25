@@ -9,6 +9,7 @@
 // starts, and an action is skipped when a run made after the answer already exists.
 import { randomUUID } from "node:crypto";
 import { rootJobOf } from "../../delegate.mjs";
+import { resumePrompt } from "../handedActions.mjs";
 import { RETRY_DELAYS_MS } from "../../tracker/engine.mjs";
 import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS } from "./ledger.mjs";
 import { buildQuestion, wireOf } from "./questions.mjs";
@@ -66,7 +67,7 @@ const parse = (s, or) => { try { return JSON.parse(s) ?? or; } catch { return or
  * @param {() => Promise<object[]>} deps.loadJobs
  * @param {{ mayRepeat: Function, resultOf: Function }} deps.gate the check for what already went out
  * @param {{ remediesFor: (job: object) => Promise<object|null> }} deps.refusals
- * @param {object} deps.facts `usableAccounts(provider)`, `limitResetsAt(job)`, `projectFolderExists(project)`, `folderExists(path)`, `hasAccounts(provider)`, `sessionExists(sessionId)`, `nextRoutineRunAt(routineId)`
+ * @param {object} deps.facts `usableAccounts(provider)`, `limitResetsAt(job)`, `projectFolderExists(project)`, `folderExists(path)`, `hasAccounts(provider)`, `sessionExists(sessionId)`, `routineSchedule(routineId)` (`{ enabled, nextRunAt }`, null when deleted)
  * @param {object} deps.actions `resume(job, { prompt, model })`, `handOffAgain({ jobId, itemId })`, `rerunTracked({ itemId, project })`, `runRoutine(routineId)`,
  *   `routineRanSince(routineId, at)`, `pauseRoutine(routineId)`, `dropItem({ itemId, project })`, `chooseAccount(sessionId, { provider, seatId, byUser })`, `tellLead({ project, messageId, text })`
  * @param {() => void} [deps.onChange] the Needs-you entries or a count may have moved
@@ -123,18 +124,21 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   }
 
   /** The run of the work the provider refused last: what the options are read from, also after a later run failed another way. */
-  function refusedJobOf(row, jobs) {
-    return jobs.filter((j) => (j.id === row.latest_job_id || rootJobOf(j) === row.root_job_id) && j.failure?.type === "provider.content-filter").sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+  function refusedJobsOf(row, jobs) {
+    return jobs.filter((j) => (j.id === row.latest_job_id || rootJobOf(j) === row.root_job_id) && j.failure?.type === "provider.content-filter").sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  async function questionFacts(rows, jobs, cause) {
+  async function questionFacts(rows, jobs, cause, paused) {
     const row = rows[0];
     const job = jobOf(row, jobs);
-    const out = { cause, tasks: rows.map((r) => memberOf(r, jobs)), tries: row.failures, tried: [...new Set(rows.flatMap((r) => parse(r.tried, [])))] };
+    // (a paused routine is never offered "Pause": it is asked like any other work)
+    const tasks = rows.map((r) => ({ ...memberOf(r, jobs), ...(paused ? { routine: false } : {}) }));
+    const out = { cause, tasks, tries: row.failures, tried: [...new Set(rows.flatMap((r) => parse(r.tried, [])))] };
     if (cause === "signed-out") out.provider = row.subject;
     if (cause === "refused") {
-      const refused = refusedJobOf(row, jobs);
+      const refused = refusedJobsOf(row, jobs)[0] ?? null;
       out.provider = refused?.failure?.provider ?? null;
+      out.refusals = refusedJobsOf(row, jobs).length;
       const remedies = refused && !row.routine_id ? await refusals.remediesFor(refused) : null; // (a routine's next run is a new session: nothing can be pinned to it)
       out.remedies = remedies?.options ?? [{ kind: "drop" }];
     }
@@ -149,16 +153,16 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   const storedOptions = (q) => parse(q.options, {});
 
   /** Puts `row` into the open question of its group, or a new one. A task that joins changes the count, not the token. */
-  async function ask(row, jobs, { cause = row.cause, tried = null } = {}) {
+  async function ask(row, jobs, { cause = row.cause, tried = null, paused = false } = {}) {
     const seen = parse(row.outside_effect, null);
     if (seen && (seen.verdict === "ask" || seen.verdict === "done-unproven")) cause = seen.why ? "check-failed" : "may-have-sent";
-    const own = cause === "may-have-sent" || cause === "check-failed" || cause === "refused" || cause === "unknown";
+    const own = paused || cause === "may-have-sent" || cause === "check-failed" || cause === "refused" || cause === "unknown";
     const work = row.item_id ?? row.root_job_id;
     let key = own ? `${row.project_slug}|${cause}|${work}` : row.group_key ?? `${row.project_slug}|${cause}`;
     if (tried) key = `${key}|after|${tried.join(",")}`;
     const open = get(SQL.openQuestion, key);
     const rows = [...(open ? all(SQL.members, open.id) : []), tried ? { ...row, tried: JSON.stringify(tried) } : row];
-    const built = buildQuestion(await questionFacts(rows, jobs, cause));
+    const built = buildQuestion(await questionFacts(rows, jobs, cause, paused));
     if (!built.options.length) return void settle(row, "nothing-left");
     tx(() => {
       const fresh = get(SQL.row, row.id);
@@ -245,12 +249,15 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     return jobs.some((j) => rootJobOf(j) === row.root_job_id && j.createdAt >= at);
   };
 
-  /** Starts the failed work again, the way its kind is started. Throws the refusal. */
-  async function startAgain(row, jobs, { prompt, model } = {}) {
+  /** Can the failed run's own session go on? Else its work starts in a fresh one, which knows nothing of what was done. */
+  const canResume = async (row, job) => !row.routine_id && !!job?.childSessionID && job.submittedAt !== null && (await facts.sessionExists(job.childSessionID));
+
+  /** Starts the failed work again, the way its kind is started. Throws the refusal. `note`: what a resumed session is told had gone out. */
+  async function startAgain(row, jobs, { prompt, model, note = null } = {}) {
     if (row.routine_id) return actions.runRoutine(row.routine_id);
     const job = jobOf(row, jobs);
     const tracked = row.item_id && get(SQL.launchedBy, row.latest_job_id);
-    if (job?.childSessionID && job.submittedAt !== null && (await facts.sessionExists(job.childSessionID))) return actions.resume(job, { prompt, model });
+    if (await canResume(row, job)) return actions.resume(job, { prompt: prompt ?? (note ? `${resumePrompt(job)}\n\n${note}` : undefined), model });
     if (model || prompt) throw new Error("its session is gone");
     if (tracked) return actions.rerunTracked({ itemId: row.item_id, project: row.project_slug });
     return actions.handOffAgain({ jobId: row.latest_job_id, itemId: row.item_id });
@@ -337,20 +344,30 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   /** The box's own repeat of a failed run, behind the gate. `false`: not now. */
   async function repeat(row, jobs, step) {
     if (!claim(row, "recovery")) return false;
+    const routine = row.routine_id ? await facts.routineSchedule(row.routine_id) : null;
+    if (row.routine_id) {
+      if (!routine) return void settle(row, "superseded"); // deleted since
+      if (routine.enabled && routine.nextRunAt != null && routine.nextRunAt - now() < ROUTINE_SOON_MS) return void settle(row, "next-run");
+    }
     const job = jobOf(row, jobs);
-    const how = !row.routine_id && job?.childSessionID ? "resume" : "retry";
+    const how = (await canResume(row, job)) ? "resume" : "retry";
     setStep(row, "check");
     const may = await allowed({ ...row, step: "check" }, job, how);
     if (may === "checking") return false;
     if (may === "done") return void settle(row, "already-done");
     if (may !== "yes") return void (await ask(get(SQL.row, row.id), jobs));
+    // a routine the person turned off is theirs to start
+    if (routine && !routine.enabled) return void (await ask(get(SQL.row, row.id), jobs, { paused: true }));
     run(SQL.step, step, null, row.id);
     try {
-      await startAgain(row, jobs);
+      await startAgain(row, jobs, { note: gate.sentBy(row.latest_job_id, how) });
       run(SQL.set, "retrying", null, now(), row.id);
     } catch (e) {
+      // it may well pass: tried again later, and asked (nothing ruled out) once the time is up
       log.warn?.(`[recovery] couldn't start ${row.id} again: ${e?.message ?? e}`);
-      await askAgain(row, jobs, "retry", e?.message ?? e);
+      const { deadline_at: deadline } = get(SQL.row, row.id);
+      if (now() >= deadline) return void (await ask(get(SQL.row, row.id), jobs));
+      run(SQL.step, "start-failed", Math.min(now() + RETRY_DELAYS_MS[0], deadline), row.id);
     }
     return true;
   }
@@ -433,6 +450,10 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       if (t < deadline) return setStep(row, dispatch.next_at > t ? "retry-at" : "retry", dispatch.next_at > t ? dispatch.next_at : null);
     }
 
+    if (row.step === "start-failed" && t < row.step_at) return;
+    // a check under way decides first: nothing is asked in the plain words while it runs
+    if (row.step === "check") return repeat(row, jobs, "retry");
+
     // only the person can decide
     if (row.cause === "signed-out") {
       if ((await facts.usableAccounts(row.subject)) > 0) return repeat(row, jobs, "retry");
@@ -445,8 +466,8 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     }
     if (row.pinned && SIGN_IN.has(row.cause)) return ask(row, jobs, { cause: "refused" }); // the chosen account stopped working: never elsewhere
 
-    // out of time: ask (after the box was off, one pass of recovery first)
-    if (t >= deadline && !firstPass) return ask(row, jobs);
+    // out of time: ask (after the box was off, one pass of recovery first; a chosen account is waited for)
+    if (t >= deadline && !firstPass && row.step !== "cache") return ask(row, jobs);
 
     if (row.cause === "refused") return refused(row, jobs, job);
     if (row.cause === "restart") {
@@ -459,7 +480,6 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       if (delay === undefined) return look(row, jobs, deadline);
       const at = (job?.finishedAt ?? row.first_failed_at) + (row.cause === "sign-in-expired" && row.failures === 1 ? 0 : delay);
       if (t < at) return setStep(row, "retry-at", at);
-      if (row.routine_id && (await facts.nextRoutineRunAt(row.routine_id)) - t < ROUTINE_SOON_MS) return settle(row, "next-run");
       return repeat(row, jobs, "retry");
     }
     return look(row, jobs, deadline);

@@ -449,9 +449,10 @@ describe("seat resolver", () => {
     assert.equal(f.calls.length, 2, "expired after 30 s");
   });
 
-  test("an answer that says the conversation moved drops the conversation's other cached answers", async () => {
+  // the box's resolve answer says why it moved a conversation (`moveReason`); its limit answer says `moved`
+  for (const said of [{ moveReason: "manual" }, { moved: true }]) test(`an answer that says the conversation moved (${Object.keys(said)[0]}) drops the conversation's other cached answers`, async () => {
     let moved = false;
-    const f = fakeFetch(() => jres({ seatId: moved ? "seat-2" : "seat-1", live: true, conversation: "root", ...(moved ? { moved: true } : {}) }));
+    const f = fakeFetch(() => jres({ seatId: moved ? "seat-2" : "seat-1", live: true, conversation: "root", ...(moved ? said : {}) }));
     const r = seats.createSeatResolver({ fetch: f, base: () => "http://x", token: () => null });
     await r.seatFor("claude", { sessionID: "one", parentSessionID: "root", model: null });
     moved = true;

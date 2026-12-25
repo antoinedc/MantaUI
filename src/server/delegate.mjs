@@ -5120,12 +5120,12 @@ function untypedFailure(job) {
 }
 
 /**
- * A refused sign-in on another computer, whose history isn't here: the worker reports the failed turn's error as `<type>: <message>`
- * (`src/worker/engine.mjs`, `facts`). Only that type is read, and only of an agent's failed turn; other types stay unrecorded.
+ * A refused sign-in, a refusal or a plan limit on another computer, whose history isn't here: the worker reports the failed turn's error
+ * as `<type>: <message>` (`src/worker/engine.mjs`, `facts`). Only those types are read, and only of an agent's failed turn.
  */
 function remoteFailure(job, result) {
-  if (result.endCode !== "agent-failed" || !/^provider\.auth: /.test(result.endReason ?? "")) return undefined;
-  return { ...untypedFailure(job), type: "provider.auth" };
+  const type = result.endCode === "agent-failed" ? /^(provider\.(?:auth|content-filter|quota)): /.exec(result.endReason ?? "")?.[1] : undefined;
+  return type ? { ...untypedFailure(job), type } : undefined;
 }
 
 /**

@@ -337,3 +337,12 @@ test("a later refusal of unknown kind cancels that organisation's approval for a
     assert.equal(remedies.options[0].proven, false);
   } finally { r.close(); }
 });
+
+test("a task on another computer: no account of this box is offered, and its refusal says nothing about them", async () => {
+  const r = await rig();
+  try {
+    const job = await r.refuse("itm_1", { place: { on: "machine" } });
+    assert.deepEqual(r.rows(), []);
+    assert.deepEqual(await r.options(job), ["drop"]);
+  } finally { r.close(); }
+});

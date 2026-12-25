@@ -3256,11 +3256,15 @@ export function createRoutinesEngine(deps) {
 
   /** Has a run of the routine been queued since `at`? (failure recovery, so a restart never starts one twice) */
   const ranSince = async (routineId, at) => (await readStore()).runs.some((r) => r.routineId === routineId && r.queuedAt >= at);
-  const nextRunAt = async (routineId) => (await readStore()).routines.find((r) => r.id === routineId)?.nextRunAt ?? null;
+  /** `{ enabled, nextRunAt }` of a routine, or null when it is gone. */
+  const scheduleOf = async (routineId) => {
+    const r = (await readStore()).routines.find((x) => x.id === routineId);
+    return r ? { enabled: r.enabled === true, nextRunAt: r.nextRunAt ?? null } : null;
+  };
 
   return {
     ranSince,
-    nextRunAt,
+    scheduleOf,
     summary,
     get,
     list,

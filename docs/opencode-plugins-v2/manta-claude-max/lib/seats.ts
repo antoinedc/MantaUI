@@ -42,7 +42,7 @@ export interface Resolved {
   live: boolean;
   credentialFile?: string;
   moved?: boolean;
-  /** Why the server moved the conversation to this seat, on the answer that moved it (exhausted / load / manual …). Diagnostics only. */
+  /** Why the server moved the conversation to this seat, on the answer that moved it (exhausted / load / manual …). Also how a lookup says it moved. */
   moveReason?: string;
   /** Why there is no seat (only sent with `seatId: null`; older servers omit it). */
   reason?: NoSeatReason;
@@ -230,7 +230,7 @@ export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
       if (out.ok) {
         named = out.result.conversation !== undefined;
         // the conversation moved: what is cached for its other sessions is the old account
-        if (out.result.moved && out.result.conversation !== undefined) {
+        if ((out.result.moved || out.result.moveReason) && out.result.conversation !== undefined) {
           for (const [k, v] of bySession) if (k.startsWith(`${provider}|`) && v.result.conversation === out.result.conversation) bySession.delete(k);
         }
         // "No usable seat" is a state to re-ask about on the next request, not to cache.

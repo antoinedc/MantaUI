@@ -29,7 +29,8 @@ export function recoveryOf(row) {
   if (!row || !["recovering", "asking", "acting"].includes(row.state) || row.step === "limit") return null;
   if (row.state === "asking") return { state: "asking", step: "look", text: "Waiting for your answer", ...(row.question_id ? { waitId: row.question_id } : {}) };
   // ("cache": the account is chosen and the start waits for the plugin to see it)
-  const step = row.state === "acting" ? "answer" : row.step === "cache" ? "retry" : WORDS[row.step] ? row.step : "look";
+  // ("start-failed": the start didn't go through and is made again at `step_at`)
+  const step = row.state === "acting" ? "answer" : row.step === "cache" ? "retry" : row.step === "start-failed" ? "retry-at" : WORDS[row.step] ? row.step : "look";
   return { state: row.state, step, text: WORDS[step], ...(step === "retry-at" && row.step_at != null ? { at: row.step_at } : {}) };
 }
 

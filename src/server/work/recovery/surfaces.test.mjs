@@ -58,3 +58,15 @@ test("the other model offered is picked among what the box allows, also with aut
   assert.ok(picked.length <= 1);
   assert.deepEqual(await pickOtherModel({ subagentType: "general" }, () => false, deps), []);
 });
+
+test("off: a box with failures recorded in the ledger answers every status read exactly as one without", async (t) => {
+  const w = statusWorld(t);
+  const job = await w.ended("failed");
+  const reads = async () => {
+    const off = w.readsOver(undefined, { recovery: null });
+    return JSON.stringify([await off.home(), await w.status()]);
+  };
+  const before = await reads();
+  record(w, job, "recovering", "check");
+  assert.equal(await reads(), before);
+});

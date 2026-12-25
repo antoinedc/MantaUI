@@ -4,6 +4,7 @@
 // From that, `remediesFor` says what can be done now with a refused task. Nothing here starts a task or moves one.
 //
 // Read from typed facts only (the task record's `failure`), never from an error's words, and never from a credential.
+import { offBox } from "../../../shared/jobPlace.mjs";
 import { rootJobOf } from "../../delegate.mjs";
 import { adapterForProviderID } from "../../usage.mjs";
 
@@ -63,6 +64,7 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
   }
 
   async function noteRefusal(job) {
+    if (offBox(job)) return; // another computer's accounts aren't this box's
     const provider = adapterForProviderID(job.failure.provider);
     const view = await accountsOf(provider);
     if (!view) return; // no subscription account: there is no organisation to remember
@@ -121,7 +123,8 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
       const refusals = workOf(task, await loadJobs()).filter(isRefused);
       const provider = adapterForProviderID(task.failure.provider);
       // no account choice for OpenAI (its plugin can't block a request), nor while the running Claude plugin can't keep a task on one
-      const view = provider === "codex" || !accountChoices() ? null : await accountsOf(provider);
+      // nor for a task on another computer: a choice here would not hold its requests
+      const view = provider === "codex" || offBox(task) || !accountChoices() ? null : await accountsOf(provider);
       let retry = null;
       let accounts = [];
       let demoted = [];

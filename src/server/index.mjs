@@ -297,6 +297,7 @@ import { createRecoveryLedger, planLimitOfEnd } from "./work/recovery/ledger.mjs
 import { FAILURE_RECOVERY } from "./work/recovery/flag.mjs";
 import { createRecoveryEngine } from "./work/recovery/engine.mjs";
 import { createRecoveryView } from "./work/recovery/view.mjs";
+import { createRecoveryFacts } from "./work/recovery/boxFacts.mjs";
 import { resumePrompt } from "./work/handedActions.mjs";
 import { createOutsideCheck, createCheckAsk } from "./work/recovery/outsideCheck.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
@@ -3849,22 +3850,7 @@ if (FAILURE_RECOVERY) {
     loadJobs: () => delegateEngine.loadRecordsStrict(),
     gate: await repeatGateLater,
     refusals: refusalsSink,
-    facts: {
-      usableAccounts: async (providerID) => {
-        const states = await accountsService.seatStates(adapterForProviderID(providerID));
-        return states?.seats.length ? states.seats.filter((s) => s.usable).length : null;
-      },
-      limitResetsAt: async (job) => planLimitOfEnd(providerLimits, job)?.resetsAt ?? null,
-      projectFolderExists: async (project) => existsSync(await trackerHost.folderOf(project)),
-      folderExists: async (path) => existsSync(path),
-      hasAccounts: async (providerID) => !!seatAssigner.accountsFor(adapterForProviderID(providerID)),
-      sessionExists: async (sessionId) => {
-        const read = await oc.readSession(sessionId);
-        if (read?.state !== "found" && read?.state !== "missing") throw new Error("couldn't check its session");
-        return read.state === "found";
-      },
-      nextRoutineRunAt: (routineId) => routinesEngine.nextRunAt(routineId),
-    },
+    facts: createRecoveryFacts({ accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine }),
     actions: {
       resume: async (job, { prompt, model } = {}) =>
         must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),

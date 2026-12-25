@@ -28,10 +28,11 @@ const dropOption = (tasks) => ({ key: "drop", label: tasks.length > 1 ? "Drop th
  * @param {string|null} [facts.provider] the provider signed out
  * @param {{ done: number|null, total: number|null, kind: string|null, canResume: boolean }|null} [facts.sent]
  * @param {Array<object>|null} [facts.remedies] the options of `refusals.remediesFor`
+ * @param {number} [facts.refusals] how often the provider refused the work
  * @param {string[]} [facts.tried] option keys already tried: never offered again
  * @returns {{ text: string, options: Array<{ key: string, label: string, effect: string, value?: object }>, recommended: string|null }}
  */
-export function buildQuestion({ cause, tasks, tries = 1, provider = null, sent = null, remedies = null, tried = [] }) {
+export function buildQuestion({ cause, tasks, tries = 1, provider = null, sent = null, remedies = null, refusals = 2, tried = [] }) {
   const n = tasks.length;
   const name = n === 1 ? tasks[0].title : `${n} tasks`;
   let text;
@@ -51,8 +52,8 @@ export function buildQuestion({ cause, tasks, tries = 1, provider = null, sent =
     options = list.length ? list : [dropOption(tasks)];
     const first = options.find((o) => !tried.includes(o.key));
     const ask = first?.value?.kind === "account" ? `Run it on the ${first.label.slice("Use the ".length, -" account".length)} account?` : first?.value?.kind === "model" ? "Run it on another provider's model?" : "Drop it?";
-    text = `Claude's safeguards blocked ${name} twice. ${ask}`;
-    if (provider && provider !== "anthropic") text = `${providerName(provider)}'s safeguards blocked ${name} twice. ${ask}`;
+    const who = provider && provider !== "anthropic" ? providerName(provider) : "Claude";
+    text = `${who}'s safeguards blocked ${name}${refusals > 1 ? " twice" : ""}. ${ask}`;
   } else if (cause === "may-have-sent" || cause === "check-failed") {
     const word = DONE_WORD[sent?.kind] ?? DONE_WORD.send;
     const counted = cause === "may-have-sent" && Number.isInteger(sent?.done) && Number.isInteger(sent?.total) && sent.total > sent.done;
