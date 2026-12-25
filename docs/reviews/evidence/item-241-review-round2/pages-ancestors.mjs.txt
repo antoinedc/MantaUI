@@ -1,0 +1,10 @@
+const doc=(css,b)=>`<!doctype html><style>body{margin:0;font:14px/20px sans-serif}${css}</style><body>${b}</body>`;
+const L=Array.from({length:60},(_,i)=>`<div>row ${i+1}</div>`).join(""),B=[20,15],P={};
+const btn="<button style='height:30px' onclick=\"s.textContent=++window.n||(window.n=1)\">Go</button><b id=s>0</b>",H=`<div style="height:40px;flex:none">${btn}</div>`;
+P.pctChain={html:doc("html,body{height:100%}.a{height:90%;display:flex;flex-direction:column}.l{flex:1;max-height:400px;overflow:auto}",`<div class=a>${H}<div class=l>${L}</div></div>`),steps:[B,B]};
+P.height0idiom={html:doc(".a{height:80vh;display:flex;flex-direction:column}.l{flex:1 1 auto;height:0;overflow:auto}",`<div class=a>${H}<div class=l>${L}</div></div>`),steps:[B,B]};
+P.modalFixed={html:doc(".o{position:fixed;inset:0;display:grid;place-items:center}.m{max-height:90vh;display:flex;flex-direction:column}.l{max-height:400px;overflow:auto}",`<div class=o><div class=m>${H}<div class=l>${L}</div></div></div>`),steps:["wait"]};
+P.itemWithLog={html:doc(".w{min-height:100vh;padding:24px}.l{max-height:200px;overflow:auto}",`<div class=w>${btn}<div class=l>${L}</div></div>`),steps:[[40,35],[40,35]]};
+P.sideBySide={html:doc(".a{display:flex;height:80vh}.l{width:50%;max-height:500px;overflow:auto}.r{flex:1}",`<div class=a><div class=l>${L}</div><div class=r>detail</div></div>`),steps:["wait"]};
+P.short80={html:doc(".a{height:80vh;display:flex;flex-direction:column}.l{flex:1;max-height:400px;overflow:auto}",`<div class=a>${H}<div class=l>${L.slice(0,200)}</div></div>`),steps:[B,B]};
+export const PAGES=P;
