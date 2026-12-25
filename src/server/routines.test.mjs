@@ -4564,8 +4564,16 @@ test("Never: a run in no project refuses the commands and tools, and its opening
   assert.match(w.prompts[0].text, /Not allowed in this run \(the user's settings\): send messages or data[^\n]*report it instead\./);
 });
 
-test("Never: nothing on Never, or a run with a named agent, is exactly as before", async () => {
-  for (const [extra, routine] of [[neverDeps("ask"), {}], [neverDeps("never"), { agent: "dev" }]]) {
+test("Never: a run in no project that names an agent is refused too", async () => {
+  const w = await headlessRun(neverDeps("never"), { agent: "dev" });
+  assert.equal(w.created[0].agent, "agent-dev");
+  assert.ok(denies(w.created[0].permission, "bash", "gh issue comment*"));
+  assert.ok(denies(w.created[0].permission, "webhook_create", "*"));
+  assert.match(w.prompts[0].text, /Not allowed in this run \(the user's settings\): send messages or data/);
+});
+
+test("Never: with nothing on Never a run, named agent or not, is exactly as before", async () => {
+  for (const [extra, routine] of [[neverDeps("ask"), {}], [neverDeps("ask"), { agent: "dev" }]]) {
     const before = await headlessRun({}, routine);
     const w = await headlessRun(extra, routine);
     assert.deepEqual(w.created[0].permission, buildRoutineRuleset("read"));

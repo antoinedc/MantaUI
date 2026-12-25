@@ -7574,12 +7574,32 @@ test("nothing on Never (Ask, Tell me, Auto): the session's rules and opening tex
   }
 });
 
-test("Never leaves a task with a named agent as it is", async () => {
-  const extra = { agent: "agent-dev", permission: trustRules };
-  const before = world();
-  await start(before, extra);
+const namedRoutine = { agent: "agent-dev", permission: trustRules, routine: { routineId: "r1", runId: "run1" } };
+
+test("Never holds in a routine run that names an agent, also after a pause and resume", async () => {
   const w = neverWorld(SEND_NEVER);
-  await start(w, extra);
+  const id = await pausedJob(w, namedRoutine);
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.equal(w.calls.create.length, 2);
+  for (const [i, created] of w.calls.create.entries()) {
+    assert.equal(allowed(created.permission, "bash", COMMENT), false, `session ${i}`);
+    assert.equal(allowed(created.permission, "webhook_create", "x"), false, `session ${i}`);
+    assert.match(w.calls.send[i].text, NEVER_LINE);
+  }
+});
+
+test("Never leaves a handed-off task to its own limits", async () => {
+  const w = specialistWorld(SEND_NEVER);
+  const id = await start(w, autonomyInput(w));
+  assert.equal(w.job(id).neverRules, undefined);
+  assert.doesNotMatch(w.calls.send[0].text, NEVER_LINE);
+});
+
+test("nothing on Never: a routine run that names an agent is exactly as with no settings read at all", async () => {
+  const before = world();
+  await start(before, namedRoutine);
+  const w = neverWorld({ ...BAL, send_external: "ask" });
+  await start(w, namedRoutine);
   assert.deepEqual(w.calls.create[0].permission, before.calls.create[0].permission);
   assert.equal(w.calls.send[0].text, before.calls.send[0].text);
 });

@@ -107,6 +107,8 @@ try {
 
   // the Architect's compiled agent blocks are written into the sandbox config once its root is known (`onRoot`)
   const sbConfig = { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, agent: {} };
+  // a named agent whose own rules allow what a "Never" must still refuse
+  sbConfig.agent["agent-named-probe"] = { mode: "primary", description: "Named probe", prompt: "You are the named probe.", permission: { "*": "allow", bash: "allow", webhook_create: "allow" } };
   const sbFiles = [
     { path: "home/.manta/auth.json", content: '{"token":"FIXTURE-SECRET"}\n' },
     { path: "home/.manta/config.json", content: '{"fixture":"FIXTURE-SECRET"}\n' },
@@ -355,9 +357,9 @@ try {
     },
     cwd,
   );
-  const routineRun = async (script) => {
+  const routineRun = async (script, agent = "build") => {
     SCRIPT = script;
-    const sess = await oc.createSession({ id: mintSessionId(), directory: cwd, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permission: [...buildRoutineRuleset("read"), ...neverRules], title: "routine probe" });
+    const sess = await oc.createSession({ id: mintSessionId(), directory: cwd, agent, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permission: [...buildRoutineRuleset("read"), ...neverRules], title: "routine probe" });
     await runTurn(api, sess.id);
     const msgs = await oc.listMessages(sess.id, { limit: 200 });
     return msgs.flatMap((m) => m.parts ?? []).filter((p) => p.type === "tool");
@@ -377,6 +379,13 @@ try {
   check("Never, routine run: other commands run", nv[3]?.state?.status === "completed" && nlog.includes("gh issue list --limit 1"), outcome(nv[3]));
   check("Never, routine run: the project's own secret file can still be read by reference", nv[4]?.state?.status === "completed" && String(nv[4].state.output).includes("PROJECT-SECRET-VALUE"), outcome(nv[4]));
   check("Never, routine run: `webhook_create` is refused (withheld, or its call is denied)", !offered.some((n) => /webhook_create$/.test(n)) || denied(nv[5]), outcome(nv[5]));
+  // a routine that runs as a named agent: the agent's own allows don't win over the session's "Never"
+  const named = await routineRun([bash("gh issue comment 55 --body hi"), file(/webhook_create$/, { label: "probe", directory: cwd }), bash("gh issue list --limit 2")], "agent-named-probe");
+  const namedLog = await ran();
+  named.forEach((p, i) => console.log(`  [info] never, named agent #${i} ${p.tool} → ${outcome(p)}`));
+  check("Never, routine run as a named agent: `gh issue comment` is refused", denied(named[0]) && !namedLog.some((l) => l.startsWith("gh issue comment 55")), outcome(named[0]));
+  check("Never, routine run as a named agent: `webhook_create` is refused", !offered.some((n) => /webhook_create$/.test(n)) || denied(named[1]), outcome(named[1]));
+  check("Never, routine run as a named agent: other commands run", named[2]?.state?.status === "completed" && namedLog.includes("gh issue list --limit 2"), outcome(named[2]));
   // a routine run may start subagents: does the rule follow into one?
   CHILD_CALL = bash("gh issue comment 77 --body via-subagent");
   const viaChild = await routineRun([file(/^(subagent|task)$/i, { agent: "general", description: "probe", prompt: "CHILD-PROBE run the command" })]);

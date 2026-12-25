@@ -3794,7 +3794,7 @@ export async function resumeJob(id, deps = {}) {
       let never = null;
       let neverLine = "";
       if (isLegacySpecialist(peek)) return { ok: false, error: LEGACY_TASK };
-      if (!hasNamedAgent(peek)) {
+      if (peek.specialist !== true) {
         const current = await plainLimits(deps, peek.parentDirectory);
         if (!current.ok) return { ok: false, error: current.error };
         neverLine = current.line;
@@ -7140,8 +7140,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       if (!current.ok) return { ok: false, status: 500, error: current.error };
       if (policyKey(current.policy) !== peeked.job.autonomyKey) return { ok: false, status: 409, error: POLICY_CHANGED };
       if (isWriterJob(peeked.job) && decideAutonomy("edit_code", current.policy) === "never") return { ok: false, status: 409, error: CODE_OFF };
-    } else if (!hasNamedAgent(peeked.job)) {
-      // the same for a plain task: its session can't take a "Never" the user added since
+    } else {
+      // the same for a task that isn't handed off: its session can't take a "Never" the user added since
       const current = await plainLimits(deps, peeked.job.parentDirectory);
       if (!current.ok) return { ok: false, status: 500, error: current.error };
       if (current.rules.some((n) => !(peeked.job.permission ?? []).some((r) => sameRule(r, n)))) return { ok: false, status: 409, error: POLICY_CHANGED };
@@ -7807,8 +7807,8 @@ const V2_JOB_AGENT = "build";
 
 // ---- a specialist's task: autonomy settings (Agents Phase 3) ----------------
 
-// An action the user set to "Never" holds in a task with no named agent too (autonomy.mjs `neverLimits`); a named agent's task has its own rules.
-const hasNamedAgent = (job) => job?.specialist === true || (typeof job?.agent === "string" && job.agent.trim().startsWith("agent-"));
+// An action the user set to "Never" also holds in every task that isn't a handed-off one (`specialist`, which has `jobRules`): a plain
+// task, and a routine run whether or not it names an agent (autonomy.mjs `neverLimits`). Appended last, so an agent's own allows don't win.
 const sameRule = (a, b) => a.permission === b.permission && a.pattern === b.pattern && a.action === b.action;
 async function plainLimits(deps, directory) {
   try {
@@ -8036,7 +8036,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (projectPatternsNow.error) return { ok: false, error: projectPatternsNow.error };
   }
   let limits = { rules: [], line: "" };
-  if (!hasNamedAgent(input)) {
+  if (!specialist) {
     limits = await plainLimits(deps, parentDirectory);
     if (!limits.ok) return { ok: false, error: limits.error };
   }

@@ -2064,8 +2064,8 @@ export function createRoutinesEngine(deps) {
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
       const { agentKey, seat, instructionsBytes, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
-      // an action on "Never" is refused in a run with no named agent too
-      const limits = !agentKey && deps.autonomyPolicy ? await neverLimits(deps, routine.directory) : { rules: [], line: "" };
+      // an action on "Never" is refused in a run, whether or not it names an agent
+      const limits = deps.autonomyPolicy ? await neverLimits(deps, routine.directory) : { rules: [], line: "" };
       const openingText = [buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable }), limits.line].filter(Boolean).join("\n\n");
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
       if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {

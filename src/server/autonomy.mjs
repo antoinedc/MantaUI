@@ -372,7 +372,7 @@ function kindRules(policy, levels, projectPatterns) {
 export const PAGE_UNREADABLE = 'Couldn\'t read the project\'s "Actions in this project" page; try again';
 
 /**
- * What holds in a routine run or a task with no named agent: only the actions the user set to "Never" (no other rule of `jobRules`).
+ * What holds in a routine run (with or without a named agent) and in a plain task: only the actions the user set to "Never" (no other rule of `jobRules`).
  * `{ rules, line }` — deny rules to append to the session's own, and the one line its opening text carries; both empty when nothing is
  * on Never. Throws an AutonomyError when the settings or the project's page can't be read: nothing runs unchecked.
  *
