@@ -45,6 +45,12 @@ final class NeedsCardsTests: XCTestCase {
         XCTAssertEqual(others[2].open, .projectChat(nil))
     }
 
+    func testAnOlderQuestionComesBeforeANewerWait() throws {
+        let newer = sample.replacingOccurrences(of: "999913600000", with: "999999999999")
+        let (decisions, _) = NeedsCards.cards(try read(newer), now: now, leadName: "Manta")
+        XCTAssertEqual(decisions.map(\.key), ["question:sq_1", "wait:itm_1:4"])
+    }
+
     func testAProjectsPageShowsOnlyItsOwn() throws {
         let mine = try read(sample).ofProject("atlas")
         let (decisions, others) = NeedsCards.cards(mine, now: now, leadName: "Manta")
