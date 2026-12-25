@@ -78,6 +78,8 @@ export type ComposerControllerConfig = {
   // The opencode session id this composer targets. Model choice + effort are
   // keyed by it (the box-backed store), so the picks persist on every device.
   sessionId: string;
+  /** The conversation the composer belongs to (ChatPanel). Staged attachments and mentions reset with it, not with the session. */
+  conversationId?: string;
   // The transcript — prompt history is derived from its user turns and the
   // composer's model-name pill reads the last assistant model from it.
   messages: OpencodeMessage[] | null;
@@ -101,6 +103,8 @@ export type ComposerControllerConfig = {
   // (ChatPanel) passes a hold-aware one; absent, voice submits through
   // `submitRef`.
   voiceSubmitRef?: React.RefObject<() => void>;
+  /** See `useVoice`: where a take goes when the composer changed while it was transcribed. */
+  voiceSendAloneRef?: React.RefObject<(text: string) => void>;
   // The resource toolbar (⏰ schedules / 🔑 secrets / 🪝 webhooks). Host-owned
   // because each surface opens its own panels.
   scheduleCount: number;
@@ -285,6 +289,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     refreshing,
     canStartNew = true,
   } = config;
+  const conversationId = config.conversationId ?? sessionId;
 
   // ---- Trust toggle (a single global config value) ----
   const chatAutoAllow = useStore((s) => s.chatAutoAllow);
@@ -369,9 +374,12 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     setRoutedReason(null);
     routedModelRef.current = null;
     pendingAutoUserRef.current = false;
+  }, [sessionId]);
+  // What is staged in the box belongs to the CONVERSATION: a handoff moves the panel to a new session and keeps it.
+  useEffect(() => {
     setAttachments([]);
     setAgentMentions([]);
-  }, [sessionId]);
+  }, [conversationId]);
 
   // If the saved model references one that isn't in the current list, clear it
   // (BET-1281) — otherwise the server rejects the prompt with a not-found error.
@@ -463,6 +471,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
   // session's OWN agent field when the box reports it (a session pre-set to
   // plan outside MantaUI). Session.agent takes precedence over the stored key.
   useEffect(() => {
+    let live = true;
     const planOnStart = readPlanSaved(sessionId);
     setPlanOn(planOnStart);
     const api = window.api as Partial<typeof window.api>;
@@ -470,7 +479,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
       api
         .opencodeSessionAgent(sessionId)
         .then((agent) => {
-          if (agent && agent.length > 0) {
+          if (live && agent && agent.length > 0) {
             const planNow = isPlanAgent(agent);
             setPlanOn(planNow);
             writePlanSaved(sessionId, planNow);
@@ -480,6 +489,9 @@ export function useComposerController(config: ComposerControllerConfig): Compose
           /* non-fatal — stored-key seed stands */
         });
     }
+    return () => {
+      live = false;
+    };
   }, [sessionId]);
 
   // ===== Typeahead (@-file / @-agent / /command) =====
@@ -509,6 +521,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     setInput,
     inputRef,
     submitRef: config.voiceSubmitRef ?? submitRef,
+    sendAloneRef: config.voiceSendAloneRef,
     setSendError,
     setSystemNotice,
     groqApiKey,

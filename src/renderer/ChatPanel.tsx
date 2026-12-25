@@ -14,7 +14,7 @@
 // No Electron-only deps — only `window.api.*` (the mobile HTTP server will
 // shim that surface).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { ArrowDown, X } from "lucide-react";
 import type {
@@ -28,6 +28,7 @@ import type {
   ProgressRecord,
   PullRequest,
   QuestionRequest,
+  OpencodeMessage,
 } from "../shared/types";
 import { useStore } from "./store";
 import { useModelsPicker } from "./modelsPicker";
@@ -80,7 +81,9 @@ import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shar
 // The box-level model catalog, per-session model choice, and agent catalog are
 // subscribed INSIDE useComposerController now. ChatPanel keeps `setSessionChoice`
 // only for the /clear model carry-forward.
-import { setSessionChoice } from "./modelPrefs";
+import { readSessionAuto, sessionBoxSelection, setSessionChoice } from "./modelPrefs";
+import { copySessionPrefs } from "./handoffCarry";
+import { useShallow } from "zustand/react/shallow";
 import { MantaLoader } from "./MantaLoader";
 import { MeasureColumn } from "./MeasureColumn";
 import { BlockedProgressCard, CompactionCard, PermissionCard, PlanCard, RetryCard } from "./Cards";
@@ -97,7 +100,7 @@ import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { useComposerController } from "./hooks/useComposerController";
 import { useTranscriptState } from "./hooks/useTranscriptState";
-import { useCatchUp } from "./hooks/useCatchUp";
+import { underDraft, useCatchUp } from "./hooks/useCatchUp";
 import { CatchUpPill } from "./CatchUpPill";
 import { opencodeMessagesTracked } from "./runEpoch";
 import { useTranscriptSelection } from "./hooks/useTranscriptSelection";
@@ -134,9 +137,9 @@ import { OpenQuestionsByJobContext } from "./work/openSession";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
+import { useThreadParts } from "./hooks/useThreadParts";
 import { useAgentConversations } from "./agents/useAgentConversations";
 import {
-  CarriedContextBlock,
   DeletedSessionNotice,
   EarlierPartFold,
   HandoffTailCards,
@@ -235,6 +238,8 @@ const EMPTY_CONTEXT_BREAKDOWN: ContextBreakdown = {
   freshInput: 0, cacheRead: 0, cacheWrite: 0, totalInput: 0, pct: null, hasLimit: false, segments: [],
 };
 
+const NO_MESSAGES: OpencodeMessage[] = [];
+
 export function ChatPanel({
   sessionId,
   tmuxSession,
@@ -253,6 +258,9 @@ export function ChatPanel({
   // chatAutoAllow / setChatAutoAllow / optInModels / optInModel are subscribed
   // INSIDE useComposerController now (they feed the composer's trust toggle +
   // model picker). ChatPanel keeps only what its OWN (non-composer) paths read.
+  // A panel belongs to a CONVERSATION: after a handoff `sessionId` is a new value inside the same mounted panel (App keys
+  // panels by conversation). Effects keyed on `conversationId` survive that; those keyed on `sessionId` start over.
+  const [conversationId] = useState(sessionId);
   const autoRenameSessions = useStore((s) => s.autoRenameSessions);
   const pushAppToast = useStore((s) => s.pushAppToast);
   // Path links in this transcript belong to this session's Explorer. Only a
@@ -517,7 +525,33 @@ export function ChatPanel({
     fetchOpts,
     childLoadedAllRef,
     loadingChildEarlier,
+    stored,
+    keepHeadRef,
+    isStale,
   } = useTranscriptState({ sessionId, isActive, motionStateRef });
+  // The earlier parts of this conversation. The list the transcript and its lookups read is `joined`; everything that
+  // describes the session now (context, todos, running turn, naming) reads `messages`, the live part.
+  const thread = useThreadParts({
+    sessionId,
+    enabled: !readOnlyView && !routineRun,
+    transcript: { messages, stored, setMessages, loadedAllRef, keepHeadRef, isStale, scheduleRefetch },
+  });
+  const joined = useMemo(
+    () => (thread.earlier.length === 0 ? messages : [...thread.earlier.flatMap((p) => p.messages), ...(messages ?? [])]),
+    [thread.earlier, messages],
+  );
+  // Every session drawn here, as one primitive for effect deps.
+  const partIds = [...thread.earlier.filter((p) => !p.gone).map((p) => p.sessionId), sessionId].join(",");
+  const partIdsRef = useRef(partIds);
+  partIdsRef.current = partIds;
+  // Loaded or not: what a link may name.
+  const conversationIds = [...thread.ids, sessionId].join(",");
+  const conversationIdsRef = useRef(conversationIds);
+  conversationIdsRef.current = conversationIds;
+  const inConversation = useCallback((sid: string | null | undefined) => !!sid && conversationIdsRef.current.split(",").includes(sid), []);
+  // A new live part has nothing yet for a moment; the panel only shows its loading screen before it ever had anything.
+  const everLoadedRef = useRef(false);
+  everLoadedRef.current ||= !!messages;
 
   // ===== Composer controller =====
   // The ONE reusable composer container — input + prompt history, typeahead,
@@ -534,9 +568,12 @@ export function ChatPanel({
   // through; assigned from the catch-up controller below. `submitRef` stays RAW
   // for the programmatic bridges (/clear, auto-submit, quotes), which are never held.
   const voiceSubmitRef = useRef<() => void>(() => {});
+  const voiceSendAloneRef = useRef<(text: string) => void>(() => {});
   const composer = useComposerController({
     voiceSubmitRef,
+    voiceSendAloneRef,
     sessionId,
+    conversationId,
     messages,
     // Session history is keyed by the owning tmux window (survives /clear).
     historyScope: { tmuxSession, windowIndex },
@@ -672,8 +709,8 @@ export function ChatPanel({
   }, [setFollowing]);
   // Mirror of `messages` for event listeners (deep-link jumps) that need the
   // current list without re-registering on every message update.
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  const messagesRef = useRef(joined);
+  messagesRef.current = joined;
   // Filled by Transcript: message id → the VISIBLE row that draws it. A message
   // id is not always a row id — tool-only messages absorbed into a run have no
   // row of their own, and Virtuoso's indices count visible rows only.
@@ -827,15 +864,11 @@ export function ChatPanel({
   // Pinned cards, the successor chrome, Previous sessions, the §6.4 pane switch
   // and the §7/§8 draft + composer carry-over all live in the hook; the composer
   // is handed over through a ref so the listeners never re-subscribe per keystroke.
-  const composerRef = useRef<{ text: string; attachments: Attachment[] }>({ text: "", attachments: [] });
-  composerRef.current = { text: input, attachments };
   const handoff = useHandoffPanel({
     sessionId,
     cwd,
     enabled: !readOnlyView,
     interactive: !jobOwnership,
-    running,
-    composerRef,
     sessionChoice,
     setInput,
     setAttachments,
@@ -843,6 +876,15 @@ export function ChatPanel({
   });
   const handoffRef = useRef(handoff);
   handoffRef.current = handoff;
+  // The model and plan choice follow the conversation into its new session (never over a choice that one already has).
+  const prefsRef = useRef({ sid: sessionId, choice: sessionChoice });
+  useLayoutEffect(() => {
+    const prev = prefsRef.current;
+    if (prev.sid !== sessionId && !readSessionAuto(sessionId) && !sessionBoxSelection(sessionId)) {
+      copySessionPrefs(prev.sid, sessionId, prev.choice);
+    }
+    prefsRef.current = { sid: sessionId, choice: sessionChoice };
+  }, [sessionId, sessionChoice]);
   // The nested read-only view of a previous session (and a background job's
   // session) shows history only: no cards, no composer, no session menu.
   const viewOnly = !!jobOwnership || !!readOnlyView;
@@ -1132,45 +1174,40 @@ export function ChatPanel({
   }, [liveChildStatus]);
   // Compaction clear timer is owned by useSseBus.
 
-  // Initial load + reload whenever sessionId changes.
-  // Most state resets are now handled by the extracted hooks (useTranscriptState
-  // resets messages/scroll/delta-buffer, useSseBus resets permissions/questions/
-  // stepTokens/etc. via its SSE effect cleanup). We only need to reset the
-  // ChatPanel-own state here: error, modelOverride, attachments, agentMentions,
-  // systemNotice, dragHover. The SSE stream open/close is also handled by
-  // useSseBus's effect now.
+  // ChatPanel's own per-session resets (the hooks own theirs): the load error and the routing bookkeeping.
   useEffect(() => {
     setError(null);
-    // Model override / Auto flag / routed pill state / attachments / agent
-    // mentions / plan mode (incl. the Session.agent seed) all reset on session
-    // change INSIDE useComposerController now — that state is composer state it
-    // owns. ChatPanel keeps only its OWN routing bookkeeping + the ambient
-    // per-session resets that are not composer state.
     incumbentHealthRef.current = true;
+  }, [sessionId, cwd]);
+  // Per CONVERSATION: a handoff must not wipe a drag in progress, a /help notice or a take still uploading.
+  useEffect(() => {
     setSystemNotice(null);
     setDragHover(false);
     dragDepth.current = 0;
-    // BET-837: voice notes reset on session change, then fetched once per
-    // session (metadata only — audio rides the REST GET on demand).
     setVoiceNotes([]);
     setPendingVoiceNote(null);
-    window.api
-      .voiceListNotes(sessionId)
-      .then((notes) => { if (Array.isArray(notes)) setVoiceNotes(notes); })
-      .catch(() => { /* non-fatal — voice notes are ambient */ });
-    // NOTE: the BRANCH POLL is intentionally NOT here. Chat panels stay
-    // mounted (hidden with display:none) and this reset effect must only run
-    // on a genuine session change — if isActive were a dep here, switching
-    // away and back would re-run the reset and wipe staged attachments, @agent
-    // mentions and the /help notice out of the composer. The poll lives in its
-    // own visibility-gated effect below.
     return () => {
-      // Cancel a pending message-flash wait on session change/unmount so it
-      // can't fire against a transcript the user has since left.
+      // Cancel a pending message-flash wait so it can't fire against a transcript the user has left.
       messageFlashCancelRef.current?.();
       messageFlashCancelRef.current = null;
     };
-  }, [sessionId, cwd]);
+  }, [conversationId]);
+  // BET-837: voice notes are stored per session (metadata only — audio rides the REST GET on demand): each part's are
+  // read once it is on screen and added to the ones already held.
+  const notesReadRef = useRef(new Set<string>());
+  useEffect(() => {
+    for (const sid of partIds.split(",")) {
+      if (notesReadRef.current.has(sid)) continue;
+      notesReadRef.current.add(sid);
+      window.api
+        .voiceListNotes(sid)
+        .then((notes) => {
+          if (!Array.isArray(notes)) return;
+          setVoiceNotes((held) => [...held, ...notes.filter((n) => !held.some((h) => h.id === n.id))]);
+        })
+        .catch(() => notesReadRef.current.delete(sid) /* non-fatal — voice notes are ambient */);
+    }
+  }, [partIds]);
 
   // BET-789: forge read path, consumed by SessionHeader. Refreshed on the SAME
   // timer as the branch indicator (the issue forbids a second poll — a second
@@ -1407,7 +1444,8 @@ export function ChatPanel({
 
   // Work modes: the task panel's "Show where it started" (A6.3): scroll to the message the task began from and ring it for 2.4 s. A message older than what is loaded is said, not skipped.
   useShowWhereScroll({
-    sessionId,
+    sessionIds: conversationIds,
+    load: thread.loadUntil,
     loaded: messages != null,
     active: isActive,
     jump: (messageId) => jumpToMessage(messageId, "smooth", true),
@@ -1421,12 +1459,28 @@ export function ChatPanel({
       const detail = (e as CustomEvent).detail as
         | { sessionId?: string; messageId?: string; query?: string }
         | undefined;
-      if (detail?.sessionId !== sessionId || !detail?.messageId) return;
-      scrollFlashMessage(detail.messageId, detail.query);
+      if (!inConversation(detail?.sessionId) || !detail?.messageId) return;
+      const { messageId, query } = detail;
+      if (!scrollFlashMessage(messageId, query)) jumpToLoaded.current(messageId, query);
     };
     window.addEventListener("manta-scroll-to-message", onScrollToMessage);
     return () => window.removeEventListener("manta-scroll-to-message", onScrollToMessage);
-  }, [sessionId, scrollFlashMessage]);
+  }, [inConversation, scrollFlashMessage]);
+
+  // A jump to a message of an earlier part: load parts until it is there, then scroll to it.
+  const [soughtMessage, setSoughtMessage] = useState<{ messageId: string; query?: string } | null>(null);
+  const threadRef = useRef(thread);
+  threadRef.current = thread;
+  const jumpToLoaded = useRef((_messageId: string, _query?: string) => {});
+  jumpToLoaded.current = (messageId, query) => {
+    void threadRef.current.loadUntil(messageId).then((found) => {
+      if (found) setSoughtMessage({ messageId, query });
+      else pushAppToast({ tone: "error", message: "Couldn’t find that message." });
+    });
+  };
+  useEffect(() => {
+    if (soughtMessage && scrollFlashMessage(soughtMessage.messageId, soughtMessage.query)) setSoughtMessage(null);
+  }, [soughtMessage, joined, scrollFlashMessage]);
 
   // ⌘F cross-conversation jump: consume the pending scroll target once this
   // session's transcript has rendered the row. Same pre-mount-bridge pattern
@@ -1436,12 +1490,18 @@ export function ChatPanel({
   useEffect(() => {
     const w = window as PendingScrollWin;
     const pending = w.__mantaPendingMessageScroll;
-    if (!pending || pending.sessionId !== sessionId || messages == null) return;
+    if (!pending || messages == null) return;
+    // A hit may be in an earlier part, which may not be listed yet.
+    const here = inConversation(pending.sessionId) || pending.liveSessionId === sessionId;
+    if (!here) return;
     if (scrollFlashMessage(pending.messageId, pending.query)) {
       w.__mantaPendingMessageScroll = null;
+    } else if (pending.sessionId !== sessionId) {
+      w.__mantaPendingMessageScroll = null;
+      jumpToLoaded.current(pending.messageId, pending.query);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, sessionId]);
+  }, [messages, sessionId, isActive]);
 
   // Mobile keyboard-bar → /clear bridge (BET-259). The KeyboardBar's
   // `clear` key already showed the user a confirm; this listener hands the
@@ -1543,7 +1603,7 @@ export function ChatPanel({
   // Skip on the mobile shell — auto-focusing a textarea on touch devices
   // pops the soft keyboard before the user has decided to type, which is
   // disruptive on the drill-down session list flow.
-  const messagesReady = !!messages;
+  const messagesReady = !!messages || everLoadedRef.current;
   useEffect(() => {
     if (!isActive) return;
     if (!messagesReady) return;
@@ -1556,7 +1616,7 @@ export function ChatPanel({
       inputRef.current?.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [isActive, sessionId, messagesReady]);
+  }, [isActive, conversationId, messagesReady]);
 
   // Re-pin to bottom when this panel becomes active again.
   //
@@ -1594,7 +1654,7 @@ export function ChatPanel({
   // user sends meanwhile is held until it lands (spec 2026-10-30-session-catch-up).
   // `catchUpSendRef` / `catchUpHasDraftRef` are filled below, once `submit` exists.
   const catchUpSendRef = useRef<
-    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: "steer" | "queue") => void) | null
+    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: "steer" | "queue", keepDraft?: boolean) => void) | null
   >(null);
   const catchUpHasDraftRef = useRef(false);
   const catchUpCtl = useCatchUp({
@@ -1605,9 +1665,11 @@ export function ChatPanel({
     resetCatchUp,
     sendRef: catchUpSendRef,
     hasDraftRef: catchUpHasDraftRef,
+    setInput,
     setSendError,
   });
   voiceSubmitRef.current = catchUpCtl.submit;
+  voiceSendAloneRef.current = catchUpCtl.sendAlone;
   const runCatchUp = catchUpCtl.run;
   useEffect(() => {
     if (!isActive) return;
@@ -1649,8 +1711,10 @@ export function ChatPanel({
     submitAttachments: Attachment[];
     /** "steer" = Now (Enter, the default); "queue" = After this turn (⌥Enter). */
     delivery?: "steer" | "queue";
+    /** Not the composer's message: if it can't be sent, it goes under the composer's text. */
+    keepDraft?: boolean;
   }) => {
-    const { text, draft, submitAttachments, delivery = "steer" } = args;
+    const { text, draft, submitAttachments, delivery = "steer", keepDraft } = args;
     const plan = planBusySend(text, MANTA_BUILTIN_NAMES, commandsRef.current);
     if (plan.kind === "refuse") {
       setSendError(plan.message);
@@ -1734,8 +1798,9 @@ export function ChatPanel({
           setInput(draft);
           setAgentMentions(sentMentions);
         }
+        if (keepDraft) setInput((prev) => underDraft(prev, text));
         setSendError(
-          (posting ? uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`,
+          (posting ? uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored || !!keepDraft) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`,
         );
       }
     };
@@ -1796,7 +1861,8 @@ export function ChatPanel({
   const submit = useCallback(async (
     textOverride?: string,
     attachmentsOverride?: Attachment[],
-    opts?: { delivery?: "steer" | "queue" },
+    /** keepDraft: this message is not the composer's: leave its text, mentions and attachments alone. */
+    opts?: { delivery?: "steer" | "queue"; keepDraft?: boolean },
   ) => {
     const submitAttachments = attachmentsOverride ?? attachments;
     // Block submit while any attachment is still uploading.
@@ -1872,6 +1938,7 @@ export function ChatPanel({
         draft: textOverride === undefined ? input : null,
         submitAttachments,
         delivery: opts?.delivery,
+        keepDraft: opts?.keepDraft,
       });
       return;
     }
@@ -1881,7 +1948,7 @@ export function ChatPanel({
     setHistoryEpoch((e) => e + 1);
     setSendError(null);
     setRunning(true); // optimistic — session.status will confirm
-    setInput("");
+    if (!opts?.keepDraft) setInput("");
     // Snap the branch indicator to current truth on every submit.
     refreshBranch(cwd);
     // Forge state rides the same "ask the box" moment — a submit is the other
@@ -2028,6 +2095,7 @@ export function ChatPanel({
             const copy = decision.copy ?? "Auto couldn't pick a healthy model. The turn was not sent; switch off Auto, reset health below, or pick a model to send.";
             setSendError(copy);
             setVerdictReset({ message: copy, providers: providersFromExcludedKeys(decision.excluded) });
+            if (opts?.keepDraft) setInput((prev) => underDraft(prev, text));
             setRunning(false);
             setMessages((prev) =>
               prev ? prev.filter((m) => m.info.id !== optimisticUserId) : prev,
@@ -2102,8 +2170,10 @@ export function ChatPanel({
           { messageID: optimisticUserId },
         ));
       }
-      setAttachments([]);
-      setAgentMentions([]);
+      if (!opts?.keepDraft) {
+        setAttachments([]);
+        setAgentMentions([]);
+      }
     } catch (e) {
       // The composer was cleared above: put the message back unless the user has
       // already started a new one. Attachments were never cleared (only a
@@ -2112,9 +2182,10 @@ export function ChatPanel({
       // showing the sent text counts as "nothing newer typed".)
       const sentText = textOverride ?? input;
       const shown = inputRef.current?.value ?? "";
-      const restored = shown === "" || shown === sentText;
+      const restored = !opts?.keepDraft && (shown === "" || shown === sentText);
       if (restored) setInput(sentText);
-      setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) ?? String((e as Error)?.message ?? e));
+      if (opts?.keepDraft) setInput((prev) => underDraft(prev, text));
+      setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored || !!opts?.keepDraft) ?? String((e as Error)?.message ?? e));
       setRunning(false);
       // Strip the optimistic user entry so the transcript doesn't show a
       // message that never reached the server.
@@ -2140,8 +2211,8 @@ export function ChatPanel({
   // draft check its release uses. ⌥Enter / Alt+Enter is "After this turn": while
   // the agent runs it is the same busy send with delivery:"queue"; idle it is an
   // ordinary send (submit ignores `delivery` outside the busy branch).
-  catchUpSendRef.current = (textOverride, attachmentsOverride, delivery) => {
-    void submit(textOverride, attachmentsOverride, delivery ? { delivery } : undefined);
+  catchUpSendRef.current = (textOverride, attachmentsOverride, delivery, keepDraft) => {
+    void submit(textOverride, attachmentsOverride, { delivery, keepDraft });
   };
   catchUpHasDraftRef.current =
     !!input.trim() || splitSendableAttachments(attachments).sent.length > 0;
@@ -2232,15 +2303,23 @@ export function ChatPanel({
   }, [seedPrompt, setInput]);
 
   // The routines' status line opens this chat AT a message: once the transcript holds it, scroll there (one-shot, cleared either way).
-  const jumpTarget = useStore((s) => (s.jumpTarget?.sid === sessionId ? s.jumpTarget.messageId : null));
+  const jumpTarget = useStore((s) => (s.jumpTarget && conversationIds.split(",").includes(s.jumpTarget.sid) ? s.jumpTarget.messageId : null));
   useEffect(() => {
-    if (!jumpTarget || !isActive || !messages?.some((m) => m.info.id === jumpTarget)) return;
+    if (!jumpTarget || !isActive || !joined) return;
+    if (!joined.some((m) => m.info.id === jumpTarget)) {
+      // In an earlier part that isn't loaded: read up to it (one in the live part is still on its way).
+      if (useStore.getState().jumpTarget?.sid !== sessionId) {
+        useStore.getState().setJumpTarget(null);
+        jumpToLoaded.current(jumpTarget);
+      }
+      return;
+    }
     const t = setTimeout(() => {
       scrollToMessage(jumpTarget, "auto");
       useStore.getState().setJumpTarget(null);
     }, 150);
     return () => clearTimeout(t);
-  }, [jumpTarget, isActive, messages, scrollToMessage]);
+  }, [jumpTarget, isActive, joined, sessionId, scrollToMessage]);
 
   const abort = useCallback(async () => {
     try {
@@ -2558,12 +2637,20 @@ export function ChatPanel({
   const pendingRenameRef = useRef(false);
 
   useEffect(() => {
-    // New session → reset the per-session rename bookkeeping.
+    // New conversation → reset the rename bookkeeping (a handoff keeps it: the turn count carries on).
     lastAutoRenamedTurnRef.current = 0;
     autoRenameInFlightRef.current = false;
     prevRunningForRenameRef.current = false;
     pendingRenameRef.current = false;
-  }, [sessionId]);
+  }, [conversationId]);
+  // Turns of the parts this panel saw handed off. The handoff message is the box's, not a turn of the user's.
+  const liveTurnsRef = useRef({ sid: sessionId, turns: 0 });
+  const carriedTurnsRef = useRef(0);
+  if (liveTurnsRef.current.sid !== sessionId) {
+    carriedTurnsRef.current += liveTurnsRef.current.turns;
+    liveTurnsRef.current = { sid: sessionId, turns: 0 };
+  }
+  if (messages) liveTurnsRef.current.turns = countUserTurns(messages.filter((m) => !m.view?.handoff));
 
   // ARM on the running true→false edge. The transcript is STALE here
   // (300ms-debounced refetch), so we only flip the pending flag; evaluation
@@ -2586,7 +2673,7 @@ export function ChatPanel({
     if (!tmuxSession || windowIndex == null) return;
     if (autoRenameInFlightRef.current) return;
 
-    const turns = countUserTurns(messages);
+    const turns = carriedTurnsRef.current + liveTurnsRef.current.turns;
     if (turns <= lastAutoRenamedTurnRef.current) return; // already done this turn
 
     pendingRenameRef.current = false;
@@ -2613,7 +2700,8 @@ export function ChatPanel({
     // (one cheap list call instead of a throwaway generation session). Only
     // runs before any auto-rename this session; once lastAutoRenamedTurnRef
     // is set, the every-Nth-turn path below takes over for drift tracking.
-    if (lastAutoRenamedTurnRef.current === 0) {
+    // A continued conversation already has its name.
+    if (lastAutoRenamedTurnRef.current === 0 && carriedTurnsRef.current === 0 && threadRef.current.ids.length === 0) {
       autoRenameInFlightRef.current = true;
       void (async () => {
         try {
@@ -2898,7 +2986,7 @@ export function ChatPanel({
   // only the final one does. While the turn is running, the footer is gated off
   // its still-streaming final assistant message (it would render behind the
   // working indicator); it appears once running flips false.
-  const turnInfo = useMemo(() => turnInfoFromView(messages), [messages]);
+  const turnInfo = useMemo(() => turnInfoFromView(joined), [joined]);
 
   // Live metrics of the in-flight turn (startedAt, tokens, verb seed) for the
   // working row at the transcript tail. Recomputes on every messages change;
@@ -2982,8 +3070,8 @@ export function ChatPanel({
     Map<string, { name: string; arguments: string; inline?: true }>
   >(() => {
     const out = new Map<string, { name: string; arguments: string; inline?: true }>();
-    if (!messages) return out;
-    for (const m of messages) {
+    if (!joined) return out;
+    for (const m of joined) {
       if (m.info.role !== "user") continue;
       const origin = m.info.command ?? commandByMessageId.get(m.info.id);
       if (origin) {
@@ -2996,24 +3084,24 @@ export function ChatPanel({
       if (token) out.set(m.info.id, { name: token.name, arguments: "", inline: true });
     }
     return out;
-  }, [messages, commandByMessageId, commands]);
+  }, [joined, commandByMessageId, commands]);
 
   // BET-837: user-message-id → voice-note map. Passed to MessageRow exactly
   // like userCommandInfo — an O(1) Map lookup in messages.map, never an object
   // literal built inside the callback (that would defeat the row memo and
   // reintroduce documented keystroke lag).
   const voiceNoteByMessageId = useMemo(
-    () => buildVoiceNoteMap(messages, voiceNotes),
-    [messages, voiceNotes],
+    () => buildVoiceNoteMap(joined, voiceNotes),
+    [joined, voiceNotes],
   );
 
   // BET-1148: inline media entries for THIS session (keyed by messageID), fed
   // by the App-level `media` bus listener. The object reference is stable
   // across unrelated sessions' updates, so this selector + the memo below only
   // re-render when this session's media actually changes (a begin/show/fail).
-  const inlineMedia = useStore((s) => s.inlineMedia[sessionId]);
+  const inlineMedia = useStore(useShallow((s) => partIds.split(",").map((id) => s.inlineMedia[id])));
   const mediaByMessageId = useMemo(
-    () => new Map(Object.entries(inlineMedia ?? {})),
+    () => new Map(inlineMedia.flatMap((m) => Object.entries(m ?? {}))),
     [inlineMedia],
   );
 
@@ -3022,9 +3110,9 @@ export function ChatPanel({
   // media map above — the map only re-renders when this session's widgets
   // change, so a keystroke in the composer re-renders the panel but not the
   // individual memoized WidgetBody leaves.
-  const inlineWidgets = useStore((s) => s.inlineWidgets[sessionId]);
+  const inlineWidgets = useStore(useShallow((s) => partIds.split(",").map((id) => s.inlineWidgets[id])));
   const widgetsByMessageId = useMemo(
-    () => new Map(Object.entries(inlineWidgets ?? {})),
+    () => new Map(inlineWidgets.flatMap((w) => Object.entries(w ?? {}))),
     [inlineWidgets],
   );
 
@@ -3064,8 +3152,8 @@ export function ChatPanel({
           setPendingVoiceNote(null);
           const text = res.transcript.trim();
           if (!text) return;
-          setInput((prev) => (prev ? `${prev}\n${text}` : text));
-          setTimeout(() => voiceSubmitRef.current?.(), 0);
+          // A retried take is its own message: the composer is not its business.
+          voiceSendAloneRef.current(text);
           return;
         }
         setPendingVoiceNote({ ...prev, noteId, error: res.ok ? "Transcription failed" : res.error });
@@ -3313,13 +3401,16 @@ export function ChatPanel({
   // while it is unchanged, so streaming deltas never re-render the tail.
   const backgroundCardsRef = useRef<BackgroundCard[]>([]);
   const backgroundCards = useMemo<BackgroundCard[]>(() => {
-    const mine = jobOwnership ? [] : Object.values(jobs).filter((j) => isCardCandidate(j, sessionId));
-    const derived = mine.length === 0 ? [] : deriveBackgroundCards(mine, sessionId, collectFinishedKeys(messages));
+    // A job reports to the session that started it, which after a handoff is an earlier part.
+    const derived = (jobOwnership ? [] : partIds.split(",")).flatMap((sid) => {
+      const mine = Object.values(jobs).filter((j) => isCardCandidate(j, sid));
+      return mine.length === 0 ? [] : deriveBackgroundCards(mine, sid, collectFinishedKeys(joined));
+    });
     const next = withPendingAgentCards(derived, pendingAgentTasks, new Set(Object.values(jobs).map((j) => j.id)));
     if (sameBackgroundCards(backgroundCardsRef.current, next)) return backgroundCardsRef.current;
     backgroundCardsRef.current = next;
     return next;
-  }, [jobs, sessionId, messages, jobOwnership, pendingAgentTasks]);
+  }, [jobs, partIds, joined, jobOwnership, pendingAgentTasks]);
 
   // Server-path handoff cards live in the transcript tail (after the todos), not
   // the pinned stack; memoized on the records so streaming never re-renders them.
@@ -3517,6 +3608,7 @@ export function ChatPanel({
           </>
         ) : (
           <ChatPanel
+            key={pv.id}
             sessionId={pv.id}
             tmuxSession={null}
             windowIndex={null}
@@ -3551,7 +3643,7 @@ export function ChatPanel({
     );
   }
 
-  if (!messages) {
+  if (!messages && !everLoadedRef.current) {
     return (
       // The app's one waiting image, the same one iOS shows when a session
       // opens — replacing the generic grey ring that used to sit here.
@@ -3685,7 +3777,7 @@ export function ChatPanel({
           <ExplorerOwnerProvider owner={explorerOwner}>
           <OpenQuestionsByJobContext.Provider value={openQuestionsByJob}>
           <Transcript
-            messages={shownMessages ?? messages}
+            messages={shownMessages ?? messages ?? NO_MESSAGES}
             virtuosoRef={virtuosoRef}
             sessionId={sessionId}
             setMessages={setMessages}
@@ -3717,6 +3809,7 @@ export function ChatPanel({
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
+            history={readOnlyView || routineRun ? undefined : thread}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}
             onFollowingChange={setFollowing}
@@ -3748,7 +3841,6 @@ export function ChatPanel({
           internal scroll so the transcript stays the flexible child of the
           panel. Read-only job sessions (jobOwnership) never mount these — the
           ReadOnlyJobBar below replaces the composer instead. */}
-      {handoff.preamble && <CarriedContextBlock preamble={handoff.preamble} />}
       <CardStack cards={cards} sessionId={sessionId} />
 
       {readOnlyView ? (

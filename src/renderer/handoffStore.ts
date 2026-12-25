@@ -42,7 +42,11 @@ export const useHandoffStore = create<HandoffCache>(() => ({ records: {}, sessio
 export function resetHandoffStore(): void {
   useHandoffStore.setState({ records: {}, sessions: {} });
   switched.clear();
+  successorAliases.clear();
 }
+
+/** successor → predecessor, as this client learned it. An older box sends no thread id, so this is what keeps a panel. */
+export const successorAliases = new Map<string, string>();
 
 // Record ids whose REPLACEMENT this client already acted on: a commit is
 // announced by the bus AND by the initiating client's own start response, and a

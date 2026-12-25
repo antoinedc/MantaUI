@@ -101,6 +101,7 @@ export function SearchPalette({
           query: q,
           scope: "all",
           primarySessionId: sessionId,
+          thread: true,
           screenId,
           screenSeq: seq,
         });
@@ -139,6 +140,7 @@ export function SearchPalette({
     if (row.sessionId === sessionId) {
       window.dispatchEvent(
         new CustomEvent("manta-scroll-to-message", {
+          // The hit may be in an earlier part of this conversation: the panel loads it.
           detail: { sessionId, messageId: row.hit.messageId, query: q },
         }),
       );
@@ -150,7 +152,8 @@ export function SearchPalette({
       return false;
     }
     (window as PendingScrollWin).__mantaPendingMessageScroll = {
-      sessionId: row.sessionId,
+      sessionId: row.hit.sessionId,
+      liveSessionId: row.sessionId,
       messageId: row.hit.messageId,
       query: q,
     };

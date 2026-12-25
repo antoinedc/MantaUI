@@ -23,22 +23,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment, ModelChoice } from "../chatShared";
 import type { HandoffEventPayload, HandoffRecord } from "../../shared/api";
 import { resolveSessionOwner, useStore } from "../store";
-import { claimSwitch, loadSession, releaseSwitch, subscribeHandoff, useHandoffSession, useHandoffStore } from "../handoffStore";
+import { claimSwitch, loadSession, releaseSwitch, subscribeHandoff, successorAliases, useHandoffSession, useHandoffStore } from "../handoffStore";
+import { useBoxCapability } from "./useBoxCapabilities";
 import { createHandoff } from "../handoffActions";
 import {
-  clearCarry,
   composeIncoming,
   copySessionPrefs,
   persistDraft,
   readDraftLoaded,
   reconcileSessionPrefs,
   takeCarry,
-  writeCarry,
   writeDraftLoaded,
 } from "../handoffCarry";
 import {
   buildPreviousEntries,
-  carriableAttachments,
   creatingRecord,
   earlierPartOf,
   type EarlierPartView,
@@ -60,11 +58,9 @@ export interface PreviousView {
 export interface HandoffPanel {
   /** Server-path records to pin above the composer. */
   pinned: HandoffRecord[];
-  /** The armed handoff waiting to ride the next message, or null. */
-  preamble: string | null;
-  /** Replacement predecessors + branch origin, newest first. */
+  /** Sessions this one can't show in its own transcript (branch origin; on an older box also predecessors), newest first. */
   previous: PreviousSessionEntry[];
-  /** The "Earlier part" a continued conversation folds at its top (replacements only); null when it was never continued. */
+  /** On a box without the thread read: the part(s) before this session, or null. */
   earlier: EarlierPartView | null;
   /** The previous session being viewed read-only in this pane, or null. */
   previousView: PreviousView | null;
@@ -79,16 +75,18 @@ export function useHandoffPanel(args: {
   cwd: string;
   enabled: boolean;
   interactive: boolean;
-  running: boolean;
-  /** The live composer, read when a replacement commits (a ref so the hook never re-subscribes per keystroke). */
-  composerRef: React.MutableRefObject<{ text: string; attachments: Attachment[] }>;
   /** The live model picker choice, so Auto/variant carry exactly as shown. */
   sessionChoice: ModelChoice;
   setInput: React.Dispatch<React.SetStateAction<string>>;
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   setSendError: (v: string | null) => void;
 }): HandoffPanel {
-  const { sessionId, cwd, enabled, interactive, running, composerRef, sessionChoice, setInput, setAttachments, setSendError } = args;
+  const { sessionId, cwd, enabled, interactive, sessionChoice, setInput, setAttachments, setSendError } = args;
+  // With thread support the earlier parts are in this transcript, so they aren't listed as previous sessions.
+  const threadCapability = useBoxCapability("handoff-thread-1");
+  const inThread = threadCapability === true;
+  // The box answered and can't: its earlier parts are read one at a time, as before. (null = not known yet.)
+  const noThread = threadCapability === false;
 
   const entry = useHandoffSession(enabled ? sessionId : null);
   const info = entry?.info ?? null;
@@ -120,29 +118,27 @@ export function useHandoffPanel(args: {
     async (ev: Pick<HandoffEventPayload, "id" | "successorId">) => {
       const successorId = ev.successorId!;
       if (!claimSwitch(ev.id)) return;
+      successorAliases.set(successorId, sessionId);
       copySessionPrefs(sessionId, successorId, choiceRef.current);
-      const c = composerRef.current;
-      writeCarry(successorId, { text: c.text, attachments: carriableAttachments(c.attachments) });
       try {
         await useStore.getState().refresh();
         if (!resolveSessionOwner(useStore.getState().projects, successorId)) {
           throw new Error("the new session isn't listed yet");
         }
       } catch (e) {
-        // Still showing the predecessor: nothing moved, so nothing must be carried.
-        clearCarry(successorId);
         releaseSwitch(ev.id);
         sendErrorRef.current(
           `This conversation was handed off to a new session, but the switch failed: ${String((e as Error)?.message ?? e)}`,
         );
       }
     },
-    [sessionId, composerRef],
+    [sessionId],
   );
 
   useEffect(() => {
     if (!enabled) return;
     return subscribeHandoff((ev) => {
+      if (ev.how === "clear" && ev.successorId && ev.fromSessionId === sessionId) successorAliases.set(ev.successorId, sessionId);
       if (shouldSwitchPane(sessionId, ev)) void switchToSuccessor(ev);
     });
   }, [enabled, sessionId, switchToSuccessor]);
@@ -158,7 +154,7 @@ export function useHandoffPanel(args: {
     if (shouldSwitchPane(sessionId, ev)) void switchToSuccessor(ev);
   }, [enabled, sessionId, replacedBy, records, switchToSuccessor]);
 
-  // ----- incoming: carried composer + "Edit first" draft (§7, §8) -----
+  // ----- incoming: the "Edit first" draft (§7), and anything an earlier switch left waiting -----
   const applyIncoming = useCallback(() => {
     const incoming = takeCarry(sessionId);
     if (!incoming) return;
@@ -201,13 +197,6 @@ export function useHandoffPanel(args: {
   }, [enabled, interactive, continuation, draftRecord, sessionId, applyIncoming]);
 
   // ----- successor chrome -----
-  const preamble = enabled && interactive && typeof continuation?.preamble === "string" && continuation.preamble.trim() ? continuation.preamble : null;
-  // The preamble clears when the first message after the handoff is accepted;
-  // re-read at each turn boundary so the block disappears once it has been sent.
-  useEffect(() => {
-    if (preamble) void loadSession(sessionId);
-  }, [running, preamble, sessionId]);
-
   const replaces = info?.links?.replaces;
   const branchedFrom = info?.links?.branchedFrom;
   // Primitives off the creating record, so the effects below re-run when the
@@ -218,7 +207,7 @@ export function useHandoffPanel(args: {
     if (enabled && replaces) reconcileSessionPrefs(replaces, sessionId);
   }, [enabled, replaces, sessionId]);
 
-  const titles = useSessionTitles(cwd, enabled && !!(replaces || branchedFrom));
+  const titles = useSessionTitles(cwd, enabled && !!((noThread && replaces) || branchedFrom));
 
   const [chain, setChain] = useState<Array<{ id: string; kind: "previous" | "branched-from"; at: number }>>([]);
   useEffect(() => {
@@ -230,8 +219,9 @@ export function useHandoffPanel(args: {
     void (async () => {
       const hops: Array<{ id: string; kind: "previous" | "branched-from"; at: number }> = [];
       if (branchedFrom) hops.push({ id: branchedFrom, kind: "branched-from", at: createdAt });
-      // Walk the replacement chain back, one hop per predecessor's own links.
-      let next = replaces;
+      // Walk the replacement chain back, one hop per predecessor's own links. Only where the thread read can't
+      // answer: with it, the earlier parts are in the transcript and walking them costs the box a lookup per part.
+      let next = noThread ? replaces : undefined;
       let at = createdAt;
       const seen = new Set<string>([sessionId]);
       for (let depth = 0; next && !seen.has(next) && depth < 20; depth++) {
@@ -247,7 +237,7 @@ export function useHandoffPanel(args: {
     return () => {
       alive = false;
     };
-  }, [enabled, sessionId, replaces, branchedFrom, createdAt]);
+  }, [enabled, sessionId, replaces, branchedFrom, createdAt, noThread]);
 
   const chainTitles = info?.chain?.predecessors;
   const previous = useMemo(() => {
@@ -256,8 +246,8 @@ export function useHandoffPanel(args: {
     // misses sessions outside its page, which then read "Untitled session".
     for (const p of chainTitles ?? []) if (p.title) t[p.id] ??= p.title;
     for (const r of records) if (r.fromTitle) t[r.fromSessionId] ??= r.fromTitle;
-    return buildPreviousEntries(chain, t);
-  }, [chain, titles, chainTitles, records]);
+    return buildPreviousEntries(inThread ? chain.filter((h) => h.kind === "branched-from") : chain, t);
+  }, [chain, titles, chainTitles, records, inThread]);
 
   // ----- previous-session view (read-only, same pane) -----
   const [previousView, setPreviousView] = useState<PreviousView | null>(null);
@@ -287,9 +277,9 @@ export function useHandoffPanel(args: {
     [sessionId],
   );
 
-  const earlier = useMemo(() => earlierPartOf(previous, creating), [previous, creating]);
+  const earlier = useMemo(() => (noThread ? earlierPartOf(previous, creating) : null), [noThread, previous, creating]);
 
-  return { pinned, preamble, previous, earlier, previousView, openPrevious, closePrevious, create };
+  return { pinned, previous, earlier, previousView, openPrevious, closePrevious, create };
 }
 
 /** Session titles for the "Continued from" notice and the Previous sessions list. */
