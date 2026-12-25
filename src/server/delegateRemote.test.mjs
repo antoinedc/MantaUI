@@ -1784,6 +1784,17 @@ test("box round, then a machine round: from the committed branch, on a new sessi
   assert.equal(stale.error, `that job has a newer run — use ${round.id}`);
 });
 
+test("work saved on the box keeps the follow-up on the box: a machine would start without it", async () => {
+  const w = world();
+  const job = await ranOnTheBox(w);
+  cleanWorktree(w, job);
+  w.deps.keptWork = { find: async (dir, taskId) => (taskId === job.id ? { ref: `refs/manta/kept/${taskId}` } : null), retire: async () => {} };
+  w.engine = w.newEngine();
+  const round = await follow(w, job.id);
+  assert.notEqual(round.place?.on, "machine");
+  assert.equal(w.remote.named("nextRound").length, 0);
+});
+
 test("uncommitted work on the box keeps the follow-up on the box, and so do workers off", async () => {
   for (const change of [(w, job) => cleanWorktree(w, job, { status: " M src/a.js\n" }), (w, job) => (cleanWorktree(w, job), (w.remote.roomAnswer = "full")), (w, job) => (cleanWorktree(w, job), Object.assign(w.job(job.id), { model: null, requestedModel: null, launch: { ...w.job(job.id).launch, model: null } }))]) {
     const w = world();
