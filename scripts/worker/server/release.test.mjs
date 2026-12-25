@@ -94,6 +94,56 @@ test("the first install ends with the link enabled", async (t) => {
   assert.equal(w.calls.at(-1), "systemctl restart manta-link.service");
 });
 
+/** The box's answers to the setup's one call, in order; an Error is a lost packet. */
+function reaching(w, ...answers) {
+  staged(w);
+  let time = 0;
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push([String(url), init?.headers?.authorization, init?.body]);
+    if (!String(url).endsWith("/poll")) return new Response("");
+    const next = answers.length > 1 ? answers.shift() : answers[0];
+    if (next instanceof Error) throw next;
+    return new Response("{}", { status: next });
+  };
+  const run = () => setup(JOINED, { paths: w.paths, exec: w.exec, fetchImpl, now: () => time, pause: async (ms) => void (time += ms) });
+  return { calls, run, waited: () => time };
+}
+
+test("the setup calls the box after the walls are proven and before the link is enabled; one lost packet is not the end", async (t) => {
+  const w = world(t, { installed: false });
+  const r = reaching(w, new Error("socket hang up"), 200);
+  const exec = w.exec;
+  let probedFirst;
+  w.exec = async (command, args) => {
+    if (args.includes("enable")) assert.equal(r.calls.length, 2);
+    if (args.at(-1) === "probe") probedFirst = r.calls.length === 0;
+    return exec(command, args);
+  };
+  await r.run();
+  assert.equal(probedFirst, true);
+  assert.deepEqual(r.calls.at(-1), ["https://box.example/worker/v1/server/poll", "Server cred", JSON.stringify({ release: "r2", check: true })]);
+  assert.equal(w.calls.at(-1), "systemctl restart manta-link.service");
+});
+
+test("a setup the box no longer waits for is refused with the sentence, and nothing is left", async (t) => {
+  const w = world(t, { installed: false });
+  const r = reaching(w, 410);
+  await assert.rejects(r.run(), { message: "This took too long, so Manta stopped waiting. Copy a new command from Manta and run it again." });
+  assert.equal(r.waited(), 0);
+  assert.ok(w.calls.some((c) => c.endsWith("manta-workspace uninstall")));
+  assert.equal(existsSync(w.paths.releases), false);
+  assert.ok(!w.calls.some((c) => c.includes("manta-link")));
+});
+
+test("a box that can't be reached is tried for 30 s, then the setup fails", async (t) => {
+  const w = world(t, { installed: false });
+  const r = reaching(w, new Error("socket hang up"));
+  await assert.rejects(r.run(), /could not be reached: socket hang up/);
+  assert.equal(r.waited(), 30_000);
+  assert.equal(existsSync(w.paths.releases), false);
+});
+
 test("a server whose walls don't work is refused: the box is told, and nothing remains", async (t) => {
   const w = world(t, { installed: false });
   staged(w);
