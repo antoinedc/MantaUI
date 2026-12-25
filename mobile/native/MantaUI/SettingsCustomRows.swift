@@ -18,9 +18,8 @@ struct SettingsCustomRow: View {
     /// The anchor ids this file draws.
     static func handles(_ id: String) -> Bool {
         switch id {
-        case "updatesMobile", "backupMobile", "boxStatusMobile", "addDeviceMobile", "linkedDevicesMobile",
-             "restartOpencodeMobile", "removeServerMobile", "pluginsListMobile", "forgeMobile",
-             "skillRegistriesMobile", "referencesMobile":
+        case "updatesMobile", "boxStatusMobile", "addDeviceMobile", "linkedDevicesMobile",
+             "restartOpencodeMobile", "removeServerMobile", "forgeMobile":
             return true
         default:
             return false
@@ -31,8 +30,6 @@ struct SettingsCustomRow: View {
         switch entry.id {
         case "updatesMobile":
             SettingsNavRow(entry: entry) { SettingsUpdatesScreen(eventStore: eventStore) }
-        case "backupMobile":
-            SettingsNavRow(entry: entry) { SettingsBackupScreen() }
         case "boxStatusMobile":
             BoxStatusCard(eventStore: eventStore)
         case "addDeviceMobile":
@@ -43,14 +40,8 @@ struct SettingsCustomRow: View {
             SettingsOpencodeRestartRow()
         case "removeServerMobile":
             BoxRemoveServerRow(removal: removal)
-        case "pluginsListMobile":
-            SettingsNavRow(entry: entry) { ExtensionsPluginsScreen() }
         case "forgeMobile":
             SettingsNavRow(entry: entry) { ExtensionsForgeScreen() }
-        case "skillRegistriesMobile":
-            SettingsNavRow(entry: entry) { ExtensionsRegistriesScreen() }
-        case "referencesMobile":
-            SettingsNavRow(entry: entry) { ExtensionsReferencesScreen() }
         default:
             EmptyView()
         }

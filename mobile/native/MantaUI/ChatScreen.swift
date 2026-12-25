@@ -89,7 +89,6 @@ private enum OverflowDestination: String, Identifiable {
     case schedules
     case secrets
     case artifacts
-    case backgroundJobs
     case webhooks
 
     var id: String { rawValue }
@@ -895,7 +894,6 @@ private struct ChatScreenContent: View {
             onSchedules: { overflowDestination = .schedules },
             onSecrets: { overflowDestination = .secrets },
             onArtifacts: { overflowDestination = .artifacts },
-            onBackgroundJobs: { overflowDestination = .backgroundJobs },
             onCompact: { store.compact() },
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
@@ -904,7 +902,6 @@ private struct ChatScreenContent: View {
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
             scheduleCount: scheduleCount,
-            backgroundJobs: (total: jobsStore.jobs.count, running: jobsStore.runningCount),
             handoff: handoffStore,
             onOpenPrevious: { entry in
                 pendingPush = .previous(PreviousSessionRoute(
@@ -1038,32 +1035,7 @@ private struct ChatScreenContent: View {
                 sessionId: store.sessionId,
                 onClose: { overflowDestination = nil }
             )
-        case .backgroundJobs:
-            BackgroundJobsSheet(
-                store: jobsStore,
-                onOpenSession: { childSessionID in openJobSession(childSessionID) }
-            )
         }
-    }
-
-    /// A background job's own session, opened as a normal chat screen: the sheet
-    /// dismisses first (a sheet is not for content navigation), then the session
-    /// is pushed onto this screen's stack. Resolving the window can fail (the
-    /// job's window closed, or the box is unreachable) — say so instead of doing
-    /// nothing.
-    private func openJobSession(_ childSessionID: String) {
-        guard let window = jobsStore.window(forChild: childSessionID) else {
-            overflowDestination = nil
-            store.actionHint = "That background job's window is closed"
-            return
-        }
-        pendingPush = .session(SessionOpenTarget(
-            project: window.project,
-            windowIndex: window.index,
-            name: window.name,
-            sessionId: childSessionID
-        ))
-        overflowDestination = nil
     }
 
     /// A task row tapped inside the Activity sheet: dismiss the sheet, then push

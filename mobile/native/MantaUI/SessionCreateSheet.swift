@@ -311,7 +311,7 @@ struct SessionCreateSheet: View {
         } footer: {
             Text("Leave the name empty and the session is named for you.")
         }
-        worktreeSection
+        worktreeNote
     }
 
     @ViewBuilder
@@ -354,7 +354,7 @@ struct SessionCreateSheet: View {
                 } footer: {
                     Text("Leave the name empty and the session is named for you.")
                 }
-                worktreeSection
+                worktreeNote
             }
         case .scratch:
             Section {
@@ -411,44 +411,15 @@ struct SessionCreateSheet: View {
         .buttonStyle(.plain)
     }
 
+    /// A "new session from this" draft asks for a worktree and the folder can't have one: say so.
     @ViewBuilder
-    private var worktreeSection: some View {
-        switch gitProbe {
-        case .checking:
+    private var worktreeNote: some View {
+        if gitProbe == .notRepo && draftWantsWorktree {
             Section {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Checking for git…").foregroundStyle(.secondary)
-                }
-            }
-        case .repo:
-            Section {
-                Toggle("Create in a fresh git worktree", isOn: Binding(
-                    get: { worktreeOn },
-                    set: { worktreeOn = $0; worktreeTouched = true }
-                ))
-                if worktreeOn {
-                    TextField("Branch name", text: $worktreeBranch, prompt: Text(SessionWorktreeDefaults.branch))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                }
-            } header: {
-                Text("Git worktree")
+                EmptyView()
             } footer: {
-                if worktreeOn {
-                    Text("The branch is created next to the repository; a name already in use gets a number added.")
-                }
+                Text("This folder isn't a git repository — the worktree can't be created.")
             }
-        case .notRepo:
-            if draftWantsWorktree {
-                Section {
-                    EmptyView()
-                } footer: {
-                    Text("This folder isn't a git repository — the worktree can't be created.")
-                }
-            }
-        case .idle, .failed:
-            EmptyView()
         }
     }
 
