@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { createOwnServers, serverAddressOk } from "./ownServers.mjs";
 
@@ -36,12 +37,15 @@ test("join once, take a command, answer it, be removed", async (t) => {
     assert.equal(again[1].serverId, joined.serverId);
     if (i === 1) joined.credential = again[1].credential;
   }
-  assert.equal(box.list().length, 1);
+  // one row, not listed: the server has not called yet
+  assert.equal(box.adding().length, 1);
+  assert.equal(box.list().length, 0);
   for (const secret of [code, joined.credential]) assert.ok(!readFileSync(file, "utf8").includes(secret));
 
   const answer = box.send(joined.serverId, ["readings"]);
   const [, { commands }] = await post("poll", { release: "r1" }, joined.credential);
   assert.deepEqual(commands.map((c) => c.argv), [["readings"]]);
+  assert.equal(box.list().length, 1);
   assert.deepEqual((await post("poll", { release: "r1", running: [commands[0].id] }, joined.credential))[1].commands, []);
   await post("result", { id: commands[0].id, body: { ok: true, running: 0 } }, joined.credential);
   assert.deepEqual(await answer, { ok: true, running: 0 });
@@ -54,21 +58,69 @@ test("join once, take a command, answer it, be removed", async (t) => {
   assert.equal((await post("poll", { release: "r1" }, joined.credential))[0], 410);
 });
 
+/** The box's time and its timers, moved by the test. */
+function clock() {
+  let time = 1_000_000;
+  const timers = new Set();
+  return {
+    timers,
+    now: () => time,
+    after(ms, fn) {
+      const timer = { at: time + ms, fn };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    pass(ms) {
+      const end = time + ms;
+      for (;;) {
+        const next = [...timers].filter((t) => t.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        timers.delete(next);
+        time = next.at;
+        next.fn();
+      }
+      time = end;
+    },
+  };
+}
+
 async function boxWith(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-own-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {}, ...options });
+  const file = join(dir, "servers.json");
+  const create = () => createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file, cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {}, ...options });
+  let box = create();
   const http = createServer((req, res) => box.handle(req, res, req.url));
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
   t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
+  const url = `http://127.0.0.1:${http.address().port}/worker/v1/server/`;
   const post = async (name, body, credential) => {
-    const res = await fetch(`http://127.0.0.1:${http.address().port}/worker/v1/server/${name}`, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) });
+    const res = await fetch(url + name, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) });
     return [res.status, await res.json()];
+  };
+  const download = async (credential) => {
+    const res = await fetch(`${url}release`, { headers: { authorization: `Server ${credential}` } });
+    await res.arrayBuffer();
+    return res.status;
   };
   const code = async () => (await box.mintCommand("https://box.example")).command.split("'").at(-2);
   const join_ = async (credential) => (await post("join", { code: await code(), hostname: "h1", credential }))[1];
-  return { box, post, code, join: join_ };
+  const poll = async (credential) => (await post("poll", { release: "r1" }, credential))[0];
+  /** The box process ends and starts again: only the file is left, and the old timers are gone. */
+  const restart = () => {
+    box.wakeAll();
+    options.after && options.timers.clear();
+    box = create();
+    box.start();
+    return box;
+  };
+  return { get box() { return box; }, post, code, join: join_, poll, download, restart, file, port: () => http.address().port, cacheDir: join(dir, "cache") };
 }
+
+const stored = async (file, text) => {
+  for (let i = 0; i < 500 && !readFileSync(file, "utf8").includes(text); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(readFileSync(file, "utf8").includes(text), `${text} was not stored`);
+};
 
 test("a code stops working after 15 minutes", async (t) => {
   let time = 1_000_000;
@@ -116,4 +168,189 @@ test("an out-of-date server still gets its commands, Remove included, when the u
   await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
   assert.deepEqual(await removing, { ok: true });
   assert.match(logged.join("\n"), /update to r2 failed: the disk is full/);
+});
+
+const MINUTE = 60_000;
+
+test("a join that never called is not listed but under way, across a restart; only its first real poll lists it", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const { command, addId } = await w.box.mintCommand("https://box.example");
+  const [, joined] = await w.post("join", { code: command.split("'").at(-2), hostname: "h1" });
+  const underWay = () => {
+    assert.deepEqual(w.box.list(), []);
+    assert.deepEqual(w.box.adding(), [{ addId, name: "h1", again: false }]);
+  };
+  underWay();
+  assert.equal(await w.download(joined.credential), 200);
+  assert.equal((await w.post("poll", { release: "r1", check: true }, joined.credential))[0], 200);
+  underWay();
+  w.restart();
+  underWay();
+  assert.equal(await w.poll(joined.credential), 200);
+  assert.deepEqual(w.box.adding(), []);
+  assert.deepEqual(w.box.list().map((s) => [s.id, s.addId, s.contact]), [[joined.serverId, addId, "heard"]]);
+  assert.ok(!addId.includes(command.split("'").at(-2)));
+});
+
+test("after 30 minutes a first join is gone, with its access and the packed release", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const joined = await w.join();
+  time.pass(30 * MINUTE - 1);
+  assert.equal(w.box.adding().length, 1);
+  assert.equal(existsSync(w.cacheDir), true);
+  time.pass(1);
+  assert.equal(await w.poll(joined.credential), 410);
+  assert.deepEqual([w.box.adding(), w.box.list()], [[], []]);
+  assert.equal(existsSync(w.cacheDir), false);
+});
+
+test("after 30 minutes a repair ends, and the row and the old credential stay", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const first = await w.join();
+  await w.poll(first.credential);
+  const finished = w.box.list()[0].addId;
+  await w.join(first.credential);
+  assert.deepEqual(w.box.adding().map((a) => a.again), [true]);
+  time.pass(30 * MINUTE);
+  assert.deepEqual(w.box.adding(), []);
+  assert.deepEqual(w.box.list().map((s) => [s.id, s.addId]), [[first.serverId, finished]]);
+  assert.equal(await w.poll(first.credential), 200);
+});
+
+test("a second try on a server that never called is still not listed, and still dropped at the limit", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const first = await w.join();
+  time.pass(20 * MINUTE);
+  const second = await w.join(first.credential);
+  assert.equal(second.serverId, first.serverId);
+  assert.deepEqual(w.box.list(), []);
+  assert.deepEqual(w.box.adding().map((a) => a.again), [false]);
+  time.pass(30 * MINUTE);
+  assert.deepEqual([w.box.adding(), w.box.list()], [[], []]);
+  assert.deepEqual([await w.poll(first.credential), await w.poll(second.credential)], [410, 410]);
+});
+
+test("a server that calls with the earlier credential during a second try has called: listed, and kept at the limit", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const first = await w.join();
+  await w.join(first.credential);
+  assert.equal(await w.poll(first.credential), 200);
+  assert.equal(w.box.list().length, 1);
+  assert.deepEqual(w.box.adding().map((a) => a.again), [true]);
+  time.pass(30 * MINUTE);
+  assert.equal(await w.poll(first.credential), 200);
+});
+
+test("a repair that fails after downloading the release leaves the old credential working, and the next run finds the same row", async (t) => {
+  const w = await boxWith(t);
+  const first = await w.join();
+  await w.poll(first.credential);
+  const repair = await w.join(first.credential);
+  assert.equal(await w.download(repair.credential), 200);
+  // the install fails: the server keeps the old one
+  assert.equal(await w.poll(first.credential), 200);
+  const again = await w.join(first.credential);
+  assert.equal(again.serverId, first.serverId);
+  assert.equal(w.box.list().length, 1);
+});
+
+test("a join cut while the box prepares its answer leaves no row, and the same command then works", async (t) => {
+  let release;
+  let asked;
+  const packing = new Promise((r) => (asked = r));
+  const w = await boxWith(t, {
+    pack: async (_root, out) => {
+      asked();
+      await new Promise((r) => (release = r));
+      writeFileSync(out, "tar");
+    },
+  });
+  const body = JSON.stringify({ code: await w.code(), hostname: "cut" });
+  const socket = connect(w.port(), "127.0.0.1");
+  socket.write(`POST /worker/v1/server/join HTTP/1.1\r\nhost: x\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+  await packing;
+  const gone = new Promise((r) => socket.once("close", r));
+  socket.end(); // the box's side closes too once it has seen this
+  socket.resume();
+  await gone;
+  release();
+  const [status] = await w.post("join", JSON.parse(body));
+  assert.equal(status, 200);
+  assert.equal(w.box.adding().length, 1);
+});
+
+test("just after a box restart, Remove is refused and a healthy server keeps its access; once it has called, it is cleaned", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const { credential, serverId } = await w.join();
+  await w.poll(credential);
+  w.restart();
+  time.pass(90_000 - 1);
+  assert.equal(w.box.list()[0].contact, "reconnecting");
+  assert.deepEqual(await w.box.remove(serverId), { ok: false, code: "reconnecting", message: "Your box just restarted and is waiting for this server. Try again in a minute." });
+  assert.equal(await w.poll(credential), 200);
+  const removing = w.box.remove(serverId);
+  const [, { commands }] = await w.post("poll", { release: "r1" }, credential);
+  assert.deepEqual(commands.map((c) => c.argv), [["uninstall"]]);
+  await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
+  assert.deepEqual(await removing, { ok: true });
+});
+
+test("a silence is stored even when the timer fires a moment early by the clock", async (t) => {
+  const time = clock();
+  let early = 0;
+  const w = await boxWith(t, { ...time, now: () => time.now() - early });
+  const { credential } = await w.join();
+  await w.poll(credential);
+  early = 2;
+  time.pass(40_001);
+  await stored(w.file, "silentSince");
+});
+
+test("a server silent before a box restart is silent at once, since its old time, and removable", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const { credential, serverId } = await w.join();
+  await w.poll(credential);
+  const last = time.now();
+  time.pass(5 * MINUTE);
+  await stored(w.file, "silentSince");
+  w.restart();
+  assert.deepEqual(w.box.list().map((s) => [s.contact, s.silentSince]), [["silent", last]]);
+  assert.match((await w.box.remove(serverId)).cleanupCommand, /uninstall$/);
+});
+
+test("a server never heard in the 90 s after a box restart is silent since the box's start", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const { credential } = await w.join();
+  await w.poll(credential);
+  time.pass(1000);
+  w.restart();
+  const start = time.now();
+  time.pass(90_000);
+  await stored(w.file, `"silentSince":${start}`);
+  assert.deepEqual(w.box.list().map((s) => [s.contact, s.silentSince]), [["silent", start]]);
+  // and the next real call ends it
+  await w.poll(credential);
+  assert.deepEqual(w.box.list().map((s) => [s.contact, s.silentSince]), [["heard", null]]);
+  assert.ok(!readFileSync(w.file, "utf8").includes("silentSince"));
+});
+
+test("starting with no server makes no file and no timer; an unreadable list is logged and does not stop the start", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  w.box.start();
+  assert.equal(existsSync(w.file), false);
+  assert.equal(time.timers.size, 0);
+  writeFileSync(w.file, "not json");
+  const logged = [];
+  const broken = createOwnServers({ releaseRoot: ".", boxId: () => "b", file: w.file, log: (line) => logged.push(line) });
+  broken.start();
+  assert.match(logged.join(), /can't be read/);
 });

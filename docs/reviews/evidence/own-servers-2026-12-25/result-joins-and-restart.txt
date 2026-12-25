@@ -1,0 +1,8 @@
+7. rows after a join cut at 150 ms: 1
+6. rows after a join that never called: 1
+repair: old credential before the download: 200
+repair: download with the new one: 200
+repair: old credential after it, setup then fails: 401
+repair: run again after the lockout → same row: false rows named h: 2
+8. remove right after a box restart: {"ok":true,"cleanupCommand":"sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall"}
+8. the healthy server's next call: 410

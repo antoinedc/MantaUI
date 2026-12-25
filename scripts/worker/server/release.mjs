@@ -18,6 +18,8 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHA = /^[0-9a-f]{64}$/;
 const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const SERVER = "app/scripts/worker/server";
+/** How long the first setup tries to reach the box: one lost packet must not undo an install. */
+const REACH_MS = 30_000;
 
 /** `{ releaseId, releaseSha256, nodeVersion, nodeSha256 }`, checked: these name folders and addresses. */
 export function parseSpec(value) {
@@ -151,8 +153,33 @@ export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetc
   });
 }
 
+/** One call to the box before the setup says "added": it drops a join it has waited too long for. */
+async function reachBox(joined, releaseId, { fetchImpl, now, pause }) {
+  const end = now() + REACH_MS;
+  for (;;) {
+    let failed, status;
+    try {
+      const res = await fetchImpl(`${base(joined.url)}/poll`, {
+        method: "POST",
+        redirect: "error",
+        headers: { authorization: `Server ${joined.credential}`, "content-type": "application/json" },
+        body: JSON.stringify({ release: releaseId, check: true }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) return;
+      status = res.status;
+      failed = `it answered HTTP ${status}`;
+    } catch (e) {
+      failed = e.cause?.code ?? e.message;
+    }
+    if (status === 410) throw new Error("This took too long, so Manta stopped waiting. Copy a new command from Manta and run it again.");
+    if (now() >= end) throw new Error(`your Manta box could not be reached: ${failed}`);
+    await pause(2000);
+  }
+}
+
 /** `staging`: where join.sh unpacked `app/` and `node/`. */
-export async function setup(joined, { paths = PATHS, exec = run, staging = join(paths.releases, `${joined.releaseId}.new`), fetchImpl = fetch } = {}) {
+export async function setup(joined, { paths = PATHS, exec = run, staging = join(paths.releases, `${joined.releaseId}.new`), fetchImpl = fetch, now = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const want = parseSpec(joined);
   const repair = existsSync(linkFile(paths));
   // the box made a row for this join: a first one, or a server it had removed
@@ -168,6 +195,7 @@ export async function setup(joined, { paths = PATHS, exec = run, staging = join(
     await mkdir(paths.state, { recursive: true });
     await writeAtomic(linkFile(paths), JSON.stringify({ url: joined.url, serverId: joined.serverId, credential: joined.credential, boxId: joined.boxId }));
     await apply(paths, exec);
+    await reachBox(joined, want.releaseId, { fetchImpl, now, pause });
     await exec("systemctl", ["enable", "--quiet", "manta-link.service"]);
     await exec("systemctl", ["restart", "manta-link.service"]);
   } catch (e) {

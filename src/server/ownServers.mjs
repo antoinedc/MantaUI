@@ -7,11 +7,14 @@
 //   GET  /worker/v1/server/release   this box's release, as a tar
 //   POST /worker/v1/server/leave     a join that failed on the server: its row goes
 //
+// Only a call from a server proves anything about it. A join is a note on its row, `{ addId, at, first }`, until the server polls with
+// the new credential: a `first` one (never called) is not listed, and a note older than JOIN_MS ends.
+//
 // A command is sent again until its result arrives (the verbs are safe to repeat) and is kept in memory only: it may carry a login.
 // Only hashes of codes and credentials are stored. With no server added, nothing here makes a file or a timer. A server whose
 // release isn't the box's is told to update.
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
+import { createReadStream, readFileSync, rmSync } from "node:fs";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { addressOf } from "../coordinator/workers/gateway.mjs";
@@ -23,6 +26,10 @@ import { respondSafe500 } from "./safeApiError.mjs";
 
 export const PREFIX = "/worker/v1/server/";
 export const CODE_TTL_MS = 15 * 60_000;
+/** How long the box waits for a server to finish its setup: a slow download of the release fits. */
+const JOIN_MS = 30 * 60_000;
+/** After a restart, how long a server may still be on its way back (up to 40 s in a call that hangs, then up to 30 s of waiting). */
+const RECONNECT_MS = 90_000;
 const HOLD_MS = 25_000;
 /** A server heard from within this is reachable. */
 const HEARD_MS = 40_000;
@@ -71,6 +78,10 @@ export function createOwnServers({
   pack = packRelease,
   holdMs = HOLD_MS,
   now = Date.now,
+  after = (ms, fn) => {
+    const timer = setTimeout(fn, ms).unref();
+    return () => clearTimeout(timer);
+  },
   log = (line) => console.warn(`[own-servers] ${line}`),
 }) {
   let data = null;
@@ -78,14 +89,21 @@ export function createOwnServers({
   const commands = new Map(); // id → { id, serverId, argv, stdin, resolve }
   const failures = perMinute({ max: 5, now });
   let packing = null;
+  let startedAt = now(); // when the box listens: `start`
 
+  /** The store, without the notes that have run out. (Not written for that: each read finds the same, and the next save keeps it.) */
   function load() {
-    if (data) return data;
-    try {
-      data = JSON.parse(readFileSync(file, "utf8"));
-    } catch (e) {
-      if (e.code !== "ENOENT") throw new Error(`the list of own servers can't be read (${e.code ?? "not JSON"})`);
-      data = { codes: [], servers: [], removed: [] };
+    if (!data) {
+      try {
+        data = JSON.parse(readFileSync(file, "utf8"));
+      } catch (e) {
+        if (e.code !== "ENOENT") throw new Error(`the list of own servers can't be read (${e.code ?? "not JSON"})`);
+        data = { codes: [], servers: [], removed: [] };
+      }
+    }
+    for (const server of data.servers.filter((s) => s.join && now() - s.join.at >= JOIN_MS)) {
+      if (server.join.first) drop(server);
+      else delete server.join; // a repair: the row and the earlier credential stay
     }
     return data;
   }
@@ -95,16 +113,17 @@ export function createOwnServers({
     return live.get(id);
   };
 
-  /** → `{ command, expiresAt }`. `address`: where the server reaches this box. */
+  /** → `{ command, expiresAt, addId }`. `address`: where the server reaches this box. */
   async function mintCommand(address) {
     if (!serverAddressOk(address)) throw new Error("a server can reach this box over https, or over plain http only inside a tailnet");
     const base = new URL(address).origin;
     const code = secret();
     const expiresAt = now() + CODE_TTL_MS;
+    const addId = randomBytes(8).toString("hex");
     const d = load();
-    d.codes = [...d.codes.filter((c) => c.expiresAt > now()), { hash: hash(code), expiresAt }];
+    d.codes = [...d.codes.filter((c) => c.expiresAt > now()), { hash: hash(code), expiresAt, addId }];
     await save();
-    return { command: `curl -fsSL '${base}${PREFIX}join.sh' | sudo bash -s -- '${base}' '${code}'`, expiresAt };
+    return { command: `curl -fsSL '${base}${PREFIX}join.sh' | sudo bash -s -- '${base}' '${code}'`, expiresAt, addId };
   }
 
   /** The release's tar and its checksum, packed once per release; earlier ones are deleted. */
@@ -153,19 +172,65 @@ export function createOwnServers({
     });
   }
 
-  async function revoke(server) {
-    const d = load();
-    d.servers = d.servers.filter((s) => s.id !== server.id);
+  /** The row and its access go. */
+  function drop(server) {
+    data.servers = data.servers.filter((s) => s.id !== server.id);
     // told "removed", not just "unknown", when it calls again
-    d.removed.push(server.credentialHash, ...(server.earlierHash ? [server.earlierHash] : []));
-    await save();
+    data.removed.push(server.credentialHash, ...(server.earlierHash ? [server.earlierHash] : []));
     for (const c of [...commands.values()]) if (c.serverId === server.id) c.cancel();
+    of(server.id).cancelQuiet?.();
     of(server.id).wake?.();
     live.delete(server.id);
-    if (!d.servers.length) {
+    if (!data.servers.length) {
       packing = null;
-      await rm(cacheDir, { recursive: true, force: true });
+      rmSync(cacheDir, { recursive: true, force: true });
     }
+  }
+  async function revoke(server) {
+    load();
+    drop(server);
+    await save();
+  }
+
+  /** `heard`; `reconnecting`: the box just restarted and the server may still be on its way; or `silent`. */
+  function contact(server) {
+    const { heardAt } = of(server.id);
+    if (heardAt !== undefined) return now() - heardAt <= HEARD_MS ? "heard" : "silent";
+    // (one that was silent before, or never called at all, has nothing to come back from)
+    return !server.silentSince && !server.join?.first && now() - startedAt < RECONNECT_MS ? "reconnecting" : "silent";
+  }
+  const silentSince = (server) => server.silentSince ?? of(server.id).heardAt ?? startedAt;
+
+  /** Stores when `server` went silent, unless it calls within `ms` (which cancels this): a restart must not forget it. */
+  function watch(server, ms) {
+    const state = of(server.id);
+    state.cancelQuiet?.();
+    state.cancelQuiet = after(ms, () => {
+      if (server.silentSince) return;
+      server.silentSince = silentSince(server);
+      save().catch((e) => log(`${server.id} went silent, and that could not be stored: ${e.message}`));
+    });
+  }
+  function alive(server) {
+    of(server.id).heardAt = now();
+    watch(server, HEARD_MS + 1);
+  }
+
+  /** A real call from `server`, with the credential `held`. Only the newest one finishes a join and ends the one before it. */
+  async function called(server, held) {
+    alive(server);
+    let changed = server.silentSince !== undefined;
+    delete server.silentSince;
+    if (server.credentialHash === held) {
+      changed ||= !!(server.join || server.earlierHash);
+      if (server.join) server.addId = server.join.addId;
+      delete server.join;
+      delete server.earlierHash;
+    } else if (server.join?.first) {
+      server.join.first = false; // it has called after all
+      changed = true;
+    }
+    if (changed) await save();
   }
 
   /**
@@ -175,7 +240,9 @@ export function createOwnServers({
   async function remove(serverId) {
     const server = load().servers.find((s) => s.id === serverId);
     if (!server) return { ok: false, code: "not_found", message: "There is no such server." };
-    if (now() - (of(serverId).heardAt ?? -Infinity) > HEARD_MS) {
+    const state = contact(server);
+    if (state === "reconnecting") return { ok: false, code: "reconnecting", message: "Your box just restarted and is waiting for this server. Try again in a minute." };
+    if (state === "silent") {
       await revoke(server);
       return { ok: true, cleanupCommand: CLEANUP_COMMAND };
     }
@@ -237,12 +304,15 @@ export function createOwnServers({
       reply(res, 403, { error: "This command has expired. Copy a new one from Manta." });
     };
     const codeHash = typeof body?.code === "string" ? hash(body.code) : null;
-    const valid = () => load().codes.some((c) => c.hash === codeHash && c.expiresAt > now());
+    const valid = () => load().codes.find((c) => c.hash === codeHash && c.expiresAt > now());
     if (!valid()) return expired();
     // what can fail comes first: the code is still good for another try
     const wanted = await install();
+    // the server gave up meanwhile: no row for nobody, and the command still works
+    if (res.destroyed) return;
     const d = load();
-    if (!valid()) return expired();
+    const used = valid();
+    if (!used) return expired();
     d.codes = d.codes.filter((c) => c.hash !== codeHash);
     // run again on a server of this box: the same row
     // (a repair that failed on the server still holds the earlier credential, which keeps working until the new one is used)
@@ -252,12 +322,13 @@ export function createOwnServers({
     const credential = secret();
     const server = known ?? { id: `srv-${randomBytes(8).toString("hex")}`, addedAt: now() };
     Object.assign(server, { hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
+    server.join = { addId: used.addId, at: now(), first: known ? !!known.join?.first : true };
     if (!known) d.servers.push(server);
     await save();
     reply(res, 200, { serverId: server.id, credential, boxId: boxId(), ...wanted });
   }
 
-  /** → the server this request's credential belongs to, or null with the refusal answered. */
+  /** → `{ server, held }`: whose credential this request carries, and its hash, or null with the refusal answered. */
   async function authenticate(req, res) {
     const from = addressOf(req);
     if (failures.full(from)) return void reply(res, 429, { error: "too many failed attempts" });
@@ -265,26 +336,19 @@ export function createOwnServers({
     const d = load();
     const held = token ? hash(token) : null;
     const server = held ? d.servers.find((s) => s.credentialHash === held || s.earlierHash === held) : null;
-    if (server) {
-      // the new credential reached the server: the one before it ends
-      if (server.credentialHash === held && server.earlierHash) {
-        delete server.earlierHash;
-        await save();
-      }
-      return server;
-    }
+    if (server) return { server, held };
     if (held && d.removed.includes(held)) return void reply(res, 410, { error: "removed" });
     failures.add(from);
     reply(res, 401, { error: "not allowed" });
     return null;
   }
 
-  async function poll(req, res, server) {
+  async function poll(req, res, server, held) {
     const body = await read(req, 16_384);
     if (!body || typeof body.release !== "string") return reply(res, 400, { error: "not a poll" });
     const state = of(server.id);
-    state.heardAt = now();
-    if (body.check) return reply(res, 200, { commands: [] }); // a new release proving it can reach the box
+    if (body.check) return reply(res, 200, { commands: [] }); // a setup or a new release proving it can reach the box
+    await called(server, held);
     Object.assign(state, { release: body.release, readings: body.readings ?? null });
     // (packing and nodejs.org are asked only when this server has to update)
     const wanted = await release();
@@ -305,8 +369,8 @@ export function createOwnServers({
         res.once("close", finish);
       });
       if (res.destroyed) return;
-      state.heardAt = now();
       if (!load().servers.includes(server)) return reply(res, 410, { error: "removed" });
+      alive(server);
     }
     reply(res, 200, { commands: due() });
   }
@@ -326,9 +390,10 @@ export function createOwnServers({
       return res.end(script);
     }
     if (name === "join" && req.method === "POST") return joinServer(req, res);
-    const server = await authenticate(req, res);
-    if (!server) return;
-    if (name === "poll" && req.method === "POST") return poll(req, res, server);
+    const caller = await authenticate(req, res);
+    if (!caller) return;
+    const { server, held } = caller;
+    if (name === "poll" && req.method === "POST") return poll(req, res, server, held);
     if (name === "result" && req.method === "POST") return result(req, res, server);
     // a join that failed on the server, after it was given its row
     if (name === "leave" && req.method === "POST") return revoke(server).then(() => reply(res, 200, { ok: true }));
@@ -352,12 +417,30 @@ export function createOwnServers({
       });
       return true;
     },
+    /** The box listens: the servers it knows have RECONNECT_MS to come back. With none, nothing is made and no timer runs. */
+    start() {
+      startedAt = now();
+      try {
+        for (const server of load().servers) if (!server.join?.first && !server.silentSince) watch(server, RECONNECT_MS);
+      } catch (e) {
+        log(e.message); // every later read says it again, to whoever asks
+      }
+    },
     mintCommand,
     send,
     remove,
     /** Ends the held polls (a restart must not wait for them). */
     wakeAll: () => live.forEach((state) => state.wake?.()),
-    list: () => load().servers.map((s) => ({ id: s.id, hostname: s.hostname, addedAt: s.addedAt, ...pick(live.get(s.id)) })),
+    /** The servers that have called. `addId`: of the last join that finished. `silentSince` is for showing only. */
+    list: () =>
+      load()
+        .servers.filter((s) => !s.join?.first)
+        .map((s) => {
+          const state = contact(s);
+          return { id: s.id, hostname: s.hostname, addedAt: s.addedAt, addId: s.addId ?? null, contact: state, silentSince: state === "silent" ? silentSince(s) : null, ...pick(live.get(s.id)) };
+        }),
+    /** The joins under way: the server has not yet called with what this join gave it. */
+    adding: () => load().servers.filter((s) => s.join).map((s) => ({ addId: s.join.addId, name: s.hostname, again: !s.join.first })),
   };
 }
 
