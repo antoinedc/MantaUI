@@ -524,6 +524,12 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     offer: offerRun,
     /** stop | pause */
     command: (key, name) => unit((t) => onRun(t, key, { kind: "cmd", name })),
+    /** A silent machine is given up: its run ends as `machine-lost` and its worker's credential is revoked, in one step. */
+    giveUp: (key, workerId, reason) =>
+      unit((t) => {
+        onLink(t, workerId, { kind: "cmd", name: "gone", reason });
+        onRun(t, key, { kind: "cmd", name: "machineLost", reason: `worker ${reason}` });
+      }),
     /** Would `limits` reach the run: it is not over, and a worker that is at it is connected. */
     takesLimits,
     /**

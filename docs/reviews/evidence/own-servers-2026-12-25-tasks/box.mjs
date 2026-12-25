@@ -19,6 +19,7 @@ mkdirSync("/root/boxstate", { recursive: true });
 const own = createOwnServers({ releaseRoot: "/work", boxId: () => "box-1", file: "/root/boxstate/own.json", cacheDir: "/root/boxstate/rel", log: (l) => say("[own]", l) });
 let link;
 const results = new Map();
+const runs = new Set();
 const server = createServer((q, s) => own.handle(q, s, q.url.split("?")[0]) || (link ? link.pipeHttp(q, s) : s.writeHead(503).end()));
 server.on("upgrade", (q, socket, head) => link.pipeUpgrade(q, socket, head));
 await new Promise((r) => server.listen(8787, "0.0.0.0", r));
@@ -58,7 +59,7 @@ link = startCoordinator({
     plugin: "/work/src/coordinator/runs/ownPlugin.mjs",
     machines: { url: URL_, box: "box-1", stateFile: "/root/boxstate/machines.json", releaseRoot: "/work", settings: { projects: {} }, own: { servers: [{ id, address: URL_ }], lostMs: 60_000 } },
   },
-  handlers: { result: async (key, r) => (results.set(key, { ...r, at: Date.now() }), say("result", key, r.outcome, r.endCode, r.endReason, r.note ?? "")), run: ({ key, status }) => say("run", key, status) },
+  handlers: { result: async (key, r) => (results.set(key, { ...r, at: Date.now() }), say("result", key, r.outcome, r.endCode, r.endReason, r.note ?? "")), run: ({ key, status }) => (runs.add(`${key}:${status}`), say("run", key, status)) },
   boxSession: async () => false,
   serverCommand: async ({ serverId, argv, stdin, file, timeoutMs }) => {
     say("->", argv.join(" "));
@@ -101,12 +102,6 @@ const ended = async (key, seconds = 300) => {
   return results.get(key);
 };
 
-if (process.env.DIAG) {
-  await link.prepare({ projectId: "pnpm", repoDir: repos.pnpm, server: where });
-  await sleep(40_000);
-  console.log(sh("journalctl -u 'manta-ws@*' -o cat --no-pager | tail -40"), "\n", sh("cat /var/lib/manta-server/images/*.json 2>/dev/null || true"));
-  process.exit(0);
-}
 say("== prepare: a pnpm project, and a failing install");
 await Promise.all([prepared("pnpm"), prepared("broken")]);
 say("images", sh("cat /var/lib/manta-server/images/*.json"));
@@ -123,7 +118,7 @@ say("workspaces", sh("cat /var/lib/manta-server/workspaces/*.json | head -c 1500
 const beat = own.list()[0];
 say("during the install: heard", `${((Date.now() - Date.parse(beat.heardAt)) / 1000 || (Date.now() - beat.heardAt) / 1000).toFixed(0)} s ago`, "reachable", own.reachable(id));
 
-say("== the server goes silent under a task");
+say("== the server goes silent under a task, before its worker took it");
 await slow;
 await submit("aaaaaaaaaaaaaaaaaaaaaaaaa3", "slow", "run `sleep 300` in the shell, then say ok");
 sh("systemctl stop manta-link; for u in $(systemctl list-units --plain --no-legend 'manta-ws@*.service' | awk '{print $1}'); do systemctl kill -s STOP $u; done");
@@ -134,6 +129,17 @@ sh("for u in $(systemctl list-units --plain --no-legend 'manta-ws@*.service' | a
 await sleep(20_000);
 say("after it is heard again: homes kept", sh("ls /var/lib/manta-server/homes | tr '\\n' ' '"), "active:", sh("systemctl list-units --plain --no-legend 'manta-ws@*.service' | awk '{print $1, $3}' | tr '\\n' ' '"));
 say("worker log tail", sh("journalctl -u 'manta-ws@*' -o cat --no-pager | grep -i 'refus\\|revok' | tail -3 || true"));
+
+say("== the server goes silent under a running task");
+await submit("aaaaaaaaaaaaaaaaaaaaaaaaa4", "pnpm");
+for (let i = 0; i < 300 && !runs.has("aaaaaaaaaaaaaaaaaaaaaaaaa4:1:running"); i++) await sleep(20);
+const units = () => sh("systemctl list-units --plain --no-legend 'manta-ws@t-*.service' | awk '{print $1}'").split("\n").filter(Boolean);
+sh("systemctl stop manta-link");
+for (const u of units()) sh(`systemctl kill -s STOP ${u}`);
+const second = await ended("aaaaaaaaaaaaaaaaaaaaaaaaa4:1", 240);
+say("running case ended", second?.endCode, second?.note ?? "");
+for (const u of units()) sh(`systemctl kill -s CONT ${u}`);
+sh("systemctl start manta-link");
 
 say("== the planted token");
 console.log(sh(`grep -rIl "${TOKEN}" /root/boxstate /var/lib/manta-server /var/log /etc/systemd /tmp /run 2>/dev/null | head; journalctl --no-pager | grep -c "${TOKEN}" || true`));

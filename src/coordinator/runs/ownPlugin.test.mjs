@@ -21,7 +21,7 @@ function world(t) {
   });
   w.boot = () => {
     const plugin = createPlugin({
-      core: { linkState: () => w.link, worker: (id, name, info) => void w.gone.push([id, name, info.reason]) },
+      core: { linkState: () => w.link, giveUp: (key, id, reason) => void w.gone.push([key, id, reason]) },
       store: { getRun: () => ({ run: { status: w.status } }) },
       events: {},
       config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
@@ -47,7 +47,7 @@ test("silent 9 minutes: nothing happens; 11: the run ends and its worker is revo
   await w.after(plugin, 9);
   assert.deepEqual(w.gone, []);
   await w.after(plugin, 2);
-  assert.deepEqual(w.gone, [["w1", "gone", "silent for 10 minutes"]]);
+  assert.deepEqual(w.gone, [["job:1", "w1", "silent for 10 minutes"]]);
   w.status = "terminal";
   await w.after(plugin, 20);
   assert.equal(w.gone.length, 1);

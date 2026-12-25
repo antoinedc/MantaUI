@@ -237,6 +237,10 @@ function onCmd(s, fx, ev) {
         }
       }
       return;
+    case "machineLost":
+      // its machine was given up for good (the core's `giveUp`): also a run no worker has taken yet must end, for nothing else will run it
+      if (s.status !== "terminal") finish(s, fx, { outcome: "failed", endCode: "machine-lost", endReason: ev.reason, at: at(ev), synthetic: true });
+      return;
     case "workerReachable":
       s.unreachable = false;
       clearTimer(s, fx, "unreachable");

@@ -94,7 +94,7 @@ export function createPlugin(args) {
         }
         if (LIVE.includes(core.linkState(workerId))) continue;
         log("warn", `run ${runKey}: its server was silent for 10 minutes: the task is taken off it`);
-        core.worker(workerId, "gone", { reason: "silent for 10 minutes" }); // ends the run and revokes the worker, in one step
+        core.giveUp(runKey, workerId, "silent for 10 minutes"); // ends the run and revokes the worker, in one step
       }
     }
     for (const workerId of silentSince.keys()) if (!seen.has(workerId)) silentSince.delete(workerId);
