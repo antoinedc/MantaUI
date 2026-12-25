@@ -16,6 +16,12 @@ test("closed everywhere passes; each thing left open fails with its own status",
   assert.equal(await run({ readable: async (f) => f === "/run/manta-login/marker" }), 13);
 });
 
+test("a private address a task may reach, such as a name server, is not counted as open", async () => {
+  const open = { datagram: async (host) => (host === "10.255.255.254" ? "sent" : walled.datagram(host)) };
+  assert.equal(await run({ ...open, allowed: ["10.255.255.254"] }), 0);
+  assert.equal(await run({ ...open, allowed: ["192.0.2.53"] }), 11);
+});
+
 test("only the filter's own refusal proves the wall", async () => {
   for (const answer of ["ENETUNREACH", "EHOSTUNREACH", "sent"]) assert.equal(await run({ datagram: async (h) => (h === "127.0.0.1" ? "sent" : answer) }), 10, answer);
   assert.equal(await run({ datagram: async () => "EPERM" }), 14);

@@ -474,7 +474,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     },
     /** `jobId`: the one task (all its attempts) a task machine is for. Called by whoever makes the machine; again: nothing changes. */
     addWorker({ id, kind, jobId = null, lostAfterMs, status = "booting" }) {
-      if (kind === "freestyle-task" && !jobId) throw new BadInput("invalid", "a task machine is made for one task: its jobId is needed");
+      if ((kind === "freestyle-task" || kind === "byo") && !jobId) throw new BadInput("invalid", "a task machine is made for one task: its jobId is needed");
       if (store.getWorker(id)) return; // whoever comes second (an enrol code, a retry) never resets what is known
       store.tx(() => store.putWorker({ id, jobId, link: initialWorker({ workerId: id, kind, status, ...(lostAfterMs ? { lostAfterMs } : {}) }), applied: 0, records: null, build: null }));
     },
@@ -524,6 +524,12 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     offer: offerRun,
     /** stop | pause */
     command: (key, name) => unit((t) => onRun(t, key, { kind: "cmd", name })),
+    /** A silent machine is given up: its run ends as `machine-lost` and its worker's credential is revoked, in one step. */
+    giveUp: (key, workerId, reason) =>
+      unit((t) => {
+        onLink(t, workerId, { kind: "cmd", name: "gone", reason });
+        onRun(t, key, { kind: "cmd", name: "machineLost", reason: `worker ${reason}` });
+      }),
     /** Would `limits` reach the run: it is not over, and a worker that is at it is connected. */
     takesLimits,
     /**

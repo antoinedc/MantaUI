@@ -1,0 +1,106 @@
+// The own-server provider against `manta-workspace`'s own verbs, with a stand-in for the system's programs.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { createWorkspaces } from "../../../scripts/worker/server/workspace.mjs";
+import { createOwnServerProvider } from "./ownServer.mjs";
+import { providerContract } from "./providerContract.mjs";
+
+const NOW = 1_000_000;
+const made = [];
+after(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function server() {
+  const root = mkdtempSync(join(tmpdir(), "manta-ownp-"));
+  made.push(root);
+  const paths = Object.fromEntries(["state", "releases", "units", "run"].map((n) => [n, join(root, n)]));
+  for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images"), join(paths.releases, "r1"), paths.units, paths.run]) mkdirSync(d, { recursive: true });
+  symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
+  writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
+  paths.rootHome = join(root, "root-home");
+  mkdirSync(paths.rootHome);
+  writeFileSync(join(paths.run, "walls-ok"), "ok");
+  writeFileSync(join(root, "resolv.conf"), "nameserver 192.0.2.53\n");
+  const users = new Set();
+  const state = { silent: false, next: null, files: new Map() };
+  const run = async (command, args) => {
+    if (command === "getent") return { status: users.has(args[1]) ? 0 : 2 };
+    if (command === "useradd") users.add(args.at(-1));
+    if (command === "userdel") users.delete(args[0]);
+    if (command === "cp") cpSync(args[2], args[3], { recursive: true });
+    if (command === "pgrep") return { status: 1 };
+    if (command === "du") return { status: 0, stdout: `1000\t${args[1]}\n` };
+    return { status: 0, stdout: "0\n" };
+  };
+  const ws = createWorkspaces({
+    paths,
+    run,
+    now: () => NOW,
+    memory: () => ({ total: 64e9, available: 60e9 }),
+    freeDisk: () => 500e9,
+    resolveHost: async () => [{ address: "203.0.113.7" }],
+    resolvConf: join(root, "resolv.conf"),
+    download: async (name, file) => cpSync(state.files.get(name), file),
+  });
+  const call = async (argv, stdin, { file } = {}) => {
+    if (state.silent) throw new Error("the server did not answer in time");
+    const next = argv[0] === "make" ? state.next : null;
+    if (next) {
+      state.next = null;
+      return next();
+    }
+    if (file) {
+      state.files.set("d1", file);
+      stdin = JSON.stringify({ ...JSON.parse(stdin), download: "d1", sha256: "a".repeat(64) });
+    }
+    try {
+      return { ok: true, ...(await ws.call(argv, async () => stdin)) };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  };
+  const image = (name) => {
+    mkdirSync(join(paths.state, "images", name, "project"), { recursive: true });
+    writeFileSync(join(paths.state, "images", `${name}.json`), JSON.stringify({ setup: "true", usedAt: NOW }));
+    return name;
+  };
+  return { paths, state, call, ws, image };
+}
+
+const harness = () => {
+  const s = server();
+  const logs = [];
+  const provider = createOwnServerProvider({ call: s.call, box: "box-1", log: (...a) => logs.push(a.join(" ")) });
+  const record = (id) => JSON.parse(readFileSync(join(s.paths.state, "workspaces", `${id}.json`), "utf8"));
+  const answer = (error) => () => (s.state.next = async () => ({ ok: false, error }));
+  return {
+    provider,
+    logs,
+    files: { "setup.sh": Buffer.from("npm ci") },
+    async stranger(name) {
+      await s.ws.call(["make", name, "--image", s.image("other"), "--limit-ms", "1000", "--keep-ms", "1000"], async () => "");
+      return name;
+    },
+    async strangerImage() {
+      return { id: s.image("elses"), slug: "elses" };
+    },
+    answers: { refused: [answer("the server was removed from Manta")], full: [answer("this server has no room for another workspace")], other: [answer("disk broke")] },
+    timers(id) {
+      const r = record(id);
+      const left = r.expiresAt - NOW;
+      return r.state === "resting" ? { stopsAfterMs: 0, goneAfterMs: left } : { stopsAfterMs: left, goneAfterMs: left + r.keepMs };
+    },
+  };
+};
+
+providerContract("own server", harness);
+
+test("a silent server makes get and list throw: never \"none\"", async () => {
+  const s = server();
+  const provider = createOwnServerProvider({ call: s.call, box: "box-1" });
+  s.state.silent = true;
+  await assert.rejects(provider.get("t-abc"), /did not answer/);
+  await assert.rejects(provider.list(), /did not answer/);
+});
