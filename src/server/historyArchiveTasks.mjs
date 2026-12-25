@@ -1,7 +1,7 @@
 // historyArchiveTasks.mjs — the reads of the request seam (historyArchive.mjs), run as dbTasks: `db` is a history handle the archive is
 // attached to (historyArchiveFile.attachArchive), so `arch.*` is the archive itself and the plain names are both files.
 
-import { hasArchive } from "./historyArchiveFile.mjs";
+import { hasArchive, withOtherData } from "./historyArchiveFile.mjs";
 
 const marks = (list) => list.map(() => "?").join(",");
 const inLive = (db, id) => db.prepare("SELECT 1 AS x FROM main.session_v2 WHERE id = ?").get(id) !== undefined;
@@ -148,23 +148,6 @@ const canonical = (v) =>
 const sameJson = (a, b) => a === b || JSON.stringify(canonical(JSON.parse(a))) === JSON.stringify(canonical(JSON.parse(b)));
 
 // ---- the mover (historyMover.mjs) ----
-
-/** OpenCode's tables whose rows of a conversation are archived with it. Rows in any other table keep a conversation where it is. */
-const ARCHIVED_TABLES = new Set(["session_v2", "session_message", "instruction_state", "event_sequence", "job"]);
-
-/** The conversations (of `ids`, or all) that another table holds rows for. */
-function withOtherData(db, ids) {
-  const out = new Set();
-  for (const { name } of db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all()) {
-    if (ARCHIVED_TABLES.has(name)) continue;
-    for (const { name: column } of db.prepare(`PRAGMA main.table_info("${name}")`).all()) {
-      if (column !== "session_id" && column !== "aggregate_id") continue;
-      const only = ids ? ` AND "${column}" IN (${marks(ids)})` : "";
-      for (const r of db.prepare(`SELECT DISTINCT "${column}" AS id FROM main."${name}" WHERE "${column}" IS NOT NULL${only}`).all(...(ids ?? []))) out.add(r.id);
-    }
-  }
-  return out;
-}
 
 /** `ids` and everything below them in the history file. */
 function withDescendants(db, ids) {

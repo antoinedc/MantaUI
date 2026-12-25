@@ -494,3 +494,95 @@ test("a copy holding something the live conversation lacks or has differently is
     },
     { data: { sessions: [conv("ses_old", 30)], messages: [said("msg_1", "ses_old", 30), said("msg_2", "ses_old", 30)] } },
   ));
+
+// OpenCode is written to directly (not through Manta, so nothing holds it) while the tree's conversations are deleted one by one
+const STRAIGHT_WRITES = {
+  "a message": "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_late', 'ses_old', 'user', 9, 1, 1, '{}')",
+  "a message still waiting to be taken up": "INSERT INTO session_inbox VALUES ('inbox_late', 'ses_old')",
+  "a new subagent": "INSERT INTO session_v2 (id, parent_id, directory, title, time_created, time_updated) VALUES ('ses_late', 'ses_old', '/repo', 'late', 1, 1)",
+};
+
+for (const [name, write] of Object.entries(STRAIGHT_WRITES)) {
+  test(`${name} written straight to OpenCode during a move: that conversation isn't deleted`, () =>
+    world(
+      async ({ fx, mover, removed, lines }) => {
+        await mover.runNow();
+        assert.deepEqual(removed, ["ses_subsub", "ses_sub"]);
+        assert.ok(liveIds(fx).includes("ses_old"));
+        assert.deepEqual(archivedIds(fx), ["ses_sub", "ses_subsub"]);
+        assert.match(lines.join("\n"), /stopped ses_old \(\+2\): ses_old changed/);
+      },
+      {
+        prepare: (db) => db.exec("CREATE TABLE session_inbox (id TEXT, session_id TEXT)"),
+        onRemove: (id, { fx }) => {
+          if (id === "ses_sub") sql(fx.dbPath, (db) => db.exec(write));
+        },
+      },
+    ));
+}
+
+/** The real write, then `after(args)` once the copy is made. */
+const afterCopy = (after) => async (op, args) => {
+  const out = await runArchiveWrite(op, args);
+  if (op === "copy") await after(args);
+  return out;
+};
+
+test("a parent changed between the copy and the first delete: not even its subagents are deleted", () =>
+  world(
+    async ({ mover, removed, fx }) => {
+      await mover.runNow();
+      assert.deepEqual(removed, []);
+      assert.deepEqual(archivedIds(fx), []);
+    },
+    // a title: no date moves and no message differs, so only the comparison sees it
+    { moverDeps: { write: afterCopy(({ livePath }) => sql(livePath, (db) => db.prepare("UPDATE session_v2 SET title = 'renamed' WHERE id = 'ses_old'").run())) } },
+  ));
+
+test("a change already on its way through Manta keeps the tree where it is", () => {
+  let answer;
+  let sending;
+  return world(
+    async ({ mover, removed, history, fx }) => {
+      sending = history.request("http://oc/api/session/ses_old/prompt", { method: "POST", body: "{}" }, () => new Promise((resolve) => (answer = resolve)));
+      await new Promise((r) => setTimeout(r, 100));
+      await mover.runNow();
+      answer(new Response("{}"));
+      await sending;
+      assert.deepEqual(removed, []);
+      assert.deepEqual(archivedIds(fx), []);
+    },
+  );
+});
+
+test("a read during a move waits for it, and is answered from the archive", () => {
+  let reading;
+  let asked = 0;
+  return world(
+    async ({ mover }) => {
+      await mover.runNow();
+      const res = await reading;
+      assert.equal((await res.json()).data.id, "ses_old");
+      assert.equal(asked, 0, "OpenCode was asked while it deleted: it can answer 'no such conversation'");
+    },
+    {
+      onRemove: async (id, { history }) => {
+        if (reading) return;
+        reading = history.request("http://oc/api/session/ses_old", { method: "GET" }, async () => (asked++, new Response("{}", { status: 404 })));
+        await new Promise((r) => setTimeout(r, 200));
+      },
+    },
+  );
+});
+
+test("a copy that reads back differently from what was written is dropped, and nothing is deleted", () =>
+  world(async ({ fx, mover, removed, lines }) => {
+    // an earlier move made the archive; now it garbles what it is given
+    await runArchiveWrite("copy", { livePath: fx.dbPath, sessions: [{ id: "ses_new", info: { id: "ses_new" } }] });
+    await runArchiveWrite("remove", { livePath: fx.dbPath, ids: ["ses_new"] });
+    sql(archivePath(fx.dbPath), (db) => db.exec("CREATE TRIGGER garble AFTER INSERT ON session_v2 BEGIN UPDATE session_v2 SET title = 'garbled' WHERE id = NEW.id; END"));
+    await mover.runNow();
+    assert.deepEqual(removed, []);
+    assert.deepEqual(archivedIds(fx), []);
+    assert.match(lines.join("\n"), /couldn't move ses_old .*archived copy differs/);
+  }));

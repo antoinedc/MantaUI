@@ -151,15 +151,23 @@ export function createHistoryMover({ dbPath, read, write, archive, readProtected
       }
       // deepest first: whatever interrupts this, the parent is still there for the next pass
       const order = [...ids].reverse();
-      deleting = true;
+      let changed = false;
       for (const [i, id] of order.entries()) {
+        // OpenCode can be written to directly, which nothing here holds back: each one is compared again right before its own delete
+        if ((await write("verify", { livePath: dbPath(), ids: [id], alone: true })).length) {
+          say(`stopped ${name}: ${id} changed while its tree was being moved`);
+          await drop(order.slice(i)); // still in the history file, which is what is read
+          changed = true;
+          break;
+        }
+        deleting = true;
         const from = now();
         await engine.remove(id);
         deletes++;
         slowest = Math.max(slowest, now() - from);
         if (i < order.length - 1 && !hold.waited() && !paused) await sleep(PAUSE_MS);
       }
-      say(`moved ${name}: ${ids.length} conversation(s), ${size.messages} messages, ${humanBytes(size.liveBytes)} → ${humanBytes(size.archivedBytes)}, ${now() - startedAt} ms (slowest delete ${slowest} ms)`);
+      if (!changed) say(`moved ${name}: ${ids.length} conversation(s), ${size.messages} messages, ${humanBytes(size.liveBytes)} → ${humanBytes(size.archivedBytes)}, ${now() - startedAt} ms (slowest delete ${slowest} ms)`);
     } catch (e) {
       say(`couldn't move ${name}: ${e?.message ?? e}`);
       // before any delete the copy is not needed; once one was asked for (even a failed one may have happened) it may be the only one

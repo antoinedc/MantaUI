@@ -222,6 +222,7 @@ for (let i = 0; i < 20 && inHistory() > 0; i++) await mover.runNow();
 await sleep(1000);
 check("the mover moved every conversation", inHistory() === 0, { left: inHistory(), lines: moverLines.slice(-10) });
 check("the mover's deletes reach no observer", events.length === 0, events);
+check("no tree was taken for changed by the mover's own deletes", !moverLines.some((l) => l.includes("changed while")), moverLines.filter((l) => l.includes("changed while")));
 check("OpenCode no longer has them", (await direct("GET", `/api/session/${C.plain}`)).status === 404);
 
 // ---- the same reads, from the archive ----
@@ -281,6 +282,44 @@ check("and is gone", (await seam("GET", `/api/session/${doomed}`)).status === 40
 const left = new DatabaseSync(archivePath(dbPath), { readOnly: true });
 check("only the untouched ones are still archived", left.prepare("SELECT count(*) AS n FROM session_v2").get().n === many.length - 1);
 left.close();
+
+// ---- a message sent straight to OpenCode (not through Manta, so nothing holds it) while its tree is being moved ----
+const late = { parent: await start("late parent") };
+late.child = await start("late child", { parentID: late.parent });
+let written = false;
+const lateLines = [];
+const lateMover = createHistoryMover({
+  dbPath: () => dbPath,
+  read: runDbTask,
+  write: runArchiveWrite,
+  archive: history,
+  readProtected: async () => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return new Set(db.prepare("SELECT id FROM session_v2").all().map((r) => r.id).filter((id) => !Object.values(late).includes(id)));
+    } finally {
+      db.close();
+    }
+  },
+  chainOf: (id) => [id],
+  engine: oc.archiveEngine,
+  running: async () => false,
+  freeDiskBytes: async () => 1e12,
+  now: () => Date.now() + 15 * 24 * 3_600_000,
+  // the pause after the subagent's delete
+  sleep: async () => {
+    if (written) return;
+    written = true;
+    await ask(late.parent, "Sent while moving.");
+  },
+  log: (l) => (lateLines.push(l), console.log(`     ${l}`)),
+});
+await lateMover.runNow();
+check("sent during the move: the message was sent", written, lateLines);
+check("sent during the move: the mover stopped before deleting that conversation", lateLines.some((l) => l.includes(`${late.parent} changed while`)), lateLines);
+const kept = (await direct("GET", `/api/session/${late.parent}/message?type=user&order=asc`)).body?.data ?? [];
+check("sent during the move: OpenCode still has the message", kept.some((m) => m.text === "Sent while moving."), kept);
+check("sent during the move: the subagent is in the archive", (await direct("GET", `/api/session/${late.child}`)).status === 404 && (await seam("GET", `/api/session/${late.child}`)).status === 200);
 
 stopEvents();
 await _shutdownOffload();

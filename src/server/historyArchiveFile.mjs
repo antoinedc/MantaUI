@@ -218,18 +218,40 @@ export function removeFromArchive(sqlite, { livePath, ids }) {
   }
 }
 
+/** OpenCode's tables whose rows of a conversation are archived with it. Rows in any other table keep a conversation where it is. */
+const ARCHIVED_TABLES = new Set(["session_v2", "session_message", "instruction_state", "event_sequence", "job"]);
+
+/** The conversations (of `ids`, or all) that another table holds rows for. */
+export function withOtherData(db, ids) {
+  const out = new Set();
+  for (const { name } of db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all()) {
+    if (ARCHIVED_TABLES.has(name)) continue;
+    for (const { name: column } of db.prepare(`PRAGMA main.table_info("${name}")`).all()) {
+      if (column !== "session_id" && column !== "aggregate_id") continue;
+      const only = ids ? ` AND "${column}" IN (${ids.map(() => "?").join(",")})` : "";
+      for (const r of db.prepare(`SELECT DISTINCT "${column}" AS id FROM main."${name}" WHERE "${column}" IS NOT NULL${only}`).all(...(ids ?? []))) out.add(r.id);
+    }
+  }
+  return out;
+}
+
 /**
  * The conversations of `ids` whose archived copy is NOT exactly what the history file holds: every column of the conversation and of each
  * message (the message text unpacked, compared byte for byte), and every side row. A column only the archive has is ignored.
+ *
+ * `alone`: about to be deleted by itself, so it also differs when it has a child or rows in another table: a delete would take those too,
+ * and neither is in the archive.
  */
-export function verifyArchived(sqlite, { livePath, ids }) {
+export function verifyArchived(sqlite, { livePath, ids, alone = false }) {
   const live = new sqlite.DatabaseSync(livePath, { readOnly: true });
   let db;
   try {
     live.exec("PRAGMA busy_timeout = 5000; BEGIN");
     db = new sqlite.DatabaseSync(archivePath(livePath), { readOnly: true });
     db.exec("PRAGMA busy_timeout = 5000");
-    return ids.filter((id) => !sameConversation(live, db, id));
+    const child = live.prepare("SELECT 1 AS x FROM session_v2 WHERE parent_id = ?");
+    const other = alone ? withOtherData(live, ids) : new Set();
+    return ids.filter((id) => !sameConversation(live, db, id) || (alone && (other.has(id) || child.get(id) !== undefined)));
   } finally {
     db?.close();
     live.close();
