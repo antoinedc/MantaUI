@@ -106,7 +106,7 @@ export const cases = [
     id: "chat-question",
     area: "chat",
     title: "a chat asked a question: the turn went on, the box holds the question, and the answer reaches the chat as a message",
-    surfaces: ["rpc:agents:questions", "rpc:agents:question-answer", "rpc:opencode:questions", "event:taskQuestion"],
+    surfaces: ["rpc:agents:questions", "rpc:agents:question-answer", "rpc:agents:question-get", "rpc:opencode:questions", "event:taskQuestion"],
     async run(ctx) {
       await fixture(ctx);
       const sid = ctx.session("alpha/Chat two").id;
@@ -126,6 +126,8 @@ export const cases = [
       ev.close();
       const left = (await ctx.client.rpc("agents:questions")).body.result;
       ctx.expect(!left.some((x) => x.id === q.id), "an answered question is no longer open");
+      const became = await ctx.rpc("agents:question-get", [{ id: q.id }], { name: "what became of the answered question", mode: "schema" });
+      ctx.expect(became.result?.question?.id === q.id && became.result.question.state === "answered" && became.result.closed === null, `an answered question reads as answered, got ${JSON.stringify(became.body)?.slice(0, 400)}`);
     },
   },
   {
