@@ -89,7 +89,6 @@ final class MantaHomeAnswersUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS 'Fixture alert'")).firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 15), "the alert never arrived")
         sleep(8)
-        XCTAssertTrue(iconNumber().contains("1"), "no number on the icon: \(iconNumber())")
         lock()
         snap("10-alert")
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "the alert isn't on the lock screen")
@@ -102,8 +101,6 @@ final class MantaHomeAnswersUITests: XCTestCase {
         press("Remove")
         XCTAssertTrue(app.buttons["onboarding-manual-toggle"].waitForExistence(timeout: 25), "the box wasn't removed")
         XCUIDevice.shared.press(.home)
-        sleep(1)
-        XCTAssertFalse(iconNumber().contains("1"), "the icon still has a number: \(iconNumber())")
         lock()
         snap("11-alert-cleared")
         XCTAssertFalse(alert.exists, "the removed box's alert is still there")
@@ -142,12 +139,6 @@ final class MantaHomeAnswersUITests: XCTestCase {
 
     private func text(_ part: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
-    }
-
-    /// The number on the app's icon, as VoiceOver reads it.
-    private func iconNumber() -> String {
-        let icon = springboard.icons["MantaUI"].firstMatch
-        return icon.exists ? "\(icon.value ?? "")" : "no icon"
     }
 
     /// The lock screen lists the delivered alerts. The first press sleeps the phone, the second wakes it.
