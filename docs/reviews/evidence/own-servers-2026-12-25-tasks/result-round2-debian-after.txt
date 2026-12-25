@@ -1,0 +1,92 @@
+# round2.sh at 2cfadeda5b
+## server: Debian GNU/Linux 12 (bookworm), systemd 252 (252.39-1~deb12u2)
+[33s] join Downloading Manta...
+Installing...
+This server is added. Manta prepares it now.
+
+exit 0
+[34s] error the server isn't listening
+[34s] error the Freestyle API key file /root/boxstate/no-key can't be read (ENOENT)
+PASS  joined and prepared
+[39s] == a task that ends and rests
+[39s] -> login t-v0bwga02jxx5
+[40s] -> start t-v0bwga02jxx5
+[44s] -> rest t-v0bwga02jxx5
+[47s] result 01:1 done completed 
+PASS  it ends
+PASS  its workspace rests  (resting)
+[48s] == (a) the model refuses the login once, then accepts
+[49s] -> login t-jm702pr4t6b9
+[49s] -> start t-jm702pr4t6b9
+[53s] warn worker 01MAP7NBMPFD46JM702PR4T6B9: a conv.event naming a session that is not its task's, dropped (logged once per task): none
+[54s] -> rest t-jm702pr4t6b9
+[56s] result 02:1 done completed 
+[57s] model calls: title:401:login title:200:login turn:200:login turn:200:login
+PASS  the first call is refused, once
+PASS  accepted after it: the task ends done with its commit on the box  (done completed)
+PASS  every later call came through the proxy with the login  (the tool call and the reply after it)
+PASS  no call left directly  (0 to 127.0.0.1:443)
+[57s] == (b) the server reboots under a running task
+[58s] -> login t-mdk20wqxa3jf
+[58s] -> start t-mdk20wqxa3jf
+[63s] warn worker 01MAP7NMR0PYY9MDK20WQXA3JF: a conv.event naming a session that is not its task's, dropped (logged once per task): none
+PASS  running, with work in its workspace
+[64s] reboot
+[68s] just after boot: service inactive walls proven yes login file no
+PASS  just after boot the task has no login and is not running  (inactive, 0 processes)
+[110s] -> login t-mdk20wqxa3jf
+PASS  the box gives the login again and the task starts, with no token change  (43 s after boot)
+PASS  it started after this boot's walls were proven  (service 1798190112, proof 1798190070)
+[111s] -> rest t-mdk20wqxa3jf
+[114s] result 03:1 failed engine-lost cut off
+[115s] model calls after the boot: turn:200:login
+[115s] the interrupted task: failed engine-lost cut off
+PASS  its calls after the boot come through the proxy with the login  (1 calls, 0 direct)
+PASS  its workspace and work are kept  (/var/lib/manta-server/homes/t-mdk20wqxa3jf/project/made.txt; commit on the box's branch: yes)
+PASS  the task has an outcome
+PASS  the resting task stayed stopped  (resting, 0 processes)
+PASS  no login on the server's disk
+[118s] == (b) the server reboots and the wall proof fails
+[119s] -> login t-hh1yeh64azwt
+[119s] -> start t-hh1yeh64azwt
+[124s] warn worker 01MAP7QGKAVTTKHH1YEH64AZWT: a conv.event naming a session that is not its task's, dropped (logged once per task): none
+PASS  running, with work in its workspace
+[125s] reboot
+[305s] warn run j0000000000000000000000004:1: its server was silent for 10 minutes: the task is taken off it
+[305s] result 04:1 failed machine-lost worker silent for 10 minutes
+PASS  a failed proof starts nothing  (never active)
+PASS  no model call since the boot  (0 calls)
+PASS  its workspace and work are kept  (resting)
+PASS  the task ends with a cause  (failed machine-lost)
+PASS  the resting task stayed stopped
+[306s] all passed
+npm warn skipping integrity check for git dependency ssh://git@github.com/electron/node-gyp.git
+npm warn deprecated whatwg-encoding@3.1.1: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported
+npm warn deprecated npmlog@6.0.2: This package is no longer supported.
+npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated glob@8.1.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated are-we-there-yet@3.0.1: This package is no longer supported.
+npm warn deprecated tar@6.2.1: Old versions of tar are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated gauge@4.0.4: This package is no longer supported.
+npm warn deprecated @npmcli/move-file@2.0.1: This functionality has been moved to @npmcli/fs
+npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn install-scripts 3 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   electron@31.7.7 (postinstall: node install.js)
+npm warn install-scripts   esbuild@0.21.5 (postinstall: node install.js)
+npm warn install-scripts   node-pty@1.1.0 (install: node scripts/prebuild.js || node-gyp rebuild; postinstall: node scripts/post-install.js)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+npm notice
+npm notice New major version of npm available! 11.21.3 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+[fs-run] exit=0
