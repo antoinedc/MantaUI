@@ -1726,6 +1726,29 @@ test("a machine lost mid-task: resumed once with the same task, branch and sessi
   assert.equal(texts(w).length, 1);
 });
 
+test("a lost task that resumes by itself carries the \"may still run there\" warning: in its instructions, and once in the chat", async () => {
+  const warning = "The task may still run there until the server hears from this box.";
+  const w = world();
+  w.deps.redactText = async (text) => text;
+  resumesThroughTheBox(w);
+  const job = await start(w);
+  w.remote.fresh = true;
+  await report(w, job, { outcome: "failed", endCode: "machine-lost", resultText: "", git: null, note: warning });
+  await settled(() => w.jobs.length === 2 && w.jobs[1].launchState === "running");
+  const [[, , { text }]] = w.remote.named("nextRound");
+  assert.ok(text.includes(warning), text);
+  assert.equal(texts(w).length, 0);
+  await report(w, w.jobs[1]);
+  await settled(() => texts(w).length > 0);
+  assert.equal(texts(w).length, 1);
+  assert.equal(texts(w)[0].split(warning).length - 1, 1, texts(w)[0]);
+  // a later round someone asks for is not warned again
+  const later = await follow(w, w.jobs[1].id);
+  await report(w, later);
+  await settled(() => texts(w).length > 1);
+  assert.ok(!texts(w)[1].includes(warning), texts(w)[1]);
+});
+
 test("a task the user stopped is never resumed, also when its machine is lost", async () => {
   const w = world();
   resumesThroughTheBox(w);

@@ -672,6 +672,8 @@ export function buildCompletionText(job) {
     lines.push(`Branch: ${job.branch} (${job.filesChanged ?? (status === "done" ? "unknown" : 0)} files changed)`);
   }
   if (onMachine(job) && job.place.note) lines.push(job.place.note);
+  // the warning of the cut-off round this one resumed: that round posted nothing
+  if (job?.cutWarning && job.cutWarning !== job.place?.note) lines.push(job.cutWarning);
   if (job?.endReason) {
     lines.push(`Reason: ${job?.error ?? ""}`);
     const last = finalHeadline(job);
@@ -7373,13 +7375,13 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         // (the effort is read off the model this round is sent on, below)
         effort: _eff,
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
-        autoResumedFrom, stopTried, ...inherited } = old;
+        autoResumedFrom, stopTried, cutWarning, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
-        ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}) } : {}),
+        ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}), ...(cutWarning ? { cutWarning } : {}) } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
@@ -7423,7 +7425,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...(old.architect ? { architect: { rootJobId: old.architect.rootJobId ?? old.id, attempt: (old.attempt ?? 1) + 1, mode: architectModeOf(input?.architect?.mode) } } : {}),
         // a specialist's follow-up also carries the footer again: a task from before it was introduced never saw it
         // (a caller delivering something it must be able to find again — an answer to a task's question — names the message id)
-        launch: { text: old.specialist === true ? `${followUp}\n\n${taskFooter(old.autonomyPolicy)}` : followUp, messageId: typeof input?.messageID === "string" && input.messageID ? input.messageID : mintMessageId(), model: roundModel, continuation: true },
+        launch: { text: [followUp, input?.boxResume === true ? cutWarning : "", old.specialist === true ? taskFooter(old.autonomyPolicy) : ""].filter(Boolean).join("\n\n"), messageId: typeof input?.messageID === "string" && input.messageID ? input.messageID : mintMessageId(), model: roundModel, continuation: true },
       };
       if (queueIt) {
         // Nothing is made: the round is the successor record, waiting (its session, branch and ids are the task's own); the task's last round
@@ -9286,7 +9288,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
-      fields: { ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
+      fields: { ...(typeof result.note === "string" && result.note ? { cutWarning: result.note } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);
