@@ -548,7 +548,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   const verbs = {
     release: updateRelease,
     uninstall,
-    probe,
+    // one at a time: the link's start and an update both ask, and they share the probe's user and unit
+    probe: () => lock("probe", probe),
     make,
     start,
     rest,
