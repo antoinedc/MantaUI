@@ -162,6 +162,56 @@ const validSessionID = (id) => (typeof id === "string" && SESSION_ID_RE.test(id)
 // commands that change a file; matched at the start of a command (OpenCode matches each simple command of a compound one)
 const SECRET_WRITERS = ["rm", "mv", "cp", "tee", "touch", "chmod", "chown", "ln", "truncate", "dd", "install", "shred", "mkdir", "sed -i"];
 
+// The one read of a unit that is granted back: its state, never its environment or settings. Exactly
+// `systemctl [--user] show -p <property> --value <unit>`, as one command with a plain unit name after it. Every other
+// spelling stays denied, and so does a script that only holds the line (OpenCode matches a heredoc command as one text).
+const UNIT_STATE_PROPERTIES = [
+  "ActiveState",
+  "SubState",
+  "Result",
+  "LoadState",
+  "MainPID",
+  "NRestarts",
+  "ExecMainStatus",
+  "ExecMainCode",
+  "ActiveEnterTimestamp",
+  "InactiveEnterTimestamp",
+  "ConditionResult",
+];
+// What a unit name may not hold: whatever could end it, add a word or be expanded by the shell into one.
+const NOT_IN_A_UNIT = [" ", "\t", "\n", "'", '"', "`", "$", "\\", "/", "{", "<", ">", "(", ")", "[", ";", "&", "|", SECRETS_NAME];
+
+// OpenCode's globs (`*` anything, `?` one character): a pattern ending " *" also matches without that tail, so "a second
+// word" is spelled `* ?*`, never `* *` (which would match the allowed form itself).
+const UNIT_STATE_RULES = ["", "--user "].flatMap((user) => {
+  const read = `systemctl ${user}show -p `;
+  const value = `${read}* --value `; // (the denies are the same for every property)
+  return [
+    ...UNIT_STATE_PROPERTIES.map((property) => ["allow", `${read}${property} --value *`]),
+    ["deny", `${value}-*`],
+    ...NOT_IN_A_UNIT.map((c) => ["deny", c === " " ? `${value}* ?*` : `${value}*${c}*`]),
+  ];
+});
+
+// The same allowed form for `matchKinds`, found where it is a command of its own. Quoted text and comments are matched
+// first so that nothing inside them counts.
+const UNIT_CHAR = `[^${NOT_IN_A_UNIT.filter((c) => c.length === 1).map((c) => `\\${c}`).join("")}]`;
+const UNIT_STATE_READ_RE = new RegExp(
+  [
+    `\\\\[\\s\\S]|\\)"|'[^']*'|"(?:\\\\[\\s\\S]|\\$(?!\\()|[^"\\\\$])*"|(?<![^ \\t\\n;&|(])#[^\\n]*`,
+    `((?:^|[;&|(\\n])[ \\t]*(?:(?:if|then|else|do|while)[ \\t]+)*)` +
+      `systemctl (?:--user )?show -p (?:${UNIT_STATE_PROPERTIES.join("|")}) --value(?: (?!-|\\S*${SECRETS_NAME.replace(".", "\\.")})${UNIT_CHAR}+)?` +
+      `(?=[ \\t]*(?:$|[;|)\\n]|&(?!>)))`,
+  ].join("|"),
+  "g",
+);
+
+/** `command` with each allowed state read replaced by `true`; left as it is when it has a heredoc (matched as one text). */
+function withoutUnitStateReads(command) {
+  if (/(?<!<)<<(?!<)/.test(command)) return command;
+  return command.replace(UNIT_STATE_READ_RE, (match, before) => (before === undefined ? match : `${before}true`));
+}
+
 /**
  * The bash rules for the secrets folder, in order — OpenCode resolves last match wins, so each line narrows the one
  * before it: everything denied; anything under the folder allowed; the `sessions` and `projects` folders denied again;
@@ -268,7 +318,7 @@ function protectedPaths(home) {
  * The rules appended LAST to a specialist job's ruleset (OpenCode resolves last match wins): `{ permission, pattern,
  * action: "deny" }`. Paths are absolute, resolved from `home`.
  *
- * Two things are granted back after the denies (OpenCode: last match wins):
+ * These are granted back after the denies (OpenCode: last match wins):
  * - the agent's own folder (`agentDir`, when it is under `~/.manta`): OpenCode's check for a search or a read outside
  *   the working folder names the FOLDER (`~/.manta/*`), never the file, so protecting the files in it means denying the
  *   whole of `~/.manta` for `external_directory` — and the agent's skills and project briefs, which it always had, are
@@ -276,9 +326,11 @@ function protectedPaths(home) {
  * - the secret files the task was handed (`secret_provide`): it may USE the shared ones and the ones in its OWN
  *   session's folder (`sessionID`, the child session's id) from a command — `$(cat <path>)`. Never the rest of
  *   `~/.manta-secrets`, never a write there, and never through a file tool. See `secretsBashRules` for the order.
+ * - a read of one state property of a systemd unit (`UNIT_STATE_RULES`), when `base` (the ruleset these are appended to)
+ *   has a shell.
  * Nothing else is ever granted.
  */
-export function jobRules(policy, { home, agentDir, projectPatterns = [], sessionID, noSecrets = false } = {}) {
+export function jobRules(policy, { home, agentDir, projectPatterns = [], sessionID, noSecrets = false, base = [] } = {}) {
   const rules = [];
   const deny = (permission, pattern) => rules.push({ permission, pattern, action: "deny" });
   const allow = (permission, pattern) => rules.push({ permission, pattern, action: "allow" });
@@ -325,8 +377,12 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   for (const t of writeTrees) deny("external_directory", `${t}/*`);
   const agentFolder = ownAgentFolder(agentDir, home);
   const keepAgentFolder = agentFolder !== "";
-  for (const fragment of PROTECTED_BASH_OTHER) deny("bash", `*${fragment}*`);
   for (const pattern of PROTECTED_BASH_ENV_READS) deny("bash", pattern);
+  // (after the env denies it narrows, before every other deny, so those still win over it)
+  // Only for a task that has a shell already: appended to a ruleset without one, the allow would hand it these commands.
+  // (`noSecrets` is the Architect's and a trial's, neither has a shell.)
+  if (!noSecrets && hasShell(base)) for (const [action, pattern] of UNIT_STATE_RULES) rules.push({ permission: "bash", pattern, action });
+  for (const fragment of PROTECTED_BASH_OTHER) deny("bash", `*${fragment}*`);
 
   // Manta's own server, opencode and anything else listening on the box answer only to the box: a task never fetches them
   for (const host of LOOPBACK_HOSTS) for (const scheme of ["http", "https"]) deny("webfetch", `${scheme}://${host}*`);
@@ -349,6 +405,12 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
     rules.push({ permission: "external_directory", pattern: `${agentFolder}/**`, action: "allow" });
   }
   return rules;
+}
+
+/** Does this ruleset give the shell as a whole? Its last rule for every command decides; with none, the agent's own rules do. */
+function hasShell(base) {
+  const whole = base.findLast((r) => ["bash", "shell", "*"].includes(r.permission) && ["*", "**"].includes(r.pattern));
+  return !whole || whole.action === "allow";
 }
 
 /** The deny rules for every kind whose level is one of `levels`: the built-in commands and tools, then the project page's commands. */
@@ -483,10 +545,12 @@ export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionI
     const command = typeof input.command === "string" ? input.command : "";
     if (!command) return found;
     const segments = commandSegments(command);
+    const unread = withoutUnitStateReads(command);
+    const unreadSegments = commandSegments(unread);
     // (a secret file the task may use — a shared one, one in its own session's folder — is not "Manta settings or credentials")
     if (
       PROTECTED_BASH_OTHER.some((f) => command.includes(f)) ||
-      PROTECTED_BASH_ENV_READS.some((p) => matchBash(p, command, segments)) ||
+      PROTECTED_BASH_ENV_READS.some((p) => matchBash(p, unread, unreadSegments)) ||
       touchesProtectedSecret(command, segments, sessionID)
     ) add("protected", PROTECTED_SUMMARY);
     for (const [pattern, label] of MERGE_PATTERNS) if (matchBash(pattern, command, segments)) add("merge", label);
