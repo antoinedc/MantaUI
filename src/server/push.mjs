@@ -1003,7 +1003,7 @@ export async function firePush(evt) {
       type === "permission.rejected"
     ) {
       const askId = typeof props.requestID === "string" ? props.requestID : typeof props.id === "string" ? props.id : null;
-      if (askId) _pings.withdraw(askId);
+      if (askId) _pings.withdraw(askId, sid);
       if (sid) cancelDeferredMobileForSession(sid);
       _onAnswered?.();
       return;

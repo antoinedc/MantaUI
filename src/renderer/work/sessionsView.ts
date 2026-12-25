@@ -1,14 +1,13 @@
-// The Sessions tab as rows (UI build plan row 12, P5; round 9 §3, mockup `#sessions`). Pure: no DOM, no reads. Three groups:
+// The Sessions tab as rows (UI build plan row 12, P5; round 9 §3, mockup `#sessions`). Pure: no DOM, no reads. Two groups:
 //   Conversations   the project's own conversation first, marked "Main", then the chats you started in its workspace
 //   Agent sessions  running ones first (they breathe), then the finished ones, folded under "N finished since …"
-//   Terminals       the workspace's plain terminal windows
 // The windows are the store's (`projects[].windows`), the agent sessions the box's `agents:tasks` read cut down to this project. A session that has nothing to open (an agent row with no
 // session to read) is a row that doesn't open: it is not a button.
 
 import type { FleetEnded, FleetTask, FleetTasks, Project, SessionTreeNode, TmuxWindow } from "../../shared/types";
 import { AGENTS_TMUX_SESSION } from "../agentDispatch";
 import { rowKey } from "../agents/fleetView";
-import { flattenDescendants, projectTreeRoots } from "../sessionTree";
+import { canOpenWindow, flattenDescendants, projectTreeRoots } from "../sessionTree";
 import type { LogoState } from "./StatusLogo";
 import { elapsedText, modelText, timeText } from "./projectView";
 import { whenText } from "./readyView";
@@ -17,34 +16,33 @@ import { whenText } from "./readyView";
 
 export type WindowRow = {
   windowIndex: number;
-  /** The conversation's opencode session; null for a terminal. */
+  /** The conversation's opencode session. */
   sessionId: string | null;
-  /** The window's name (a terminal's, a chat's). */
+  /** The window's name. */
   name: string;
-  /** Where a terminal is: its folder. */
+  /** Its folder. */
   path: string;
   /** When the conversation last had a message (the store's status stamp); null when it has none on record. */
   at: number | null;
 };
 
-/** What a window is: the box's own role when its tree names one, else what the window itself says (a chat holds a session, a job's window is a job's). null: not for this tab (a job, a subagent, a routine run, an agent's own conversation). */
-function roleOf(w: TmuxWindow, nodes: ReadonlyArray<SessionTreeNode> | null): "chat" | "terminal" | null {
+/** What a window is: the box's own role when its tree names one, else what the window itself says (a chat holds a session, a job's window is a job's). false: not for this tab (a terminal, a job, a subagent, a routine run, an agent's own conversation). */
+function isChatRow(w: TmuxWindow, nodes: ReadonlyArray<SessionTreeNode> | null): boolean {
+  if (!canOpenWindow(w)) return false;
   const role = nodes?.find((n) => n.kind === "window" && n.windowIndex === w.index)?.role;
-  if (role) return role === "chat" || role === "terminal" ? role : null;
-  if (w.job) return null;
-  return w.opencodeSessionId ? "chat" : "terminal";
+  return role ? role === "chat" : !w.job;
 }
 
 /** Is `path` the folder or inside it? */
 const within = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder.replace(/\/+$/, "")}/`);
 
 /**
- * The workspace's conversations (the project's own, `mainIndex`, first) and terminals. A workspace the store doesn't have yet has none.
+ * The workspace's conversations (the project's own, `mainIndex`, first). A workspace the store doesn't have yet has none.
  * The `manta-agents` workspace is shared: it holds every project's conversation and every agent's own. Its windows are the project's only where their folder is the project's, which the project's
  * own conversation (Main) says; with no Main there is no folder to go by, and none is listed.
  */
-export function windowRows(p: Project | null | undefined, mainIndex: number | null, lastAt: Readonly<Record<number, { lastMessageAt?: number } | undefined>> = {}): { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } {
-  const out: { main: WindowRow | null; chats: WindowRow[]; terminals: WindowRow[] } = { main: null, chats: [], terminals: [] };
+export function windowRows(p: Project | null | undefined, mainIndex: number | null, lastAt: Readonly<Record<number, { lastMessageAt?: number } | undefined>> = {}): { main: WindowRow | null; chats: WindowRow[] } {
+  const out: { main: WindowRow | null; chats: WindowRow[] } = { main: null, chats: [] };
   if (!p) return out;
   const nodes = projectTreeRoots(p)?.flatMap((r) => [r, ...flattenDescendants(r)]) ?? null;
   const shared = p.tmuxSession === AGENTS_TMUX_SESSION;
@@ -52,11 +50,9 @@ export function windowRows(p: Project | null | undefined, mainIndex: number | nu
   const folder = shared ? (mainWindow?.paneCurrentPath || null) : null;
   for (const w of p.windows) {
     if (shared && (folder == null || !within(w.paneCurrentPath || p.defaultCwd, folder))) continue;
-    const role = roleOf(w, nodes);
-    if (!role) continue;
+    if (!isChatRow(w, nodes)) continue;
     const row: WindowRow = { windowIndex: w.index, sessionId: w.opencodeSessionId, name: w.name, path: w.paneCurrentPath || p.defaultCwd, at: lastAt[w.index]?.lastMessageAt ?? null };
-    if (role === "terminal") out.terminals.push(row);
-    else if (w.index === mainIndex) out.main = row;
+    if (w.index === mainIndex) out.main = row;
     else out.chats.push(row);
   }
   return out;

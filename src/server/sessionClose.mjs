@@ -6,6 +6,8 @@
 //
 // Pure apart from the injected deps.
 
+import { MANTA_WORKSPACE } from "./workspaceConversation.mjs";
+
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
 
 const uniquePaths = (windows) => [...new Set((windows ?? []).map((w) => w.worktreePath).filter(Boolean))];
@@ -48,6 +50,9 @@ export function previewClose({ project, windowIndex, projects, cleanOnClose, isR
   }
   const worktreeLine = willRemove > 0 ? `${willRemove} ${plural(willRemove, "worktree")} will be removed.` : null;
   if (worktreeLine) parts.push(worktreeLine);
+  // The apps no longer show windows with no conversation (terminals): say they are going too. The agents workspace's own placeholder window is not one.
+  const terminals = windows.filter((w) => !w.opencodeSessionId && !(project === MANTA_WORKSPACE && w.name === "agents")).length;
+  if (terminals > 0) parts.push(`This includes ${terminals} ${plural(terminals, "terminal")} that Manta no longer shows.`);
   return {
     title:
       sessionCount === 0

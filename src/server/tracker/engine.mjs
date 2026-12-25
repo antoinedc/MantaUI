@@ -4,6 +4,7 @@
 // goes through one function in one transaction, so a label, its event and its launch row commit together. The product knows labels
 // (rows with a name, handlers, allowed next labels and a one-at-a-time flag), duties and generic events; every name a user sees comes
 // from data (the box's setup, the agents' declarations, then the project's own rows). All I/O is injected: the store handle, the launch, the job store, the model call.
+import { WHY, createFinishedRule, isLaunchItem } from "./finished.mjs";
 import { scopeRefusal } from "../projectScope.mjs";
 import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
@@ -134,6 +135,7 @@ export function createTrackerEngine({
   postToManta = null, // ({ project, messageId, text, createChat? }) → { ok } | { ok:false, code:"NO_CHAT" }: asks Manta, in the project's own open chat, to act on a label only it handles (`createChat`: with none open, makes one)
   folderOf = null, // (project) → the project's folder; throws a sentence when it has none (an inline answer to a Manta-only step needs one to post in)
   removedProjects = async () => [], // () → the ids of the projects taken off the box's list: the tracker sorts, chases and launches nothing for them (their items stay stored)
+  hasFolder = async () => true, // (project) → false when it has no folder on this box (Box): no task can ever start there. Throws when that can't be told
   projectChoices = async () => [], // () → [{ slug, name }] the projects an unplaced item can be placed in (the choices of a "which project?" question)
   settleChecks = false, // true: a question about to reach the user is first looked at by the settle check (spec 2026-12-15 §5; the box turns it on, a test world opts in)
   rulesFor = async () => "", // (project) → the project's written rules for agents, already cut for the settle check (projectRules.mjs; "" only when it verifiably has none, a throw when they can't be read)
@@ -157,6 +159,7 @@ export function createTrackerEngine({
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
   landed = null, // (project, versions[{commitSha, branch, directory}], pass {tips: Map} shared by one sweep) → are all of them in the project's default branch (squash merges included)
+  openQuestions = async () => [], // → the question cards still open (`{ itemId, jobId, rootJobId, project, numbers }`); throws when they can't be read (nothing closes then)
   onChange = () => {},
   log = noopLog,
   autoKick = true,
@@ -334,6 +337,11 @@ export function createTrackerEngine({
     return actor?.kind === "duty" && actor.id === caller.filerId;
   }
 
+  const filedByRun = (itemId, capKey) => {
+    const created = get("SELECT actor FROM item_event WHERE item_id=? AND kind='created' ORDER BY seq LIMIT 1", itemId);
+    return created != null && parse(created.actor)?.capKey === capKey;
+  };
+
   function find(caller, ref, { input = {}, mutate = true } = {}) {
     if (ref == null || ref === "") fail("INVALID", "Name the item: its id (itm_…) or #number");
     const text = String(ref).trim();
@@ -347,7 +355,9 @@ export function createTrackerEngine({
     if (mutate && row) keepInScope(caller, row.project_slug, "changed");
     // A caller that is not the user sees only its own project's items; one it may not see is answered as missing.
     const scoped = caller.kind === "you" || caller.kind === "system" || caller.kind === "sorter" || caller.kind === "chaser";
-    if (!row || (!scoped && (row.project_slug == null || row.project_slug !== (caller.project ?? null)))) fail("NOT_FOUND", `No item ${text} in this project. Use tracker_read to see the items`, 404);
+    // (or what its own task filed: a task of Manta's own chat files into the project it works in, not the one it runs in)
+    const own = () => text.startsWith("itm_") && caller.kind === "filer" && !!caller.capKey && filedByRun(row.id, caller.capKey);
+    if (!row || (!scoped && (row.project_slug == null || row.project_slug !== (caller.project ?? null)) && !own())) fail("NOT_FOUND", `No item ${text} in this project. Use tracker_read to see the items`, 404);
     if (mutate && caller.kind === "duty" && caller.itemId !== row.id) fail("NOT_ALLOWED", "This task was started for another item and can only change that one", 403);
     return row;
   }
@@ -795,6 +805,11 @@ export function createTrackerEngine({
     if (!known.some((p) => p.slug === project)) fail("INVALID", unknownProject(project));
   }
 
+  const noFolder = "That project has no folder on this box, so no task could start there. Pick another project";
+  async function folderless(project) {
+    try { return !(await hasFolder(project)); } catch (e) { log.warn?.(`[tracker] couldn't check the folder of ${project}: ${e?.message ?? e}`); fail("UNAVAILABLE", "The tracker couldn't check that project's folder. Try again in a moment", 503); }
+  }
+
   /** The one child item the box files to look at the lines of a finished item (`fileLooks`): agent-filed like what it holds, and never looked at itself. */
   const isLook = (i) => i.filer_kind === "box" && i.filer_id === "look";
   const agentFiled = (i) => i.filer_kind === "agent" || isLook(i);
@@ -833,14 +848,19 @@ export function createTrackerEngine({
     const elsewhere = input.project != null && input.project !== caller.project;
     if (elsewhere && caller.kind !== "you" && caller.kind !== "system" && caller.kind !== "lead") fail("NOT_ALLOWED", "You can file items in your own project only", 403);
     if (elsewhere && (caller.kind === "lead" || caller.kind === "you")) await knownProject(input.project); // a mistyped id must not mint a project of its own (the box's own calls name projects it has)
-    const project = input.project ?? caller.project ?? null;
+    let project = input.project ?? caller.project ?? null;
+    // no task can start in a project with no folder, so nothing is filed there: the item is unplaced and a project is asked for
+    if (project && (await folderless(project))) project = null;
     if (project) await ensureProject(project);
     const filerKind = caller.kind === "you" ? "user" : caller.filerKind ?? "agent";
     const filerId = String(caller.kind === "you" ? "user" : caller.filerId ?? caller.id ?? "agent");
     const key = oneLine(input.dedupeKey, 200) || `${normalise(title)}|${filerKind}:${filerId}`;
     const actor = actorOf(caller);
     return transact(() => {
-      const existing = get("SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')", project, key);
+      const existing = get("SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')", project, key)
+        // (filed with no project before and placed since: the same work, so the user isn't asked again which project it is for)
+        ?? (project == null ? get(`SELECT * FROM item WHERE dedupe_key=? AND filer_kind=? AND filer_id=? AND state_category IN ('open','active')
+          AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=item.id AND e.kind='created' AND json_extract(e.data,'$.unplaced')=1) LIMIT 1`, key, filerKind, filerId) : null);
       if (existing) {
         run("UPDATE item SET seen_again=seen_again+1 WHERE id=?", existing.id);
         if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", existing.id, caller.jobId);
@@ -1038,6 +1058,8 @@ export function createTrackerEngine({
     const due = isClosed(target) || hidden(target) ? null : now();
     run("UPDATE item SET project_slug=?, number=?, sort_due_at=? WHERE id=?", project, number, due, target.id);
     run("UPDATE item_event SET project_slug=? WHERE item_id=?", project, target.id); // the history follows the item: the feed reads events by the item's project
+    // "which project?" (asked of an item in a project with no folder) is answered by the move
+    if (run("UPDATE item SET held=NULL WHERE id=? AND json_extract(held,'$.reason')='no-project'", target.id).changes) settleItemHolds(h, target.id, now());
     const carried = [], dropped = [];
     for (const l of openNow) {
       const same = labelsOfProject(project).find((x) => sameName(x.name, l.name));
@@ -1084,6 +1106,7 @@ export function createTrackerEngine({
     if (toProject != null) {
       if (fromProject === toProject) fail("INVALID", `#${target.number} is already in that project`);
       if (fromProject != null || caller.kind === "you" || caller.kind === "lead") await knownProject(toProject); // a move or a placement to an id the box doesn't know would make a project out of a typo
+      if (await folderless(toProject)) fail("INVALID", noFolder);
       await ensureProject(toProject);
       if (fromProject != null) moveSeats = await seatsFor(toProject);
     }
@@ -1383,18 +1406,39 @@ export function createTrackerEngine({
     try { await limitBook.postDue(postToManta); } catch (e) { log.warn?.(`[tracker] telling the lead chats about a plan limit failed: ${e?.message ?? e}`); }
   }
 
+  /** The event that asked for this round of a step: what the item had before it belongs to earlier work. */
+  const askedSeq = (itemId, label, round) => Number(get("SELECT MAX(seq) AS s FROM item_event WHERE item_id=? AND kind='label-added' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=?", itemId, label, round)?.s ?? 0);
+
+  /**
+   * The commit a later round of a step goes on from (the item was sent back): the newest one an earlier round of it left, in this
+   * project, as `{ jobId, commitSha }`. Null for a first round, when no round committed, or when that commit is already in the default branch.
+   */
+  async function earlierWork(i, lab, round) {
+    if (round <= 1) return null;
+    const row = get("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' AND json_extract(data,'$.label')=? AND seq<? AND seq>COALESCE((SELECT MAX(seq) FROM item_event WHERE item_id=? AND kind='moved'),0) ORDER BY seq DESC LIMIT 1", i.id, lab.name, askedSeq(i.id, lab.name, round), i.id);
+    if (!row) return null;
+    const v = parse(row.data);
+    if (typeof landed === "function" && (await landed(i.project_slug, [{ commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }], { tips: new Map() })) === true) return null;
+    return { jobId: v.jobId, commitSha: v.commitSha };
+  }
+
   async function launchRow(claim) {
     const d = get("SELECT * FROM dispatch WHERE id=?", claim.id);
     const dispatchId = d.id;
     const i = itemRow(d.item_id), lab = labelRow(d.label_id);
-    if (d.handler === "manta") return askManta(d, claim, i, lab);
     let spec;
     try {
+      // a project with no folder will never have one to start in: ask which project instead of trying again
+      if (!(await hasFolder(i.project_slug))) return askForProject(d, claim, i);
+      if (d.handler === "manta") return await askManta(d, claim, i, lab);
       const sessionId = await trackerSession(i.project_slug);
-      // a launch that follows a failed run of the same label round goes on from it (the host decides how; a run that went well is never repeated)
+      // a launch that follows a failed run of the same label round goes on from it, and a later round goes on from the earlier round's commits
+      // (the host decides how)
+      const earlier = await earlierWork(i, lab, d.round);
       const last = get("SELECT json_extract(data,'$.jobId') AS jobId, json_extract(data,'$.status') AS status FROM item_event WHERE item_id=? AND kind='work-ended' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=? ORDER BY seq DESC LIMIT 1", i.id, lab.name, d.round);
       spec = {
-        resume: last?.status === "failed" ? last.jobId : null,
+        resume: last?.status === "failed" ? last.jobId : (earlier?.jobId ?? null),
+        ...(earlier ? { earlier } : {}),
         dispatchId: d.id, itemId: i.id, number: i.number, project: i.project_slug, label: { id: lab.id, name: lab.name }, round: d.round, handler: d.handler,
         ids: { jobId: d.job_id, childSessionId: d.session_id, launchMessageId: d.message_id, completionMessageId: d.completion_message_id },
         trackerSessionId: sessionId, title: i.title, prompt: promptFor(i, lab, d.round, d.note),
@@ -1429,6 +1473,16 @@ export function createTrackerEngine({
     }
     if (out?.noMachine) noMachine.set(d.id, now() + NO_MACHINE_MS);
     return release(d, claim.jobId, out?.error ?? "the launch was refused", out?.code);
+  }
+
+  /** The row goes back to waiting and its item is held for the user: a held item launches nothing, and the answer moves it to a project with a folder. */
+  function askForProject(d, claim, i) {
+    h.tx(() => {
+      if (!run("UPDATE dispatch SET state='waiting', claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", d.id, claim.jobId).changes) return;
+      run("DELETE FROM tracker_wait WHERE dispatch_id=?", d.id);
+      hold(i.id, "no-project", `#${i.number} is in a project with no folder on this box`, { kind: "system", id: "dispatcher" });
+    });
+    return { dispatchId: d.id, state: "waiting", held: true };
   }
 
   /** Is the episode a row stands for still wanted: its item open or active, and this round of its label still open? */
@@ -1474,12 +1528,13 @@ export function createTrackerEngine({
   /**
    * The launch row a session handles right now, from the tracker's own record (a row is never pruned, unlike the task list's copy of a finished task):
    * `{ dispatchId, itemId, number, project, labelId, round, handler, jobId, state, open }` — `open`: the label's round is still open — or null. Only
-   * the row's CURRENT session counts (a retry mints a new one, which retires the old); a row still waiting has no session yet. Read-only; what the
+   * the row's CURRENT session counts (a retry mints a new one, which retires the old); a row still waiting has no session yet. A later round
+   * that goes on in the same session has a newer row, which is the one. Read-only; what the
    * caller may do is decided where the call is verified, and `label` rechecks the round inside its transaction.
    */
   function roundOfSession(sessionId) {
     if (typeof sessionId !== "string" || !sessionId) return null;
-    const d = get("SELECT d.*, i.number AS number, i.project_slug AS project FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.session_id=? AND d.state<>'waiting'", sessionId);
+    const d = get("SELECT d.*, i.number AS number, i.project_slug AS project FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.session_id=? AND d.state<>'waiting' ORDER BY d.rowid DESC LIMIT 1", sessionId);
     if (!d) return null;
     const open = !!get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", d.item_id, d.label_id, d.round);
     return { dispatchId: d.id, itemId: d.item_id, number: d.number, project: d.project, labelId: d.label_id, round: d.round, handler: d.handler, jobId: d.job_id, state: d.state, open };
@@ -1660,7 +1715,9 @@ export function createTrackerEngine({
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
       // its commit stays on the job record, and no rule moves the item on.
-      const moved = job.status !== "stopped" && job.endHead && (job.worktree || onMachine(job) ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
+      // (a continued task's checkout started where its FIRST round did: a commit the item already had when this round was asked for isn't new)
+      const moved = job.status !== "stopped" && job.endHead && (job.worktree || onMachine(job) ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true)
+        && !get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='code-version' AND json_extract(data,'$.commitSha')=? AND seq<?", i.id, job.endHead, askedSeq(i.id, lab.name, d.round));
       // A failed task that left its step open didn't finish it: its commit is kept as a fact, but no rule moves the item on (a half-built
       // change is not up for the next step). One whose handler had already closed the step did finish, however it ended.
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round }, { rules: !(job.status === "failed" && open()) });
@@ -2141,44 +2198,117 @@ export function createTrackerEngine({
     return { waiting: false };
   }
 
+  /** The labels only Manta handles (the setup says which). */
+  const mantaOnlyLabels = () => all("SELECT * FROM label").filter((l) => handlerOf(l, {}) === "manta").map((l) => l.id);
+  const finished = createFinishedRule({ get, all });
+
   /**
    * The items with a code version, no label open and no launch under way (read by id when one is being decided). A label only Manta handles
    * (the setup says which: "ready to ship" is one) doesn't count as open here: it asks someone to act on the landing, so it can't also keep the
-   * landed check from seeing that it happened.
+   * landed check from seeing that it happened. An item the box filed for a task is not one of these: the stricter rule of `finished.mjs` is its own.
    */
   const shipCandidates = (id = null) => {
-    const mantaOnly = all("SELECT * FROM label").filter((l) => handlerOf(l, {}) === "manta").map((l) => l.id);
+    const mantaOnly = mantaOnlyLabels();
     const open = mantaOnly.length ? `il.label_id NOT IN (${mantaOnly.map(() => "?").join(",")})` : "1";
-    return all(`SELECT i.* FROM item i WHERE (? IS NULL OR i.id=?) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='code-version')
-    AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL AND ${open}) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))`, id, id, ...mantaOnly);
+    return all(`SELECT i.* FROM item i WHERE (? IS NULL OR i.id=?) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='code-version' AND COALESCE(json_extract(e.data,'$.commitSha'),'')<>'')
+    AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL AND ${open}) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))`, id, id, ...mantaOnly)
+      .filter((i) => !isLaunchItem(i) || finished.isRoutine(i));
   };
+  /** The open items the box filed for a launch. */
+  const launchItems = () => all("SELECT * FROM item WHERE filer_kind='box' AND filer_id='launch' AND state_category IN ('open','active') AND project_slug IS NOT NULL ORDER BY number");
 
-  /** An item whose code versions are all in the project's default branch (the landed check Fleet uses, squash merges included) is done. */
+  const eventVersions = (itemId) => {
+    const seen = new Map();
+    for (const r of all("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' ORDER BY seq", itemId)) { const v = parse(r.data); if (v.commitSha) seen.set(v.commitSha, { commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }); }
+    return [...seen.values()];
+  };
+  /** What would close this item now, but for the landed check: `{ task, versions }` (`task`: a launch item); null when it stays open. */
+  function closable(id, cards) {
+    const i = itemRow(id);
+    if (i && isLaunchItem(i) && !finished.isRoutine(i)) {
+      if (i.state_category !== "open" && i.state_category !== "active") return null;
+      const out = finished.judge(i, { cards, mantaOnly: mantaOnlyLabels() });
+      return out.why ? null : { task: true, versions: out.versions };
+    }
+    return shipCandidates(id).length ? { task: false, versions: eventVersions(id) } : null;
+  }
+
+  /** The open question cards; null when they can't be read (no launch item is closed then). */
+  async function readCards() {
+    try { return await openQuestions(); } catch (e) { log.warn?.(`[tracker] couldn't read the open question cards, so no task's item is closed: ${e?.message ?? e}`); return null; }
+  }
+  async function hasLanded(i, versions, pass) {
+    if (typeof landed !== "function") return false;
+    try { return (await landed(i.project_slug, versions, pass)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); return false; }
+  }
+
+  const checkedAt = new Map(); // item id → when the landed check last answered for it: a pass with more items than it may ask git about starts at the oldest
+
+  /**
+   * One closing pass. An item whose code versions are all in the project's default branch (the landed check Fleet uses, squash merges included) is
+   * done; so is a task's item whose work finished and left nothing to merge.
+   */
   async function shippedSweep() {
-    if (typeof landed !== "function") return 0;
+    const cards = await readCards();
+    const pass = { tips: new Map(), uncached: 0, skipped: false }; // the landed check reads each repository's default-branch tip once per pass, and asks git about a bounded number of items
     let n = 0;
-    const pass = { tips: new Map() }; // the landed check reads each repository's default-branch tip once per pass, not once per item
-    for (const i of shipCandidates().map(withSeq)) {
-      const seen = new Map();
-      for (const r of all("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' ORDER BY seq", i.id)) { const v = parse(r.data); if (v.commitSha) seen.set(v.commitSha, { commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }); }
-      const versions = [...seen.values()];
-      let ok = false;
-      try { ok = (await landed(i.project_slug, versions, pass)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
-      if (!ok) continue;
+    const shippable = new Set(shipCandidates().map((i) => i.id));
+    const ids = new Set([...shippable, ...launchItems().map((i) => i.id)]);
+    for (const id of [...ids].sort((a, b) => (checkedAt.get(a) ?? 0) - (checkedAt.get(b) ?? 0))) {
+      const first = shippable.has(id) ? { task: false, versions: eventVersions(id) } : closable(id, cards); // (the list already decided for the first kind: it is not read again per item)
+      if (!first) continue;
+      const i = withSeq(itemRow(id));
+      if (first.versions.length) {
+        pass.skipped = false;
+        const ok = await hasLanded(i, first.versions, pass);
+        if (!pass.skipped) checkedAt.set(id, now());
+        if (!ok) continue;
+      }
       const done = transact(() => {
         // the answer is about the item as it was when asked: a label added, a drop, a hold or a comment since means it is not applied
-        if (lastSeq(i.id) !== i.seq || !shipCandidates(i.id).length) return false;
+        if (lastSeq(i.id) !== i.seq) return false;
+        const again = closable(i.id, cards);
+        if (!again || again.versions.length !== first.versions.length) return false;
+        const merged = first.versions.length > 0;
+        const actor = { kind: "system", id: merged ? "landed" : "finished" };
         lapseUserHold(itemRow(i.id), "the item is done");
         // the labels only Manta handles asked for what has now happened: they close with the item
-        for (const l of openLabels(i.id)) removeLabel(itemRow(i.id), labelRow(l.id), { kind: "system", id: "landed" }, { note: "shipped" });
-        run("UPDATE item SET state_category='done', held=NULL WHERE id=?", i.id);
-        event(i.id, "shipped", { kind: "system", id: "landed" }, { commits: versions.map((v) => v.commitSha) });
-        event(i.id, "state-set", { kind: "system", id: "landed" }, { state: "done" });
+        for (const l of openLabels(i.id)) removeLabel(itemRow(i.id), labelRow(l.id), actor, { note: "shipped" });
+        run("UPDATE item SET state_category='done', held=NULL, sort_due_at=NULL WHERE id=?", i.id);
+        if (merged) event(i.id, "shipped", actor, { commits: first.versions.map((v) => v.commitSha) });
+        const reason = !first.task ? null : merged ? "the task's work is on the default branch" : "the task finished; nothing to merge";
+        event(i.id, "state-set", actor, { state: "done", ...(reason ? { reason } : {}) });
         return true;
       });
       if (done) n += 1;
     }
     return n;
+  }
+
+  /**
+   * The closing rule's answer for every launch item, writing nothing (the coverage check's dry run): what would close and why, why the rest stays
+   * open, and any item the box closed whose commits are not on the default branch.
+   */
+  async function finishedPlan() {
+    const cards = await readCards();
+    const pass = { tips: new Map() };
+    const mantaOnly = mantaOnlyLabels();
+    const line = (i, why) => ({ id: i.id, number: i.number, project: i.project_slug, title: i.title, why });
+    const out = { close: [], open: [], closedUnlanded: [] };
+    for (const i of launchItems()) {
+      const v = finished.judge(i, { cards, mantaOnly });
+      if (v.why) out.open.push(line(i, v.why));
+      else if (!v.versions.length) out.close.push(line(i, "the task finished; nothing to merge"));
+      else if (await hasLanded(i, v.versions, pass)) out.close.push(line(i, "the task's work is on the default branch"));
+      else out.open.push(line(i, WHY.UNLANDED));
+    }
+    const closed = all(`SELECT * FROM item i WHERE filer_kind='box' AND filer_id='launch' AND state_category='done' AND project_slug IS NOT NULL
+      AND (SELECT json_extract(actor,'$.id') FROM item_event e WHERE e.item_id=i.id AND e.kind='state-set' ORDER BY e.seq DESC LIMIT 1) IN ('landed','finished')`);
+    for (const i of closed) {
+      const versions = finished.judge({ ...i, held: null }, { cards, mantaOnly }).versions ?? eventVersions(i.id);
+      if (versions.length && !(await hasLanded(i, versions, pass))) out.closedUnlanded.push(line(i, WHY.UNLANDED));
+    }
+    return out;
   }
 
   /**
@@ -2335,7 +2465,7 @@ export function createTrackerEngine({
    * `agent` is a slug (the agents' side words it as a name); `how` says which resume it is.
    */
   function routeOf(i, held) {
-    if (held.reason === "no-project" && i.project_slug == null) return { kind: "apply" };
+    if (held.reason === "no-project") return { kind: "apply" };
     const open = held.labelId && held.round != null ? openLabels(i.id).find((l) => l.id === held.labelId && l.round === held.round) : null;
     if (open && handlerOf(labelRow(open.id), {}) === "manta") return { kind: "manta-step", step: open.name, labelId: open.id, round: open.round };
     const waiting = all("SELECT * FROM dispatch WHERE item_id=? AND state='waiting' AND handler<>'manta' ORDER BY rowid", i.id).find((d) => wantedEpisode(d));
@@ -2454,7 +2584,9 @@ export function createTrackerEngine({
       else if (route0.kind === "apply" && choice != null) {
         const known = (await projectChoices()) ?? [];
         if (!known.some((p) => p.slug === choice)) fail("INVALID", "That isn't one of the projects");
+        if (await folderless(choice)) fail("INVALID", noFolder);
         await ensureProject(choice);
+        if (first.project_slug != null) seats = await seatsFor(choice); // it moves out of its project: its open steps are opened again in the chosen one
       }
     }
     const actor = actorOf({ kind: "you", id: "user" });
@@ -2481,7 +2613,8 @@ export function createTrackerEngine({
           closeWaiting(row.id);
           event(row.id, "state-set", actor, { state: "dropped", reason: "dismissed by the user" });
         } else {
-          placeTx(row, choice, actor);
+          if (row.project_slug == null) placeTx(row, choice, actor);
+          else moveTx(row, choice, row.project_slug, actor, seats);
           record();
         }
       } else if (route.kind === "manta-step") {
@@ -3117,7 +3250,7 @@ export function createTrackerEngine({
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
-    ensureProject, takeNotes, fleetView, itemsOfJobs, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, roundOfSession, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
+    ensureProject, takeNotes, finishedPlan, fleetView, itemsOfJobs, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, roundOfSession, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

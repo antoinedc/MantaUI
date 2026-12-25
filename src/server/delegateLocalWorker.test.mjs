@@ -26,6 +26,7 @@ function world({ takes = true, more = {} } = {}) {
     sweep: async () => {},
     stop: async (job) => void calls.local.push(["stop", job.place.key]),
     pause: async (job) => void calls.local.push(["pause", job.place.key]),
+    limits: async (job, limits) => void calls.local.push(["limits", job.place.key, limits]),
   };
   const deps = {
     local,
@@ -225,4 +226,32 @@ test("no worker answers: the run is withdrawn and the prompt goes from here; its
   assert.equal(w.calls.send.length, 1, "one prompt");
   assert.deepEqual(w.jobs.map((j) => [j.status, j.launchState, j.place]), [["running", "running", undefined]]);
   assert.equal(w.calls.synth.length, 0, "no result");
+});
+
+test("more time goes to the worker before it is recorded; a worker that doesn't take it leaves the limit as it was", async () => {
+  const w = world();
+  const job = await start(w);
+  const before = job.ceilingMs;
+  const ask = () => w.engine.extendJob(job.id, { minutes: 30, reason: "almost there", sessionID: PARENT });
+  const ok = await ask();
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(w.calls.local.at(-1), ["limits", `${job.id}:1`, { ceilingMs: before + 30 * 60_000 }]);
+  const record = () => w.jobs.find((j) => j.id === job.id);
+  assert.equal(record().ceilingMs, before + 30 * 60_000);
+
+  // two at once add up
+  await Promise.all([ask(), ask()]);
+  assert.equal(record().ceilingMs, before + 90 * 60_000);
+  assert.deepEqual(w.calls.local.at(-1)[2], { ceilingMs: before + 90 * 60_000 });
+
+  w.deps.local.limits = async () => {
+    throw new Error("the coordinator did not answer in time");
+  };
+  const engine = createDelegateEngine(w.deps);
+  const no = await engine.extendJob(job.id, { minutes: 30, reason: "more", sessionID: PARENT });
+  assert.equal(no.ok, false);
+  assert.equal(no.status, 502);
+  assert.match(no.error, /did not take the new time limit \(the coordinator did not answer in time\)/);
+  assert.equal(record().ceilingMs, before + 90 * 60_000);
+  assert.equal(record().extensions.length, 3);
 });

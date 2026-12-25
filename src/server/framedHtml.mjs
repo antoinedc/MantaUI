@@ -4,7 +4,7 @@
 //     do with it (http and https only, to the system browser, and only after a real click: `PageFrame.tsx`, `main/windowSecurity.ts`).
 //   - HEIGHT_SCRIPT (inline HTML, HTML artifacts step 2): the document's CONTENT height is told to the app as `{ height: <px> }` once it has loaded and again whenever it changes, so the card can take the content's height.
 //     The shape is fixed (one key, a number) and the app accepts it only from this frame's window, clamps it, and never lets it past the card's cap (`work/pageView.ts` `heightFromFrameMessage`). Both scripts do nothing
-//     when the document is not in a frame (the phone's own web view loads a widget as its top document: it never listens, and a link there is already inert).
+//     when the document is not in a frame. The phone loads a widget in a frame of its own wrapper page: it listens for the height only, and a link there is inert.
 //
 // A PAGE (never a widget) also gets PIN_SCRIPT (`pinScript.mjs`, HTML artifacts step 4: pinned feedback), as the first thing in <head> so that its listeners are first in line when Comment mode stops a click.
 // And the end-space script (`pageEndScript.mjs`): room at the end of the page for the composer that floats over it.

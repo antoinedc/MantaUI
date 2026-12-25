@@ -41,7 +41,16 @@ export function useContextMenu(): { bind: (label: string, actions: MenuAction[])
         e.stopPropagation();
         // a menu key press that the browser also reports as a context menu has no pointer: hang it from the row then
         const at = e.clientX === 0 && e.clientY === 0 ? e.currentTarget.getBoundingClientRect() : null;
-        setOpen({ label, actions, x: at ? at.left : e.clientX, y: at ? at.bottom : e.clientY, source: e.currentTarget });
+        const next: Open = { label, actions, x: at ? at.left : e.clientX, y: at ? at.bottom : e.clientY, source: e.currentTarget };
+        if (e.buttons === 0) return setOpen(next);
+        // Linux and macOS report this on the press: a popover shown now is light-dismissed by the same button's release, so it is shown once that is over
+        const released = new AbortController();
+        const show = () => {
+          released.abort();
+          setOpen(next);
+        };
+        window.addEventListener("pointerup", show, { signal: released.signal });
+        window.addEventListener("pointercancel", show, { signal: released.signal });
       },
       onKeyDown: (e) => {
         if (actions.length === 0 || e.target !== e.currentTarget) return;
