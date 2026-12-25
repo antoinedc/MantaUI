@@ -1155,7 +1155,7 @@ function Shell() {
   useEffect(() => {
     if (!window.api.onAutoUpdateError) return;
     const off = window.api.onAutoUpdateError((info) => {
-      useStore.getState().setUpdateError(info);
+      useStore.getState().setUpdateError({ ...info, source: "desktop" });
     });
     return off;
   }, []);
@@ -1727,6 +1727,7 @@ function Shell() {
   const updateBanner = describeUpdateBanner(updateTargets, {
     mandatory,
     failure: updateError?.message ?? null,
+    failureSource: updateError?.source,
   });
   const bannerState: BannerState = {
     reconnecting,
@@ -1865,7 +1866,7 @@ function Shell() {
       const s = useStore.getState();
       if (s.updatingTargetId === "server") s.setUpdatingTarget(null);
       s.setServerUpdateProgress(null);
-      s.setUpdateError({ message: error, raw: error });
+      s.setUpdateError({ message: error, raw: error, source: "box" });
       setBoxUpgrading(false);
     });
   }, [apiGeneration]);
@@ -1942,7 +1943,7 @@ function Shell() {
       if (res && res.ok === false) {
         useStore.getState().setUpdatingTarget(null);
         setBoxUpgrading(false);
-        setUpdateError({ message: res.error || "Server update failed", raw: res.error ?? "" });
+        setUpdateError({ message: res.error || "Server update failed", raw: res.error ?? "", source: "box" });
       }
     } catch (e) {
       // A bare connection error is the box restarting itself mid-update (the
@@ -1954,6 +1955,7 @@ function Shell() {
       setUpdateError({
         message: e instanceof Error ? e.message : String(e),
         raw: String(e),
+        source: "box",
       });
     }
   };
@@ -2108,12 +2110,17 @@ function Shell() {
   }, [updatePrompt]);
 
   // The unified `updates` banner's action. The danger tone means "update
-  // failed" → the only sensible action is a manual download. A SINGLE available
+  // failed": a box failure is retried through the same confirm as every box
+  // update, a desktop one is downloaded by hand. A SINGLE available
   // CLI target is precisely that CLI's per-row upgrade (BET-1159) — route it
   // through the per-target router instead of the whole-box run. Everything else
   // (mandatory, or 2+ available / mixed) runs the ONE orchestrator.
   const onUpdateBannerAction = () => {
     if (updateBanner?.tone === "danger") {
+      if (updateError?.source === "box") {
+        setConfirmServerUpdate(true);
+        return;
+      }
       void window.api.openExternal("https://mantaui.com/downloads/Manta-latest.dmg");
       return;
     }
