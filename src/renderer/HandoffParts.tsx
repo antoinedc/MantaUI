@@ -3,7 +3,8 @@
 //   - HandoffCardView / HandoffToolCard / HandoffTailCards: the handoff card —
 //     inline as the `handoff` tool part, in the transcript tail (after the todo
 //     checklist) for server-path records.
-//   - CarriedContextBlock: "Carried-over context — sent with the next message."
+//   - HandoffRow: the thin line in a continued conversation, over the handoff message.
+//   - EarlierPartFold: an older box's way from a continued agent conversation to its earlier parts.
 //   - PreviousSessionBar: replaces the composer while a previous session is open.
 //   - HandoffModeToggle: the "Handoff: auto|suggest|off" control by the trust row.
 //
@@ -12,7 +13,7 @@
 // failure — in the card (AGENTS.md "never stub a control").
 
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRightLeft, Check, ChevronDown, ChevronRight, X } from "lucide-react";
+import { ArrowRightLeft, Check, X } from "lucide-react";
 import type { OpencodePart } from "../shared/types";
 import type { HandoffHow, HandoffMode, HandoffRecord } from "../shared/api";
 import { Button } from "./Button";
@@ -21,7 +22,8 @@ import { Pill } from "./Pill";
 import { renderMarkdown } from "./MarkdownBody";
 import { ClampedMarkdown } from "./ClampedMarkdown";
 import { normalizeHandoffMode, type EarlierPartView } from "./handoff";
-import { describeHandoffWriter, describeRewriteButton } from "./chatUtils";
+import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
+import { describeHandoffWriter, describeRewriteButton, formatClockTime } from "./chatUtils";
 import { useHandoffRecord, useHandoffSession } from "./handoffStore";
 import {
   copyHandoffText,
@@ -353,28 +355,80 @@ export const HandoffTailCards = memo(function HandoffTailCards({ records }: { re
 // Successor chrome
 // ---------------------------------------------------------------------------
 
-/** An armed handoff, held until the successor's first message goes out (§5.4). */
-export const CarriedContextBlock = memo(function CarriedContextBlock({ preamble }: { preamble: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="shrink-0 px-4 pt-2 pb-2" data-testid="handoff-carried">
-      <div className="rounded-lg border border-border bg-bg-soft px-3 py-2 text-meta">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="flex w-full items-center gap-2 text-left text-text-muted hover:text-text"
-        >
-          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-          <span>Carried-over context — sent with the next message.</span>
-        </button>
-        {open && (
-          <div className="mt-2 text-text-muted break-words max-h-[40vh] overflow-y-auto">{renderMarkdown(preamble)}</div>
-        )}
+/**
+ * The handoff, in the conversation it continued (docs/screens/handoff/proposal.html): one thin line, ruled on both
+ * sides, that opens to the handoff message in place, scrolling in its own area. A native `<details>`: keyboard,
+ * find-in-page and screen readers come with it. Which rows are open is remembered outside the row (it is unmounted
+ * when scrolled away). Without `text` (a handoff whose message the box can't name) it is the plain line.
+ */
+export const HandoffRow = memo(function HandoffRow({
+  messageId,
+  text,
+  at,
+  onPress,
+}: {
+  messageId?: string;
+  text?: string;
+  at?: number;
+  /** The reader pressed the line (click or keyboard): the transcript stops following its tail, so the message opens in place. */
+  onPress?: () => void;
+}) {
+  const key = messageId ? handoffRowKey(messageId) : null;
+  const [open] = useGroupExpanded(key);
+  const line = <span aria-hidden="true" className="h-px min-w-6 flex-1 bg-border" />;
+  if (!key || text == null) {
+    return (
+      <div className="flex min-h-7 items-center gap-3 text-meta text-text-faint" data-testid="handoff-row">
+        {line}
+        <span>Handoff</span>
+        {line}
       </div>
+    );
+  }
+  const stamp = at ? formatClockTime(at) : null;
+  return (
+    <div className="group relative" data-message-id={messageId}>
+      {stamp && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-full top-[9px] ml-2 select-none whitespace-nowrap text-[10px] leading-none tabular-nums text-text-faint opacity-0 transition-opacity group-hover:opacity-100"
+        >
+          {stamp}
+        </span>
+      )}
+      <details
+        className="group/fold manta-handoff-row text-meta text-text-faint"
+        data-testid="handoff-row"
+        open={open}
+        onToggle={(e) => setGroupExpanded(key, e.currentTarget.open)}
+      >
+        <summary
+          onClick={onPress}
+          className="flex min-h-7 cursor-pointer list-none items-center gap-3 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+          {line}
+          <span>
+            Handoff ·{" "}
+            <span className="underline underline-offset-2">{open ? "Hide" : "Show"} message</span>
+          </span>
+          {line}
+        </summary>
+        <div
+          className="mt-2 max-h-[290px] overflow-y-auto break-words rounded-lg bg-bg-elev px-[18px] py-[14px] text-label text-text-muted [&_:first-child]:mt-0"
+          tabIndex={0}
+          role="group"
+          aria-label="Handoff message"
+          data-testid="handoff-message"
+          data-handoff-message
+        >
+          {renderMarkdown(text)}
+        </div>
+      </details>
     </div>
   );
 });
+
+/** Where a row's open state lives (toolGroupExpansion), so a jump to a hit inside the message can open it. */
+export const handoffRowKey = (messageId: string): string => `handoff:${messageId}`;
 
 const dayMonth = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 

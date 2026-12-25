@@ -2509,7 +2509,10 @@ export function workingIndicatorLabel({
 // the matched text in the destination row (BET-806). Absent ⇒ flash only, as
 // with the ⌘F in-conversation jump.
 export type PendingMessageScroll = {
+  /** The session holding the message (an earlier part of the conversation, maybe). */
   sessionId: string;
+  /** The conversation's live session, the one a window shows, when it differs. */
+  liveSessionId?: string;
   messageId: string;
   query?: string;
 };

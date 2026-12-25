@@ -295,7 +295,7 @@ import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch
 import { createRunBinder } from "./work/runItem.mjs";
 import { createOverview } from "./work/overview.mjs";
 import { createActivityPush } from "./activityPush.mjs";
-import { createRecoveryLedger, planLimitOfEnd } from "./work/recovery/ledger.mjs";
+import { createRecoveryLedger, planLimitOfEnd, recordRunNow } from "./work/recovery/ledger.mjs";
 import { FAILURE_RECOVERY } from "./work/recovery/flag.mjs";
 import { createRecoveryEngine } from "./work/recovery/engine.mjs";
 import { createRecoveryView } from "./work/recovery/view.mjs";
@@ -963,6 +963,8 @@ const routinesEngine = createRoutinesEngine({
   sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
   cutCommands: (job) => readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
   recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
+  // (both sinks are built further down; before they are, recording throws and the failure notifies as usual)
+  recordFailure: FAILURE_RECOVERY ? (jobId) => recordRunNow({ loadJobs: () => delegateEngine.loadRecordsStrict(), runBinder: () => runItemSink, ledger: recoverySink })(jobId) : null,
   oc,
   tmux,
   local: {
@@ -3875,6 +3877,7 @@ if (FAILURE_RECOVERY) {
       runRoutine: (routineId) => routinesEngine.runNow(routineId),
       routineRanSince: (routineId, at) => routinesEngine.ranSince(routineId, at),
       pauseRoutine: (routineId) => routinesEngine.update(routineId, { enabled: false }),
+      sayFailed: (runId) => routinesEngine.notifyGivenUp(runId),
       dropItem: ({ itemId, project }) => trackerEngine.set(userIn(project), { item: itemId, state: "dropped", reason: "Dropped after a failed run" }),
       chooseAccount: async (sessionId, choice) => (handleAccountsRoute.keepsTaskAccounts() ? seatAssigner.chooseForTask(sessionId, choice) : { ok: false, error: "the account plugin needs a restart" }),
       tellLead: async ({ project, messageId, text }) => must(await trackerHost.postToManta({ project, messageId, text, createChat: true }), "couldn't tell the project's lead"),

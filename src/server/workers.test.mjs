@@ -377,3 +377,41 @@ test("a question whose id another task holds is ignored", async (t) => {
   await handlers.question({ ask: { askId: "per_a", kind: "permission", body: { id: "per_a", sessionID: "ses_a" } } });
   assert.equal(seen.events.length, 1);
 });
+
+test("MANTA_OWN_SERVER_TASKS: 1 is every task, 4 or more of a-z 0-9 - is the pilot's prefix, unset is off, anything else is off and said once", async (t) => {
+  const before = process.env.MANTA_OWN_SERVER_TASKS;
+  t.after(() => (before === undefined ? delete process.env.MANTA_OWN_SERVER_TASKS : (process.env.MANTA_OWN_SERVER_TASKS = before)));
+  const of = async (value) => {
+    if (value === undefined) delete process.env.MANTA_OWN_SERVER_TASKS;
+    else process.env.MANTA_OWN_SERVER_TASKS = value;
+    const logged = [];
+    const asked = [];
+    const link = {
+      engine: () => null,
+      abandon: async () => ({ ok: true }),
+      close: async () => {},
+      prepare: async (p) => (asked.push(p.server?.id), { ready: false }),
+      capacity: async (_slug, server) => (asked.push(server?.id), { room: 1, machines: 0, spentUsd: 0 }),
+    };
+    const { workers } = await world(t, { ownServers: oneServer, log: (l) => logged.push(l), start: () => link });
+    const remote = workers.remote();
+    const unnamed = { isolation: "worktree", parentDirectory: "/repo", launch: { model: { providerID: "anthropic" } } };
+    const asksFor = async (name) => {
+      asked.length = 0;
+      await remote?.room({ ...unnamed, name });
+      return asked.includes("srv1");
+    };
+    return {
+      on: !!remote,
+      free: !!(await remote?.free()),
+      pilot: await asksFor("os486-task"),
+      other: await asksFor("fix"),
+      said: logged.filter((l) => /MANTA_OWN_SERVER_TASKS/.test(l)).length,
+    };
+  };
+  const off = { on: false, free: false, pilot: false, other: false };
+  assert.deepEqual(await of(undefined), { ...off, said: 0 });
+  assert.deepEqual(await of("1"), { on: true, free: true, pilot: true, other: true, said: 0 });
+  assert.deepEqual(await of("os486-"), { on: true, free: false, pilot: true, other: false, said: 0 });
+  for (const bad of ["", "0", "true ", "os4", "OS486-", "os486_", "os 486"]) assert.deepEqual(await of(bad), { ...off, said: 1 }, bad);
+});

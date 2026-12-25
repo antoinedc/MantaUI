@@ -149,7 +149,7 @@ Counted from the code. "Read" = one request to OpenCode beyond the live transcri
 
 | Moment | Today (desktop) | New |
 |---|---|---|
-| Open | 45 session lookups (9 for the live session, then 8+7+…+0 as the app walks back) + 1 session listing | 0 to describe the thread. If the live part is short: 1 transcript page (up to 140 records) + 1 session lookup |
+| Open | 45 session lookups (9 for the live session, then 8+7+…+0 as the app walks back) + 1 session listing | One `thread:get` (no OpenCode read) and the current session's handoff list, which costs one session lookup per earlier part and is read twice on a cold open. If the live part is short: 1 transcript page (up to 140 records) + 1 session lookup |
 | Each refresh while working | Live part | Same |
 | Load earlier | Whole session | Whole part, one per press |
 | Jump into the oldest part | Not possible | Up to 9 parts, one after the other, only when the user asks |

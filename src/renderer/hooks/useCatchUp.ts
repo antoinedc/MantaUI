@@ -21,13 +21,16 @@ import type { CatchUpResult, CatchUpStatus } from "./useTranscriptState";
 export const CATCH_UP_PILL_DELAY_MS = 200;
 
 type Delivery = "steer" | "queue";
-type Hold = { textOverride?: string; attachmentsOverride?: Attachment[]; delivery?: Delivery };
+type Hold = { textOverride?: string; attachmentsOverride?: Attachment[]; delivery?: Delivery; keepDraft?: boolean };
 
 export type CatchUpPillProps = {
   state: CatchUpPillState;
   onCancel: () => void;
   onRetry: () => void;
 };
+
+/** An unsent message placed under the composer's text. */
+export const underDraft = (draft: string, text: string) => (draft ? `${draft}\n\n${text}` : text);
 
 export function useCatchUp(params: {
   sessionId: string;
@@ -37,13 +40,15 @@ export function useCatchUp(params: {
   resetCatchUp: () => void;
   /** The panel's RAW send (its `submit`): assigned by the host each render. */
   sendRef: React.MutableRefObject<
-    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: Delivery) => void) | null
+    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: Delivery, keepDraft?: boolean) => void) | null
   >;
   /** Whether the composer holds something submit() would send right now (text, or a path-ref attachment). */
   hasDraftRef: React.MutableRefObject<boolean>;
+  /** The composer's text setter, for a take that was to go on its own and won't be sent. */
+  setInput: React.Dispatch<React.SetStateAction<string>>;
   setSendError: (v: string | null) => void;
 }) {
-  const { sessionId, isActive, status, catchUp, resetCatchUp, sendRef, hasDraftRef, setSendError } = params;
+  const { sessionId, isActive, status, catchUp, resetCatchUp, sendRef, hasDraftRef, setInput, setSendError } = params;
 
   const statusRef = useRef(status);
   statusRef.current = status;
@@ -56,10 +61,23 @@ export function useCatchUp(params: {
   // boolean state only drives the render.
   const holdRef = useRef<Hold | null>(null);
   const [sendHeld, setSendHeld] = useState(false);
-  const dropHold = useCallback(() => {
+  const clearHold = useCallback(() => {
     holdRef.current = null;
     setSendHeld(false);
   }, []);
+  // A message of its own exists nowhere but here, so one that won't be sent (failed, cancelled, the panel moved on, or
+  // another is already waiting) goes under the composer's text for the person to decide.
+  const keepUnsent = useCallback(
+    (h: Hold | null) => {
+      if (h?.keepDraft) setInput((prev) => underDraft(prev, h.textOverride!));
+    },
+    [setInput],
+  );
+  // Give up the held message without sending it.
+  const dropHold = useCallback(() => {
+    keepUnsent(holdRef.current);
+    clearHold();
+  }, [keepUnsent, clearHold]);
 
   const [show200, setShow200] = useState(false);
   // Bumped on each successful catch-up; the release effect runs after it commits.
@@ -103,13 +121,13 @@ export function useCatchUp(params: {
     if (!caught) return;
     const h = holdRef.current;
     if (!h) return;
-    dropHold();
+    clearHold();
     const willSend = h.textOverride !== undefined ? h.textOverride.trim() !== "" : hasDraftRef.current;
-    if (willSend) sendRef.current?.(h.textOverride, h.attachmentsOverride, h.delivery);
-  }, [caught, dropHold, sendRef, hasDraftRef]);
+    if (willSend) sendRef.current?.(h.textOverride, h.attachmentsOverride, h.delivery, h.keepDraft);
+  }, [caught, clearHold, sendRef, hasDraftRef]);
 
   // Deactivation / session change: the in-flight result is stale, the hold is
-  // dropped silently (the text stays in this panel's composer), the pill goes.
+  // dropped silently (its text stays, or lands, in this panel's composer), the pill goes.
   useEffect(() => {
     if (!isActive) return;
     return () => {
@@ -123,23 +141,31 @@ export function useCatchUp(params: {
   // (exactly as received); otherwise — including `failed`, which is the "send
   // anyway" — they send normally.
   const trySend = useCallback(
-    (textOverride?: string, attachmentsOverride?: Attachment[], delivery?: Delivery) => {
+    (textOverride?: string, attachmentsOverride?: Attachment[], delivery?: Delivery, keepDraft?: boolean) => {
       if (statusRef.current === "catching") {
+        const h = { textOverride, attachmentsOverride, delivery, keepDraft };
         if (!holdRef.current) {
-          holdRef.current = { textOverride, attachmentsOverride, delivery };
+          holdRef.current = h;
           setSendHeld(true);
-        }
+        } else keepUnsent(h);
         return;
       }
-      sendRef.current?.(textOverride, attachmentsOverride, delivery);
+      sendRef.current?.(textOverride, attachmentsOverride, delivery, keepDraft);
     },
-    [sendRef],
+    [sendRef, keepUnsent],
   );
   const submit = useCallback(
     (textOverride?: string, attachmentsOverride?: Attachment[]) => trySend(textOverride, attachmentsOverride, undefined),
     [trySend],
   );
   const submitAfterTurn = useCallback(() => trySend(undefined, undefined, "queue"), [trySend]);
+
+  // A message of its own (a late voice take): no attachments, and the composer is left as it is.
+  // Words that read as a command are never run for it (/clear would take the draft with it): they wait under the text.
+  const sendAlone = useCallback(
+    (text: string) => (text.startsWith("/") ? setInput((prev) => underDraft(prev, text)) : trySend(text, [], undefined, true)),
+    [trySend, setInput],
+  );
 
   const state: CatchUpPillState | null =
     !isActive
@@ -162,5 +188,5 @@ export function useCatchUp(params: {
       }
     : null;
 
-  return { run, pill, sendHeld, cancelHold: dropHold, submit, submitAfterTurn };
+  return { run, pill, sendHeld, cancelHold: dropHold, submit, submitAfterTurn, sendAlone };
 }

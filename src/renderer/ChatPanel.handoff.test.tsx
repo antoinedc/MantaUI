@@ -12,6 +12,7 @@ import type { HandoffEventPayload, HandoffRecord, HandoffSessionInfo } from "../
 import { ChatPanel } from "./ChatPanel";
 import { readPlanSaved, writePlanSaved } from "./chatShared";
 import { writeCarry } from "./handoffCarry";
+import { resetPackageAgentsForTest } from "./packageAgents";
 import { resetHandoffStore } from "./handoffStore";
 import { useStore } from "./store";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
@@ -354,13 +355,14 @@ describe("ChatPanel — auto-handoff", () => {
       expect(refresh).toHaveBeenCalledTimes(1);
     });
 
-    it("copies Auto/model prefs and the plan toggle, and carries unsent text to the successor", async () => {
+    it("copies Auto/model prefs and the plan toggle; unsent text stays in the composer, which the switch keeps", async () => {
       writePlanSaved(SID, true);
       await open();
       await type("half-typed thought");
       await bus.emit({ ...commit, id: "hof_carry" });
       expect(readPlanSaved("ses_new")).toBe(true);
-      expect(localStorage.getItem("manta:handoff:carry:ses_new")).toContain("half-typed thought");
+      expect(localStorage.getItem("manta:handoff:carry:ses_new")).toBeNull();
+      expect(textarea().value).toBe("half-typed thought");
     });
 
     it("says so and carries nothing when the switch fails", async () => {
@@ -379,20 +381,6 @@ describe("ChatPanel — auto-handoff", () => {
     const sessions = (id: string) =>
       id === SID ? Promise.resolve([]) : Promise.resolve([assistantMsg("pm1", 182_000)].map((m) => ({ ...m, info: { ...m.info, sessionID: "ses_prev" } })));
 
-    it("shows 'Carried-over context' while a preamble is unconsumed and drops it once consumed", async () => {
-      lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: { preamble: "## Goal\nold work" } };
-      await open({ opencodeMessages: sessions });
-      const block = h!.container.querySelector('[data-testid="handoff-carried"]');
-      expect(block?.textContent).toContain("Carried-over context — sent with the next message.");
-      expect(block?.textContent).not.toContain("old work");
-      await click(block!.querySelector("button"));
-      expect(h!.container.querySelector('[data-testid="handoff-carried"]')!.textContent).toContain("old work");
-      lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: {} };
-      await bus.emit({ id: "hof_c", fromSessionId: "ses_prev", successorId: SID, state: "committed", how: "clear" });
-      await h!.flush();
-      expect(h!.container.querySelector('[data-testid="handoff-carried"]')).toBeNull();
-    });
-
     it("lists Previous sessions in the menu; opening one is read-only with a Back to current bar", async () => {
       lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: null };
       await open({
@@ -408,6 +396,36 @@ describe("ChatPanel — auto-handoff", () => {
       await click(byText("Back to current", h!.container));
       expect(h!.container.querySelector('[data-testid="handoff-previous-bar"]')).toBeNull();
       expect(h!.container.querySelector("textarea")).not.toBeNull();
+    });
+
+    it("on a box without the thread read, a continued agent chat opens its earlier part and returns", async () => {
+      resetPackageAgentsForTest();
+      lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: null };
+      const dev = { slug: "dev", name: "Dev", description: "Writes code.", isolation: "worktree", model: null, color: null, builtIn: true, role: "specialist", useWhen: null, notFor: null, notice: null };
+      await open(
+        { opencodeMessages: () => Promise.resolve([assistantMsg("m1", 1000)]), agentsList: () => Promise.resolve([dev]) },
+        { tmuxSession: "manta-agents", cwd: "/m/.manta/agents/dev/home" },
+      );
+      await h!.flush();
+      await click(byText("Open earlier part", h!.container));
+      expect(h!.container.querySelector('[data-testid="handoff-previous-bar"]')).not.toBeNull();
+      await click(byText("Back to current", h!.container));
+      expect(h!.container.querySelector('[data-testid="handoff-previous-bar"]')).toBeNull();
+      expect(h!.container.querySelector("textarea")).not.toBeNull();
+    });
+
+    it("on a box with the thread read, opening a ten-part chat asks only for this session's handoffs", async () => {
+      // ses_prev1 … ses_prev9, then this one: each link names the part before it
+      const chain = [...Array.from({ length: 9 }, (_, i) => `ses_prev${i + 1}`), SID];
+      chain.forEach((id, i) => (lists[id] = { records: [], links: i === 0 ? null : { replaces: chain[i - 1] }, continuation: null }));
+      await open({
+        opencodeMessages: sessions,
+        getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ["chat-cards-1", "handoff-thread-1"] }),
+        threadGet: () => Promise.resolve({ threadId: chain[0], liveSessionId: SID, parts: chain.map((sessionId) => ({ sessionId })), handoff: null }),
+      });
+      for (let i = 0; i < 6; i++) await h!.flush();
+      expect([...new Set((api.calls.handoffList ?? []).map((c) => (c[0] as { sessionId: string }).sessionId))]).toEqual([SID]);
+      expect(api.calls.opencodeListSessions).toBeUndefined();
     });
 
     it("names previous sessions from the box's chain lookup when the directory listing misses them", async () => {
