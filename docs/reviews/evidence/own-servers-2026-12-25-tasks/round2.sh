@@ -2,7 +2,7 @@
 # `~/.local/bin/fs-run.sh better-ui <worktree> 'bash docs/reviews/evidence/own-servers-2026-12-25-tasks/round2.sh ubuntu:24.04'`
 # (and debian:12). It CHANGES the machine: only on a throwaway one.
 image=${1:?image}
-cd /work && [ -f /root/src.tgz ] || exit 1
+cd /work && [ -f /root/run.sh ] || exit 1
 echo '127.0.0.1 gateway.mantaui.com' >> /etc/hosts # nothing here may reach the real gateway
 ip link add mbox type dummy && ip addr add 100.64.0.1/32 dev mbox && ip link set mbox up
 mkdir -p /root/img && printf 'FROM %s\nRUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv sudo git tar xz-utils util-linux procps curl ca-certificates libatomic1\nSTOPSIGNAL SIGRTMIN+3\nCMD ["/sbin/init"]\n' "$image" > /root/img/Dockerfile
