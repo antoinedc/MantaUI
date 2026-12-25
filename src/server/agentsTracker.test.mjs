@@ -1580,3 +1580,48 @@ test("a routine's job says it is one, so what it files is not taken for work on 
   assert.equal((await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }))).caller.routineId, undefined);
 }));
 
+
+// #662: a task started from Manta's own chat is recorded under Box (that chat's folder), though it works in a project's worktree
+async function boxTask(f, patch = {}) {
+  const boxDir = join(f.base, "home");
+  f.world.dirSlug.set(boxDir, "box");
+  f.world.projects.set("box", { slug: "box", canonicalId: "box", displayName: "Box", paths: [] });
+  f.world.sessions.ses_boxjob = { id: "ses_boxjob", parentID: "ses_boxlead", directory: boxDir };
+  f.world.records.push({ id: "job_box", childSessionID: "ses_boxjob", status: "running", agent: "agent-dev", rootJobId: "job_box", parentDirectory: boxDir, projectKey: "box", ...patch });
+}
+/** The project a filing from `ses_boxjob` is bound to, after the session ran these tools. */
+async function filedAfter(f, tools) {
+  const body = call(f, "file", "ses_boxjob", { title: "t", why: "w" });
+  f.world.messages.ses_boxjob.unshift({ info: { id: `msg_work${seq}`, role: "assistant" }, parts: tools.map(([tool, input]) => ({ type: "tool", tool, state: { status: "completed", input } })) });
+  const out = await f.host.caller("file", body);
+  assert.equal(out.refused, undefined, out.refused);
+  return out.caller.project;
+}
+
+test("a task recorded under Box files into the project its own worktree belongs to", () => run(async (f) => {
+  await boxTask(f, { worktree: f.folders[RONDA] });
+  assert.equal(await filedAfter(f, []), RONDA);
+}));
+
+test("a task with no worktree of its own files into the project it worked in: the folder its commands ran in or the files it changed", async () => {
+  for (const tool of [["shell", (dir) => ({ command: "npm test", workdir: dir })], ["shell", (dir) => ({ command: `cd ${dir} && git status` })], ["shell", (dir) => ({ command: `git -C "${dir}" log` })], ["edit", (dir) => ({ path: `${dir}/a.ts` })], ["read", (dir) => ({ path: `${dir}/a.ts` })]]) {
+    await run(async (f) => {
+      await boxTask(f);
+      assert.equal(await filedAfter(f, [[tool[0], tool[1](f.folders[RONDA])]]), RONDA, JSON.stringify(tool[1]("<dir>")));
+    });
+  }
+});
+
+test("what a task worked in decides over what it only read; two projects worked in, or none, leave it under Box for the tracker to ask", () => run(async (f) => {
+  await boxTask(f);
+  const other = join(f.base, "projects", "atlas");
+  await mkdir(other, { recursive: true });
+  const ATLAS = "atlas-0123456789";
+  f.world.dirSlug.set(other, ATLAS);
+  f.world.projects.set(ATLAS, { slug: ATLAS, canonicalId: "github.com/acme/atlas", displayName: "Atlas", paths: [other] });
+  assert.equal(await filedAfter(f, []), "box");
+  f.world.messages.ses_boxjob = [];
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["read", { path: `${other}/README.md` }]]), RONDA);
+  f.world.messages.ses_boxjob = [];
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["write", { path: `${other}/a.md` }]]), "box");
+}));

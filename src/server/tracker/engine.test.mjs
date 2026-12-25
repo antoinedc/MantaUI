@@ -5356,3 +5356,46 @@ test("an open item reported again as serious counts as serious", async (t) => {
   assert.match(w.asks.at(-1), /"serious":"privacy"/);
   assert.equal(w.engine.item(first.id).state, "open");
 });
+
+// #662: a project with no folder on the box (Box) can start no task, so nothing is filed there and an item already there asks for a project
+test("an item filed into a project with no folder is stored unplaced, never under that project", async (t) => {
+  const w = world(t, { hasFolder: async (p) => p !== "box-1", projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });
+  const fromBox = (await w.engine.file({ ...filer("a"), project: "box-1" }, { title: "Found in Manta's chat", why: "w" })).item;
+  assert.equal(fromBox.project, null);
+  const named = (await w.engine.file(you, { project: "box-1", title: "Named Box", why: "w" })).item;
+  assert.equal(named.project, null);
+  assert.equal((await w.engine.file(filer("a"), { title: "A real one", why: "w" })).item.project, P);
+});
+
+test("an item in a project with no folder asks which project instead of retrying, and the answer moves it there and starts it", async (t) => {
+  const folders = new Set([P, "box-1"]);
+  const w = world(t, { hasFolder: async (p) => folders.has(p), projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });
+  const id = await idOf(w, "Stuck in Box", { ...you, project: "box-1" });
+  await w.engine.label({ ...you, project: "box-1" }, { item: id, add: ["L1"], note: "n" });
+  folders.delete("box-1");
+  await w.engine.tick();
+  w.now += DAY;
+  await w.engine.tick();
+  assert.equal(w.launches.length, 0, "no task is tried where none can start");
+  assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held.reason], ["box-1", "no-project"]);
+  const wait = w.engine.fleetView().waits.find((x) => x.itemId === id);
+  assert.deepEqual([wait.reason, wait.choiceOnly, wait.next.kind], ["no-project", true, "apply"]);
+  await rejects(w.engine.answerWait({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "box-1" }), "INVALID", /no folder/);
+  assert.deepEqual(await w.engine.answerWait({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: P }), { ok: true, route: "apply" });
+  assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held], [P, null]);
+  await w.engine.tick();
+  assert.deepEqual(w.launches.map((s) => s.project), [P]);
+});
+
+test("placing or moving an item into a project with no folder is refused; moving one out answers its 'which project' question", async (t) => {
+  const folders = new Set([P, "box-1"]);
+  const w = world(t, { hasFolder: async (p) => folders.has(p), projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });
+  const id = await idOf(w, "Stuck", { ...you, project: "box-1" });
+  await w.engine.label({ ...you, project: "box-1" }, { item: id, add: ["L1"], note: "n" });
+  folders.delete("box-1");
+  await w.engine.tick();
+  const mine = await idOf(w, "Mine");
+  await rejects(w.engine.set(you, { item: mine, project: "box-1" }), "INVALID", /no folder/);
+  await w.engine.set({ ...you, project: null }, { item: id, project: P });
+  assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held], [P, null]);
+});

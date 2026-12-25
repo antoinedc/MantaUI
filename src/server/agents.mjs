@@ -49,6 +49,7 @@ import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { BOX_ID } from "./knowledge/identity.mjs";
+import { foldersUsed } from "./workedFolders.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
@@ -224,6 +225,7 @@ const FLEET_FILE = ".fleet.json";
 const LEARNED_STATE_FILE = ".learned.json"; // quote and rule hashes of the rules the user undid (outside the agents' folders: Undo restores those)
 const LEARNED_DIR = ".learned"; // `<slug>/<scope>.md`: the rules themselves, beside the change store and never in a snapshot
 const REVIEWED_MAX = 200;
+const WORKED_FOLDERS_MAX = 100; // distinct folders of one session looked at to tell which project it works in
 
 /** `2026-W48` — the ISO week (UTC) of an instant. */
 export function isoWeekKey(ms) {
@@ -3649,6 +3651,54 @@ export function createAgentsEngine({
     const name = projectNameOf(p);
     const folder = await usableFolder(p);
     return folder ? { id, name, folder } : { error: `${name} has no folder on this box` };
+  }
+
+  /**
+   * False when no task can ever start in this project: it is Box, or none of its registered folders is on disk. Plain folder checks, no git:
+   * a git that didn't answer in time says nothing about the folder. A project the registry has no record of is left as it is. Throws when
+   * the registry can't be read.
+   */
+  async function hasFolder(slug) {
+    const record = await registry?.get?.(slug);
+    if (!record) return true;
+    if (record.canonicalId === BOX_ID) return false;
+    for (const path of record.paths ?? []) {
+      const there = await fs.stat(path).then((s) => s.isDirectory(), (e) => e?.code !== "ENOENT" && e?.code !== "ENOTDIR");
+      if (there) return true;
+    }
+    return false;
+  }
+
+  /** The projects with a folder that these folders belong to. A read: nothing is registered. */
+  async function projectsAt(folders) {
+    const found = new Set();
+    for (const folder of [...new Set(folders)].slice(0, WORKED_FOLDERS_MAX)) {
+      // (a file's path is no folder: its own folder is asked then)
+      const hit = (await registry?.lookup?.(folder)) ?? (await registry?.lookup?.(dirname(folder)));
+      if (hit?.slug && (await hasFolder(hit.slug))) found.add(hit.slug);
+    }
+    return found;
+  }
+
+  /**
+   * The project a task recorded under Box really works in, or null when the facts don't name exactly one: its own worktree, else the folders
+   * its session ran commands in and changed files in, else (when none of those is a project's) the files it only looked at.
+   */
+  async function projectWorkedIn(job, sessionID) {
+    try {
+      let found = await projectsAt([job.worktree, job.executionDirectory].filter((d) => typeof d === "string" && d));
+      if (!found.size) {
+        const session = await foundSession(sessionID);
+        const { worked, seen } = foldersUsed(await oc.listMessages(sessionID, { limit: 200 }), session?.directory ?? job.parentDirectory ?? home, home);
+        found = await projectsAt(worked);
+        if (!found.size) found = await projectsAt(seen);
+      }
+      return found.size === 1 ? [...found][0] : null;
+    } catch (e) {
+      // the filing still goes through, under no project: the tracker then asks for one
+      log.warn?.(`[agents] couldn't tell which project the task of ${sessionID} works in: ${e?.message ?? e}`);
+      return null;
+    }
   }
 
   const firstBriefLine = (brief) => String(brief ?? "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, CHAT_BRIEF_LINE_MAX) ?? "";
@@ -8129,6 +8179,11 @@ export function createAgentsEngine({
     } catch (e) {
       log.warn?.(`[agents] couldn't read the autonomy settings for the tracker's questions: ${e?.message ?? e}`);
     }
+    // a project with no folder is no choice: no task could start there
+    const placeable = [];
+    if (tracked.waits.some((w) => w.reason === "no-project")) {
+      for (const [slug, name] of names) if (await hasFolder(slug).catch(() => true)) placeable.push([slug, name]); // (unreadable: offered, and the answer is checked again)
+    }
     return tracked.waits.map((w) => {
       const { agents, next, actKind, actOption, ...rest } = w;
       const out = { ...rest, act: actOf(actKind, policy, actOption), ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
@@ -8142,7 +8197,7 @@ export function createAgentsEngine({
         out.optionValues = [...(agents ?? []), "manta"];
       }
       if (w.reason === "no-project") {
-        const projects = [...names].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
+        const projects = [...placeable].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
         out.options = projects.map((p) => p.name);
         out.optionValues = projects.map((p) => p.slug);
       }
@@ -9816,7 +9871,9 @@ export function createAgentsEngine({
     }
     if (job) {
       // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
-      const project = await storedProjectId(job);
+      let project = await storedProjectId(job);
+      // a task started from Manta's own chat is recorded under Box, where no task can start: what it files belongs to the project it works in
+      if (op === "file" && !b.project && (!project || !(await hasFolder(project)))) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
       return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
@@ -10518,7 +10575,7 @@ export function createAgentsEngine({
   async function trackerModelOf(slug) {
     return (await find(slug))?.meta?.model ?? null;
   }
-  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, hasFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,
