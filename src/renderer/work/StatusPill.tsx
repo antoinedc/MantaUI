@@ -6,6 +6,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { StatusBlock } from "../../shared/workTypes";
 import { pillOf, ruleRows, type PillTone } from "./projectView";
+import { useRecoveryOn } from "./workModes";
 
 export function Pill({ tone, label }: { tone: PillTone; label: string }) {
   return (
@@ -25,7 +26,7 @@ export function StatusPill({ status, name }: { status: StatusBlock; name: string
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const { tone, label } = pillOf(status);
-  const rows = ruleRows(status);
+  const rows = ruleRows(status, useRecoveryOn());
 
   useEffect(() => {
     if (native || !open) return;

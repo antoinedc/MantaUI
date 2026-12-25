@@ -3,7 +3,7 @@
 import type { ItemHistoryRow, ItemPill, WorkItem } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
 import type { PillTone } from "./projectView";
-import { failureReason } from "../../shared/workWords.mjs";
+import { failureReason, recoveryText } from "../../shared/workWords.mjs";
 import { elapsedText, modelText, timeText } from "./projectView";
 
 export const PILL: Record<ItemPill, { tone: PillTone; label: string }> = {
@@ -13,6 +13,12 @@ export const PILL: Record<ItemPill, { tone: PillTone; label: string }> = {
   waiting: { tone: "wait", label: "Waiting" },
   "needs-you": { tone: "you", label: "Needs you" },
 };
+
+/** The panel's pill: a task being recovered says so; one whose failure is asked about needs you. */
+export function pillFor(item: Pick<WorkItem, "header" | "recovery">): { tone: PillTone; label: string } {
+  if (!item.recovery) return PILL[item.header.pill];
+  return item.recovery.state === "asking" ? PILL["needs-you"] : { tone: "you", label: "Recovering" };
+}
 
 /** "#212 Google's earlier closing time wins". */
 export const taskHeading = (number: number | null | undefined, title: string): string => (number != null ? `#${number} ${title}` : title);
@@ -39,7 +45,8 @@ export type Facts = Array<{ label: string; value: string; note?: string }>;
 export function factsOf(item: WorkItem, now: number, catalogue: Map<string, string>): Facts {
   const out: Facts = [];
   const pill = item.header.pill;
-  if (pill === "done" && item.result) {
+  if (item.recovery) out.push({ label: "Now", value: recoveryText(item.recovery, (ms) => timeText(ms, now)) });
+  else if (pill === "done" && item.result) {
     const r = item.result;
     // a failure with no report of its own says why in one plain sentence; a report is the agent's own words and stays as it is
     const text = r.status === "failed" && r.endReason ? failureReason(r.endReason, { durationMs: r.durationMs ?? null }) : r.text;
@@ -78,7 +85,7 @@ const who = (h: ItemHistoryRow, catalogue: Map<string, string>): { agent: string
 const END: Record<NonNullable<ItemHistoryRow["status"]>, { logo: LogoState; word: string }> = { done: { logo: "ok", word: "Finished" }, failed: { logo: "bad", word: "Didn’t finish" }, stopped: { logo: "queued", word: "Stopped" } };
 
 /** The timeline, oldest first (the way it reads into "now"): one line per thing that happened. The newest run that has begun and not ended is the one still going. */
-export function historyViews(item: Pick<WorkItem, "history" | "header">, now: number, catalogue: Map<string, string>): HistoryView[] {
+export function historyViews(item: Pick<WorkItem, "history" | "header">, now: number, catalogue: Map<string, string>, recovery = false): HistoryView[] {
   const running = item.header.pill === "running";
   const liveStart = running ? item.history.find((h) => h.kind === "run-started") : undefined;
   return [...item.history]
@@ -93,7 +100,7 @@ export function historyViews(item: Pick<WorkItem, "history" | "header">, now: nu
           text = h.text ?? "Started";
           break;
         case "run-ended":
-          logo = END[h.status ?? "done"].logo;
+          logo = recovery && h.status === "failed" ? "queued" : END[h.status ?? "done"].logo;
           text = (h.status === "failed" ? failureReason(h.text, { durationMs: h.durationMs ?? null }) : h.text) ?? END[h.status ?? "done"].word;
           break;
         case "created":

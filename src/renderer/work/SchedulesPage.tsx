@@ -15,6 +15,7 @@ import { ReadState } from "./ReadState";
 import { StatusLogo } from "./StatusLogo";
 import { LAST_RUN_CHIPS, NEW_SCHEDULE_PROMPT, effectiveFilter, filterRows, groupByProject, projectChips, scheduleRows, splitUnread, type LastRunFilter, type ScheduleFilter, type ScheduleRow } from "./schedulesView";
 import { openMantaWith, useLeadSlug } from "./updateAgent";
+import { useRecoveryOn } from "./workModes";
 
 export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menuOpen = false }: {
   summary: RoutinesSummary | null;
@@ -45,7 +46,9 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
     }
   };
 
-  const rows = summary ? scheduleRows(summary, nowMs()) : [];
+  const recovery = useRecoveryOn();
+  const rows = summary ? scheduleRows(summary, nowMs(), undefined, recovery) : [];
+  const chips = recovery ? LAST_RUN_CHIPS.filter((c) => c.value !== "fail") : LAST_RUN_CHIPS;
   const on = effectiveFilter(rows, filter);
   const shown = filterRows(rows, on);
   const { unread, rest } = splitUnread(shown);
@@ -98,7 +101,7 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
                   />
                   <FilterRow
                     label="Last run"
-                    chips={[{ value: "*", label: "All", on: on.last == null }, ...LAST_RUN_CHIPS.map((c) => ({ value: c.value, label: c.label, on: on.last === c.value }))]}
+                    chips={[{ value: "*", label: "All", on: on.last == null }, ...chips.map((c) => ({ value: c.value, label: c.label, on: on.last === c.value }))]}
                     onPick={(v) => setFilter({ ...on, last: v === "*" ? null : (v as LastRunFilter) })}
                   />
                 </div>
@@ -141,7 +144,7 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
 function RoutineRow({ row: r, onOpen, withProject = false }: { row: ScheduleRow; onOpen: (id: string) => void; withProject?: boolean }) {
   return (
     <button type="button" className="wm-srow2" data-testid="wm-schedule-row" data-id={r.id} data-kind={r.kind} onClick={() => onOpen(r.id)}>
-      <StatusLogo state={r.logo} still />
+      <StatusLogo state={r.logo} still label={r.outcome === "Recovering" ? "Recovering" : undefined} />
       <span className="wm-sr-main">
         <b>{r.name}</b>
         <small>{withProject ? `${r.project} · ${r.when}` : r.when}</small>

@@ -8,6 +8,7 @@ import { nowMs } from "../clock";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { Button } from "../Button";
 import { useBoxCapability } from "../hooks/useBoxCapabilities";
+import { openAccountsSettings } from "../accountsData";
 import { DecisionCard, DoneRow, FormCard, type Answer } from "./DecisionCard";
 import { contextRefOf, openDecisionContext } from "./decisionContextStore";
 import { answeredRow, dismissedRow, needCards, settledRow, stripRecommended, type Decision, type OtherNeed, type Settled } from "./needsCards";
@@ -50,7 +51,12 @@ export function NeedsSection({ needs, projectName, leadName, onOpenNeed }: {
 
   const { decisions, others } = useMemo(() => needCards(needs.data, nowMs(), leadName), [needs.data, leadName]);
 
-  const answer = useCallback(async (d: Decision, a: Answer): Promise<Settled> => {
+  const answer = useCallback(async (d: Decision, a: Answer): Promise<Settled | null> => {
+    if (d.source.kind === "wait" && d.source.wait.failure && "option" in a && a.option.value === "sign-in") {
+      const who = d.title.startsWith("Claude ") ? "claude" : d.title.startsWith("OpenAI ") ? "codex" : undefined;
+      openAccountsSettings(who);
+      return null;
+    }
     if ("answers" in a) {
       if (d.source.kind !== "question") throw new Error("This question has one answer");
       await window.api.agentsQuestionAnswer({ id: d.source.question.id, answers: a.answers });

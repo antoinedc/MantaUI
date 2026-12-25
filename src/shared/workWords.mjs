@@ -79,16 +79,17 @@ const NAMES_LABEL = Object.freeze({ shipped: "Shipped", checks: "Checks ran", de
  * look) is no row.
  * @param {Earlier | null | undefined} earlier
  * @param {(ms: number) => string} [fmt] how the time of day is written (the client's locale)
+ * @param {{ recovery?: boolean }} [opts] `recovery`: the box recovers failures, so nothing is counted or named as not finished
  * @returns {{ line1: string, line2: string | null } | null}
  */
-export function earlierLines(earlier, fmt = (ms) => defaultClockFormat(ms)) {
+export function earlierLines(earlier, fmt = (ms) => defaultClockFormat(ms), { recovery = false } = {}) {
   if (!earlier) return null;
   const c = earlier.counts ?? {};
   const parts = [`Since ${fmt(earlier.since)}`];
   if (c.shipped > 0) parts.push(`${c.shipped} shipped`);
   if (c.checks > 0) parts.push(`${c.checks} ${c.checks === 1 ? "check" : "checks"} ran`);
   if (c.decisions > 0) parts.push(`${c.decisions} ${c.decisions === 1 ? "decision" : "decisions"}`);
-  if (c.failed > 0) {
+  if (c.failed > 0 && !recovery) {
     const passed = c.failedThenPassed > 0 ? (c.failedThenPassed >= c.failed ? ", then passed" : `, ${c.failedThenPassed} then passed`) : "";
     // a failure a later run picked up but that hasn't ended well yet (going, queued or waiting to launch): not a standing failure, and not "passed" either
     const again = c.failedRetried > 0 ? (c.failedRetried >= c.failed ? ", started again" : `, ${c.failedRetried} started again`) : "";
@@ -96,7 +97,7 @@ export function earlierLines(earlier, fmt = (ms) => defaultClockFormat(ms)) {
   }
   if (parts.length === 1 && earlier.total > 0) parts.push(`${earlier.total} ${earlier.total === 1 ? "event" : "events"}`);
   const n = earlier.names;
-  const line2 = n && n.items.length > 0
+  const line2 = n && n.items.length > 0 && !(recovery && n.kind === "failed")
     ? `${NAMES_LABEL[n.kind] ?? "Items"} ${n.items.map((i) => `${i.number != null ? `#${i.number} ` : ""}${i.title}`).join(", ")}${n.more > 0 ? `, and ${n.more} more` : ""}`
     : null;
   return { line1: parts.join(" · "), line2 };
@@ -116,6 +117,9 @@ export function modelLabel(key, catalogue = null) {
   if (typeof named === "string" && named) return named;
   return key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
 }
+
+/** The words after "Recovering · " (the box writes them); a retry's time is added here, in the person's own zone. */
+export const recoveryText = (recovery, fmt = (ms) => defaultClockFormat(ms)) => (recovery.step === "retry-at" && recovery.at != null ? `${recovery.text} ${fmt(recovery.at)}` : recovery.text);
 
 /** The one way failed tasks and decisions waiting are worded, on Home's list and on a project's card: one phrase per fact. */
 export const failedText = (n) => `${tasks(n)} failed`;

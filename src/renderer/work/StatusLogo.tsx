@@ -16,6 +16,6 @@ export const LOGO_WORDS: Record<LogoState, string> = {
 };
 
 /** `still`: the state is the same and so is its name, but the mark doesn't breathe (the Home cards: "Home cards don't animate at all", round 5 §1). */
-export function StatusLogo({ state, still = false }: { state: LogoState; still?: boolean }) {
-  return <span role="img" aria-label={LOGO_WORDS[state]} data-state={state} data-still={still || undefined} className="wm-logo" />;
+export function StatusLogo({ state, still = false, label = LOGO_WORDS[state] }: { state: LogoState; still?: boolean; label?: string }) {
+  return <span role="img" aria-label={label} data-state={state} data-still={still || undefined} className="wm-logo" />;
 }
