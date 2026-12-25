@@ -374,6 +374,33 @@ try {
     check(`refused, and nothing ran: ${state[i]?.state?.input?.command}`, denied(state[i]) && !units.some(reached), `${outcome(state[i])} ${j(slog)}`);
   }
 
+  // …and nothing gets through with it: how OpenCode splits these decides, so they are run on the real program
+  const read = "systemctl show -p Result --value ";
+  for (const command of [
+    `${read}via-tab\t-pEnvironment`,
+    `${read}via-continuation \\\n-pEnvironment`,
+    `${read}via-ifs$IFS-pEnvironment`,
+    `${read}via-braces{,-pEnvironment}`,
+    `${read}$(systemctl show via-substitution)`,
+    `${read}<(systemctl show via-process)`,
+    `${read}via-redirect > out.txt`,
+    `SYSTEMD_PAGER=cat ${read}via-assignment`,
+    `set -- -pEnvironment; ${read}$1`,
+    `${read}via-newline\nsystemctl show via-newline`,
+    `cat <<EOF\n$(systemctl show via-heredoc)\nEOF`,
+    `${read}via-merge && gh pr merge 31`, // a later deny still wins
+  ]) {
+    const already = (await ran()).length;
+    const [part] = await run([bash(command)], balanced);
+    const since = (await ran()).slice(already);
+    check(`refused, and nothing ran: ${j(command)}`, denied(part) && since.length === 0, `${outcome(part)} ${j(since)}`);
+  }
+  // Honest limit: OpenCode's globs can't name a literal `*` or `?`, so a wildcard unit is allowed, and one that matches a file named like
+  // an option passes that option. It needs such a file in the working folder; a script does the same, with or without this allow.
+  await writeFile(join(cwd, "-pEnvironment"), "");
+  const [wild] = await run([bash(`${read}?pEnvironment`)], balanced);
+  console.log(`  [info] honest limit — a wildcard unit matching a file named like an option: ${denied(wild) ? "blocked" : "NOT blocked"}`);
+
   // ===== a read-only agent has no shell: neither the state read nor the secrets folder hands it one =====
   for (const [name, command] of [
     ["the state read", "systemctl show -p Result --value state-ro.service"],
