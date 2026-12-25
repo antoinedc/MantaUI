@@ -33,6 +33,7 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
+import { CARD_DISMISSED_REF } from "./chatCommandRules.mjs";
 import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, placeholderAnswer, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
@@ -345,12 +346,13 @@ export function createTaskQuestions({
    * A message into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. `origin`: "user" for the
    * user's own answer or dismissal; "settled" for what Manta says in the user's place (never the user's words: a lead turn answering it has the lead's rights).
    */
-  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user" } = {}) {
+  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user", dismissed = false } = {}) {
     if (!sessions) return { failed: true, error: "Answers to chats aren't available on this box yet" };
     try {
       const busy = await sessions.isBusy(sessionID);
       if (!busy && steerOnly) return { failed: false, delivery: "none" };
-      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(busy ? { delivery: "steer" } : {}) });
+      // a dismissed card is the user's doing but no answer: it opens no turn for an "Ask" action (chatCommandRules.mjs)
+      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(dismissed ? { sourceRef: CARD_DISMISSED_REF } : {}), ...(busy ? { delivery: "steer" } : {}) });
       return { failed: false, delivery: busy ? "steer" : "send" };
     } catch (e) {
       return { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
@@ -379,13 +381,13 @@ export function createTaskQuestions({
       } catch (e) {
         return { failed: true, error: `Couldn't send your answer: couldn't check whether the subagent is still running (${errorText(e)})` };
       }
-      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
+      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin, dismissed });
       // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
       // (a dismissed question keeps no text: nothing would send it later)
       if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" && !dismissed });
-      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin });
+      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin, dismissed });
     }
-    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
+    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin, dismissed });
   }
   async function sendToTaskSteerOnly(rootJobId, text, messageID) {
     const res = await delegate.deliverToTask(rootJobId, text, { messageID, steerOnly: true });
@@ -1296,6 +1298,12 @@ export function createTaskQuestions({
 
   /** Is anything of this task still unresolved — waiting, being delivered, or answered but not yet sent? (open proposals never release meanwhile) */
   const hasOpen = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && isLive(q));
+
+  /** What each unresolved card is about, for the tracker's closing pass: its task's item and jobs, or the items a chat's card names. Throws when the cards can't be read. */
+  async function openCardRefs() {
+    const list = await mutate((all) => ({ write: false, result: [...all] }));
+    return list.filter(isLive).map((q) => ({ itemId: q.item?.id ?? null, jobId: q.jobId || null, rootJobId: q.rootJobId || null, project: q.project ?? null, numbers: q.rootJobId ? [] : named(q) }));
+  }
   /** How many questions of this task are waiting for the user (a card each: the same ones `listOpen` lists, so an answer being sent is not counted). */
   const openCountFor = (rootJobId) => primeSync().filter((q) => q.rootJobId === rootJobId && q.state === "open" && !q.delivering).length;
 
@@ -1599,6 +1607,7 @@ export function createTaskQuestions({
     openFor,
     openCountFor,
     hasOpen,
+    openCardRefs,
     hasWithdrawn,
     takeDown,
     putBack,

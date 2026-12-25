@@ -44,8 +44,6 @@ vi.mock("./ChatPanel", async () => {
           onClear={() => {}}
           onDelete={() => {}}
           breadcrumb={{ project: "manta-agents", window: p.winName }}
-          mode="chat"
-          onModeChange={() => {}}
         />
         <textarea data-testid={`draft-${p.sessionId}`} defaultValue="" />
       </div>
@@ -210,7 +208,7 @@ describe("one top bar", () => {
       await h!.flush();
       const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
       expect(menu).not.toBeNull();
-      expect([...menu.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent?.replace("✓", "").trim())).toEqual(["Chat", "Terminal", "Fork session", "Compact context", "Clear session", "Delete session"]);
+      expect([...menu.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent?.replace("✓", "").trim())).toEqual(["Fork session", "Compact context", "Clear session", "Delete session"]);
       expect(q(".manta-session-menu-trigger")!.getAttribute("aria-expanded")).toBe("true");
     });
 

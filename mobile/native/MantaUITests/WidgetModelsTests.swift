@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import MantaUI
 
@@ -106,8 +107,11 @@ final class WidgetMetricsTests: XCTestCase {
         XCTAssertEqual(WidgetMetrics.height(ref: ref(ratio: 2), availableWidth: 800, maxWidth: 520), 260)
     }
 
-    func testDeclaredWidthFallsBackToSquare() {
-        XCTAssertEqual(WidgetMetrics.height(ref: ref(width: 300), availableWidth: 320, maxWidth: 520), 300)
+    /// A width alone says nothing about height: the box is 16:9 of the card,
+    /// as on the desktop — never as tall as the declared width.
+    func testWidthWithoutHeightReservesSixteenByNineOfTheCard() {
+        XCTAssertEqual(WidgetMetrics.height(ref: ref(width: 1100), availableWidth: 320, maxWidth: 520), 180)
+        XCTAssertEqual(WidgetMetrics.height(ref: ref(width: 1100), availableWidth: 800, maxWidth: 520), 292.5)
     }
 
     func testNoDimensionsFallsBackToDefault() {
@@ -116,6 +120,128 @@ final class WidgetMetricsTests: XCTestCase {
 
     func testNegativeAvailableWidthClamps() {
         XCTAssertEqual(WidgetMetrics.height(ref: ref(ratio: 2), availableWidth: -10, maxWidth: 520), 0)
+    }
+
+    // MARK: - The height the page reports (#562)
+
+    private func box(_ r: WidgetRef, reported: CGFloat?, width: CGFloat = 361) -> CGFloat {
+        WidgetMetrics.height(ref: r, reported: reported, availableWidth: width, maxWidth: 520)
+    }
+
+    func testReportedHeightBeatsEveryDeclaredSize() {
+        XCTAssertEqual(box(ref(height: 280, width: 1000, ratio: 2), reported: 196), 196)
+    }
+
+    func testHeightIsCappedAt600() {
+        XCTAssertEqual(box(ref(), reported: 1004), 600)
+        XCTAssertEqual(box(ref(height: 900), reported: nil), 600)
+        XCTAssertEqual(box(ref(ratio: 0.5), reported: nil), 600)
+    }
+
+    func testOnlyABoxTallerThanTheCapIsClipped() {
+        XCTAssertTrue(WidgetMetrics.isClipped(ref: ref(), reported: 1004, availableWidth: 361, maxWidth: 520))
+        XCTAssertFalse(WidgetMetrics.isClipped(ref: ref(), reported: 600, availableWidth: 361, maxWidth: 520))
+        XCTAssertFalse(WidgetMetrics.isClipped(ref: ref(height: 900), reported: 190, availableWidth: 361, maxWidth: 520))
+    }
+}
+
+final class WidgetHeightReportTests: XCTestCase {
+
+    private func parse(_ body: Any, mainFrame: Bool = true) -> CGFloat? {
+        WidgetHeightReport.height(body: body, isMainFrame: mainFrame)
+    }
+
+    func testAcceptsAHeightAndClampsIt() {
+        XCTAssertEqual(parse(["height": 296.0]), 296)
+        XCTAssertEqual(parse(["height": 4.0]), 32)
+        XCTAssertEqual(parse(["height": 90000.0]), 6000)
+    }
+
+    func testRefusesMalformedMessages() {
+        XCTAssertNil(parse(["height": Double.nan]))
+        XCTAssertNil(parse(["height": Double.infinity]))
+        XCTAssertNil(parse(["height": -1.0]))
+        XCTAssertNil(parse(["height": "300"]))
+        XCTAssertNil(parse(["height": 300.0, "open": "x"] as [String: Any]))
+        XCTAssertNil(parse(300.0))
+    }
+
+    func testRefusesAMessageFromAFrameThatIsNotTheWrapper() {
+        XCTAssertNil(parse(["height": 296.0], mainFrame: false))
+    }
+}
+
+final class WidgetHeightBookTests: XCTestCase {
+
+    func testFirstHeightAppliesAtOnce() {
+        var book = WidgetHeightBook()
+        XCTAssertNil(book.offer(id: "a", height: 300, now: 10))
+        XCTAssertEqual(book.applied["a"], 300)
+    }
+
+    func testChangeUnderTwoPointsIsIgnored() {
+        var book = WidgetHeightBook()
+        _ = book.offer(id: "a", height: 300, now: 10)
+        XCTAssertNil(book.offer(id: "a", height: 301, now: 20))
+        XCTAssertEqual(book.applied["a"], 300)
+        _ = book.offer(id: "a", height: 302, now: 30)
+        XCTAssertEqual(book.applied["a"], 302)
+    }
+
+    func testAtMostOneChangePer100msAndTheLastValueWins() {
+        var book = WidgetHeightBook()
+        _ = book.offer(id: "a", height: 300, now: 10)
+        let wait = book.offer(id: "a", height: 400, now: 10.04)
+        XCTAssertEqual(wait ?? 0, 0.06, accuracy: 0.001)
+        // A flush is already due: no second one, the newer value replaces the older.
+        XCTAssertNil(book.offer(id: "a", height: 500, now: 10.05))
+        XCTAssertEqual(book.applied["a"], 300)
+        book.flush(id: "a", now: 10.1)
+        XCTAssertEqual(book.applied["a"], 500)
+        // The flush counts as a change: the next one waits again.
+        XCTAssertNotNil(book.offer(id: "a", height: 700, now: 10.11))
+    }
+
+    func testAPendingValueThatReturnsToTheAppliedOneChangesNothing() {
+        var book = WidgetHeightBook()
+        _ = book.offer(id: "a", height: 300, now: 10)
+        _ = book.offer(id: "a", height: 400, now: 10.01)
+        _ = book.offer(id: "a", height: 300, now: 10.02)
+        book.flush(id: "a", now: 10.1)
+        XCTAssertEqual(book.applied["a"], 300)
+    }
+
+    func testEachSnippetKeepsItsOwnHeight() {
+        var book = WidgetHeightBook()
+        _ = book.offer(id: "a", height: 300, now: 10)
+        XCTAssertNil(book.offer(id: "b", height: 500, now: 10.01))
+        XCTAssertEqual(book.applied, ["a": 300, "b": 500])
+    }
+}
+
+final class WidgetRouteTests: XCTestCase {
+
+    private func url(_ s: String) -> URL { URL(string: s)! }
+
+    func testRoutesTheWrapperAndTheDocument() {
+        XCTAssertEqual(WidgetRoute(url: url("manta-widget://abc/card")), .card(id: "abc"))
+        XCTAssertEqual(WidgetRoute(url: url("manta-widget://abc/")), .document(id: "abc"))
+        XCTAssertNil(WidgetRoute(url: url("manta-widget://abc/other")))
+        XCTAssertNil(WidgetRoute(url: url("https://abc/card")))
+    }
+
+    func testTheWrapperIsTheOnlyMainFramePageAndTheSnippetTheOnlyChild() {
+        func allows(_ s: String, main: Bool) -> Bool {
+            WidgetRoute.allows(url(s), widgetID: "abc", isMainFrame: main)
+        }
+        XCTAssertTrue(allows("manta-widget://abc/card", main: true))
+        XCTAssertTrue(allows("manta-widget://abc/", main: false))
+        XCTAssertFalse(allows("manta-widget://abc/", main: true))
+        XCTAssertFalse(allows("manta-widget://abc/card", main: false))
+        XCTAssertFalse(allows("manta-widget://other/card", main: true))
+        XCTAssertFalse(allows("manta-widget://other/", main: false))
+        XCTAssertFalse(allows("https://example.com/", main: false))
+        XCTAssertFalse(allows("manta-widget://abc/?q=1", main: false))
     }
 }
 
@@ -185,5 +311,57 @@ final class WidgetMapperMergeTests: XCTestCase {
         XCTAssertEqual(map["m1"]?.count, 2)
         XCTAssertEqual(map["m2"]?.count, 1)
         XCTAssertEqual(map["absent"], nil)
+    }
+}
+
+// MARK: - The height kept by snippet id
+
+@MainActor
+final class WidgetLiveStoreHeightTests: XCTestCase {
+
+    private func show(_ id: String, _ store: WidgetLiveStore) {
+        store.handleShow(WidgetPayload(action: "show", id: id, url: nil, title: nil, width: nil,
+                                       height: nil, aspectRatio: nil, sessionId: "s", messageId: "m"))
+    }
+
+    func testHeightSurvivesGoingDormantAndLiveAgain() {
+        let store = WidgetLiveStore()
+        show("a", store)
+        store.reportHeight("a", 296)
+        store.handleMemoryWarning()
+        XCTAssertFalse(store.isLive("a"))
+        XCTAssertEqual(store.height(for: "a"), 296)
+        store.activate("a")
+        XCTAssertEqual(store.height(for: "a"), 296)
+    }
+
+    /// The transcript hears about a resize once, and only when a card moves.
+    func testAnnouncesOnlyAHeightThatChanged() {
+        let store = WidgetLiveStore()
+        show("a", store)
+        var changes = 0
+        let subscription = store.heightChanges.sink { changes += 1 }
+        store.reportHeight("a", 296)
+        store.reportHeight("a", 296)
+        XCTAssertEqual(changes, 1)
+        subscription.cancel()
+    }
+}
+
+// MARK: - Staying at the bottom when a card resizes
+
+final class WidgetBottomPinTests: XCTestCase {
+
+    func testAReaderAtTheBottomStaysThere() {
+        XCTAssertTrue(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: false, phase: .none))
+    }
+
+    func testAReaderWhoScrolledUpDoesNotJump() {
+        XCTAssertFalse(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: true, phase: .none))
+    }
+
+    func testAFocusedMessageStaysPut() {
+        XCTAssertFalse(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: false, phase: .locating(id: "m", token: 1)))
+        XCTAssertFalse(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: false, phase: .presented(id: "m", token: 1)))
     }
 }

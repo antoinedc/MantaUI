@@ -144,8 +144,6 @@ describe("Pill migration — ContextPill call site (BET-534 two-adopter rule)", 
         onClear={() => {}}
         onDelete={() => {}}
         breadcrumb={null}
-        mode="chat"
-        onModeChange={() => {}}
       />,
     );
   }

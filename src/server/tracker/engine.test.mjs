@@ -465,8 +465,8 @@ test("a session can't close or clear an item it didn't file: another agent's ite
   await rejects(w.engine.set(filer("routine-1"), { item: filedByRoutine, state: "done" }), "NOT_ALLOWED");
   await rejects(w.engine.set(routine("run-3", "author"), { item, state: "done" }), "NOT_ALLOWED");
   assert.deepEqual([w.engine.item(filedByRoutine).state, w.engine.item(filedByRoutine).held?.text], ["open", "which one?"]);
-  // another project's caller finds nothing
-  await rejects(w.engine.set({ ...filer("author"), project: "elsewhere" }, { item, state: "done" }), "NOT_FOUND");
+  // another project's caller finds nothing (another task of the same agent: the one that filed it still reaches it)
+  await rejects(w.engine.set({ ...filer("author"), project: "elsewhere", capKey: "another-run" }, { item, state: "done" }), "NOT_FOUND");
   assert.deepEqual([w.engine.item(item).state, w.engine.item(userItem).state, w.engine.item(item).held?.text], ["open", "open", "which one?"]);
 });
 
@@ -5365,6 +5365,32 @@ test("an item filed into a project with no folder is stored unplaced, never unde
   const named = (await w.engine.file(you, { project: "box-1", title: "Named Box", why: "w" })).item;
   assert.equal(named.project, null);
   assert.equal((await w.engine.file(filer("a"), { title: "A real one", why: "w" })).item.project, P);
+});
+
+test("a task closes what it filed in the project it works in, or unplaced, though it runs in another; another task can't", async (t) => {
+  const w = world(t, { hasFolder: async (p) => p !== "box-1" });
+  const task = (project, capKey = "job_1") => ({ ...filer("a"), project, jobId: capKey, capKey });
+  for (const project of [P, "box-1"]) {
+    const { id } = (await w.engine.file(task(project), { title: `Found in ${project}`, why: "w" })).item;
+    await rejects(w.engine.set(task("box-1", "job_2"), { item: id, state: "done" }), "NOT_FOUND");
+    await w.engine.set(task("box-1"), { item: id, state: "done" });
+    assert.equal(w.engine.item(id).state, "done");
+  }
+});
+
+test("the same thing filed again with no project, after the first was placed, is that item seen again: nothing new to ask", async (t) => {
+  const w = world(t);
+  const nowhere = (id) => ({ ...filer("a"), project: null, jobId: id, capKey: id });
+  const first = (await w.engine.file(nowhere("job_1"), { title: "Backup fails", why: "w" })).item;
+  await w.engine.set({ ...you, project: null }, { item: first.id, project: P });
+  const again = await w.engine.file(nowhere("job_2"), { title: "Backup fails", why: "w" });
+  assert.deepEqual([again.deduped, again.item.id], [true, first.id]);
+  // (another agent's filing with the same key is its own item)
+  const keyed = (await w.engine.file(nowhere("job_4"), { title: "Keyed", why: "w", dedupeKey: "k" })).item;
+  await w.engine.set({ ...you, project: null }, { item: keyed.id, project: P });
+  assert.equal((await w.engine.file({ ...nowhere("job_5"), filerId: "b" }, { title: "Other", why: "w", dedupeKey: "k" })).deduped, false);
+  await w.engine.set(you, { item: first.id, state: "done" });
+  assert.equal((await w.engine.file(nowhere("job_3"), { title: "Backup fails", why: "w" })).deduped, false);
 });
 
 test("an item in a project with no folder asks which project instead of retrying, and the answer moves it there and starts it", async (t) => {

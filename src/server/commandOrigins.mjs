@@ -55,7 +55,7 @@ export function createOriginStore({ load = () => ({}), save = () => {}, now = ()
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       for (const [id, v] of Object.entries(raw)) {
         if (v && typeof v.name === "string" && typeof v.at === "number") {
-          map.set(id, { name: v.name, arguments: typeof v.arguments === "string" ? v.arguments : "", sessionId: String(v.sessionId ?? ""), at: v.at });
+          map.set(id, { name: v.name, arguments: typeof v.arguments === "string" ? v.arguments : "", sessionId: String(v.sessionId ?? ""), at: v.at, ...(v.userTyped === true ? { userTyped: true } : {}) });
         }
       }
     }
@@ -88,8 +88,8 @@ export function createOriginStore({ load = () => ({}), save = () => {}, now = ()
   }
 
   return {
-    record(messageID, { name, arguments: args, sessionId }) {
-      map.set(messageID, { name, arguments: args ?? "", sessionId, at: now() });
+    record(messageID, { name, arguments: args, sessionId, userTyped }) {
+      map.set(messageID, { name, arguments: args ?? "", sessionId, at: now(), ...(userTyped ? { userTyped: true } : {}) });
       prune();
       persist();
     },
@@ -97,6 +97,11 @@ export function createOriginStore({ load = () => ({}), save = () => {}, now = ()
     get(messageID) {
       const v = map.get(messageID);
       return v ? { name: v.name, arguments: v.arguments } : null;
+    },
+    /** Was this message of this session made by a command the user typed? */
+    isUserTyped(messageID, sessionId) {
+      const v = map.get(messageID);
+      return v?.userTyped === true && v.sessionId === sessionId;
     },
     size: () => map.size,
   };
@@ -203,7 +208,7 @@ export function createCommandCorrelator({
     }
     if (found.length === 1) {
       const messageID = found[0];
-      origins.record(messageID, { name: win.name, arguments: win.arguments, sessionId: sid });
+      origins.record(messageID, { name: win.name, arguments: win.arguments, sessionId: sid, userTyped: win.userTyped });
       try {
         onTag({ sessionId: sid, messageID, name: win.name, arguments: win.arguments });
       } catch (e) {
@@ -241,12 +246,13 @@ export function createCommandCorrelator({
      * `finish({ok, status})` is called when the POST returns or fails; the
      * window then closes `closeMs` later.
      */
-    openWindow(sid, { name, arguments: args = "" }) {
+    openWindow(sid, { name, arguments: args = "", userTyped = false }) {
       const s = sess(sid);
       expire(s, sid);
       const win = {
         name,
         arguments: args,
+        userTyped: userTyped === true,
         unexplained: new Set(),
         eligible: !s.ineligible && s.ours.size === 0,
         overlapped: s.windows.size > 0,
@@ -291,6 +297,16 @@ export function createCommandCorrelator({
       sessions.delete(sid);
     },
     originOf: (messageID) => origins.get(messageID),
+    /**
+     * Is this the message of a command the user typed? Also answers while its window is still open (the reply starts before it closes),
+     * on the same conditions the window will be tagged on.
+     */
+    isUserCommand(sid, messageID) {
+      if (origins.isUserTyped(messageID, sid)) return true;
+      return [...(sessions.get(sid)?.windows ?? [])].some(
+        (w) => w.userTyped && w.eligible && !w.overlapped && !w.disconnected && (w.timer == null || w.ok) && w.unexplained.size === 1 && w.unexplained.has(messageID),
+      );
+    },
     /** Test seam. */
     _session: (sid) => sessions.get(sid),
   };
