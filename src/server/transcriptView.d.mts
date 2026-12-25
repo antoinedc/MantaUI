@@ -6,9 +6,9 @@ export function computeTurns(
 export function truncationOf(message: unknown): { kind: "output-cap" | "context-wall" | "tool-cutoff"; label: string; hint: string } | null;
 export function annotateView<T>(
   messages: T[],
-  opts?: { running?: boolean; ledger?: unknown; single?: boolean; runContext?: unknown[] | null; runContextOpen?: boolean; handoffMessage?: { id?: string; byHeadings?: boolean } | null; reachedStart?: boolean },
+  opts?: { running?: boolean; ledger?: unknown; single?: boolean; runContext?: unknown[] | null; runContextOpen?: boolean; handoffMessage?: { id: string } | null },
 ): T[];
-export function annotateSingle<T>(message: T, opts?: { ledger?: unknown; handoffMessage?: { id?: string; byHeadings?: boolean } | null }): T;
+export function annotateSingle<T>(message: T, opts?: { ledger?: unknown; handoffMessage?: { id: string } | null }): T;
 export function beginHandle(output: string): string | null;
 export function parseShowOutput(output: string): { path: string; mime: string; width: number | null; height: number | null; size: number } | null;
 export function mediaId(a: { handle: string | null | undefined; showMessageId: string; path: string }): string;

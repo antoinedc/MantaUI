@@ -801,7 +801,6 @@ export async function listMessages(sessionId, opts = {}) {
   const timeline = await readTimeline(sessionId, { limit: limit != null && wantView ? limit + RUN_LOOKBACK : limit, meta, signal });
   const all = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId, signal) });
   signal?.throwIfAborted();
-  const reachedStart = meta.exhausted === true && (limit == null || all.length <= limit);
   let mapped = limit != null && all.length > limit ? all.slice(all.length - limit) : all;
   const context = wantView && mapped.length < all.length ? all : null;
   await hydrateRunningShells(mapped, sessionId);
@@ -815,7 +814,6 @@ export async function listMessages(sessionId, opts = {}) {
         runContext: context ? context.map(stripDuplicateToolOutput) : null,
         runContextOpen: meta.exhausted !== true,
         handoffMessage: opts.handoffMessage ?? null,
-        reachedStart,
       })
     : stripped;
   return opts.slim ? slimTranscript(viewed) : viewed;

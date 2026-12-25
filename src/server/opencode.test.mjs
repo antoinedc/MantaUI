@@ -1,3 +1,4 @@
+import { handoffMessageRule } from "./handoff/thread.mjs";
 import { createServer } from "node:http";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -3842,18 +3843,21 @@ test("view.handoff: the stored id marks its message on the list and single reads
   });
 });
 
-test("view.handoff by headings: the first message of a fully read session, never of a partial read or a carried-over message", async () => {
-  const handoffMessage = { byHeadings: true };
-  const read = async (first, opts = {}) => {
-    let out;
-    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [U("msg_2", "next"), U("msg_1", first)], cursor: { next: null } }, "GET /api/session/ses_a/message/msg_1": { data: U("msg_1", first) } }, async () => {
-      out = opts.single ? [await getMessage("ses_a", "msg_1", { view: true, handoffMessage })] : await listMessages("ses_a", { view: true, handoffMessage, ...opts });
-    });
-    return marked(out);
+test("view.handoff without a stored id: no message is marked, whatever it looks like, so typed words are never folded", async () => {
+  // an older link whose record is gone: nothing proves what part of its first message the user typed
+  const handoffMessage = handoffMessageRule({ links: { ses_a: { replaces: "ses_old" } }, records: {} }, "ses_a");
+  const cases = {
+    "a reply that starts with a heading, below the carried-over divider": `${HANDOFF_BODY}\n\n---\n\n## Requirements\n- keep the old API`,
+    "an ordinary reply below the divider": `${HANDOFF_BODY}\n\n---\n\nfix the tests`,
+    "words typed below an edited draft": `${HANDOFF_BODY}\n\nand fix the tests too`,
+    "a handoff with a divider of its own": `${HANDOFF_BODY}\n\n---\n\nOne more note.`,
+    "a text that reads as a handoff": HANDOFF_BODY,
   };
-  assert.deepEqual(await read(HANDOFF_BODY), ["msg_1"]);
-  assert.deepEqual(await read(HANDOFF_BODY, { limit: 100 }), ["msg_1"]);
-  assert.deepEqual(await read(HANDOFF_BODY, { limit: 1 }), [], "the read did not reach the start");
-  assert.deepEqual(await read(`${HANDOFF_BODY}\n\n---\n\nfix the tests`), [], "carried-over context mixed into the user's message");
-  assert.deepEqual(await read(HANDOFF_BODY, { single: true }), [], "a single read can't tell it is the first");
+  for (const [name, text] of Object.entries(cases)) {
+    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [U("msg_1", text)], cursor: { next: null } }, "GET /api/session/ses_a/message/msg_1": { data: U("msg_1", text) } }, async () => {
+      assert.deepEqual(marked(await listMessages("ses_a", { view: true, handoffMessage })), [], name);
+      assert.deepEqual(marked(await listMessages("ses_a", { view: true, handoffMessage, limit: 100 })), [], name);
+      assert.equal((await getMessage("ses_a", "msg_1", { view: true, handoffMessage })).view?.handoff, undefined, name);
+    });
+  }
 });

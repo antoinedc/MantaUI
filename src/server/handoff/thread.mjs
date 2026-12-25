@@ -1,8 +1,6 @@
 // handoff/thread.mjs — which sessions form one conversation, and what its handoff is doing
 // (docs/superpowers/specs/2026-12-25-handoff-one-conversation.md). PURE over the engine's state: no I/O.
 
-import { missingHeadings } from "./text.mjs";
-
 /** Earlier parts listed at most (the live one comes on top). */
 export const MAX_EARLIER_PARTS = 50;
 
@@ -76,26 +74,15 @@ export function handoffRow(records, liveSessionId, { willStart = () => false } =
 export const handoffMessageIdOf = (rec) => (rec.disposition === "send" && rec.messageId ? rec.messageId : null);
 
 /**
- * How to find the message of `sessionId` that holds its handoff text: `{id}`, `{byHeadings: true}` (a successor whose
- * record was gone before the id was kept: its first message, when it reads as a handoff), or null.
+ * The message of `sessionId` that holds its handoff text: `{id}`, or null. Only an id the engine stored (or is about to
+ * store) marks a message. Without one (the record was gone before ids were kept) nothing in the text proves where the
+ * handoff ends and the user's own words begin, so it stays fully visible.
  */
 export function handoffMessageRule(state, sessionId) {
   const link = state.links[sessionId];
   if (link?.handoffMessageId !== undefined) return link.handoffMessageId ? { id: link.handoffMessageId } : null;
   const starting = Object.values(state.records).find((r) => r.state === "starting" && r.successorId === sessionId);
-  if (starting) return handoffMessageIdOf(starting) ? { id: starting.messageId } : null;
-  return link?.replaces || link?.branchedFrom ? { byHeadings: true } : null;
-}
-
-/**
- * Does `text` read as a handoff on its own? All the template headings, and nothing typed after it: the old
- * "carried-over context" put the user's message after a `---` line below the last heading, and such a message is shown
- * as it is.
- */
-export function isHandoffText(text) {
-  if (missingHeadings(text).length > 0) return false;
-  const last = text.search(/^#{1,3}\s+open questions/im);
-  return !/\n\n---\n\n(?!## )/.test(text.slice(Math.max(0, last)));
+  return starting && handoffMessageIdOf(starting) ? { id: starting.messageId } : null;
 }
 
 /** `projects` with `threadId` on every window that holds a conversation. */

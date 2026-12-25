@@ -1,7 +1,7 @@
 // One conversation across handoffs (spec 2026-12-25-handoff-one-conversation.md §2, §5, §6).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createThreadResolver, isHandoffText, stampThreadIds } from "./thread.mjs";
+import { createThreadResolver, stampThreadIds } from "./thread.mjs";
 import { emptyState } from "./state.mjs";
 import { Crash, FULL_BODY, createWorld, settle } from "./testWorld.mjs";
 
@@ -188,7 +188,7 @@ test("the link keeps the handoff message's id, also once the record is gone", as
   assert.deepEqual(w.build().handoffMessageOf(succ), { id: messageId });
 });
 
-test("at boot an older link gets the id from its record; without a record the headings decide", () => {
+test("at boot an older link gets the id from its record; without a record no message is marked", () => {
   const w = createWorld();
   const s = chain(w, 4);
   const record = (n, disposition) => ({ id: `hof_${n}`, fromSessionId: `ses_${n - 1}`, successorId: `ses_${n}`, state: "committed", how: "clear", disposition, messageId: disposition === "send" ? `msg_${n}` : undefined, createdAt: 1, updatedAt: 1 });
@@ -197,17 +197,39 @@ test("at boot an older link gets the id from its record; without a record the he
   const engine = w.build();
   assert.deepEqual(engine.handoffMessageOf("ses_2"), { id: "msg_2" });
   assert.equal(engine.handoffMessageOf("ses_3"), null, "Edit first: the text is mixed into the user's own message");
-  assert.deepEqual(engine.handoffMessageOf("ses_4"), { byHeadings: true });
+  assert.equal(engine.handoffMessageOf("ses_4"), null, "no id, no record: nothing proves which text is the handoff's, so it stays visible");
   assert.equal(engine.handoffMessageOf("ses_1"), null, "the oldest session continues nothing");
 });
 
-test("a message with carried-over context is not a handoff message", () => {
-  const facts = "\n\n## Context from the previous session\n- (observed) branch: x";
-  assert.equal(isHandoffText(FULL_BODY), true);
-  assert.equal(isHandoffText(`${FULL_BODY}${facts}`), true);
-  assert.equal(isHandoffText(`${FULL_BODY}\n\n---\n\n## Context from the previous session`), true);
-  assert.equal(isHandoffText(`${FULL_BODY}${facts}\n\n---\n\nnow fix the tests`), false);
-  assert.equal(isHandoffText("## Goal\nonly one heading"), false);
-  const state = emptyState();
-  assert.equal(createThreadResolver(state)("ses_x").threadId, "ses_x");
+test("startup cleanup keeps the conversation's id and its deleted parts' places while one part is left", async () => {
+  const w = createWorld();
+  chain(w, 4);
+  w.addSession("ses_4", { title: "Fix the login" });
+  w.addWindow("proj", 1, "login", "ses_4");
+  const engine = w.build();
+  const all = ["ses_1", "ses_2", "ses_3", "ses_4"];
+  await engine.sweep(async (sid) => w.sessions.has(sid));
+  for (const booted of [engine, w.build()]) {
+    const t = booted.thread("ses_4");
+    assert.equal(t.threadId, "ses_1");
+    assert.deepEqual(ids(t), all);
+    assert.equal(windows(w, booted)[0].threadId, "ses_1");
+  }
+  const next = w.build();
+  await next.create({ sessionId: "ses_4", trigger: "agent", action: "handoff", body: FULL_BODY });
+  await next.onTurnEnd("ses_4", { success: true });
+  await settle();
+  const succ = w.windows[0].sid;
+  assert.notEqual(succ, "ses_4");
+  await next.sweep(async (sid) => w.sessions.has(sid));
+  assert.equal(next.thread(succ).threadId, "ses_1");
+  assert.deepEqual(ids(next.thread(succ)), [...all, succ]);
+});
+
+test("startup cleanup still drops a conversation with no part left", async () => {
+  const w = createWorld();
+  chain(w, 4);
+  const engine = w.build();
+  await engine.sweep(async () => false);
+  assert.deepEqual(JSON.parse(w.disk.json).links, {});
 });
