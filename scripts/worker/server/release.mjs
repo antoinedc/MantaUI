@@ -32,6 +32,14 @@ export const linkFile = (paths = PATHS) => join(paths.state, "link.json");
 export const readLink = (paths = PATHS) => JSON.parse(readFileSync(linkFile(paths), "utf8"));
 const base = (url) => `${url.replace(/\/+$/, "")}/worker/v1/server`;
 
+/** `prepare`'s download: a file the box offers this server under `name`, with the server's own credential. */
+export function projectDownload({ paths = PATHS, fetchImpl = fetch } = {}) {
+  return (name, file, sha256) => {
+    const { url, credential } = readLink(paths);
+    return download(`${base(url)}/project/${name}`, file, sha256, { fetchImpl, headers: { authorization: `Server ${credential}` } });
+  };
+}
+
 /** The file at `url` → `file`, only if its SHA-256 is `sha256`. */
 async function download(url, file, sha256, { fetchImpl, headers }) {
   const res = await fetchImpl(url, { headers, redirect: "error", signal: AbortSignal.timeout(600_000) });

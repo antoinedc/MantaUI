@@ -15,7 +15,8 @@
 //   <state>/workspaces/<name>.json one record each, root's (0600)
 //   <state>/homes/<name>/          the workspace's /home/manta-worker
 //   <state>/tmp/<name>/            its /tmp and /var/tmp: they outlive a restart of the service, as the engine does
-//   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`
+//   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`; `prepare` makes one
+//   <state>/images/<name>.json     its record: { setup (what a task runs), failed, usedAt }; an image unused for 14 days goes
 //   <run>/<name>.json              the login proxy's file of a workspace; memory only
 //   <run>/walls-ok                 `probe` proved the walls since this boot (memory only): without it nothing starts
 import { createHash, randomBytes } from "node:crypto";
@@ -42,6 +43,14 @@ const FIRST_PORT = 8800;
 const GB = 1e9;
 const MAX_WORKSPACES = 10;
 const LOGIN_USER = "manta-login";
+const DAY = 86_400_000;
+/** As the box keeps what a task left: stopped, its files stay. */
+const KEEP_STOPPED_MS = 7 * DAY;
+const IMAGE_UNUSED_MS = 14 * DAY;
+/** The install is ended after this; the service and the wait for it get a little more. */
+const INSTALL_SECONDS = 600;
+/** The preparing script's exit status for "the install failed": the project is prepared without it. */
+const INSTALL_FAILED = 3;
 
 /** What the service's user sees as its home: the same path as on a Freestyle machine. */
 const HOME = "/home/manta-worker";
@@ -76,7 +85,7 @@ export const fileLock = (dir, waitSeconds = 900) => async (name, fn) => {
 };
 
 /** `--limit-ms`: how long it may run. `--keep-ms`: how long its files are kept once that limit stopped it. `--for-ms`: how long it rests. */
-const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [], probe: [], release: [], uninstall: [] };
+const FLAGS = { prepare: ["--image"], drop: [], make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [], probe: [], release: [], uninstall: [] };
 const NAMELESS = ["list", "room", "expire", "readings", "probe", "release", "uninstall"];
 /** A workspace name no caller can have (no `_` in NAME). */
 const PROBE = "probe_";
@@ -133,6 +142,46 @@ export function parseToken(text) {
   return token;
 }
 
+/** `prepare`'s standard input: where the project's bundle is on the box, and how it is installed. */
+export function parsePrepare(text) {
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    throw new Refused("the project's description is not JSON");
+  }
+  const branch = /^refs\/(?:heads|remotes\/[^/]+)\/([A-Za-z0-9][A-Za-z0-9._\/-]{0,200})$/.exec(j?.ref)?.[1];
+  const ok = branch && /^[A-Za-z0-9._\/-]+$/.test(j.ref) && !j.ref.includes("..") && /^[A-Za-z0-9_-]{1,128}$/.test(j.download ?? "") && /^[0-9a-f]{64}$/.test(j.sha256 ?? "") && typeof j.install === "string" && j.install.length <= 2000;
+  if (!ok) throw new Refused("the project's description can't be used");
+  return { ref: j.ref, branch, download: j.download, sha256: j.sha256, install: j.install };
+}
+
+/**
+ * Run as the workspace's user inside its walls, never as root. $1 the release, $2 the ref, $3 the branch. The bundle and the install
+ * command are in /tmp. pnpm and yarn come with the prepared home (Node ships neither).
+ */
+const PREPARE = [
+  "set -e",
+  'cd "$HOME"',
+  "git init -q project",
+  'git -C project fetch -q /tmp/project.bundle "+$2:refs/remotes/origin/$3"',
+  'git -C project checkout -q -B "$3" "refs/remotes/origin/$3"',
+  "git -C project remote add origin manta-no-remote:",
+  "rm /tmp/project.bundle",
+  'mkdir -p "$HOME/.local/bin"',
+  '(npm install -g --no-audit --no-fund --prefix "$HOME/.local" corepack && "$HOME/.local/bin/corepack" enable --install-directory "$HOME/.local/bin") || echo "pnpm and yarn were not set up" >&2',
+  "failed=0",
+  `if [ -s /tmp/install.sh ]; then (cd project && ELECTRON_SKIP_BINARY_DOWNLOAD=1 timeout -k 10 ${INSTALL_SECONDS} bash -eo pipefail /tmp/install.sh) || failed=${INSTALL_FAILED}; fi`,
+  // an install may rewrite files git tracks: left like that, they would stop a task's checkout
+  "git -C project reset -q --hard",
+  // so that a task doesn't install again
+  'if [ $failed = 0 ]; then "$1/node/bin/node" "$1/app/scripts/worker/snapshot/record-setup.mjs" "$1/app" "$HOME/project" /tmp/setup.sh; fi',
+  "exit $failed",
+].join("\n");
+
+/** What a task runs after its checkout: a failed install is noted there, never fatal. */
+const taskSetup = (install) => (install ? `{ ${install}; } || echo "the install failed; install what you need" >&2` : "true");
+
 /** (memory − 1 GB) ÷ 1.5 GB, from 1 to 10. */
 export const capacity = (totalBytes) => Math.min(MAX_WORKSPACES, Math.max(1, Math.floor((totalBytes - GB) / (1.5 * GB))));
 
@@ -143,9 +192,9 @@ function meminfo() {
 }
 
 /** Run a program with arguments (no shell); rejects on a non-zero exit, unless that status is in `ok`. */
-export function run(command, args, { input, ok = [0], env } = {}) {
+export function run(command, args, { input, ok = [0], env, timeout = 600_000 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576, ...(env ? { env } : {}) }, (error, stdout, stderr) => {
+    const child = execFile(command, args, { timeout, maxBuffer: 16 * 1048576, ...(env ? { env } : {}) }, (error, stdout, stderr) => {
       const status = error ? error.code : 0;
       if (ok.includes(status)) return resolve({ status, stdout });
       reject(Object.assign(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`), { stdout }));
@@ -162,7 +211,7 @@ export async function writeAtomic(file, text, mode = 0o600) {
   await rename(`${file}.tmp`, file);
 }
 
-export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true, update, fromLink = false } = {}) {
+export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true, update, download, fromLink = false } = {}) {
   const records = join(paths.state, "workspaces");
   const homes = join(paths.state, "homes");
   const images = join(paths.state, "images");
@@ -230,17 +279,18 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     throw new Error("no free local port for the workspace");
   }
 
+  const resolvers = () => [...readFileSync(resolvConf, "utf8").matchAll(/^nameserver\s+(\S+)/gm)].map((m) => m[1]).filter((a) => isIP(a));
+
   /** Where the box and the name servers are: the only private addresses a task may reach, besides this server's loopback. */
   async function allowed(url) {
     const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
     const box = isIP(host) ? [host] : (await resolveHost(host)).map((a) => a.address);
     if (!box.length) throw new Error(`the box's address ${host} does not resolve`);
-    const servers = [...readFileSync(resolvConf, "utf8").matchAll(/^nameserver\s+(\S+)/gm)].map((m) => m[1]).filter((a) => isIP(a));
-    return [...new Set([...box, ...servers])];
+    return [...new Set([...box, ...resolvers()])];
   }
 
   /** The part of the service that is this workspace's own. The walls every workspace has are in the template's walls.conf. */
-  async function writeDropIn(rec, addresses) {
+  async function writeDropIn(rec, addresses, more = []) {
     const config = JSON.parse(await readFile(join(paths.state, "config.json"), "utf8"));
     const rel = rec.release;
     const lines = [
@@ -257,6 +307,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
       `Environment=MANTA_CLAUDE_LOGIN_PROXY=http://127.0.0.1:${config.proxyPort}`,
       ...(addresses ? [`IPAddressAllow=${addresses.join(" ")}`] : []),
+      ...more,
     ];
     await mkdir(dropIn(rec.name), { recursive: true });
     await writeAtomic(join(dropIn(rec.name), "workspace.conf"), `${lines.join("\n")}\n`, 0o644);
@@ -329,6 +380,96 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await rm(recordFile(rec.name), { force: true });
   }
 
+  /** The place, the port and the user are taken in one step; the long work that follows holds no lock but this workspace's. */
+  const reserve = (name, image, { limitMs, keepMs }, check = () => {}) =>
+    lock("place", async () => {
+      // looked up under the lock: a release that no record names is deleted under it
+      const rel = release();
+      if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
+      if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
+      check();
+      const port = await freePort(new Set((await all()).map((r) => r.port)));
+      const made = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
+      await save(made);
+      await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
+      await holdPort(made);
+      await save(made);
+      return made;
+    });
+
+  const imageFile = (image) => join(images, `${image}.json`);
+  async function imageRecord(image) {
+    try {
+      return JSON.parse(await readFile(imageFile(image), "utf8"));
+    } catch (e) {
+      if (e.code === "ENOENT") return null;
+      throw new Error(`the record of image ${image} can't be read (${e.code ?? "not JSON"})`);
+    }
+  }
+  const saveImage = (image, rec) => writeAtomic(imageFile(image), JSON.stringify(rec));
+  async function touchImage(image) {
+    const rec = await imageRecord(image);
+    if (rec) await saveImage(image, { ...rec, usedAt: now() });
+  }
+  const imageNames = () => (existsSync(images) ? readdirSync(images) : []).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((n) => NAME.test(n)).sort();
+  async function dropImage(image) {
+    // the record first: what has none is never copied from again
+    await rm(imageFile(image), { force: true });
+    await rm(join(images, image), { recursive: true, force: true });
+  }
+
+  /**
+   * A project made ready to be copied by `make`: its bundle fetched from the box and installed inside a normal walled workspace, as
+   * that workspace's user. The home that leaves is the image. A failed install is noted and the project is prepared without it.
+   */
+  async function prepare({ name, image }, stdin) {
+    const spec = parsePrepare(await stdin());
+    const have = await imageRecord(image);
+    if (have) return { image, setup: have.setup, failed: have.failed };
+    needWalls();
+    const old = await read(name);
+    if (old) await destroy(old);
+    const rec = await reserve(name, image, { limitMs: 2 * INSTALL_SECONDS * 1000, keepMs: DAY });
+    try {
+      const temp = join(temps, name);
+      await rm(temp, { recursive: true, force: true });
+      await mkdir(temp, { recursive: true, mode: 0o700 });
+      await chmod(temp, 0o1777);
+      // written while no process of the workspace's user exists yet: nothing in this folder can be a link of theirs
+      await download(spec.download, join(temp, "project.bundle"), spec.sha256);
+      await chmod(join(temp, "project.bundle"), 0o644);
+      const setup = taskSetup(spec.install);
+      await writeFile(join(temp, "install.sh"), spec.install, { mode: 0o644 });
+      await writeFile(join(temp, "setup.sh"), setup, { mode: 0o644 });
+      await writeFile(join(temp, "prepare.sh"), PREPARE, { mode: 0o644 });
+      const home = join(homes, name);
+      await rm(home, { recursive: true, force: true });
+      await mkdir(home, { recursive: true, mode: 0o700 });
+      await exec("chown", [`${user(name)}:${user(name)}`, home]);
+      await writeDropIn(rec, resolvers(), ["[Service]", "Type=oneshot", "Restart=no", `TimeoutStartSec=${INSTALL_SECONDS + 120}`, "ExecStart=", `ExecStart=/bin/bash /tmp/prepare.sh ${rec.release} ${spec.ref} ${spec.branch}`]);
+      let failed = false;
+      try {
+        await exec("systemctl", ["start", unit(name)], { timeout: (INSTALL_SECONDS + 180) * 1000 });
+      } catch (e) {
+        const status = Number((await exec("systemctl", ["show", "--property=ExecMainStatus", "--value", unit(name)])).stdout);
+        await systemctl("reset-failed", unit(name));
+        if (status !== INSTALL_FAILED) throw new Error(`the project could not be prepared (${e.message})`);
+        failed = true;
+      }
+      // no process of the user is left before root touches the folder again
+      await halt(name);
+      const target = join(images, image);
+      await dropImage(image);
+      await rename(home, target);
+      await exec("chown", ["-R", "-h", "root:root", target]);
+      const made = { setup: failed ? "true" : setup, failed, usedAt: now() };
+      await saveImage(image, made);
+      return { image, setup: made.setup, failed };
+    } finally {
+      await destroy(rec);
+    }
+  }
+
   async function make({ name, image, limitMs, keepMs }) {
     const old = await read(name);
     if (old && !["making", "removing"].includes(old.state)) {
@@ -339,20 +480,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const source = join(images, image);
     if (!existsSync(source)) throw new Refused(`there is no image ${image}`);
     if (old) await destroy(old);
-    // the place, the port and the user are taken in one step; the long copy that follows holds no lock but this workspace's
-    const rec = await lock("place", async () => {
-      // looked up under the lock: a release that no record names is deleted under it
-      const rel = release();
-      if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
-      if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
-      const port = await freePort(new Set((await all()).map((r) => r.port)));
-      const made = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
-      await save(made);
-      await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
-      await holdPort(made);
-      await save(made);
-      return made;
+    const bytes = Number((await exec("du", ["-sb", source])).stdout.split(/\s/)[0]);
+    const rec = await reserve(name, image, { limitMs, keepMs }, () => {
+      if (disk() - bytes < 10 * GB) throw new Refused("this server has not enough free disk for another copy of the project (10 GB stay free)");
     });
+    await touchImage(image);
     const rel = rec.release;
 
     const home = join(homes, name);
@@ -408,7 +540,15 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
 
   async function wake({ name, limitMs, keepMs }) {
     const rec = await need(name);
-    if (!rec.url) throw new Refused(`workspace ${name} was never started`);
+    if (!rec.url) {
+      // never started: only its times change; `start` is what runs it
+      return lock("place", async () => {
+        if (rec.state === "resting" && (await room()).room < 1) throw new Refused("this server has no room to wake a workspace");
+        Object.assign(rec, { state: "made", limitMs, keepMs, expiresAt: now() + limitMs });
+        await save(rec);
+        return view(rec);
+      });
+    }
     if (rec.state !== "resting") return begin(rec, rec.url, { limitMs, keepMs });
     // waking takes a place again
     return lock("place", async () => {
@@ -471,6 +611,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
         failed.push(`${name}: ${e.message}`);
       }
     }
+    for (const image of imageNames()) {
+      if ((await imageRecord(image))?.usedAt < now() - IMAGE_UNUSED_MS) await dropImage(image);
+    }
     // the lock file of a workspace that is gone: one for every task otherwise
     for (const file of existsSync(paths.state) ? readdirSync(paths.state) : []) {
       const name = /^\.ws-(.+)\.lock$/.exec(file)?.[1];
@@ -531,6 +674,30 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     }
   }
 
+  /** No task goes on behind walls that can't be shown to work: stopped as a resting one is, so its files stay. */
+  async function stopRunning() {
+    for (const { name, state } of await all()) {
+      if (state !== "running" && state !== "made") continue;
+      await lock(`ws-${name}`, async () => {
+        const rec = await read(name);
+        if (rec?.state === "running" || rec?.state === "made") await rest({ name, forMs: KEEP_STOPPED_MS });
+      });
+    }
+  }
+
+  async function provenWalls() {
+    try {
+      return await probe();
+    } catch (e) {
+      try {
+        await stopRunning();
+      } catch (stopping) {
+        e.message = `${e.message}; and the running tasks could not all be stopped: ${stopping.message}`;
+      }
+      throw e;
+    }
+  }
+
   /** `update` of release.mjs, with what the box described on standard input. */
   async function updateRelease(_, stdin) {
     let spec;
@@ -570,7 +737,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     release: updateRelease,
     uninstall,
     // one at a time: the link's start and an update both ask, and they share the probe's user and unit
-    probe: () => lock("probe", probe),
+    probe: () => lock("probe", provenWalls),
+    prepare,
+    drop: async ({ name }) => (await dropImage(name), { image: name, dropped: true }),
     make,
     start,
     rest,
@@ -581,14 +750,14 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       return { name, removed: true };
     },
     get,
-    list: async () => ({ workspaces: (await all()).map(view) }),
+    list: async () => ({ workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => ({ name, setup: (await imageRecord(name))?.setup }))) }),
     room,
     readings,
     login,
     expire,
   };
   /** These change one workspace: one at a time for each name. */
-  const OWN = new Set(["make", "start", "wake", "rest", "remove", "login"]);
+  const OWN = new Set(["prepare", "drop", "make", "start", "wake", "rest", "remove", "login"]);
 
   return {
     /** `stdin()` → the whole of standard input, asked for only by the verbs that take something secret. */
@@ -596,7 +765,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       const args = parseArgs(argv);
       if (!OWN.has(args.verb)) return verbs[args.verb](args, stdin);
       // standard input is taken before the lock: a caller slow to send it holds up nobody
-      const input = ["start", "login"].includes(args.verb) ? await stdin() : undefined;
+      const input = ["prepare", "start", "login"].includes(args.verb) ? await stdin() : undefined;
       return lock(`ws-${args.name}`, () => verbs[args.verb](args, async () => input));
     },
   };

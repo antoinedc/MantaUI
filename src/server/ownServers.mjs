@@ -6,6 +6,7 @@
 //   POST /worker/v1/server/result    a command's answer
 //   GET  /worker/v1/server/release   this box's release, as a tar
 //   POST /worker/v1/server/leave     a join that failed on the server: its row goes
+//   GET  /worker/v1/server/project/… the file a waiting command names (a project to prepare), for that command's server only
 //
 // A command is sent again until its result arrives (the verbs are safe to repeat) and is kept in memory only: it may carry a login.
 // Only hashes of codes and credentials are stored. With no server added, nothing here makes a file or a timer. A server whose
@@ -102,7 +103,7 @@ export function createOwnServers({
     const code = secret();
     const expiresAt = now() + CODE_TTL_MS;
     const d = load();
-    d.codes = [...d.codes.filter((c) => c.expiresAt > now()), { hash: hash(code), expiresAt }];
+    d.codes = [...d.codes.filter((c) => c.expiresAt > now()), { hash: hash(code), expiresAt, address: base }];
     await save();
     return { command: `curl -fsSL '${base}${PREFIX}join.sh' | sudo bash -s -- '${base}' '${code}'`, expiresAt };
   }
@@ -138,17 +139,25 @@ export function createOwnServers({
     return { releaseId: id, releaseSha256: sha256, nodeVersion, nodeSha256: sum };
   }
 
-  /** `argv` for `manta-workspace` on that server → its answer (`{ ok, … }`). Rejects when none comes. */
-  function send(serverId, argv, stdin, { timeoutMs = COMMAND_MS } = {}) {
-    if (!load().servers.some((s) => s.id === serverId)) return Promise.reject(new Error("there is no such server"));
+  /**
+   * `argv` for `manta-workspace` on that server → its answer (`{ ok, … }`). Rejects when none comes. `file`: a file the server
+   * fetches for this command; its standard input (a JSON object) then also says where (`download`) and its `sha256`.
+   */
+  async function send(serverId, argv, stdin, { timeoutMs = COMMAND_MS, file } = {}) {
+    if (!load().servers.some((s) => s.id === serverId)) throw new Error("there is no such server");
     const id = secret();
+    if (file) {
+      const digest = createHash("sha256");
+      for await (const chunk of createReadStream(file)) digest.update(chunk);
+      stdin = JSON.stringify({ ...JSON.parse(stdin), download: id, sha256: digest.digest("hex") });
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         commands.delete(id);
         reject(new Error(`the server did not answer ${argv[0]} in time`));
       }, timeoutMs);
       timer.unref();
-      commands.set(id, { id, serverId, argv, ...(stdin === undefined ? {} : { stdin }), done: (body) => (clearTimeout(timer), commands.delete(id), resolve(body)), cancel: () => (clearTimeout(timer), commands.delete(id), reject(new Error("the server was removed"))) });
+      commands.set(id, { id, serverId, argv, file, ...(stdin === undefined ? {} : { stdin }), done: (body) => (clearTimeout(timer), commands.delete(id), resolve(body)), cancel: () => (clearTimeout(timer), commands.delete(id), reject(new Error("the server was removed"))) });
       of(serverId).wake?.();
     });
   }
@@ -243,6 +252,7 @@ export function createOwnServers({
     const wanted = await install();
     const d = load();
     if (!valid()) return expired();
+    const { address } = d.codes.find((c) => c.hash === codeHash);
     d.codes = d.codes.filter((c) => c.hash !== codeHash);
     // run again on a server of this box: the same row
     // (a repair that failed on the server still holds the earlier credential, which keeps working until the new one is used)
@@ -251,7 +261,8 @@ export function createOwnServers({
     if (known) known.earlierHash = held;
     const credential = secret();
     const server = known ?? { id: `srv-${randomBytes(8).toString("hex")}`, addedAt: now() };
-    Object.assign(server, { hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
+    // where this server reaches the box: its tasks' workers dial the same
+    Object.assign(server, { address, hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
     if (!known) d.servers.push(server);
     await save();
     reply(res, 200, { serverId: server.id, credential, boxId: boxId(), ...wanted });
@@ -332,6 +343,15 @@ export function createOwnServers({
     if (name === "result" && req.method === "POST") return result(req, res, server);
     // a join that failed on the server, after it was given its row
     if (name === "leave" && req.method === "POST") return revoke(server).then(() => reply(res, 200, { ok: true }));
+    const project = /^project\/([A-Za-z0-9_-]{43})$/.exec(name)?.[1];
+    if (project && req.method === "GET") {
+      const command = commands.get(project);
+      if (command?.serverId !== server.id || !command.file) return reply(res, 404, { error: "not found" });
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": (await stat(command.file)).size, "cache-control": "no-store" });
+      const stream = createReadStream(command.file);
+      stream.on("error", () => res.destroy());
+      return stream.pipe(res);
+    }
     if (name === "release" && req.method === "GET") {
       const { file: tar } = await packed();
       res.writeHead(200, { "content-type": "application/gzip", "content-length": (await stat(tar)).size, "cache-control": "no-store" });
@@ -354,10 +374,12 @@ export function createOwnServers({
     },
     mintCommand,
     send,
+    /** The server is one heard from just now. */
+    reachable: (serverId) => now() - (live.get(serverId)?.heardAt ?? -Infinity) <= HEARD_MS,
     remove,
     /** Ends the held polls (a restart must not wait for them). */
     wakeAll: () => live.forEach((state) => state.wake?.()),
-    list: () => load().servers.map((s) => ({ id: s.id, hostname: s.hostname, addedAt: s.addedAt, ...pick(live.get(s.id)) })),
+    list: () => load().servers.map((s) => ({ id: s.id, hostname: s.hostname, addedAt: s.addedAt, address: s.address ?? null, ...pick(live.get(s.id)) })),
   };
 }
 

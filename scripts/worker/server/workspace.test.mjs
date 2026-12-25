@@ -40,6 +40,7 @@ function world(t, { memoryGB = 8 } = {}) {
     if (command === "cp" && w.stall && args[3].includes("/homes/a.new")) await w.stall;
     if (command === "cp") cpSync(args[2], args[3], { recursive: true });
     if (command === "pgrep") return { status: 1 };
+    if (command === "du") return { status: 0, stdout: `${w.imageBytes ?? 1000}\t${args[1]}\n` };
     if (command === "systemctl" && args[0] === "show") return { status: 0, stdout: `${w.status}\n` };
     return { status: 0 };
   }

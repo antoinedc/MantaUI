@@ -13,6 +13,7 @@ const WORKSPACE = join(dirname(fileURLToPath(import.meta.url)), "manta-workspace
 /** Longer than the box holds a poll. */
 const POLL_MS = 40_000;
 const RESTART = 75;
+const BEAT_MS = 20_000;
 
 /** `manta-workspace <argv>` → its one line of JSON. */
 function workspace(argv, stdin) {
@@ -22,7 +23,7 @@ function workspace(argv, stdin) {
     child.stdout.on("data", (chunk) => (out += chunk));
     child.stdin.on("error", () => {}); // a verb that reads nothing has ended already; its answer says how
     child.stdin.end(stdin ?? "");
-    child.on("error", (e) => resolve({ ok: false, error: `manta-workspace could not be run (${e.code})` }));
+    child.on("error", (e) => resolve({ ok: false, unrun: true, error: `manta-workspace could not be run (${e.code})` }));
     child.on("close", (status, signal) => {
       try {
         resolve(JSON.parse(out));
@@ -60,6 +61,13 @@ export function createLink({ link, ws = workspace, release = currentRelease, fet
 
   async function command({ id, argv, stdin }) {
     const body = await ws(argv, stdin);
+    // for a moment after an update this link's own programs are gone: the command is not answered, so the box sends it again, and
+    // the new release's link takes it
+    if (body.unrun) {
+      log(`${argv[0]}: ${body.error}; starting again`);
+      exit ??= RESTART;
+      return void running.delete(id);
+    }
     // said before the answer is sent: the box takes the access away as soon as it has it
     if (body.ok && argv[0] === "uninstall") uninstalled = true;
     // sent until the box has it; a removed server's box answers 410, and the poll handles that
@@ -88,6 +96,12 @@ export function createLink({ link, ws = workspace, release = currentRelease, fet
     }
   }
 
+  async function report() {
+    const readings = await ws(["readings"]);
+    if (!readings.ok) log(`the readings failed: ${readings.error}`);
+    return post("poll", { release: release(), readings: readings.ok ? readings : null, running: [...running] });
+  }
+
   return {
     /** → the exit status. */
     async run() {
@@ -97,17 +111,21 @@ export function createLink({ link, ws = workspace, release = currentRelease, fet
         log(walls.error);
         await stopTasks();
       }
+      let beat = 0;
       for (let wait = 1000; ; ) {
         // about to end: what runs is finished, and nothing more is asked for
         if (exit !== null) {
           if (!running.size) return exit;
+          // an install can take ten minutes: the box keeps hearing from this server meanwhile
+          if (Date.now() - beat > BEAT_MS) {
+            beat = Date.now();
+            report().catch((e) => log(`the box was not reached: ${e.cause?.code ?? e.message}`));
+          }
           await pause(100);
           continue;
         }
         try {
-          const readings = await ws(["readings"]);
-          if (!readings.ok) log(`the readings failed: ${readings.error}`);
-          const res = await post("poll", { release: release(), readings: readings.ok ? readings : null, running: [...running] });
+          const res = await report();
           if (res.status === 410) {
             if (uninstalled) return 0;
             log("this server was removed in Manta: its tasks are stopped");
