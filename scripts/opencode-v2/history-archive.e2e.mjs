@@ -1,12 +1,11 @@
-// The conversation archive (#93) against a REAL sandboxed OpenCode and a scripted model: every read the archive answers is compared with
-// what OpenCode answered before the conversation left it, and the return is made by the real code. Run it on a throwaway machine, and at
+// The conversation archive (#93) against a REAL sandboxed OpenCode and a scripted model: the real mover takes the conversations out, every
+// read the archive answers is compared with what OpenCode answered before, and the return is made by the real code. Run it on a throwaway machine, and at
 // every OpenCode version bump (the import is experimental):  node scripts/opencode-v2/history-archive.e2e.mjs
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as sqlite from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
@@ -32,7 +31,10 @@ process.env.MANTA_OPENCODE_DB = dbPath;
 
 const oc = await import("../../src/server/opencode.mjs");
 const { createHistoryArchive } = await import("../../src/server/historyArchive.mjs");
-const { copyToArchive, archivePath } = await import("../../src/server/historyArchiveFile.mjs");
+const { archivePath } = await import("../../src/server/historyArchiveFile.mjs");
+const { createHistoryMover } = await import("../../src/server/historyMover.mjs");
+const { runArchiveWrite } = await import("../../src/server/historyArchiveWorker.mjs");
+const { runDbTask } = await import("../../src/server/dbOffload.mjs");
 const { _shutdownOffload } = await import("../../src/server/dbOffload.mjs");
 oc._setApiBase(sb.url);
 
@@ -107,6 +109,8 @@ await ask(C.fork, "In the fork.");
 C.parent = await start("parent");
 C.child = await start("child", { parentID: C.parent });
 C.grandchild = await create("grandchild", { parentID: C.child });
+// its own agent, model and permission rules: all three must survive the round trip
+C.restricted = await start("restricted", { agent: "plan", model: { providerID: "anthropic", id: "claude-haiku-4-5" }, permissions: [{ action: "bash", resource: "*", effect: "deny" }] });
 C.gone = await start("folder gone", { location: { directory: sb.dirs.gone } });
 rmSync(sb.dirs.gone, { recursive: true, force: true });
 // a long one, and more conversations in one folder than a page holds
@@ -175,15 +179,48 @@ const manyDir = `/api/session?directory=${encodeURIComponent(sb.dirs.many)}`;
 const manyBefore = (await walk(manyDir)).flat();
 const manyDefault = (await seam("GET", manyDir)).body.data.length;
 
-// ---- into the archive: copy, then OpenCode deletes (deepest first) ----
+// ---- into the archive: the real mover, a fortnight and a day later ----
 const ids = [...Object.values(C), ...many];
-const records = [];
-for (const id of ids) records.push({ id, info: (await must("GET", `/api/session/${id}`)).data });
-copyToArchive(sqlite, { livePath: dbPath, sessions: records });
-await history.refresh();
+const columns = (id) => {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db.prepare("SELECT agent, model, permission FROM session_v2 WHERE id = ?").get(id);
+  } finally {
+    db.close();
+  }
+};
+// (OpenCode's import writes the default model variant out; its API reports the same model either way, checked below)
+const comparable = (r) => ({ ...r, model: r.model && JSON.stringify({ variant: "default", ...JSON.parse(r.model) }, ["id", "providerID", "variant"]) });
+const settings = Object.fromEntries(Object.entries(C).map(([name, id]) => [name, columns(id)]));
+check("the restricted conversation has its own rules", settings.restricted.permission !== null && settings.restricted.agent === "plan", settings.restricted);
 events.length = 0;
-for (const id of [...ids].reverse()) await direct("DELETE", `/api/session/${id}`);
+const moverLines = [];
+const mover = createHistoryMover({
+  dbPath: () => dbPath,
+  read: runDbTask,
+  write: runArchiveWrite,
+  archive: history,
+  readProtected: async () => new Set(),
+  chainOf: (id) => [id],
+  engine: oc.archiveEngine,
+  running: async () => (await oc.listActiveSessionIds({ strict: true })).length > 0,
+  freeDiskBytes: async () => 1e12,
+  now: () => Date.now() + 15 * 24 * 3_600_000,
+  sleep: async () => {},
+  log: (l) => (moverLines.push(l), console.log(`     ${l}`)),
+});
+const inHistory = () => {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db.prepare("SELECT count(*) AS n FROM session_v2").get().n;
+  } finally {
+    db.close();
+  }
+};
+// a pass ends at its delete budget or at a slow delete: run until nothing is left, as the poller would
+for (let i = 0; i < 20 && inHistory() > 0; i++) await mover.runNow();
 await sleep(1000);
+check("the mover moved every conversation", inHistory() === 0, { left: inHistory(), lines: moverLines.slice(-10) });
 check("the mover's deletes reach no observer", events.length === 0, events);
 check("OpenCode no longer has them", (await direct("GET", `/api/session/${C.plain}`)).status === 404);
 
@@ -218,7 +255,8 @@ for (const [name, id] of Object.entries(C)) {
   console.log(`     ${name}: brought back in ${Date.now() - t} ms`);
   if (name !== "gone") {
     const is = (await must("GET", `/api/session/${id}`)).data;
-    for (const field of ["id", "parentID", "title", "metadata", "location", "cost", "tokens", "projectID", "fork"]) check(`${name}: session ${field} kept`, isDeepStrictEqual(is[field], was[field]), { is: is[field], was: was[field] });
+    check(`${name}: stored agent, model and permissions kept`, isDeepStrictEqual(comparable(columns(id)), comparable(settings[name])), { is: columns(id), was: settings[name] });
+    for (const field of ["id", "agent", "model", "permissions", "parentID", "title", "metadata", "location", "cost", "tokens", "projectID", "fork"]) check(`${name}: session ${field} kept`, isDeepStrictEqual(is[field], was[field]), { is: is[field], was: was[field] });
     if (answers) await prompt();
   }
   await quiet();

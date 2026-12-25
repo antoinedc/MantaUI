@@ -175,6 +175,19 @@ function withDescendants(db, ids) {
 }
 
 /**
+ * Does the archived copy of this conversation hold a message the history file lacks, or holds differently? Then it may be the only
+ * faithful one (a return that came back different): it is neither dropped nor written over.
+ */
+function copyHoldsMore(db, id) {
+  const live = db.prepare("SELECT type, data FROM main.session_message WHERE id = ? AND session_id = ?");
+  for (const kept of db.prepare("SELECT id, type, CAST(history_unz(data) AS TEXT) AS data FROM arch.session_message WHERE session_id = ?").iterate(id)) {
+    const now = live.get(kept.id, id);
+    if (!now || now.type !== kept.type || !sameJson(now.data, kept.data)) return true;
+  }
+  return false;
+}
+
+/**
  * What the mover decides from, read from the history FILE only: each conversation's parent, newest activity, message count, whether an
  * undo is in progress and whether another table holds rows for it; and `both`: the ids that are in the archive as well. `ids`: only
  * those conversations and what is below them.
@@ -188,6 +201,8 @@ function moverCandidates(db, { ids } = {}) {
   const other = withOtherData(db, wanted);
   const columns = new Set(db.prepare('PRAGMA main.table_info("session_v2")').all().map((c) => c.name));
   const undo = columns.has("revert") ? "revert IS NOT NULL" : "0";
+  const both = hasArchive(db) ? db.prepare("SELECT a.id FROM arch.session_v2 a JOIN main.session_v2 l ON l.id = a.id").all().map((r) => r.id) : [];
+  const differs = new Set(both.filter((id) => copyHoldsMore(db, id)));
   const conversations = db
     .prepare(`SELECT id, parent_id, time_created, time_updated, ${undo} AS undo FROM main.session_v2${only("id")}`)
     .all(...(wanted ?? []))
@@ -198,8 +213,8 @@ function moverCandidates(db, { ids } = {}) {
       messages: stats.get(r.id)?.n ?? 0,
       undo: Boolean(r.undo),
       otherData: other.has(r.id),
+      differs: differs.has(r.id),
     }));
-  const both = hasArchive(db) ? db.prepare("SELECT a.id FROM arch.session_v2 a JOIN main.session_v2 l ON l.id = a.id").all().map((r) => r.id) : [];
   return { conversations, both };
 }
 

@@ -271,3 +271,31 @@ test("an archive that can't be read: 'not found' is not believed, and no shorter
     fx.close();
   }
 });
+
+test("an older read of the archived ids that finishes last does not undo a newer one", async () => {
+  const gates = [];
+  await world(
+    async ({ fx, history }) => {
+      const first = history.load();
+      await new Promise((r) => setTimeout(r, 20));
+      await archiveFixtureSessions(fx.dbPath, ["ses_live"]);
+      const second = history.refresh();
+      await new Promise((r) => setTimeout(r, 20));
+      gates[1]();
+      await new Promise((r) => setTimeout(r, 20));
+      gates[0]();
+      await Promise.all([first, second]);
+      // the mover's delete of ses_live must not look like a deletion
+      assert.equal(history.swallows({ type: "session.deleted", data: { sessionID: "ses_live" } }), true);
+    },
+    {
+      deps: {
+        run: async (task, args, opts) => {
+          const rows = await runDbTask(task, args, opts);
+          if (task === "archiveIndex") await new Promise((resolve) => gates.push(resolve));
+          return rows;
+        },
+      },
+    },
+  );
+});

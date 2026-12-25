@@ -78,10 +78,13 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
 
   const read = (task, args) => run(task, args, { lane: "user" });
 
+  let asked = 0; // only the newest read's answer is kept: an older one finishing last must not undo it
   function load() {
     loading ??= (async () => {
+      const mine = ++asked;
       const path = dbPath();
       const rows = path && archiveStamp(path) !== null ? await read("archiveIndex", {}) : [];
+      if (mine !== asked) return loading;
       ids.clear();
       for (const r of rows) ids.add(r.id);
       parents = new Set(rows.map((r) => r.parentID).filter(Boolean));

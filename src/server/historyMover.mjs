@@ -28,7 +28,7 @@ export const MIN_FREE_BYTES = 2_000_000_000;
 /**
  * Which trees may move. `conversations`: `moverCandidates` (dbTasks) rows; `chainOf`: a conversation's handoff chain; `protectedIds`: ids
  * that must stay. A tree's `ids` are its conversations in the history file, parents before children.
- * @returns {{ units: { ids: string[], lastAt: number, large: boolean }[], kept: { undo: number, otherData: number } }}
+ * @returns {{ units: { ids: string[], lastAt: number, large: boolean }[], kept: { undo: number, otherData: number, differs: number } }}
  */
 export function selectMovable({ conversations, chainOf = (id) => [id], protectedIds, now, idleMs = IDLE_MS }) {
   const byId = new Map(conversations.map((c) => [c.id, c]));
@@ -47,7 +47,7 @@ export function selectMovable({ conversations, chainOf = (id) => [id], protected
   const depth = (c, seen = new Set()) => (byId.has(c.parentID) && !seen.has(c.id) ? 1 + depth(byId.get(c.parentID), seen.add(c.id)) : 0);
   const done = new Set();
   const units = [];
-  const kept = { undo: 0, otherData: 0 };
+  const kept = { undo: 0, otherData: 0, differs: 0 };
   for (const start of conversations) {
     if (done.has(start.id)) continue;
     const tree = new Set([start.id]);
@@ -59,6 +59,7 @@ export function selectMovable({ conversations, chainOf = (id) => [id], protected
     if (members.some((c) => protectedIds.has(c.id) || outside.get(c.id).some((id) => protectedIds.has(id)))) continue;
     if (members.some((c) => c.undo)) kept.undo++;
     else if (members.some((c) => c.otherData)) kept.otherData++;
+    else if (members.some((c) => c.differs)) kept.differs++;
     else units.push({ ids: members.sort((a, b) => depth(a) - depth(b)).map((c) => c.id), lastAt, large: members.some((c) => c.messages > LARGE_MESSAGES) });
   }
   return { units: units.sort((a, b) => a.lastAt - b.lastAt), kept };
@@ -97,7 +98,8 @@ export function createHistoryMover({ dbPath, read, write, archive, readProtected
 
   async function decide(ids) {
     const [found, protectedIds] = await Promise.all([read("moverCandidates", ids ? { ids } : {}), readProtected()]);
-    return { ...selectMovable({ conversations: found.conversations, chainOf, protectedIds, now: now() }), both: found.both };
+    const differs = found.conversations.filter((c) => c.differs).map((c) => c.id);
+    return { ...selectMovable({ conversations: found.conversations, chainOf, protectedIds, now: now() }), both: found.both, differs };
   }
 
   async function drop(ids) {
@@ -182,10 +184,12 @@ export function createHistoryMover({ dbPath, read, write, archive, readProtected
       return skipped(`couldn't read what may move: ${e?.message ?? e}`);
     }
     const { units, kept, both } = found;
-    if (kept.undo || kept.otherData) sayDaily(`kept where they are: ${kept.undo} with an undo in progress, ${kept.otherData} with other OpenCode data`);
-    // left by an interrupted move or return: a tree that may move is copied again and finished below; any other copy goes (the live one is read)
+    if (kept.undo || kept.otherData || kept.differs) sayDaily(`kept where they are: ${kept.undo} with an undo in progress, ${kept.otherData} with other OpenCode data, ${kept.differs} whose archived copy differs`);
+    // left by an interrupted move or return: a tree that may move is copied again and finished below; any other copy goes (the live one is
+    // read), unless it holds something the live one doesn't
     const selected = new Set(units.flatMap((u) => u.ids));
-    const stale = both.filter((id) => !selected.has(id) && !archive.busy(id));
+    const differs = new Set(found.differs);
+    const stale = both.filter((id) => !selected.has(id) && !differs.has(id) && !archive.busy(id));
     if (stale.length) await drop(stale);
     let deletes = 0;
     for (const unit of units) {

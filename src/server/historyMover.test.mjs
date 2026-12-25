@@ -206,7 +206,7 @@ test("an undo in progress or rows in another OpenCode table keep a tree where it
     async ({ mover, removed, lines }) => {
       await mover.runNow();
       assert.deepEqual(removed, []);
-      assert.match(lines.join("\n"), /kept where they are: 1 with an undo in progress, 1 with other OpenCode data/);
+      assert.match(lines.join("\n"), /kept where they are: 1 with an undo in progress, 1 with other OpenCode data, 0 whose/);
     },
     {
       data: { sessions: [conv("ses_undo", 30), conv("ses_blob", 30)], messages: [] },
@@ -473,3 +473,18 @@ test("selectMovable: the edge of 14 days, and a protected part that is no longer
   assert.deepEqual(pick([c("ses_kid", 0, { parentID: "ses_gone" })], new Set(["ses_gone"])), []);
   assert.deepEqual(pick([c("ses_kid", 0, { parentID: "ses_p" }), c("ses_p", 0)]), [["ses_p", "ses_kid"]]);
 });
+
+test("a copy holding something the live conversation lacks or has differently is kept, and not written over", () =>
+  world(
+    async ({ fx, mover, removed, lines }) => {
+      await runArchiveWrite("copy", { livePath: fx.dbPath, sessions: [{ id: "ses_old", info: { id: "ses_old" } }] });
+      // as after a return that came back different
+      sql(fx.dbPath, (db) => db.exec("UPDATE session_message SET data = '{\"text\":\"mangled\"}' WHERE id = 'msg_2'"));
+      await mover.runNow();
+      await mover.runNow();
+      assert.deepEqual(removed, []);
+      assert.equal(await runDbTask("archiveMessage", { id: "ses_old", messageId: "msg_2" }).then((m) => m.text), "msg_2");
+      assert.match(lines.join("\n"), /1 whose archived copy differs/);
+    },
+    { data: { sessions: [conv("ses_old", 30)], messages: [said("msg_1", "ses_old", 30), said("msg_2", "ses_old", 30)] } },
+  ));
