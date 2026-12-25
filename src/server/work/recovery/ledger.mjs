@@ -36,6 +36,9 @@ export const SQL = Object.freeze({
   recorded: "SELECT 1 AS x FROM recovery WHERE latest_job_id=?",
   // did the first run end at or after the second? Of two that ended at once, the one made later counts as after
   endedNoEarlier: "SELECT 1 AS x FROM item_run a, item_run b WHERE a.job_id=? AND b.job_id=? AND (a.ended_at, a.rowid) >= (b.ended_at, b.rowid)",
+  // the person, or proof that everything went out, closed a failure of this item: did its last run end at or after this one?
+  closedOver: `SELECT 1 AS x FROM recovery c JOIN item_run a ON a.job_id=c.latest_job_id JOIN item_run b ON b.job_id=?
+    WHERE c.item_id=? AND c.settled_as IN ('answered','dismissed','already-done','nothing-left') AND (a.ended_at, a.rowid) >= (b.ended_at, b.rowid) LIMIT 1`,
   restarts: `SELECT subject FROM recovery WHERE ${ACTIVE} AND cause='restart' AND project_slug=?`,
   insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet)
     VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?)`,
@@ -137,6 +140,9 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
     return get(SQL.stepClosed, r.item_id, r.job_id) ? "superseded" : null;
   }
 
+  /** Recorded already, or closed for good together with a failure of the same item that ended no earlier. */
+  const seen = (r) => !!get(SQL.recorded, r.job_id) || (r.item_id != null && !!get(SQL.closedOver, r.job_id, r.item_id));
+
   /** Brings the row of the work `jobId` belongs to up to date with the work's newest run. */
   async function consider(jobId, jobs, { quiet = false } = {}) {
     let r = get(SQL.run, jobId);
@@ -161,11 +167,11 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
         settle(row, why);
       });
     }
-    if (r.status !== "failed" || r.ended_at == null || get(SQL.recorded, r.job_id)) return;
+    if (r.status !== "failed" || r.ended_at == null || seen(r)) return;
 
     const cause = causeOf(await factsOf(r, job));
     tx(() => {
-      if (get(SQL.recorded, r.job_id)) return; // the end and the sweep looked at once
+      if (seen(r)) return; // the end and the sweep looked at once, or the person closed it meanwhile
       if (cause.code === "restart") {
         const same = all(SQL.restarts, r.project_slug).find((x) => Math.abs(Number(x.subject) - Number(cause.subject)) <= SAME_RESTART_MS);
         if (same) cause.subject = same.subject;

@@ -131,9 +131,9 @@ test("out of time: tried after 15, 45 and 120 minutes, then the lead has an hour
  * `job_a` and `job_b` run beside each other, then fail in `ends` order (`[id, minutes after T0]`). `passes`: the box looks between the two ends.
  * Then five hours of passes, 15 seconds apart, with nobody reacting.
  */
-async function overlap(r, { ends, passes = true, endReason = null, routine = null }) {
+async function overlap(r, { ends, passes = true, endReason = null, routine = null, routineOf = "job_a" }) {
   const item = r.item();
-  for (const id of ["job_a", "job_b"]) r.run(id, item, { status: "running", at: T0 - HOUR, routine: id === "job_a" ? routine : null });
+  for (const id of ends.map(([id]) => id).sort()) r.run(id, item, { status: "running", at: T0 - HOUR, routine: id === routineOf ? routine : null });
   await r.engine.tick(); // the box's first pass: what fails from here on is not adopted quietly
   for (const [id, min] of ends) {
     const at = T0 + min * MIN;
@@ -214,6 +214,113 @@ test("a routine run and an ordinary task of one item that both failed are recove
   assert.equal(r.calls("tellLead").length, 1);
   assert.equal((await r.engine.waits()).length, 1);
 }));
+
+// ---- what the person closed stays closed (owner review, overlapping failures) --------------------------------------------------------------
+const STARTS = ["resume", "handOffAgain", "rerunTracked", "runRoutine"];
+const acted = (r) => r.did.filter(([name]) => STARTS.includes(name) || name === "tellLead").map(([name]) => name);
+/** Passes 15 seconds apart until the person is asked. */
+async function untilAsked(r) {
+  for (let i = 0; i < 4 * 60 * 8; i++) {
+    await passes(r, 15_000);
+    const [wait] = await r.engine.waits();
+    if (wait) return wait;
+  }
+  return assert.fail("nobody was asked");
+}
+/** Six hours with nobody acting: nothing starts, the lead hears nothing more, and no question comes. */
+async function staysClosed(r) {
+  const before = acted(r);
+  const asked = r.fx.handle.get("SELECT COUNT(*) AS n FROM recovery_question").n;
+  for (let i = 0; i < 4 * 60 * 6; i++) await passes(r, 15_000);
+  assert.deepEqual(acted(r), before);
+  assert.equal(r.fx.handle.get("SELECT COUNT(*) AS n FROM recovery_question").n, asked);
+  assert.deepEqual(await r.engine.waits(), []);
+}
+const handle = (wait) => ({ waitId: wait.waitId, holdSeq: wait.holdSeq });
+const TWO = { "the first ends first": ORDERS["the first ends first"], "the second ends first": ORDERS["the second ends first"] };
+/** The run that ended last was cut while sending; the one that ended before it sent nothing. */
+const cutWhileSending = (r, ends) => {
+  const later = ends.at(-1)[0];
+  r.world.gateFor = { [later]: "ask" };
+  r.world.answers.set(later, SIX_OF_TEN);
+};
+
+for (const [name, ends] of Object.entries(TWO)) {
+  for (const [older, routine] of [["a task", null], ["a routine run", "rtn_1"]]) {
+    test(`"Don't send them" with the older run ${older}, ${name}: nothing starts and nobody is asked again`, () => world({}, async (r) => {
+      cutWhileSending(r, ends);
+      await overlap(r, { ends, endReason: "time-limit", routine, routineOf: ends[0][0] });
+      const wait = await untilAsked(r);
+      assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
+      await r.engine.answer({ ...handle(wait), choice: "leave" });
+      await staysClosed(r);
+    }));
+  }
+
+  for (const [how, close] of [["an answer in own words", (r, w) => r.engine.answer({ ...handle(w), answer: "No, leave it alone" })], ["a dismissal", (r, w) => r.engine.dismiss(handle(w))]]) {
+    test(`${how} to a stalled failure, ${name}: the other one isn't started again`, () => world({}, async (r) => {
+      await overlap(r, { ends, endReason: "stalled" });
+      await close(r, await untilAsked(r));
+      await passes(r, MIN); // own words reach the lead
+      await staysClosed(r);
+    }));
+  }
+
+  test(`the later run is proven to have sent everything, ${name}: the older one isn't started again`, () => world({}, async (r) => {
+    const later = ends.at(-1)[0];
+    r.world.gateFor = { [later]: "done" };
+    r.world.answers.set(later, { effect: "all", kind: "send", done: 10, total: 10, evidence: ["sent 10 of 10"] });
+    await overlap(r, { ends, endReason: "time-limit" });
+    r.jobs.find((j) => j.id === later).prompt = "Send the digest to all 10";
+    await passUntil(r, T0 + 2 * MIN, T0 + HOUR);
+    assert.equal(r.rows().find((x) => x.latest_job_id === later).settled_as, "already-done");
+    await staysClosed(r);
+    assert.deepEqual(acted(r), []);
+  }));
+
+  test(`a failure that ends after the dismissal is still recovered, ${name}`, () => world({}, async (r) => {
+    const item = await overlap(r, { ends, endReason: "time-limit" });
+    await r.engine.dismiss(handle(await untilAsked(r)));
+    const at = T0 + 10 * HOUR;
+    r.at(at);
+    r.run("job_new", item, { at, endReason: "time-limit" });
+    await passes(r, HOUR);
+    assert.deepEqual(r.calls("resume").at(-1)[1].id, "job_new");
+    assert.equal(r.rows().filter((x) => x.latest_job_id === "job_new").length, 1);
+  }));
+
+  test(`the later run closed by its late report doesn't hide the older failure, ${name}`, () => world({}, async (r) => {
+    const [[older], [later]] = ends;
+    await overlap(r, { ends, routine: "rtn_1", routineOf: later, passes: false });
+    r.fx.handle.run("UPDATE item_run SET run_id='run_late' WHERE job_id=?", later);
+    await r.ledger.jobEnded({ id: later });
+    r.ledger.closeRun("run_late");
+    await r.ledger.jobEnded({ id: older });
+    assert.deepEqual(r.rows().map((x) => [x.latest_job_id, x.settled_as]).sort(), [[later, "fixed"], [older, null]].sort());
+  }));
+
+  for (const [choice, label] of [["retry", "Try again"], ["send-rest", "Send the rest"]]) {
+    test(`"${label}" starts the later run's work once and the older failure stays counted, ${name}`, () => world({}, async (r) => {
+      if (choice === "send-rest") cutWhileSending(r, ends);
+      else r.world.gateFor = { [ends.at(-1)[0]]: "ask" };
+      await overlap(r, { ends, endReason: "time-limit" });
+      const wait = await untilAsked(r);
+      const before = acted(r).length;
+      await r.engine.answer({ ...handle(wait), choice });
+      await passUntil(r, T0 + 2 * HOUR, T0 + 2 * HOUR + 5 * MIN);
+      assert.equal(acted(r).length, before + 1);
+      assert.equal(r.rows().length, 1);
+    }));
+  }
+
+  const three = name === "the first ends first" ? [["job_a", 1], ["job_b", 2], ["job_c", 3]] : [["job_c", 1], ["job_b", 2], ["job_a", 3]];
+  test(`three overlapping failures, ${name}: one dismissal closes them all`, () => world({}, async (r) => {
+    await overlap(r, { ends: three, endReason: "time-limit" });
+    await r.engine.dismiss(handle(await untilAsked(r)));
+    await staysClosed(r);
+    assert.equal(r.rows().length, 1);
+  }));
+}
 
 test("a run of the work that is live is retrying; its success settles the row", () => world({}, async (r) => {
   const item = r.item();
