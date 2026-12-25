@@ -352,6 +352,10 @@ struct SessionListView: View {
                                  onOpenConversation: { openConversation($0) })
                     }
                 }
+        case .files(let slug, let name, let root, let folder):
+            FolderScreen(slug: slug, projectName: name, root: root, folder: folder)
+        case .file(let path):
+            FileViewerScreen(path: path, open: homeActions.open)
         }
     }
 

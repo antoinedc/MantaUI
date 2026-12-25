@@ -116,6 +116,7 @@ let package = Package(
                 "WorkModels.swift",
                 "WorkWords.swift",
                 "PageModels.swift",
+                "FileBrowsing.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
@@ -182,6 +183,7 @@ let package = Package(
                 "PhoneReviewFixesTests.swift",
                 "AnswerRecordTests.swift",
                 "PageModelsTests.swift",
+                "FileBrowsingTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
