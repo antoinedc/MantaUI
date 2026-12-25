@@ -59,6 +59,35 @@ describe("InlineHtml", () => {
     await h!.flush();
   };
 
+  describe("a card that comes back (#241)", () => {
+    // jsdom lays nothing out: the frame's box is what the card was drawn at before it heard from the page
+    const boxHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+    beforeEach(() => Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get(this: Element) { return this.classList.contains("wm-inl-in") ? 240 : 0; } }));
+    afterEach(() => Object.defineProperty(Element.prototype, "clientHeight", boxHeight));
+
+    it("names its frame with the size it first started at, and a first showing is not named", async () => {
+      await mountCard();
+      expect(frame().hasAttribute("name")).toBe(false);
+      await say({ height: 550 });
+      expect(frame().hasAttribute("name")).toBe(false);
+      h!.unmount();
+      await mountCard();
+      expect(frame().getAttribute("name")).toBe("manta-start:240");
+    });
+
+    it("leaves the full view's frame unnamed", async () => {
+      await mountCard();
+      await say({ height: 550 });
+      h!.unmount();
+      h = mount(<>{card()}<InlineHtmlPanel /></>);
+      await h.flush();
+      await press(button(/open over the page/i));
+      const [inCard, full] = [...document.querySelectorAll("iframe")];
+      expect(inCard.getAttribute("name")).toBe("manta-start:240");
+      expect(full.hasAttribute("name")).toBe(false);
+    });
+  });
+
   it("draws the title and meta in a header over a locked frame, and no 'sandboxed' or 'no network' words anywhere", async () => {
     await mountCard({ meta: "numbers as of 09:02" });
     expect(document.body.textContent).toContain("Invoices per week");

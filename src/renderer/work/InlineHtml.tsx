@@ -12,11 +12,11 @@
 // Chat scroll: nothing here scrolls. The card only changes its own height; the transcript's follow state (`Transcript.tsx` `stickToTail`, on Virtuoso's `totalListHeightChanged`) keeps a transcript that was at the
 // bottom at the bottom. A card that scrolls out of the virtualised list and back keeps its fold and its last height (`inlineHtmlStore`).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppWindow, Maximize2 } from "lucide-react";
 import { boxStyle, type EmbedDims } from "../inlineEmbed";
 import { DelayedLoader } from "./DelayedLoader";
-import { openInlineHtml, rememberHeight, rememberShowAll, rememberedHeight, rememberedShowAll } from "./inlineHtmlStore";
+import { openInlineHtml, rememberHeight, rememberShowAll, rememberStart, rememberedHeight, rememberedShowAll, rememberedStart } from "./inlineHtmlStore";
 import { PageFrame } from "./PageFrame";
 
 /** How tall a card is before Show all: about 300 px in a chat, a little more in a report (its page is the point of the card). */
@@ -65,6 +65,9 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
   // a height heard from THIS load of the frame: the remembered one only keeps the layout still, it never says the page answered
   const [reported, setReported] = useState(false);
   const [failed, setFailed] = useState(false);
+  // the frame's box, and the size this card first started at when it has been shown before (read once per page: it must not change under a loaded frame)
+  const box = useRef<HTMLDivElement>(null);
+  const startedAt = useMemo(() => rememberedStart(src), [src]);
 
   // another page is another card
   useEffect(() => {
@@ -109,6 +112,9 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
     // a word from the frame, whatever it says, is the page answering: the card is not a failed load
     setReported(true);
     setFailed(false);
+    // the first word of a first showing: the frame is still the size it started at (no height is applied yet)
+    const drawn = box.current?.clientHeight;
+    if (heightNow.current === null && drawn && rememberedStart(src) === null) rememberStart(src, drawn);
     pending.current = h;
     if (timer.current) return;
     const t = Date.now();
@@ -150,8 +156,8 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
       ) : (
         <div className="wm-inl-b" style={bodyStyle} data-testid="wm-inline-body">
           {/* the frame is the content's whole height; the body clips it to the cap */}
-          <div className="wm-inl-in" style={{ height: height ?? "100%" }}>
-            <PageFrame src={src} title={title} onLoad={() => setLoaded(true)} onHeight={onHeight} lazy />
+          <div ref={box} className="wm-inl-in" style={{ height: height ?? "100%" }}>
+            <PageFrame src={src} title={title} name={startedAt === null ? undefined : `manta-start:${startedAt}`} onLoad={() => setLoaded(true)} onHeight={onHeight} lazy />
           </div>
           {height === null && (
             <div className="wm-inl-load">
