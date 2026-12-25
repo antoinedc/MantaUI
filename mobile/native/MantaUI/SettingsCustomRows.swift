@@ -20,7 +20,7 @@ struct SettingsCustomRow: View {
         switch id {
         case "updatesMobile", "backupMobile", "boxStatusMobile", "addDeviceMobile", "linkedDevicesMobile",
              "restartOpencodeMobile", "removeServerMobile", "pluginsListMobile", "forgeMobile",
-             "skillRegistriesMobile", "referencesMobile", "launcherFlagsMobile":
+             "skillRegistriesMobile", "referencesMobile":
             return true
         default:
             return false
@@ -51,8 +51,6 @@ struct SettingsCustomRow: View {
             SettingsNavRow(entry: entry) { ExtensionsRegistriesScreen() }
         case "referencesMobile":
             SettingsNavRow(entry: entry) { ExtensionsReferencesScreen() }
-        case "launcherFlagsMobile":
-            SettingsNavRow(entry: entry) { ExtensionsLaunchersScreen() }
         default:
             EmptyView()
         }

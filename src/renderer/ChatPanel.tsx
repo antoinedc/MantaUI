@@ -18,7 +18,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { ArrowDown, X } from "lucide-react";
 import type {
-  AvailableLauncher,
   DelegateApproval,
   DelegateApprovalTool,
   DelegateJobView,
@@ -75,7 +74,6 @@ import {
   splitSendableAttachments,
   type Attachment,
   type ModelSelection,
-  type SessionMode,
   type TaskContextValue,
   type TokenUsage,
 } from "./chatShared";
@@ -198,18 +196,10 @@ type Props = {
   // mounted (display:none) so we need a prop to gate "global" UI like the
   // screenshot detection toast — only the active panel should render it.
   isActive: boolean;
-  // BET-459: the session header is the single top-of-pane row and now owns
-  // the breadcrumb + mode toggle that used to live in the app titlebar.
-  // Optional so callers that don't own mode (e.g. the mobile SessionScreen)
-  // keep composing the header without one.
+  // BET-459: the session header is the single top-of-pane row and owns the
+  // breadcrumb that used to live in the app titlebar.
   projectName?: string | null;
   winName?: string | null;
-  mode?: SessionMode;
-  onModeChange?: (m: SessionMode) => void;
-  // BET-467: the box's AI-CLI launchers for the session; forwarded to the
-  // header's session menu so a launcher mode is reachable from the running UI
-  // (the header glyph only toggles Chat ↔ Terminal).
-  availableLaunchers?: AvailableLauncher[];
   // A prompt to send through the panel's OWN submit path once, on mount —
   // used by the optimistic "new session" flow so the first prompt + running
   // indicator appear immediately in the real chat view. Optional; present
@@ -255,9 +245,6 @@ export function ChatPanel({
   isActive,
   projectName = null,
   winName = null,
-  mode = "chat",
-  onModeChange,
-  availableLaunchers = [],
   autoSubmit,
   registerModelControl,
   unregisterModelControl,
@@ -3706,9 +3693,6 @@ export function ChatPanel({
             ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), ...(canStartNew ? { onNew: () => void clearSession() } : {}), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
             : undefined
         }
-        mode={mode}
-        onModeChange={onModeChange}
-        availableLaunchers={availableLaunchers}
         hiddenStatusItems={hiddenStatusItems}
         pr={forge.pr}
         checks={forge.checks}
