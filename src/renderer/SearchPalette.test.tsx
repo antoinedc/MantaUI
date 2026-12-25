@@ -279,5 +279,21 @@ describe("SearchPalette", () => {
       expect(onJump).toHaveBeenCalledWith("ws", 4);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
+
+    it("a hit in an earlier part opens the conversation's window and says which session holds the message", async () => {
+      const earlier = { ...hit("old_part", "m-old"), openSessionId: "live" };
+      search.mockResolvedValue({ supported: true, hits: [], groups: [group({ sessionId: "live", hits: [earlier] })] });
+      render([project("ws", "live", 2)]);
+      await type("needle");
+      await act(async () => rows()[0].click());
+      expect(onJump).toHaveBeenCalledWith("ws", 2);
+      expect((window as unknown as { __mantaPendingMessageScroll?: unknown }).__mantaPendingMessageScroll).toEqual({
+        sessionId: "old_part",
+        liveSessionId: "live",
+        messageId: "m-old",
+        query: "needle",
+      });
+      delete (window as unknown as { __mantaPendingMessageScroll?: unknown }).__mantaPendingMessageScroll;
+    });
   });
 });
