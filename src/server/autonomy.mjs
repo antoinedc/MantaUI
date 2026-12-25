@@ -325,7 +325,8 @@ function protectedPaths(home) {
  *   allowed back after that. That allow is always the LAST rule.
  * - the secret files the task was handed (`secret_provide`): it may USE the shared ones and the ones in its OWN
  *   session's folder (`sessionID`, the child session's id) from a command — `$(cat <path>)`. Never the rest of
- *   `~/.manta-secrets`, never a write there, and never through a file tool. See `secretsBashRules` for the order.
+ *   `~/.manta-secrets`, never a write there, and never through a file tool. See `secretsBashRules` for the order. Only
+ *   when `base` has a shell, and never with `noSecrets`.
  * - a read of one state property of a systemd unit (`UNIT_STATE_RULES`), when `base` (the ruleset these are appended to)
  *   has a shell.
  * Nothing else is ever granted.
@@ -336,6 +337,9 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   const allow = (permission, pattern) => rules.push({ permission, pattern, action: "allow" });
   const { files, trees, writeTrees } = protectedPaths(home);
   const secretsTree = join(home, SECRETS_NAME);
+  // Every allow below except the agent's own folder is for a shell: appended to a ruleset without one, it would hand the
+  // task the commands it matches. (`noSecrets` is the Architect's and a trial's task, neither has a shell.)
+  const shell = !noSecrets && hasShell(base);
 
   // the secrets folder (see above). The file tools never reach it: a read would put the value into the transcript and
   // a write would change the store.
@@ -346,18 +350,18 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   // …and for a command, OpenCode asks `external_directory` for the FOLDER of each path argument (`<dir>/*`)
   deny("external_directory", secretsTree);
   deny("external_directory", `${secretsTree}/**`);
-  // `noSecrets` (the Architect's task): NO handed-secret exception of any kind — the folder stays fully denied
-  if (!noSecrets) allow("external_directory", `${secretsTree}/*`);
+  // Without a shell, and with `noSecrets`: NO handed-secret exception of any kind, the folder stays fully denied
+  if (shell) allow("external_directory", `${secretsTree}/*`);
   for (const sub of ["sessions", "projects"]) {
     deny("external_directory", `${secretsTree}/${sub}`);
     deny("external_directory", `${secretsTree}/${sub}/*`);
   }
-  const ownSession = noSecrets ? null : validSessionID(sessionID);
+  const ownSession = shell ? validSessionID(sessionID) : null;
   if (ownSession) {
     allow("external_directory", `${secretsTree}/sessions/${ownSession}`);
     allow("external_directory", `${secretsTree}/sessions/${ownSession}/*`);
   }
-  for (const [action, pattern] of secretsBashRules(sessionID, noSecrets)) rules.push({ permission: "bash", pattern, action });
+  for (const [action, pattern] of secretsBashRules(sessionID, !shell)) rules.push({ permission: "bash", pattern, action });
   // (the folder is denied for writes — edit/write above, a shell write in secretsBashRules; a command that deletes or moves
   // a file asks external_directory like a read, so those are the bash rules' job)
 
@@ -379,9 +383,7 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   const keepAgentFolder = agentFolder !== "";
   for (const pattern of PROTECTED_BASH_ENV_READS) deny("bash", pattern);
   // (after the env denies it narrows, before every other deny, so those still win over it)
-  // Only for a task that has a shell already: appended to a ruleset without one, the allow would hand it these commands.
-  // (`noSecrets` is the Architect's and a trial's, neither has a shell.)
-  if (!noSecrets && hasShell(base)) for (const [action, pattern] of UNIT_STATE_RULES) rules.push({ permission: "bash", pattern, action });
+  if (shell) for (const [action, pattern] of UNIT_STATE_RULES) rules.push({ permission: "bash", pattern, action });
   for (const fragment of PROTECTED_BASH_OTHER) deny("bash", `*${fragment}*`);
 
   // Manta's own server, opencode and anything else listening on the box answer only to the box: a task never fetches them

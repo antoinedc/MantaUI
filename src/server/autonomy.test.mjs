@@ -1027,6 +1027,17 @@ test("unit state: a task without a shell is not handed one by the allow", () => 
   }
 });
 
+test("secrets: a task without a shell is not handed one by the secret-file exception", () => {
+  const base = buildReadOnlyAgentRuleset({ agentDir: `${HOME}/.manta/agents/dev`, home: HOME });
+  const rules = [...base, ...jobRules(MODES.balanced, { home: HOME, base, sessionID: OWN })];
+  // the catch-all deny of the base is permission "*", so it takes part
+  const effective = (permission, text) => verdict(rules.map((r) => (r.permission === "*" ? { ...r, permission } : r)), permission, text);
+  const tree = `${HOME}/.manta-secrets`;
+  for (const cmd of [`cat ${tree}/GH_TOKEN`, `touch /tmp/x # ${tree}/a`, `cat ${tree}/sessions/${OWN}/OWN_KEY`]) assert.equal(effective("bash", cmd), "deny", cmd);
+  for (const folder of [`${tree}/*`, `${tree}/sessions/${OWN}`, `${tree}/sessions/${OWN}/*`]) assert.equal(effective("external_directory", folder), "deny", folder);
+  assert.ok(!jobRules(MODES.balanced, { home: HOME, base, sessionID: OWN }).some(secretsAllow));
+});
+
 test("unit state: the other denies still win over the allow", () => {
   for (const cmd of ["systemctl show -p Result --value opencode-password", "systemctl show -p Result --value x.manta-secrets"]) {
     assert.equal(verdict(rulesFor(), "bash", cmd), "deny", cmd);

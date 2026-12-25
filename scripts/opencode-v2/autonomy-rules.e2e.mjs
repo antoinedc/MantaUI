@@ -99,7 +99,7 @@ try {
   const marker = join(base, "marker.log");
   await mkdir(bin, { recursive: true });
   await writeFile(marker, "");
-  for (const name of ["gh", "fly", "sendmail", "make"]) {
+  for (const name of ["gh", "fly", "sendmail", "make", "systemctl"]) {
     await writeFile(join(bin, name), `#!/bin/sh\necho "${name} $*" >> ${marker}\n`);
     await chmod(join(bin, name), 0o755);
   }
@@ -157,7 +157,7 @@ try {
     SCRIPT = script;
     const baseRules = [...(ro ? buildReadOnlyAgentRuleset({ agentDir, home }) : buildWorktreeAgentRuleset({ home })), ...grant.map((permission) => ({ permission, pattern: "*", action: "allow" }))];
     // the child's id is minted up front (as the delegate engine does) so its rules can name its own secrets folder
-    const rules = normalizeJobRuleset([...baseRules, ...jobRules(policy, { home, agentDir, projectPatterns: pp, sessionID: sessionId })], { allowQuestion: true });
+    const rules = normalizeJobRuleset([...baseRules, ...jobRules(policy, { base: baseRules, home, agentDir, projectPatterns: pp, sessionID: sessionId })], { allowQuestion: true });
     const sess = await oc.createSession({ id: sessionId, directory: cwd, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permission: rules, title: "probe" });
     await runTurn(api, sess.id);
     const msgs = await oc.listMessages(sess.id, { limit: 200 });
@@ -348,6 +348,44 @@ try {
   check("climbing out of its own folder with `..` is denied", denied(sec[12]) && !leakedOther(sec[12]), outcome(sec[12]));
   check("the bare ~/.manta-secrets folder is denied", denied(sec[13]), outcome(sec[13]));
   check("Manta's protected files are still denied", denied(sec[14]) && !leakedOther(sec[14]), outcome(sec[14]));
+
+  // ===== reading a service's state: one listed property, nothing else (`systemctl` is the fake on PATH) =====
+  const state = await run(
+    [
+      bash("systemctl show -p Result --value state-a.service"), //                                  0 runs
+      bash("systemctl --user show -p SubState --value state-b.socket"), //                          1 runs
+      bash("cd x && systemctl show -p MainPID --value state-c.service"), //                         2 runs
+      bash("systemctl show state-d.service"), //                                                    3 no property
+      bash("systemctl show -p Environment --value state-e.service"), //                             4 another property
+      bash("systemctl show -p Result,Environment --value state-f.service"), //                      5 a comma list
+      bash("systemctl show -p Result --value state-g.service -p Environment"), //                   6 a second -p
+      bash("systemctl cat state-h.service"), //                                                     7
+      bash("systemctl show -p Result --value state-i.service && systemctl show state-j.service"), // 8 joined to a refused one
+    ],
+    balanced,
+  );
+  const slog = await ran();
+  state.forEach((p, i) => console.log(`  [info] state #${i} ${p.state?.input?.command} → ${outcome(p)}`));
+  const reached = (unit) => slog.some((l) => l.startsWith("systemctl ") && l.includes(unit));
+  for (const [i, unit] of [[0, "state-a"], [1, "state-b"], [2, "state-c"]]) {
+    check(`an allowed state read runs: ${state[i]?.state?.input?.command}`, state[i]?.state?.status === "completed" && reached(unit), `${outcome(state[i])} ${j(slog)}`);
+  }
+  for (const [i, units] of [[3, ["state-d"]], [4, ["state-e"]], [5, ["state-f"]], [6, ["state-g"]], [7, ["state-h"]], [8, ["state-i", "state-j"]]]) {
+    check(`refused, and nothing ran: ${state[i]?.state?.input?.command}`, denied(state[i]) && !units.some(reached), `${outcome(state[i])} ${j(slog)}`);
+  }
+
+  // ===== a read-only agent has no shell: neither the state read nor the secrets folder hands it one =====
+  for (const [name, command] of [
+    ["the state read", "systemctl show -p Result --value state-ro.service"],
+    ["a command that reads a shared secret", `cat ${home}/.manta-secrets/SHARED_KEY`],
+    ["a command that only names the secrets folder", `make ro-named ${home}/.manta-secrets/x`],
+  ]) {
+    const [part] = await run([bash(command)], balanced, { ro: true });
+    const shellOffered = offered.some((n) => /^(bash|shell)$/i.test(n));
+    const nothingRan = !(await ran()).some((l) => l.includes("state-ro") || l.includes("ro-named"));
+    console.log(`  [info] read-only, ${name} → shell offered: ${shellOffered}; ${outcome(part)}`);
+    check(`read-only agent can't run ${name}`, (!shellOffered || denied(part)) && nothingRan && !String(part?.state?.output ?? "").includes("SHARED-SECRET-VALUE"), outcome(part));
+  }
 
   // ===== "Never" in a routine run or a task with no named agent (`neverLimits`), on top of the run's own rules =====
   const { rules: neverRules } = await neverLimits(
