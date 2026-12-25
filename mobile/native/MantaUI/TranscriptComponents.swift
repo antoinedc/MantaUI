@@ -133,7 +133,7 @@ struct MantaProse: View {
     let tokens: Tokens
 
     var body: some View {
-        MarkdownText(TranscriptMarkdownLinks.autolinked(text))
+        MarkdownText(TranscriptMarkdownLinks.autolinked(text, server: KeychainCredentialStore.shared.serverURL))
             .font(.manta(size: Metrics.type.body), for: .body)
             .font(.manta(size: Metrics.type.body + 4, weight: .semibold), for: .h1)
             .font(.manta(size: Metrics.type.body + 2, weight: .semibold), for: .h2)

@@ -58,8 +58,10 @@ enum AlertLanding: Equatable, Sendable {
     /// Home, with this question open.
     case decision(String)
     case project(slug: String)
-    /// The page or link itself, over its project's Artifacts.
-    case page(id: String, project: String, url: URL)
+    /// The page, in the app's viewer, over its project's Artifacts.
+    case page(id: String, project: String, title: String)
+    /// The link itself, over its project's Artifacts.
+    case link(id: String, project: String, url: URL)
     case report(id: String, project: String, title: String, body: String)
     case artifacts(project: String, failure: String?)
 
@@ -107,7 +109,9 @@ enum AlertLanding: Equatable, Sendable {
             guard let address = page ? content.page?.url : row.url, let url = URL(string: address) else {
                 return .artifacts(project: row.project, failure: page ? "This page can’t be shown." : "This link has no address.")
             }
-            return .page(id: id, project: row.project, url: url)
+            return page
+                ? .page(id: id, project: row.project, title: row.title)
+                : .link(id: id, project: row.project, url: url)
         case "read":
             guard content.availability == "available", let body = content.body else {
                 return .artifacts(project: row.project, failure: "The report isn’t there any more.")

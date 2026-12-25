@@ -27,21 +27,21 @@ final class ArtifactPresser: ObservableObject {
         var id: String { url.path }
     }
 
-    func run(_ row: ReadyArtifact, onSeen: @MainActor () async -> Void = {}) async {
+    func run(_ row: ReadyArtifact, onSeen: @escaping @MainActor () async -> Void = {}) async {
         if busy.contains(row.id) { return }
         busy.insert(row.id)
         defer { busy.remove(row.id) }
         notes[row.id] = nil
         errors[row.id] = nil
         do {
-            try await perform(row)
+            try await perform(row, onSeen: onSeen)
             await onSeen()
         } catch {
             errors[row.id] = HomeErrors.words(error)
         }
     }
 
-    private func perform(_ row: ReadyArtifact) async throws {
+    private func perform(_ row: ReadyArtifact, onSeen: @escaping @MainActor () async -> Void) async throws {
         switch row.action {
         case "copy":
             let got = try await api.artifactContent(id: row.id).content
@@ -53,15 +53,21 @@ final class ArtifactPresser: ObservableObject {
             UIAccessibility.post(notification: .announcement, argument: "Copied to the clipboard.")
             try await markSeen(row)
         case "open":
-            var address = row.url
-            if row.kind == "page" { address = try await api.artifactContent(id: row.id).content.page?.url }
-            guard let address, let url = URL(string: address) else {
-                throw MantaError.server(row.kind == "page" ? "This page can’t be shown." : "This link has no address.")
+            // A page opens in the app; its viewer says when it can't and marks it seen.
+            if row.kind == "page" {
+                let shown = PagePresenter.open(.artifact(id: row.id, title: row.title), onClose: { Task { await onSeen() } })
+                if !shown { throw MantaError.server("Couldn’t open the page.") }
+                return
+            }
+            guard let address = row.url, let url = URL(string: address) else {
+                throw MantaError.server("This link has no address.")
             }
             if let expires = row.expiresAt, expires <= Date().timeIntervalSince1970 * 1000 {
-                throw MantaError.server(row.kind == "page" ? "The page has expired." : "This link has expired.")
+                throw MantaError.server("This link has expired.")
             }
-            guard await UIApplication.shared.open(url) else { throw MantaError.server("Couldn’t open the link.") }
+            if !PagePresenter.open(url: url) {
+                guard await UIApplication.shared.open(url) else { throw MantaError.server("Couldn’t open the link.") }
+            }
             try await markSeen(row)
         case "download":
             let got = try await api.artifactContent(id: row.id).content
@@ -119,7 +125,7 @@ struct ArtifactRowView: View {
         case "copy": return "doc.on.doc"
         case "download": return "arrow.down.to.line"
         case "read": return "eye"
-        default: return "arrow.up.right.square"
+        default: return row.kind == "page" ? "arrow.up.left.and.arrow.down.right" : "arrow.up.right.square"
         }
     }
 

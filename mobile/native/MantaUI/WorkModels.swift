@@ -164,8 +164,17 @@ struct ArtifactContent: Decodable, Equatable, Sendable {
         var path: String?
     }
 
+    struct Version: Decodable, Equatable, Sendable, Identifiable {
+        var id: String
+        var version: Int
+        var createdAt: Double
+        var changes: String?
+    }
+
     struct Page: Decodable, Equatable, Sendable {
         var url: String?
+        /// Newest first.
+        var versions: [Version]?
     }
 
     var body: String?

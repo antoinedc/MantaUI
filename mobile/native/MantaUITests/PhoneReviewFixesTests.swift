@@ -280,8 +280,9 @@ final class PhoneReviewFixesTests: XCTestCase {
 
     private func landing(_ destination: AlertDestination, cards: [String] = [], action: String = "open",
                          kind: String = "page", project: String? = "atlas", gone: Bool = false) async -> AlertLanding {
-        let row = ReadyArtifact(id: "art", project: "atlas", projectName: "Atlas", kind: kind, title: "T",
+        var row = ReadyArtifact(id: "art", project: "atlas", projectName: "Atlas", kind: kind, title: "T",
                                 action: action, createdAt: 1, ready: true)
+        if kind == "link" { row.url = "https://example.test/l" }
         let content = ArtifactContent(body: "words", availability: "available", file: nil,
                                       page: .init(url: "https://example.test/p"))
         return await AlertLanding.of(
@@ -305,7 +306,9 @@ final class PhoneReviewFixesTests: XCTestCase {
         let goneNoChat = await landing(.decision("question:a", sessionId: nil))
         XCTAssertEqual(goneNoChat, .home(failure: nil))
         let page = await landing(.artifact("art"))
-        XCTAssertEqual(page, .page(id: "art", project: "atlas", url: URL(string: "https://example.test/p")!))
+        XCTAssertEqual(page, .page(id: "art", project: "atlas", title: "T"))
+        let link = await landing(.artifact("art"), kind: "link")
+        XCTAssertEqual(link, .link(id: "art", project: "atlas", url: URL(string: "https://example.test/l")!))
         let report = await landing(.artifact("art"), action: "read", kind: "report")
         XCTAssertEqual(report, .report(id: "art", project: "atlas", title: "T", body: "words"))
         let missing = await landing(.artifact("art"), gone: true)
