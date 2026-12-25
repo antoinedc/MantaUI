@@ -65,7 +65,7 @@ test("the throw message lists every supported arch", () => {
 // keeping the message accurate, this test fails.
 
 import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 
@@ -137,9 +137,26 @@ test("OWNED_ON_BOX = INCLUDE + runtime + node_modules + vendor: staged-not-copie
   assert.notDeepEqual(owned, include);
 });
 
-test("the slow paths are swapped before any code, so an update cut off in between leaves a server that starts", () => {
+test("src is swapped after everything it loads and before package.json, so an update cut off in between leaves a server that starts", () => {
+  const ROOT = resolve(dirname(PACK_SCRIPT), "../..");
   const owned = evalArrayLiteral("OWNED_ON_BOX", { INCLUDE: evalArrayLiteral("INCLUDE") });
-  assert.deepEqual(owned.slice(0, 4), ["node_modules", "runtime", "vendor", "src"]);
+  const at = owned.indexOf("src");
+  const before = owned.slice(0, at);
+  assert.deepEqual(before.slice(0, 3), ["node_modules", "runtime", "vendor"]);
+  assert.ok(owned.indexOf("package.json") > at);
+  // Everything the server loads at startup from outside src.
+  const seen = new Set();
+  const outside = new Set();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const rel = relative(ROOT, file);
+    if (!rel.startsWith("src/")) outside.add(rel);
+    for (const m of readFileSync(file, "utf8").matchAll(/^\s*(?:import|export)\s(?:[^;]*?\sfrom\s*)?["'](\.[^"']+)["']/gm)) visit(resolve(dirname(file), m[1]));
+  };
+  visit(join(ROOT, "src/server/index.mjs"));
+  assert.ok(outside.size > 0);
+  for (const rel of outside) assert.ok(before.some((p) => rel.startsWith(`${p}/`)), `${rel} must be swapped before src`);
 });
 
 test("the release ships the V2 plugins and no longer the V1 plugin directory", () => {
