@@ -52,6 +52,19 @@ struct ItemWaitView: Codable, Equatable, Sendable {
         var how: String?
     }
 
+    /// What a failure question covers (reason "failure"): its first three tasks, and what each option does.
+    struct Failure: Codable, Equatable, Sendable {
+        struct Task: Codable, Equatable, Sendable {
+            var number: Int?
+            var title: String
+        }
+
+        var cause: String
+        var tasks: [Task]
+        var taskCount: Int
+        var effects: [String]
+    }
+
     var itemId: String?
     var number: Int?
     var project: String?
@@ -71,6 +84,7 @@ struct ItemWaitView: Codable, Equatable, Sendable {
     var refreshes: Int?
     var duty: String?
     var act: QuestionAct?
+    var failure: Failure?
 }
 
 struct ChatQuestionView: Decodable, Equatable, Sendable {
@@ -296,19 +310,39 @@ enum NeedsCards {
         }
     }
 
+    private static func covered(_ failure: ItemWaitView.Failure) -> String {
+        let rest = failure.taskCount - failure.tasks.count
+        return failure.tasks.map { t in t.number.map { "#\($0) \(t.title)" } ?? t.title }.joined(separator: ", ")
+            + (rest > 0 ? ", and \(rest) more" : "")
+    }
+
+    /// What happens after a failure question is answered: the chosen option's own sentence, but not the warning of a risky one.
+    private static func failureNext(_ failure: ItemWaitView.Failure, _ option: DecisionOption?) -> String {
+        let unsure = failure.cause == "may-have-sent" || failure.cause == "check-failed"
+        switch option?.value {
+        case "send-rest": return "Manta is acting on your answer."
+        case "retry" where unsure: return "Manta is acting on your answer."
+        case "pause":
+            let n = failure.taskCount
+            return n == 1 ? "The routine is paused. Turn it on again in Routines." : "The \(n) routines are paused. Turn them on again in Routines."
+        default: return option?.description ?? "Manta picks the next step with your answer."
+        }
+    }
+
     private static func waitDecision(_ w: ItemWaitView, now: Double, leadName: String) -> Decision? {
         guard let waitId = w.waitId, let holdSeq = w.holdSeq, w.next != nil else { return nil }
         let labels = w.options ?? []
         let values = w.optionValues ?? labels
         let title = waitQuestion(w)
         let itemTitle = w.number.map { "#\($0) \(w.title)" } ?? w.title
+        let effects = w.failure?.effects ?? []
         return Decision(
             key: "wait:\(waitId):\(holdSeq)", project: w.project, title: title,
-            about: !itemTitle.isEmpty && itemTitle != title ? itemTitle : nil,
+            about: w.failure.map(covered) ?? (!itemTitle.isEmpty && itemTitle != title ? itemTitle : nil),
             asked: askedLine(waitAge(w, now: now), by: leadName), at: w.since,
             options: labels.enumerated().map { i, label in
                 DecisionOption(label: label, value: i < values.count ? values[i] : label,
-                               description: nil, recommended: label == w.recommended)
+                               description: i < effects.count ? effects[i] : nil, recommended: label == w.recommended)
             },
             form: false, allowOwn: !(w.choiceOnly ?? false), source: .wait(w))
     }
@@ -378,7 +412,8 @@ enum NeedsCards {
     static func answered(_ d: Decision, shown: String) -> Settled {
         let lead = "Answer sent · “\(shown)”."
         switch d.source {
-        case .wait(let w): return Settled(lead: lead, rest: waitNext(w).answer)
+        case .wait(let w):
+            return Settled(lead: lead, rest: w.failure.map { f in failureNext(f, d.options.first { $0.label == shown }) } ?? waitNext(w).answer)
         case .question(let q): return Settled(lead: lead, rest: "\(q.agentName) gets your answer and carries on.")
         }
     }
@@ -404,7 +439,7 @@ enum NeedsCards {
 
     static func dismissed(_ d: Decision) -> Settled {
         switch d.source {
-        case .wait(let w): return Settled(lead: "Dismissed.", rest: waitNext(w).dismiss)
+        case .wait(let w): return Settled(lead: "Dismissed.", rest: w.failure == nil ? waitNext(w).dismiss : "Nothing is started again.")
         case .question(let q): return Settled(lead: "Dismissed.", rest: "The question from \(q.agentName) closes.")
         }
     }
