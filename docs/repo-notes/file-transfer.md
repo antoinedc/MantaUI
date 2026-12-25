@@ -35,6 +35,10 @@ staleness ≈ `uploadCleanupHours + 1h`.
 same hourly tick removes an attachment's folder when nothing in it was attached
 or opened for 30 days (not under `0` = Never), and `session.deleted` removes the
 conversation's folder, with the original upload when no other chat keeps it.
+Not while a fork of it exists (a fork names the same files): they are then left
+to the 30-day rule, as when the history can't be read. OpenCode 2 records a fork
+in `session_v2.fork_session_id` (`fork.sessionID`), not `parent_id`; it stays
+when the source is deleted, and deleting the source doesn't delete the fork.
 "Last used" is the later of the file's atime and mtime. A Mac records a read only
 when atime < mtime, so attaching and each sweep re-date opened files. A folder
 directly under `kept/` that isn't a conversation's follows the age rule only.

@@ -785,4 +785,18 @@ function sessionLastLines(db, { ids = [] }) {
   return { lines };
 }
 
-export const TASKS = { sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+/**
+ * Whether a fork of `sessionId`, direct or through a chain of forks, still exists: it names that conversation's kept files.
+ * OpenCode records a fork as `fork_session_id` (not `parent_id`), which stays when the source is deleted, and a fork outlives
+ * its source. A direct fork is enough; every intact chain has one. When a conversation in the middle of a chain was deleted
+ * nothing says where a later fork started, so each other fork's messages are asked: do they name a file kept for `sessionId`?
+ * Throws when the store can't answer (no such column): the caller must then keep the files.
+ * @returns {boolean}
+ */
+function forkUsesKeptFiles(db, { sessionId }) {
+  const forks = db.prepare("SELECT id, fork_session_id FROM session_v2 WHERE fork_session_id IS NOT NULL").all();
+  const names = db.prepare("SELECT 1 FROM session_message WHERE session_id = ? AND instr(data, ?) > 0 LIMIT 1");
+  return forks.some((f) => f.fork_session_id === sessionId || !!names.get(f.id, `/kept/${sessionId}/`));
+}
+
+export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

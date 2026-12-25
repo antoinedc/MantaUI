@@ -27,6 +27,7 @@ import { lstat, readdir, stat, rm, rmdir, utimes } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { uploadRoot as defaultUploadRoot } from "../shared/paths.mjs";
 import { startPoller } from "./startPoller.mjs";
+import { runDbTask } from "./dbOffload.mjs";
 
 const POLL_MS = 60 * 60 * 1000; // hourly
 const HOUR_MS = 3600_000;
@@ -247,12 +248,21 @@ export async function sweepKeptFiles({ root = defaultUploadRoot(), now = Date.no
 /**
  * A deleted conversation's kept files go with it, and with each the original
  * upload when no other conversation keeps it (they are one file under two
- * names, so the space is only freed with both).
+ * names, so the space is only freed with both). Not while a fork of it exists,
+ * which names the same files: they are then left to the 30-day rule. So are
+ * they when that can't be told (this throws).
  */
 export async function forgetKeptFiles(sessionId, { root = defaultUploadRoot() } = {}) {
   if (typeof sessionId !== "string" || !CONVERSATION_RE.test(sessionId)) return;
-  const failures = [];
+  const projects = [];
   for (const project of await foldersIn(root, { follow: true })) {
+    if ((await foldersIn(join(root, project, "kept"))).includes(sessionId)) projects.push(project);
+  }
+  // Most deleted conversations kept nothing: the history isn't asked for those.
+  if (!projects.length) return;
+  if (await runDbTask("forkUsesKeptFiles", { sessionId }, { timeoutMs: 30_000 })) return;
+  const failures = [];
+  for (const project of projects) {
     const kept = join(root, project, "kept");
     const mine = join(kept, sessionId);
     try {

@@ -47,7 +47,7 @@ const LIVE_DB_PATH = join(homedir(), ".local", "share", "opencode", "opencode.db
 const SCHEMA = `
   CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT NOT NULL DEFAULT '/');
   CREATE TABLE project_directory (project_id TEXT NOT NULL, directory TEXT NOT NULL, PRIMARY KEY (project_id, directory));
-  CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT 'global', workspace_id TEXT, parent_id TEXT, directory TEXT NOT NULL DEFAULT '/', title TEXT, agent TEXT, model TEXT, time_created INTEGER NOT NULL DEFAULT 0, time_updated INTEGER NOT NULL DEFAULT 0, time_archived INTEGER);
+  CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT 'global', workspace_id TEXT, parent_id TEXT, fork_session_id TEXT, directory TEXT NOT NULL DEFAULT '/', title TEXT, agent TEXT, model TEXT, time_created INTEGER NOT NULL DEFAULT 0, time_updated INTEGER NOT NULL DEFAULT 0, time_archived INTEGER);
   CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
   CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq);
   CREATE INDEX session_message_session_type_seq_idx ON session_message (session_id, type, seq);
@@ -117,7 +117,7 @@ export async function sqliteAvailable() {
  *
  * The seed keeps the V1-era shape the suites were written in, and is converted
  * the way V2 stores it:
- *   sessions: [{ id, parentId?, agent?, directory?, projectId?, workspaceId?, title?, timeCreated?, timeUpdated?, timeArchived? }]
+ *   sessions: [{ id, parentId?, forkOf?, agent?, directory?, projectId?, workspaceId?, title?, timeCreated?, timeUpdated?, timeArchived? }]
  *             → session_v2 rows
  *   messages: [{ id, sessionId, timeCreated?, timeUpdated?, data? }]
  *             data.role "user" → a `user` message {text} (the text of its seeded text parts);
@@ -144,10 +144,10 @@ export async function createFixtureDb(seed = {}) {
     for (const p of seed.projects ?? []) db.prepare("INSERT INTO project (id, worktree) VALUES (?,?)").run(p.id, p.worktree ?? "/");
     for (const d of seed.projectDirectories ?? []) db.prepare("INSERT INTO project_directory (project_id, directory) VALUES (?,?)").run(d.projectId, d.directory);
     const insSession = db.prepare(
-      "INSERT INTO session_v2 (id, project_id, workspace_id, parent_id, directory, title, agent, time_created, time_updated, time_archived) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO session_v2 (id, project_id, workspace_id, parent_id, fork_session_id, directory, title, agent, time_created, time_updated, time_archived) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
     );
     for (const s of seed.sessions ?? []) {
-      insSession.run(s.id, s.projectId ?? "global", s.workspaceId ?? null, s.parentId ?? null, s.directory ?? "/", s.title ?? null, s.agent ?? null, s.timeCreated ?? 0, s.timeUpdated ?? 0, s.timeArchived ?? null);
+      insSession.run(s.id, s.projectId ?? "global", s.workspaceId ?? null, s.parentId ?? null, s.forkOf ?? null, s.directory ?? "/", s.title ?? null, s.agent ?? null, s.timeCreated ?? 0, s.timeUpdated ?? 0, s.timeArchived ?? null);
     }
 
     const partsByMessage = new Map();

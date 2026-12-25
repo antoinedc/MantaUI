@@ -8,8 +8,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { uploadRoot } from "../shared/paths.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
+import { createFixtureDb, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { forgetKeptFiles, startUploadCleanupPoller, sweepKeptFiles } from "./uploads.mjs";
 
 const DAY = 24 * 3600_000;
@@ -38,6 +40,22 @@ async function attach(path, sessionId, when = new Date(NOW)) {
     return saved[0].path;
   } finally {
     mock.timers.reset();
+  }
+}
+
+/**
+ * Run `fn` with OpenCode's history holding these chats; a deleted chat is one that isn't listed. `text` is a message in it.
+ * @param {{ id: string, forkOf?: string, text?: string }[]} chats
+ */
+async function withChats(chats, fn) {
+  const fixture = await createFixtureDb({
+    sessions: chats,
+    messages: chats.filter((c) => c.text).map((c) => ({ id: `msg_${c.id}`, sessionId: c.id, data: { role: "user", text: c.text } })),
+  });
+  try {
+    return await withFixtureDb(fixture, fn);
+  } finally {
+    fixture.close();
   }
 }
 
@@ -168,12 +186,12 @@ test("deleting a conversation removes its files and, when no other chat keeps th
   const inA = await attach(original, "ses_a");
   const inB = await attach(original, "ses_b");
 
-  await forgetKeptFiles("ses_a");
+  await withChats([], () => forgetKeptFiles("ses_a"));
   assert.equal(existsSync(inA), false);
   assert.equal(existsSync(inB), true);
   assert.equal(existsSync(original), true);
 
-  await forgetKeptFiles("ses_b");
+  await withChats([], () => forgetKeptFiles("ses_b"));
   assert.equal(existsSync(inB), false);
   assert.equal(existsSync(original), false);
   assert.equal(existsSync(dirname(original)), false);
@@ -210,11 +228,79 @@ test("the uploads folder may itself be a link (moved to another disk): kept file
   const deleted = await attach(original, "ses_b");
   await sweepKeptFiles({ now: NOW });
   assert.equal(existsSync(old), false);
-  await forgetKeptFiles("ses_b");
+  await withChats([], () => forgetKeptFiles("ses_b"));
   assert.equal(existsSync(deleted), false);
   assert.equal(existsSync(original), false);
   await rm(root);
   await rm(real, { recursive: true });
+});
+
+// Deleting a conversation another was forked from: the fork names the same files.
+
+/** A file attached in `ses_a`: its upload and kept copy. */
+async function attachedInA() {
+  await fresh();
+  const original = await upload();
+  return { original, kept: await attach(original, "ses_a") };
+}
+
+for (const [name, chats] of [
+  ["a fork of it", [{ id: "ses_fork", forkOf: "ses_a" }]],
+  ["a fork of its fork", [{ id: "ses_fork", forkOf: "ses_a" }, { id: "ses_fork2", forkOf: "ses_fork" }]],
+]) {
+  test(`deleting a conversation while ${name} exists keeps its files, until they are 30 days unused`, async () => {
+    const { original, kept } = await attachedInA();
+    await withChats(chats, () => forgetKeptFiles("ses_a"));
+    assert.equal(existsSync(kept), true);
+    assert.equal(existsSync(original), true);
+    await sweepKeptFiles({ now: NOW + 31 * DAY });
+    assert.equal(existsSync(kept), false);
+  });
+}
+
+test("the fork between was deleted: a fork of a deleted conversation keeps the files its messages name", async () => {
+  const { kept } = await attachedInA();
+  await withChats([{ id: "ses_fork2", forkOf: "ses_gone", text: `look at ${kept}` }], () => forgetKeptFiles("ses_a"));
+  assert.equal(existsSync(kept), true);
+});
+
+test("a fork of a deleted conversation that doesn't name the files, and a fork of another chat, don't hold them", async () => {
+  const { original, kept } = await attachedInA();
+  const chats = [
+    { id: "ses_orphan", forkOf: "ses_gone", text: "no file here" },
+    { id: "ses_other" },
+    { id: "ses_fork", forkOf: "ses_other" },
+  ];
+  await withChats(chats, () => forgetKeptFiles("ses_a"));
+  assert.equal(existsSync(kept), false);
+  assert.equal(existsSync(original), false);
+});
+
+test("deleting a fork leaves the files of the conversation it came from", async () => {
+  const { original, kept } = await attachedInA();
+  await withChats([{ id: "ses_a" }], () => forgetKeptFiles("ses_fork"));
+  assert.equal(existsSync(kept), true);
+  assert.equal(existsSync(original), true);
+});
+
+test("a fork that attached its own file and is deleted frees that file only", async () => {
+  const { kept } = await attachedInA();
+  const own = await attach(await upload("b.zip", "1700000000001"), "ses_fork");
+  await withChats([{ id: "ses_a" }], () => forgetKeptFiles("ses_fork"));
+  assert.equal(existsSync(own), false);
+  assert.equal(existsSync(kept), true);
+});
+
+test("when it can't be told whether a fork exists, the files stay and the failure is reported", async () => {
+  const { original, kept } = await attachedInA();
+  await withChats([], async () => {
+    const db = new DatabaseSync(process.env.MANTA_OPENCODE_DB);
+    db.exec("ALTER TABLE session_v2 DROP COLUMN fork_session_id");
+    db.close();
+    await assert.rejects(forgetKeptFiles("ses_a"), /fork_session_id/);
+  });
+  assert.equal(existsSync(kept), true);
+  assert.equal(existsSync(original), true);
 });
 
 // index.mjs can't be imported by a test, so this reads its event pump (as the other index.mjs wiring tests do).
