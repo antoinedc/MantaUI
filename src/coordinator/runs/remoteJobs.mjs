@@ -307,9 +307,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
       // a launch waits for this answer
-      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
+      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
       const [{ ready }, capacity] = await within(asked, launchMs);
-      if (!underLimits(capacity, s)) return "full";
+      // "full" holds the whole line: not when only this project's machine is too large for what is left of the day
+      if (!underLimits(capacity, s)) return underLimits(await within(link.capacity(), launchMs), s) ? "no" : "full";
       return ready ? "yes" : "no";
     },
 
@@ -320,7 +321,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
           listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
-          link.capacity(),
+          link.capacity(slug),
           commitHere(directory, baseCommit),
         ]);
         const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
