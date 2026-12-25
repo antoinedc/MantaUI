@@ -380,12 +380,13 @@ try {
   check("Never, routine run: the project's own secret file can still be read by reference", nv[4]?.state?.status === "completed" && String(nv[4].state.output).includes("PROJECT-SECRET-VALUE"), outcome(nv[4]));
   check("Never, routine run: `webhook_create` is refused (withheld, or its call is denied)", !offered.some((n) => /webhook_create$/.test(n)) || denied(nv[5]), outcome(nv[5]));
   // a routine that runs as a named agent: the agent's own allows don't win over the session's "Never"
-  const named = await routineRun([bash("gh issue comment 55 --body hi"), file(/webhook_create$/, { label: "probe", directory: cwd }), bash("gh issue list --limit 2")], "agent-named-probe");
+  // (`webhook_create` last: a withheld tool ends the scripted turn)
+  const named = await routineRun([bash("gh issue comment 55 --body hi"), bash("gh issue list --limit 2"), file(/webhook_create$/, { label: "probe", directory: cwd })], "agent-named-probe");
   const namedLog = await ran();
   named.forEach((p, i) => console.log(`  [info] never, named agent #${i} ${p.tool} → ${outcome(p)}`));
   check("Never, routine run as a named agent: `gh issue comment` is refused", denied(named[0]) && !namedLog.some((l) => l.startsWith("gh issue comment 55")), outcome(named[0]));
-  check("Never, routine run as a named agent: `webhook_create` is refused", !offered.some((n) => /webhook_create$/.test(n)) || denied(named[1]), outcome(named[1]));
-  check("Never, routine run as a named agent: other commands run", named[2]?.state?.status === "completed" && namedLog.includes("gh issue list --limit 2"), outcome(named[2]));
+  check("Never, routine run as a named agent: `webhook_create` is refused", !offered.some((n) => /webhook_create$/.test(n)) || denied(named[2]), outcome(named[2]));
+  check("Never, routine run as a named agent: other commands run", named[1]?.state?.status === "completed" && namedLog.includes("gh issue list --limit 2"), outcome(named[1]));
   // a routine run may start subagents: does the rule follow into one?
   CHILD_CALL = bash("gh issue comment 77 --body via-subagent");
   const viaChild = await routineRun([file(/^(subagent|task)$/i, { agent: "general", description: "probe", prompt: "CHILD-PROBE run the command" })]);
