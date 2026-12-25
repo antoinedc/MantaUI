@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LOST_AFTER_MS, TIMERS, WAKE_TIMEOUT_MS, initialWorker, reduceWorker } from "./index.mjs";
+import { LOST_AFTER_MS, TIMERS, initialWorker, reduceWorker } from "./index.mjs";
 import { frame, only, sends, stepWith } from "./testkit.mjs";
 
 const step = stepWith(reduceWorker);
@@ -101,7 +101,7 @@ test("unreachable ─24 h→ lost; task VMs use their own deadline (ceiling + 30
   assert.equal(step(out.state, tick(1e12)).effects.length, 0, "lost stays lost");
 });
 
-test("online|idle → pausing → paused → waking → online; a wake that gets no hello in 5 min is unreachable", () => {
+test("online|idle → pausing → paused → waking → online; a wake that gets no hello can be paused again", () => {
   let s = online();
   s = step(s, cmd("pause")).state;
   assert.equal(s.status, "pausing");
@@ -110,15 +110,13 @@ test("online|idle → pausing → paused → waking → online; a wake that gets
   assert.equal(step(s, tick(1e9)).effects.length, 0, "a paused worker is not 'silent'");
   const w = step(s, cmd("wake"));
   assert.equal(w.state.status, "waking");
-  assert.deepEqual(w.effects, [{ setTimer: { name: "wake", ms: WAKE_TIMEOUT_MS } }]);
+  assert.deepEqual(w.effects, []);
   const up = step(w.state, hello(5000));
   assert.equal(up.state.status, "online");
-  assert.deepEqual(up.effects, [{ clearTimer: "wake" }, { workerEvent: { name: "online", workerId: "w1" } }]);
-  const late = step(w.state, { kind: "timer", name: "wake", now: 400000 });
-  assert.equal(late.state.status, "unreachable");
-  assert.equal(late.state.unreachableSince, 400000);
-  assert.deepEqual(names(late.effects), ["unreachable"]);
-  assert.equal(step(s, cmd("wake")).state.status, "waking");
+  assert.deepEqual(up.effects, [{ workerEvent: { name: "online", workerId: "w1" } }]);
+  const again = step(w.state, cmd("paused"));
+  assert.equal(again.state.status, "paused");
+  assert.equal(step(again.state, cmd("wake")).state.status, "waking");
   assert.equal(step(online(), cmd("wake")).state.status, "online", "wake only applies to a paused worker");
   assert.equal(step(online(), cmd("paused")).state.status, "online");
 });

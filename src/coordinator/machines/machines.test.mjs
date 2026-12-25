@@ -376,13 +376,30 @@ test("a follow-up of another job is refused: the machine was made for one", asyn
   await assert.rejects(w.m.resume("job-1:1", { runKey: "job-2:1", login: LOGIN, limitMs: HOUR }), /made for job-1/);
 });
 
-test("a resume with no hello pauses the machine again and fails", async () => {
-  const w = world();
-  await w.acquire();
-  await w.m.pause("job-1:1", { keep: false, git: SAVED });
-  await assert.rejects(w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR }), /no machine within/);
-  assert.equal(w.vm().state, "paused");
-  assert.equal(w.vm().patches.at(-1).autoDeleteSeconds, 4 * 3600);
+test("a wake with no hello: a machine with nothing unsaved is deleted; one kept for unsaved work is paused again on its old terms and wakes later", async () => {
+  for (const keep of [false, true]) {
+    const store = memStore();
+    const core = createCoordinatorCore({ store, transmit: () => {}, close: () => {}, host: {}, accept: { min: "0.0.0", max: "9.0.0" }, desired: { build: "x", sha256: "x", url: "x" }, kinds: ["freestyle-task"], setTimer: () => {}, clearTimer: () => {} });
+    const w = world({ core });
+    const { workerId, vmId } = await w.acquire();
+    // the worker's hello at the coordinator: its link is online, as a real one's is before its first result
+    core.onFrame(core.connected(workerId), { v: 1, type: "hello", body: { protocol: 1, build: "1.0.0", workerId, kind: "freestyle-task", credMode: "local", os: "", arch: "", capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
+    assert.equal(core.linkState(workerId), "online");
+    await w.m.pause("job-1:1", { keep, git: keep ? LEFT : SAVED });
+    const { deleteAt } = w.saved().machines["job-1:1"];
+    w.t += HOUR;
+    await assert.rejects(w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR }), /no machine within .*worker/);
+    assert.equal(w.f.vms.has(vmId), keep);
+    if (!keep) {
+      assert.deepEqual(w.saved().machines, {});
+      assert.equal(core.linkState(workerId), "revoked");
+      continue;
+    }
+    assert.equal(w.saved().machines["job-1:2"].deleteAt, deleteAt);
+    assert.equal(core.linkState(workerId), "paused");
+    w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", workerId));
+    assert.equal((await w.m.resume("job-1:2", { runKey: "job-1:3", login: LOGIN, limitMs: HOUR })).vmId, vmId);
+  }
 });
 
 test("remove deletes at once (branch merged or dropped), and isGone says so", async () => {

@@ -80,6 +80,10 @@ export function createMachines({
     await provider.remove(rec.vmId ?? rec.slug);
     forget(rec);
   }
+  /** After a failed start or wake. The caller falls back to the box: it doesn't wait for a delete that hangs. */
+  async function discardWithin(rec) {
+    await timebox(discard(rec), 5000, "the delete takes too long").catch((x) => log("error", `run ${rec.runKey}: its machine is not deleted yet (${x.message}); the sweep tries again`));
+  }
   function forget(rec) {
     if (records[rec.runKey] !== rec) return; // already forgotten by a slower delete
     stopBilling(rec);
@@ -88,11 +92,11 @@ export function createMachines({
     core.worker(rec.workerId, "gone");
   }
 
-  /** `promise`, or an error once `ms` have passed. */
+  /** `promise`, or an error once `ms` have passed. A `message` that is a function is asked then. */
   async function timebox(promise, ms, message) {
     let timeout;
     try {
-      return await Promise.race([promise, new Promise((_, reject) => (timeout = setTimeout(() => reject(new Error(message)), Math.max(0, ms))))]);
+      return await Promise.race([promise, new Promise((_, reject) => (timeout = setTimeout(() => reject(new Error(typeof message === "function" ? message() : message)), Math.max(0, ms))))]);
     } finally {
       clearTimeout(timeout);
     }
@@ -100,11 +104,11 @@ export function createMachines({
   const tooLate = () => `no machine within ${acquireMs / 1000} s`;
 
   /** `work(signal, hello)` before `until`, or an error; `hello` resolves when the worker says hello. */
-  async function withinDeadline(workerId, until, work) {
+  async function withinDeadline(workerId, until, work, late = tooLate) {
     const abort = new AbortController();
     const hello = new Promise((resolve) => hellos.set(workerId, resolve));
     try {
-      return await timebox(work(abort.signal, hello), until - Date.now(), tooLate());
+      return await timebox(work(abort.signal, hello), until - Date.now(), late);
     } finally {
       abort.abort();
       hellos.delete(workerId);
@@ -188,8 +192,7 @@ export function createMachines({
           await hello;
         });
       } catch (e) {
-        // the caller falls back to the box: it doesn't wait for a delete that hangs
-        await timebox(discard(rec), 5000, "the delete takes too long").catch((x) => log("error", `run ${runKey}: its machine is not deleted yet (${x.message}); the sweep tries again`));
+        await discardWithin(rec);
         throw e;
       }
       rec.state = "running";
@@ -251,17 +254,22 @@ export function createMachines({
       if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
+      let waitingFor = "preparing it";
       try {
         await withinDeadline(rec.workerId, Date.now() + acquireMs, async (signal, hello) => {
           const ready = () => {
             signal.throwIfAborted();
             core.worker(rec.workerId, "wake");
+            waitingFor = "starting it";
           };
           await provider.wake(rec.vmId, { limitMs: maxRunSeconds * 1000, ageMs: now() - rec.createdAt, tag: runKey, login, ready });
+          waitingFor = "waiting for its worker";
           await hello;
-        });
+        }, () => `${tooLate()} (${waitingFor})`);
       } catch (e) {
-        await pauseRecord(rec, rec.keep, null, rec.keep ? deleteAt : undefined).catch((x) => log("error", `run ${runKey}: its machine is not paused again: ${x.message}`));
+        // one that holds nothing unsaved is not tried again: the next round gets a new one
+        if (rec.keep) await pauseRecord(rec, true, null, deleteAt).catch((x) => log("error", `run ${runKey}: its machine is not paused again: ${x.message}`));
+        else await discardWithin(rec);
         throw e;
       }
       return { workerId: rec.workerId, vmId: rec.vmId };
