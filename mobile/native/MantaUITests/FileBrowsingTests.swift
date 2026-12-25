@@ -70,7 +70,7 @@ final class FileBrowsingTests: XCTestCase {
                                                       "src/new.ts": "?", "src/clash.ts": "!", "same.ts": "M"]))
         let model = folder(box, path: sub)
         await model.load()
-        XCTAssertEqual(model.rows?.map(\.mark), [.changed, .added, nil, nil, nil])
+        XCTAssertEqual(model.rows?.map(\.mark), [.changed, .added, .added, nil, nil])
         XCTAssertEqual(FileMark.changed.letter, "M")
         XCTAssertEqual(FileMark.added.letter, "A")
         XCTAssertEqual(FileMark.changed.spoken, "Changed")

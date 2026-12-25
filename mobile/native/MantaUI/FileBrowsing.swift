@@ -34,11 +34,11 @@ struct FileGitStatus: Decodable, Equatable, Sendable {
 enum FileMark: Equatable, Sendable {
     case changed, added
 
-    /// The box also sends `?` (untracked) and `!` (conflict); the phone marks neither.
+    /// `?` is a file git doesn't track yet, so a new one. `!` (conflict) has no mark on the phone.
     init?(badge: String?) {
         switch badge {
         case "M": self = .changed
-        case "A": self = .added
+        case "A", "?": self = .added
         default: return nil
         }
     }
