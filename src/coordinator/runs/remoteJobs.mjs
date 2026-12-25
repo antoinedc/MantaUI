@@ -1,6 +1,6 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
-import { boxOnlyPath, placeRun } from "./placement.mjs";
+import { boxOnlyPath, placeOnServer, placeRun } from "./placement.mjs";
 import { recipeOf } from "./settings.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
@@ -53,9 +53,10 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * loginFor(job, model) → { token }, onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
- * realpath(path) → where it really is, or null (only for tests; the disk by default).
+ * realpath(path) → where it really is, or null (only for tests; the disk by default), server() → the user's own server
+ * { id, address, reachable }, or null when none takes tasks.
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, server = () => null, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
   /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
    *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
@@ -241,11 +242,30 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     return answer;
   }
 
-  async function submit(job, slug, { model, agent, permission, baseSha, text }, late) {
+  /** Where the user's own server stands for this task → `placeOnServer`'s answer; null without one. Asked before Freestyle. */
+  async function onServer(job, slug, baseExists) {
+    const own = server();
+    if (!own) return null;
+    const facts = { reachable: own.reachable, snapshotReady: true, room: 1, baseExists, boxOnly: boxOnly(job) };
+    const could = placeOnServer(job, facts);
+    if (could.on !== "machine") return could;
+    if (!slug) return { on: "box", why: "the folder is not a project" };
+    const there = { id: own.id, address: own.address };
+    try {
+      const [{ ready }, { room }] = await within(Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory, server: there }), link.capacity(slug, there)]), launchMs);
+      return placeOnServer(job, { ...facts, snapshotReady: ready, room });
+    } catch (e) {
+      return { on: "box", why: `the server did not answer: ${e?.message ?? e}` };
+    }
+  }
+
+  async function submit(job, slug, { model, agent, permission, baseSha, text }, late, own = null) {
     const { jobId, attempt } = runOf(job.place.key);
     const s = settings();
     const directory = job.parentDirectory;
     const branch = branchOf(job);
+    // (a server's task runs the setup its prepared copy recorded: the coordinator puts it in)
+    const setup = own ? "true" : recipeOf(s, slug).setup;
     // the record's own: the engine finds the round in the conversation by it
     const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
     const params = {
@@ -253,7 +273,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       // (a task that came back to a machine after a round on the box starts a conversation of its own)
       convId: job.place.conv ?? `job-${jobId}`,
       projectId: slug,
-      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: recipeOf(s, slug).setup, author: await author(directory) },
+      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup, author: await author(directory) },
       session: {
         id: job.childSessionID,
         agent,
@@ -273,7 +293,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     track(job.place.key, job, model, login.token);
     let res;
     try {
-      res = await link.submit({ jobId, attempt, params, login, packSources });
+      res = await link.submit({ jobId, attempt, params, login, packSources, ...(own ? { server: { id: own.id, address: own.address } } : {}) });
     } catch (e) {
       throw new Error(redact(e?.message ?? e, login.token));
     }
@@ -287,6 +307,15 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   return {
     /** Is any machine open to a task now (under the machine and daily limits)? Which task is `room`'s question. */
     async free() {
+      const own = server();
+      if (own?.reachable) {
+        try {
+          if ((await within(link.capacity(undefined, { id: own.id, address: own.address }), askMs)).room > 0) return true;
+        } catch (e) {
+          log(`[workers] the server can't be asked for room: ${e?.message ?? e}`);
+        }
+      }
+      if (server() && settings()?.enabled !== true) return false;
       try {
         const open = underLimits(await within(link.capacity(), askMs), settings());
         if (!answering) log("[workers] the coordinator answers again");
@@ -306,6 +335,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     async room(job) {
       const s = settings();
       const slug = await projectOf(job.parentDirectory);
+      const own = await onServer(job, slug, true);
+      if (own?.on === "machine") return "yes";
+      // (a full or silent server holds up no line: the task runs on the box)
+      if (own && s?.enabled !== true) return "no";
       const asTask = { ...job, launch: { model: job.launch?.model ?? { providerID: "anthropic" } }, continues: null };
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
@@ -321,15 +354,20 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
+        const options = { model, agent, permission, baseSha: baseCommit, text: prompt };
+        const asTask = { ...job, launch: { ...job.launch, model } };
+        const own = await onServer(asTask, slug, await commitHere(directory, baseCommit));
+        if (own?.on === "machine") return submit(job, slug, options, late, server());
+        if (own && settings()?.enabled !== true) return { accepted: false, why: own.why };
         const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
           listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
           link.capacity(slug),
           commitHere(directory, baseCommit),
         ]);
-        const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
-        if (placed.on !== "machine") return { accepted: false, why: placed.why };
-        return submit(job, slug, { model, agent, permission, baseSha: baseCommit, text: prompt }, late);
+        const placed = placeRun(asTask, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
+        if (placed.on !== "machine") return { accepted: false, why: own ? `${own.why}; ${placed.why}` : placed.why };
+        return submit(job, slug, options, late);
       });
       return answer;
     },
@@ -338,11 +376,13 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       return inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
-        if (!recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
+        // (the coordinator keeps a follow-up where the task's workspace is)
+        const own = server()?.reachable ? server() : null;
+        if (!own && !recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
         const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
-        return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
+        return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late, own);
       });
     },
 

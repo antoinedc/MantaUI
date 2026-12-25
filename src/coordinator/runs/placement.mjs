@@ -40,8 +40,33 @@ export function boxOnlyPath(text, { home, project, realpath = onDisk }) {
   return null;
 }
 
+/** What the task is, whoever has room: → why it can only run on the box, or null. */
+function unsuitable(job, boxOnly) {
+  if (job.isolation !== "worktree") return "the task has no worktree of its own";
+  if (job.launch?.model?.providerID !== "anthropic") return "not a Claude model";
+  if (job.routine) return "a routine";
+  if (job.architect) return "the Architect";
+  if (job.continues && job.place?.on !== "machine") return "a round of a task that ran on the box";
+  if (boxOnly !== null) return "the brief names a file that is only on the box"; // (without the path: it may name a secret)
+  return null;
+}
+
 /**
- * `facts`: { settings (workers.json, or null), projectId, snapshotReady, machines (running now), spentUsd (today), baseExists,
+ * A server of the user's own: it has no list of projects or agents and no limit of money. `facts`: { reachable, snapshotReady, room,
+ * baseExists, boxOnly }.
+ */
+export function placeOnServer(job, { reachable, snapshotReady, room, baseExists, boxOnly }) {
+  const why = unsuitable(job, boxOnly);
+  if (why) return box(why);
+  if (!reachable) return box("the server can't be reached");
+  if (!snapshotReady) return box("the project is not prepared on the server");
+  if (!(room > 0)) return box("the server is full");
+  if (!baseExists) return box("the base commit is not in the project's folder");
+  return { on: "machine", why: "every condition holds" };
+}
+
+/**
+ * Freestyle's. `facts`: { settings (workers.json, or null), projectId, snapshotReady, machines (running now), spentUsd (today), baseExists,
  * blocked (why the account takes no task now, or nothing), boxOnly (what `boxOnlyPath` found in the brief) }.
  * A fact that could not be read is missing, and a missing fact keeps the task on the box.
  */
@@ -50,12 +75,8 @@ export function placeRun(job, { settings, projectId, snapshotReady, machines, sp
   if (!recipeOf(settings, projectId)) return box("the project is not listed");
   const agent = job.agent?.startsWith("agent-") ? job.agent.slice("agent-".length) : null;
   if (!agent || (settings.agents !== "all" && !settings.agents?.includes(agent))) return box("the agent is not listed");
-  if (job.isolation !== "worktree") return box("the task has no worktree of its own");
-  if (job.launch?.model?.providerID !== "anthropic") return box("not a Claude model");
-  if (job.routine) return box("a routine");
-  if (job.architect) return box("the Architect");
-  if (job.continues && job.place?.on !== "machine") return box("a round of a task that ran on the box");
-  if (boxOnly !== null) return box("the brief names a file that is only on the box"); // (without the path: it may name a secret)
+  const why = unsuitable(job, boxOnly);
+  if (why) return box(why);
   if (blocked) return box(`the account takes no task now (${blocked})`);
   if (!snapshotReady) return box("no snapshot of the project is ready");
   if (!(machines < settings.maxMachines)) return box("the machine limit");

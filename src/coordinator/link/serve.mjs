@@ -60,6 +60,8 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     });
   /** Ask the server to fetch the forge with the owner's login. → { repo, branch } */
   const fetchForge = (directory) => ask("forge-fetch", { directory }, FORGE_WAIT_MS);
+  /** A command for one of the user's own servers (`ownPlugin.mjs`): the server's process holds the way to it. → the verb's answer */
+  const serverCommand = async (body) => (await ask("server", body, body.timeoutMs + 5000)).answer;
   /** Is this a session of the box's own engine? → boolean */
   const boxSession = async (sessionId) => (await ask("session-check", { sessionId }, SESSION_WAIT_MS)).box;
 
@@ -114,9 +116,9 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
   };
 
   async function submit(req, res) {
-    const { jobId, attempt, params, blobs = {}, login } = await readJson(req, MAX_SUBMIT_BYTES);
+    const { jobId, attempt, params, blobs = {}, login, server } = await readJson(req, MAX_SUBMIT_BYTES);
     const here = forFolder(params);
-    const refused = here ? null : pluginOf().admit?.({ jobId, attempt, params });
+    const refused = here ? null : pluginOf().admit?.({ jobId, attempt, params, server });
     if (refused) return send(res, 200, { ok: false, ...refused });
     try {
       store.tx(() => {
@@ -143,7 +145,11 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     "POST /runs": submit,
     "POST /workers/local": async (req, res) => send(res, 200, addLocalWorker()),
     "POST /prepare": ofPlugin("prepare", async (plugin, req) => plugin.prepare(await readJson(req))),
-    "GET /capacity": ofPlugin("capacity", (plugin, req) => plugin.capacity(new URL(req.url, "http://x").searchParams.get("projectId") ?? undefined)),
+    "GET /capacity": ofPlugin("capacity", (plugin, req) => {
+      const query = new URL(req.url, "http://x").searchParams;
+      const server = query.has("server") ? { id: query.get("server"), address: query.get("address") } : undefined;
+      return plugin.capacity(query.get("projectId") ?? undefined, server);
+    }),
     "POST /settings": async (req, res) => (await pluginOf().settings?.(await readJson(req)), send(res, 200, { ok: true })),
     // a login nobody applied must not look applied: the server's call fails
     "POST /login": async (req, res) => {
@@ -240,5 +246,5 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     if (!gatewayOf().handleUpgrade(req, socket, head)) socket.destroy();
   });
 
-  return { server, emit, usage, result, fetchForge, boxSession };
+  return { server, emit, usage, result, fetchForge, boxSession, serverCommand };
 }

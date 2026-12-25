@@ -862,6 +862,8 @@ function machineAddress() {
   const url = publicBaseUrl();
   return process.platform === "darwin" || isPrivateServerUrl(url) ? "" : url;
 }
+// The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
+const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -884,9 +886,8 @@ const workers = await createWorkers({
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
+  ownServers,
 });
-// The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
-const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),

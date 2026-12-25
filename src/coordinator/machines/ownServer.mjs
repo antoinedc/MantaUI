@@ -18,6 +18,9 @@ const KIND = "byo";
 /** How long a workspace's files are kept once its limit stopped it. */
 const KEEP_MS = 7 * 86_400_000;
 
+/** How long the server may take for a verb: an install and a copy are long, a question about room is asked at every launch. */
+const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000 };
+
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 
 export function createOwnServerProvider({ call, box, log = () => {} }) {
@@ -25,7 +28,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
   const prefix = `m${hash(box).slice(0, 6)}-`;
 
   async function verb(argv, stdin, options) {
-    const answer = await call(argv, stdin, options);
+    const answer = await call(argv, stdin, { timeoutMs: TIMEOUT_MS[argv[0]] ?? 30_000, ...options });
     if (!answer?.ok) throw new Error(answer?.error ?? "the server gave no answer");
     return answer;
   }
@@ -46,6 +49,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
   };
 
   return {
+    setupOnly: true,
     machineName: (kind, id) => `${kind[0]}-${id.slice(-12).toLowerCase()}`,
     imageName: (_projectId, key, id) => `${prefix}${key.slice(0, 8)}-${id}`,
     refusal(error) {

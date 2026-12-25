@@ -56,6 +56,8 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
   }
 
   async function files({ recipe, root, assets }) {
+    // a user's own server has Manta's release already: the project's install is all it is sent
+    if (provider.setupOnly) return { "setup.sh": Buffer.from(recipe.setup) };
     const dir = await mkdtemp(join(tmpdir(), "manta-snapshot-"));
     try {
       await packRelease(root, join(dir, "release.tgz"));

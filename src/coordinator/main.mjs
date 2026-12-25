@@ -25,7 +25,7 @@ const die = (e) => {
 };
 
 export async function run(config) {
-  const { secret, api, toolToken, dbPath, logDir, tmpDir, filesDir, accept, desired, kinds = ["freestyle-task", "local"], limits } = config;
+  const { secret, api, toolToken, dbPath, logDir, tmpDir, filesDir, accept, desired, kinds = ["freestyle-task", "byo", "local"], limits } = config;
   const store = createSqliteStore(dbPath);
   let core, gateway, sessions;
   let plugin = {};

@@ -474,7 +474,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     },
     /** `jobId`: the one task (all its attempts) a task machine is for. Called by whoever makes the machine; again: nothing changes. */
     addWorker({ id, kind, jobId = null, lostAfterMs, status = "booting" }) {
-      if (kind === "freestyle-task" && !jobId) throw new BadInput("invalid", "a task machine is made for one task: its jobId is needed");
+      if ((kind === "freestyle-task" || kind === "byo") && !jobId) throw new BadInput("invalid", "a task machine is made for one task: its jobId is needed");
       if (store.getWorker(id)) return; // whoever comes second (an enrol code, a retry) never resets what is known
       store.tx(() => store.putWorker({ id, jobId, link: initialWorker({ workerId: id, kind, status, ...(lostAfterMs ? { lostAfterMs } : {}) }), applied: 0, records: null, build: null }));
     },
