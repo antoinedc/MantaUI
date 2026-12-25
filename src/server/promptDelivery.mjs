@@ -14,9 +14,9 @@
 // four callers today swallow errors and must keep doing so; a rejection here
 // would surface as an unhandled promise in a timer-driven poll loop.
 //
-// A send refused because a handoff is switching the chat (`handoffSwitching`) stays at the head of the queue and is
-// tried again. Only a caller that passed `mayRefuse` (it keeps its own copy, or answers its sender with a failure) and
-// was not yet told `queued` gets `{refused:true}` instead.
+// While a handoff switches the chat, a caller that passed `mayRefuse` (it keeps its own copy, or answers its sender with a
+// failure) gets `{refused:true}` before anything is queued or sent. Everything else is this engine's to deliver: the
+// injected `sendPrompt` keeps it in the handoff's journal and answers `{held:true}`.
 //
 // The queue is in-memory only; a server restart with prompts queued loses
 // them (accepted — matches the prior webhook behaviour).
@@ -70,8 +70,8 @@ function sameModel(a, b) {
  * @param {((sessionId:string)=>{target:string, fenced?:boolean})|null} [deps.resolveTarget]
  *        Auto-handoff admission resolver (§6.1): follows replacement links to the
  *        live session. SYNCHRONOUS; queues, busy tracking and receipts are keyed
- *        by the id it returns. While a handoff switches the chat, the injected
- *        `sendPrompt` waits for it, or throws `handoffSwitching` (see the header).
+ *        by the id it returns. The injected `sendPrompt` owns holding a message
+ *        while a transition fence is up and answers `{held:true}` for it.
  * @param {((sessionId:string)=>Promise<"busy"|"retry"|"idle">)|null} [deps.getSessionStatus]
  *        Asks opencode for a session's real status (stale-busy re-check).
  * @param {() => number} [deps.now] Injectable clock (ms).
@@ -80,6 +80,7 @@ function sameModel(a, b) {
  * @param {number} [deps.startTimeoutMs] How long to wait for a drained send to start a turn.
  * @param {number} [deps.staleAfterMs] Silence after which a busy session is re-checked.
  * @param {number} [deps.sweepIntervalMs] Stale sweep cadence.
+ * @param {((sessionId:string)=>boolean)|null} [deps.isSwitching]  SYNCHRONOUS: is a handoff switching this chat?
  * @param {((scheduleId:string)=>boolean)|null} [deps.isCancelled]
  *        SYNCHRONOUS: has this schedule been cancelled (confirmed, by the user)? A delivery carrying a
  *        `scheduleId` is asked wherever a waiting prompt could be merged into or sent, so a firing that waited
@@ -101,6 +102,7 @@ export function createPromptDelivery({
   staleAfterMs = 10 * 60_000,
   sweepIntervalMs = 60_000,
   isCancelled = null,
+  isSwitching = null,
 }) {
   const busy = new Set(); // sessionIds currently running a turn
   // sessionId -> [item, ...] queued while busy. An item is ONE prompt waiting to be sent; it may stand for several senders
@@ -111,8 +113,6 @@ export function createPromptDelivery({
   // been seen to start yet. Idle/error events are stale until it clears.
   const awaitingStart = new Map();
   const lastEventAt = new Map(); // sessionId -> ms of the last opencode event
-
-  const SWITCH_RETRY_MS = 5_000;
 
   // Build the sendPrompt argument, including `model` only when one was given —
   // an omitted model must leave the call byte-identical to the pre-model engine.
@@ -221,27 +221,12 @@ export function createPromptDelivery({
       if (queue.length === 0) pending.delete(sessionId);
       busy.add(sessionId);
       lastEventAt.set(sessionId, now());
-      const mark = { timer: null, text, model, item };
+      const mark = { timer: null, text, model };
       awaitingStart.set(sessionId, mark);
       let sent;
       try {
         sent = await sendPrompt(withModel(sessionId, text, model, origin, sourceRef, scheduleIdsOf(item)));
       } catch (e) {
-        if (e?.handoffSwitching === true) {
-          const mine = awaitingStart.get(sessionId) === mark;
-          if (mine) {
-            clearAwaiting(sessionId);
-            busy.delete(sessionId);
-          }
-          if (item.mayRefuse && !item.promised) {
-            item.refused = true;
-            if (mine) continue;
-            return;
-          }
-          pending.set(sessionId, [item, ...(pending.get(sessionId) ?? [])]);
-          timers.setTimeout(() => void drain(sessionId), SWITCH_RETRY_MS)?.unref?.();
-          return;
-        }
         // Warn and move on: one wedged delivery must not strand the rest of
         // the queued prompts behind it.
         console.warn(
@@ -402,6 +387,8 @@ export function createPromptDelivery({
     // busy check), so everything below is keyed by the live session id.
     const sessionId = resolveTarget ? resolveTarget(requestedId).target : requestedId;
     const redirected = sessionId !== requestedId ? { deliveredTo: sessionId } : {};
+    // Before the busy queue can acknowledge it: a refused delivery leaves nothing behind.
+    if (mayRefuse && isSwitching?.(sessionId)) return { delivered: false, queued: false, refused: true, ...redirected };
     // Idle and busy sessions share ONE path: enqueue (coalesce / cap rules),
     // then drain. drain claims the session (busy + awaiting-start) before its
     // first await, so a second delivery a few ms later sees busy and queues or
@@ -421,7 +408,6 @@ export function createPromptDelivery({
       // Only THIS sender's part is replaced: other senders merged into the item keep their own identity.
       same.contribs = [...same.contribs.filter((c) => c.coalesceKey !== coalesceKey), contrib];
       speak(same);
-      same.promised = true;
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -433,7 +419,6 @@ export function createPromptDelivery({
     if (twin || (inflight && inflight.text === text && sameModel(inflight.model, model))) {
       // One waiting prompt now stands for both senders; it is dropped only when every one of them is cancelled.
       if (twin) twin.contribs = [...twin.contribs, contrib];
-      (twin ?? inflight.item).promised = true;
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -447,7 +432,7 @@ export function createPromptDelivery({
       );
       return { delivered: false, queued: false, rejected: true, ...redirected };
     }
-    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), ...(mayRefuse ? { mayRefuse } : {}), contribs: [contrib] };
+    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), contribs: [contrib] };
     q.push(item);
     pending.set(sessionId, q);
     // drain never rejects (sendPrompt failures are caught inside it).
@@ -458,8 +443,6 @@ export function createPromptDelivery({
     if (item.sent) return { delivered: true, queued: false, ...redirected };
     if (item.failed) return { delivered: false, queued: false, ...redirected };
     if (item.voided) return { delivered: false, queued: false, dropped: true, ...redirected };
-    if (item.refused) return { delivered: false, queued: false, refused: true, ...redirected };
-    item.promised = true;
     return { delivered: false, queued: true, ...redirected };
   }
 

@@ -1,6 +1,6 @@
-// A scheduled firing left in the handoff journal (by a version that stored what arrived during a switch; nothing is
-// stored there for a sender any more) survives a restart. When the schedule is cancelled, it must be recalled from
-// that journal; one that was already posted (or is being posted) is not.
+// A scheduled firing held behind a handoff's transition fence is journalled (it survives a restart). When the
+// schedule is cancelled, the held firing must be recalled from that journal; one that was already posted (or is
+// being posted) is not.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,11 +28,6 @@ function pausedAt(w, name) {
   return { engine, release: g.open, reached: reached.p };
 }
 const firing = (id, extra = {}) => ({ sessionId: "ses_p", text: `check ${id}`, messageID: `msg_${id}`, origin: "schedule", sourceRef: id, scheduleIds: [id], ...extra });
-/** What an earlier version left in the journal for a message that arrived during a switch. */
-async function left(engine, { sessionId, ...args }) {
-  (engine._state.held[sessionId] ??= []).push({ id: args.messageID, kind: "prompt", args, at: 1 });
-  await engine._persist();
-}
 const journal = (w, target = "ses_p") => (JSON.parse(w.disk.json).held?.[target] ?? []).map((i) => i.id);
 
 
@@ -47,7 +42,7 @@ function worldInjecting(id) {
       step: async (n) => {
         if (!injected) {
           injected = true;
-          await left(e1, firing(id));
+          await e1.admitOwnedPrompt(firing(id));
         }
         if (w.crashAt === n) throw new Crash(n);
       },
@@ -62,8 +57,8 @@ test("a firing held behind the fence is recalled when its schedule is cancelled:
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await left(p.engine, firing("aaaa0001"));
-  await left(p.engine, { sessionId: "ses_p", text: "typed by the user", messageID: "msg_typed", origin: "user" });
+  assert.equal((await p.engine.admitOwnedPrompt(firing("aaaa0001"))).held, true);
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "typed by the user", messageID: "msg_typed", origin: "user" });
   assert.deepEqual(journal(w), ["msg_aaaa0001", "msg_typed"]);
 
   assert.equal(await p.engine.dropHeldForSchedule("aaaa0001"), 1);
@@ -116,7 +111,7 @@ test("a firing merged from two schedules stays held until both are cancelled", a
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await left(p.engine, firing("aaaa0004", { scheduleIds: ["aaaa0004", "bbbb0004"] }));
+  await p.engine.admitOwnedPrompt(firing("aaaa0004", { scheduleIds: ["aaaa0004", "bbbb0004"] }));
 
   assert.equal(await p.engine.dropHeldForSchedule("aaaa0004"), 0, "B still wants it");
   assert.deepEqual(journal(w), ["msg_aaaa0004"]);
@@ -135,7 +130,7 @@ test("a held prompt that is not a schedule's (no scheduleIds) is never touched b
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await left(p.engine, { sessionId: "ses_p", text: "typed", messageID: "msg_typed", origin: "user" });
+  await p.engine.admitOwnedPrompt({ sessionId: "ses_p", text: "typed", messageID: "msg_typed", origin: "user" });
   assert.equal(await p.engine.dropHeldForSchedule("aaaa0005"), 0);
   assert.deepEqual(journal(w), ["msg_typed"]);
   p.release();
@@ -149,7 +144,7 @@ test("an item already being posted is not recalled (a dispatched turn is never t
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await left(p.engine, firing("aaaa0006"));
+  await p.engine.admitOwnedPrompt(firing("aaaa0006"));
   p.engine._state.held.ses_p[0].attempted = true; // the drain has begun posting it
   assert.equal(await p.engine.dropHeldForSchedule("aaaa0006"), 0);
   assert.deepEqual(journal(w), ["msg_aaaa0006"]);
@@ -169,7 +164,7 @@ test("recalling the last held item does not wedge the target: a later admission 
   assert.equal(await e2.dropHeldForSchedule("dddd0007"), 1);
   await settle();
   assert.equal(e2._runtime.releasing.size, 0, "the hold ended with its last item");
-  const res = await e2.admitPrompt({ sessionId: succ, text: "later", messageID: "msg_later" });
+  const res = await e2.admitOwnedPrompt({ sessionId: succ, text: "later", messageID: "msg_later" });
   assert.equal(res.held, undefined);
   assert.ok(w.acceptedIds(succ).includes("msg_later"));
 });

@@ -67,7 +67,7 @@ import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
-import { COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
+import { CARD_DISMISSED_REF, COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { keptFilesAccessEdits } from "./keptFilesAccess.mjs";
@@ -835,8 +835,9 @@ oc.setPromptOrigins({
   },
 });
 const promptDelivery = createPromptDelivery({
-  // The admission seam: resolves to the live session, waits out a handoff's switch.
-  sendPrompt: (args) => handoffEngine.admitPrompt(args),
+  // The admission seam: resolves to the live session.
+  sendPrompt: (args) => handoffEngine.admitOwnedPrompt(args), // accepted here: kept through a switch
+  isSwitching: (sid) => handoffEngine.isSwitching(sid),
   resolveTarget: (sid) => handoffEngine.resolveAdmissionTarget(sid),
   getSessionStatus: (sid) => oc.getSessionStatus(sid),
   // A scheduled firing waiting behind a busy turn is dropped when its schedule is cancelled (see schedule.mjs).
@@ -1791,7 +1792,7 @@ const delegateEngine = createDelegateEngine({
   runCommandOnChild: (input) => oc.runCommand(input),
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
-  // parent's result lands in its successor, one mid-switch waits for it (or fails and is retried).
+  // parent's result lands in its successor, one mid-switch refuses it (the job stays pending and is retried).
   postSynthetic: async (sid, body) => {
     const posted = await handoffEngine.admitSynthetic(sid, body);
     void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result"); // a result reached the chat: if its last turn ended badly it is woken
@@ -1852,7 +1853,9 @@ const taskQuestions = createTaskQuestions({
   sessions: {
     isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
     send: async (args) => {
-      const sent = await handoffEngine.admitPrompt(args);
+      // A dismissal is already recorded and is not said again; an answer that fails leaves its question open for another try.
+      const admitMessage = args.sourceRef === CARD_DISMISSED_REF ? handoffEngine.admitOwnedPrompt : handoffEngine.admitPrompt;
+      const sent = await admitMessage(args);
       void chatSupervisor?.noteArrival(sent?.deliveredTo ?? args.sessionId, "answer"); // the user's answer reached the chat
       return sent;
     },
@@ -3641,7 +3644,8 @@ const chatSettings = createChatSettings({
   secrets: { load: () => loadSecretsStrict(), find: findShareable, share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
   questions: { raise: (card) => taskQuestions.raise(card) },
   post: async (sid, text, id) => {
-    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Settings", metadata: { source: "settings" }, delivery: "queue", resume: true });
+    // The change is already made and this is never said again, so it is kept through a switch.
+    const posted = await handoffEngine.admitOwnedSynthetic(sid, { id, text, description: "Settings", metadata: { source: "settings" }, delivery: "queue", resume: true });
     void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
   },
 });
@@ -6566,7 +6570,7 @@ const handleRequest = async (req, res) => {
           { sendPrompt: (args) => promptDelivery.deliver(args) },
         );
         if (!result.ok) {
-          respondJson(res, 400, { error: result.error });
+          respondJson(res, result.status ?? 400, { error: result.error });
           return;
         }
         respondJson(res, 200, result);

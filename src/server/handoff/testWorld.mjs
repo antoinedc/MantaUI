@@ -267,15 +267,6 @@ export function transcriptAt(completedAt, { users = ["Fix the login bug in auth.
 }
 
 /**
- * The journal's own door: what the background-result relay uses during a switch, and what left the entries an earlier
- * version stored for its senders. A sender's message (`engine.admitPrompt`) never enters it during a switch.
- */
-export const inJournal = (engine) => ({
-  admitPrompt: ({ sessionId, ...args }) => engine._admitToJournal("prompt", sessionId, args),
-  admitSynthetic: (sessionId, body) => engine._admitToJournal("synthetic", sessionId, body),
-});
-
-/**
  * A world whose conversation is large and has been idle past the cache TTL, with a Summary model and prices:
  * a user-triggered handoff takes the cold (condensed) path.
  */

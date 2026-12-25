@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createThreadResolver, stampThreadIds } from "./thread.mjs";
 import { emptyState } from "./state.mjs";
-import { Crash, FULL_BODY, createWorld, settle, inJournal } from "./testWorld.mjs";
+import { Crash, FULL_BODY, createWorld, settle } from "./testWorld.mjs";
 
 /** A disk already holding the replacement chain ses_1 → … → ses_n (oldest first). */
 function chain(w, n) {
@@ -90,7 +90,7 @@ test("the window's threadId is the same at every step of a start", async () => {
   w.tmux.restamp = async (...a) => {
     await send(...a);
     check("window moved"); // the gap: the window shows the new session, no link yet
-    await inJournal(engine).admitPrompt({ sessionId: "ses_pred", text: "one more thing" });
+    await engine.admitOwnedPrompt({ sessionId: "ses_pred", text: "one more thing" });
   };
   await engine.onTurnEnd("ses_pred", { success: true });
   await settle();

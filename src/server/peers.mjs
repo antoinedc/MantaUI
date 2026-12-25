@@ -404,7 +404,9 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
   });
   // Recorded as a peer's message (promptOrigins), with the sender's session as its source reference.
   const senderSession = sessionID || loc.self?.opencodeSessionId;
-  await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", ...(senderSession ? { sourceRef: senderSession } : {}) });
+  // `mayRefuse`: the sending agent still has its message, so a chat a handoff is switching answers with a failure.
+  const sent = await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", mayRefuse: true, ...(senderSession ? { sourceRef: senderSession } : {}) });
+  if (sent?.refused) return { ok: false, status: 409, error: "A handoff is starting — try again in a moment." };
   return {
     ok: true,
     workspace: loc.project.tmuxSession,
