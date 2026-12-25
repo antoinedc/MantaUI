@@ -385,6 +385,8 @@ private struct ChatScreenContent: View {
     @State private var deletePrompt: SessionWorktreePrompt?
     /// Which overflow-sheet item's card is presented (BET-627).
     @State private var overflowDestination: OverflowDestination?
+    /// The artifact and routine cards under a reply.
+    @StateObject private var replyCards = ReplyCardsContext()
     /// The run the Activity sheet is showing (spec §1.5). One sheet at a time:
     /// this is its own `.sheet(item:)`, presented only from a tap on the
     /// transcript (never while the overflow sheet is up).
@@ -597,7 +599,11 @@ private struct ChatScreenContent: View {
                 Task { await jobOwnership.resolve() }
             }
             .onChange(of: eventStore.connectionState) { _, state in
-                if state == .connected { Task { await refreshChatCards() } }
+                if state == .connected {
+                    Task { await refreshChatCards() }
+                    // A hint missed while disconnected is read now.
+                    Task { await replyCards.delivered.refresh() }
+                }
             }
             // Pending approvals are polled every 3 s while a turn runs and the chat is
             // in front (the pushed frame covers the common case).
@@ -917,6 +923,11 @@ private struct ChatScreenContent: View {
         .sheet(item: $overflowDestination, onDismiss: flushPendingPush) { destination in
             destinationCard(destination)
         }
+        .modifier(ReplyCardsHost(
+            context: replyCards, eventStore: eventStore,
+            tmuxSession: sessionWindow?.name, windowIndex: sessionWindow?.index,
+            modelNames: modelNames, tokens: tokens,
+            onArtifacts: { store.updateReplyArtifacts($0) }))
         // The Activity sheet for a tool run — tapped from a run row, or from the
         // working line while the run is still the tail of a running turn.
         .sheet(item: $deletePrompt) { prompt in
@@ -1449,6 +1460,10 @@ private struct ChatScreenContent: View {
         }
         guard !Task.isCancelled else { return }
         staleTick += 1
+    }
+
+    private var modelNames: [String: String] {
+        Dictionary(modelStore.models.map { ("\($0.providerID)/\($0.id)", $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var activeModelName: String {

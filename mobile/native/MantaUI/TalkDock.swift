@@ -33,6 +33,13 @@ enum TalkConversations {
     static func open(_ target: TalkTarget, api: MantaAPIClient, box: BoxBinding? = nil) async throws -> TalkConversation {
         let ref = try await target.slug == nil ? api.openMantaChat() : api.openProjectChat(target.slug)
         try box?.check()
+        // A project's conversation draws the project's artifact cards.
+        if let slug = target.slug {
+            await MainActor.run {
+                ProjectConversations.shared.remember(box: KeychainCredentialStore.shared.boxId ?? "",
+                                                     tmuxSession: ref.tmuxSession, windowIndex: ref.windowIndex, slug: slug)
+            }
+        }
         let projects = try await api.projects()
         let window = projects.first { $0.tmuxSession == ref.tmuxSession }?.windows.first { $0.index == ref.windowIndex }
         guard let sessionId = window?.opencodeSessionId, !sessionId.isEmpty else {

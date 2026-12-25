@@ -93,6 +93,8 @@ extension TranscriptBlock {
         // `bg-<first background message id>`: one row, or the block that grows from it, keeps its id as checks join it,
         // and a refetch reproduces it from the messages alone.
         case .background(let row): return row.id
+        case .artifact(let row): return "art-" + row.id
+        case .routine(let ref): return "rt-" + ref.partId
         }
     }
 
@@ -454,6 +456,14 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
             .padding(.horizontal, Metrics.spacing.sp3)
     case .background(let row):
         BackgroundRowView(row: row, tokens: tokens, cards: cards, onRetry: onRetry)
+    case .artifact(let row):
+        ArtifactReplyCard(row: row, tokens: tokens)
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp3)
+    case .routine(let ref):
+        RoutineReplyCard(ref: ref, tokens: tokens)
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp3)
     case .notice(let text, let kind):
         SystemNoticeView(text: text, kind: kind, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)

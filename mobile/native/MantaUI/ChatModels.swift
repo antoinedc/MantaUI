@@ -170,6 +170,10 @@ struct TranscriptMapOptions: Equatable, Sendable {
     /// Ids of assistant messages that held a pending question at some point (live): a background message whose reply is
     /// one of them is never folded.
     var askingMessageIDs: Set<String> = []
+    /// The artifacts of the project whose conversation this is (empty otherwise): a card under the reply that delivers one.
+    var artifacts: [ReadyArtifact] = []
+    /// Ids of the jobs the job list holds for this session.
+    var storedJobIDs: Set<String> = []
 
     /// The options every legacy overload forwards: the persisted reasoning switch
     /// and nothing live.
@@ -267,6 +271,9 @@ enum ChatTranscriptMapper {
             messages: messages,
             context: BackgroundPlanContext(names: options.backgroundNames, askingMessageIDs: options.askingMessageIDs))
 
+        // Matched over every message: a reply still running can be the one that delivers.
+        let delivered = ArtifactMatch.match(messages, rows: options.artifacts, stored: options.storedJobIDs)
+
         var blocks: [TranscriptBlock] = []
         // Each settled message's own blocks, kept apart only when a background row may take some of them inside it.
         var byMessage: [String: [TranscriptBlock]] = [:]
@@ -340,6 +347,7 @@ enum ChatTranscriptMapper {
                 // A turn's widgets follow its tools/prose: the model rendered
                 // them as part of that assistant message.
                 appendWidgets(widgetMap[msg.info.id], into: &own)
+                own += (delivered[msg.info.id] ?? []).map { .artifact($0) }
                 appendFooter(
                     for: msg,
                     turnProse: turnProse,
@@ -562,6 +570,7 @@ enum ChatTranscriptMapper {
                     guard let segmentID else { return true }
                     return (part.segmentId ?? runID) == segmentID
                 }
+                .filter { !canonicalIDs.contains("rt-" + $0.id) }
                 guard !members.isEmpty else { continue }
                 let rowParts = members.map(makePart)
                 let stored = runs[runID]?.summary(forSegment: segmentID)
@@ -616,11 +625,18 @@ enum ChatTranscriptMapper {
 
     /// Whether the canonical blocks already draw every block of the live layout (every run row, text part and reasoning part):
     /// the turn is over and the ledger can be forgotten.
-    static func coversLayout(canonical: [TranscriptBlock], layout: [LiveBlock], showReasoning: Bool) -> Bool {
+    static func coversLayout(canonical: [TranscriptBlock], layout: [LiveBlock], showReasoning: Bool,
+                             parts: [LiveRunPart] = []) -> Bool {
         let ids = Set(canonical.flattened.map(\.stableScrollID))
         for item in TranscriptLiveTailPlan.items(layout: layout, showReasoning: showReasoning) {
             switch item {
-            case .run(let rowID, _, _): if !ids.contains(rowID) { return false }
+            case .run(let rowID, let runID, let segmentID):
+                if ids.contains(rowID) { continue }
+                // A run of routine calls only draws as their cards.
+                let members = parts.filter {
+                    $0.runId == runID && (segmentID == nil || ($0.segmentId ?? runID) == segmentID)
+                }
+                if members.isEmpty || !members.allSatisfy({ ids.contains("rt-" + $0.id) }) { return false }
             case .text(let partID): if !ids.contains("p" + partID) { return false }
             case .reasoning(let partID): if !ids.contains("r" + partID) { return false }
             }
@@ -654,6 +670,10 @@ enum ChatTranscriptMapper {
         // names. The row id is the PART id: deterministic across a refetch.
         if let handoff = HandoffToolRef.from(part: part) {
             blocks.append(.handoff(handoff))
+            return
+        }
+        if let routine = RoutineToolRef.from(part: part) {
+            blocks.append(.routine(routine))
             return
         }
         // A blank/whitespace-only text part is paragraph noise — opencode

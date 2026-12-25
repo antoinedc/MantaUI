@@ -453,6 +453,8 @@ final class ChatSessionStore: ObservableObject {
     private(set) var childRunning: [String: Bool] = [:]
     /// Child session id → background-job status, fed in by the chat screen from
     /// its job list.
+    /// The artifacts of the project whose conversation this is; empty for any other chat.
+    private var replyArtifacts: [ReadyArtifact] = []
     private(set) var jobStatusByChild: [String: String] = [:]
     /// Background-job id → status, so a `delegate` call can be linked to its job
     /// by the id in its output.
@@ -1061,9 +1063,19 @@ final class ChatSessionStore: ObservableObject {
     /// the statuses.
     func updateJobStatuses(byChild: [String: String], byID: [String: String]) {
         guard byChild != jobStatusByChild || byID != jobStatusByID else { return }
+        // A job id the list did not hold can make an artifact this conversation's.
+        let newJobs = !replyArtifacts.isEmpty && Set(byID.keys) != Set(jobStatusByID.keys)
         jobStatusByChild = byChild
         jobStatusByID = byID
-        rebuildBlocks()
+        if newJobs { remap() } else { rebuildBlocks() }
+    }
+
+    /// The project's artifacts changed: place their cards again, in the live part and the earlier ones.
+    func updateReplyArtifacts(_ rows: [ReadyArtifact]) {
+        guard rows != replyArtifacts else { return }
+        replyArtifacts = rows
+        remapEarlier()
+        remap()
     }
 
     // MARK: - Activity + todo card
@@ -1407,7 +1419,8 @@ final class ChatSessionStore: ObservableObject {
                        ChatTranscriptMapper.coversLayout(
                            canonical: transcript,
                            layout: eventStore.sessionStates[sessionId]?.liveRuns.layout ?? [],
-                           showReasoning: TranscriptDisplayOptions.showDetails
+                           showReasoning: TranscriptDisplayOptions.showDetails,
+                           parts: eventStore.sessionStates[sessionId]?.liveRuns.parts ?? []
                        ) {
                         eventStore.clearLiveRunLayout(sessionId: sessionId)
                         rebuildBlocks()
@@ -2221,7 +2234,9 @@ extension ChatSessionStore {
             liveMedia: TranscriptMediaStore.shared.entries(for: sessionId),
             runStore: eventStore.sessionStates[sessionId]?.liveRuns.store ?? TranscriptRunStore(),
             backgroundNames: backgroundNames,
-            askingMessageIDs: askedMessageIDs
+            askingMessageIDs: askedMessageIDs,
+            artifacts: replyArtifacts,
+            storedJobIDs: Set(jobStatusByID.keys)
         )
     }
 
@@ -2813,7 +2828,8 @@ extension ChatSessionStore {
                     running: false,
                     runStore: eventStore.sessionStates[part.sessionId]?.liveRuns.store ?? TranscriptRunStore(),
                     backgroundNames: backgroundNames,
-                    askingMessageIDs: askedMessageIDs
+                    askingMessageIDs: askedMessageIDs,
+                    artifacts: replyArtifacts
                 ))
             children.formUnion(TaskStatusResolver.childSessionIDs(in: part.messages))
         }
