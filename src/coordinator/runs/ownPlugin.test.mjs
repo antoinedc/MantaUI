@@ -1,10 +1,11 @@
 // The chooser over one set of machines per server: the 10-minute loss rule. The sets themselves are `plugin.mjs`'s.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createPlugin, LOST_NOTE } from "./ownPlugin.mjs";
+import { dirname, join } from "node:path";
+import { createPlugin, installOf, LOST_NOTE } from "./ownPlugin.mjs";
 
 const MINUTE = 60_000;
 
@@ -193,4 +194,124 @@ test("a task whose service is down on a server that is back gets the current log
   w.state = "running";
   await plugin.checkLost();
   assert.equal(sent.length, 1, "nothing for a resting one, nor for one whose worker is connected");
+});
+
+const BUN = 'command -v bun >/dev/null || npm install -g --no-audit --no-fund --allow-scripts=bun --prefix "$HOME/.local" bun; bun install --frozen-lockfile';
+
+/** A repo with one commit for each list of files; `sub`: the project is that folder of it. → the project's folder */
+function project(t, commits, sub = "") {
+  const root = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args]);
+  git("init", "--quiet", "-b", "main");
+  mkdirSync(join(root, sub), { recursive: true });
+  commits.forEach((files, n) => {
+    for (const file of files) writeFileSync(join(root, sub, file), `${n}`);
+    git("add", "-A");
+    git("commit", "--quiet", "--allow-empty", "-m", `${n}`);
+  });
+  return join(root, sub);
+}
+
+test("the install is that of the lock file committed last", async (t) => {
+  const of = async (commits, sub) => installOf(project(t, commits, sub));
+  assert.equal(await of([["bun.lock"], ["package-lock.json"], ["readme"]]), "npm ci");
+  assert.equal(await of([["package-lock.json"], ["bun.lock"]]), BUN);
+  assert.equal(await of([["package-lock.json"], ["bun.lockb"]]), BUN);
+  assert.equal(await of([["package-lock.json"], ["pnpm-lock.yaml"]]), "pnpm install --frozen-lockfile");
+  assert.equal(await of([["package-lock.json", "bun.lock"]]), BUN, "both in one commit: the usual order");
+  assert.equal(await of([["yarn.lock", "package-lock.json"], ["readme"]]), "yarn install --frozen-lockfile");
+  assert.equal(await of([["bun.lock"], ["package-lock.json"]], "app/web"), "npm ci", "a project in a folder of its repo");
+});
+
+test("with one lock file, or none, git is not asked which was committed last", async (t) => {
+  const calls = [];
+  const git = (args) => (calls.push(args[2]), Promise.resolve({ stdout: execFileSync("git", args, { encoding: "utf8" }) }));
+  assert.equal(await installOf(project(t, [["package-lock.json"]]), git), "npm ci");
+  assert.equal(await installOf(project(t, [["readme"]]), git), "true");
+  assert.deepEqual(calls, ["ls-tree", "ls-tree"]);
+});
+
+const AGENT_NOTE = "Note from Manta: this project's packages did not install when its copy for this server was prepared, so they may be missing. If your work needs them, run `npm ci` first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.";
+const RESULT_NOTE = "The project's packages did not install on the server, so checks that need them may not have run.";
+const CLEAN_GIT = { commits: 0, delivered: true, uncommitted: { count: 0, paths: [] } };
+
+/** One server whose copy of the project answers `copy`; `w.note` is what the machines say of a run's end. */
+function submissions(t, copy) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = project(t, [["package-lock.json"]]);
+  const rows = new Map();
+  const w = { held: false, refuse: false, note: undefined };
+  w.row = (key) => rows.get(key);
+  w.add = (key) => rows.set(key, { key, run: { status: "queued" }, params: { projectId: "p", workdir: { localPath: repo }, session: { prompt: { messageId: "m", text: "go" } } } });
+  w.plugin = createPlugin({
+    core: {},
+    store: { getRun: (key) => structuredClone(rows.get(key)), putRun: (row) => void rows.set(row.key, structuredClone(row)), tx: (work) => work() },
+    events: { serverCommand: async () => ({ ok: true, images: [{ name: "copy", setup: "true", ...copy }] }) },
+    config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
+    create: ({ provider }) => ({
+      holds: () => Boolean(provider) && w.held,
+      image: () => "copy",
+      admit: () => null,
+      submitted: async () => {
+        if (w.refuse) throw new Error("the server has no room");
+        w.held = true;
+        return { fresh: true };
+      },
+      records: () => (provider && w.held ? { "job:1": {} } : {}),
+      result: async () => (w.note ? { note: w.note } : {}),
+      stop: () => {},
+    }),
+    log: () => {},
+  });
+  t.after(() => w.plugin.stop());
+  w.submit = (key) => {
+    if (!rows.has(key)) w.add(key);
+    w.plugin.admit({ jobId: "job", server: { id: "s1", address: "https://box.example" } });
+    return w.plugin.submitted(key);
+  };
+  w.text = (key) => w.row(key).params.session.prompt.text;
+  return w;
+}
+
+test("a copy whose install failed: a new task is told once, also when submitted again", async (t) => {
+  const w = submissions(t, { failed: true });
+  w.refuse = true;
+  await assert.rejects(w.submit("job:1"), /no room/);
+  w.refuse = false;
+  await w.submit("job:1");
+  await w.submit("job:1");
+  assert.equal(w.text("job:1"), `go\n\n${AGENT_NOTE}`);
+  assert.equal(w.row("job:1").params.workdir.setup, "true");
+});
+
+test("a follow-up in its kept workspace is told nothing, and its result neither", async (t) => {
+  const w = submissions(t, { failed: true });
+  w.held = true;
+  await w.submit("job:2");
+  assert.equal(w.text("job:2"), "go");
+  assert.deepEqual(await w.plugin.result({ key: "job:2", git: CLEAN_GIT }), {});
+});
+
+test("a good copy changes nothing", async (t) => {
+  for (const copy of [{ failed: false }, {}]) {
+    const w = submissions(t, copy);
+    await w.submit("job:1");
+    assert.equal(w.text("job:1"), "go");
+    assert.deepEqual(await w.plugin.result({ key: "job:1", git: CLEAN_GIT }), {});
+  }
+});
+
+test("the result of a task whose packages did not install says so, after any other note", async (t) => {
+  const w = submissions(t, { failed: true });
+  await w.submit("job:1");
+  assert.deepEqual(await w.plugin.result({ key: "job:1", git: CLEAN_GIT }), { note: RESULT_NOTE });
+  w.note = "2 files are in no commit.";
+  const unsaved = { ...CLEAN_GIT, uncommitted: { count: 2, paths: ["a", "b"] } };
+  assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), { note: `2 files are in no commit. ${RESULT_NOTE}` });
+  assert.deepEqual(await w.plugin.result({ key: "job:1", endCode: "machine-lost", git: null }), { note: `${LOST_NOTE} ${RESULT_NOTE}` });
+  // the box writes its own warning about unsaved files only when there is no note
+  w.note = undefined;
+  assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), {});
 });

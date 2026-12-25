@@ -104,3 +104,10 @@ test("a silent server makes get and list throw: never \"none\"", async () => {
   await assert.rejects(provider.get("t-abc"), /did not answer/);
   await assert.rejects(provider.list(), /did not answer/);
 });
+
+test("a prepared copy says whether its install failed; an older server says nothing, which is not a failure", async () => {
+  for (const [said, failed] of [[{ failed: true }, true], [{ failed: false }, false], [{}, false]]) {
+    const provider = createOwnServerProvider({ call: async () => ({ ok: true, images: [{ name: "web", setup: "true", ...said }] }), box: "box-1" });
+    assert.deepEqual(await provider.prepared("web"), { setup: "true", failed });
+  }
+});
