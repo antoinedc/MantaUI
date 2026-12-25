@@ -1584,7 +1584,7 @@ export function createAgentsEngine({
   research = null,
   library = null,
   onReviewed = () => {}, // (jobIds) → the user marked these finished tasks Done (or opened them): their decision is answered, its context text is settled (work modes W5b)
-  taskQuestions = null, // agent screens: the open questions of tasks (`hasOpen`, `listOpen`, `openCountFor`, `answer`, `dismiss`)
+  taskQuestions = null, // agent screens: the open questions of tasks (`hasOpen`, `listOpen`, `openCountFor`, `answer`, `dismiss`, `read`)
   trials = null, // Architect v2: the trials module (`get(id)`, `transcript(id, case)`, `activeTrialKeys()`) — built after this engine, read at call time
   countProjectPages = null, // (projectSlug) → knowledge pages of that project (a count only); slow or failing reads as unknown
   countTimeoutMs = 500,
@@ -8563,6 +8563,9 @@ export function createAgentsEngine({
     const sessionID = typeof input?.sessionID === "string" && input.sessionID ? input.sessionID : undefined;
     return taskQuestions.listOpen({ sessionID });
   }
+  async function questionRead(input) {
+    return needTaskQuestions().read(typeof input?.id === "string" ? input.id : "");
+  }
   async function questionAnswer(input) {
     const res = await needTaskQuestions().answer(typeof input?.id === "string" ? input.id : "", input?.answers, { via: input?.via, confirmed: input?.confirmed });
     if (res?.code === CONFIRM_REQUIRED.code) return { ok: false, ...CONFIRM_REQUIRED };
@@ -10762,6 +10765,7 @@ export function createAgentsEngine({
     questions,
     questionAnswer,
     questionDismiss,
+    questionRead,
     itemWaitAnswer,
     itemWaitDismiss,
     trackerItem,

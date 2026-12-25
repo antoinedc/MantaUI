@@ -4573,6 +4573,11 @@ export interface TaskQuestion {
   /** What answering would do, under the settings as they are now (capability `question-act-1`). Absent on an older box: a spoken answer then needs a tap. */
   act?: QuestionAct;
 }
+/** `agents:question-get` input `{ id }`: what became of one question. */
+export interface TaskQuestionRead {
+  question: TaskQuestion | null; // as in the store, any state; null: the box has no such question
+  closed: string | null; // why it takes no answer any more (dismissed, settled, lapsed, failed), else null
+}
 /** `confirm`: a spoken answer must be confirmed by a tap. `kind`: an autonomy action kind or `close-item` / `wait` / `split` / `product` / `user-only`; null when nobody knows. */
 export interface QuestionAct {
   kind: string | null;
