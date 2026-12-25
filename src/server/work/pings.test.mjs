@@ -360,3 +360,13 @@ test("iPhone app C4: a group of decisions is time-sensitive when one of them is,
   assert.equal(w.sent[1].timeSensitive, true);
   assert.equal("answerRef" in w.sent[1], false);
 });
+
+test("a withdrawal naming another chat than the decision's leaves it to be announced", async () => {
+  const w = world();
+  w.pings.decision({ ...ask("q1"), sessionId: "ses_a" });
+  w.pings.decision({ ...ask("q2", "Second?"), sessionId: "ses_a" });
+  w.pings.withdraw("q2", "ses_other");
+  await w.advance(DECISION_WINDOW_MS);
+  assert.equal(w.sent.length, 2);
+  assert.equal(w.sent[1].body, "Second?");
+});

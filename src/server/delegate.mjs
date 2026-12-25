@@ -4792,7 +4792,7 @@ async function stopTaskCommands(job, deps) {
   const ids = new Set(named.map((c) => c.id));
   const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
   const commands = mergeById(job.stopOwed.commands ?? [], named);
-  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory });
+  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory, sessionId: x.sessionID });
   const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])];
   const commandsAtEnd = commands.length
     ? { checked: true, stopped: why, running: commands.map(({ command, startedAt }) => ({ command, startedAt })) }
