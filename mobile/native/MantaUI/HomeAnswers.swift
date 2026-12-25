@@ -164,7 +164,8 @@ enum AnswerOutcome: Equatable, Sendable {
                 guard case .array(let words) = list else { return [] }
                 return words.compactMap { if case .string(let s) = $0 { return oneLine(s) } else { return nil } }
             }
-            return kept == sent.answers.map({ $0.map(oneLine) }) ? .delivered : .closed("It was already answered")
+            let ours = sent.answers.map { $0.map(oneLine).filter { !$0.isEmpty } }
+            return kept == ours ? .delivered : .closed("It was already answered")
         case .string("open"):
             if case .string(let why)? = wire["error"] { return .failed(why) }
             return .failed(undelivered)
@@ -173,9 +174,18 @@ enum AnswerOutcome: Equatable, Sendable {
         }
     }
 
-    /// The box stores an answer on one line.
+    /// The box stores an answer on one line: JavaScript's `\s+` becomes one space, and the ends are trimmed. Swift's
+    /// own whitespace is another set.
     private static func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        text.unicodeScalars.split(whereSeparator: isBoxSpace).map { String(String.UnicodeScalarView($0)) }
+            .joined(separator: " ")
+    }
+
+    private static func isBoxSpace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF: return true
+        default: return false
+        }
     }
 }
 

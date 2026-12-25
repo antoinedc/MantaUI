@@ -465,15 +465,25 @@ final class HomeModel {
                 closed(key, on: box, .settled(NeedsCards.dismissed(decision)))
                 await load()
             case .closed(let reason):
-                closed(key, on: box, .settled(NeedsCards.settled(reason)))
+                if sender.close(boxId: box, key: key, why: reason) {
+                    guard box == shownBox else { return }
+                    dismissals[key] = nil
+                    redraw()
+                    advance(from: key)
+                } else {
+                    closed(key, on: box, .settled(NeedsCards.settled(reason)))
+                }
             case .refused(let reason):
+                guard box == shownBox else { return }
                 dismissals[key] = .failed(AnswerWords.dismissFailed(reason))
                 redraw()
             case nil:
+                guard box == shownBox else { return }
                 dismissals[key] = .failed(AnswerWords.dismissFailed("Your box gave no clear reply"))
                 redraw()
             }
         } catch {
+            guard box == shownBox else { return }
             dismissals[key] = .failed(AnswerWords.dismissFailed(HomeErrors.words(error)))
             redraw()
         }
@@ -481,6 +491,8 @@ final class HomeModel {
 
     /// The box agreed the question is closed: what was kept for it goes.
     private func closed(_ key: String, on box: String, _ state: CardState) {
+        // (another box may be on screen by now, with a card of the same key)
+        guard box == shownBox else { return sender.finish(boxId: box, key: key) }
         dismissals[key] = nil
         receipts[key] = state
         sender.finish(boxId: box, key: key)

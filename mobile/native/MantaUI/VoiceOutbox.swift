@@ -351,8 +351,10 @@ final class VoiceOutbox {
 
     /// The user's Discard: stops a send under way and deletes the audio and its
     /// record. False when the files couldn't be deleted: the row stays, and
-    /// nothing sends it without a tap.
+    /// nothing sends it without a tap. A take submitted as an answer is no longer
+    /// the user's to discard here: it stays until the box says what became of it.
     func discard(_ id: String) -> Bool {
+        guard recording(id)?.answer == nil else { return true }
         sending[id]?()
         // Before deleting: the delete may fail, and the pause may be running out.
         update(id) { $0.needsTap = true }

@@ -100,13 +100,17 @@ final class AnswerSender {
     }
 
     /// Saves an answer before anything is sent, in place of any other to the same question. `take`: the
-    /// recording it was spoken in. nil: the question's answer is already under way, and stays as it is.
+    /// recording it was spoken in. nil: the question's answer is already under way, and stays as it is, or
+    /// the take was discarded meanwhile.
     @discardableResult
     func keep(_ place: AnswerPlace, reply: DecisionReply, shown: String, take: String? = nil,
               stage: OutgoingAnswer.Stage = .waiting, card: Decision? = nil) -> String? {
         guard !isUnderWay(boxId: place.boxId, key: place.key) else { return nil }
         let others = answers(of: place.boxId).filter { $0.place.key == place.key }
         let spoken = take.flatMap(outbox.recording)
+        if take != nil {
+            guard let from = spoken?.answerPlace, from.boxId == place.boxId, from.key == place.key else { return nil }
+        }
         var recording = spoken
             ?? others.last { $0.answer.shown == shown }?.recording
             ?? VoiceRecording(id: outbox.newRecordingID(), sessionId: place.id, state: .waiting, createdAt: now())
@@ -152,6 +156,15 @@ final class AnswerSender {
             remove(recording.id)
         }
         changed()
+    }
+
+    /// The box says the question takes no answer any more. An answer kept for it stays until the reason has been
+    /// on screen. False: none is kept.
+    func close(boxId: String, key: String, why: String) -> Bool {
+        let kept = answers(of: boxId).filter { $0.place.key == key }
+        for answer in kept { outbox.update(answer.recording.id) { $0.answer?.stage = .closed(why) } }
+        if !kept.isEmpty { changed() }
+        return !kept.isEmpty
     }
 
     func told(on scope: String?) -> Set<String> {
