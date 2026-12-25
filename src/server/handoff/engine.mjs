@@ -465,6 +465,9 @@ export function createHandoffEngine(deps = {}) {
         return { outcome: "accepted" };
       } catch (e) {
         if (isDefinite(e) && !st.uncertain) return { outcome: "refused", error: e };
+        // A journal entry refused after a lost answer is settled like a first refusal, once a read proves opencode doesn't
+        // hold it (never on "already there"): left at the head it would keep the chat refusing for ever.
+        if (st.guardPause && isDefinite(e) && e.status !== 409 && (await reconcile(target, id)) === false) return { outcome: "refused", error: e };
         st.uncertain = true;
       } finally {
         reservations.set(target, Math.max(0, (reservations.get(target) ?? 1) - 1));

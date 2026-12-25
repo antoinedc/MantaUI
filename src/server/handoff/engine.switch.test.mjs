@@ -247,6 +247,9 @@ for (const [name, { needle, before, send }] of Object.entries(OWNED)) {
   });
 }
 
+/** OpenCode answering every post of the next few drains the same way. */
+const refuses = (w, status) => w.failures.send.push(...Array.from({ length: 40 }, () => ({ status })));
+
 /** A journal entry whose first reply was lost while OpenCode couldn't be read, on a committed switch. */
 async function stuckEntry() {
   const { w, release } = await switching({ step: "send" });
@@ -263,28 +266,29 @@ async function stuckEntry() {
 test("an entry OpenCode refuses once it can be read again, and proves it doesn't hold, is settled: the chat takes messages again", async () => {
   const { w, successor, tick, entries } = await stuckEntry();
   w.failReads.clear();
-  w.failures.send.push({ status: 400 });
-  await tick();
+  refuses(w, 400);
+  for (let i = 0; i < 5; i++) await tick();
   assert.equal(entries(), 0);
   assert.equal(w.heldFailures.length, 1, "reported like a first refusal");
+  w.failures.send.length = 0; // the refusal was of that message only
   await prompt(w, "fresh message", "msg_fresh");
   assert.ok(w.acceptedIds(successor).includes("msg_fresh"));
 });
 
 for (const [name, fault] of [
-  ["is still unreachable", (w) => w.failures.send.push({ status: 400 })],
-  ["says the id already exists", (w) => (w.failReads.clear(), w.failures.send.push({ status: 409 }, { status: 409 }, { status: 409 }, { status: 409 }))],
+  ["is still unreachable", (w) => refuses(w, 400)],
+  ["says the id already exists", (w) => (w.failReads.clear(), refuses(w, 409))],
   ["refuses it but can't be read afterwards", (w, sid) => {
     w.failReads.clear();
     let reads = 0;
     w.beforeInbox = async () => { if (++reads > 1) w.failReads.add(sid); };
-    w.failures.send.push({ status: 400 });
+    refuses(w, 400);
   }],
 ]) {
   test(`an entry stays when OpenCode ${name}`, async () => {
     const { w, successor, tick, entries } = await stuckEntry();
     fault(w, successor);
-    await tick();
+    for (let i = 0; i < 5; i++) await tick();
     assert.equal(entries(), 1);
     assert.equal(w.heldFailures.length, 0);
   });
