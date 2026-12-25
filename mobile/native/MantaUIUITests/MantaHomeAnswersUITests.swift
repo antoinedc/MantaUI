@@ -7,8 +7,8 @@ import XCTest
 // One test, in one order: each step needs what the one before left. Skipped without a code and server
 // (MantaPairFixture, filled in by the driver plugin).
 final class MantaHomeAnswersUITests: XCTestCase {
-    private let app = XCUIApplication()
-    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    private var app: XCUIApplication { XCUIApplication() }
+    private var springboard: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.springboard") }
 
     override func setUpWithError() throws {
         continueAfterFailure = false
