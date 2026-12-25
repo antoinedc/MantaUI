@@ -11,6 +11,7 @@
 // Export names are kept exactly as the rpc-wiring task expects them (see
 // task comments on each function).
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn as cpSpawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { readFileSync, existsSync } from "node:fs";
@@ -245,7 +246,7 @@ async function ocFetch(url, init) {
 }
 
 // Sessions that run on a machine (src/coordinator/link/sessionHost.mjs). None set: every session is this box's opencode's.
-/** @type {null | { owns: (id: any) => boolean, ownsCommand: (id: any) => boolean, noteCommand: (id: string) => void, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
+/** @type {null | { owns: (id: any) => boolean, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
 let remote = null;
 
 /** Send the requests of the host's sessions to it, and add what runs or waits there to the box-wide lists. Pass null to stop.
@@ -269,11 +270,12 @@ function sessionOfRequest(url) {
   return /^\/api\/session\/([^/]+)/.exec(pathname)?.[1] ?? (/^\/api\/session$/.test(pathname) ? searchParams.get("parentID") : null);
 }
 
-/** The command a request reads: `/api/shell/{id}/…`. */
-const commandOfRequest = (url) => /^\/api\/shell\/([^/]+)/.exec(new URL(url).pathname)?.[1];
+/** Set while the output of a remote session's command is read: that URL names no session. Never routed by the command's id, which a
+ *  machine writes itself and could copy from another command. */
+const onMachineOfSession = new AsyncLocalStorage();
 
 async function sendToOpencode(url, init) {
-  if (remote && (remote.owns(sessionOfRequest(url)) || remote.ownsCommand(commandOfRequest(url)))) return remote.fetch(url, init);
+  if (remote && (onMachineOfSession.getStore() || remote.owns(sessionOfRequest(url)))) return remote.fetch(url, init);
   return history ? history.request(url, init, sendToEngine) : sendToEngine(url, init);
 }
 
@@ -1324,9 +1326,8 @@ export async function listActiveSessionIds({ timeoutMs, strict } = {}) {
  * @returns {Promise<{ output: string, cursor: number, truncated: boolean }|null>} null once the shell is gone
  */
 export async function readShellOutput({ shellID, cursor = 0, directory, sessionId }) {
-  if (remote?.owns(sessionId)) remote.noteCommand(shellID);
-  const elsewhere = remote?.ownsCommand(shellID) === true;
-  const body = await ocCall(
+  const elsewhere = remote?.owns(sessionId) === true;
+  const read = () => ocCall(
     "readShellOutput",
     (c, o) => c.shell.output({ id: shellID, cursor: Math.max(0, cursor | 0), ...(directory ? { location: { directory } } : {}) }, o),
     {
@@ -1337,6 +1338,7 @@ export async function readShellOutput({ shellID, cursor = 0, directory, sessionI
       },
     },
   );
+  const body = await (elsewhere ? onMachineOfSession.run(true, read) : read());
   if (body === null) return null;
   const data = body?.data;
   if (elsewhere && typeof data?.output !== "string") throw new Error("opencode readShellOutput: the task machine sent no output");
@@ -1365,7 +1367,9 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
   const elsewhere = remote ? (await remote.pending({ strict: true, signal: AbortSignal.timeout(timeoutMs) })).commands : [];
   // Only those of a session known to be in this folder: one whose folder is unknown would show under every folder asked.
-  const here = elsewhere.filter((s) => sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
+  // An id this box's own list has is not a machine's to name.
+  const own = new Set(body.data.map((s) => s?.id));
+  const here = elsewhere.filter((s) => !own.has(s?.id) && sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
   return [...body.data, ...here].map((s) => ({
     id: typeof s?.id === "string" ? s.id : null,
     status: typeof s?.status === "string" ? s.status : null,
@@ -1375,10 +1379,11 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   }));
 }
 
-/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone. */
-export async function removeShell({ id, directory, timeoutMs = 8000 }) {
+/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone.
+ *  `sessionId`: the session that runs it. */
+export async function removeShell({ id, directory, sessionId, timeoutMs = 8000 }) {
   // This box's opencode doesn't have it and would answer "gone", which reads as stopped.
-  if (remote?.ownsCommand(id)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
+  if (remote?.owns(sessionId)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
   await ocCall("removeShell", (c, o) => c.shell.remove({ id, location: { directory } }, o), {
     signal: AbortSignal.timeout(timeoutMs),
     ignoreBody: true,
