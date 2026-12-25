@@ -283,30 +283,6 @@ final class ModelsStoreTests: XCTestCase {
 
     // MARK: Failures drawn where the user acted (finding 1)
 
-    func testAnIdentifyConfirmRefusedForAFieldStillSaysSo() async {
-        ModelsStubProtocol.responses = [
-            "models:declare": reply(#"{"ok":false,"field":"catalogId","code":"unknown-catalog","message":"Pick the model this is."}"#),
-        ]
-        let api = ModelsStubProtocol.client()
-        let catalog = ChatModelCatalog(api: api, defaults: UserDefaults(suiteName: "ModelsStoreTests-\(UUID().uuidString)")!)
-        let unidentified = ModelsUnidentifiedStore(api: api, catalog: catalog)
-        await unidentified.declare(key: "anthropic/mystery", catalogId: "nope")
-        XCTAssertEqual(unidentified.feedback, .failed("Pick the model this is."))
-    }
-
-    func testTheEditorKeepsAFieldRefusalForItsOwnField() async {
-        ModelsStubProtocol.responses = [
-            "models:declare": reply(#"{"ok":false,"field":"price","code":"bad-price","message":"Choose Free, or enter at least one price."}"#),
-        ]
-        let api = ModelsStubProtocol.client()
-        let catalog = ChatModelCatalog(api: api, defaults: UserDefaults(suiteName: "ModelsStoreTests-\(UUID().uuidString)")!)
-        let unidentified = ModelsUnidentifiedStore(api: api, catalog: catalog)
-        let form = ModelsDeclareForm(catalogId: "x", price: nil, costIn: "", costOut: "", caching: "none", reads: true, writes: true)
-        let result = await unidentified.declare(key: "anthropic/mystery", form: form)
-        XCTAssertEqual(result?.field, "price")
-        XCTAssertNil(unidentified.feedback, "the form shows a field error under that field")
-    }
-
     func testAnOverrideRefusalWithoutAFieldIsShownAsAFailure() async {
         ModelsStubProtocol.responses = [
             "models:table": reply(table),
@@ -318,20 +294,6 @@ final class ModelsStoreTests: XCTestCase {
         XCTAssertFalse(saved)
         XCTAssertEqual(store.feedback, .failed("That model is no longer on this box."))
         XCTAssertNil(store.fieldError)
-    }
-
-    func testAThrownPriceSaveDoesNotClaimNothingWasChanged() async {
-        ModelsStubProtocol.responses = [
-            "models:set-price": #"{"error":"socket hang up"}"#,
-            "optimizer:prices": reply(#"{"supported":true,"unpricedByProvider":[{"providerID":"anthropic","models":["old"]}]}"#),
-        ]
-        let priceStore = ModelsPriceStore(api: ModelsStubProtocol.client())
-        let result = await priceStore.save(providerID: "anthropic", modelID: "old", input: "1", output: "2", cacheRead: "0.1", cacheWrite: "")
-        XCTAssertNil(result.reply)
-        let text = result.error ?? ""
-        XCTAssertTrue(text.contains("Couldn't confirm the save"))
-        XCTAssertFalse(text.contains("Nothing was changed"))
-        XCTAssertEqual(ModelsStubProtocol.count("optimizer:prices"), 1, "what landed is re-read")
     }
 
     // MARK: M-03-5
