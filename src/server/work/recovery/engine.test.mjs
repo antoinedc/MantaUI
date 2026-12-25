@@ -20,7 +20,7 @@ function rig(over = {}) {
   const note = (name) => async (...args) => { did.push([name, ...args]); return { ok: true }; };
   const world = {
     verdicts: new Map(), answers: new Map(), usable: null, resetsAt: null, projectFolder: false, accounts: true, remedies: null, nextRun: null,
-    chosen: { ok: true }, fail: {}, mayRepeat: "yes", paused: false, gone: false, sent: null, ...over,
+    chosen: { ok: true }, fail: {}, mayRepeat: "yes", paused: false, gone: false, sent: null, folder: false, ran: false, ...over,
   };
   const gate = {
     mayRepeat: async ({ jobId, how }) => { world.verdicts.set(`${jobId}|${how}`, world.mayRepeat); did.push(["gate", jobId, how]); return world.mayRepeat; },
@@ -36,7 +36,7 @@ function rig(over = {}) {
     await world.hold;
   }]));
   actions.chooseAccount = async (...args) => { did.push(["chooseAccount", ...args]); return world.chosen; };
-  actions.routineRanSince = async () => false;
+  actions.routineRanSince = async () => world.ran;
   const build = () => {
     const ledger = createRecoveryLedger({
       handle: fx.handle, loadJobs: async () => jobs, folderState: async () => ({ exists: false, mounted: true }), usableAccounts: async () => world.usable,
@@ -46,7 +46,7 @@ function rig(over = {}) {
       handle: fx.handle, ledger, loadJobs: async () => jobs, gate, actions, now: () => clock, log: { warn: () => {} },
       refusals: { remediesFor: async () => world.remedies },
       facts: {
-        usableAccounts: async () => world.usable, limitResetsAt: async () => world.resetsAt, projectFolderExists: async () => world.projectFolder, folderExists: async () => false,
+        usableAccounts: async () => world.usable, limitResetsAt: async () => world.resetsAt, projectFolderExists: async () => world.projectFolder, folderExists: async () => world.folder,
         hasAccounts: async () => world.accounts, sessionExists: async () => true, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
       },
     });
@@ -720,4 +720,42 @@ test("Try again after a check found it all went out: the resumed session is told
   await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
   const [[, , options]] = r.calls("resume");
   assert.match(options.prompt, /already taken effect: deployed v3\. Don't repeat it\./);
+}));
+
+test("the person's answer lets its work start", () => world({}, async (r) => {
+  const { wait } = await askedAfterTime(r);
+  assert.equal(r.engine.mayStart("job_1", "tracker"), false, "not while asking");
+  let release;
+  r.world.hold = new Promise((ok) => (release = ok));
+  const answering = r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  while (!r.calls("resume").length) await new Promise(setImmediate);
+  assert.equal(r.engine.mayStart("job_1", "resume"), true);
+  release();
+  await answering;
+}));
+
+test("the folder is back: the question about it goes and the task starts", () => world({}, async (r) => {
+  r.run("job_1", r.item(), { job: { error: GONE } });
+  await r.pass();
+  assert.equal((await r.engine.waits()).length, 1);
+  r.world.folder = true;
+  await r.pass(MIN);
+  assert.deepEqual(await r.engine.waits(), []);
+  await r.pass(MIN);
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("a chosen fix that held for more than ten minutes is forgotten", () => world({}, async (r) => {
+  const { item, wait } = await askedAfterTime(r);
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  r.run("job_2", item, { at: T0 + 5 * HOUR + 20 * MIN, endReason: "stalled" });
+  await r.pass(21 * MIN);
+  assert.equal(r.row().tried, null);
+}));
+
+test("a routine waiting for a slot after its start isn't asked about", () => world({ ran: true }, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, routine: "rtn_1", endReason: "time-limit" });
+  await r.pass();
+  await r.pass(11 * MIN);
+  assert.deepEqual([r.row().state, (await r.engine.waits()).length], ["retrying", 0]);
 }));

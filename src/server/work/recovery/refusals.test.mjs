@@ -346,3 +346,11 @@ test("a task on another computer: no account of this box is offered, and its ref
     assert.deepEqual(await r.options(job), ["drop"]);
   } finally { r.close(); }
 });
+
+test("the provider that refused is never offered again, also with another company's model", async () => {
+  const r = await rig({ models: [{ providerID: "openrouter", modelID: "google/gemini-large" }, { providerID: "openai", modelID: "gpt-large" }] });
+  try {
+    const task = await r.refuse("itm_1", { model: "openrouter/moonshot/kimi", failure: { type: "provider.content-filter", category: "cyber", provider: "openrouter", seatId: null } });
+    assert.deepEqual(await r.options(task), ["gpt-large", "drop"]);
+  } finally { r.close(); }
+});
