@@ -62,9 +62,8 @@ test("resend after a handoff: a first part that no longer exists has no inbox, a
   assert.deepEqual(await w.engine.admitPrompt(RESEND), { deliveredTo: succ });
 });
 
-test("resend while the handoff is being committed: a message already in the first part is not held for the successor", async () => {
-  const w = standardWorld();
-  await w.engine.admitPrompt(PROMPT);
+/** Runs `during` while the switch is parked before it creates the successor, then lets it finish. */
+async function whileSwitching(w, during) {
   const r = await readyRecord(w);
   let release, reached;
   const parked = new Promise((res) => (release = res));
@@ -81,8 +80,22 @@ test("resend while the handoff is being committed: a message already in the firs
   });
   const start = engine.start(r.id, { how: "clear", disposition: "send" });
   await atCreate;
-  assert.deepEqual(await engine.admitPrompt(RESEND), { deliveredTo: "ses_p" });
+  await during(engine);
   release();
-  await start;
+  return { engine, successorId: (await start).successorId };
+}
+
+test("resend while the handoff is being committed: a message already in the first part is not held for the successor", async () => {
+  const w = standardWorld();
+  await w.engine.admitPrompt(PROMPT);
+  await whileSwitching(w, async (engine) => assert.deepEqual(await engine.admitPrompt(RESEND), { deliveredTo: "ses_p" }));
   assert.deepEqual(copies(w), ["ses_p"]);
+});
+
+test("resend while the handoff is being committed: a message that never arrived is refused, and the next try sends it once", async () => {
+  const w = standardWorld();
+  const { engine, successorId } = await whileSwitching(w, (engine) => assert.rejects(engine.admitPrompt(RESEND), { rpcStatus: 409 }));
+  assert.deepEqual(copies(w), []);
+  assert.deepEqual(await engine.admitPrompt(RESEND), { deliveredTo: successorId });
+  assert.deepEqual(copies(w), [successorId]);
 });
