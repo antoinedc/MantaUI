@@ -2951,7 +2951,7 @@ export function buildHandlers({
         // the chat's own folder when the client did not send it
         const directory = input?.directory || (await sessionDirectoryOrUndefined(input?.sessionId)) || "";
         const { files, ...task } = input ?? {};
-        if (files?.length) task.text = await keepNamedFiles(task.text, files);
+        if (files?.length) task.text = await keepNamedFiles(task.text, files, task.sessionId);
         return a.dispatch({ ...task, directory });
       }),
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),

@@ -72,6 +72,7 @@ test("29 photos of 3 MB: the message stays small, the agent gets every path, the
   const paths = [...message.text.matchAll(/^- (\S+) \(image\/heic, 3\.0 MB\)$/gm)].map((m) => m[1]);
   assert.equal(paths.length, 29);
   assert.deepEqual(paths.map((p) => sha(readFileSync(p))), originals);
+  assert.ok(paths.every((p) => p.includes("/photos/kept/ses_a/")), "kept with the conversation");
 
   // The sweep that removes old uploads leaves the files a message points at.
   const old = new Date(Date.now() - 100 * 3600_000);
@@ -244,6 +245,7 @@ test("an @agent task's files are kept: the task is given paths the upload cleanu
   assert.equal(existsSync(file.remotePath), false, "the upload was swept");
   assert.equal(asked[0].files, undefined);
   const [words, path] = asked[0].text.split(" @");
+  assert.ok(path.includes("/photos/kept/ses_a/"), "kept with the chat it was attached in");
   assert.equal(words, "look");
   assert.equal(sha(readFileSync(path)), sha(bytes));
 
