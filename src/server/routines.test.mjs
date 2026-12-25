@@ -4632,7 +4632,7 @@ async function recoveredRoutine(t, { on = true, bind = true, usable = null, extr
   Object.assign(job, { origin: "delegate", completionOwner: "manta", engine: "v2", projectKey: SLUG, parentDirectory: "/proj", startedAt: w.t, submittedAt: w.t });
   if (bind) await sw.bind(job);
   sw.now = w.t;
-  return { w, r, run, engine, ledger, broken, timeOut: () => w.endJob(run.id, { status: "failed", error: "reached its time limit of 30 min", endReason: "time-limit", finishedAt: w.t }) };
+  return { sw, job, w, r, run, engine, ledger, broken, timeOut: () => w.endJob(run.id, { status: "failed", error: "reached its time limit of 30 min", endReason: "time-limit", finishedAt: w.t }) };
 }
 const pushed = (w) => w.notes.map((n) => [n.title, n.message]);
 const TIMED_OUT = [["Digest · failed", "timed out after 30 minutes"]];
@@ -4663,10 +4663,12 @@ test("recovery on: an unreadable ledger still notifies", async (t) => {
   assert.deepEqual(pushed(w), TIMED_OUT);
 });
 
-test("recovery off: a failure notifies at once, although the ledger records it", async (t) => {
-  const { w, run, ledger, timeOut } = await recoveredRoutine(t, { on: false });
+test("recovery off: a failure notifies at once, although the ledger already holds it", async (t) => {
+  const { sw, job, w, run, ledger, timeOut } = await recoveredRoutine(t, { on: false });
+  sw.binder.runEnded({ ...job, status: "failed", endReason: "time-limit", finishedAt: w.t });
+  await ledger.sweep(); // the ledger records with recovery off too, and its sweep can come first
+  assert.equal(ledger.holdsRun(run.id), true);
   await timeOut();
-  await ledger.sweep();
   assert.deepEqual(pushed(w), TIMED_OUT);
   assert.ok(w.run(run.id).terminalNotified);
 });
