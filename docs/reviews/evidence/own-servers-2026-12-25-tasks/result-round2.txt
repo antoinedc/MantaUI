@@ -1,0 +1,107 @@
+# round2.sh ubuntu:24.04 debian:12, product code of f60cf2adbc (lines: verdicts, steps and server versions of the run's output)
+## server: Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+[42s] join Downloading Manta...
+[43s] == prepare (until the project is ready there, a task goes to the box)
+PASS  the project is prepared on the server and a task runs there
+PASS  that task ends
+[93s] == a task that ends and rests
+PASS  TAG-rest: it runs on the server  (dc05910b:1)
+PASS  it reaches the lead once, done
+PASS  its workspace rests  (resting)
+[103s] == (a)(b) the server reboots under a running task; local programs connect before its login is back
+PASS  TAG-reboot: it runs on the server  (f15cff95:1)
+PASS  TAG-reboot: running, a commit delivered and a file only in its workspace
+[111s] reboot
+[115s] walls proven; login file no service inactive socket active
+PASS  (a) connections after the proof and before the login don't start the worker  (30/30 connected; service inactive, 0 processes, login file no)
+PASS  (a) and the port stays held  (socket active success)
+PASS  (a) it starts once the box gives the login  (42 s later)
+PASS  TAG-reboot: continued once, on the server  (failed:1 done:2)
+PASS  TAG-reboot: one result reported  (1 messages)
+PASS  TAG-reboot: it read the file only the workspace has, and the delivered commit  (CONTINUED TAG-reboot SEEN LOCAL-ONLY COMMITS 1)
+PASS  TAG-reboot: in the same workspace, with no new one  (3 of 3 workspaces)
+PASS  TAG-reboot: the commit is on the box's branch once
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[276s] == (c) a reboot while the repeat check says ask
+PASS  TAG-ask: it runs on the server  (9f76d5ff:1)
+PASS  TAG-ask: running, a commit delivered and a file only in its workspace
+[283s] reboot
+PASS  (c) it is reported, once, as cut off
+PASS  (c) the check was asked and led to no continuation  (1 rounds, checks none some)
+PASS  (c) the work is kept, stopped  (resting)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[520s] == (e) the box and the server restart together
+PASS  TAG-both: it runs on the server  (3fe94a4e:1)
+PASS  TAG-both: running, a commit delivered and a file only in its workspace
+[526s] reboot
+PASS  TAG-both: continued once, on the server  (failed:1 done:2)
+PASS  TAG-both: one result reported  (1 messages)
+PASS  TAG-both: it read the file only the workspace has, and the delivered commit  (CONTINUED TAG-both SEEN LOCAL-ONLY COMMITS 1)
+PASS  TAG-both: in the same workspace, with no new one  (5 of 5 workspaces)
+PASS  TAG-both: the commit is on the box's branch once
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[680s] == the server reboots and the wall proof fails
+PASS  TAG-walled: it runs on the server  (e2c4e98f:1)
+PASS  TAG-walled: running, a commit delivered and a file only in its workspace
+[687s] reboot
+PASS  a failed proof starts nothing, also when a program connects  (never active)
+PASS  and no model call since the boot  (0 calls)
+PASS  its work is kept  (resting)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+PASS  no call left directly, over the whole run  (0 to 127.0.0.1:443)
+PASS  no login on the server's disk
+[819s] all passed
+## ubuntu:24.04 ended with status 0
+## server: Debian GNU/Linux 12 (bookworm), systemd 252 (252.39-1~deb12u2)
+[35s] join Downloading Manta...
+[36s] == prepare (until the project is ready there, a task goes to the box)
+PASS  the project is prepared on the server and a task runs there
+PASS  that task ends
+[86s] == a task that ends and rests
+PASS  TAG-rest: it runs on the server  (028f2561:1)
+PASS  it reaches the lead once, done
+PASS  its workspace rests  (resting)
+[95s] == (a)(b) the server reboots under a running task; local programs connect before its login is back
+PASS  TAG-reboot: it runs on the server  (c465c0ca:1)
+PASS  TAG-reboot: running, a commit delivered and a file only in its workspace
+[101s] reboot
+[106s] walls proven; login file no service inactive socket active
+PASS  (a) connections after the proof and before the login don't start the worker  (30/30 connected; service inactive, 0 processes, login file no)
+PASS  (a) and the port stays held  (socket active success)
+PASS  (a) it starts once the box gives the login  (45 s later)
+PASS  TAG-reboot: continued once, on the server  (failed:1 done:2)
+PASS  TAG-reboot: one result reported  (1 messages)
+PASS  TAG-reboot: it read the file only the workspace has, and the delivered commit  (CONTINUED TAG-reboot SEEN LOCAL-ONLY COMMITS 1)
+PASS  TAG-reboot: in the same workspace, with no new one  (3 of 3 workspaces)
+PASS  TAG-reboot: the commit is on the box's branch once
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[270s] == (c) a reboot while the repeat check says ask
+PASS  TAG-ask: it runs on the server  (735dbd15:1)
+PASS  TAG-ask: running, a commit delivered and a file only in its workspace
+[276s] reboot
+PASS  (c) it is reported, once, as cut off
+PASS  (c) the check was asked and led to no continuation  (1 rounds, checks none some)
+PASS  (c) the work is kept, stopped  (resting)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[513s] == (e) the box and the server restart together
+PASS  TAG-both: it runs on the server  (512f7b0c:1)
+PASS  TAG-both: running, a commit delivered and a file only in its workspace
+[519s] reboot
+PASS  TAG-both: continued once, on the server  (failed:1 done:2)
+PASS  TAG-both: one result reported  (1 messages)
+PASS  TAG-both: it read the file only the workspace has, and the delivered commit  (CONTINUED TAG-both SEEN LOCAL-ONLY COMMITS 1)
+PASS  TAG-both: in the same workspace, with no new one  (5 of 5 workspaces)
+PASS  TAG-both: the commit is on the box's branch once
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[672s] == the server reboots and the wall proof fails
+PASS  TAG-walled: it runs on the server  (87b5c4d1:1)
+PASS  TAG-walled: running, a commit delivered and a file only in its workspace
+[678s] reboot
+PASS  a failed proof starts nothing, also when a program connects  (never active)
+PASS  and no model call since the boot  (0 calls)
+PASS  its work is kept  (resting)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+PASS  no call left directly, over the whole run  (0 to 127.0.0.1:443)
+PASS  no login on the server's disk
+[810s] all passed
+## debian:12 ended with status 0

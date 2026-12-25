@@ -297,7 +297,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   /** The part of the service that is this workspace's own. The walls every workspace has are in the template's walls.conf. */
-  async function writeDropIn(rec, addresses, more = []) {
+  async function writeDropIn(rec, addresses, more = [], { needsLogin = true } = {}) {
     const config = JSON.parse(await readFile(join(paths.state, "config.json"), "utf8"));
     const rel = rec.release;
     const lines = [
@@ -305,8 +305,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       // never without its port held
       `Requires=${socket(rec.name)}`,
       `After=${socket(rec.name)}`,
-      // not before this boot's walls are proven, whoever asks for it (the held port, a restart)
+      // not before this boot's walls are proven and the task's login is in place, whoever asks for it (the held port, a restart)
       `ConditionPathExists=${wallsFile}`,
+      ...(needsLogin ? [`ConditionPathExists=${loginFile(rec.name)}`] : []),
       "[Service]",
       "ExecStart=",
       `ExecStart=${rel}/node/bin/node ${rel}/app/src/cli/manta.mjs worker run`,
@@ -456,7 +457,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       await rm(home, { recursive: true, force: true });
       await mkdir(home, { recursive: true, mode: 0o700 });
       await exec("chown", [`${user(name)}:${user(name)}`, home]);
-      await writeDropIn(rec, resolvers(), ["[Service]", "Type=oneshot", "Restart=no", `TimeoutStartSec=${INSTALL_SECONDS + 120}`, "ExecStart=", `ExecStart=/bin/bash /tmp/prepare.sh ${rec.release} ${spec.ref} ${spec.branch}`]);
+      await writeDropIn(rec, resolvers(), ["[Service]", "Type=oneshot", "Restart=no", `TimeoutStartSec=${INSTALL_SECONDS + 120}`, "ExecStart=", `ExecStart=/bin/bash /tmp/prepare.sh ${rec.release} ${spec.ref} ${spec.branch}`], { needsLogin: false });
       let failed = false;
       try {
         await exec("systemctl", ["start", unit(name)], { timeout: (INSTALL_SECONDS + 180) * 1000 });
