@@ -535,3 +535,19 @@ test("more time the daily limit can't pay for is refused, and the task keeps its
   assert.deepEqual(worker.limits, []);
   await assert.rejects(s.remote.limits({ place: { key: "gone:1" } }, { ceilingMs: HOUR_MS }), /run is over/);
 });
+
+test("a given-up worker's machine is not woken again: the next round gets a new one", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  // as `giveUp` leaves it: the worker's credential revoked, its machine still recorded
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const db = new DatabaseSync(join(box.dir, "c.sqlite"));
+  db.exec("PRAGMA busy_timeout = 10000");
+  const changed = db.prepare("UPDATE worker SET data = json_set(data, '$.link.status', 'revoked')").run().changes;
+  db.close();
+  assert.equal(changed, 1);
+  await box.kill(); // the process reads the store again
+  assert.equal((await box.submit("j1", 2)).fresh, true);
+  assert.ok(box.vms().some((v) => v.id !== vm.id && v.state === "running"));
+});

@@ -360,3 +360,18 @@ test("an id another session holds is ignored, in the live event and in the re-re
   await asks.reconcile();
   assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
 });
+
+test("a second session's question with the same id is ignored as it arrives", () => {
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async () => [] });
+  asks.observe(formCreated("f1", "ses_a"));
+  asks.observe(formCreated("f1", "ses_b"));
+  assert.equal(asks.holderOf("question", "f1"), "ses_a");
+});
+
+test("in a re-read the id stays with the session that held it, whichever is read last", async () => {
+  const lists = { ses_a: [{ id: "perm_1", sessionID: "ses_a" }], ses_b: [{ id: "perm_1", sessionID: "ses_b" }] };
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async (sid) => lists[sid] ?? [], sessionIds: async () => ["ses_a", "ses_b"] });
+  asks.observe({ type: "permission.asked", data: { id: "perm_1", sessionID: "ses_a", action: "bash", resources: [] } });
+  await asks.reconcile();
+  assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
+});
