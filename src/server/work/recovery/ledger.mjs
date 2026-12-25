@@ -15,20 +15,9 @@ const ADOPTED = "recovery_adopted_at";
 
 const ACTIVE = "state IN ('recovering','retrying','asking','acting')"; // a search of `recovery_state`, never a walk of every row
 
-/**
- * What a row knows had gone out, or couldn't check, as the next failure of the same work keeps it: a fresh start knows nothing of it.
- * The row's `outside_effect`, or null when there is nothing to keep.
- */
-export function carriedOver(row) {
-  let seen = null;
-  try { seen = JSON.parse(row?.outside_effect ?? null); } catch { /* an unreadable finding is none */ }
-  const found = [seen?.record, seen, seen?.earlier].filter((f) => ["all", "some", "unknown"].includes(f?.effect));
-  if (!found.length) return null;
-  const went = found.filter((f) => f.effect !== "unknown");
-  const own = found.some((f) => f !== seen.earlier);
-  const runs = [...new Set([...(seen.earlier?.runs ?? []), ...(own ? [row.latest_job_id] : [])])];
-  const effect = went.some((f) => f.effect === "some") ? "some" : went.length ? "all" : "unknown";
-  return JSON.stringify({ earlier: { runs, effect, kind: found.find((f) => f.kind)?.kind ?? null, evidence: [...new Set(went.flatMap((f) => f.evidence ?? []))] } });
+/** A new failure keeps what was found of each run and drops the question's words: they were about the run before. */
+function findingsKept(row) {
+  try { const { runs } = JSON.parse(row.outside_effect); return runs ? JSON.stringify({ runs }) : null; } catch { return null; } // unreadable: that run is read again
 }
 
 export const SQL = Object.freeze({
@@ -46,9 +35,8 @@ export const SQL = Object.freeze({
   activeOfRun: `SELECT * FROM recovery WHERE ${ACTIVE} AND run_id=?`,
   recorded: "SELECT 1 AS x FROM recovery WHERE latest_job_id=?",
   restarts: `SELECT subject FROM recovery WHERE ${ACTIVE} AND cause='restart' AND project_slug=?`,
-  insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet,outside_effect)
-    VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?,?)`,
-  answeredOfItem: "SELECT latest_job_id, outside_effect FROM recovery WHERE item_id=? AND state='settled' AND settled_as='answered' ORDER BY answered_at DESC LIMIT 1",
+  insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet)
+    VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?)`,
   // a new failed run of the same work: it recovers again, and whoever claimed the last one no longer holds it
   update: `UPDATE recovery SET latest_job_id=?, routine_id=?, run_id=?, cause=?, subject=?, group_key=?, deadline_at=?, failures=failures+1,
     state='recovering', step=NULL, step_at=NULL, claimed_by=NULL, question_id=NULL, outside_effect=? WHERE id=?`,
@@ -173,11 +161,8 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
       const firstFailedAt = row?.first_failed_at ?? r.ended_at;
       const deadline = cause.code === "plan-limit" ? null : firstFailedAt + RECOVERY_WINDOW_MS;
       const key = groupKeyOf(r.project_slug, cause, r.item_id ?? root);
-      // (not for a routine: what an earlier run sent doesn't stop today's)
-      const before = row ?? (r.item_id ? get(SQL.answeredOfItem, r.item_id) : null);
-      const earlier = r.routine_id ? null : carriedOver(before);
-      if (row) run(SQL.update, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, deadline, earlier, row.id);
-      else run(SQL.insert, `rec_${randomUUID()}`, r.project_slug, r.item_id, root, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, firstFailedAt, deadline, quiet ? 1 : 0, earlier);
+      if (row) run(SQL.update, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, deadline, findingsKept(row), row.id);
+      else run(SQL.insert, `rec_${randomUUID()}`, r.project_slug, r.item_id, root, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, firstFailedAt, deadline, quiet ? 1 : 0);
     });
   }
 

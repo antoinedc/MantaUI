@@ -47,6 +47,7 @@ export const WORK_SCHEMA_SQL = `
   CREATE UNIQUE INDEX IF NOT EXISTS recovery_root ON recovery(root_job_id) WHERE state<>'settled' AND item_id IS NULL;
   CREATE INDEX IF NOT EXISTS recovery_state ON recovery(state);
   CREATE INDEX IF NOT EXISTS recovery_latest ON recovery(latest_job_id);
+  CREATE INDEX IF NOT EXISTS recovery_of_item ON recovery(item_id); -- every row of an item, settled ones too: what its runs were found to have sent
   CREATE TABLE IF NOT EXISTS recovery_question (
     id TEXT PRIMARY KEY, group_key TEXT NOT NULL, seq INTEGER NOT NULL, options TEXT NOT NULL, tried_options TEXT NOT NULL,
     state TEXT NOT NULL, answer TEXT);
