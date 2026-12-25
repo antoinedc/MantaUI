@@ -90,7 +90,7 @@ test("the window's threadId is the same at every step of a start", async () => {
   w.tmux.restamp = async (...a) => {
     await send(...a);
     check("window moved"); // the gap: the window shows the new session, no link yet
-    await engine.admitPrompt({ sessionId: "ses_pred", text: "one more thing" });
+    await engine.admitOwnedPrompt({ sessionId: "ses_pred", text: "one more thing" });
   };
   await engine.onTurnEnd("ses_pred", { success: true });
   await settle();

@@ -836,8 +836,9 @@ oc.setPromptOrigins({
   },
 });
 const promptDelivery = createPromptDelivery({
-  // The admission seam: resolves to the live session, parks behind a fence.
-  sendPrompt: (args) => handoffEngine.admitPrompt(args),
+  // The admission seam: resolves to the live session.
+  sendPrompt: (args) => handoffEngine.admitOwnedPrompt(args), // accepted here: kept through a switch
+  isSwitching: (sid) => handoffEngine.isSwitching(sid),
   resolveTarget: (sid) => handoffEngine.resolveAdmissionTarget(sid),
   getSessionStatus: (sid) => oc.getSessionStatus(sid),
   // A scheduled firing waiting behind a busy turn is dropped when its schedule is cancelled (see schedule.mjs).
@@ -935,6 +936,7 @@ await moveSharedSignIn();
 const { stop: stopSchedulePoller } = startSchedulePoller(
   {
     sendPrompt: (args) => promptDelivery.deliver(args),
+    isSwitching: (sid) => handoffEngine.isSwitching(sid),
     fireNotify: (args) => push.fireNotify(args),
     publish: (evt) => bus.publish(evt),
   },
@@ -1791,7 +1793,7 @@ const delegateEngine = createDelegateEngine({
   runCommandOnChild: (input) => oc.runCommand(input),
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
-  // parent's result lands in its successor, a fenced one is held.
+  // parent's result lands in its successor, one mid-switch refuses it (the job stays pending and is retried).
   postSynthetic: async (sid, body) => {
     const posted = await handoffEngine.admitSynthetic(sid, body);
     void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result"); // a result reached the chat: if its last turn ended badly it is woken
@@ -1851,8 +1853,10 @@ const taskQuestions = createTaskQuestions({
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
     isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
+    isSwitching: (sid) => handoffEngine.isSwitching(sid),
     send: async (args) => {
-      const sent = await handoffEngine.admitPrompt(args);
+      // The user has been told the answer or dismissal was taken: a handoff's switch keeps it in its journal.
+      const sent = await handoffEngine.admitOwnedPrompt(args);
       void chatSupervisor?.noteArrival(sent?.deliveredTo ?? args.sessionId, "answer"); // the user's answer reached the chat
       return sent;
     },
@@ -3643,7 +3647,8 @@ const chatSettings = createChatSettings({
   secrets: { load: () => loadSecretsStrict(), find: findShareable, share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
   questions: { raise: (card) => taskQuestions.raise(card) },
   post: async (sid, text, id) => {
-    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Settings", metadata: { source: "settings" }, delivery: "queue", resume: true });
+    // The change is already made and this is never said again, so it is kept through a switch.
+    const posted = await handoffEngine.admitOwnedSynthetic(sid, { id, text, description: "Settings", metadata: { source: "settings" }, delivery: "queue", resume: true });
     void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
   },
 });
@@ -6568,7 +6573,7 @@ const handleRequest = async (req, res) => {
           { sendPrompt: (args) => promptDelivery.deliver(args) },
         );
         if (!result.ok) {
-          respondJson(res, 400, { error: result.error });
+          respondJson(res, result.status ?? 400, { error: result.error });
           return;
         }
         respondJson(res, 200, result);
@@ -6954,6 +6959,7 @@ const backgroundWork = {
     upgradePausable.schedule = startSchedulePoller(
       {
         sendPrompt: (args) => promptDelivery.deliver(args),
+        isSwitching: (sid) => handoffEngine.isSwitching(sid),
         fireNotify: (args) => push.fireNotify(args),
         publish: (evt) => bus.publish(evt),
       },

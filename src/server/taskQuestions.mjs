@@ -1045,8 +1045,12 @@ export function createTaskQuestions({
     return out;
   };
 
-  // deliveries of answers this process has taken in and not finished: message id → { at, run }. The sweep leaves their claims alone while they run.
+  // deliveries of answers this process has taken in and not finished: message id → { at, run, waits }. The sweep leaves their claims alone while they run.
+  // `waits`: its sender hears nothing before the outcome (the answer goes into a chat a handoff was switching), so neither does the same answer pressed again.
   const inflight = new Map();
+
+  /** Does an answer to this question go to a chat that a handoff is switching right now? */
+  const intoSwitchingChat = (q) => ownerKind(q) !== "job" && [q.sessionID, q.owner?.parentSessionID].some((sid) => sid && sessions?.isSwitching?.(sid));
 
   /**
    * The user's answer: claim → respond → deliver → record (send-responsiveness spec §4.2).
@@ -1072,7 +1076,7 @@ export function createTaskQuestions({
         if (closed !== null) return { write: false, result: { refusal: closed, q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
-        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID } };
+        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID, target: structuredClone(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
         if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
@@ -1088,8 +1092,10 @@ export function createTaskQuestions({
       return { ok: false, error: errorText(e) };
     }
     if (claim.unchanged) {
-      const done = inflight.get(claim.sendingAs)?.run; // the same answer is still being sent: its outcome is this one's too
-      return { ok: true, question: claim.unchanged, ...(done ? { done } : {}) };
+      const first = inflight.get(claim.sendingAs); // the same answer is still being sent: its outcome is this one's too
+      const run = first?.run;
+      if (first?.waits || (claim.sendingAs && intoSwitchingChat(claim.target))) return run ?? { ok: false, error: ALREADY_SENDING, question: claim.unchanged };
+      return { ok: true, question: claim.unchanged, ...(run ? { done: run } : {}) };
     }
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
@@ -1105,8 +1111,11 @@ export function createTaskQuestions({
         });
       });
     });
-    inflight.set(claim.messageID, { at: now(), run });
+    const waits = intoSwitchingChat(claim.target);
+    inflight.set(claim.messageID, { at: now(), run, waits });
     run.finally(() => inflight.delete(claim.messageID));
+    // a chat a handoff is switching keeps the message in its journal: success is said only once it is there, so a restart can't lose it
+    if (waits) return run;
     return { ok: true, sending: true, question: sending, done: run };
   }
 

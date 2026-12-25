@@ -590,7 +590,11 @@ export async function deliverWebhook(
   // engine path (`enqueue` → delivery.deliver): 200 delivered now · 202
   // queued (busy) · 429 overflow.
   if (typeof enqueue === "function") {
-    const result = await enqueue(hook.sessionID, text, { origin: "webhook", sourceRef: hook.id });
+    // `mayRefuse`: a chat a handoff is switching answers the sender with a failure, never a receipt for a message not taken.
+    const result = await enqueue(hook.sessionID, text, { origin: "webhook", sourceRef: hook.id, mayRefuse: true });
+    if (result?.refused) {
+      return { ok: false, status: 503, error: "handoff in progress, try again" };
+    }
     // The shared engine may reject a deferred delivery when the session's
     // pending queue is at its cap (BET-772). The
     // /hook/<token> route is the one EXTERNALLY-reachable unauthenticated

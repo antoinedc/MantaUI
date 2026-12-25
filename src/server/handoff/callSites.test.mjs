@@ -74,9 +74,11 @@ const read = (rel) => readFileSync(join(SERVER_DIR, rel), "utf8");
 test("the senders that DO reach a session are wired through the resolver in index.mjs", () => {
   const index = read("index.mjs");
   // promptDelivery: the resolver + the admission-aware send
-  assert.match(index, /createPromptDelivery\(\{[^}]*sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\),\s*resolveTarget: \(sid\) => handoffEngine\.resolveAdmissionTarget\(sid\)/s);
+  assert.match(index, /createPromptDelivery\(\{[^}]*sendPrompt: \(args\) => handoffEngine\.admitOwnedPrompt\(args\),[^\n]*\n\s*isSwitching: \(sid\) => handoffEngine\.isSwitching\(sid\),\s*resolveTarget: \(sid\) => handoffEngine\.resolveAdmissionTarget\(sid\)/s);
   // the raw webhook dep never bypasses it either
   assert.match(index, /createWebhookEngine\(\{\s*sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\)/);
+  // an answer or dismissal the user was told was taken is kept through a switch, and success waits for it
+  assert.match(index, /isSwitching: \(sid\) => handoffEngine\.isSwitching\(sid\),\s*send: async \(args\) => \{[^}]*handoffEngine\.admitOwnedPrompt\(args\)/);
   // delegate results (N7 synthetics) are admissions too
   assert.match(index, /postSynthetic: \(sid, body\) => handoffEngine\.admitSynthetic\(sid, body\)/);
   // schedule, peers, cap notifier, spawn-and-deliver all go through promptDelivery.deliver

@@ -14,6 +14,10 @@
 // four callers today swallow errors and must keep doing so; a rejection here
 // would surface as an unhandled promise in a timer-driven poll loop.
 //
+// While a handoff switches the chat, a caller that passed `mayRefuse` (it keeps its own copy, or answers its sender with a
+// failure) gets `{refused:true}` before anything is queued or sent. Everything else is this engine's to deliver: the
+// injected `sendPrompt` keeps it in the handoff's journal and answers `{held:true}`.
+//
 // The queue is in-memory only; a server restart with prompts queued loses
 // them (accepted — matches the prior webhook behaviour).
 //
@@ -76,6 +80,7 @@ function sameModel(a, b) {
  * @param {number} [deps.startTimeoutMs] How long to wait for a drained send to start a turn.
  * @param {number} [deps.staleAfterMs] Silence after which a busy session is re-checked.
  * @param {number} [deps.sweepIntervalMs] Stale sweep cadence.
+ * @param {((sessionId:string)=>boolean)|null} [deps.isSwitching]  SYNCHRONOUS: is a handoff switching this chat?
  * @param {((scheduleId:string)=>boolean)|null} [deps.isCancelled]
  *        SYNCHRONOUS: has this schedule been cancelled (confirmed, by the user)? A delivery carrying a
  *        `scheduleId` is asked wherever a waiting prompt could be merged into or sent, so a firing that waited
@@ -97,6 +102,7 @@ export function createPromptDelivery({
   staleAfterMs = 10 * 60_000,
   sweepIntervalMs = 60_000,
   isCancelled = null,
+  isSwitching = null,
 }) {
   const busy = new Set(); // sessionIds currently running a turn
   // sessionId -> [item, ...] queued while busy. An item is ONE prompt waiting to be sent; it may stand for several senders
@@ -370,7 +376,7 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
-  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef, scheduleId }) {
+  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef, scheduleId, mayRefuse }) {
     // A schedule cancelled before its firing got here is dropped before anything is queued or sent.
     const cancelledNow = cancelledWhy({ scheduleId });
     if (cancelledNow) {
@@ -381,6 +387,8 @@ export function createPromptDelivery({
     // busy check), so everything below is keyed by the live session id.
     const sessionId = resolveTarget ? resolveTarget(requestedId).target : requestedId;
     const redirected = sessionId !== requestedId ? { deliveredTo: sessionId } : {};
+    // Before the busy queue can acknowledge it: a refused delivery leaves nothing behind.
+    if (mayRefuse && isSwitching?.(sessionId)) return { delivered: false, queued: false, refused: true, ...redirected };
     // Idle and busy sessions share ONE path: enqueue (coalesce / cap rules),
     // then drain. drain claims the session (busy + awaiting-start) before its
     // first await, so a second delivery a few ms later sees busy and queues or

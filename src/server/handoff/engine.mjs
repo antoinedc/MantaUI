@@ -390,6 +390,12 @@ export function createHandoffEngine(deps = {}) {
   const queueLen = (t) => state.held[t]?.length ?? 0;
   const holdActive = (t) => Boolean(state.fences[t]) || queueLen(t) > 0 || releasing.has(t) || Boolean(state.continuations[t]?.claim);
 
+  /** A switch owns the conversation: fenced, releasing what was held, or claiming an armed successor's context. */
+  function isSwitching(sessionId) {
+    const { target } = resolveAdmissionTarget(sessionId);
+    return Boolean(state.fences[target]) || releasing.has(target) || Boolean(state.continuations[target]?.claim);
+  }
+
   // ---- admissions ---------------------------------------------------------------
   const rawPost = (kind, target, args) =>
     kind === "synthetic" ? oc.postSynthetic(target, args) : oc.sendPrompt({ ...args, sessionId: target });
@@ -459,6 +465,9 @@ export function createHandoffEngine(deps = {}) {
         return { outcome: "accepted" };
       } catch (e) {
         if (isDefinite(e) && !st.uncertain) return { outcome: "refused", error: e };
+        // A journal entry refused after a lost answer is settled like a first refusal, once a read proves opencode doesn't
+        // hold it (never on "already there"): left at the head it would keep the chat refusing for ever.
+        if (st.guardPause && isDefinite(e) && e.status !== 409 && (await reconcile(target, id)) === false) return { outcome: "refused", error: e };
         st.uncertain = true;
       } finally {
         reservations.set(target, Math.max(0, (reservations.get(target) ?? 1) - 1));
@@ -622,11 +631,6 @@ export function createHandoffEngine(deps = {}) {
    * @returns {Promise<{ deliveredTo: string, held?: boolean, messageId?: string }>}
    */
   async function admit(kind, sessionId, rawArgs) {
-    const passed = kind === "prompt" && rawArgs?.resend === true && rawArgs.messageID ? forwardedPast(sessionId) : [];
-    if (passed.length) {
-      const holder = await partHolding(passed, rawArgs.messageID);
-      if (holder) return { deliveredTo: holder };
-    }
     const { target, fenced } = resolveAdmissionTarget(sessionId); // sync, before any await
     const cont = state.continuations[target];
     // An automatic handoff is being written: a result waits for the successor instead of starting a turn that throws the
@@ -671,6 +675,28 @@ export function createHandoffEngine(deps = {}) {
     await persist();
     detach(`drain:${target}`, () => drainHeld(target));
     return { ...(await done), messageId: id };
+  }
+
+  /**
+   * The door for a sender that still has its message and can send it again: during a switch it is refused before anything is
+   * posted or stored. Work whose producer can't try again goes to `admit` instead, which keeps it in the journal.
+   */
+  async function admitFromSender(kind, sessionId, rawArgs) {
+    // A resend whose first try did arrive is told so, also during a switch. A handoff can start or finish while a part is
+    // being asked, so this goes on until every part it would be forwarded past NOW was asked: nothing is awaited after that.
+    if (kind === "prompt" && rawArgs?.resend === true && rawArgs.messageID) {
+      const asked = new Set();
+      for (let parts; (parts = forwardedPast(sessionId).filter((part) => !asked.has(part))).length > 0; ) {
+        const holder = await partHolding(parts, rawArgs.messageID);
+        if (holder) return { deliveredTo: holder };
+        parts.forEach((part) => asked.add(part));
+      }
+    }
+    if (isSwitching(sessionId)) {
+      // `rpcStatus`, not `status`: a sender must never read this as OpenCode's own answer.
+      throw Object.assign(new HandoffError("busy", "A handoff is starting — try again in a moment."), { rpcStatus: ERROR_STATUS.busy });
+    }
+    return admit(kind, sessionId, rawArgs);
   }
 
   /**
@@ -3014,8 +3040,11 @@ export function createHandoffEngine(deps = {}) {
   return {
     // admission
     resolveAdmissionTarget,
-    admitPrompt: (args) => admit("prompt", args?.sessionId, stripSession(args)),
-    admitSynthetic: (sessionId, body) => admit("synthetic", sessionId, body),
+    admitPrompt: (args) => admitFromSender("prompt", args?.sessionId, stripSession(args)),
+    admitSynthetic: (sessionId, body) => admitFromSender("synthetic", sessionId, body),
+    admitOwnedPrompt: (args) => admit("prompt", args?.sessionId, stripSession(args)),
+    admitOwnedSynthetic: (sessionId, body) => admit("synthetic", sessionId, body),
+    isSwitching,
     dropHeldForSchedule,
     guardCommand,
     // operations (§6.2)
