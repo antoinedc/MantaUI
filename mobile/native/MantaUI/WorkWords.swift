@@ -31,7 +31,7 @@ enum WorkWords {
     static func slotsText(_ n: Int) -> String { "\(tasks(n)) waiting for a free slot (the box is busy)" }
 
     private static func provider(_ w: WorkWait) -> String {
-        (w.provider ?? "").isEmpty ? "provider" : w.provider!
+        w.provider.flatMap { $0.isEmpty ? nil : $0 } ?? "provider"
     }
 
     private static func waitText(_ w: WorkWait, count: Int, _ time: TimeText) -> String {

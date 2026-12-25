@@ -396,12 +396,12 @@ struct TalkDock: View {
     private func transcribeAnswer(_ id: String) {
         guard let boxId = outbox.recording(id)?.answerPlace?.boxId,
               let bound = MantaAPIClient.paired(), bound.boxId == boxId else { return }
+        let client = bound.api
+        let transport = VoiceTransport.box(client)
+        let transcriber = VoiceTransport(
+            upload: { _, audio in try await client.voiceTranscribe(data: audio, mime: "audio/mp4") ?? "" },
+            transcribe: transport.transcribe, join: transport.join, send: transport.send).bound(to: bound.box)
         Task {
-            let client = bound.api
-            let transport = VoiceTransport.box(client)
-            let transcriber = VoiceTransport(
-                upload: { _, audio in try await client.voiceTranscribe(data: audio, mime: "audio/mp4") ?? "" },
-                transcribe: transport.transcribe, join: transport.join, send: transport.send).bound(to: bound.box)
             switch await outbox.deliver(id, using: transcriber) {
             case .failed(let message): show(message, for: id)
             case .transcript(let words):

@@ -319,7 +319,7 @@ enum NeedsCards {
         let title = one.flatMap { $0.question.isEmpty ? nil : $0.question } ?? "A question for you"
         return Decision(
             key: "question:\(q.id)", project: q.project, title: title,
-            about: (q.taskName ?? "").isEmpty ? nil : "on “\(q.taskName!)”",
+            about: q.taskName.flatMap { $0.isEmpty ? nil : "on “\($0)”" },
             asked: askedLine("Asked \(updatedAgo(q.askedAt, now: now))", by: q.agentName), at: q.askedAt,
             options: form ? [] : (one?.options ?? []).map { o in
                 DecisionOption(label: stripRecommended(o.label), value: o.label,
