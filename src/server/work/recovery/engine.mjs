@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { rootJobOf } from "../../delegate.mjs";
 import { resumePrompt } from "../handedActions.mjs";
 import { RETRY_DELAYS_MS } from "../../tracker/engine.mjs";
-import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS } from "./ledger.mjs";
+import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS, carriedOver } from "./ledger.mjs";
 import { sentNote } from "./repeatGate.mjs";
 import { CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 import { buildQuestion, wireOf } from "./questions.mjs";
@@ -63,10 +63,10 @@ export const SQL = Object.freeze({
 
 const parse = (s, or) => { try { return JSON.parse(s) ?? or; } catch { return or; } };
 
-/** What the checks saved on the row found: of the steps in doubt, and of the whole record. */
+/** What the checks saved on the row found: of the steps in doubt, of the whole record, and of earlier runs of the work. */
 const findingsOf = (row) => {
   const seen = parse(row.outside_effect, null);
-  return [seen?.record, seen].filter((f) => f?.effect);
+  return [seen?.record, seen, seen?.earlier].filter((f) => f?.effect);
 };
 const quotesOf = (findings) => [...new Set(findings.filter((f) => f.effect === "all" || f.effect === "some").flatMap((f) => f.evidence ?? []))];
 
@@ -75,8 +75,11 @@ function beforeStartingAgain(row) {
   const findings = findingsOf(row);
   const quotes = quotesOf(findings);
   const unknown = findings.some((f) => f.effect === "unknown");
-  const whole = findings.some((f) => f.how !== "resume");
-  const unchecked = !whole && findings.length ? " Only the steps that were cut off were checked: the steps that had finished weren't checked." : "";
+  const earlier = parse(row.outside_effect, null)?.earlier;
+  const current = findings.filter((f) => !f.runs); // of this run; an earlier run's finding names its runs
+  const whole = current.some((f) => f.how !== "resume");
+  const unchecked = !findings.length || whole ? "" : current.length ? " Only the steps that were cut off were checked: the steps that had finished weren't checked." : " What this run sent wasn't checked.";
+  const from = earlier?.runs.length ? ` That includes what an earlier run of this task did (run ${earlier.runs.join(", ")}).` : "";
   let gone;
   if (quotes.length) {
     const counted = findings.find((f) => f.effect === "some" && f.done != null && f.total != null);
@@ -84,9 +87,9 @@ function beforeStartingAgain(row) {
     gone = `Known to have already gone out, don't repeat it: ${quotes.join(" | ")}.${more}${unknown ? " The rest couldn't be checked." : ""}${unchecked}`;
   } else if (unknown) gone = "What had already gone out couldn't be checked.";
   else if (whole) gone = "The check of its record found nothing that had gone out.";
-  else if (findings.length) gone = `The check found nothing had gone out.${unchecked}`;
+  else if (current.length) gone = `The check found nothing had gone out.${unchecked}`;
   else gone = "What had already gone out wasn't checked.";
-  return `${gone} Before any fresh start, continue the same task, or check its record (run ${row.latest_job_id}): a fresh start knows nothing of what was done.`;
+  return `${gone}${from} Before any fresh start, continue the same task, or check its record (run ${row.latest_job_id}): a fresh start knows nothing of what was done.`;
 }
 
 /**
@@ -143,6 +146,13 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     if (!row) return true;
     if (row.state === "acting") return true; // the person's answer started it
     return row.state !== "asking" && claim(row, actor);
+  }
+
+  /** Did an earlier run of the work `jobId` belongs to send something, or could that not be checked? A fresh run wouldn't know. */
+  function sentEarlier(jobId) {
+    const itemId = get(SQL.workOfRun, jobId)?.item_id;
+    const row = itemId ? get(SQL.openOfItem, itemId) : get(SQL.openOfJob, jobId, jobId);
+    return !!row && !row.routine_id && !!parse(row.outside_effect, null)?.earlier;
   }
 
   // ---- questions -------------------------------------------------------------------------------------------------------------------------
@@ -385,6 +395,12 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
         return void settle(row, "answered");
       }
       if (await startedSince(row, said.at, jobs)) return void run(SQL.set, "retrying", null, now(), row.id);
+      // "Try again" that can only start from scratch, although something went out: they hear that first, unless that is what they answered
+      const told = ["may-have-sent", "check-failed"].includes(storedOptions(q).cause);
+      if (key === "retry" && !told && !(await canResume(row, jobOf(row, jobs))) && askBeforeFresh(row)) {
+        run(SQL.tried, JSON.stringify(parse(row.tried, []).filter((k) => k !== key)), row.id); // nothing was tried yet
+        return void (await ask(get(SQL.row, row.id), jobs, { actionRefused: true }));
+      }
       const note = noteOf(row);
       if (said.value?.kind === "account") {
         const job = jobOf(row, jobs);
@@ -436,7 +452,20 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   /** What a session that goes on is told had gone out; from the row, so a restart of the box doesn't lose it. */
   function noteOf(row) {
     const quotes = quotesOf(findingsOf(row));
-    return quotes.length ? sentNote(quotes) : null;
+    const earlier = parse(row.outside_effect, null)?.earlier;
+    const from = earlier ? ` An earlier run of this task (run ${earlier.runs.join(", ")}) ${earlier.evidence.length ? "is part of this." : "may have sent something that couldn't be checked: check before you repeat anything."}` : "";
+    return quotes.length || earlier ? `${quotes.length ? sentNote(quotes) : ""}${from}`.trim() : null;
+  }
+
+  /**
+   * A fresh start knows nothing of what was done. When something had gone out, or couldn't be checked, the person is asked first: marks the
+   * row so that its question says it, and says whether it did. Routines are left out: an earlier run's sends don't stop the next.
+   */
+  function askBeforeFresh(row) {
+    const kept = row.routine_id ? null : parse(carriedOver(get(SQL.row, row.id)), null)?.earlier;
+    if (!kept) return false;
+    run(SQL.outside, JSON.stringify({ ...savedOn(row), verdict: "ask", kind: kept.kind, done: null, total: null, why: kept.evidence.length ? undefined : "it couldn't be checked" }), row.id);
+    return true;
   }
 
   /** "Already done" needs the task's brief and verified counts that match it; anything else is "some", and is asked. */
@@ -466,7 +495,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const may = await allowed({ ...row, step: "check" }, job, how);
     if (may === "checking") return false;
     if (may === "done") return void settle(row, "already-done");
-    if (may !== "yes") return void (await ask(get(SQL.row, row.id), jobs));
+    if (may !== "yes" || (!there && askBeforeFresh(row))) return void (await ask(get(SQL.row, row.id), jobs));
     // a routine the person turned off is theirs to start
     if (routine && !routine.enabled) return void (await ask(get(SQL.row, row.id), jobs, { paused: true }));
     run(SQL.step, step, null, row.id);
@@ -677,6 +706,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     /** One pass (never two at once). */
     tick: () => (passing ??= pass().finally(() => { passing = null; })),
     mayStart,
+    sentEarlier,
     waits,
     answer: (input) => answer(input),
     dismiss: (input) => answer(input, { dismiss: true }),
