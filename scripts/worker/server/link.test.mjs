@@ -130,6 +130,8 @@ test("a program that can't be run just after an update is not a failed command: 
   assert.equal(answered, false);
   delete answers.room;
   const again = box.send(id, ["room"]);
-  restart().run();
+  const second = restart().run();
   assert.deepEqual(await again, { ok: true });
+  await box.remove(id); // ends the second link
+  assert.equal(await second, 0);
 });
