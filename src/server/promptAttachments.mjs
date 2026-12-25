@@ -5,11 +5,13 @@
 // its path (src/shared/attachedFiles.mjs).
 //
 // An uploaded original would be swept after `uploadCleanupHours` (uploads.mjs), and it is now the only copy,
-// so it is linked into `<uploads>/<project>/kept/…`, which the sweeper leaves alone.
+// so it is linked into `<uploads>/<project>/kept/<conversation>/…`, which lasts until the file is unused for 30
+// days or the conversation is deleted (uploads.mjs).
 
 import { copyFile, link, mkdir, open, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { uploadRoot } from "../shared/paths.mjs";
+import { CONVERSATION_RE, markKeptUsed } from "./uploads.mjs";
 
 /** All the inline files of one message together. */
 export const INLINE_BUDGET_BYTES = 10 * 1024 * 1024;
@@ -46,25 +48,30 @@ async function readableKind(path, size) {
 }
 
 /** The path that will still be there later: an upload is linked into `kept/`, anything else is left where it is. */
-async function keep(path, ino) {
+async function keep(path, ino, sessionId) {
   const root = uploadRoot();
   const inside = relative(root, path);
   if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return path;
   const [project, ...rest] = inside.split(sep);
-  if (!rest.length || rest[0] === "kept") return path;
+  if (!rest.length) return path;
   // The inode in the name: sending the same upload again finds its link, two different files never share one.
-  const kept = join(root, project, "kept", `${basename(dirname(path))}-${ino}`, basename(path));
+  // A file attached from a kept folder has it already, and the name mustn't grow.
+  const folder = basename(dirname(path));
+  const source = rest[0] === "kept" && folder.endsWith(`-${ino}`) ? folder.slice(0, -`-${ino}`.length) : folder;
+  const conversation = CONVERSATION_RE.test(sessionId ?? "") ? [sessionId] : [];
+  const kept = join(root, project, "kept", ...conversation, `${source}-${ino}`, basename(path));
   await mkdir(dirname(kept), { recursive: true });
   try {
     await link(path, kept);
   } catch (e) {
     if (e.code !== "EEXIST") await copyFile(path, kept); // no hard links here; a failed copy fails the send
   }
+  await markKeptUsed(kept);
   return kept;
 }
 
 /** `text` with each of `files` it names as `@path` pointed at the kept copy: a task is given words only. */
-export async function keepNamedFiles(text, files) {
+export async function keepNamedFiles(text, files, sessionId) {
   let out = text;
   // Longest first, so one path that starts another isn't rewritten inside it.
   for (const path of [...files].sort((a, b) => b.length - a.length)) {
@@ -72,7 +79,7 @@ export async function keepNamedFiles(text, files) {
       if (e.code !== "ENOENT") throw e;
       throw Object.assign(new Error("An attached file is no longer on the server. Attach it again."), { rpcStatus: 409 });
     });
-    const kept = await keep(path, info.ino);
+    const kept = await keep(path, info.ino, sessionId);
     out = out.replaceAll(`@${path}`, () => `@${kept}`);
   }
   return out;
@@ -83,10 +90,11 @@ export async function keepNamedFiles(text, files) {
  * name in the text). A folder or a file that isn't there stays in `inline`: OpenCode answers for those, loudly.
  *
  * @param {Array<{ remotePath: string, mime: string, filename?: string }>} [attachments]
- * @param {{ modelInputs?: () => Promise<string[]|null> }} [model] what the model takes (`"image"`, `"pdf"`, …), null
- *   when not known; asked only when there is a picture or PDF to put inside
+ * @param {{ modelInputs?: () => Promise<string[]|null>, sessionId?: string }} [opts] what the model takes (`"image"`,
+ *   `"pdf"`, …), null when not known, asked only when there is a picture or PDF to put inside; and the conversation
+ *   the files are sent in
  */
-export async function splitPromptAttachments(attachments, { modelInputs = async () => null } = {}) {
+export async function splitPromptAttachments(attachments, { modelInputs = async () => null, sessionId } = {}) {
   let asked;
   const inline = [];
   const saved = [];
@@ -107,7 +115,7 @@ export async function splitPromptAttachments(attachments, { modelInputs = async 
       used += info.size;
       continue;
     }
-    saved.push({ path: await keep(a.remotePath, info.ino), mime: a.mime || "application/octet-stream", bytes: info.size });
+    saved.push({ path: await keep(a.remotePath, info.ino, sessionId), mime: a.mime || "application/octet-stream", bytes: info.size });
   }
   return { inline, saved };
 }

@@ -305,7 +305,7 @@ enum SettingsSchema {
             id: "uploadCleanupHours",
             section: "files",
             label: "Upload cleanup interval",
-            help: "How long files you drag into a session stay on the box before the hourly sweep deletes them. 0 disables cleanup (keep everything). Box-server setting — applies to uploads from both desktop and mobile.",
+            help: "How long files you send stay on the server before they are deleted. Files too large, or of a type the model can't read, stay until unused for 30 days. Never keeps everything.",
             control: SettingControl.segmented,
             configKey: "uploadCleanupHours",
             defaultString: nil,
