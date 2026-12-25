@@ -13,7 +13,7 @@
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
-import { normalizeRemote } from "./knowledge/identity.mjs";
+import { BOX_ID, normalizeRemote } from "./knowledge/identity.mjs";
 import { workspaceFoldersOf } from "./work/realProjects.mjs";
 
 const LOOKUP_PARALLEL = 4;
@@ -55,6 +55,12 @@ export function createProjectStart({ registry, sidebarProjects, sessions, projec
     return r;
   }
 
+  /** The registered project a folder is, for this screen: never the Box pseudo-project (the home folder is nobody's project). */
+  async function lookup(reg, folder, options) {
+    const found = await reg.lookup(folder, options);
+    return found && found.canonicalId !== BOX_ID ? found : null;
+  }
+
   /** slug → the workspaces open on it, those whose own first folder is the project's before those where only a window went there. */
   async function workspaces(reg) {
     const listed = (await sessions()) ?? [];
@@ -62,7 +68,7 @@ export function createProjectStart({ registry, sidebarProjects, sessions, projec
       .filter((s) => s?.tmuxSession !== agentsSession)
       .map((s) => ({ name: s.tmuxSession, folders: workspaceFoldersOf([s], { agentsSession }) }));
     const folders = [...new Set(own.flatMap((s) => s.folders))];
-    const slugs = await mapLimit(folders, async (f) => (await reg.lookup(f))?.slug ?? null);
+    const slugs = await mapLimit(folders, async (f) => (await lookup(reg, f))?.slug ?? null);
     const slugOf = new Map(folders.map((f, i) => [f, slugs[i]]));
     const found = new Map(); // slug → [{ name, depth }]
     for (const s of own) {
@@ -97,7 +103,7 @@ export function createProjectStart({ registry, sidebarProjects, sessions, projec
   async function targetOfDirectory(reg, directory) {
     const folder = resolve(expand(directory, home));
     if (!(await isDirectory(folder))) throw sentence(noFolder(basename(folder) || folder));
-    const found = await reg.lookup(folder, { strict: true });
+    const found = await lookup(reg, folder, { strict: true });
     const none = { project: null, folder, tmuxSession: null };
     if (!found) return none;
     const open = await workspaces(reg);

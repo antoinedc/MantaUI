@@ -368,6 +368,9 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
     setHomeDir(null);
     setProposedRoot("");
     setBrowseChosen(false);
+    askRef.current++;
+    setCheck(null);
+    setBusyProject(null);
     setChecked(new Set());
     setRowPhase({});
     setRowError({});

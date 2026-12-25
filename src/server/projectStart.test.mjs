@@ -35,6 +35,10 @@ test("a folder of a project keeps the folder asked about; an unknown one is no p
   assert.deepEqual(await s.startTarget({ directory: "/code/web/src" }), { project: web, folder: "/code/web/src", tmuxSession: "web" });
   assert.deepEqual(await s.startTarget({ directory: "/code/other" }), { project: null, folder: "/code/other", tmuxSession: null });
 });
+test("a workspace in the home folder is no project of yours", async () => {
+  const s = make({ sidebar: [], sessions: [session("main", "/code/other")], lookup: async () => ({ slug: "box-1", canonicalId: "box" }) });
+  assert.equal((await s.startTarget({ directory: "/code/other" })).project, null);
+});
 test("a project set up a moment ago (open workspace, not in the sidebar yet) already counts", async () => {
   const s = make({ sidebar: [], sessions: [session("web", "/code/web")] });
   assert.equal((await s.startTarget({ directory: "/code/web" })).project.slug, "web");
