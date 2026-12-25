@@ -84,6 +84,58 @@ final class SessionActivityOrderTests: XCTestCase {
         XCTAssertEqual(jobs[0].startedAt, 1_700_000_005_000)
     }
 
+    // MARK: - Recovery (failed-tasks spec §8)
+
+    private func failedJob(recovery: String?) throws -> DelegateJob {
+        let field = recovery.map { #","recovery":\#($0)"# } ?? ""
+        let jobs = try decodeJobs(#"[{"id":"j1","status":"failed","statusLabel":"recovering"\#(field)}]"#)
+        XCTAssertEqual(jobs.count, 1, "the record is never lost to its recovery field")
+        return jobs[0]
+    }
+
+    func testRecoveringAndActingJobsShowTheBoxsText() throws {
+        let recovering = try failedJob(recovery: #"{"state":"recovering","step":"resume","text":"Picking up where it stopped"}"#)
+        XCTAssertEqual(recovering.recoveryText(), "Picking up where it stopped")
+        let acting = try failedJob(recovery: #"{"state":"acting","step":"answer","text":"Manta is acting on your answer"}"#)
+        XCTAssertEqual(acting.recoveryText(), "Manta is acting on your answer")
+    }
+
+    func testRetryAtAddsTheTimeInTheUsersZone() throws {
+        let j = try failedJob(recovery: #"{"state":"recovering","step":"retry-at","at":1700000000000,"text":"Trying again at"}"#)
+        // 1700000000 is 2023-11-14 22:13:20 UTC.
+        let paris = try XCTUnwrap(TimeZone(identifier: "Europe/Paris"))
+        XCTAssertEqual(j.recoveryText(timeZone: paris, locale: Locale(identifier: "en_GB")), "Trying again at 23:13")
+    }
+
+    func testNoRecoveryFieldLooksAsBefore() throws {
+        let j = try failedJob(recovery: nil)
+        XCTAssertNil(j.recovery)
+        XCTAssertNil(j.recoveryText())
+    }
+
+    func testUnknownOrMalformedRecoveryValues() throws {
+        // An unknown step is still being handled: the box wrote the words.
+        let step = try failedJob(recovery: #"{"state":"recovering","step":"teleport","at":1700000000000,"text":"Manta is looking into it","extra":1}"#)
+        XCTAssertEqual(step.recoveryText(), "Manta is looking into it")
+        // Asking, an unknown state, no text, or a wrong shape: today's row.
+        let others = [
+            #"{"state":"asking","step":"look","text":"Waiting for your answer","waitId":"w1"}"#,
+            #"{"state":"pondering","step":"look","text":"Manta is looking into it"}"#,
+            #"{"state":"recovering","step":"look"}"#,
+            #"{"state":"recovering","step":"look","text":"  "}"#,
+            #""recovering""#,
+            "null",
+        ]
+        for value in others {
+            XCTAssertNil(try failedJob(recovery: value).recoveryText(), value)
+        }
+    }
+
+    func testAnEndedJobBeingRecoveredOffersNoStop() throws {
+        let j = try failedJob(recovery: #"{"state":"recovering","step":"retry","text":"Trying once more"}"#)
+        XCTAssertFalse(j.isStoppable)
+    }
+
     func testJobStillBuildsWithTheOriginalFourFieldInitializer() {
         let j = DelegateJob(id: "a", parentSessionID: "p", childSessionID: "c", status: "done")
         XCTAssertNil(j.name)
