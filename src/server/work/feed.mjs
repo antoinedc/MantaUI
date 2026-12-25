@@ -374,6 +374,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const recovering = recovery?.byItem(row.id) ?? null;
     return compact({
       recovery: recovering,
+      // the project the task is in: the phone's failed-task alert opens its page
+      project: row.project_slug || null,
       item: compact({ id: row.id, number: row.number, title: row.title, state: row.state_category, priority: row.priority, held: held ? compact({ reason: held.reason, text: held.text ? oneLine(held.text, 300) : null, since: held.since }) : null }),
       header: compact({ pill: recovering && recovering.state !== "asking" ? "running" : pill, startedFrom: startedFromOf(row.id) }),
       now: liveRuns.length ? nowRows(liveRuns)[0] : null,

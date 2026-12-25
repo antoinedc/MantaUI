@@ -55,10 +55,17 @@ struct ProjectPageScreen: View {
         .background(tokens.canvas)
         .refreshable { await model.load() }
         .safeAreaInset(edge: .bottom) {
-            TalkDock(target: target, cardVoice: $cardVoice, model: model, onOpenConversation: actions.openConversation)
+            TalkDock(target: target, cardVoice: $cardVoice, model: model,
+                     onType: actions.typeToConversation, onOpenConversation: actions.openConversation)
         }
         .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
         .task { await model.appeared() }
+        // Looked at: once the page has had something on screen for a moment (the desktop's rule and call).
+        .task(id: model.project != nil) {
+            guard model.project != nil else { return }
+            do { try await Task.sleep(for: HomeModel.lookedAfter) } catch { return }
+            await model.markLooked()
+        }
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -77,13 +84,13 @@ struct ProjectPageScreen: View {
         if let now = model.project?.now, !now.isEmpty {
             HomeSectionTitle(text: "Now", tokens: tokens)
             HomeCard(tokens: tokens) {
-                ForEach(Array(now.enumerated()), id: \.element.itemId) { index, row in
+                ForEach(Array(now.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { Divider() }
                     nowRow(row)
                 }
             }
         }
-        if let lines = WorkWords.earlierLines(model.project?.earlier) {
+        if let lines = WorkWords.earlierLines(model.earlier) {
             HomeSectionTitle(text: "Earlier", tokens: tokens)
             HomeCard(tokens: tokens) {
                 HomeRow(title: lines.line1, subtitle: lines.line2, tokens: tokens) {
@@ -141,7 +148,8 @@ struct ProjectPageScreen: View {
         Task {
             do {
                 let found = try await MantaAPIClient.live().openProjectChat(slug)
-                actions.open(.sessions(slug: slug, name: name, tmuxSession: found.tmuxSession))
+                actions.open(.sessions(slug: slug, name: name, tmuxSession: found.tmuxSession,
+                                       mainIndex: found.windowIndex))
             } catch {
                 self.error = "Couldn’t open the sessions: \(HomeErrors.words(error))"
             }
@@ -236,6 +244,6 @@ struct ArtifactsScreen: View {
 
 extension HomeModel {
     static func live(scope: String? = nil) -> HomeModel {
-        HomeModel(scope: scope, api: .box { MantaAPIClient.live() }, boxId: { KeychainCredentialStore.shared.boxId ?? "" })
+        HomeModel(scope: scope, api: .box { MantaAPIClient.live() }, outbox: .shared, boxId: { KeychainCredentialStore.shared.boxId ?? "" })
     }
 }

@@ -298,6 +298,8 @@ export type ItemHistoryRow = {
 
 /** `work:item` — the task side panel. */
 export type WorkItem = {
+  /** The project the task is in. Absent on an older box. */
+  project?: string;
   item: { id: string; number: number; title: string; state: string; priority: string; held?: { reason: string; text?: string | null; since?: number } | null };
   header: { pill: ItemPill; startedFrom?: { requestId: string; sessionId: string; messageId: string } | null };
   now?: NowRow | null;

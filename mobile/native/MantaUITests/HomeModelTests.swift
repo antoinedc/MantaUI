@@ -36,7 +36,8 @@ final class HomeModelTests: XCTestCase {
                 if let e = box.sendError { throw e }
                 return box.reply
             },
-            dismiss: { _ in box.reply })
+            dismiss: { _ in box.reply },
+            looked: { _, _ in })
         return HomeModel(scope: scope, api: api, queue: try queue(), boxId: { "box1" },
                          now: { Date(timeIntervalSince1970: 1_000_000) })
     }
@@ -95,7 +96,7 @@ final class HomeModelTests: XCTestCase {
         await model.load()
         box.sendError = MantaError.transport("offline")
         await model.answer(model.decisions[0], reply: try reply(model.decisions[0]), shown: "Yes")
-        XCTAssertEqual(model.states["question:a"], .settled(AnswerWords.waits("Yes")))
+        XCTAssertEqual(model.states["question:a"], .waiting(AnswerWords.waits("Yes")))
         XCTAssertEqual(try queue().all.map(\.key), ["question:a"])
         XCTAssertTrue(model.offline)
         box.sendError = nil

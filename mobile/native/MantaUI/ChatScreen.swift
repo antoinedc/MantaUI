@@ -155,6 +155,8 @@ struct ChatScreen: View {
     /// composer ONCE, when the screen first opens. A clear or handoff swap (which
     /// rebuilds the content below) never re-applies it.
     var draft: NewSessionDraft? = nil
+    /// Opened from the talk bar's text: the composer is ready to type in.
+    var focusComposer = false
     /// The app's one capability reader (owned by `MantaAppRoot`).
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
 
@@ -183,7 +185,8 @@ struct ChatScreen: View {
             },
             seed: seed ?? "",
             carryOver: carryOver,
-            draft: currentSessionId == nil ? draft : nil
+            draft: currentSessionId == nil ? draft : nil,
+            focusComposer: currentSessionId == nil && focusComposer
         )
         .id(sid)
     }
@@ -344,6 +347,7 @@ private struct ChatScreenContent: View {
     /// internal `@FocusState`) so a quote action can focus the composer after
     /// prepending (BET-1353).
     @FocusState private var composerFocused: Bool
+    private let focusComposer: Bool
 
     /// How far the under-composer scrim reaches past the safe area, so content
     /// scrolling into the home-indicator strip stays dimmed too.
@@ -361,7 +365,8 @@ private struct ChatScreenContent: View {
     /// pushed subagent screen, when the path is shallower than this.
     @State private var appearDepth = 0
 
-    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String) -> Void, onHandedOff: @escaping (String, HandoffCarryOver) -> Void, seed: String = "", carryOver: HandoffCarryOver? = nil, draft: NewSessionDraft? = nil) {
+    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String) -> Void, onHandedOff: @escaping (String, HandoffCarryOver) -> Void, seed: String = "", carryOver: HandoffCarryOver? = nil, draft: NewSessionDraft? = nil, focusComposer: Bool = false) {
+        self.focusComposer = focusComposer
         self.title = title
         self.projectName = projectName
         self.eventStore = eventStore
@@ -491,6 +496,12 @@ private struct ChatScreenContent: View {
             // chat was closed: recordings left under them belong here now.
             .onChange(of: handoffStore.previous, initial: true) { _, previous in
                 VoiceOutbox.shared.adopt(previous, into: store.sessionId)
+            }
+            .task {
+                guard focusComposer else { return }
+                // A field focused while the screen is still sliding in doesn't take.
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                composerFocused = true
             }
             // Any successful insert/attach into the composer focuses it.
             .onChange(of: composer.focusRequest) { _, _ in

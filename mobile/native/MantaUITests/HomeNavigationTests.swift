@@ -9,7 +9,7 @@ final class HomeNavigationTests: XCTestCase {
             if let session { info["sessionId"] = session }
             return AlertDestination.of(userInfo: info)
         }
-        XCTAssertEqual(of(["kind": "decision", "key": "question:sq_1"], session: "ses_1"), .decision("question:sq_1"))
+        XCTAssertEqual(of(["kind": "decision", "key": "question:sq_1"], session: "ses_1"), .decision("question:sq_1", sessionId: "ses_1"))
         XCTAssertEqual(of(["kind": "artifact", "id": "art_1"]), .artifact("art_1"))
         XCTAssertEqual(of(["kind": "failure", "itemId": "itm_1", "number": 4, "runId": "r1"]), .failure("itm_1"))
         // An unknown kind or a null key: the session, else Home.

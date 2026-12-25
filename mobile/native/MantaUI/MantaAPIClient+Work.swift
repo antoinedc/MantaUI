@@ -83,6 +83,11 @@ extension MantaAPIClient {
     }
 
     /// The project's conversation with Manta (the newest, else a first one).
+    /// `work:looked`: the project's page was looked at.
+    func workLooked(_ slug: String, at: Double) async throws {
+        _ = try await call("work:looked", args: [["project": slug, "at": at.rounded()]], as: [String: JSONValue].self)
+    }
+
     func openProjectChat(_ slug: String?) async throws -> ChatWindowRef {
         let input: [String: Any] = ["project": slug ?? NSNull()]
         return try await callRequired("agents:open-project-chat", args: [input], as: ChatWindowRef.self)
@@ -107,6 +112,7 @@ extension HomeAPI {
             needs: { try await api().needsYou() },
             ready: { try await api().artifactsReady(project: $0) },
             send: { try await api().sendDecision($0) },
-            dismiss: { try await api().dismissDecision($0) })
+            dismiss: { try await api().dismissDecision($0) },
+            looked: { try await api().workLooked($0, at: $1) })
     }
 }

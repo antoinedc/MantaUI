@@ -38,32 +38,13 @@ enum TalkConversations {
         }
         return TalkConversation(tmuxSession: ref.tmuxSession, windowIndex: ref.windowIndex, sessionId: sessionId)
     }
-
-    /// The conversation last seen on this box, for what is shown before it answers.
-    static func kept(_ target: TalkTarget) -> String? {
-        UserDefaults.standard.string(forKey: cacheKey(target))
-    }
-
-    private static func cacheKey(_ target: TalkTarget) -> String {
-        "talkSession.\(KeychainCredentialStore.shared.boxId ?? "").\(target.key)"
-    }
-
-    /// The conversation a recording goes to; with the box away, the one last seen.
-    static func sessionId(_ target: TalkTarget, api: MantaAPIClient) async throws -> String {
-        do {
-            let found = try await open(target, api: api).sessionId
-            UserDefaults.standard.set(found, forKey: cacheKey(target))
-            return found
-        } catch {
-            guard HomeErrors.isUnreachable(error), let last = kept(target) else { throw error }
-            return last
-        }
-    }
 }
 
 /// What Manta said back, shown over the screen the words were spoken on.
 struct TalkAnswer: Identifiable, Equatable {
     var id: String { messageID }
+    /// The box the words went to.
+    let boxId: String
     let sessionId: String
     let messageID: String
     let words: String
@@ -74,6 +55,8 @@ struct TalkDock: View {
     /// The question whose "Say something else" was pressed.
     @Binding var cardVoice: Decision?
     let model: HomeModel?
+    /// The bar's text was tapped: the conversation opens ready to type in.
+    var onType: (@MainActor (TalkTarget) -> Void)? = nil
     let onOpenConversation: @MainActor (TalkTarget) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -86,25 +69,37 @@ struct TalkDock: View {
     @State private var micAvailable = false
     @State private var starting = false
     @State private var error: String?
-    /// The session ids this bar's recordings have been given.
-    @State private var sessions: Set<String> = []
+    /// The placeholder prefixes this bar watches while it is on screen.
+    @State private var watched: [String] = []
     /// The message on its way, to show its reply once it has gone.
     @State private var sending: TalkAnswer?
     @State private var answer: TalkAnswer?
-    /// The question each spoken answer is for.
-    @State private var answering: [String: Decision] = [:]
-
-    private let api = MantaAPIClient.live()
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
-    /// Names the box too: a take not yet given a conversation is never sent to another box.
-    private var prefix: String { "talk:\(KeychainCredentialStore.shared.boxId ?? ""):\(target.key):" }
-    private static let answerPrefix = "answer:"
+    private var boxId: String { KeychainCredentialStore.shared.boxId ?? "" }
+    private func place(take: String = UUID().uuidString, session: String? = nil, box: String? = nil) -> TalkPlace {
+        TalkPlace(boxId: box ?? boxId, key: target.key, take: take, session: session)
+    }
 
     private var waiting: [VoiceRecording] {
-        outbox.recordings.filter {
-            $0.state == .waiting && ($0.sessionId.hasPrefix(prefix) || sessions.contains($0.sessionId) || answering[$0.id] != nil)
-        }
+        TalkRecordings.shown(outbox.recordings, boxId: boxId, key: target.key, scope: model?.scope,
+                             answers: model != nil, handled: { key in
+            switch model?.states[key] {
+            case .sending, .confirm, .waiting, .accepted: return true
+            case .failed, .settled, nil: return false
+            }
+        })
+    }
+
+    private func decision(_ key: String) -> Decision? {
+        model?.decisions.first { $0.key == key }
+    }
+
+    /// The question moved on: what was said for it can only be discarded.
+    private func questionGone(_ key: String) -> Bool {
+        if case .settled = model?.states[key] { return true }
+        guard let model, model.loadedAt != nil, !model.offline else { return false }
+        return decision(key) == nil
     }
 
     private var stack: some View {
@@ -140,10 +135,13 @@ struct TalkDock: View {
     var body: some View {
         recordingDock
         .task { await setUp() }
-        .onDisappear { for session in sessions { sender.unwatch(session) } }
+        .onDisappear {
+            for prefix in watched { sender.unwatch(prefix) }
+            watched = []
+        }
         .onChange(of: cardVoice?.key) { _, key in
-            guard key != nil else { return }
-            if let cardVoice { startHandsFree(session: Self.answerPrefix + cardVoice.key) }
+            guard key != nil, let cardVoice else { return }
+            startHandsFree(session: AnswerPlace(boxId: boxId, project: cardVoice.project, key: cardVoice.key).id)
         }
         .onChange(of: recorder.phase) { _, phase in
             if phase == .idle { cardVoice = nil }
@@ -156,15 +154,19 @@ struct TalkDock: View {
         }
         .onChange(of: outbox.recordings) { _, _ in noteSending() }
         .onChange(of: model?.offline) { _, offline in
-            if offline == false { retryUnsent() }
+            if offline == false {
+                Task { await sender.flush() }
+                transcribeAnswers()
+            }
         }
-        .onChange(of: model?.decisions) { _, _ in adoptAnswers() }
+        .onChange(of: model?.decisions) { _, _ in transcribeAnswers() }
         .sheet(item: $answer) { sent in
             TalkAnswerSheet(
                 sent: sent, tokens: tokens,
                 onReply: {
                     answer = nil
-                    startHandsFree(session: prefix + UUID().uuidString)
+                    // Stays in the conversation it replies to.
+                    startHandsFree(session: place(session: sent.sessionId, box: sent.boxId).id)
                 },
                 onOpen: {
                     answer = nil
@@ -177,7 +179,7 @@ struct TalkDock: View {
     private var bar: some View {
         ZStack(alignment: .bottom) {
             HStack(spacing: Metrics.spacing.sp2) {
-                Button { onOpenConversation(target) } label: {
+                Button { (onType ?? onOpenConversation)(target) } label: {
                     HStack(spacing: Metrics.spacing.sp2) {
                         MantaLogoMark(size: 18).accessibilityHidden(true)
                         Text(target.placeholder)
@@ -191,7 +193,8 @@ struct TalkDock: View {
                 }
                 .buttonStyle(.plain)
                 VoiceMicButton(recorder: recorder, available: micAvailable, translation: $translation,
-                               tokens: tokens, onStart: start, onTake: take)
+                               tokens: tokens, tinted: true, onStart: start,
+                               onHandsFree: { startHandsFree(session: place().id) }, onTake: take)
                     .accessibilityLabel("Talk to Manta")
                     .frame(minWidth: 44, minHeight: 44)
             }
@@ -213,7 +216,13 @@ struct TalkDock: View {
     @ViewBuilder
     private func card(_ recording: VoiceRecording) -> some View {
         let id = recording.id
-        if recording.isHeard {
+        let question = recording.answerPlace?.key
+        if let question, questionGone(question) {
+            VoiceNotePendingRow(
+                peaks: recording.peaks, durationMs: recording.durationMs,
+                error: "That question is already settled.",
+                tokens: tokens, onRetry: nil, onDiscard: { drop(id) })
+        } else if recording.isHeard {
             VoiceHeardCard(
                 words: recording.words ?? "", tokens: tokens,
                 onSend: { words in send(id, words: words) },
@@ -224,13 +233,18 @@ struct TalkDock: View {
                 tokens: tokens,
                 onTryAgain: { retry(id) },
                 onType: {
-                    drop(id)
-                    onOpenConversation(target)
+                    if let question {
+                        // The recording stays until the typed answer has gone.
+                        model?.typeAnswer(question)
+                    } else {
+                        drop(id)
+                        onOpenConversation(target)
+                    }
                 })
         } else {
             VoiceNotePendingRow(
                 peaks: recording.peaks, durationMs: recording.durationMs,
-                error: recording.error != nil && model?.offline == true
+                error: recording.error != nil && question == nil && model?.offline == true
                     ? "It sends by itself when your box answers." : recording.error,
                 tokens: tokens,
                 onRetry: recording.error != nil ? { retry(id) } : nil,
@@ -241,44 +255,62 @@ struct TalkDock: View {
     // MARK: - Recording
 
     private func setUp() async {
-        if let kept = TalkConversations.kept(target) { sessions.insert(kept) }
-        for session in sessions { sender.watch(session) }
+        let box = boxId
+        let prefix = place(take: "").prefix
+        if !watched.contains(prefix) {
+            watched.append(prefix)
+            sender.watch(prefix)
+        }
+        // Before asking the box: offline, the answer can take a long time to fail.
+        let kept = "talkMic.\(box)"
+        let remembered = UserDefaults.standard.object(forKey: kept) as? Bool
+        micAvailable = TalkMic.available(paired: !box.isEmpty, answer: nil, failure: nil, remembered: remembered)
         // What an earlier run of the app kept for this bar: a take still paused, and one not yet sent.
-        if let draft = outbox.recordings.first(where: {
-            $0.state == .draft && ($0.sessionId.hasPrefix(prefix) || (model != nil && $0.sessionId.hasPrefix(Self.answerPrefix)))
-        }) {
+        if let draft = TalkRecordings.draft(outbox.recordings, boxId: box, key: target.key,
+                                            scope: model?.scope, answers: model != nil) {
             recorder.sessionId = draft.sessionId
             recorder.restore(draft)
         }
-        retryUnsent()
-        adoptAnswers()
+        Task { await sender.flush() }
+        transcribeAnswers()
+        guard let bound = MantaAPIClient.paired(), bound.boxId == box else { return }
         do {
-            let config = try await api.configGet()
-            micAvailable = !(ChatJSON.string(config?["groqApiKey"]) ?? "").isEmpty
+            let config = try await bound.api.configGet()
+            let has = !(ChatJSON.string(config?["groqApiKey"]) ?? "").isEmpty
+            UserDefaults.standard.set(has, forKey: kept)
+            micAvailable = has
         } catch {
-            micAvailable = false
+            micAvailable = TalkMic.available(paired: true, answer: nil, failure: error, remembered: remembered)
         }
     }
 
-    /// Takes that have no conversation yet (the box was away).
-    private func retryUnsent() {
-        for recording in outbox.recordings where recording.state == .waiting && recording.sessionId.hasPrefix(prefix) {
-            retry(recording.id)
-        }
-    }
-
-    /// A spoken answer an earlier visit didn't finish goes back to its question.
-    private func adoptAnswers() {
-        for recording in outbox.recordings where recording.state == .waiting && answering[recording.id] == nil
-            && recording.sessionId.hasPrefix(Self.answerPrefix) {
-            let key = String(recording.sessionId.dropFirst(Self.answerPrefix.count))
-            guard let decision = model?.decisions.first(where: { $0.key == key }) else { continue }
-            answering[recording.id] = decision
-            if recording.words == nil { transcribeAnswer(recording.id) }
+    /// Spoken answers on this screen still without their words.
+    private func transcribeAnswers() {
+        for recording in waiting where recording.words == nil && recording.unheard != true && !outbox.stuck.contains(recording.id) {
+            guard let question = recording.answerPlace?.key, decision(question) != nil else { continue }
+            transcribeAnswer(recording.id)
         }
     }
 
     private func start() {
+        guard !recorder.isRecording, !starting else { return }
+        starting = true
+        error = nil
+        let session = place().id
+        Task {
+            let granted = await recorder.requestPermission()
+            starting = false
+            guard granted else {
+                error = "Microphone permission is required"
+                return
+            }
+            recorder.sessionId = session
+            recorder.start()
+        }
+    }
+
+    /// Recording with no finger on the mic (VoiceOver, "Say something else", Reply): the hands-free bar straight away.
+    private func startHandsFree(session: String) {
         guard !recorder.isRecording, !starting else { return }
         starting = true
         error = nil
@@ -287,85 +319,59 @@ struct TalkDock: View {
             starting = false
             guard granted else {
                 error = "Microphone permission is required"
-                return
-            }
-            recorder.sessionId = prefix + UUID().uuidString
-            recorder.start()
-        }
-    }
-
-    /// Recording with no finger on the mic ("Say something else", Reply): the hands-free bar straight away.
-    private func startHandsFree(session: String) {
-        guard !recorder.isRecording else { return }
-        error = nil
-        Task {
-            guard await recorder.requestPermission() else {
-                error = "Microphone permission is required"
                 cardVoice = nil
                 return
             }
             recorder.sessionId = session
-            recorder.start()
-            recorder.lockTake()
+            recorder.startHandsFree()
         }
     }
 
     private func take(_ id: String) {
         guard let recording = outbox.recording(id) else { return }
-        if recording.sessionId.hasPrefix(Self.answerPrefix) {
-            let key = String(recording.sessionId.dropFirst(Self.answerPrefix.count))
-            guard let decision = model?.decisions.first(where: { $0.key == key }) else {
-                error = "That question is already settled."
-                drop(id)
-                return
-            }
-            answering[id] = decision
+        guard let question = recording.answerPlace?.key else {
+            deliver(id)
+            return
+        }
+        if decision(question) != nil {
             transcribeAnswer(id)
         } else {
-            deliver(id)
+            outbox.update(id) { $0.error = "not sent yet — saved on this phone" }
         }
     }
 
     private func retry(_ id: String) {
-        if answering[id] != nil {
+        if outbox.recording(id)?.answerPlace != nil {
             outbox.unstick(id)
             outbox.update(id) { $0.unheard = nil }
             transcribeAnswer(id)
-        } else if outbox.recording(id)?.sessionId.hasPrefix(prefix) == true {
-            deliver(id)
         } else {
-            Task { error = await sender.retry(id) }
+            Task { show(await sender.retry(id), for: id) }
         }
     }
 
-    /// Give a finished take its conversation, then send it as the composer does.
+    /// Send a finished take as the composer does; the sender finds its conversation.
     private func deliver(_ id: String) {
-        guard let placeholder = outbox.recording(id)?.sessionId else { return }
-        Task {
-            do {
-                let session = try await TalkConversations.sessionId(target, api: api)
-                if !sessions.contains(session) {
-                    sessions.insert(session)
-                    sender.watch(session)
-                }
-                outbox.update(id) { $0.sessionId = session }
-                sender.take(id, model: nil, agent: nil, attachments: [])
-                error = await sender.process(id)
-            } catch {
-                outbox.update(id) {
-                    $0.sessionId = placeholder
-                    $0.error = HomeErrors.words(error)
-                }
-            }
-        }
+        sender.take(id, model: nil, agent: nil, attachments: [])
+        Task { show(await sender.process(id), for: id) }
+    }
+
+    /// What the recording's own row already says isn't said twice.
+    private func show(_ failure: String?, for id: String) {
+        error = outbox.recording(id)?.error == failure ? nil : failure
     }
 
     private func send(_ id: String, words: String?) {
-        if let decision = answering[id] {
-            answerDecision(id, decision, words: words ?? outbox.recording(id)?.words ?? "")
-        } else {
+        guard let recording = outbox.recording(id) else { return }
+        guard let question = recording.answerPlace?.key else {
             Task { error = await sender.sendNow(id, words: words) }
+            return
         }
+        guard let decision = decision(question) else {
+            error = "Can’t reach your box."
+            return
+        }
+        answerDecision(id, decision, words: words ?? recording.words ?? "")
     }
 
     private func drop(_ id: String) {
@@ -373,13 +379,12 @@ struct TalkDock: View {
             error = "Couldn't delete the recording — try again"
             return
         }
-        answering[id] = nil
     }
 
     private func noteSending() {
-        for recording in waiting where answering[recording.id] == nil {
-            if let messageID = recording.messageID, let words = recording.words {
-                sending = TalkAnswer(sessionId: recording.sessionId, messageID: messageID, words: words)
+        for recording in waiting where recording.answerPlace == nil {
+            if let messageID = recording.messageID, let words = recording.words, let box = recording.box {
+                sending = TalkAnswer(boxId: box, sessionId: recording.sessionId, messageID: messageID, words: words)
             }
         }
     }
@@ -387,26 +392,29 @@ struct TalkDock: View {
     // MARK: - A spoken answer
 
     private func transcribeAnswer(_ id: String) {
+        guard let boxId = outbox.recording(id)?.answerPlace?.boxId,
+              let bound = MantaAPIClient.paired(), bound.boxId == boxId else { return }
         Task {
-            let client = api
+            let client = bound.api
             let transport = VoiceTransport.box(client)
             let transcriber = VoiceTransport(
                 upload: { _, audio in try await client.voiceTranscribe(data: audio, mime: "audio/mp4") ?? "" },
                 transcribe: transport.transcribe, join: transport.join, send: transport.send)
             switch await outbox.deliver(id, using: transcriber) {
-            case .failed(let message): error = message
+            case .failed(let message): show(message, for: id)
             case .transcript(let words):
                 // The same moment to fix a wrong word as a message gets; with VoiceOver on it waits for a tap.
                 if UIAccessibility.isVoiceOverRunning { return }
                 try? await Task.sleep(for: .seconds(4))
-                if let now = outbox.recording(id), now.needsTap != true, let decision = answering[id] {
-                    answerDecision(id, decision, words: words)
-                }
+                guard let now = outbox.recording(id), now.needsTap != true, let question = now.answerPlace?.key,
+                      model?.states[question] == nil, let decision = decision(question) else { return }
+                answerDecision(id, decision, words: words)
             case .noSpeech, .busy: break
             }
         }
     }
 
+    /// The recording stays: the model removes it once the answer is handed off.
     private func answerDecision(_ id: String, _ decision: Decision, words: String) {
         guard let model, var reply = DecisionReply.of(decision, value: words, isChoice: false) else { return }
         reply.spoken = true
@@ -415,7 +423,7 @@ struct TalkDock: View {
         case .question(let question): act = question.act
         case .wait(let wait): act = wait.act
         }
-        drop(id)
+        outbox.update(id) { $0.words = words }
         if SpokenAnswer.needsTap(words, act: act, box: capabilities.current) {
             model.askTap(decision.key, words: words)
         } else {
@@ -472,7 +480,12 @@ private struct TalkAnswerSheet: View {
     }
 
     private func follow() async {
-        let api = MantaAPIClient.live()
+        // Bound to the box the words went to: a re-pair never sends its credential to the old one.
+        guard let bound = MantaAPIClient.paired(), bound.boxId == sent.boxId else {
+            error = "This phone is no longer paired with your box"
+            return
+        }
+        let api = bound.api
         while !Task.isCancelled && !done {
             do {
                 let messages = try await api.messages(sessionId: sent.sessionId, limit: 30, slim: true)

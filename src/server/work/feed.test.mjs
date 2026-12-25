@@ -511,6 +511,7 @@ test("work:item: header pill, started-from, now, result, history (newest first, 
   const a1 = w.fx.book.record(input({ itemId: it.id, createdAt: T - 30 * MIN, title: "mock.html", forUser: true, versionKey: "k1" })).row;
   const panel = await w.feed({ liveLine: (id) => (id === "r2" ? "Writing tests" : null) }).item({ item: "#7", project: P });
   assert.deepEqual(panel.item, { id: it.id, number: 7, title: "Add a Report button", state: "active" });
+  assert.equal(panel.project, P); // where a failed-task alert leads on the phone
   assert.deepEqual(panel.header, { pill: "running", startedFrom: { requestId: "req_src", sessionId: "ses_lead", messageId: "msg_9" } });
   assert.deepEqual(panel.now, { itemId: it.id, number: 7, title: "Add a Report button", runs: 1, agent: "dev", agentName: "Dev", model: "anthropic/sonnet", startedAt: T - HOUR, line: "Writing tests", step: "Build", jobId: "r2", sessionId: "ses_r2" });
   assert.deepEqual(panel.result, { status: "done", at: T - 4 * HOUR, text: "Spec written and the mockup is ready" });

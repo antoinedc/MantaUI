@@ -12,13 +12,19 @@ struct VoiceMicButton: View {
     /// The finger's drag, fed to the held surface the caller draws.
     @Binding var translation: CGSize
     let tokens: Tokens
+    /// The talk bar's mic rests in a round tinted button.
+    var tinted = false
     let onStart: @MainActor () -> Void
+    /// VoiceOver activation: there is no finger to hold, so the take starts hands-free.
+    let onHandsFree: @MainActor () -> Void
     let onTake: @MainActor (String) -> Void
 
     @Environment(\.layoutDirection) private var layoutDirection
     /// When the current press began — nil while no finger is down. Sets the
     /// hold-vs-tap boundary at release (BET-1051).
     @State private var touchStart: Date?
+
+    private var diameter: CGFloat { tinted ? 44 : Metrics.type.chatHeaderBtn }
 
     var body: some View {
         Button {
@@ -32,13 +38,17 @@ struct VoiceMicButton: View {
                 if recorder.isRecording {
                     Circle()
                         .fill(tokens.accentSolid)
-                        .frame(width: Metrics.type.chatHeaderBtn, height: Metrics.type.chatHeaderBtn)
+                        .frame(width: diameter, height: diameter)
+                } else if tinted {
+                    Circle()
+                        .fill(tokens.accentSoft)
+                        .frame(width: diameter, height: diameter)
                 }
                 Image(systemName: recorder.isRecording ? "mic.fill" : "mic")
                     .font(.system(size: Metrics.type.body, weight: .semibold))
-                    .foregroundColor(recorder.isRecording ? tokens.onAccent : tokens.tx2)
+                    .foregroundColor(recorder.isRecording ? tokens.onAccent : tinted ? tokens.accentTx : tokens.tx2)
             }
-            .frame(width: Metrics.type.chatHeaderBtn, height: Metrics.type.chatHeaderBtn)
+            .frame(width: diameter, height: diameter)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -63,6 +73,8 @@ struct VoiceMicButton: View {
         )
         .accessibilityLabel("Record")
         .accessibilityHint("Tap to record, then slide up to lock or left to cancel")
+        // Replaces the button's own action for VoiceOver; touches only reach the gesture.
+        .accessibilityAction { onHandsFree() }
         .accessibilityIdentifier("mic-button")
         .disabled(!available)
         // A locked take no longer needs the finger, and an idle one has no gesture at

@@ -15,6 +15,7 @@ struct HomeAPI: Sendable {
     var ready: @Sendable (_ project: String?) async throws -> [ReadyArtifact]
     var send: @Sendable (_ reply: DecisionReply) async throws -> [String: JSONValue]?
     var dismiss: @Sendable (_ decision: Decision) async throws -> [String: JSONValue]?
+    var looked: @Sendable (_ project: String, _ at: Double) async throws -> Void
 }
 
 /// The box couldn't be reached, as opposed to answering with a refusal.
@@ -41,7 +42,20 @@ enum CardState: Equatable, Sendable {
     /// The box wants a tap after a spoken answer.
     case confirm(words: String)
     case failed(String)
+    /// Kept on the phone until the box can be reached.
+    case waiting(Settled)
+    /// The box has it and is delivering it.
+    case accepted(Settled)
+    /// Delivered, dismissed, or the question moved on.
     case settled(Settled)
+
+    /// Is the card a row with nothing left to press.
+    var isDone: Bool {
+        switch self {
+        case .waiting, .accepted, .settled: return true
+        case .sending, .confirm, .failed: return false
+        }
+    }
 }
 
 @MainActor
@@ -53,6 +67,22 @@ final class HomeModel {
     private let boxId: @MainActor () -> String
     private let now: @MainActor () -> Date
     var leadName = "Manta"
+    /// How long a project's page is on screen before the project counts as looked at (the desktop's).
+    static let lookedAfter: Duration = .seconds(2)
+    /// Spoken answers not handed off yet.
+    private let outbox: VoiceOutbox?
+    /// Answers acknowledged and not yet delivered.
+    private let sent: AnswerQueue
+    private let press: PressBudget
+    /// The answers given from this screen, offered again if the box gives up on one.
+    private(set) var tried: [String: QueuedAnswer] = [:]
+    /// Counts acknowledgements, so a read begun before one says nothing about it.
+    private var serial = 0
+    private var acceptedAt: [String: Int] = [:]
+    private var lookedSent = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// The delivery check of an answer that had waited on the phone.
+    private(set) var confirming: Task<Void, Never>?
 
     #if canImport(Combine)
     @Published private(set) var home: WorkHome?
@@ -67,6 +97,10 @@ final class HomeModel {
     @Published private(set) var error: String?
     /// A queued answer the box refused, whose card is no longer there.
     @Published private(set) var queueError: String?
+    /// Earlier as the visit began: it follows the box until the visit is recorded.
+    @Published private(set) var earlier: WorkEarlier?
+    /// The question being answered by typing.
+    @Published private(set) var typing: String?
     #else
     private(set) var home: WorkHome?
     private(set) var project: WorkProject?
@@ -79,6 +113,8 @@ final class HomeModel {
     private(set) var offline = false
     private(set) var error: String?
     private(set) var queueError: String?
+    private(set) var earlier: WorkEarlier?
+    private(set) var typing: String?
     #endif
 
     /// Home's project order, held still while the screen is in front.
@@ -89,10 +125,14 @@ final class HomeModel {
     private var loadAgain = false
 
     init(scope: String? = nil, api: HomeAPI, queue: AnswerQueue = AnswerQueue(),
+         outbox: VoiceOutbox? = nil, press: PressBudget = PressBudget(),
          boxId: @escaping @MainActor () -> String, now: @escaping @MainActor () -> Date = { Date() }) {
         self.scope = scope
         self.api = api
         self.queue = queue
+        self.sent = AnswerQueue(defaults: queue.defaults, key: AnswerQueue.sentKey)
+        self.outbox = outbox
+        self.press = press
         self.boxId = boxId
         self.now = now
     }
@@ -104,7 +144,7 @@ final class HomeModel {
     /// Is there anything in the "Needs you" part, waiting or just answered.
     var hasNeeds: Bool { !decisions.isEmpty || !others.isEmpty || queueError != nil }
 
-    /// Every decision on screen is answered: the heading says so.
+    /// Every decision on screen is delivered or dismissed: the heading says so.
     var allAnswered: Bool {
         others.isEmpty && !decisions.isEmpty && decisions.allSatisfy {
             if case .settled = states[$0.key] { return true }
@@ -120,14 +160,19 @@ final class HomeModel {
         await load()
     }
 
-    /// One read at a time; a change that arrives during one is read after it.
+    /// One read at a time; a change that arrives during one is read after it, and its caller waits for that.
     func load() async {
         if loading {
             loadAgain = true
+            await withCheckedContinuation { waiters.append($0) }
             return
         }
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
         repeat {
             loadAgain = false
             await read()
@@ -139,13 +184,16 @@ final class HomeModel {
         if let shownBox, shownBox != boxId() { clear() }
         shownBox = boxId()
         await flushQueue()
+        let started = serial
         do {
             var needs: NeedsYouRead
             if let scope {
                 async let project = api.project(scope)
                 async let waiting = api.needs()
-                self.project = try await project
+                let read = try await project
                 needs = try await waiting.ofProject(scope)
+                if !lookedSent { earlier = read.earlier }
+                self.project = read
             } else {
                 async let home = api.home()
                 async let waiting = api.needs()
@@ -156,7 +204,7 @@ final class HomeModel {
                 if order.isEmpty { order = HomeWords.order(read.projects) }
                 self.home = read
             }
-            show(needs)
+            show(needs, since: started)
             loadedAt = now()
             offline = false
             error = nil
@@ -185,30 +233,57 @@ final class HomeModel {
         offline = false
         error = nil
         queueError = nil
+        earlier = nil
+        typing = nil
+        tried = [:]
+        acceptedAt = [:]
+        lookedSent = false
     }
 
-    private func show(_ needs: NeedsYouRead) {
+    /// The visit to a project's page, recorded once.
+    func markLooked() async {
+        guard let scope, project != nil, !lookedSent else { return }
+        lookedSent = true
+        // Bookkeeping, not the person's action: the next visit simply records again.
+        do {
+            try await api.looked(scope, now().timeIntervalSince1970 * 1000)
+        } catch {
+            NSLog("[home] work:looked failed: %@", String(describing: error))
+        }
+    }
+
+    private func show(_ needs: NeedsYouRead, since started: Int) {
         let cards = NeedsCards.cards(needs, now: now().timeIntervalSince1970 * 1000, leadName: leadName)
         // A card just answered stays as its done row until the screen is left.
         let present = Set(cards.decisions.map(\.key))
         let kept = decisions.filter { d in
-            guard !present.contains(d.key), case .settled = states[d.key] else { return false }
-            return true
+            !present.contains(d.key) && states[d.key]?.isDone == true
         }
         decisions = (cards.decisions + kept).sorted { $0.at < $1.at }
         others = cards.others
         let keys = Set(decisions.map(\.key))
         states = states.filter { keys.contains($0.key) }
         for queued in queue.all where queued.boxId == boxId() && keys.contains(queued.key) {
-            states[queued.key] = .settled(AnswerWords.waits(queued.shown))
+            states[queued.key] = .waiting(AnswerWords.waits(queued.shown))
+        }
+        // Listed again with a reason: the box gave up on an answer it had acknowledged.
+        for question in needs.questions {
+            let key = "question:\(question.id)"
+            guard let why = question.error, (acceptedAt[key] ?? 0) <= started else { continue }
+            let kept = sent.all.first { $0.boxId == boxId() && $0.key == key }
+                ?? (states[key]?.isDone == true ? tried[key] : nil)
+            if let kept { gaveUp(kept, AnswerWords.sendFailed(why)) }
+        }
+        // A spoken answer that was waiting for its tap when the app closed.
+        for (recording, place) in spokenAnswers() where recording.askTap == true && keys.contains(place.key) {
+            if states[place.key] == nil, let words = recording.words { states[place.key] = .confirm(words: words) }
         }
         if expanded.map({ !isOpen($0) }) ?? true { expanded = decisions.first { isOpen($0.key) }?.key }
     }
 
     private func isOpen(_ key: String) -> Bool {
         guard decisions.contains(where: { $0.key == key }) else { return false }
-        if case .settled = states[key] { return false }
-        return true
+        return states[key]?.isDone != true
     }
 
     func open(_ key: String) {
@@ -220,23 +295,78 @@ final class HomeModel {
         let key = decision.key
         if states[key] == .sending { return }
         states[key] = .sending
+        typing = nil
+        let given = QueuedAnswer(boxId: boxId(), key: key, shown: shown, reply: reply)
+        tried[key] = given
         do {
-            let outcome = ReplyOutcome.of(try await api.send(reply), to: reply)
-            switch outcome {
-            case .accepted: finish(key, NeedsCards.answered(decision, shown: shown))
-            case .needsConfirm: states[key] = .confirm(words: shown)
-            case .settled(let reason): finish(key, NeedsCards.settled(reason))
+            let response = try await api.send(reply)
+            switch ReplyOutcome.of(response, to: reply) {
+            case .accepted:
+                handedOff(key)
+                if case .object? = response?["delivering"] {
+                    accepted(given)
+                    advance(from: key)
+                    await load()
+                    await confirmDelivery(of: given)
+                } else {
+                    sent.remove(boxId: given.boxId, key: key)
+                    finish(key, .settled(NeedsCards.answered(decision, shown: shown)))
+                    await load()
+                }
+            case .needsConfirm: askTap(key, words: shown)
+            case .settled(let reason): finish(key, .settled(NeedsCards.settled(reason)))
             case .refused(let reason): states[key] = .failed(AnswerWords.sendFailed(reason))
             }
-            if case .accepted = outcome { await load() }
         } catch {
             guard HomeErrors.isUnreachable(error) else {
                 states[key] = .failed(AnswerWords.sendFailed(HomeErrors.words(error)))
                 return
             }
             offline = true
-            queue.add(QueuedAnswer(boxId: boxId(), key: key, shown: shown, reply: reply))
-            finish(key, AnswerWords.waits(shown))
+            queue.add(given)
+            handedOff(key)
+            finish(key, .waiting(AnswerWords.waits(shown)))
+        }
+    }
+
+    private func accepted(_ given: QueuedAnswer) {
+        serial += 1
+        acceptedAt[given.key] = serial
+        tried[given.key] = given
+        sent.add(given)
+        states[given.key] = .accepted(NeedsCards.sending(given.shown))
+    }
+
+    /// The box gave up on `given`: the card opens again, with why and the answer.
+    private func gaveUp(_ given: QueuedAnswer, _ words: String) {
+        sent.remove(boxId: given.boxId, key: given.key)
+        tried[given.key] = given
+        states[given.key] = .failed(words)
+    }
+
+    /// The same looks the notification's answer takes before it believes the box delivered it.
+    private func confirmDelivery(of given: QueuedAnswer) async {
+        let api = api
+        let id = String(given.key.drop { $0 != ":" }.dropFirst())
+        let clock = ContinuousClock()
+        let delivery = await AnswerPress.delivery(id, budget: press, until: clock.now.advanced(by: press.lookUntil)) {
+            try await api.needs().questions.map { ListedQuestion(id: $0.id, error: $0.error) }
+        }
+        guard given.boxId == boxId() else { return }
+        switch delivery {
+        case .failed(let failure):
+            // Without its card yet, the next read finds it listed and opens it.
+            if decisions.contains(where: { $0.key == given.key }) {
+                gaveUp(given, AnswerWords.sendFailed(failure.reason))
+                if expanded == nil { expanded = given.key }
+            }
+        case .delivered:
+            sent.remove(boxId: given.boxId, key: given.key)
+            if case .accepted = states[given.key], let decision = decisions.first(where: { $0.key == given.key }) {
+                states[given.key] = .settled(NeedsCards.answered(decision, shown: given.shown))
+            }
+        case .unknown:
+            break
         }
     }
 
@@ -250,31 +380,68 @@ final class HomeModel {
                 var reason = "Your box refused it"
                 if case .string(let text)? = reply?["error"] { reason = text }
                 if reply?["code"] == .string("STALE") {
-                    finish(key, NeedsCards.settled(reason))
+                    finish(key, .settled(NeedsCards.settled(reason)))
                 } else {
                     states[key] = .failed(AnswerWords.dismissFailed(reason))
                 }
                 return
             }
-            finish(key, NeedsCards.dismissed(decision))
+            handedOff(key)
+            sent.remove(boxId: boxId(), key: key)
+            finish(key, .settled(NeedsCards.dismissed(decision)))
             await load()
         } catch {
             states[key] = .failed(AnswerWords.dismissFailed(HomeErrors.words(error)))
         }
     }
 
-    /// A spoken answer that takes a tap before it is sent.
+    private func spokenAnswers() -> [(VoiceRecording, AnswerPlace)] {
+        (outbox?.recordings ?? []).compactMap { recording in
+            guard let place = recording.answerPlace, place.boxId == boxId() else { return nil }
+            return (recording, place)
+        }
+    }
+
+    /// The box, or the phone's queue, has an answer to this question (or it is dismissed): its recordings go.
+    private func handedOff(_ key: String) {
+        for (recording, place) in spokenAnswers() where place.key == key {
+            // A file that can't be deleted keeps its row, and nothing sends it without a tap.
+            _ = outbox?.discard(recording.id)
+        }
+    }
+
+    /// A spoken answer that takes a tap before it is sent. Its recording stays until then.
     func askTap(_ key: String, words: String) {
         states[key] = .confirm(words: words)
+        for (recording, place) in spokenAnswers() where place.key == key {
+            outbox?.update(recording.id) {
+                $0.words = words
+                $0.needsTap = true
+                $0.askTap = true
+            }
+        }
     }
 
-    /// "Not yet" on the tap card: nothing was sent.
+    /// "Not yet" on the tap card: nothing was sent, and the words stay on the talk bar.
     func unconfirm(_ key: String) {
         states[key] = nil
+        for (recording, place) in spokenAnswers() where place.key == key {
+            outbox?.update(recording.id) { $0.askTap = nil }
+        }
     }
 
-    private func finish(_ key: String, _ settled: Settled) {
-        states[key] = .settled(settled)
+    /// "Type instead": the question, with room to type where it takes typed words.
+    func typeAnswer(_ key: String) {
+        expanded = key
+        typing = decisions.first { $0.key == key }?.allowOwn == true ? key : nil
+    }
+
+    private func finish(_ key: String, _ state: CardState) {
+        states[key] = state
+        advance(from: key)
+    }
+
+    private func advance(from key: String) {
         if expanded == key { expanded = decisions.first { isOpen($0.key) }?.key }
     }
 
@@ -283,25 +450,32 @@ final class HomeModel {
         let box = boxId()
         for queued in queue.all where queued.boxId == box {
             do {
-                let outcome = ReplyOutcome.of(try await api.send(queued.reply), to: queued.reply)
+                let response = try await api.send(queued.reply)
                 // Removed by another screen's flush while this one was sending.
                 guard queue.all.contains(where: { $0.boxId == box && $0.key == queued.key }) else { continue }
                 queue.remove(boxId: box, key: queued.key)
                 let decision = decisions.first { $0.key == queued.key }
-                switch outcome {
+                switch ReplyOutcome.of(response, to: queued.reply) {
                 case .accepted:
-                    if let decision { states[queued.key] = .settled(NeedsCards.answered(decision, shown: queued.shown)) }
+                    if case .object? = response?["delivering"] {
+                        accepted(queued)
+                        confirming = Task { await confirmDelivery(of: queued) }
+                    } else if let decision {
+                        states[queued.key] = .settled(NeedsCards.answered(decision, shown: queued.shown))
+                    }
                 case .needsConfirm:
                     states[queued.key] = .confirm(words: queued.shown)
                 case .settled(let reason):
                     if decision != nil { states[queued.key] = .settled(NeedsCards.settled(reason)) }
                     else { queueError = "Couldn’t send “\(queued.shown)”: \(AnswerWords.sentence(reason))." }
                 case .refused(let reason):
+                    tried[queued.key] = queued
                     if decision != nil { states[queued.key] = .failed(AnswerWords.sendFailed(reason)) }
                     else { queueError = "Couldn’t send “\(queued.shown)”: \(AnswerWords.sentence(reason))." }
                 }
             } catch {
                 if HomeErrors.isUnreachable(error) { return }
+                tried[queued.key] = queued
                 states[queued.key] = .failed(AnswerWords.sendFailed(HomeErrors.words(error)))
                 queueError = "Couldn’t send “\(queued.shown)”: \(AnswerWords.sentence(HomeErrors.words(error)))."
                 queue.remove(boxId: box, key: queued.key)

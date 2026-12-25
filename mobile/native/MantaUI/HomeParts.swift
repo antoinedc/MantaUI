@@ -119,10 +119,11 @@ struct HomeChevron: View {
 struct HomeDoneRow: View {
     let settled: Settled
     let tokens: Tokens
+    var icon = "checkmark.circle.fill"
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.spacing.sp2) {
-            Image(systemName: "checkmark.circle.fill").foregroundColor(tokens.ok).accessibilityHidden(true)
+            Image(systemName: icon).foregroundColor(icon == "checkmark.circle.fill" ? tokens.ok : tokens.tx3).accessibilityHidden(true)
             (Text(settled.lead).bold() + Text(" \(settled.rest)"))
                 .font(.manta(size: Metrics.type.small))
                 .foregroundColor(tokens.tx2)
@@ -254,6 +255,10 @@ private struct DecisionRow: View {
     var body: some View {
         if case .settled(let settled) = state {
             HomeDoneRow(settled: settled, tokens: tokens)
+        } else if case .waiting(let settled) = state {
+            HomeDoneRow(settled: settled, tokens: tokens, icon: "clock")
+        } else if case .accepted(let settled) = state {
+            HomeDoneRow(settled: settled, tokens: tokens, icon: "arrow.up.circle")
         } else if case .confirm(let words) = state {
             confirm(words)
         } else if model.expanded == decision.key {
@@ -285,20 +290,26 @@ private struct DecisionRow: View {
                     .font(.manta(size: Metrics.type.small))
                     .foregroundColor(tokens.tx3)
             }
-            if decision.form, case .question(let question) = decision.source {
-                // Several questions or a multiple choice: the chat's own answer form.
+            if decision.form || model.typing == decision.key {
+                // Several questions, a multiple choice or "Type instead": the chat's own answer form.
                 QuestionCard(
-                    question: question.request,
+                    question: decision.request,
                     tokens: tokens,
                     onSubmit: { answers in
-                        let reply = DecisionReply(target: .question(id: question.id), answers: answers, isChoice: true)
-                        Task { await model.answer(decision, reply: reply, shown: answers.map { $0.joined(separator: ", ") }.joined(separator: " · ")) }
+                        guard let typed = NeedsCards.typedReply(decision, answers: answers) else { return }
+                        Task { await model.answer(decision, reply: typed.reply, shown: typed.shown) }
                     },
                     onReject: { Task { await model.dismiss(decision) } })
                     .disabled(sending)
             } else {
                 options
                 actions
+            }
+            if let kept, decision.form || !decision.options.contains(where: { $0.value == kept.reply.answers.first?.first }) {
+                // The answer that didn't arrive, when no option holds it.
+                HomePrimaryButton(title: "Send “\(kept.shown)”", tokens: tokens) {
+                    Task { await model.answer(decision, reply: kept.reply, shown: kept.shown) }
+                }
             }
             if case .failed(let message) = state {
                 Text(message)
@@ -311,8 +322,15 @@ private struct DecisionRow: View {
         .id(decision.key)
     }
 
+    /// The answer of a card that failed.
+    private var kept: QueuedAnswer? {
+        if case .failed = state { return model.tried[decision.key] }
+        return nil
+    }
+
     private var chosen: DecisionOption? {
         decision.options.first { $0.value == picked }
+            ?? decision.options.first { $0.value == kept?.reply.answers.first?.first }
             ?? decision.options.first { $0.recommended }
             ?? decision.options.first
     }
@@ -413,16 +431,26 @@ private struct DecisionRow: View {
     }
 }
 
-extension TaskQuestionView {
+extension Decision {
     /// The shape the chat's question card takes.
     var request: QuestionRequest {
-        QuestionRequest(
-            id: id, sessionID: "",
-            questions: questions.map { q in
-                QuestionInfo(
-                    question: q.question, header: "",
-                    options: q.options.map { QuestionOption(label: $0.label, description: $0.description ?? "") },
-                    multiple: q.multiple)
-            })
+        switch source {
+        case .question(let question):
+            return QuestionRequest(
+                id: question.id, sessionID: "",
+                questions: question.questions.map { q in
+                    QuestionInfo(
+                        question: q.question, header: "",
+                        options: q.options.map { QuestionOption(label: $0.label, description: $0.description ?? "") },
+                        multiple: q.multiple)
+                })
+        case .wait:
+            return QuestionRequest(
+                id: key, sessionID: "",
+                questions: [QuestionInfo(
+                    question: title, header: "",
+                    options: options.map { QuestionOption(label: $0.label, description: $0.description ?? "") },
+                    multiple: false)])
+        }
     }
 }

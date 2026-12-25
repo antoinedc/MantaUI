@@ -40,6 +40,8 @@ struct TaskQuestionView: Decodable, Equatable, Sendable {
     var state: String
     var askedAt: Double
     var act: QuestionAct?
+    /// Why the last answer didn't arrive.
+    var error: String? = nil
 }
 
 struct ItemWaitView: Decodable, Equatable, Sendable {
@@ -376,6 +378,25 @@ enum NeedsCards {
         switch d.source {
         case .wait(let w): return Settled(lead: lead, rest: waitNext(w).answer)
         case .question(let q): return Settled(lead: lead, rest: "\(q.agentName) gets your answer and carries on.")
+        }
+    }
+
+    /// The box has the answer and is still delivering it.
+    static func sending(_ shown: String) -> Settled {
+        Settled(lead: "Sending…", rest: "“\(shown)”")
+    }
+
+    /// The form's answers to a decision answered by typing (a tracker hold's option is sent as its value).
+    static func typedReply(_ d: Decision, answers: [[String]]) -> (reply: DecisionReply, shown: String)? {
+        let shown = answers.map { $0.joined(separator: ", ") }.joined(separator: " · ")
+        switch d.source {
+        case .question(let q):
+            return (DecisionReply(target: .question(id: q.id), answers: answers, isChoice: true), shown)
+        case .wait:
+            guard let words = answers.first?.first else { return nil }
+            let option = d.options.first { $0.label == words }
+            guard let reply = DecisionReply.of(d, value: option?.value ?? words, isChoice: option != nil) else { return nil }
+            return (reply, words)
         }
     }
 

@@ -64,8 +64,8 @@ struct AnswerFailure: Equatable, Sendable {
 enum AlertDestination: Equatable, Sendable {
     case session(String)
     case home
-    /// Home, with this question open.
-    case decision(String)
+    /// Home, with this question open; a question that is gone opens the chat the alert came from.
+    case decision(String, sessionId: String?)
     case artifact(String)
     /// A failed task: its project's page.
     case failure(String)
@@ -76,9 +76,10 @@ enum AlertDestination: Equatable, Sendable {
         func text(_ key: String) -> String? {
             (target?[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
         }
+        let sessionId = (userInfo["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         switch target?["kind"] as? String {
         case "decision":
-            if let key = text("key") { return .decision(key) }
+            if let key = text("key") { return .decision(key, sessionId: sessionId) }
         case "artifact":
             if let id = text("id") { return .artifact(id) }
         case "failure":
@@ -86,7 +87,7 @@ enum AlertDestination: Equatable, Sendable {
         default:
             break
         }
-        if let sessionId = userInfo["sessionId"] as? String, !sessionId.isEmpty { return .session(sessionId) }
+        if let sessionId { return .session(sessionId) }
         return .home
     }
 }
@@ -148,9 +149,10 @@ enum AnswerPress {
         case .success(let reply):
             failure = AnswerFailure.of(reply: reply, to: ref, sent: answer)
             // The box acknowledges a question's answer before it delivers it, and sends no alert if that fails.
-            if failure == nil, ref.kind == .question, case .object? = reply?["delivering"] {
-                failure = await undelivered(
-                    ref.id, budget: budget, until: pressed.advanced(by: budget.lookUntil), questions: questions)
+            if failure == nil, ref.kind == .question, case .object? = reply?["delivering"],
+               case .failed(let why) = await delivery(
+                    ref.id, budget: budget, until: pressed.advanced(by: budget.lookUntil), questions: questions) {
+                failure = why
             }
         case .failure(let error):
             failure = AnswerFailure(error: error)
@@ -161,13 +163,22 @@ enum AnswerPress {
         _ = await TimeLimit.run(budget.icon) { await refreshIcon() }
     }
 
-    /// Why the box gave up on delivering an answer: the question is listed again, with the reason. Nil while it
-    /// stays off the list, and when the list can't be read (nothing is known then).
-    private static func undelivered(
+    enum Delivery: Equatable, Sendable {
+        /// The question stayed off the list.
+        case delivered
+        /// The box gave up: the question is listed again, with the reason.
+        case failed(AnswerFailure)
+        /// The list couldn't be read: nothing is known.
+        case unknown
+    }
+
+    /// What became of an answer the box acknowledged but had still to deliver.
+    static func delivery(
         _ id: String, budget: PressBudget, until end: ContinuousClock.Instant,
         questions: @escaping @Sendable () async throws -> [ListedQuestion]
-    ) async -> AnswerFailure? {
+    ) async -> Delivery {
         let clock = ContinuousClock()
+        var looked = false
         for wait in budget.lookAfter {
             if clock.now.advanced(by: wait) >= end { break }
             try? await Task.sleep(for: wait)
@@ -177,10 +188,12 @@ enum AnswerPress {
                     return nil
                 }
             }
-            if let listed = read??.first(where: { $0.id == id }) {
-                return .refused(listed.error ?? "Your box didn’t deliver it.")
+            guard let listed = read ?? nil else { continue }
+            looked = true
+            if let question = listed.first(where: { $0.id == id }) {
+                return .failed(.refused(question.error ?? "Your box didn’t deliver it."))
             }
         }
-        return nil
+        return looked ? .delivered : .unknown
     }
 }

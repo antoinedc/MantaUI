@@ -11,6 +11,8 @@ struct HomeActions {
     var open: @MainActor (HomeRoute) -> Void
     /// The conversation the talk bar talks to.
     var openConversation: @MainActor (TalkTarget) -> Void
+    /// The same conversation, ready to type in (the talk bar's text).
+    var typeToConversation: @MainActor (TalkTarget) -> Void
     var openSession: @MainActor (String) -> Void
     var more: @MainActor () -> Void
 }
@@ -110,7 +112,8 @@ struct HomeScreen: View {
         .background(tokens.canvas)
         .refreshable { await model.load() }
         .safeAreaInset(edge: .bottom) {
-            TalkDock(target: .manta, cardVoice: $cardVoice, model: model, onOpenConversation: actions.openConversation)
+            TalkDock(target: .manta, cardVoice: $cardVoice, model: model,
+                     onType: actions.typeToConversation, onOpenConversation: actions.openConversation)
         }
         .modifier(ArtifactPresentations(actions: artifacts, tokens: tokens))
         .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
@@ -133,7 +136,10 @@ struct HomeScreen: View {
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(tokens.tx1)
                     .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("More")
         }
         .padding(.top, Metrics.spacing.sp3)

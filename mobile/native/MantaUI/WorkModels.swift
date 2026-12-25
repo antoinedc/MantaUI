@@ -83,14 +83,16 @@ struct WorkRecovery: Decodable, Equatable, Sendable {
 }
 
 struct WorkNowRow: Decodable, Equatable, Sendable, Identifiable {
-    var itemId: String
-    var number: Int
+    /// Both null for a running job with no linked item.
+    var itemId: String?
+    var number: Int?
+    var jobId: String?
     var title: String
     var agent: String?
     var agentName: String?
     var startedAt: Double
     var recovery: WorkRecovery?
-    var id: String { itemId }
+    var id: String { itemId ?? jobId ?? "\(startedAt):\(title)" }
 }
 
 struct WorkEarlier: Decodable, Equatable, Sendable {

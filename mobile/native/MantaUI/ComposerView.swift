@@ -1077,7 +1077,7 @@ struct ComposerView: View {
 
     private var micButton: some View {
         VoiceMicButton(recorder: recorder, available: micAvailable, translation: $micTranslation, tokens: tokens,
-                       onStart: startRecordingIfPermitted, onTake: sendTake)
+                       onStart: startRecordingIfPermitted, onHandsFree: startHandsFreeRecording, onTake: sendTake)
     }
 
     private func startRecordingIfPermitted() {
@@ -1096,6 +1096,21 @@ struct ComposerView: View {
             recordingStartInFlight = false
             recorder.sessionId = sessionId
             recorder.start()
+        }
+    }
+
+    private func startHandsFreeRecording() {
+        guard micAvailable, !recorder.isRecording, !recordingStartInFlight else { return }
+        recordingStartInFlight = true
+        Task {
+            let granted = await recorder.requestPermission()
+            recordingStartInFlight = false
+            guard granted else {
+                hintState("Microphone permission is required")
+                return
+            }
+            recorder.sessionId = sessionId
+            recorder.startHandsFree()
         }
     }
 

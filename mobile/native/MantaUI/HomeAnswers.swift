@@ -113,31 +113,37 @@ struct QueuedAnswer: Codable, Equatable, Sendable {
 /// Kept on the phone, per box, until the box takes or refuses each one.
 struct AnswerQueue {
     static let storageKey = "queuedHomeAnswers"
+    /// Answers the box acknowledged but hasn't delivered yet: kept in case it gives up.
+    static let sentKey = "sentHomeAnswers"
+    /// Old entries fall off, so one that is never settled can't pile up.
+    static let keep = 20
     let defaults: UserDefaults
+    let key: String
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, key: String = AnswerQueue.storageKey) {
         self.defaults = defaults
+        self.key = key
     }
 
     var all: [QueuedAnswer] {
-        guard let data = defaults.data(forKey: Self.storageKey) else { return [] }
+        guard let data = defaults.data(forKey: key) else { return [] }
         // An entry from an older app that no longer decodes can't be sent.
         return (try? JSONDecoder().decode([QueuedAnswer].self, from: data)) ?? []
     }
 
     func add(_ answer: QueuedAnswer) {
-        save(all.filter { !($0.boxId == answer.boxId && $0.key == answer.key) } + [answer])
+        save((all.filter { !($0.boxId == answer.boxId && $0.key == answer.key) } + [answer]).suffix(Self.keep))
     }
 
     func remove(boxId: String, key: String) {
         save(all.filter { !($0.boxId == boxId && $0.key == key) })
     }
 
-    private func save(_ answers: [QueuedAnswer]) {
+    private func save(_ answers: some Collection<QueuedAnswer> & Encodable) {
         if answers.isEmpty {
-            defaults.removeObject(forKey: Self.storageKey)
+            defaults.removeObject(forKey: key)
         } else if let data = try? JSONEncoder().encode(answers) {
-            defaults.set(data, forKey: Self.storageKey)
+            defaults.set(data, forKey: key)
         }
     }
 }

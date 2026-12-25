@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+/// A project's Sessions: the workspace the box holds them in, and its own conversation's window.
+private struct SessionScope {
+    var tmuxSession: String
+    var mainIndex: Int
+}
+
 // ===========================================================================
 // S3 — session list (BET-595). Implements DECISIONS.md §7.
 //
@@ -236,7 +242,7 @@ struct SessionListView: View {
 
     /// The session list: the first screen of a box without the work reads, and,
     /// limited to one project's workspace, that project's Sessions.
-    private func sessionList(only: String?) -> some View {
+    private func sessionList(only: SessionScope?) -> some View {
         Group {
                 // Three distinct nothing-on-screen cases, and they used to
                 // collapse into one. `projects.isEmpty && !loading` rendered
@@ -294,7 +300,7 @@ struct SessionListView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
-                        presentCreateMenu(in: only)
+                        presentCreateMenu(in: only?.tmuxSession)
                     } label: {
                         Image(systemName: "plus")
                             .foregroundColor(tokens.tx2)
@@ -316,7 +322,8 @@ struct SessionListView: View {
     private var homeActions: HomeActions {
         HomeActions(
             open: { path.append($0) },
-            openConversation: openConversation,
+            openConversation: { openConversation($0) },
+            typeToConversation: { openConversation($0, typing: true) },
             openSession: openMessageRoute,
             more: { sheetRoute = .more })
     }
@@ -326,8 +333,8 @@ struct SessionListView: View {
         switch route {
         case .project(let slug, let name):
             ProjectPageScreen(slug: slug, name: name, eventStore: eventStore, actions: homeActions)
-        case .sessions(let slug, let name, let tmuxSession):
-            sessionList(only: tmuxSession)
+        case .sessions(let slug, let name, let tmuxSession, let mainIndex):
+            sessionList(only: SessionScope(tmuxSession: tmuxSession, mainIndex: mainIndex))
                 .safeAreaInset(edge: .bottom) { dock(TalkTarget(slug: slug, projectName: name)) }
                 .onAppear {
                     sessionsShown = true
@@ -343,21 +350,23 @@ struct SessionListView: View {
     }
 
     private func dock(_ target: TalkTarget) -> some View {
-        TalkDock(target: target, cardVoice: .constant(nil), model: nil, onOpenConversation: openConversation)
+        TalkDock(target: target, cardVoice: .constant(nil), model: nil,
+                 onType: { openConversation($0, typing: true) }, onOpenConversation: { openConversation($0) })
     }
 
     private func projectName(_ slug: String) -> String {
         home.home?.projects.first { $0.slug == slug }?.name ?? slug
     }
 
-    private func openConversation(_ target: TalkTarget) {
+    private func openConversation(_ target: TalkTarget, typing: Bool = false) {
         Task {
             do {
-                let found = try await TalkConversations.open(target, api: .live())
+                let api = MantaAPIClient.paired()?.api ?? .live()
+                let found = try await TalkConversations.open(target, api: api)
                 await store.refresh()
                 let name = store.window(session: found.tmuxSession, index: found.windowIndex)?.name ?? "Manta"
                 push(SessionOpenTarget(project: found.tmuxSession, windowIndex: found.windowIndex,
-                                       name: name, sessionId: found.sessionId))
+                                       name: name, sessionId: found.sessionId, focusComposer: typing))
             } catch {
                 showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
             }
@@ -433,7 +442,7 @@ struct SessionListView: View {
         let window = store.window(session: target.project, index: target.windowIndex)
         switch SessionDestination.resolve(sessionId: target.sessionId, window: window) {
         case .chat(let sessionId):
-            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft)
+            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft, focusComposer: target.focusComposer)
         case .noConversation:
             if window != nil {
                 NoConversationView(
@@ -564,36 +573,55 @@ struct SessionListView: View {
     private func consumePushLink() {
         guard let destination = pushRouter.pendingDestination else { return }
         pushRouter.pendingDestination = nil
-        let sessionId: String
-        switch destination {
-        case .session(let id):
-            sessionId = id
-        case .home:
-            // Home is the first screen: close what is over it and pop back.
-            Task {
-                await dismissPresentations()
-                path = NavigationPath()
-            }
-            return
-        case .decision(let key):
-            Task {
-                await dismissPresentations()
-                path = NavigationPath()
+        Task { await open(destination) }
+    }
+
+    private func open(_ destination: AlertDestination) async {
+        let landing = await AlertLanding.of(
+            destination,
+            now: Date().timeIntervalSince1970 * 1000,
+            hasDecision: { key in
                 await home.load()
-                home.open(key)
+                return home.decisions.contains { $0.key == key }
+            },
+            artifact: { try await MantaAPIClient.live().artifactContent(id: $0) },
+            projectOfItem: { try await MantaAPIClient.live().workItemPlace($0).project })
+        switch landing {
+        case .session(let sessionId):
+            openSession(sessionId)
+        case .home(let failure):
+            await dismissPresentations()
+            path = NavigationPath()
+            if let failure { showFeedback(failure) }
+        case .decision(let key):
+            await dismissPresentations()
+            path = NavigationPath()
+            home.open(key)
+        case .project(let slug):
+            await dismissPresentations()
+            await home.load()
+            var next = NavigationPath()
+            next.append(HomeRoute.project(slug: slug, name: projectName(slug)))
+            path = next
+        case .artifacts(let project, let failure):
+            await showArtifacts(of: project)
+            if let failure { showFeedback(failure) }
+        case .report(let id, let project, let title, let body):
+            await showArtifacts(of: project)
+            sheetRoute = .reading(ArtifactReading(id: id, title: title, body: body))
+            await markSeen(id)
+        case .page(let id, let project, let url):
+            await showArtifacts(of: project)
+            guard await UIApplication.shared.open(url) else {
+                showFeedback("Couldn’t open the link.")
+                return
             }
-            return
-        case .artifact(let id):
-            Task { await openArtifact(id) }
-            return
-        case .failure(let item):
-            Task { await openFailure(item) }
-            return
+            await markSeen(id)
         }
-        // Resolve the row that fired the notification so the opened screen
-        // carries the right title/project; fall back to a bare session open
-        // (ChatScreen works off sessionId alone, so a not-yet-loaded list is
-        // still fine).
+    }
+
+    /// The chat a notification came from, under the name and project the list knows it by.
+    private func openSession(_ sessionId: String) {
         if let project = store.projects.first(where: { $0.windows.contains { $0.opencodeSessionId == sessionId } }),
            let window = project.windows.first(where: { $0.opencodeSessionId == sessionId }) {
             push(SessionOpenTarget(project: project.tmuxSession, windowIndex: window.index, name: window.name, sessionId: sessionId))
@@ -602,44 +630,25 @@ struct SessionListView: View {
         }
     }
 
-    /// A report is read; anything else is shown in its project's Artifacts.
-    private func openArtifact(_ id: String) async {
+    private func showArtifacts(of project: String) async {
         await dismissPresentations()
-        do {
-            let got = try await MantaAPIClient.live().artifactContent(id: id)
-            var next = NavigationPath()
-            next.append(HomeRoute.artifacts(slug: got.row.project))
-            path = next
-            if got.row.action == "read", got.content.availability == "available", let body = got.content.body {
-                sheetRoute = .reading(ArtifactReading(id: id, title: got.row.title, body: body))
-                try await MantaAPIClient.live().artifactSeen(id: id)
-            }
-        } catch {
-            showFeedback("Couldn’t open the artifact: \(HomeErrors.words(error))")
-        }
+        var next = NavigationPath()
+        next.append(HomeRoute.artifacts(slug: project))
+        path = next
     }
 
-    /// A failed task's alert opens its project's page.
-    private func openFailure(_ item: String) async {
-        await dismissPresentations()
+    private func markSeen(_ artifact: String) async {
         do {
-            let place = try await MantaAPIClient.live().workItemPlace(item)
-            var next = NavigationPath()
-            if let slug = place.project {
-                await home.load()
-                next.append(HomeRoute.project(slug: slug, name: projectName(slug)))
-            }
-            path = next
+            try await MantaAPIClient.live().artifactSeen(id: artifact)
         } catch {
-            path = NavigationPath()
-            showFeedback("Couldn’t open the failed task: \(HomeErrors.words(error))")
+            showFeedback("It worked, but it couldn’t be cleared from Ready: \(HomeErrors.words(error))")
         }
     }
 
     // MARK: - List
 
     @ViewBuilder
-    private func list(_ only: String?) -> some View {
+    private func list(_ only: SessionScope?) -> some View {
         switch listOrder {
         case .created: groupedList(only)
         case .activity: activityList(only)
@@ -668,7 +677,7 @@ struct SessionListView: View {
         }
     }
 
-    private func groupedList(_ only: String?) -> some View {
+    private func groupedList(_ only: SessionScope?) -> some View {
         List {
             ForEach(filteredProjects(only)) { project in
                 Section {
@@ -686,7 +695,7 @@ struct SessionListView: View {
                             )
                     }
                 } header: {
-                    groupHeader(project)
+                    groupHeader(project, wholeWorkspace: only.map { ProjectSessions.ownsWorkspace($0.tmuxSession) } ?? true)
                 }
             }
             messageSearchSection
@@ -701,7 +710,7 @@ struct SessionListView: View {
     /// Latest-activity ordering (spec §3): ONE flat card across every project,
     /// newest activity first, with the project named on each row's subtitle
     /// because there are no group headers to say it. Pins are not lifted.
-    private func activityList(_ only: String?) -> some View {
+    private func activityList(_ only: SessionScope?) -> some View {
         let entries = activityEntries(only)
         return List {
             Section {
@@ -730,7 +739,7 @@ struct SessionListView: View {
 
     /// The flat list's rows. Search and the Recent filter have already run
     /// (`filteredProjects`), and job windows were removed before either.
-    private func activityEntries(_ only: String?) -> [SessionRowEntry] {
+    private func activityEntries(_ only: SessionScope?) -> [SessionRowEntry] {
         let flat = SessionRowsLogic.flatten(filteredProjects(only)) { _, row in
             store.lastActivity(for: row)
         }
@@ -755,12 +764,13 @@ struct SessionListView: View {
         }
     }
 
-    private func visibleRows(_ only: String?) -> [SessionProjectRows] {
+    private func visibleRows(_ only: SessionScope?) -> [SessionProjectRows] {
         guard let only else { return store.visibleProjectRows }
-        return store.visibleProjectRows.filter { $0.name == only }
+        return ProjectSessions.rows(store.visibleProjectRows, projects: store.projects,
+                                    tmuxSession: only.tmuxSession, mainIndex: only.mainIndex)
     }
 
-    private func filteredProjects(_ only: String?) -> [SessionProjectRows] {
+    private func filteredProjects(_ only: SessionScope?) -> [SessionProjectRows] {
         // The name field is only on the first screen's list.
         let searched = SessionRowsLogic.search(visibleRows(only), query: only == nil ? searchText : "")
         let recencyFiltered = applyRecencyFilter(searched)
@@ -780,7 +790,7 @@ struct SessionListView: View {
     }
 
     @ViewBuilder
-    private func groupHeader(_ project: SessionProjectRows) -> some View {
+    private func groupHeader(_ project: SessionProjectRows, wholeWorkspace: Bool) -> some View {
         let running = store.runningCount(in: project)
         // The total chip counts VISIBLE rows: hidden background-job rows are
         // no longer counted, matching the running chip (BET-1213).
@@ -795,7 +805,7 @@ struct SessionListView: View {
                 chip("\(running) running", fg: tokens.accentTx, bg: tokens.accentSoft)
             }
             chip("\(visibleCount)", fg: tokens.tx4, bg: tokens.fill)
-            projectMenu(project.name)
+            projectMenu(project.name, wholeWorkspace: wholeWorkspace)
         }
         .padding(.top, Metrics.type.listGroupAbove)
         .padding(.bottom, Metrics.type.listGroupBelow)
@@ -819,23 +829,25 @@ struct SessionListView: View {
 
     /// The project header's actions (spec 04 §1/§7). Grouped ordering only — the
     /// flat ordering has no headers.
-    private func projectMenu(_ projectName: String) -> some View {
+    private func projectMenu(_ projectName: String, wholeWorkspace: Bool) -> some View {
         Menu {
             Button {
                 sheetRoute = .create(project: projectName, draft: nil, startNew: false)
             } label: {
                 Label("New session here", systemImage: "plus")
             }
-            Button {
-                sheetRoute = .renameProject(name: projectName)
-            } label: {
-                Label("Rename project…", systemImage: "pencil")
-            }
-            Divider()
-            Button(role: .destructive) {
-                beginCloseProject(projectName)
-            } label: {
-                Label("Close project…", systemImage: "xmark.circle")
+            if wholeWorkspace {
+                Button {
+                    sheetRoute = .renameProject(name: projectName)
+                } label: {
+                    Label("Rename project…", systemImage: "pencil")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    beginCloseProject(projectName)
+                } label: {
+                    Label("Close project…", systemImage: "xmark.circle")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -1644,6 +1656,8 @@ struct SessionOpenTarget: Hashable {
     /// The "start a new session with this" draft that seeds the composer ONCE
     /// (D2). Not identity, like `seed`.
     var draft: NewSessionDraft? = nil
+    /// Opened from the talk bar's text, to type straight away. Not identity, like `seed`.
+    var focusComposer = false
 
     static func == (lhs: SessionOpenTarget, rhs: SessionOpenTarget) -> Bool {
         lhs.project == rhs.project && lhs.windowIndex == rhs.windowIndex
