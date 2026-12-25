@@ -8,6 +8,8 @@ import Foundation
 struct ChatWindowRef: Decodable, Equatable, Sendable {
     var tmuxSession: String
     var windowIndex: Int
+    /// The conversation the box opened; absent from an older box and from Manta's own.
+    var sessionId: String? = nil
 }
 
 struct ArtifactsPage: Decodable, Equatable, Sendable {

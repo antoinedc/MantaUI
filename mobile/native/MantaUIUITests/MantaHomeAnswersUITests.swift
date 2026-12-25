@@ -63,7 +63,7 @@ final class MantaHomeAnswersUITests: XCTestCase {
 
         // A project's page and its sessions.
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Needs you, Demo'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["In this project"].waitForExistence(timeout: 15), "the project's page didn't open")
+        XCTAssertTrue(app.buttons["Sessions"].waitForExistence(timeout: 15), "the project's page didn't open")
         snap("7-project")
         press("Sessions")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Chat'")).firstMatch
@@ -72,14 +72,14 @@ final class MantaHomeAnswersUITests: XCTestCase {
         app.terminate()
         app.launch()
 
-        // Typing from the talk bar.
+        // Reading from the talk bar.
         let bar = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Manta' AND NOT label BEGINSWITH 'Talk'")).firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 25), "no talk bar")
         bar.tap()
         XCTAssertTrue(app.buttons["Session actions"].waitForExistence(timeout: 20), "the talk bar opened no conversation")
         sleep(2)
-        snap("9-talk-keyboard")
-        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard isn't up")
+        snap("9-talk-conversation")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard is up")
         app.terminate()
 
         // An alert of the box, and the box removed.

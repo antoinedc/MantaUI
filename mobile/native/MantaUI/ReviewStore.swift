@@ -10,6 +10,39 @@ import os
 // user typed.
 // ===========================================================================
 
+/// A one-line outcome shown on the screen.
+enum GitBanner: Equatable, Sendable {
+    case ok(String)
+    case error(String)
+
+    var text: String {
+        switch self {
+        case .ok(let text), .error(let text): return text
+        }
+    }
+
+    var isError: Bool {
+        if case .error = self { return true }
+        return false
+    }
+}
+
+enum GitForgeText {
+    /// What the user reads for a thrown error (the transport, not the forge).
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case MantaError.authRequired:
+            return "This device isn't signed in to the box."
+        case MantaError.server(let text) where !text.isEmpty:
+            return text
+        case MantaError.transport(let text) where !text.isEmpty:
+            return text
+        default:
+            return "Couldn't reach your box. Check the connection and try again."
+        }
+    }
+}
+
 struct ReviewClient: Sendable {
     var diff: @Sendable (_ ref: GitRef) async throws -> GitDiffResult
     var draftComment: @Sendable (_ ref: GitRef, _ op: GitDraftOp) async throws -> GitDraftCommentResult
@@ -64,7 +97,6 @@ final class ReviewStore: ObservableObject {
     /// Remove failures, shown on the card they belong to (comment id → message).
     @Published private(set) var noteErrors: [String: String] = [:]
     /// Draft comments the user already put into the chat composer.
-    @Published private(set) var sentToAgent: Set<String> = []
 
     private let client: ReviewClient
     private static let log = Logger(subsystem: "com.antoinedc.mantaui", category: "review")
@@ -202,7 +234,6 @@ final class ReviewStore: ObservableObject {
         do {
             switch try await client.draftComment(target, .delete(id: id)) {
             case .ok(let response):
-                sentToAgent.remove(id)
                 await reconcile(response, tapped: nil)
             case .failed(let failure):
                 noteErrors[id] = failure.display
@@ -239,12 +270,6 @@ final class ReviewStore: ObservableObject {
         if merged.needsRefetch { await reload() }
     }
 
-    /// The comment text went into the chat's composer; remember it so the card
-    /// says so.
-    func markSentToAgent(id: String) {
-        sentToAgent.insert(id)
-    }
-
     // MARK: Submit + reply
 
     /// Publish the draft as ONE review.
@@ -256,7 +281,6 @@ final class ReviewStore: ObservableObject {
             switch try await client.draftSubmit(target, draft?.verdict) {
             case .ok:
                 draft = nil
-                sentToAgent = []
                 rebuildNotes()
                 banner = .ok("Review submitted")
                 await reload()

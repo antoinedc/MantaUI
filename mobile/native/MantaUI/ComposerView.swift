@@ -59,7 +59,7 @@ struct ComposerView: View {
     var onGlassBoxHeightChange: (CGFloat) -> Void = { _ in }
     /// The session's working directory, threaded from the chat screen so the
     /// `@`-file typeahead searches within the session (BET-749). `findFiles`
-    /// takes it directly, the same way `vcsBranch` does; nil when the session
+    /// takes it directly; nil when the session
     /// hasn't been resolved yet.
     var sessionDirectory: String? = nil
     /// Performs a `/clear` (BET-749 slash palette). Optional: the chat screen

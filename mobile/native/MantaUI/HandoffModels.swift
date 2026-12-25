@@ -752,10 +752,9 @@ enum HandoffPrevious {
         let previousSessionId: String
     }
 
-    /// The "Previous sessions" rows. `threaded` (the box keeps the conversation as one): only branch origins, the
-    /// earlier parts are in the transcript.
+    /// The "Previous sessions" rows. None when `threaded`: the box keeps the conversation as one.
     static func listed(_ entries: [HandoffPreviousEntry], threaded: Bool) -> [HandoffPreviousEntry] {
-        threaded ? entries.filter { $0.kind == .branchedFrom } : entries
+        threaded ? [] : entries
     }
 
     static func notice(links: HandoffLinks?, title: (String) -> String?, handedOffTokens: Double?,

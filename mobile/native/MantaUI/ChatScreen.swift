@@ -36,51 +36,6 @@ func chatLoadingMode(isLoading: Bool) -> ChatLoadingMode {
     isLoading ? .skeleton : .content
 }
 
-/// Pure decision behind the branch-freshness poll (BET-747 gap #13). The chat
-/// polls the branch every 15 s while it is in front and the app is active, and
-/// refreshes on submit, so a terminal-side `git checkout` reflects within one tick. Extracted at file
-/// scope so the tick decision is unit-testable with an injected clock without
-/// rendering a SwiftUI hierarchy.
-enum BranchFreshnessPolicy {
-    /// The branch-poll cadence (the poll runs only while the app is active and the chat is in front).
-    static let pollInterval: TimeInterval = MantaPollPolicy.branchSeconds
-
-    /// Whether a tick at `now` warrants a refetch, given `lastFetch`. No prior
-    /// fetch always refetches; otherwise a tick refetches once the interval has
-    /// elapsed. (A submit unconditionally refetches — see `shouldRefresh`.)
-    static func shouldRefetchAfterTick(now: Date, lastFetch: Date?) -> Bool {
-        guard let lastFetch else { return true }
-        return now.timeIntervalSince(lastFetch) >= pollInterval
-    }
-
-    /// Whether a branch refresh is warranted for the given trigger. A submit —
-    /// a turn just started running, so the next message may land on a
-    /// freshly-checked-out branch — ALWAYS refetches, even if the 5s interval
-    /// has not yet elapsed. A tick (no submit) follows `shouldRefetchAfterTick`.
-    static func shouldRefresh(didSubmit: Bool, now: Date, lastFetch: Date?) -> Bool {
-        if didSubmit { return true }
-        return shouldRefetchAfterTick(now: now, lastFetch: lastFetch)
-    }
-}
-
-/// Head-first truncation for a branch label (BET-821). The TAIL of a branch
-/// name is what distinguishes it (`…/BET-781-very-long`, never the front), so
-/// when the name no longer fits it is the leading namespace that gets dropped.
-/// Extracted at file scope so the rule is unit-testable without a SwiftUI
-/// hierarchy, mirroring `BranchFreshnessPolicy`.
-enum BranchLabel {
-    /// Shorten `branch` to at most `maxChars`, keeping the distinguishing tail
-    /// and gaining a leading ellipsis. Returns the branch unchanged when it
-    /// already fits, and the empty string unchanged.
-    static func display(_ branch: String, maxChars: Int = 28) -> String {
-        guard !branch.isEmpty else { return "" }
-        if branch.count <= maxChars { return branch }
-        // Reserve one character for the leading ellipsis; keep the tail.
-        let keep = max(1, maxChars - 1)
-        return "…" + branch.suffix(keep)
-    }
-}
-
 /// The BET-627 overflow-sheet items that present a card of their own.
 ///
 /// Attaching is NOT one of them: the composer carries its own paperclip, so a
@@ -89,7 +44,6 @@ enum BranchLabel {
 private enum OverflowDestination: String, Identifiable {
     case schedules
     case secrets
-    case artifacts
     case webhooks
 
     var id: String { rawValue }
@@ -100,14 +54,6 @@ private enum OverflowDestination: String, Identifiable {
 private struct ChatCardReconnectTarget: Identifiable {
     let provider: String
     var id: String { provider }
-}
-
-/// A rename in progress (the overflow sheet's Rename row → `SessionRenameSheet`).
-private struct ChatRenameTarget: Identifiable {
-    let project: String
-    let index: Int
-    let initialName: String
-    var id: Int { index }
 }
 
 /// A navigation push waiting for the sheet that triggered it to finish
@@ -160,8 +106,8 @@ struct ChatScreen: View {
     /// composer ONCE, when the screen first opens. A clear or handoff swap (which
     /// rebuilds the content below) never re-applies it.
     var draft: NewSessionDraft? = nil
-    /// Opened from the talk bar's text: the composer is ready to type in.
-    var focusComposer = false
+    /// Opened as a project's conversation (`SessionOpenTarget`).
+    var isProjectConversation = false
     /// The app's one capability reader (owned by `MantaAppRoot`).
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
 
@@ -184,7 +130,7 @@ struct ChatScreen: View {
             },
             seed: seed ?? "",
             draft: currentSessionId == nil ? draft : nil,
-            focusComposer: currentSessionId == nil && focusComposer
+            isProjectConversation: isProjectConversation
         )
         .id(sid)
         .onAppear {
@@ -355,16 +301,10 @@ private struct ChatScreenContent: View {
     @State private var showOverflow = false
     /// Conversation search (WS06 M-06-1).
     @State private var showSearch = false
-    /// A message the Artifacts card asked to jump to, opened once its sheet is gone
-    /// (WS07 M-07-1 → the C2 `.message` route → F10).
-    @State private var pendingArtifactJump: String?
     /// The Reconnect button of a pinned send-error line.
     @State private var reconnectTarget: ChatCardReconnectTarget?
     /// "Replace your draft with the pending message?" (Edit last over a non-empty draft).
     @State private var confirmingEditLast = false
-    @State private var renameTarget: ChatRenameTarget?
-    /// A rename waiting for the overflow sheet to finish dismissing.
-    @State private var pendingRename: ChatRenameTarget?
     /// Context sheet — opened by tapping the context strip.
     @State private var showContextSheet = false
     /// Usage sheet — opened by tapping the composer's usage dot, or the weekly
@@ -373,13 +313,6 @@ private struct ChatScreenContent: View {
     /// One-per-session gate for the weekly ≥ 90% warning banner. Resets when
     /// the session changes (ChatScreenContent is rebuilt on a clear via `.id`).
     @State private var weeklyBannerShown = false
-    @State private var branch: String?
-    /// The session's working directory relative to the project root, shown
-    /// alongside the branch capsule (BET-747).
-    @State private var branchRelPath: String?
-    /// When the branch was last fetched, so a 5s tick only refetches once the
-    /// interval has elapsed (see `BranchFreshnessPolicy`).
-    @State private var lastBranchFetch: Date?
     @State private var sessionWindow: (name: String, index: Int, cwd: String, worktree: String?, clearRoute: SessionClearRoute)?
     /// A dirty worktree the box asked about while deleting this session (the answer is sent back to `sessions:close`).
     @State private var deletePrompt: SessionWorktreePrompt?
@@ -394,8 +327,12 @@ private struct ChatScreenContent: View {
     /// A push to perform once the sheet that requested it has dismissed (see
     /// `PendingPush`); flushed from both sheets' `onDismiss:`.
     @State private var pendingPush: PendingPush?
-    /// Live scheduled-task count for the overflow sheet's badge (BET-627).
-    @State private var scheduleCount = 0
+    /// Live counts for the overflow sheet (BET-627); nil when the box couldn't be asked.
+    @State private var scheduleCount: Int? = 0
+    @State private var webhookCount: Int? = 0
+    /// Manta's or a project's own conversation: its menu is the short one.
+    @State private var ownConversation = false
+    private let isProjectConversation: Bool
     /// Drives MessagingUI's `TiledView` scroll layer: stays on the newest
     /// message as content streams and the composer/keyboard resize, and stops
     /// following the moment the user scrolls away. This replaces the whole
@@ -441,7 +378,6 @@ private struct ChatScreenContent: View {
     /// internal `@FocusState`) so a quote action can focus the composer after
     /// prepending (BET-1353).
     @FocusState private var composerFocused: Bool
-    private let focusComposer: Bool
 
     /// How far the under-composer scrim reaches past the safe area, so content
     /// scrolling into the home-indicator strip stays dimmed too.
@@ -456,8 +392,8 @@ private struct ChatScreenContent: View {
     /// pushed subagent screen, when the path is shallower than this.
     @State private var appearDepth = 0
 
-    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil, focusComposer: Bool = false) {
-        self.focusComposer = focusComposer
+    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil, isProjectConversation: Bool = false) {
+        self.isProjectConversation = isProjectConversation
         self.title = title
         self.projectName = projectName
         self.eventStore = eventStore
@@ -545,7 +481,7 @@ private struct ChatScreenContent: View {
                 // Three independent fetches, all started together: the
                 // transcript, the model list (previously not fetched until the
                 // picker was opened, so the first open always stalled) and the
-                // window/branch lookup.
+                // window lookup.
                 store.start()
                 wireHandoff()
                 handoffStore.start()
@@ -563,7 +499,7 @@ private struct ChatScreenContent: View {
                 UsageAlertsStore.shared.activeSessionId = store.sessionId
                 Task { try? await api.reportFocus(sessionId: store.sessionId, visible: true) }
                 clearDeliveredNotifications(for: store.sessionId)
-                Task { await resolveWindowAndBranch() }
+                Task { await resolveWindow() }
                 wireChatCards()
                 consumeMessageRoute()
                 // A new-session draft whose attachments couldn't all be carried
@@ -575,12 +511,6 @@ private struct ChatScreenContent: View {
             .onChange(of: handoffStore.previous, initial: true) { _, previous in
                 VoiceOutbox.shared.adopt(previous, into: store.sessionId)
                 store.adoptHeld(previous)
-            }
-            .task {
-                guard focusComposer else { return }
-                // A field focused while the screen is still sliding in doesn't take.
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                composerFocused = true
             }
             // Any successful insert/attach into the composer focuses it.
             .onChange(of: composer.focusRequest) { _, _ in
@@ -664,25 +594,7 @@ private struct ChatScreenContent: View {
                 }
                 store.updateJobStatuses(byChild: byChild, byID: byID)
             }
-            // 15 s branch poll so a terminal-side checkout reflects within a tick (BET-747 gap #13). It runs only
-            // while the app is active and the screen is in front: `.task` is cancelled when the screen disappears
-            // and the id restarts it (with an immediate tick) when the app becomes active again.
-            .task(id: scenePhase == .active) {
-                guard MantaPollPolicy.shouldRun(sceneActive: scenePhase == .active) else { return }
-                await pollBranch()
-            }
             .task(id: store.cache?.staleAt) { await flipAtStaleAt() }
-            // A submit starts a turn optimistically (`send()` sets running), so
-            // refreshing the branch on the running edge covers "refresh on
-            // submit" — the new message is written in `cwd`'s current branch
-            // (which a terminal-side checkout just changed). Only the turn START
-            // (running true) warrants it; the settle edge does not. The
-            // submit-override decision is `BranchFreshnessPolicy.shouldRefresh`.
-            .onChange(of: store.running) { _, running in
-                if running, BranchFreshnessPolicy.shouldRefresh(didSubmit: true, now: Date(), lastFetch: nil) {
-                    Task { await refreshBranch() }
-                }
-            }
             // BET-1214: a blocking card (permission / plan / question) can now be
             // scrolled away — it is a transcript-tail row, not a pinned overlay.
             // When a card ARRIVES while the user is following it is already in
@@ -978,12 +890,6 @@ private struct ChatScreenContent: View {
         .sheet(isPresented: $showSearch) {
             SearchScreen(primarySessionId: store.sessionId)
         }
-        // Rename this session (WS04 M-04-4).
-        .sheet(item: $renameTarget) { target in
-            SessionRenameSheet(title: "Rename session", initialName: target.initialName) { newName in
-                await sessionStore.renameSession(project: target.project, index: target.index, newName: newName)
-            }
-        }
     }
 
     // MARK: - Overflow sheet (§8)
@@ -994,7 +900,7 @@ private struct ChatScreenContent: View {
             projectName: projectName,
             onSchedules: { overflowDestination = .schedules },
             onSecrets: { overflowDestination = .secrets },
-            onArtifacts: { overflowDestination = .artifacts },
+            onWebhooks: { overflowDestination = .webhooks },
             onCompact: { store.compact() },
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
@@ -1003,6 +909,8 @@ private struct ChatScreenContent: View {
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
             scheduleCount: scheduleCount,
+            webhookCount: webhookCount,
+            ownConversation: ownConversation,
             handoff: handoffStore,
             onOpenPrevious: { entry in
                 pendingPush = .previous(PreviousSessionRoute(
@@ -1011,13 +919,11 @@ private struct ChatScreenContent: View {
                 ))
             },
             // A background job's own session is read-only: Compact / Clear / Fork /
-            // Delete / Trust / Rename are hidden (WS02 M-02-2).
-            isReadOnlyJob: store.isBackgroundJobReadOnly,
-            onRename: { beginRename() },
-            onWebhooks: { overflowDestination = .webhooks }
+            // Delete / Trust are hidden (WS02 M-02-2).
+            isReadOnlyJob: store.isBackgroundJobReadOnly
         )
         .task {
-            await refreshScheduleCount()
+            await refreshMenuCounts()
             await jobsStore.refresh()
         }
         // Re-read the handoff links when the sheet opens, so "Previous sessions" is
@@ -1058,7 +964,7 @@ private struct ChatScreenContent: View {
             Task { try? await api.reportFocus(sessionId: new, visible: true) }
             clearDeliveredNotifications(for: new)
         }
-        Task { await resolveWindowAndBranch() }
+        Task { await resolveWindow() }
     }
 
     /// A branch this device started: copy the model choice, then open it. (Only
@@ -1124,19 +1030,6 @@ private struct ChatScreenContent: View {
                 sessionId: store.sessionId,
                 onClose: { overflowDestination = nil }
             )
-        case .artifacts:
-            ArtifactsCard(
-                sessionId: store.sessionId,
-                onClose: { overflowDestination = nil },
-                projectName: projectName,
-                cwd: sessionWindow?.cwd,
-                composer: composer,
-                // The jump runs once the sheet is gone (`flushPendingPush`).
-                onJumpToMessage: { messageID in
-                    pendingArtifactJump = messageID
-                    overflowDestination = nil
-                }
-            )
         case .webhooks:
             WebhooksCard(
                 sessionId: store.sessionId,
@@ -1157,26 +1050,16 @@ private struct ChatScreenContent: View {
     /// Run the push a just-dismissed sheet asked for. A sheet closed any other
     /// way (swipe, Done) leaves nothing pending, so this is a no-op then.
     private func flushPendingPush() {
-        // A jump the Artifacts card asked for: through the C2 route, which this
-        // screen itself consumes (F10).
-        if let messageID = pendingArtifactJump {
-            pendingArtifactJump = nil
-            navigator.open(.message(sessionID: store.sessionId, messageID: messageID))
-        }
-        if let rename = pendingRename {
-            pendingRename = nil
-            renameTarget = rename
-        }
         guard let push = pendingPush else { return }
         pendingPush = nil
         push.perform(on: $path)
     }
 
-    /// (Re)load the scheduled-task count backing the sheet's live badge.
-    private func refreshScheduleCount() async {
-        if let jobs = try? await api.listSchedules(sessionId: store.sessionId) {
-            scheduleCount = jobs.count
-        }
+    /// (Re)load the counts behind the sheet's scheduled-tasks badge and, in Manta's or a project's own
+    /// conversation, which of those two rows there are.
+    private func refreshMenuCounts() async {
+        scheduleCount = try? await api.listSchedules(sessionId: store.sessionId).count
+        webhookCount = try? await api.listWebhooks(sessionId: store.sessionId).count
     }
 
     /// Seed plan mode from opencode's own session agent (the desktop's
@@ -1195,11 +1078,9 @@ private struct ChatScreenContent: View {
     }
 
     /// The chat screen knows its project by NAME only, but every session action
-    /// (clear/fork/delete) and the branch lookup need the tmux window index and
-    /// its working directory. Resolve both once when the screen appears. After
-    /// `sessionWindow` is known, the branch stays current through `refreshBranch()`
-    /// (the 5s poll `pollBranch` + a refresh on submit).
-    private func resolveWindowAndBranch() async {
+    /// (clear/fork/delete) needs the tmux window index and its working directory.
+    /// Resolve both once when the screen appears.
+    private func resolveWindow() async {
         guard let projects = try? await api.projects(),
               let project = projects.first(where: { $0.tmuxSession == projectName }),
               let window = project.windows.first(where: { $0.opencodeSessionId == store.sessionId })
@@ -1208,49 +1089,9 @@ private struct ChatScreenContent: View {
         await MainActor.run {
             sessionWindow = (project.tmuxSession, window.index, cwd, window.worktreePath,
                              SessionClearRoute.of(project: project.tmuxSession, window: window))
-            branchRelPath = Self.relativeWorkingPath(cwd: cwd, root: project.defaultCwd)
+            ownConversation = ChatMenu.isOwnConversation(sessionId: store.sessionId, project: project, window: window,
+                                                         openedAsProjectConversation: isProjectConversation)
         }
-        await refreshBranch()
-    }
-
-    /// Re-fetch the git branch for the session's working directory. The desktop
-    /// polls every 5s AND refreshes on submit so a terminal-side `git checkout`
-    /// reflects within one tick; the chat does the same (BET-747 gap #13).
-    private func refreshBranch() async {
-        guard let cwd = sessionWindow?.cwd, !cwd.isEmpty else { return }
-        if let resolved = try? await api.vcsBranch(directory: cwd) {
-            await MainActor.run {
-                branch = resolved
-                lastBranchFetch = Date()
-            }
-        }
-    }
-
-    /// The branch poll. Ticks at once (a no-op while the last fetch is fresh), then every
-    /// `BranchFreshnessPolicy.pollInterval`. Cancelled when the screen disappears or the app leaves the
-    /// foreground (the `.task` lifecycle hook owns it).
-    private func pollBranch() async {
-        while !Task.isCancelled {
-            if BranchFreshnessPolicy.shouldRefresh(didSubmit: false, now: Date(), lastFetch: lastBranchFetch) {
-                await refreshBranch()
-            }
-            try? await Task.sleep(nanoseconds: UInt64(BranchFreshnessPolicy.pollInterval * 1_000_000_000))
-        }
-    }
-
-    /// The session's working directory relative to the project root, so the
-    /// branch capsule shows *where* the branch lives (`project/⎇ branch`), not
-    /// just the branch name. Falls back to the pane's own last path component
-    /// when the cwd isn't under the project root.
-    private static func relativeWorkingPath(cwd: String, root: String) -> String {
-        let trimmedRoot = root.hasSuffix("/") ? String(root.dropLast()) : root
-        if trimmedRoot.isEmpty || cwd == trimmedRoot { return "" }
-        if let range = cwd.range(of: trimmedRoot), range.lowerBound == cwd.startIndex {
-            var rel = String(cwd[range.upperBound...])
-            rel = rel.hasPrefix("/") ? String(rel.dropFirst()) : rel
-            return rel
-        }
-        return (cwd as NSString).lastPathComponent
     }
 
     /// Clear = a fresh opencode session in the SAME window. Stay on the screen
@@ -1483,11 +1324,9 @@ private struct ChatScreenContent: View {
     }
 
     /// The header block mounted via `.safeAreaBar(edge: .top)` below the system
-    /// navigation bar: a branch row (when a branch exists) stacked over a
-    /// full-width context row. Its own background is fully opaque `tokens.canvas`
+    /// navigation bar: a full-width context row. Its own background is fully opaque `tokens.canvas`
     /// so the bar's default material is not visible — that removes the seam
-    /// between the solid nav bar and the block. The branch row drops out
-    /// entirely when there is no branch (`GitSessionHeaderRow` renders nothing then).
+    /// between the solid nav bar and the block.
     @ViewBuilder
     private var sessionHeaderBlock: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp1) {
@@ -1500,18 +1339,6 @@ private struct ChatScreenContent: View {
                     ))
                 }
             }
-            // The branch chip, the checks chip and the "Connect GitHub" offer (WS05
-            // M-05-1). Plain label when GitHub isn't in play; nothing without a branch.
-            GitSessionHeaderRow(
-                branch: branch,
-                relPath: branchRelPath,
-                cwd: sessionWindow?.cwd,
-                sessionId: store.sessionId,
-                shipModel: modelStore.override,
-                readOnly: store.isBackgroundJobReadOnly,
-                tokens: tokens,
-                composer: composer
-            )
             contextStrip
         }
         .padding(.horizontal, Metrics.spacing.sp3)
@@ -1945,17 +1772,6 @@ private struct ChatScreenContent: View {
         scrollPosition.autoScrollsToBottomOnAppend = true
         scrollPosition.scrollsToBottomOnReplace = true
         scrollPosition.scrollTo(edge: .bottom, animated: true)
-    }
-
-    /// Open the rename sheet for this session's window. The overflow sheet is still
-    /// dismissing when this runs, so the sheet is presented from its `onDismiss`.
-    private func beginRename() {
-        guard let location = sessionStore.window(forSessionID: store.sessionId) else {
-            store.actionHint = "Can't rename — session's window not found."
-            return
-        }
-        pendingRename = ChatRenameTarget(project: location.project, index: location.window.index, initialName: location.window.name)
-        showOverflow = false
     }
 
     /// The callbacks + context the blocking cards need now that they render in

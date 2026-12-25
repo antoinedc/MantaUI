@@ -62,8 +62,7 @@ enum StepStatusFromTool {
 }
 
 /// Whether a step row renders expanded, given its state and the user's manual
-/// override. Pure so it is unit-testable with no view dependencies (mirrors the
-/// `BranchFreshnessPolicy` shape in ChatScreen.swift).
+/// override. Pure so it is unit-testable with no view dependencies.
 enum StepDisclosure {
     /// User intent always wins: a row someone opened must never close under
     /// them, and a row they closed must stay closed. Only when the user has
