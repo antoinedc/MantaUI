@@ -27,6 +27,7 @@ import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
+import { neverLimits } from "./autonomy.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
@@ -938,6 +939,7 @@ const byQueued = (a, b) => a.queuedAt - b.queuedAt || (a.id < b.id ? -1 : a.id >
  * @param {() => Promise<object>} [deps.config]
  * @param {(a: {instruction: string, signal?: AbortSignal}) => Promise<string>} [deps.generateText]
  * @param {object} [deps.schedule] listJobs, createJob, deleteJob (the follow-up store, §8)
+ * @param {() => Promise<object>} [deps.autonomyPolicy] the user's current settings, with `deps.projectActions.listed`: what is on "Never" (autonomy.mjs `neverLimits`)
  * @param {object} [deps.agents]   { routineAgent(slug, directory?) → { key, seat } | null } — Agents Phase 2: a routine can run as an agent;
  *                                 agent screens §5.4: refresh(slug, {runId, runSessionId}) → {jobId} (throws a sentence), changesForJob(jobId), outcomeLinesForJob(jobId)
  * @param {(id: string) => Promise<object | null>} [deps.getJob]  a delegate job record by id (null: gone; throws when the store can't be read)
@@ -1963,7 +1965,7 @@ export function createRoutinesEngine(deps) {
   }
 
   /** The run's headless session: created with its pre-minted id; an unknown outcome (timeout, 5xx) asks whether it landed. Throws when it did not. */
-  async function createRunSession(run, routine, { cwd = routine.directory, model, agentKey, access = routine.access } = {}) {
+  async function createRunSession(run, routine, { cwd = routine.directory, model, agentKey, access = routine.access, never = [] } = {}) {
     try {
       await oc.createSession({
         id: run.sessionID,
@@ -1971,7 +1973,7 @@ export function createRoutinesEngine(deps) {
         title: `Routine · ${routine.name} · ${fmtTitleStamp(run.startedAt)}`,
         ...(model ? { model } : {}),
         ...(agentKey ? { agent: agentKey } : {}),
-        permission: buildRoutineRuleset(access),
+        permission: [...buildRoutineRuleset(access), ...never],
         metadata: withInternalMarker({ manta: { routineId: routine.id, runId: run.id } }),
       });
     } catch (e) {
@@ -2063,13 +2065,15 @@ export function createRoutinesEngine(deps) {
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
       const { agentKey, seat, instructionsBytes, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
-      const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
+      // an action on "Never" is refused in a run, whether or not it names an agent
+      const limits = deps.autonomyPolicy ? await neverLimits(deps, routine.directory) : { rules: [], line: "" };
+      const openingText = [buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable }), limits.line].filter(Boolean).join("\n\n");
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
       if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
         if (worktree) await removeWorktreeIfClean(worktree);
         return;
       }
-      await createRunSession(run, routine, { cwd, model, agentKey });
+      await createRunSession(run, routine, { cwd, model, agentKey, never: limits.rules });
       sessionCreated = true;
       try {
         await oc.sendPrompt({ sessionId: run.sessionID, text: openingText, ...(model ? { model } : {}), ...(agentKey ? { agent: agentKey } : {}) });
