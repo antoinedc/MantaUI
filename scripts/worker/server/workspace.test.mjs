@@ -547,7 +547,7 @@ test("prepare installs as the workspace's user inside its walls, keeps the image
   assert.deepEqual(w.downloads, [["d1", "a".repeat(64)]]);
   assert.equal(w.users.size, 0);
   assert.deepEqual(readdirSync(join(w.paths.state, "homes")), []);
-  assert.deepEqual((await w.call("list")).images, [{ name: "web", setup: answer.setup }]);
+  assert.deepEqual((await w.call("list")).images, [{ name: "web", setup: answer.setup, failed: false }]);
   // again: only its record, nothing fetched
   assert.equal((await w.call("prepare p --image web", SPEC("pnpm install"))).setup, answer.setup);
   assert.equal(w.downloads.length, 1);
@@ -565,6 +565,7 @@ test("a failed install is noted and the project prepared without it; any other f
   assert.deepEqual((await w.call("list")).images, []);
   w.status = 3;
   assert.deepEqual(await w.call("prepare p --image web", SPEC("npm ci")), { image: "web", setup: "true", failed: true });
+  assert.deepEqual((await w.call("list")).images, [{ name: "web", setup: "true", failed: true }]);
 });
 
 test("a project's description with anything but a plain branch is refused before anything runs", async (t) => {

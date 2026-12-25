@@ -137,6 +137,8 @@ Any row false: stop, and send me the job id.
 
 ## 6. The ten tasks
 
+**First the packages.** They did not install on 25 Dec. Do the five steps "On the pilot, after merge" of `2026-12-25-fix-design-own-servers-install.md` before the first of the ten.
+
 Write the list before the first one: five small real tasks per project, with no outside effect. Each runs twice from the same `base` commit, with the same agent, model and effort.
 - Server: title `os486 <task>`, brief ends "Server copy. Publish nothing."
 - Box: title `<task>, box copy`, brief ends "Box copy. Publish nothing."

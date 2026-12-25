@@ -6,6 +6,7 @@
 import { dirname, join } from "node:path";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gitRun } from "../../server/gitExec.mjs";
+import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { createOwnServerProvider } from "../machines/ownServer.mjs";
 import { createPlugin as createSet } from "./plugin.mjs";
 
@@ -13,20 +14,28 @@ export const LOST_SILENT_MS = 10 * 60_000;
 const CHECK_MS = 15_000;
 const LIVE = ["online", "idle"];
 export const LOST_NOTE = "Its server was silent for 10 minutes. The task may still run there until the server hears from this box: what it does outside could happen twice.";
-/** The install that belongs to a lock file, in this order. */
+const installFailedText = (install) => `Note from Manta: this project's packages did not install when its copy for this server was prepared, so they may be missing. If your work needs them, run \`${install}\` first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.`;
+const INSTALL_FAILED_NOTE = "The project's packages did not install on the server, so checks that need them may not have run.";
+// (npm 12 runs no install script without the flag)
+const BUN = 'command -v bun >/dev/null || npm install -g --no-audit --no-fund --allow-scripts=bun --prefix "$HOME/.local" bun; bun install --frozen-lockfile';
+/** The install that belongs to a lock file; this order decides when the history does not. */
 const INSTALLS = [
   ["pnpm-lock.yaml", "pnpm install --frozen-lockfile"],
   ["yarn.lock", "yarn install --frozen-lockfile"],
-  ["bun.lock", "bun install --frozen-lockfile"],
-  ["bun.lockb", "bun install --frozen-lockfile"],
+  ["bun.lock", BUN],
+  ["bun.lockb", BUN],
   ["package-lock.json", "npm ci"],
   ["npm-shrinkwrap.json", "npm ci"],
 ];
 const jobOf = (key) => key.slice(0, key.lastIndexOf(":"));
 
 export async function installOf(repoDir, git = gitRun) {
-  const listed = (await git(["-C", repoDir, "ls-tree", "--name-only", "HEAD", "--", ...INSTALLS.map(([f]) => f)], { timeoutMs: 60_000 })).stdout.split("\n");
-  return INSTALLS.find(([file]) => listed.includes(file))?.[1] ?? "true";
+  const run = async (...args) => (await git(["-C", repoDir, ...args], { timeoutMs: 60_000 })).stdout.split("\n").filter(Boolean);
+  const listed = await run("ls-tree", "--name-only", "HEAD", "--", ...INSTALLS.map(([f]) => f));
+  // several: the one the project last committed is the one it uses
+  const last = listed.length > 1 ? await run("log", "-1", "--no-merges", "--relative", "--format=", "--name-only", "HEAD", "--", ...listed) : [];
+  const used = last.length === 1 ? last : listed;
+  return INSTALLS.find(([file]) => used.includes(file))?.[1] ?? "true";
 }
 
 /** Is this box's own address answering? Any answer counts. */
@@ -161,16 +170,29 @@ export function createPlugin(args) {
       const { projectId, workdir } = row.params;
       await recipe(set, projectId, workdir.localPath);
       // the task runs the very setup its server's copy was prepared with: nothing is installed twice, and a failed install isn't retried as fatal
-      const setup = await set.provider.prepared(set.plugin.image(projectId));
-      store.tx(() => store.putRun({ ...store.getRun(key), params: { ...row.params, workdir: { ...workdir, setup: setup ?? "true" } } }));
+      const { setup, failed } = await set.provider.prepared(set.plugin.image(projectId));
+      // (asked before the run gets a workspace: a kept one is a follow-up's, whose agent may have installed them)
+      const missing = failed && !set.plugin.holds(jobOf(key));
+      store.tx(() => {
+        const current = store.getRun(key);
+        const params = { ...current.params, workdir: { ...workdir, setup: setup ?? "true" } };
+        if (missing && !current.installFailed) {
+          const text = `${params.session.prompt.text}\n\n${installFailedText(set.settings.projects[projectId].setup)}`;
+          params.session = { ...params.session, prompt: { ...params.session.prompt, text } };
+        }
+        store.putRun({ ...current, params, ...(missing ? { installFailed: true } : {}) });
+      });
       return set.plugin.submitted(key, login);
     },
     async result(row) {
       const set = ownOf(row.key);
       if (!set) return main.result(row);
       // nothing to pause on a server that is silent: the sweep stops the workspace, its files kept, once it is heard again
-      if (row.endCode === "machine-lost" && set.plugin.records()[row.key]) return { note: LOST_NOTE };
-      return set.plugin.result(row);
+      const out = row.endCode === "machine-lost" && set.plugin.records()[row.key] ? { note: LOST_NOTE } : await set.plugin.result(row);
+      if (!store.getRun(row.key)?.installFailed) return out;
+      // any note replaces the box's own warning about unsaved files, so none is started here when there are some
+      if (!out.note && workLeftOn(row.git)) return out;
+      return { ...out, note: [out.note, INSTALL_FAILED_NOTE].filter(Boolean).join(" ") };
     },
     remove: (key) => pluginFor(key).remove(key),
     limits: (key, next) => pluginFor(key).limits(key, next),
