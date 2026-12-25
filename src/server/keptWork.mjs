@@ -136,7 +136,7 @@ export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
   async function apply(worktree, kept) {
     await git(["-C", worktree, "read-tree", "--reset", "-u", `${kept.sha}^{tree}`], { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS });
     // the index as it was; not `read-tree`, which shows the files a sparse checkout leaves out as deleted
-    await git(["-C", worktree, "read-tree", `${kept.sha}^2^{tree}`]);
+    await git(["-C", worktree, "reset", "-q", `${kept.sha}^2`, "--", "."]);
   }
 
   async function drop(repoDir, kept) {
