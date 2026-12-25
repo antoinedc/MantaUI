@@ -10,6 +10,7 @@
 // starts, and an action is skipped when a run made after the answer already exists.
 import { randomUUID } from "node:crypto";
 import { rootJobOf } from "../../delegate.mjs";
+import { offBox } from "../../../shared/jobPlace.mjs";
 import { resumePrompt } from "../handedActions.mjs";
 import { RETRY_DELAYS_MS } from "../../tracker/engine.mjs";
 import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS, SQL as LEDGER } from "./ledger.mjs";
@@ -35,6 +36,9 @@ export const SQL = Object.freeze({
   since: "SELECT 1 AS x FROM item_run WHERE item_id=? AND created_at>=? LIMIT 1",
   item: "SELECT id, number, title, held, state_category FROM item WHERE id=?",
   dispatch: "SELECT d.*, w.kind AS wait_kind FROM dispatch d LEFT JOIN tracker_wait w ON w.dispatch_id=d.id WHERE d.item_id=? AND d.handler<>'manta' AND d.state IN ('waiting','claimed','launched') LIMIT 1",
+  // a retry the tracker still has to make of the step `jobId` ran
+  sameStep: `SELECT 1 AS x FROM dispatch d JOIN label l ON l.id=d.label_id JOIN item_event e ON e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.label')=l.name AND json_extract(e.data,'$.round')=d.round
+    WHERE d.item_id=? AND json_extract(e.data,'$.jobId')=? AND d.handler<>'manta' AND d.state IN ('waiting','claimed','launched') LIMIT 1`,
   launchedBy: "SELECT 1 AS x FROM dispatch WHERE job_id=? AND handler<>'manta'",
   workOfRun: "SELECT item_id FROM item_run WHERE job_id=?",
   openOfItem: `SELECT * FROM recovery WHERE ${ACTIVE} AND item_id=?`,
@@ -43,7 +47,7 @@ export const SQL = Object.freeze({
   // the runs of a task that could have sent something a fresh start wouldn't know of: a later success ends the memory
   taskRuns: `SELECT r.* FROM item_run r WHERE r.item_id=? AND r.status IN ('failed','stopped','lost') AND r.routine_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM item_run d WHERE d.item_id=r.item_id AND d.status='done' AND d.created_at>=COALESCE(r.ended_at, r.created_at)) ORDER BY r.created_at, r.rowid`,
-  reopen: "UPDATE recovery SET state='recovering', settled_as=NULL, claimed_by=NULL, step=NULL, step_at=NULL WHERE id=? AND settled_as='queued'",
+  reopen: "UPDATE recovery SET state='recovering', settled_as=NULL, claimed_by=NULL, step=NULL, step_at=NULL WHERE id=? AND settled_as IN ('queued','superseded','history')",
   claim: "UPDATE recovery SET claimed_by=? WHERE id=? AND state IN ('recovering','retrying') AND (claimed_by IS NULL OR claimed_by=?)",
   set: "UPDATE recovery SET state=?, step=?, step_at=? WHERE id=?",
   step: "UPDATE recovery SET step=?, step_at=? WHERE id=?",
@@ -160,7 +164,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
    */
   async function mayRepeat(a) {
     const itemId = get(SQL.workOfRun, a.jobId)?.item_id;
-    const row = itemId ? get(SQL.rowsOfItem, itemId) : get(SQL.openOfJob, a.jobId, a.jobId);
+    switchOn(); // first: a row marked here must not be closed as history by the first pass
+    let row = itemId ? get(SQL.rowsOfItem, itemId) : get(SQL.openOfJob, a.jobId, a.jobId);
+    if (!row && itemId) { await ledger.jobEnded({ id: a.jobId }); row = get(SQL.rowsOfItem, itemId); }
     if (!row) return gate.mayRepeat(a);
     const told = (verdict) => { if (verdict !== "yes" && verdict !== "checking") run(SQL.reopen, row.id); return verdict; }; // never stopped with nobody told
     const sent = row.routine_id ? [] : foundOf(row).flatMap((r) => r.findings).filter((f) => f.effect !== "none");
@@ -279,7 +285,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       couldNotCheck(row);
       return true;
     }
-    const may = await allowed(row, job, there ? "resume" : "retry");
+    const may = await allowed(row, job, there && !offBox(job) ? "resume" : "retry"); // a run on a machine: its whole record
     if (may === "done") settle(row, "already-done");
     return may === "yes" || may === "ask";
   }
@@ -439,7 +445,12 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     if (row.routine_id) { await actions.runRoutine(row.routine_id); return "started"; }
     const job = jobOf(row, jobs);
     const tracked = row.item_id && get(SQL.launchedBy, row.latest_job_id);
-    if (await canResume(row, job)) { await actions.resume(job, { prompt: note ? `${prompt ?? resumePrompt(job)}\n\n${note}` : prompt, model }); return "started"; }
+    if (await canResume(row, job)) {
+      // going on from a machine can be a new session that remembers little: behind the guard like a fresh start
+      if (offBox(job) && !told) { const may = await freshStart(row); if (may !== "yes") return may; }
+      await actions.resume(job, { prompt: note ? `${prompt ?? resumePrompt(job)}\n\n${note}` : prompt, model });
+      return "started";
+    }
     if (model || prompt) throw new Error("its session is gone");
     const may = told ? "yes" : await freshStart(row);
     if (may !== "yes") return may;
@@ -559,7 +570,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       couldNotCheck(row);
       return void (await ask(get(SQL.row, row.id), jobs));
     }
-    const how = there ? "resume" : "retry";
+    const how = there && !offBox(job) ? "resume" : "retry";
     setStep(row, "check");
     const may = await allowed({ ...row, step: "check" }, job, how);
     if (may === "checking") return false;
@@ -631,8 +642,8 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const firstPass = !passed.has(row.id);
     passed.add(row.id);
 
-    // already marked (the tracker's retry found it): asked before any claim. Not while the tracker still has a launch of it to make
-    if (inDoubt(row) && !(row.item_id && get(SQL.dispatch, row.item_id))) return ask(row, jobs);
+    // already marked (the tracker's retry found it): asked before any claim. Not while the tracker still has a launch of its step to make
+    if (inDoubt(row) && !(row.item_id && get(SQL.sameStep, row.item_id, row.latest_job_id))) return ask(row, jobs);
 
     // the run the box lost track of says nothing: it can't be tried from, and it must not stay recovering
     if (newest?.status === "lost") return ask(row, jobs, { cause: "unknown" });

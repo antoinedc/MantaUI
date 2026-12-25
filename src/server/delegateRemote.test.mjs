@@ -16,8 +16,10 @@ import {
   saveJobs,
   settleV2Job,
   startJob as startJobEngine,
+  startQueued,
   startSweeper,
 } from "./delegate.mjs";
+import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
@@ -2081,3 +2083,50 @@ test("more time for a task on a machine is asked of the machines before it is re
   assert.deepEqual(asked, [[job.place.key, job.ceilingMs + 30 * 60_000, job.ceilingMs]]);
   assert.equal(w.job(job.id).ceilingMs, job.ceilingMs + 30 * 60_000);
 });
+
+// ---- failure recovery: owner review of the guard (#565, section 4) -----------------------------------------------------------------------
+for (const queued of [false, true]) {
+  test(`a box run recovery continues stays on the box with a machine free${queued ? ", also after waiting for a slot" : ""}`, async () => {
+    const w = world();
+    const first = await ranOnTheBox(w);
+    cleanWorktree(w, first);
+    w.remote.fresh = true;
+    const busy = queued ? Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `busy${i}`, status: "running", childSessionID: `ses_busy${i}`, parentSessionID: PARENT, createdAt: T0 })) : [];
+    w.jobs.push(...busy);
+    const res = await w.engine.continueJob(first.id, { prompt: "carry on", sessionID: PARENT, requestedBy: "manta", queueIfFull: true, stayOnBox: true });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.queued === true, queued);
+    if (queued) {
+      for (const job of busy) w.jobs.splice(w.jobs.findIndex((j) => j.id === job.id), 1);
+      await startQueued(w.deps);
+    }
+    const round = w.job(res.job.id);
+    assert.deepEqual([round.status, round.place, round.childSessionID], ["running", undefined, first.childSessionID]);
+    assert.equal(w.remote.named("nextRound").length, 0);
+  });
+}
+
+for (const sent of [true, false]) {
+  test(`a lost machine whose run ${sent ? "had finished a send is not resumed silently" : "had sent nothing is resumed"}, with recovery off`, async () => {
+    const w = world();
+    w.deps.redactText = async (text) => text;
+    resumesThroughTheBox(w);
+    const gate = createRepeatGate({
+      loadJobs: async () => w.jobs, readHistory: async (sid) => w.timelines.get(sid) ?? [], folderExists: () => false, log: { log: () => {}, warn: () => {} },
+      check: async () => ({ effect: "all", kind: "send", done: null, total: null, evidence: ["sent 10 of 10 digests"], files: [] }),
+    });
+    w.deps.mayRepeat = gate.mayRepeat;
+    w.deps.sentBy = gate.sentBy;
+    w.engine = w.newEngine();
+    const job = await start(w);
+    const finished = { type: "tool", id: "call_0", name: "shell", time: { ran: T0 }, state: { status: "completed", input: { command: sent ? "python send.py" : "ls" }, output: sent ? "sent 10 of 10 digests" : "a.txt" } };
+    w.timelines.set(job.childSessionID, [{ type: "assistant", time: { created: T0 }, finish: "tool-calls", content: [finished] }]);
+    await report(w, job, { outcome: "failed", endCode: "machine-lost", resultText: "", git: null });
+    for (let i = 0; i < 5; i++) {
+      await new Promise((r) => setImmediate(r));
+      await w.engine.sweep();
+    }
+    assert.equal(w.remote.named("nextRound").length, sent ? 0 : 1);
+    assert.equal(texts(w).length, sent ? 1 : 0, "the failure is reported");
+  });
+}

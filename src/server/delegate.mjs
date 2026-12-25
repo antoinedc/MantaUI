@@ -5382,7 +5382,8 @@ async function settleCutRound(job, deps) {
           return false;
         }
         // nothing that may have gone out is repeated (work/recovery/repeatGate.mjs): "checking" is asked again by the sweep
-        const may = deps.mayRepeat ? await deps.mayRepeat({ jobId: live.id, how: "resume" }) : "yes";
+        // (a lost machine's session comes back as a new one that may remember little: its whole record is read, not only the cut-off steps)
+        const may = deps.mayRepeat ? await deps.mayRepeat({ jobId: live.id, how: offBox(live) ? "retry" : "resume" }) : "yes";
         if (may === "checking") return true;
         if (may !== "yes") {
           await patchJob(job.id, { completionDelivery: "pending" }, deps, deferred);
@@ -9053,7 +9054,7 @@ async function tellFresh(job, deps) {
  */
 async function roundToMachine(job, old, input, deps) {
   // (a task on no named model never goes to a machine, at its launch either)
-  if (!deps.remote || input?.boxResume === true || !job.launch.model) return null;
+  if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || !job.launch.model) return null;
   const tip = await branchForMachine(old, {
     git: async (args) => String((await deps.gitRun(args))?.stdout ?? ""),
     pathExists: (p) => pathExistsVia(deps, p),

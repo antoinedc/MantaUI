@@ -3866,7 +3866,7 @@ if (FAILURE_RECOVERY) {
     facts: createRecoveryFacts({ accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine }),
     actions: {
       resume: async (job, { prompt, model } = {}) =>
-        must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
+        must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, stayOnBox: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
       handOffAgain: (a) => handedActions.rerun({ jobId: a.jobId, item: a.itemId }),
       rerunTracked: ({ itemId, project }) => trackerEngine.rerun(userIn(project), { item: itemId, project }),
       runRoutine: (routineId) => routinesEngine.runNow(routineId),

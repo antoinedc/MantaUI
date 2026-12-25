@@ -1320,3 +1320,146 @@ test("restart: the box killed between any two passes never starts afresh or asks
     }
   }
 });
+
+// ---- owner review of the guard (docs/reviews/2026-12-25-owner-review-one-sure-fresh-start.md, section 4; its probes) -------------------
+const offBoxJob = { place: { on: "machine", key: "job_1:1" } };
+const TEN_OF_TEN = { ...finishedSend(), realGate: { ...finishedSend().realGate, answer: { ...finishedSend().realGate.answer, done: 10, total: 10 } } };
+
+test("a run on a machine that had finished its send, cut off later: the resume is told, or it asks", () => world(TEN_OF_TEN, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", job: offBoxJob });
+  await settleDown(r, 5);
+  const resumed = r.calls("resume");
+  if (resumed.length) return assert.match(resumed[0][2].prompt ?? "NO NOTE AT ALL", /sent 10 of 10 digests/);
+  const [wait, ...more] = await r.engine.waits();
+  assert.equal(more.length, 0);
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  assert.match(r.calls("resume")[0][2].prompt, /sent 10 of 10 digests/);
+}));
+
+test("a run on a machine that sent nothing is continued by itself", () => world({ realGate: { history: [], answer: null } }, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", job: offBoxJob });
+  await settleDown(r, 5);
+  assert.equal(r.calls("resume").length, 1);
+  assert.deepEqual(await questions(r), []);
+}));
+
+test("a run on a machine is continued only past the guard: an earlier run that sent asks first", () => world({ gateFor: { job_0: "ask", job_1: "yes" } }, async (r) => {
+  const item = r.item();
+  r.world.answers.set("job_0", DEPLOYED);
+  r.run("job_0", item, { at: T0 - 2 * HOUR });
+  r.run("job_1", item, { at: T0 - 16 * MIN, endReason: "time-limit", job: offBoxJob });
+  await settleDown(r, 5);
+  assert.equal(r.calls("resume").length, 0);
+  assert.equal((await questions(r)).length, 1);
+}));
+
+/** The tracker's retry of `item` waits, for the step "build" that `jobId` ran. */
+const waitingRetry = async (r, item, jobId = "job_1") => {
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l','orchard','build','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d1',?,'l',1,'dev','waiting','job_next','s','m','c',?)", item, T0 + 15 * MIN);
+  r.fx.handle.run("INSERT INTO item_label(item_id,label_id,round,added_at) VALUES (?,'l',1,1)", item);
+  r.fx.handle.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'work-ended','{}',?,?)", item, JSON.stringify({ label: "build", round: 1, jobId, status: "failed" }), T0);
+};
+/** What the dispatcher does with its retry: asks until the check is over, and ends the row when refused. */
+const trackerAsks = async (r, jobId = "job_1") => {
+  let verdict;
+  for (let i = 0; i < 4 && (verdict = await r.engine.mayRepeat({ jobId, how: "retry" })) === "checking"; i++) await new Promise((done) => setImmediate(done));
+  if (verdict !== "yes") r.fx.handle.run("UPDATE dispatch SET state='ended' WHERE id='d1'");
+  return verdict;
+};
+const toldOnce = async (r) => {
+  await settleDown(r, 10, 30 * MIN);
+  assert.equal((await questions(r)).length, 1, "nobody told");
+};
+
+test("an item held for a moment while the retry waits, then let go; the run had sent: the person is asked", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.at(T0 - HOUR); await r.pass(); r.at(T0);
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 1000, endReason: "time-limit" });
+  await waitingRetry(r, item);
+  await r.pass();
+  r.fx.handle.run("UPDATE item SET held='{\"reason\":\"scope\"}' WHERE id=?", item);
+  await r.pass(MIN);
+  assert.equal(r.row().settled_as, "superseded");
+  r.fx.handle.run("UPDATE item SET held=NULL WHERE id=?", item);
+  await r.pass(MIN);
+  assert.equal(await trackerAsks(r), "ask");
+  await toldOnce(r);
+}));
+
+for (const [name, firstPass] of [["closed as history", true], ["asked before the first pass", false]]) {
+  test(`failed over a day before the switch, retry still waiting, had sent, ${name}: the person is asked`, () => world({ mayRepeat: "ask" }, async (r) => {
+    r.world.answers.set("job_1", DEPLOYED);
+    r.at(T0 - 31 * HOUR); await r.ledger.sweep();
+    const item = r.item();
+    r.run("job_1", item, { at: T0 - 30 * HOUR, endReason: "time-limit" });
+    await waitingRetry(r, item);
+    r.at(T0 - 29 * HOUR); await r.ledger.sweep(); r.at(T0);
+    if (firstPass) await r.pass();
+    assert.equal(await trackerAsks(r), "ask");
+    await toldOnce(r);
+  }));
+}
+
+test("no record of the failure and an earlier run sent: the tracker's retry does not start, and the person is asked", () => world({ gateFor: { job_0: "ask", job_1: "yes" } }, async (r) => {
+  const item = r.item();
+  r.world.answers.set("job_0", DEPLOYED);
+  r.run("job_0", item, { at: T0 - 50 * HOUR });
+  r.run("job_1", item, { at: T0 - 49 * HOUR, endReason: "never-started" });
+  await waitingRetry(r, item);
+  assert.equal(await trackerAsks(r), "ask");
+  await toldOnce(r);
+}));
+
+/** job_0 had sent; the retry of job_1 is refused while another step of the item is pending. */
+async function refusedBesideAnotherStep(r, kind) {
+  r.world.answers.set("job_0", DEPLOYED);
+  r.at(T0 - 3 * HOUR); await r.pass(); r.at(T0);
+  const item = r.item();
+  r.run("job_0", item, { at: T0 - 2 * HOUR, endReason: "time-limit" });
+  r.run("job_1", item, { at: T0 - 1000, endReason: "never-started" });
+  await waitingRetry(r, item);
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l2','orchard','review','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d2',?,'l2',1,'rev',?,'job_other','s2','m2','c2',0)", item, kind ? "waiting" : "launched");
+  if (kind) r.fx.handle.run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES ('d2',?,'full',?,?)", kind, T0, T0);
+  await r.pass();
+}
+for (const [kind, name] of [["slots", "a full box"], ["limit", "a plan limit"], [null, "a running step"]]) {
+  test(`marked while another step waits behind ${name}: asked at once, not after that step`, () => world({ gateFor: { job_0: "ask", job_1: "yes" } }, async (r) => {
+    await refusedBesideAnotherStep(r, kind);
+    assert.equal(await trackerAsks(r), "ask");
+    await r.pass(MIN);
+    assert.equal((await questions(r)).length, 1, "nobody told");
+    startsNone(r);
+  }));
+}
+
+test("marked, box restarted, the retry of its own step still to be launched: not asked before the dispatcher has judged it", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.at(T0 - HOUR); await r.pass(); r.at(T0);
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 1000, endReason: "time-limit" });
+  await waitingRetry(r, item);
+  await r.pass();
+  assert.equal(await r.engine.mayRepeat({ jobId: "job_1", how: "retry" }), "ask"); // the dispatcher hasn't ended its row yet
+  r.restart();
+  r.world.verdicts.clear(); // as the real gate's are by a restart
+  await r.pass(MIN);
+  assert.deepEqual(await questions(r), []);
+}));
+
+test("a run on a machine whose verified counts show it all went out is settled, not run or asked", () => world(TEN_OF_TEN, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", job: { ...offBoxJob, prompt: "Send 10 digests" } });
+  await settleDown(r, 5);
+  assert.equal(r.row().settled_as, "already-done");
+  assert.equal(r.calls("resume").length, 0);
+  assert.deepEqual(await questions(r), []);
+}));
+
+test("a run on a machine that had sent is asked about at once: the lead isn't told to look into it first", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { ...offBoxJob, error: "provider error 500" } });
+  await settleDown(r, 3);
+  assert.equal(r.calls("tellLead").length, 0);
+  assert.equal((await questions(r)).length, 1);
+}));
