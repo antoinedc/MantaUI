@@ -67,11 +67,6 @@ extension MantaAPIClient {
         if !written.ok { throw MantaError.server("Your box didn’t take it") }
     }
 
-    func artifactDismiss(id: String) async throws {
-        let written = try await callRequired("artifacts:dismiss", args: [["id": id]], as: ArtifactWriteResult.self)
-        if !written.ok { throw MantaError.server("Your box didn’t take it") }
-    }
-
     /// The reply is read as it is: `ok: false` is a refusal the card has words for.
     func sendDecision(_ reply: DecisionReply) async throws -> [String: JSONValue]? {
         try await call(reply.channel, args: [reply.payload], as: [String: JSONValue].self)

@@ -657,7 +657,7 @@ struct QuestionAct: Codable, Equatable, Sendable {
 
 /// Tap after a spoken yes: whether a spoken answer waits for the question's own
 /// button. The answer then goes with `via: "voice"`, and `confirmed: true` only
-/// after that tap. No view answers by voice yet: the task question card comes with Home.
+/// after that tap. Home's decision cards answer by voice (TalkDock).
 enum SpokenAnswer {
     static func needsTap(_ answer: String, act: QuestionAct?, box: BoxCapabilities?) -> Bool {
         guard box?.has(.questionAct) == true, let act, act.confirm == false else { return true }

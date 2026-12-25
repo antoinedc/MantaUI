@@ -152,7 +152,7 @@ struct ProjectPageScreen: View {
     private func open(_ action: OtherAction) {
         switch action {
         case .projectChat: actions.openConversation(target)
-        case .session(let sessionId, _): actions.openSession(sessionId)
+        case .session(let sessionId): actions.openSession(sessionId)
         }
     }
 }

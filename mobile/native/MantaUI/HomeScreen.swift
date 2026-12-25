@@ -198,7 +198,7 @@ struct HomeScreen: View {
         switch action {
         case .projectChat(let slug):
             actions.openConversation(TalkTarget(slug: slug, projectName: projectName(slug)))
-        case .session(let sessionId, _):
+        case .session(let sessionId):
             actions.openSession(sessionId)
         }
     }

@@ -199,7 +199,7 @@ struct Decision: Equatable, Sendable, Identifiable {
 /// Where a row the card can't answer leads; nil: the phone has no screen for it.
 enum OtherAction: Equatable, Sendable {
     case projectChat(String?)
-    case session(String, fallbackSlug: String?)
+    case session(String)
 }
 
 struct OtherNeed: Equatable, Sendable, Identifiable {
@@ -353,11 +353,11 @@ enum NeedsCards {
         for q in needs.questions where q.state == "open" { decisions.append(questionDecision(q, now: now)) }
         for c in needs.chatQuestions {
             others.append(OtherNeed(key: "chat:\(c.sessionId):\(c.id)", project: nil, title: c.question, at: c.askedAt,
-                                    open: .session(c.sessionId, fallbackSlug: c.slug)))
+                                    open: .session(c.sessionId)))
         }
         for c in needs.chatPermissions {
             others.append(OtherNeed(key: "permission:\(c.id)", project: c.project, title: permissionTitle(c), at: c.askedAt,
-                                    open: .session(c.sessionId, fallbackSlug: nil)))
+                                    open: .session(c.sessionId)))
         }
         // The phone has no Team page, so a proposed change opens nothing here.
         for c in needs.changes {
