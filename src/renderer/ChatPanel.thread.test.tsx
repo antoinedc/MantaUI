@@ -346,13 +346,8 @@ describe("ChatPanel — one conversation across a handoff", () => {
       if (close.mock.calls.length === 0) await click(item());
     }
 
-    it("deletes the whole conversation on a box that can", async () => {
+    it("asks for this session only, as before, also on a box that could delete the whole conversation", async () => {
       await pressDelete([...CAPS, "handoff-delete-1"]);
-      expect(close.mock.calls[0][0]).toMatchObject({ deleteConversation: true, wholeThread: true });
-    });
-
-    it("deletes exactly as before on a box that can't", async () => {
-      await pressDelete(CAPS);
       expect(close.mock.calls[0][0]).toMatchObject({ deleteConversation: true });
       expect(close.mock.calls[0][0]).not.toHaveProperty("wholeThread");
     });

@@ -2543,8 +2543,6 @@ export function ChatPanel({
   // Delete session — the SAME close flow as the sidebar (worktree clean-on-close, the dirty-tree question, the kill),
   // plus deleting this conversation. It runs on the box (`sessions:close`) bound to THIS window's identity.
   const closeCapability = useBoxCapability("sessions-close-1");
-  // Deleting the whole conversation (every part) is the box's to do; without it only this session is deleted, as before.
-  const wholeThread = useBoxCapability("handoff-delete-1") === true;
   const [deleteAsk, setDeleteAsk] = useState<{ title: string; body: string; removeLabel: string; keepLabel: string; path: string } | null>(null);
   const runDelete = useCallback(
     async (dirtyWorktree?: "remove" | "keep", shownPath?: string) => {
@@ -2561,7 +2559,6 @@ export function ChatPanel({
           project: tmuxSession,
           windowIndex,
           deleteConversation: true,
-          ...(wholeThread ? { wholeThread: true } : {}),
           ...(dirtyWorktree ? { dirtyWorktree } : {}),
           expect: { opencodeSessionId: sessionId, worktreePath: shownPath ?? w?.worktreePath ?? null },
         });
@@ -2581,7 +2578,7 @@ export function ChatPanel({
         setSendError(isUnknownChannelError(msg) ? UPDATE_BOX_NOTE_TEXT : msg);
       }
     },
-    [sessionId, tmuxSession, windowIndex, refresh, closeCapability, wholeThread, pushAppToast],
+    [sessionId, tmuxSession, windowIndex, refresh, closeCapability, pushAppToast],
   );
   // An agent's conversation is deleted WHOLE: its live part and every earlier part of its handoff chain, through the agent's own
   // channel (their windows are closed, this one included). Ordinary sessions keep the flow above. What couldn't be deleted is said
