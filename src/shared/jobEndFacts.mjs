@@ -122,7 +122,8 @@ export function cutShellCallsOf(assistant, results, { from = -Infinity, before =
     const m = r?.metadata ?? r?.payload?.metadata;
     if (m?.source !== "shell" || !m.shellID) continue;
     // (an inbox item is still waiting for its turn)
-    if (!m.signal || (r.metadata && r.time?.created <= lastTurnAt)) ended.add(m.shellID);
+    // (a command stopped with opencode by systemd says `killed` and carries no signal)
+    if (!(m.signal || m.killed) || (r.metadata && r.time?.created <= lastTurnAt)) ended.add(m.shellID);
   }
   const cut = [];
   for (const record of steps) {

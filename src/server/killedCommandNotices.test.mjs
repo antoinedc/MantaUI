@@ -17,13 +17,15 @@ const NEW = { id: "200:new", startedAt: T0 };
 const background = (id, command, at = -10 * MIN) => ({ type: "tool", id, name: "shell", time: { ran: T0 + at }, state: { status: "completed", input: { command }, metadata: { status: "running", shellID: `sh_${id}` } } });
 const step = (at, content) => ({ type: "assistant", time: { created: T0 + at }, finish: "stop", content });
 const finished = (id, at) => ({ type: "synthetic", time: { created: T0 + at }, metadata: { source: "shell", shellID: `sh_${id}`, state: "completed", exit: 0 } });
+// what OpenCode 2.6.7 leaves when systemd stops it, as on a box: `killed` and no signal (the shape `killedNotice` has in delegateV2Jobs.test.mjs)
+const killedMetadata = (id) => ({ source: "shell", shellID: `sh_${id}`, state: "completed", killed: true });
 const endedTask = (over = {}) => ({ id: "job1", childSessionID: "ses_task", status: "failed", completionOwner: "manta", origin: "delegate", finishedAt: T0 - MIN, worktree: "/wt/job1", commandsAtEnd: { checked: true, running: [{ command: "npm run e2e", startedAt: null }] }, ...over });
 
 /** A box. `w` is what OpenCode and the stores say; tests change it between looks. `restart()` of the box is a new notices engine over the same state file. */
 function box({ chats = ["ses_chat"], jobs = [], process = NEW, stored = { process: OLD.id, startedAt: OLD.startedAt, previousStartedAt: null, done: true } } = {}) {
   const w = {
     chats, jobs, process, running: new Set(), folders: new Set(["/wt/job1", "/repo"]), handoff: {}, file: stored, sent: [], unreadable: new Set(),
-    history: { ses_chat: [step(-10 * MIN, [background("t1", "npm run build")])], ses_task: [step(-10 * MIN, [background("t2", "npm run e2e --token=hunter2secret")])] },
+    inboxes: {}, history: { ses_chat: [step(-10 * MIN, [background("t1", "npm run build")])], ses_task: [step(-10 * MIN, [background("t2", "npm run e2e --token=hunter2secret")])] },
     results: {}, supervised: { ses_chat: { kind: "project", project: "leasebot" } }, held: new Set(), now: T0 + MIN, pendingItems: 0, woken: [], notified: [], pause: null, armed: new Set(),
   };
   w.supervisor = createChatSupervisor({
@@ -49,7 +51,7 @@ function box({ chats = ["ses_chat"], jobs = [], process = NEW, stored = { proces
       if (w.unreadable.has(sid)) throw new Error("opencode is busy");
       return type === "assistant" ? (w.history[sid] ?? []) : (w.results[sid] ?? []);
     },
-    listInbox: async () => [],
+    listInbox: async (sid) => w.inboxes[sid] ?? [],
     redactText: async (t) => t,
   };
   w.restartBox = () => {
@@ -92,6 +94,27 @@ describe("after an OpenCode restart", () => {
     const task = w.sent.find((s) => s.sessionId === "ses_task").text;
     assert.match(task, /npm run e2e/);
     assert.doesNotMatch(task, /hunter2secret/);
+  });
+
+  test("a command whose only trace is OpenCode's 'killed' notice, unread or just recorded, is named", async () => {
+    const unread = box();
+    unread.inboxes.ses_chat = [{ id: "msg_killed", type: "synthetic", delivery: "steer", payload: { text: "Command was killed: the process daemon stopped", description: "npm run build", metadata: killedMetadata("t1") } }];
+    const recorded = box();
+    recorded.results.ses_chat = [{ type: "synthetic", time: { created: T0 + 1000 }, metadata: killedMetadata("t1") }];
+    for (const w of [unread, recorded]) {
+      await w.look();
+      assert.deepEqual(w.sentTo(), ["ses_chat"]);
+      assert.match(w.sent[0].text, /- npm run build/);
+    }
+  });
+
+  test("a command started after the restart is not called killed", async () => {
+    const w = box();
+    w.history.ses_chat.push(step(30_000, [background("t5", "npm run dev", 30_000)]));
+    await w.look();
+    assert.equal(w.sent.length, 1);
+    assert.match(w.sent[0].text, /- npm run build/);
+    assert.doesNotMatch(w.sent[0].text, /npm run dev/);
   });
 
   test("two killed commands make one message naming both", async () => {
