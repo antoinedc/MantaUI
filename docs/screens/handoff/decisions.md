@@ -1,6 +1,6 @@
 # Handoff in one conversation: decisions
 
-25 December 2026. A proposal, nothing is built, not approved yet. Mockup: `proposal.html` in this folder.
+25 December 2026. Approved by the user on 25 December 2026, as drawn. Nothing is built yet. Mockup: `proposal.html` in this folder.
 
 ## Problem
 A long conversation continues in a fresh session. Today that looks like being moved to another chat that opens with a wall of text. It works if the user can keep reading and writing in one thread and barely notices the switch.
@@ -60,9 +60,9 @@ Unchanged: the "Handoff: auto / suggest / off" control, `/handoff`, and the Hand
 - Reuse: `EarlierPartFold` (row), `ClampedMarkdown` (fold look and labels), `StatusLogo` (running), `UserPromptClamp` (iPhone), the iPhone sheet.
 - The time shows beside the row on hover, as on other rows.
 
-## Open questions
-1. May the extra card actions go (Start in new session, Edit first, Copy, Rewrite, Retry, ×)? Recommended: yes. The text can still be selected and copied, and Hand off can be pressed again.
-2. Automatic handoffs can pause typing for a minute or more. Keep typing blocked, or allow typing and block only sending? Drawn as asked: blocked. Recommended: allow typing if the pause proves long in use.
+## Questions (answered 25 December 2026)
+1. May the extra card actions go (Start in new session, Edit first, Copy, Rewrite, Retry, ×)? Answer: yes, they go. The text can still be selected and copied, and Hand off can be pressed again.
+2. Automatic handoffs can pause typing for a minute or more. Keep typing blocked, or allow typing and block only sending? Drawn as asked: blocked. Answer: blocked, as drawn.
 
 ## Checked
 Rendered in Chrome at 1360 and 390 px, light and dark. Not checked: a real iPhone, a screen reader.
