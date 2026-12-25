@@ -47,6 +47,9 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     A box sized by the viewport is neither: leaving its rows out would shrink the card, the card the box, and so on down to nothing, and one the frame leaves 0 px tall (`calc(100vh - 300px)`) could never
 //     open. `computedStyleMap` gives `60vh` in px, so the DECLARATIONS say it: any rule that matches the box, or its own style, with a height or max-height in viewport units, written or held by a `var()`
 //     it uses, keeps the box measured. The cascade is not worked out, and a sheet that can't be read or a nested selector counts as matching: measuring too much only shows more.
+//     A box sized by something AROUND it (a parent's `80vh`, a `height: 90%` chain, the page's script) declares nothing of its own, so it is also watched: a scrolling box whose height changes when the frame's
+//     does, at the same width and with the same `scrollHeight`, is measured from then on, and that growth is told. One squeezed to 0 px from the start is never seen to move, so a scrolling box 0 px tall is a
+//     closed panel only when it is declared 0 tall (`max-height: 0`).
 //     Siblings are measured in runs with one Range (one Range per child is far too slow on a big page).
 //   - The rewrite takes the page's changes not yet delivered first, so what it drops afterwards is only what it did itself. A sheet that can't be read throws and is left as it is.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
@@ -55,6 +58,7 @@ const HEIGHT_SOURCE = `
   if (parent === window) return;
   var d = document.documentElement, last = -1, lastW = -1, meas = -1, measH = -1, dirty = true, waiting = 0;
   var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, actedAt = 0;
+  var boxes = new WeakMap();
   var named = /^manta-start:([0-9]+)$/.exec(window.name), start = named ? +named[1] : window.innerHeight, holding = false, varSet = false, mo = null;
   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
   function content() {
@@ -80,11 +84,22 @@ const HEIGHT_SOURCE = `
     if (e.localName === "details") return !e.open;
     if (e.scrollHeight <= e.clientHeight) return false;
     var y = getComputedStyle(e).overflowY;
-    return y !== "visible" && (e.clientHeight === 0 || (/auto|scroll/.test(y) && (ownPx(e, "height") || ownPx(e, "max-height")))) && !viewportSized(e);
+    if (y === "visible") return false;
+    var scrolls = /auto|scroll/.test(y);
+    if (scrolls && followsFrame(e)) return false;
+    var h = ownPx(e, "height"), m = ownPx(e, "max-height");
+    var hidden = e.clientHeight === 0 ? !scrolls || h === 0 || m === 0 : scrolls && (h >= 0 || m >= 0);
+    return hidden && !viewportSized(e);
+  }
+  function followsFrame(e) {
+    var was = boxes.get(e), now = { h: window.innerHeight, w: window.innerWidth, c: e.clientHeight, s: e.scrollHeight, follows: was && was.follows };
+    if (was && !now.follows && now.h !== was.h && now.w === was.w && now.s === was.s && now.c !== was.c) now.follows = dirty = true;
+    boxes.set(e, now);
+    return now.follows;
   }
   function ownPx(e, p) {
     var v = e.computedStyleMap ? e.computedStyleMap().get(p) : null;
-    return !!v && v.unit === "px";
+    return v && v.unit === "px" ? v.value : -1;
   }
   function viewportSized(e) {
     return byViewport(e.style, e) || [].some.call(document.styleSheets, function (sheet) {

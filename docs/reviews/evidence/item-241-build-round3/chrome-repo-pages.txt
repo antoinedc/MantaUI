@@ -1,0 +1,213 @@
+docs_mobile-redesign_mockup.html main  6000, 6000, 6000   list 20
+docs_mobile-redesign_mockup.html prev  6000, 6000, 6000   list 20
+docs_mobile-redesign_mockup.html new   6000, 6000, 6000   list 20
+docs_mobile-redesign_transcript-mockup.html main  1946, 1946, 1946   list 657
+docs_mobile-redesign_transcript-mockup.html prev  1946, 1946, 1946   list 657
+docs_mobile-redesign_transcript-mockup.html new   1946, 1946, 1946   list 657
+docs_onboarding_mockup.html main  504, 504, 504 
+docs_onboarding_mockup.html prev  504, 504, 504 
+docs_onboarding_mockup.html new   504, 504, 504 
+docs_optimizer_mockup.html main  2671, 2671, 2671   list 33
+docs_optimizer_mockup.html prev  2671, 2671, 2671   list 33
+docs_optimizer_mockup.html new   2671, 2671, 2671   list 33
+docs_screens_accounts-plan-hold_mockup.html main  1812, 1812, 1812 
+docs_screens_accounts-plan-hold_mockup.html prev  1812, 1812, 1812 
+docs_screens_accounts-plan-hold_mockup.html new   1812, 1812, 1812 
+docs_screens_agents_chat-tasks.html main  1043, 1043, 1043 
+docs_screens_agents_chat-tasks.html prev  1043, 1043, 1043 
+docs_screens_agents_chat-tasks.html new   1043, 1043, 1043 
+docs_screens_agents_conversations-combined-v2.html main  4821, 4821, 4821   list 29
+docs_screens_agents_conversations-combined-v2.html prev  4821, 4821, 4821   list 29
+docs_screens_agents_conversations-combined-v2.html new   4821, 4821, 4821   list 29
+docs_screens_agents_conversations-combined.html main  3818, 3818, 3818 
+docs_screens_agents_conversations-combined.html prev  3818, 3818, 3818 
+docs_screens_agents_conversations-combined.html new   3818, 3818, 3818 
+docs_screens_agents_conversations-options.html main  3316, 3316, 3316 
+docs_screens_agents_conversations-options.html prev  3316, 3316, 3316 
+docs_screens_agents_conversations-options.html new   3316, 3316, 3316 
+docs_screens_agents_mockup.html main  2242, 2242, 2242   list 0
+docs_screens_agents_mockup.html prev  2272, 2272, 2272   list 0
+docs_screens_agents_mockup.html new   2272, 2272, 2272   list 0
+docs_screens_agents_profile-overview-mockup.html main  2338, 2338, 2338 
+docs_screens_agents_profile-overview-mockup.html prev  2338, 2338, 2338 
+docs_screens_agents_profile-overview-mockup.html new   2338, 2338, 2338 
+docs_screens_agents_profile-tabs-mockup.html main  2371, 2371, 2371 
+docs_screens_agents_profile-tabs-mockup.html prev  2371, 2371, 2371 
+docs_screens_agents_profile-tabs-mockup.html new   2371, 2371, 2371 
+docs_screens_agents_profile-v5.html main  3968, 3968, 3968 
+docs_screens_agents_profile-v5.html prev  3968, 3968, 3968 
+docs_screens_agents_profile-v5.html new   3968, 3968, 3968 
+docs_screens_artifacts_mockup.html main  2814, 2814, 2814   list 34
+docs_screens_artifacts_mockup.html prev  2814, 2814, 2814   list 34
+docs_screens_artifacts_mockup.html new   2814, 2814, 2814   list 34
+docs_screens_background-messages_proposals.html main  2759, 2759, 2759 
+docs_screens_background-messages_proposals.html prev  2759, 2759, 2759 
+docs_screens_background-messages_proposals.html new   2759, 2759, 2759 
+docs_screens_consolidated-work_chips-r5.html main  1319, 1319, 1319   list 390
+docs_screens_consolidated-work_chips-r5.html prev  1319, 1319, 1319   list 390
+docs_screens_consolidated-work_chips-r5.html new   1319, 1319, 1319   list 390
+docs_screens_consolidated-work_mockup-r2.html main  2173, 2173, 2173   list 550
+docs_screens_consolidated-work_mockup-r2.html prev  2213, 2213, 2213   list 550
+docs_screens_consolidated-work_mockup-r2.html new   2213, 2213, 2213   list 550
+docs_screens_consolidated-work_mockup-r3.html main  1708, 1708, 1708   list 602
+docs_screens_consolidated-work_mockup-r3.html prev  1708, 1708, 1708   list 602
+docs_screens_consolidated-work_mockup-r3.html new   1708, 1708, 1708   list 602
+docs_screens_consolidated-work_mockup-r4.html main  1909, 1909, 1909   list 602
+docs_screens_consolidated-work_mockup-r4.html prev  1909, 1909, 1909   list 602
+docs_screens_consolidated-work_mockup-r4.html new   1909, 1909, 1909   list 602
+docs_screens_consolidated-work_mockup.html main  6000, 6000, 6000 
+docs_screens_consolidated-work_mockup.html prev  6000, 6000, 6000 
+docs_screens_consolidated-work_mockup.html new   6000, 6000, 6000 
+docs_screens_explorer_mockup.html main  4287, 4287, 4287   list 519
+docs_screens_explorer_mockup.html prev  4287, 4287, 4287   list 519
+docs_screens_explorer_mockup.html new   4287, 4287, 4287   list 519
+docs_screens_failed-tasks_mockup.html main  4259, 4259, 4259 
+docs_screens_failed-tasks_mockup.html prev  4259, 4259, 4259 
+docs_screens_failed-tasks_mockup.html new   4259, 4259, 4259 
+docs_screens_fleet_mockup-v10.html main  2215, 2215, 2215   list 2125
+docs_screens_fleet_mockup-v10.html prev  1827, 1827, 1827   list 1577
+docs_screens_fleet_mockup-v10.html new   1827, 1827, 1827   list 1577
+docs_screens_fleet_projects-overview.html main  3209, 3209, 3209   list 3119
+docs_screens_fleet_projects-overview.html prev  2568, 2568, 2568   list 2348
+docs_screens_fleet_projects-overview.html new   2568, 2568, 2568   list 2348
+docs_screens_fleet-requests_mockup.html main  1038, 1038, 1038 
+docs_screens_fleet-requests_mockup.html prev  824, 824, 824 
+docs_screens_fleet-requests_mockup.html new   824, 824, 824 
+docs_screens_fleet-return_mockup-v5.html main  905, 905, 905 
+docs_screens_fleet-return_mockup-v5.html prev  728, 728, 728 
+docs_screens_fleet-return_mockup-v5.html new   728, 728, 728 
+docs_screens_fleet-tracker-counts_mockup.html main  2691, 2691, 2691 
+docs_screens_fleet-tracker-counts_mockup.html prev  2691, 2691, 2691 
+docs_screens_fleet-tracker-counts_mockup.html new   2691, 2691, 2691 
+docs_screens_folder-picker_mockup.html main  683, 683, 683 
+docs_screens_folder-picker_mockup.html prev  683, 683, 683 
+docs_screens_folder-picker_mockup.html new   683, 683, 683 
+docs_screens_handoff_proposal.html main  6000, 6000, 6000 
+docs_screens_handoff_proposal.html prev  6000, 6000, 6000 
+docs_screens_handoff_proposal.html new   6000, 6000, 6000 
+docs_screens_iphone_proposal.html main  6000, 6000, 6000   list 21
+docs_screens_iphone_proposal.html prev  6000, 6000, 6000   list 21
+docs_screens_iphone_proposal.html new   6000, 6000, 6000   list 21
+docs_screens_redesign-spec.html main  6000, 6000, 6000   list 840
+docs_screens_redesign-spec.html prev  6000, 6000, 6000   list 840
+docs_screens_redesign-spec.html new   6000, 6000, 6000   list 840
+docs_screens_research_profile-and-suggestion.html main  1094, 1094, 1094 
+docs_screens_research_profile-and-suggestion.html prev  1094, 1094, 1094 
+docs_screens_research_profile-and-suggestion.html new   1094, 1094, 1094 
+docs_screens_research_sources.html main  1842, 1842, 1842 
+docs_screens_research_sources.html prev  1842, 1842, 1842 
+docs_screens_research_sources.html new   1842, 1842, 1842 
+docs_screens_routines_mockup.html main  2611, 2611, 2611   list 2375
+docs_screens_routines_mockup.html prev  2611, 2611, 2611   list 2375
+docs_screens_routines_mockup.html new   2611, 2611, 2611   list 2375
+docs_screens_routines_run-inbox-options.html main  2851, 2851, 2851   list 0
+docs_screens_routines_run-inbox-options.html prev  2851, 2851, 2851   list 0
+docs_screens_routines_run-inbox-options.html new   2851, 2851, 2851   list 0
+docs_screens_routing_mockup.html main  2115, 2115, 2115   list 116
+docs_screens_routing_mockup.html prev  2115, 2115, 2115   list 116
+docs_screens_routing_mockup.html new   2115, 2115, 2115   list 116
+docs_screens_servers_mockup.html main  1615, 1615, 1615   list 746
+docs_screens_servers_mockup.html prev  1615, 1615, 1615   list 746
+docs_screens_servers_mockup.html new   1615, 1615, 1615   list 746
+docs_screens_session_mockup.html main  836, 836, 836   list 703
+docs_screens_session_mockup.html prev  836, 836, 836   list 703
+docs_screens_session_mockup.html new   836, 836, 836   list 703
+docs_screens_settings_mockup.html main  708, 708, 708 
+docs_screens_settings_mockup.html prev  708, 708, 708 
+docs_screens_settings_mockup.html new   1124, 1124, 1124 
+docs_screens_start-work_mockup.html main  541, 541, 541   list 93
+docs_screens_start-work_mockup.html prev  388, 388, 388   list 0
+docs_screens_start-work_mockup.html new   579, 579, 579   list 119
+docs_screens_updates_mockup.html main  912, 912, 912 
+docs_screens_updates_mockup.html prev  912, 912, 912 
+docs_screens_updates_mockup.html new   912, 912, 912 
+docs_screens_usage-resets_mockup.html main  1253, 1253, 1253   list 18
+docs_screens_usage-resets_mockup.html prev  1253, 1253, 1253   list 18
+docs_screens_usage-resets_mockup.html new   1253, 1253, 1253   list 18
+docs_screens_welcome_mockup.html main  563, 563, 563 
+docs_screens_welcome_mockup.html prev  563, 563, 563 
+docs_screens_welcome_mockup.html new   563, 563, 563 
+docs_screens_widgets_mockup.html main  3937, 3937, 3937 
+docs_screens_widgets_mockup.html prev  3937, 3937, 3937 
+docs_screens_widgets_mockup.html new   3937, 3937, 3937 
+docs_secrets_mockup.html main  3641, 3641, 3641 
+docs_secrets_mockup.html prev  3641, 3641, 3641 
+docs_secrets_mockup.html new   3641, 3641, 3641 
+docs_session-catch-up_mockup.html main  701, 701, 701 
+docs_session-catch-up_mockup.html prev  701, 701, 701 
+docs_session-catch-up_mockup.html new   701, 701, 701 
+docs_settings-redesign_mockup.html main  947, 947, 947 
+docs_settings-redesign_mockup.html prev  947, 947, 947 
+docs_settings-redesign_mockup.html new   947, 947, 947 
+docs_specs_website-homepage-mockup.html main  6000, 6000, 6000 
+docs_specs_website-homepage-mockup.html prev  6000, 6000, 6000 
+docs_specs_website-homepage-mockup.html new   6000, 6000, 6000 
+docs_superpowers_specs_2026-10-23-opencode-v2-next_bg-commands-mockup.html main  1444, 1444, 1444 
+docs_superpowers_specs_2026-10-23-opencode-v2-next_bg-commands-mockup.html prev  1444, 1444, 1444 
+docs_superpowers_specs_2026-10-23-opencode-v2-next_bg-commands-mockup.html new   1444, 1444, 1444 
+docs_superpowers_specs_2026-10-23-opencode-v2-next_pending-messages-mockup.html main  1446, 1446, 1446 
+docs_superpowers_specs_2026-10-23-opencode-v2-next_pending-messages-mockup.html prev  1446, 1446, 1446 
+docs_superpowers_specs_2026-10-23-opencode-v2-next_pending-messages-mockup.html new   1446, 1446, 1446 
+docs_superpowers_specs_2026-12-14-needs-you-answer-inline-mockup.html main  5111, 5111, 5111 
+docs_superpowers_specs_2026-12-14-needs-you-answer-inline-mockup.html prev  5111, 5111, 5111 
+docs_superpowers_specs_2026-12-14-needs-you-answer-inline-mockup.html new   5111, 5111, 5111 
+docs_superpowers_specs_work-modes_chat-mode.html main  1589, 1589, 1589 
+docs_superpowers_specs_work-modes_chat-mode.html prev  1589, 1589, 1589 
+docs_superpowers_specs_work-modes_chat-mode.html new   1589, 1589, 1589 
+docs_superpowers_specs_work-modes_home-inbox.html main  1822, 1822, 1822   list 29
+docs_superpowers_specs_work-modes_home-inbox.html prev  1822, 1822, 1822   list 29
+docs_superpowers_specs_work-modes_home-inbox.html new   1822, 1822, 1822   list 29
+docs_superpowers_specs_work-modes_index.html main  4068, 4068, 4068 
+docs_superpowers_specs_work-modes_index.html prev  4068, 4068, 4068 
+docs_superpowers_specs_work-modes_index.html new   4068, 4068, 4068 
+docs_superpowers_specs_work-modes_r2_edition.html main  3029, 3029, 3029 
+docs_superpowers_specs_work-modes_r2_edition.html prev  3029, 3029, 3029 
+docs_superpowers_specs_work-modes_r2_edition.html new   3029, 3029, 3029 
+docs_superpowers_specs_work-modes_r2_floor.html main  607, 607, 607 
+docs_superpowers_specs_work-modes_r2_floor.html prev  607, 607, 607 
+docs_superpowers_specs_work-modes_r2_floor.html new   607, 607, 607 
+docs_superpowers_specs_work-modes_r2_rundown.html main  1369, 1369, 1369 
+docs_superpowers_specs_work-modes_r2_rundown.html prev  1369, 1369, 1369 
+docs_superpowers_specs_work-modes_r2_rundown.html new   1369, 1369, 1369 
+docs_superpowers_specs_work-modes_r3_chat.html main  1006, 1006, 1006 
+docs_superpowers_specs_work-modes_r3_chat.html prev  1006, 1006, 1006 
+docs_superpowers_specs_work-modes_r3_chat.html new   1006, 1006, 1006 
+docs_superpowers_specs_work-modes_r3_home.html main  1394, 1394, 1394 
+docs_superpowers_specs_work-modes_r3_home.html prev  1394, 1394, 1394 
+docs_superpowers_specs_work-modes_r3_home.html new   1394, 1394, 1394 
+docs_superpowers_specs_work-modes_r3_project.html main  1754, 1754, 1754 
+docs_superpowers_specs_work-modes_r3_project.html prev  1754, 1754, 1754 
+docs_superpowers_specs_work-modes_r3_project.html new   1754, 1754, 1754 
+docs_superpowers_specs_work-modes_r4_chat.html main  1122, 1122, 1122 
+docs_superpowers_specs_work-modes_r4_chat.html prev  1122, 1122, 1122 
+docs_superpowers_specs_work-modes_r4_chat.html new   1122, 1122, 1122 
+docs_superpowers_specs_work-modes_r4_home.html main  1933, 1933, 1933 
+docs_superpowers_specs_work-modes_r4_home.html prev  1933, 1933, 1933 
+docs_superpowers_specs_work-modes_r4_home.html new   1933, 1933, 1933 
+docs_superpowers_specs_work-modes_r4_needs-you.html main  1266, 1266, 1266 
+docs_superpowers_specs_work-modes_r4_needs-you.html prev  1266, 1266, 1266 
+docs_superpowers_specs_work-modes_r4_needs-you.html new   1266, 1266, 1266 
+docs_superpowers_specs_work-modes_r4_project.html main  2489, 2489, 2489 
+docs_superpowers_specs_work-modes_r4_project.html prev  2489, 2489, 2489 
+docs_superpowers_specs_work-modes_r4_project.html new   2489, 2489, 2489 
+docs_superpowers_specs_work-modes_r5_app.html main  2361, 2361, 2361 
+docs_superpowers_specs_work-modes_r5_app.html prev  2361, 2361, 2361 
+docs_superpowers_specs_work-modes_r5_app.html new   2361, 2361, 2361 
+docs_superpowers_specs_work-modes_r6_app.html main  2003, 2003, 2003 
+docs_superpowers_specs_work-modes_r6_app.html prev  2003, 2003, 2003 
+docs_superpowers_specs_work-modes_r6_app.html new   2003, 2003, 2003 
+docs_superpowers_specs_work-modes_r7_app.html main  2549, 2549, 2549 
+docs_superpowers_specs_work-modes_r7_app.html prev  2549, 2549, 2549 
+docs_superpowers_specs_work-modes_r7_app.html new   2549, 2549, 2549 
+docs_superpowers_specs_work-modes_r9_app.html main  2660, 2660, 2660 
+docs_superpowers_specs_work-modes_r9_app.html prev  2660, 2660, 2660 
+docs_superpowers_specs_work-modes_r9_app.html new   2660, 2660, 2660 
+docs_superpowers_specs_work-modes_sidebar-and-switch.html main  1713, 1713, 1713 
+docs_superpowers_specs_work-modes_sidebar-and-switch.html prev  1713, 1713, 1713 
+docs_superpowers_specs_work-modes_sidebar-and-switch.html new   1713, 1713, 1713 
+docs_superpowers_specs_work-modes_work-mode.html main  3298, 3298, 3298   list 29
+docs_superpowers_specs_work-modes_work-mode.html prev  3298, 3298, 3298   list 29
+docs_superpowers_specs_work-modes_work-mode.html new   3298, 3298, 3298   list 29
+src_server_pair.html main  606, 606, 606 
+src_server_pair.html prev  563, 563, 563 
+src_server_pair.html new   563, 563, 563 

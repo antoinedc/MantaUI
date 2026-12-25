@@ -54,3 +54,30 @@ Limits:
 - A box sized from the viewport by the page's own script (`style.maxHeight = innerHeight * .6 + "px"`) still looks like a fixed height.
 - A box whose rules use viewport units in any state is always measured, as on main (the cascade is not worked out).
 - Not re-run this round: the tech check's 255 pages, the timing on a 12,000-element page, Safari, Firefox, iPhone.
+
+## Round 3: a box around the list sized by the viewport (after the review of cf04b751)
+
+The declaration check reads only the list's own CSS. It is kept, and two observations are added:
+- a scrolling box whose height changes when the card's does (same width, same `scrollHeight`) is measured from then on;
+- a scrolling box 0 px tall counts as a closed panel only when it is declared 0 tall (`height` or `max-height` 0), so one squeezed shut from the start is measured.
+
+Both only ever measure more than cf04b751 did. Walking the declarations up to `<body>` was not used: it left `pctChain` broken.
+
+| Page, Chromium (Playwright build 1228), 520 × 292 | main | cf04b751 | now |
+|---|---|---|---|
+| `start-work/mockup.html` (card, list) | 541, 93 | 388, 0 | 579, 119 |
+| `chat80max300`, `chatMax90`, `chatMax90h`, `chatCalc` | 1238 | 80, list 0 | 1238 |
+| `height0idiom`, `sideBySide`, `short80` | 1238, 1198, 278 | 41, 33, 41 | as main |
+| `pctChain` | 1238 | 40 | 1238 |
+| `jsVh` (sized by the page's script, a limit last round) | 1238 | 104 | 1238 |
+| `item241`, logs | | | as cf04b751 |
+
+Outputs: `evidence/item-241-build-round3/` (the review's pages and every `.html` under `docs/`).
+
+Limits:
+- A page that exactly fills the starting card (`chat100max400`, `chatCalcBody`, `modalFixed`, `gridShell`) stays that size and scrolls inside, as in cf04b751; main grows it.
+- A box found to follow the card stays measured, also after a class change gives it a fixed height (`toggleBig`), as on main.
+- A closed panel with `overflow: auto` and no declared 0 height (none in these pages) is measured, as on main.
+- `settings/mockup.html` read 1124 once (main 708); 18 further runs read 708 on all three builds.
+- The review's performance note (rules re-read per overflowing box) is not addressed.
+- Not run: Electron, the tech check's 255 pages, timing, Safari, Firefox, iPhone.

@@ -254,8 +254,82 @@ test("a variable makes a box viewport-sized only when what it holds does", async
 
 // `calc(100vh - 300px)` in a 240 px card: the list is 0 px tall, and leaving it out would keep the card too short to ever open it
 test("a viewport-sized box that the frame leaves 0 px tall is not taken for a collapsed panel", async () => {
-  const body = '<div data-bottom="40">head</div><div style="overflow-y:auto" data-bottom="40" data-scroll="1200" data-client="0"><p data-bottom="1238">rows</p></div>';
+  const body = '<div data-bottom="40">head</div><div style="overflow-y:auto" data-bottom="40" data-scroll="1200" data-client="0" data-px-max-height="0"><p data-bottom="1238">rows</p></div>';
   const f = await boot(body);
-  assert.deepEqual(f.told, [40], "with no viewport-sized declaration it is a collapsed panel");
+  assert.deepEqual(f.told, [40], "declared 0 tall, with no viewport-sized declaration, it is a collapsed panel");
   assert.equal(await measured(body.replace("<div style=", '<div class="l" style='), { rules: [rule(".l", { height: "calc(100vh - 300px)" })] }), 1238);
+});
+
+// A box sized by something AROUND it (a parent's `80vh`, a `height: 90%` chain, the page's script) says nothing about the viewport itself. It is seen instead: the card's height changes and the box's does too,
+// with the same rows. Leaving such a box's rows out would shrink the card, the card the box, and so on down to nothing.
+const shelled = (client, overflow = "auto") => `<div data-bottom="40">head</div><div class="shell"><div class="l" style="overflow-y:${overflow}" data-bottom="${40 + client}" data-scroll="1200" data-client="${client}" data-px-max-height="400"><p data-bottom="1238">rows</p></div></div>`;
+/** The card changes height and the browser lays the box out again: `client` px tall, with no change to the document. */
+async function follow(f, height, client, width) {
+  const l = f.doc.querySelector(".l");
+  Object.defineProperty(l, "clientHeight", { configurable: true, get: () => client });
+  l.getBoundingClientRect = () => ({ width: 10, height: client, bottom: 40 + client });
+  f.resize(height, width);
+  await f.settle();
+}
+
+// `.shell { height: 80vh; display: flex; flex-direction: column } .l { flex: 1; max-height: 400px }`
+test("a scrolling box that gets shorter with the card, sized by a box around it, is measured from then on", async () => {
+  const f = await boot(shelled(150), { innerHeight: 292 });
+  assert.deepEqual(f.told, [190]);
+  await follow(f, 190, 68);
+  assert.deepEqual(f.told, [190, 1238], "the growth is told although only the frame changed");
+  await follow(f, 1238, 400);
+  f.doc.body.appendChild(f.doc.createElement("i"));
+  await f.settle();
+  f.resize(292);
+  assert.deepEqual(f.told, [190, 1238]);
+});
+
+test("a box the card squeezes to 0 px is not then taken for a collapsed panel", async () => {
+  const f = await boot(shelled(150), { innerHeight: 292 });
+  await follow(f, 190, 0);
+  assert.deepEqual(f.told, [190, 1238]);
+});
+
+test("a box that gets taller with the card is measured too", async () => {
+  const f = await boot(shelled(150), { innerHeight: 292 });
+  await follow(f, 600, 400);
+  assert.deepEqual(f.told, [190, 1238]);
+});
+
+test("a log that keeps its height while the card changes stays left out", async () => {
+  const f = await boot(shelled(120), { innerHeight: 292 });
+  await follow(f, 160, 120);
+  assert.deepEqual(f.told, [160]);
+});
+
+test("a box that changes height because its rows did is not one that follows the card", async () => {
+  const f = await boot(shelled(40), { innerHeight: 292 });
+  assert.deepEqual(f.told, [80]);
+  // rows added, the box grows with them up to its max-height, in the same step as a card resize
+  f.doc.querySelector(".l").dataset.scroll = "1300";
+  await follow(f, 80, 120);
+  assert.deepEqual(f.told, [80, 160]);
+});
+
+test("a new width that rewraps the page is not the box following the card", async () => {
+  const f = await boot(shelled(150), { innerHeight: 292 });
+  await follow(f, 300, 130, 500);
+  assert.deepEqual(f.told, [190, 170]);
+});
+
+test("a clipped panel that closes while the card shrinks is still a collapsed panel", async () => {
+  const f = await boot(shelled(150, "hidden"), { innerHeight: 292 });
+  assert.deepEqual(f.told, [1238], "open, its text is counted");
+  await follow(f, 190, 0);
+  assert.deepEqual(f.told, [1238, 40]);
+});
+
+// the start-work mockup: `.frame { max-height: 70vh } .scroll { flex: 1; min-height: 0 }` in a 292 px card leaves the list no room at all, so it is never seen to move
+test("a scrolling box squeezed to 0 px from the start is measured: only one declared 0 tall is a closed panel", async () => {
+  assert.equal(await measured(shelled(0).replace(' data-px-max-height="400"', "")), 1238);
+  assert.equal(await measured(shelled(0)), 1238, "a max-height it never reaches");
+  assert.equal(await measured(shelled(0).replace('max-height="400"', 'max-height="0"')), 40);
+  assert.equal(await measured(shelled(0).replace('max-height="400"', 'height="0"')), 40);
+  assert.equal(await measured(shelled(0, "hidden").replace(' data-px-max-height="400"', "")), 40, "a clipped one is a closed panel as before");
 });
