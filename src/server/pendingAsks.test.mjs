@@ -337,3 +337,16 @@ test("wiring: index.mjs feeds the index from the stream: every event observed, a
   assert.ok(onConnect.indexOf("pendingAsks.connected();") < onConnect.indexOf("pendingAsks.reconcile();"), "marked up before the reconcile starts");
   assert.match(index, /startPoller\(\(\) => pendingAsks\.reconcile\(\), \{ intervalMs: 60_000, label: "pending-asks-reconcile"/, "and it is reconciled once a minute");
 });
+
+test("an answer naming its own session and another conversation's ask removes nothing", async () => {
+  const { asks } = setup();
+  asks.connected();
+  await asks.reconcile();
+  asks.observe(formCreated("f1", "ses_a"));
+  asks.observe({ type: "permission.asked", data: { id: "per_1", sessionID: "ses_a", action: "shell", resources: ["ls"] } });
+  asks.observe({ type: "form.replied", data: { sessionID: "ses_m", id: "f1" } });
+  asks.observe({ type: "form.cancelled", data: { sessionID: "ses_m", id: "f1" } });
+  asks.observe({ type: "permission.replied", data: { sessionID: "ses_m", requestID: "per_1", reply: "once" } });
+  assert.deepEqual(ids(asks.questions()), ["f1"]);
+  assert.deepEqual(ids(asks.permissions()), ["per_1"]);
+});

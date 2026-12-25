@@ -207,6 +207,19 @@ describe("the Sessions tab", () => {
       expect(menu()).toBeNull();
     });
 
+    // Linux and macOS report the context menu on the press; a popover shown then is light-dismissed by that same button's release
+    it("a right-click still holding its button opens the menu when the button is released", async () => {
+      await open(tasks());
+      for (const end of ["pointerup", "pointercancel"]) {
+        act(() => void row("zsh").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 40, clientY: 50 })));
+        expect(menu()).toBeNull();
+        act(() => void document.body.dispatchEvent(new MouseEvent(end, { bubbles: true, button: 2 })));
+        expect(items()).toEqual(["Rename", "Pin", "Close terminal"]);
+        await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+        expect(menu()).toBeNull();
+      }
+    });
+
     it("Shift+F10 and the menu key open it from the focused row, and Esc gives focus back to the row", async () => {
       await open(tasks());
       const chat = row("Reader debugging");

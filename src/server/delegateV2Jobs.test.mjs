@@ -6712,11 +6712,12 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
     if (w.down.list) throw new Error("opencode shell list 500");
     return w.shells.map((s) => ({ ...s }));
   };
-  w.deps.removeShell = async ({ id }) => {
+  w.deps.removeShell = async ({ id, sessionId }) => {
     const i = w.shells.findIndex((s) => s.id === id);
     if (i === -1) return;
     const [gone] = w.shells.splice(i, 1);
     w.removed.push(id);
+    assert.equal(sessionId, gone.sessionID, "a stop says whose command it is");
     w.active.add(gone.sessionID);
   };
   w.deps.abortSession = async (sid) => {

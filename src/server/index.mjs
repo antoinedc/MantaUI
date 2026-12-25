@@ -3507,6 +3507,7 @@ const trackerEngine = createTrackerEngine({
   rulesFor: projectRulesFor, // the settle check reads the project's own written rules (an agent never releases, …) before settling an action outside the tracker
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
+  hasFolder: trackerHost.hasFolder,
   folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
   projectChoices: trackerHost.projectChoices, // the projects a "which project?" question offers
   removedProjects: trackerHost.removedProjects, // projects taken off the list: nothing is sorted, chased or launched for them

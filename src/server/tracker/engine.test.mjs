@@ -1456,6 +1456,66 @@ test("a build cut off with a commit stays in its step and is launched again to g
   assert.equal(w.engine.roundOfSession("ses_first").jobId, w.launches[1].ids.jobId, "the row follows the session the launch really runs in");
 });
 
+const A = "a".repeat(40), B = "b".repeat(40);
+/** An item whose L3 task made a commit (which moved it to L4) and whose L4 then sent it back to L3: the second round of L3 is queued. */
+async function sentBack(t, extra) {
+  const w = world(t, extra);
+  const id = await idOf(w);
+  w.launchResult = (spec) => ({ ok: true, sessionId: spec.label.name === "L3" ? "ses_build" : "ses_look" }); // a continued round runs in the same session
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: A, endHead: B }));
+  await w.engine.dispatchDue();
+  await w.engine.label(you, { item: id, add: ["L3"], remove: ["L4"], note: "fix these" });
+  return { w, id };
+}
+
+test("a later round of a step goes on from the run that made its commits, not from the start", async (t) => {
+  const { w, id } = await sentBack(t);
+  await w.engine.dispatchDue();
+  const round2 = w.launches.at(-1);
+  assert.deepEqual([round2.label.name, round2.round], ["L3", 2]);
+  assert.equal(round2.resume, w.launches[0].ids.jobId);
+  assert.deepEqual(round2.earlier, { jobId: w.launches[0].ids.jobId, commitSha: B });
+  assert.equal(w.engine.roundOfSession("ses_build").round, 2, "the session now handles the new round, not the ended one");
+  // the other step's first round follows nothing
+  assert.equal(w.launches[1].resume, null);
+  assert.equal(w.launches[1].earlier, undefined);
+});
+
+test("a later round whose earlier commits are already in the default branch starts afresh", async (t) => {
+  const { w } = await sentBack(t, { landed: async (_project, versions) => versions.length === 1 && versions[0].commitSha === B });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).resume, null);
+  assert.equal(w.launches.at(-1).earlier, undefined);
+});
+
+test("a later round that commits nothing new records no version and moves nothing on; a commit of its own does", async (t) => {
+  const { w, id } = await sentBack(t);
+  await w.engine.dispatchDue();
+  // the continued task's record keeps the first round's starting commit
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1), { worktree: "/wt/x", baseSha: A, endHead: B }));
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+  assert.equal(events(w, id, "code-version").length, 1);
+
+  const other = await sentBack(t);
+  await other.w.engine.dispatchDue();
+  await other.w.engine.jobEnded(endJob(other.w, other.w.launches.at(-1), { worktree: "/wt/x", baseSha: A, endHead: "c".repeat(40) }));
+  assert.deepEqual(other.w.engine.item(other.id).labels.map((l) => l.name), ["L4"]);
+  assert.equal(events(other.w, other.id, "code-version").length, 2);
+});
+
+test("a later round that was cut off is retried from its own run, and still knows the earlier commits", async (t) => {
+  const { w } = await sentBack(t);
+  await w.engine.dispatchDue();
+  const first = w.launches.at(-1);
+  await w.engine.jobEnded(endJob(w, first, { status: "failed", endReason: "stalled", worktree: "/wt/x", baseSha: A, endHead: B }));
+  w.now += HOUR;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).resume, first.ids.jobId);
+  assert.equal(w.launches.at(-1).earlier.commitSha, B);
+});
+
 test("after a restart, a launch found running keeps the session its task really runs in", async (t) => {
   const w = world(t);
   const id = await idOf(w);
@@ -5295,4 +5355,47 @@ test("an open item reported again as serious counts as serious", async (t) => {
   await sortWith(w, [{ item: first.number, mergeInto: w.engine.item(lesser).number }]);
   assert.match(w.asks.at(-1), /"serious":"privacy"/);
   assert.equal(w.engine.item(first.id).state, "open");
+});
+
+// #662: a project with no folder on the box (Box) can start no task, so nothing is filed there and an item already there asks for a project
+test("an item filed into a project with no folder is stored unplaced, never under that project", async (t) => {
+  const w = world(t, { hasFolder: async (p) => p !== "box-1", projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });
+  const fromBox = (await w.engine.file({ ...filer("a"), project: "box-1" }, { title: "Found in Manta's chat", why: "w" })).item;
+  assert.equal(fromBox.project, null);
+  const named = (await w.engine.file(you, { project: "box-1", title: "Named Box", why: "w" })).item;
+  assert.equal(named.project, null);
+  assert.equal((await w.engine.file(filer("a"), { title: "A real one", why: "w" })).item.project, P);
+});
+
+test("an item in a project with no folder asks which project instead of retrying, and the answer moves it there and starts it", async (t) => {
+  const folders = new Set([P, "box-1"]);
+  const w = world(t, { hasFolder: async (p) => folders.has(p), projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });
+  const id = await idOf(w, "Stuck in Box", { ...you, project: "box-1" });
+  await w.engine.label({ ...you, project: "box-1" }, { item: id, add: ["L1"], note: "n" });
+  folders.delete("box-1");
+  await w.engine.tick();
+  w.now += DAY;
+  await w.engine.tick();
+  assert.equal(w.launches.length, 0, "no task is tried where none can start");
+  assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held.reason], ["box-1", "no-project"]);
+  const wait = w.engine.fleetView().waits.find((x) => x.itemId === id);
+  assert.deepEqual([wait.reason, wait.choiceOnly, wait.next.kind], ["no-project", true, "apply"]);
+  await rejects(w.engine.answerWait({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "box-1" }), "INVALID", /no folder/);
+  assert.deepEqual(await w.engine.answerWait({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: P }), { ok: true, route: "apply" });
+  assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held], [P, null]);
+  await w.engine.tick();
+  assert.deepEqual(w.launches.map((s) => s.project), [P]);
+});
+
+test("placing or moving an item into a project with no folder is refused; moving one out answers its 'which project' question", async (t) => {
+  const folders = new Set([P, "box-1"]);
+  const w = world(t, { hasFolder: async (p) => folders.has(p), projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });
+  const id = await idOf(w, "Stuck", { ...you, project: "box-1" });
+  await w.engine.label({ ...you, project: "box-1" }, { item: id, add: ["L1"], note: "n" });
+  folders.delete("box-1");
+  await w.engine.tick();
+  const mine = await idOf(w, "Mine");
+  await rejects(w.engine.set(you, { item: mine, project: "box-1" }), "INVALID", /no folder/);
+  await w.engine.set({ ...you, project: null }, { item: id, project: P });
+  assert.deepEqual([w.engine.item(id).project, w.engine.item(id).held], [P, null]);
 });

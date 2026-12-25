@@ -85,6 +85,8 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
     const self = {
       workerId,
       tasks,
+      /** Every change of limits it was given. */
+      limits: [],
       /** The turn of the running task ends; `left`: files that are in no commit. */
       async end(jobId, attempt, { left = [] } = {}) {
         await until(() => [...tasks.values()].some((a) => a.jobId === jobId && a.attempt === attempt && a.step === "launch"));
@@ -112,7 +114,8 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
         journal, workerId,
         transmit: (f) => ws?.readyState === 1 && ws.send(encode(f)),
         perform: (a) => {
-          if (a.step) {
+          if (a.step === "setLimits") self.limits.push(a.limits);
+          else if (a.step) {
             const key = jobKey(a);
             tasks.set(key, a);
             if (a.step === "prepare") box.prepareFails ? later(key, "outcome", { outcome: "failed", endCode: "prepare-failed", endReason: box.prepareFails }) : later(key, "prepared");

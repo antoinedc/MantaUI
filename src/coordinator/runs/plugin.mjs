@@ -207,6 +207,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
         return out;
       }),
     remove,
+    /** The run's machine may run as long as the task now may. No machine running for it: its next start has the new limit. */
+    limits: (key, { ceilingMs }) => inTurn(jobOf(key), () => whenFree(() => base.machines.extend(key, ceilingMs))),
     /** Waits for what is being done with the job's machine; several in a row are applied in the order they came. */
     login: (next) => inTurn(jobOf(next.key), () => whenFree(() => base.login(next))),
 
