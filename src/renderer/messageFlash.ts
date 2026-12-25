@@ -1,4 +1,5 @@
 import { planHighlightRanges } from "./chatUtils";
+import { revealIfFolded } from "./foldReveal";
 
 export const FLASH_MS = 1200;
 const FLASH_CLASS = "manta-message-flash";
@@ -9,12 +10,12 @@ export const SEARCH_HIGHLIGHT_NAME = "manta-search-hit";
 
 /**
  * Paint `query` inside `el` using the CSS Custom Highlight API, and return a
- * function that clears it. No-ops (returning a no-op cleaner) when the browser
- * has no Custom Highlight API, or when there is nothing to match.
+ * function that clears it. A match hidden in a folded message unfolds it first.
+ * Paints nothing (returning a no-op cleaner) when the browser has no Custom
+ * Highlight API, or when there is nothing to match.
  */
 export function highlightMatchesIn(el: Element, query: string): () => void {
   const noop = () => {};
-  if (typeof CSS === "undefined" || !("highlights" in CSS)) return noop;
   if (!query || query.trim().length === 0) return noop;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
@@ -35,6 +36,8 @@ export function highlightMatchesIn(el: Element, query: string): () => void {
     range.setEnd(nodes[r.endNode], r.endOffset);
     return range;
   });
+  ranges.forEach(revealIfFolded);
+  if (typeof CSS === "undefined" || !("highlights" in CSS)) return noop;
   // `Highlight` is non-standard-ish (Chromium). Match the runtime we feature-
   // detect for: only register when the constructor is present too.
   const Hl = (globalThis as { Highlight?: unknown }).Highlight as

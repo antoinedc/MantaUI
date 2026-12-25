@@ -23,6 +23,7 @@ import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Virtuoso, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared";
 import { ActiveTodos, MessageRow } from "./MessageRow";
+import { FoldScrollContext } from "./FoldedMessage";
 import { useStore } from "./store";
 import { StatusLogo } from "./work/StatusLogo";
 import { WorkChatProvider, useProjectArtifacts } from "./work/WorkChatProvider";
@@ -846,6 +847,9 @@ function TranscriptBody({
       .finally(() => setLoadingEarlier(false));
   };
 
+  // What a folded message needs to keep its place when it opens or closes (FoldedMessage).
+  const foldScroll = useMemo(() => ({ scrollerElRef, followingRef, onFollowingChange }), [scrollerElRef, followingRef, onFollowingChange]);
+
   const virtuosoContext: TranscriptContext = {
     running,
     liveTurn,
@@ -1038,6 +1042,7 @@ function TranscriptBody({
         // scroller, so they scroll with it, exactly as the old container's own
         // padding did).
         <TaskContext.Provider value={taskContextValue}>
+          <FoldScrollContext.Provider value={foldScroll}>
           {/* Defensive boundary around the whole transcript body: a single */}
           {/* MessageRow / card that throws must not white out the app. */}
           <ErrorBoundary>
@@ -1091,6 +1096,7 @@ function TranscriptBody({
                         : widgetsByMessageId.get(m.info.id) ?? null
                     }
                     entering={entryMotion.entering.has(m.info.id)}
+                    foldable
                     blocks={drawBlocks.get(m.info.id) ?? NO_BLOCKS}
                     steps={stepsByMessage.get(m.info.id) ?? null}
                   />
@@ -1129,6 +1135,7 @@ function TranscriptBody({
               }}
             />
           </ErrorBoundary>
+          </FoldScrollContext.Provider>
         </TaskContext.Provider>
       )}
     </MotionConfig>
