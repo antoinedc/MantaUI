@@ -11,6 +11,27 @@ import SwiftUI
 // from the inbox and in a read-only background-job chat.
 // ===========================================================================
 
+/// Putting text into the chat's composer from a sheet. Built only when the chat
+/// is writable — otherwise the callers get `nil` and render no "Send to agent".
+struct GitComposerBridge {
+    let insert: @MainActor (String) -> GitSendResult
+
+    /// nil for a read-only chat, no controller, or a controller that takes no
+    /// input (the three layers of the read-only rule). The closure re-checks at
+    /// call time: a chat that turned read-only while a sheet was open inserts
+    /// nothing and says so.
+    @MainActor
+    static func make(readOnly: Bool, controller: ComposerTextController?) -> GitComposerBridge? {
+        guard let controller,
+              GitComposerPolicy.canInsert(readOnly: readOnly, hasController: true, acceptsInput: controller.acceptsInput)
+        else { return nil }
+        return GitComposerBridge { text in
+            guard controller.acceptsInput else { return .readOnly }
+            return controller.insert(text: text, mode: .append) ? .added : .rejected
+        }
+    }
+}
+
 /// The line a comment is being written on.
 struct ReviewCommentTarget: Identifiable, Equatable {
     var id: String { rowID }

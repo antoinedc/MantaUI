@@ -325,7 +325,6 @@ struct SessionListView: View {
         HomeActions(
             open: { path.append($0) },
             openConversation: { openConversation($0) },
-            typeToConversation: { openConversation($0, typing: true) },
             openSession: openMessageRoute,
             more: { sheetRoute = .more })
     }
@@ -335,9 +334,8 @@ struct SessionListView: View {
         switch route {
         case .project(let slug, let name):
             ProjectPageScreen(slug: slug, name: name, eventStore: eventStore, actions: homeActions)
-        case .sessions(let slug, let name, let tmuxSession, let folder):
+        case .sessions(_, _, let tmuxSession, let folder):
             sessionList(only: SessionScope(tmuxSession: tmuxSession, folder: folder))
-                .safeAreaInset(edge: .bottom) { dock(TalkTarget(slug: slug, projectName: name)) }
                 .onAppear {
                     sessionsShown = true
                     Task { await store.refresh() }
@@ -346,21 +344,20 @@ struct SessionListView: View {
         case .artifacts(let slug):
             ArtifactsScreen(slug: slug, eventStore: eventStore)
                 .safeAreaInset(edge: .bottom) {
-                    dock(TalkTarget(slug: slug, projectName: slug.map { projectName($0) }))
+                    // A project's list has no bar: its conversation is where to talk to it.
+                    if slug == nil {
+                        TalkDock(target: .manta, cardVoice: .constant(nil), model: nil,
+                                 onOpenConversation: { openConversation($0) })
+                    }
                 }
         }
-    }
-
-    private func dock(_ target: TalkTarget) -> some View {
-        TalkDock(target: target, cardVoice: .constant(nil), model: nil,
-                 onType: { openConversation($0, typing: true) }, onOpenConversation: { openConversation($0) })
     }
 
     private func projectName(_ slug: String) -> String {
         home.home?.projects.first { $0.slug == slug }?.name ?? slug
     }
 
-    private func openConversation(_ target: TalkTarget, typing: Bool = false) {
+    private func openConversation(_ target: TalkTarget) {
         Task {
             do {
                 let api = MantaAPIClient.paired()?.api ?? .live()
@@ -368,7 +365,7 @@ struct SessionListView: View {
                 await store.refresh()
                 let name = store.window(session: found.tmuxSession, index: found.windowIndex)?.name ?? "Manta"
                 push(SessionOpenTarget(project: found.tmuxSession, windowIndex: found.windowIndex,
-                                       name: name, sessionId: found.sessionId, focusComposer: typing))
+                                       name: name, sessionId: found.sessionId))
             } catch {
                 showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
             }
@@ -444,7 +441,7 @@ struct SessionListView: View {
         let window = store.window(session: target.project, index: target.windowIndex)
         switch SessionDestination.resolve(sessionId: target.sessionId, window: window) {
         case .chat(let sessionId):
-            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft, focusComposer: target.focusComposer)
+            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft)
         case .noConversation:
             if window != nil {
                 NoConversationView(
@@ -1714,8 +1711,6 @@ struct SessionOpenTarget: Hashable {
     /// The "start a new session with this" draft that seeds the composer ONCE
     /// (D2). Not identity, like `seed`.
     var draft: NewSessionDraft? = nil
-    /// Opened from the talk bar's text, to type straight away. Not identity, like `seed`.
-    var focusComposer = false
 
     static func == (lhs: SessionOpenTarget, rhs: SessionOpenTarget) -> Bool {
         lhs.project == rhs.project && lhs.windowIndex == rhs.windowIndex

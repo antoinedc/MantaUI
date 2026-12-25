@@ -3,21 +3,20 @@ import SwiftUI
 import UIKit
 
 // ===========================================================================
-// The talk bar under Home, a project's page and its lists: "Ask or tell Manta"
-// and the mic. Recording, keeping, the heard words and sending are the chat
-// composer's own pieces; the bar only chooses the conversation. A question
-// card's "Say something else" records here too, and answers that question.
+// The talk bar under Home and its Artifacts list: "Ask or tell Manta" and the
+// mic. Recording, keeping, the heard words and sending are the chat composer's
+// own pieces; the bar only chooses the conversation. A question card's "Say
+// something else" records here too, and answers that question. A project's page
+// has the dock without the bar: it shows only what was recorded there.
 // ===========================================================================
 
 /// Which conversation the bar talks to.
 struct TalkTarget: Equatable, Sendable {
     /// nil: Manta's own conversation.
     var slug: String?
-    var projectName: String?
 
     static let manta = TalkTarget()
 
-    var placeholder: String { projectName.map { "Tell Manta about \($0)" } ?? "Ask or tell Manta" }
     var key: String { slug ?? "manta" }
 }
 
@@ -57,8 +56,8 @@ struct TalkDock: View {
     /// The question whose "Say something else" was pressed.
     @Binding var cardVoice: Decision?
     let model: HomeModel?
-    /// The bar's text was tapped: the conversation opens ready to type in.
-    var onType: (@MainActor (TalkTarget) -> Void)? = nil
+    /// false: no "Ask or tell Manta" bar, only recordings, errors and the answer.
+    var showsBar = true
     let onOpenConversation: @MainActor (TalkTarget) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -119,16 +118,19 @@ struct TalkDock: View {
                     recorder: recorder, tokens: tokens,
                     onTake: { take($0.id) },
                     onDiscarded: { UIAccessibility.post(notification: .announcement, argument: "Recording discarded") })
-            } else {
+            } else if showsBar {
                 bar
             }
         }
     }
 
+    /// With no bar and nothing to show, the dock takes no room.
+    private var isEmpty: Bool { !showsBar && error == nil && waiting.isEmpty && !recorder.isHandsFree }
+
     private var recordingDock: some View {
         stack
-        .padding(.horizontal, Metrics.spacing.sp3)
-        .padding(.vertical, Metrics.spacing.sp2)
+        .padding(.horizontal, isEmpty ? 0 : Metrics.spacing.sp3)
+        .padding(.vertical, isEmpty ? 0 : Metrics.spacing.sp2)
         .modifier(VoiceFeedback(recorder: recorder))
         .modifier(VoiceKeeping(recorder: recorder, outbox: outbox, sessionId: recorder.sessionId,
                                onCapped: take, onError: { error = $0 }))
@@ -181,13 +183,18 @@ struct TalkDock: View {
     private var bar: some View {
         ZStack(alignment: .bottom) {
             HStack(spacing: Metrics.spacing.sp2) {
-                Button { (onType ?? onOpenConversation)(target) } label: {
+                Button { onOpenConversation(target) } label: {
                     HStack(spacing: Metrics.spacing.sp2) {
                         MantaLogoMark(size: 18).accessibilityHidden(true)
-                        Text(target.placeholder)
-                            .font(.manta(size: Metrics.type.body))
-                            .foregroundColor(tokens.tx3)
-                            .multilineTextAlignment(.leading)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("Ask or tell Manta")
+                                .font(.manta(size: Metrics.type.body))
+                                .foregroundColor(tokens.tx1)
+                            Text("Opens your conversation")
+                                .font(.manta(size: Metrics.type.small))
+                                .foregroundColor(tokens.tx3)
+                        }
+                        .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }
                     .frame(minHeight: 44)

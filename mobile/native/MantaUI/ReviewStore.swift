@@ -10,6 +10,39 @@ import os
 // user typed.
 // ===========================================================================
 
+/// A one-line outcome shown on the screen.
+enum GitBanner: Equatable, Sendable {
+    case ok(String)
+    case error(String)
+
+    var text: String {
+        switch self {
+        case .ok(let text), .error(let text): return text
+        }
+    }
+
+    var isError: Bool {
+        if case .error = self { return true }
+        return false
+    }
+}
+
+enum GitForgeText {
+    /// What the user reads for a thrown error (the transport, not the forge).
+    static func describe(_ error: Error) -> String {
+        switch error {
+        case MantaError.authRequired:
+            return "This device isn't signed in to the box."
+        case MantaError.server(let text) where !text.isEmpty:
+            return text
+        case MantaError.transport(let text) where !text.isEmpty:
+            return text
+        default:
+            return "Couldn't reach your box. Check the connection and try again."
+        }
+    }
+}
+
 struct ReviewClient: Sendable {
     var diff: @Sendable (_ ref: GitRef) async throws -> GitDiffResult
     var draftComment: @Sendable (_ ref: GitRef, _ op: GitDraftOp) async throws -> GitDraftCommentResult

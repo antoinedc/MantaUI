@@ -273,7 +273,7 @@ final class ChatSessionStore: ObservableObject {
 
     /// Who may change this conversation (`.resolving` until the box has said). Read
     /// ONLY through `isBackgroundJobReadOnly` / `canMutate` / this value by other
-    /// features (composer, git header, overflow sheet).
+    /// features (composer, overflow sheet).
     @Published private(set) var mutationPolicy: ChatCardMutationPolicy
     /// Jump-to-message state (C2 `.message`): the phase, and the row to highlight.
     @Published private(set) var focusPhase: ChatCardFocusPhase = .none

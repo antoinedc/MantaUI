@@ -8,10 +8,7 @@ import SwiftUI
 // touch-target guideline, and the answer was fewer controls rather than bigger
 // ones (DECISIONS.md:770-775). Everything else lives here.
 //
-// The sheet header carries the session name and its git branch (decision D4).
-// The branch deliberately does NOT go in the chat screen's two-line header:
-// that header is a status line with three fields already, and a branch is
-// reference information you look up, not status you monitor.
+// The sheet header carries the session name and its project (decision D4).
 //
 // Rows are stock `Button`s in a `List`, so the system supplies the row height,
 // the separator inset, the pressed state and VoiceOver. Destructive rows use
@@ -31,13 +28,50 @@ enum CompactConfirmGate {
     static func shouldProceed(confirmed: Bool) -> Bool { confirmed }
 }
 
+/// One row of the chat menu.
+enum ChatMenuItem: Equatable, Sendable {
+    case fork, compact, clear, delete
+    case summarize
+    case schedules, secrets, webhooks
+    case trust, handoffMode
+}
+
+/// Which rows the chat menu shows, in groups, in order. Manta's and a project's own conversation follow the
+/// desktop's short menu; every other chat starts with the desktop's four actions.
+enum ChatMenu {
+    /// Is this session Manta's own conversation or a project's, as the box names it for a workspace?
+    static func isOwnConversation(sessionId: String, project: MantaProject, window: MantaWindow) -> Bool {
+        if MantaOwnChat.matches(project: project.tmuxSession, window: window) { return true }
+        guard let conversation = project.conversation, conversation.sessionId == sessionId else { return false }
+        return conversation.kind == "manta" || conversation.kind == "project"
+    }
+
+    /// `scheduleCount` / `webhookCount`: nil when the box couldn't be asked — the row is then shown, and its
+    /// sheet says what went wrong.
+    static func groups(ownConversation: Bool, readOnlyJob: Bool, canDelete: Bool,
+                       scheduleCount: Int?, webhookCount: Int?) -> [[ChatMenuItem]] {
+        if ownConversation {
+            var tools: [ChatMenuItem] = []
+            if scheduleCount != 0 { tools.append(.schedules) }
+            if webhookCount != 0 { tools.append(.webhooks) }
+            return [[.summarize], tools].filter { !$0.isEmpty }
+        }
+        let tools: [ChatMenuItem] = [.schedules, .secrets, .webhooks]
+        // A read-only background job: nothing that changes the chat.
+        if readOnlyJob { return [tools, [.handoffMode]] }
+        var actions: [ChatMenuItem] = [.fork, .compact, .clear]
+        if canDelete { actions.append(.delete) }
+        return [actions, tools, [.trust, .handoffMode]]
+    }
+}
+
 struct ChatOverflowSheet: View {
     let sessionTitle: String
     let projectName: String
 
     var onSchedules: () -> Void
     var onSecrets: () -> Void
-    var onArtifacts: () -> Void
+    var onWebhooks: () -> Void
     var onCompact: () -> Void
     var onClear: () -> Void
     var onFork: () -> Void
@@ -53,12 +87,14 @@ struct ChatOverflowSheet: View {
     /// chat screen awaits the `config:update` and reverts on failure.
     var onToggleTrust: (Bool) -> Void
 
-    /// Live count for the scheduled-tasks row (§8: "with live count").
-    var scheduleCount: Int = 0
-
+    /// Live counts (nil: the box couldn't be asked). The scheduled-tasks row shows its own.
+    var scheduleCount: Int? = 0
+    var webhookCount: Int? = 0
+    /// Manta's or a project's own conversation: the short menu.
+    var ownConversation = false
 
     /// Auto-handoff (spec §9): the three-way mode control under "Trust mode" and
-    /// the "Previous sessions" list. nil hides both — a control with nothing to
+    /// the "Previous sessions" list (older boxes only). nil hides both — a control with nothing to
     /// drive is not drawn (the capture scene has no chat to hand off).
     var handoff: HandoffStore? = nil
     /// Open a previous session read-only. Required for the list to be shown: a
@@ -67,15 +103,8 @@ struct ChatOverflowSheet: View {
 
     // MARK: Received mounts (WS07). Declared LAST: argument order at a call site is
     // declaration order, so a caller appends these after `onOpenPrevious:` in the order below.
-    /// A read-only background-job chat (M-02-2): Compact, Clear, Fork, Delete, the Trust
-    /// toggle and Rename are hidden. Scheduled / Secrets / Artifacts /
-    /// Webhooks / Background jobs and the display toggle stay.
+    /// A read-only background-job chat (M-02-2): Compact, Clear, Fork, Delete and the Trust toggle are hidden.
     var isReadOnlyJob: Bool = false
-    /// "Rename session" (M-04-1) — hidden when nil.
-    var onRename: (() -> Void)? = nil
-    /// Opens the Webhooks card — the row is hidden when nil (a control with nothing to
-    /// drive is not drawn).
-    var onWebhooks: (() -> Void)? = nil
 
     /// Clear/Delete/Compact confirmations. Presented as a compact native
     /// bottom sheet (`ConfirmActionSheet`) from within this sheet, so it layers
@@ -89,90 +118,25 @@ struct ChatOverflowSheet: View {
     @State private var confirmingDelete = false
     @State private var confirmingCompact = false
 
-    /// "Show reasoning & full output" (M-01-5) — the app-wide transcript detail switch.
-    /// Read through AppStorage so the row follows the live value; written ONLY through
-    /// `TranscriptDisplayOptions.setShowDetails` so an open transcript refetches.
-    @AppStorage(TranscriptDisplayOptions.defaultsKey) private var showDetails = false
-
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    row("Scheduled tasks", systemImage: "clock", badge: scheduleCount, action: onSchedules)
-                    row("Secrets", systemImage: "key", action: onSecrets)
-                    if let onWebhooks {
-                        row("Webhooks", systemImage: "point.3.connected.trianglepath.dotted", action: onWebhooks)
-                    }
-                    row("Artifacts", systemImage: "doc", action: onArtifacts)
-                }
-                if !isReadOnlyJob {
+                let groups = ChatMenu.groups(
+                    ownConversation: ownConversation, readOnlyJob: isReadOnlyJob, canDelete: canDelete,
+                    scheduleCount: scheduleCount, webhookCount: webhookCount)
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                     Section {
-                        if let onRename {
-                            row("Rename session", systemImage: "pencil", action: onRename)
+                        ForEach(Array(group.enumerated()), id: \.offset) { _, item in
+                            menuRow(item)
                         }
-                        Button {
-                            onCompactTap()
-                        } label: {
-                            Label("Compact session", systemImage: "arrow.down.right.and.arrow.up.left")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        row("Fork session", systemImage: "arrow.triangle.branch", action: onFork)
-                    }
-                }
-                // Trust mode — the on/off autonomy switch (BET-748 gap #14). This
-                // is the ONLY trust control in chat (no permission allow-lists);
-                // it flips the `chatAutoAllow` config key over `config:update`.
-                Section {
-                    if !isReadOnlyJob, let entry = SettingsSchema.entries.first(where: { $0.id == "chatAutoAllow" }) {
-                        Toggle(isOn: Binding(
-                            get: { settingsStore.current(entry) == .bool(true) },
-                            set: { onToggleTrust($0) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Trust mode")
-                                Text("Auto-allow tool permissions")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .accessibilityIdentifier("trust-mode-toggle")
-                    }
-                    Toggle(isOn: Binding(
-                        get: { showDetails },
-                        set: { TranscriptDisplayOptions.setShowDetails($0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Show reasoning & full output")
-                            Text("Thinking steps and complete tool output")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("show-details-toggle")
-                    // Handoff mode — auto / suggest / off, directly under Trust mode.
-                    if let handoff {
-                        HandoffModeRow(store: handoff)
                     }
                 }
                 if let handoff, let onOpenPrevious {
                     HandoffPreviousSection(store: handoff) { entry in
                         dismiss()
                         onOpenPrevious(entry)
-                    }
-                }
-                if !isReadOnlyJob {
-                    Section {
-                        // Clear is the consequence of something the user just chose,
-                        // so it confirms in an action sheet, not an alert — with the
-                        // destructive item at the top (DECISIONS.md:709-715).
-                        Button("Clear session", role: .destructive) { confirmingClear = true }
-                        if canDelete {
-                            Button("Delete session", role: .destructive) { confirmingDelete = true }
-                        }
                     }
                 }
             }
@@ -203,16 +167,76 @@ struct ChatOverflowSheet: View {
         )
         .confirmActionSheet(
             isPresented: $confirmingCompact,
-            copy: SessionConfirmCopy.compact,
+            copy: ownConversation ? SessionConfirmCopy.summarize : SessionConfirmCopy.compact,
             destructiveAction: { dismiss(); onCompact() }
         )
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
-    /// Session name over the project name — the reference block (D4). The git
-    /// branch lives in the chat's own branch capsule (BET-747), not here, so it
-    /// is not duplicated across the two surfaces.
+    @ViewBuilder
+    private func menuRow(_ item: ChatMenuItem) -> some View {
+        switch item {
+        case .fork:
+            row("Fork session", systemImage: "arrow.triangle.branch", action: onFork)
+        case .compact:
+            compactRow("Compact context")
+        case .summarize:
+            compactRow("Summarize earlier messages now")
+        case .clear:
+            // Clear is the consequence of something the user just chose, so it confirms in an action sheet,
+            // not an alert — with the destructive item at the top (DECISIONS.md:709-715).
+            Button { confirmingClear = true } label: { rowLabel("Clear session", systemImage: "eraser") }
+                .buttonStyle(.plain)
+        case .delete:
+            Button(role: .destructive) { confirmingDelete = true } label: {
+                Label("Delete session", systemImage: "trash")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+        case .schedules:
+            row("Scheduled tasks", systemImage: "clock", badge: scheduleCount ?? 0, action: onSchedules)
+        case .secrets:
+            row("Secrets", systemImage: "key", action: onSecrets)
+        case .webhooks:
+            row("Webhooks", systemImage: "point.3.connected.trianglepath.dotted", action: onWebhooks)
+        case .trust:
+            // Trust mode — the on/off autonomy switch (BET-748 gap #14). This is the ONLY trust control in
+            // chat (no permission allow-lists); it flips the `chatAutoAllow` config key over `config:update`.
+            if let entry = SettingsSchema.entries.first(where: { $0.id == "chatAutoAllow" }) {
+                Toggle(isOn: Binding(
+                    get: { settingsStore.current(entry) == .bool(true) },
+                    set: { onToggleTrust($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Trust mode")
+                        Text("Auto-allow tool permissions")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("trust-mode-toggle")
+            }
+        case .handoffMode:
+            // Handoff mode — auto / suggest / off, directly under Trust mode.
+            if let handoff {
+                HandoffModeRow(store: handoff)
+            }
+        }
+    }
+
+    private func rowLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
+    private func compactRow(_ title: String) -> some View {
+        Button { onCompactTap() } label: { rowLabel(title, systemImage: "arrow.down.right.and.arrow.up.left") }
+            .buttonStyle(.plain)
+    }
+
+    /// Session name over the project name — the reference block (D4).
     private var titleBlock: some View {
         VStack(spacing: 1) {
             Text(sessionTitle)

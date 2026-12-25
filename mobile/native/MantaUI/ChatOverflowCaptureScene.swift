@@ -31,7 +31,7 @@ struct ChatOverflowCaptureScene: View {
                     projectName: "manta",
                     onSchedules: {},
                     onSecrets: {},
-                    onArtifacts: {},
+                    onWebhooks: {},
                     onCompact: {},
                     onClear: {},
                     onFork: {},
