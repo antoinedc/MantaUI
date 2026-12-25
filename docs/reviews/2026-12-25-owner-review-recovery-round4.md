@@ -24,7 +24,7 @@ Rare or recoverable, no item:
 | Tests | Passed |
 |---|---|
 | Recovery, 7 files | 233 |
-| Task engine (`delegate*`), 13 files | 1,035 |
+| Task engine (`delegate*`), 13 files | 1,036 |
 | Machines (`coordinator/runs`), 5 files | 91 |
 | Tracker: engine, limits, settle | 361 |
 | Routines, 2 files; failure causes | 255 |
