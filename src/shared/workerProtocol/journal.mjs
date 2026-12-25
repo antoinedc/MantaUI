@@ -309,6 +309,7 @@ export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, reserveBy
     ackedSeq: () => ack,
     close: () => serial(async () => {
       if (loaded && !broken) await writeMeta();
+      loaded = false; // a late commit is refused: it would open a segment nobody closes
       await closeActive();
     }),
   };

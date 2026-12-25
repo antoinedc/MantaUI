@@ -90,6 +90,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
   let loopback = null;
   let supervisor = null;
   let core = null;
+  let journal = null;
 
   // ---- what `status` prints: states and since when, never a secret ----
   const state = { pid: process.pid, startedAt: now() };
@@ -163,6 +164,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     link?.stop();
     await loopback?.close();
     await core?.settled().catch(() => {});
+    await journal?.close().catch((e) => say("warn", `journal: ${e?.message}`));
     note("link", "stopped");
     await writing;
     exit(code); // the engine keeps running; the next daemon takes it over
@@ -184,7 +186,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const attached = cred.kind === "local"; // its engine already runs
     const colocated = cred.kind === "local"; // on the same server as Manta
 
-    const journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
+    journal = createJournal({ fs: nodeFs(), dir: file(`journal-${workerId}`) });
     await journal.load();
 
     let runner = null;

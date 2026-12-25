@@ -189,7 +189,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   async function usage(key, row) {
     const mine = await ofTask(key);
     if (mine.some((j) => j.place.usageRows?.includes(row.id))) return;
-    const to = mine.some((j) => j.place.key === key) || mine.length === 0 ? key : newestAttempt(mine).place.key;
+    const rounds = mine.filter(offBox); // (the local worker's number is not a newer round)
+    const to = mine.some((j) => j.place.key === key) || rounds.length === 0 ? key : newestAttempt(rounds).place.key;
     await engine().remoteUsage(to, row);
   }
 

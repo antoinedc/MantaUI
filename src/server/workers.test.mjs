@@ -133,6 +133,14 @@ test("a usage row of an attempt no record names lands on the task's newest round
   assert.deepEqual(seen.usage, [["j1:3", 1], ["j1:2", 2]]);
 });
 
+test("the local worker's run number is not a newer round: a forgotten attempt's usage still lands on the newest machine round", async (t) => {
+  const jobs = [onMachine("j1", "j1:1000000", { local: true }), onMachine("j2", "j1:3")];
+  const { workers, seen } = await world(t, { settings: ON, jobs });
+  workers.start();
+  await seen.starts[0].handlers.usage({ id: 1, jobId: "j1", attempt: 2 });
+  assert.deepEqual(seen.usage, [["j1:3", 1]]);
+});
+
 test("a refused launch leaves the session to this box, whatever the coordinator says of it", async (t) => {
   const { workers, seen, dir } = await world(t, { settings: ON });
   workers.start();

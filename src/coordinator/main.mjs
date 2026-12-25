@@ -53,10 +53,10 @@ export async function run(config) {
     setTimer: (k, ms, fn) => (clearTimer(k), timers.set(k, setTimeout(() => (timers.delete(k), fn()), ms))),
     clearTimer,
     host: {
-      // a worker made for one task gets only that task; one that was not, only runs in a folder beside the server
+      // a worker made for one task gets only that task's machine runs; one that was not, only runs in a folder beside the server
       pick: (workerId) => {
         const { jobId } = store.getWorker(workerId) ?? {};
-        return store.liveRuns().filter((r) => r.run.status === "queued" && (jobId ? r.run.jobId === jobId : forFolder(r.params))).map((r) => r.key);
+        return store.liveRuns().filter((r) => r.run.status === "queued" && (jobId ? r.run.jobId === jobId && !forFolder(r.params) : forFolder(r.params))).map((r) => r.key);
       },
       callTool: (c) => tools.callTool(c),
       onResult: async (r) => {
