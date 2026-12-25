@@ -1,0 +1,16 @@
+import {createRequire} from "module";import http from "http";
+const {chromium}=createRequire("/home/manta-worker/project/package.json")("@playwright/test");
+const sets={};for(const v of (process.env.V||"main,r1,head").split(","))sets[v]=(await import("./"+v+".mjs")).withFrameScripts;
+const pages={};for(const f of process.argv.slice(2))Object.assign(pages,(await import("./"+f+".mjs")).PAGES);
+const W=520,S=292;
+const srv=http.createServer((q,r)=>{const u=new URL(q.url,"http://x");r.setHeader("content-type","text/html");
+ if(u.pathname=="/h")r.end(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${u.search.slice(1)}" style="border:0;display:block;width:${W}px;height:${S}px"></iframe><script>
+ let f=document.querySelector("iframe"),now=null,p=null,t=0;window.log=[];onmessage=e=>{if(e.source!==f.contentWindow||typeof e.data.height!="number")return;p=Math.min(6000,Math.max(32,Math.ceil(e.data.height)));if(t)return;t=setTimeout(()=>{t=0;if(now!==null&&Math.abs(p-now)<2)return;now=p;log.push(p);f.style.height=p+"px"},16)}</script>`);
+ else{const[,v,n]=u.pathname.split("/");const g=pages[decodeURIComponent(n||"")];if(!g||!sets[v]){r.statusCode=404;return r.end()}r.end(sets[v](g.html))}}).listen(0);
+const port=srv.address().port,b=await chromium.launch({args:["--no-sandbox"]});
+for(const n in pages){try{for(const v in sets){const p=await b.newPage({viewport:{width:800,height:3000}});
+ await p.goto(`http://127.0.0.1:${port}/h?/${v}/${n}`);await p.waitForTimeout(700);const out=[];const h=()=>p.evaluate(()=>log.at(-1)+(log.length>12?"("+log.length+" msgs)":""));out.push(await h());
+ for(const s of pages[n].steps){if(s==="wait"){for(let i=0;i<2;i++){await p.waitForTimeout(400);out.push(await h())}}else{await p.mouse.click(...s);await p.waitForTimeout(700);out.push(await h())}}
+ const vis=await p.frames()[1].evaluate(()=>{const l=document.querySelector(".l");return l?l.clientHeight:""});
+ console.log(n.padEnd(15),v.padEnd(5),out.join(", "),vis!==""?"  list "+vis:"");await p.close()}}catch(e){console.log(n,"ERR",String(e).slice(0,80))}}
+await b.close();srv.close();
