@@ -428,9 +428,9 @@ struct TalkDock: View {
 private struct TalkAnswerSheet: View {
     let sent: TalkAnswer
     let tokens: Tokens
-    let onReply: () -> Void
-    let onOpen: () -> Void
-    let onClose: () -> Void
+    let onReply: @MainActor () -> Void
+    let onOpen: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
 
     @State private var text = ""
     @State private var done = false
