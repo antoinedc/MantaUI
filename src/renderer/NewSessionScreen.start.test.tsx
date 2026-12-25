@@ -90,11 +90,15 @@ describe("start work from +", () => {
   });
 
   it("a repository picked while a message waits is named by the box: recognised, or a new project", async () => {
-    await open({ forgeProbe: () => Promise.resolve({ repos: [repo("api", null)], cli: null, homeDir: "/code" }) }, { input: "go" });
+    let known: typeof webapp | null = webapp;
+    await open({
+      forgeProbe: () => Promise.resolve({ repos: [repo("api", null)], cli: null, homeDir: "/code" }),
+      projectsStartTarget: () => Promise.resolve({ project: known, folder: "/code/api", tmuxSession: null }),
+    }, { input: "go" });
     const pickApi = () => press([...h!.container.querySelectorAll('[role="button"]')].find((e) => e.textContent?.startsWith("api"))!);
     await pickApi();
     expect(h!.text()).toContain("This folder belongs to Webapp. Your message starts a new chat there.");
-    window.api.projectsStartTarget = () => Promise.resolve({ project: null, folder: "/code/api", tmuxSession: null });
+    known = null;
     await press(h!.container.querySelector('button[aria-label="Project: Webapp. Change"]')!);
     await pickApi();
     expect(h!.text()).toContain("Your message starts a new project in api.");
