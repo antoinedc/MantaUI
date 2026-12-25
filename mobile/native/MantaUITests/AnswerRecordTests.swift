@@ -503,13 +503,14 @@ final class AnswerRecordTests: XCTestCase {
         await press(model)
         let landing = await AlertLanding.of(
             .decision("question:a", sessionId: "ses_1"), now: 10,
-            // What the router asks today (SessionListView.open).
+            // What the router asks (SessionListView.open).
             hasDecision: { key in
                 await model.load()
-                return model.decisions.contains { $0.key == key }
+                return model.canOpen(key)
             },
             artifact: { _ in throw MantaError.server("unused") },
             projectOfItem: { _ in nil })
         XCTAssertEqual(landing, .session("ses_1"))
+        XCTAssertEqual(model.decisions.map(\.key), ["question:a"], "its done row is still on screen")
     }
 }

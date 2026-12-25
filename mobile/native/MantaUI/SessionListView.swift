@@ -582,7 +582,7 @@ struct SessionListView: View {
             now: Date().timeIntervalSince1970 * 1000,
             hasDecision: { key in
                 await home.load()
-                return home.decisions.contains { $0.key == key }
+                return home.canOpen(key)
             },
             artifact: { try await MantaAPIClient.live().artifactContent(id: $0) },
             projectOfItem: { try await MantaAPIClient.live().workItemPlace($0).project })

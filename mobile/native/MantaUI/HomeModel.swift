@@ -307,17 +307,18 @@ final class HomeModel {
         }
         decisions = (cards.decisions + kept).sorted { $0.at < $1.at }
         others = cards.others
-        if expanded.map({ !isOpen($0) }) ?? true { expanded = nextOpen() }
+        if expanded.map({ !canOpen($0) }) ?? true { expanded = nextOpen() }
     }
 
-    private func isOpen(_ key: String) -> Bool {
+    /// Listed with something left to press: a done row kept until the screen is left is not.
+    func canOpen(_ key: String) -> Bool {
         guard decisions.contains(where: { $0.key == key }) else { return false }
         return states[key]?.isDone != true
     }
 
     /// A card that failed comes first: only the open card says why.
     private func nextOpen() -> String? {
-        let open = decisions.filter { isOpen($0.key) }
+        let open = decisions.filter { canOpen($0.key) }
         return (open.first { if case .failed = states[$0.key] { return true } else { return false } } ?? open.first)?.key
     }
 
