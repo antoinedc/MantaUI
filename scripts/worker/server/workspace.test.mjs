@@ -310,11 +310,13 @@ test("the programs go last: an uninstall that fails on the state folder can be r
   const stuck = join(w.paths.state, "stuck");
   mkdirSync(stuck);
   writeFileSync(join(stuck, "file"), "x");
-  chmodSync(stuck, 0o500);
-  t.after(() => existsSync(stuck) && chmodSync(stuck, 0o700));
+  // root writes into a folder whatever its mode: for root the file is made immutable instead
+  const hold = (on) => (process.getuid() === 0 ? assert.equal(spawnSync("chattr", [on ? "+i" : "-i", join(stuck, "file")]).status, 0) : chmodSync(stuck, on ? 0o500 : 0o700));
+  hold(true);
+  t.after(() => existsSync(stuck) && hold(false));
   await assert.rejects(w.call("uninstall"), /EACCES|EPERM|ENOTEMPTY/);
   assert.ok(existsSync(join(w.paths.releases, "current")));
-  chmodSync(stuck, 0o700);
+  hold(false);
   await w.call("uninstall");
   nothingLeft(w);
   // cut between the state folder and the programs
