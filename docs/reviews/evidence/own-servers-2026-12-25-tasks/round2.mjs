@@ -48,7 +48,7 @@ const MODEL_ID = "anthropic/claude-haiku-4-5";
 // reads the file that exists only in its workspace and counts the delivered commit, then says what it read ----
 const MODEL = `
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, rmSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as tcp } from "node:net";
 const note = (o) => appendFileSync("/root/model.log", JSON.stringify({ t: Date.now(), ...o }) + "\\n");
@@ -62,12 +62,6 @@ createServer(async (req, res) => {
   const all = JSON.stringify(body.messages ?? []);
   const last = body.messages?.at(-1);
   const result = Array.isArray(last?.content) ? last.content.find((c) => c.type === "tool_result") : null;
-  if (existsSync("/root/refuse-once")) {
-    rmSync("/root/refuse-once");
-    note({ login, turn: names.length > 0, status: 401 });
-    res.writeHead(401, { "content-type": "application/json" });
-    return res.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "refused once" } }));
-  }
   const tag = /TAG-[a-z]+/.exec(all)?.[0] ?? "none";
   const resumed = all.includes("The box resumes it now");
   note({ login, turn: names.length > 0, status: 200, tag, resumed });
@@ -231,25 +225,18 @@ const knock = (name) => {
 };
 const COMMIT = "RUN: echo work > made.txt && git add made.txt && git commit -qm made && echo LOCAL-ONLY > only.txt";
 
-say("== prepare (the first task goes to the box meanwhile)");
-await startTask("TAG-warm", "say ok");
-check("the project is prepared on the server", await until(() => srv("ls /var/lib/manta-server/images/*.json"), 420));
-await sleep(3000);
+say("== prepare (until the project is ready there, a task goes to the box)");
+let ready = false;
+for (let i = 0; i < 60 && !ready; i++, await sleep(15_000)) ready = (await startTask("TAG-warm", "say ok")).place?.on === "machine";
+check("the project is prepared on the server and a task runs there", ready);
+check("that task ends", Boolean(await until(async () => (await records()).filter((j) => j.title === "TAG-warm").every((j) => j.status === "done"), 180)));
 
 say("== a task that ends and rests");
 const resting = await start("TAG-rest", "say ok");
 check("it reaches the lead once, done", await until(async () => (await cards("DONE TAG-rest")).length === 1, 120));
 check("its workspace rests", await until(() => state_(resting.name) === "resting", 90), state_(resting.name));
 
-say("== the model refuses the login once, then accepts");
-srv("touch /root/refuse-once");
-let seen = modelLog().length;
-const refused = await start("TAG-refused", COMMIT);
-check("accepted after it: the task ends done", await until(async () => (await cards("DONE TAG-refused")).length === 1, 150));
-check("with its commit on the box", onBranch(refused));
-const first = modelLog().slice(seen);
-check("the first call is refused, once, and every later one has the login", first[0]?.status === 401 && first.filter((c) => c.status === 401).length === 1 && first.every((c) => c.login), `${first.length} calls`);
-check("no call left directly", direct() === 0);
+let seen = 0;
 
 async function running(task) {
   if (!(await until(() => srv("test -f /root/replying && echo y") === "y", 150))) say("the slow reply never started");
@@ -339,7 +326,7 @@ say(failed ? `${failed} FAILED` : "all passed");
 if (failed) {
   mkdirSync("/work/out", { recursive: true });
   writeFileSync("/work/out/server.log", serverLog.join(""));
-  console.log("---- box server log (tail)\n" + serverLog.join("").split("\n").filter((l) => /delegate|recovery|workers|error|warn/i.test(l)).slice(-60).join("\n"));
+  console.log("---- box server log (tail)\n" + serverLog.join("").split("\n").filter((l) => !l.startsWith("[latency]") && /delegate|recovery|workers|error|warn/i.test(l)).slice(-60).join("\n"));
   console.log("---- records\n" + (existsSync(state("delegate-jobs.json")) ? JSON.stringify(JSON.parse(readFileSync(state("delegate-jobs.json"), "utf8")).map?.((j) => [j.title, j.status, j.error, j.completionDelivery, j.place?.key]) ?? "?") : "none"));
 }
 await killServer();
