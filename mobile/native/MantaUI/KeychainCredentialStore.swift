@@ -81,6 +81,13 @@ struct KeychainCredentialStore: Sendable {
     var boxId: String? { (try? load())?.boxId }
     var serverURL: URL? { (try? load()).flatMap { URL(string: $0.serverUrl) } }
 
+    /// The stored token, only for the address it belongs to: a client kept across a re-pair never
+    /// sends the new box's token to the old box.
+    func token(for serverURL: URL) -> String? {
+        guard let stored = try? load(), URL(string: stored.serverUrl) == serverURL else { return nil }
+        return stored.boxToken
+    }
+
     func load() throws -> MantaCredentials? {
         let cache = Self.cache
         let (cached, generation) = cache.snapshot()

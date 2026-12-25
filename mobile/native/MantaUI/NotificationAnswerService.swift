@@ -10,12 +10,16 @@ extension MantaAPIClient {
     /// A client for work done while iOS holds the app awake in the background (about 30 s): it gives up
     /// early enough for the failure to still be said.
     static func background() -> MantaAPIClient {
+        // Not paired: no token, so every call is refused.
+        paired(session: backgroundSession())?.api
+            ?? MantaAPIClient(serverURL: URL(string: "https://127.0.0.1")!, tokenProvider: { nil }, session: backgroundSession())
+    }
+
+    static func backgroundSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
         configuration.timeoutIntervalForResource = 15
-        return MantaAPIClient(
-            serverURL: KeychainCredentialStore.shared.serverURL ?? URL(string: "https://127.0.0.1")!,
-            session: URLSession(configuration: configuration))
+        return URLSession(configuration: configuration)
     }
 
     /// `agents:question-answer` or `agents:item-wait-answer`; returns the box's reply.
@@ -69,7 +73,10 @@ enum NotificationAnswerService {
 
     /// Everything one pressed answer does, within the time iOS gives it.
     static func press(ref: AnswerRef?, answer: String?, sessionId: String?) async {
-        let client = MantaAPIClient.background()
+        // The press goes to the box paired as it began, or nowhere.
+        let bound = MantaAPIClient.paired(session: MantaAPIClient.backgroundSession())
+        let client = bound?.api ?? MantaAPIClient.background()
+        let box = bound?.box ?? BoxBinding(boxId: "", isPaired: { false })
         let id = ref?.id ?? "unknown"
         let report: @Sendable (AnswerFailure) async -> Void = { failure in
             await NotificationAnswerService.report(failure, answer: answer, id: id, sessionId: sessionId)
@@ -77,8 +84,8 @@ enum NotificationAnswerService {
         if let ref, let answer {
             await AnswerPress.run(
                 ref: ref, answer: answer,
-                send: { try await client.answer(ref, with: answer) },
-                questions: { try await client.openQuestions() },
+                send: { try box.check(); return try await client.answer(ref, with: answer) },
+                questions: { try box.check(); return try await client.openQuestions() },
                 report: report,
                 refreshIcon: { await AppIconNumber.refresh(client: client) })
         } else {

@@ -29,8 +29,10 @@ struct TalkConversation: Equatable, Sendable {
 }
 
 enum TalkConversations {
-    static func open(_ target: TalkTarget, api: MantaAPIClient) async throws -> TalkConversation {
+    /// `box`: the pairing `api` was made from, checked again before the second request.
+    static func open(_ target: TalkTarget, api: MantaAPIClient, box: BoxBinding? = nil) async throws -> TalkConversation {
         let ref = try await target.slug == nil ? api.openMantaChat() : api.openProjectChat(target.slug)
+        try box?.check()
         let projects = try await api.projects()
         let window = projects.first { $0.tmuxSession == ref.tmuxSession }?.windows.first { $0.index == ref.windowIndex }
         guard let sessionId = window?.opencodeSessionId, !sessionId.isEmpty else {
@@ -399,7 +401,7 @@ struct TalkDock: View {
             let transport = VoiceTransport.box(client)
             let transcriber = VoiceTransport(
                 upload: { _, audio in try await client.voiceTranscribe(data: audio, mime: "audio/mp4") ?? "" },
-                transcribe: transport.transcribe, join: transport.join, send: transport.send)
+                transcribe: transport.transcribe, join: transport.join, send: transport.send).bound(to: bound.box)
             switch await outbox.deliver(id, using: transcriber) {
             case .failed(let message): show(message, for: id)
             case .transcript(let words):

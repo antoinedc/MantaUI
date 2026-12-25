@@ -23,10 +23,10 @@ struct BoxRESTClient: Sendable {
     private let session: URLSession
 
     init(serverURL: URL,
-         tokenProvider: @escaping @Sendable () -> String? = { KeychainCredentialStore.shared.boxToken },
+         tokenProvider: (@Sendable () -> String?)? = nil,
          session: URLSession = .shared) {
         self.serverURL = serverURL
-        self.tokenProvider = tokenProvider
+        self.tokenProvider = tokenProvider ?? { KeychainCredentialStore.shared.token(for: serverURL) }
         self.session = session
     }
 

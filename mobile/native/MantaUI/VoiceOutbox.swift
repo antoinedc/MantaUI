@@ -368,6 +368,7 @@ final class VoiceOutbox {
         guard sending[id] == nil,
               var recording = self.recording(id),
               recording.state == .waiting, recording.words == nil else { return .busy }
+        let previous = recording
         recording.error = nil
         recording.unheard = nil
         keep(recording)
@@ -391,6 +392,9 @@ final class VoiceOutbox {
             stuck.remove(id)
             keep(recording)
             return words.isEmpty ? .noSpeech : .transcript(words)
+        } catch is BoxChanged {
+            putBack(previous)
+            return .busy
         } catch {
             // Discarded meanwhile: it must not be saved again.
             guard var recording = self.recording(id) else {
@@ -399,6 +403,15 @@ final class VoiceOutbox {
             }
             if Self.isRefusal(error) { stuck.insert(id) }
             return failed(&recording, error)
+        }
+    }
+
+    /// The request was never made (the box changed): the record says what it said before. What the request
+    /// had already done to it (joined audio) stays.
+    private func putBack(_ previous: VoiceRecording) {
+        update(previous.id) {
+            $0.error = previous.error
+            $0.unheard = previous.unheard
         }
     }
 
@@ -417,6 +430,7 @@ final class VoiceOutbox {
               var recording = self.recording(id),
               recording.state == .waiting, recording.words != nil, recording.messageID != nil
         else { return .busy }
+        let previous = recording
         recording.error = nil
         keep(recording)
         let request = Task { [prompt = recording.prompt] in try await transport.send(prompt) }
@@ -425,6 +439,9 @@ final class VoiceOutbox {
 
         do {
             try await request.value
+        } catch is BoxChanged {
+            putBack(previous)
+            return .busy
         } catch {
             guard var recording = self.recording(id) else {
                 remove(id)
@@ -659,6 +676,8 @@ final class VoiceSender {
                 } else {
                     session = try await transport.conversation(place.slug)
                 }
+            } catch is BoxChanged {
+                return nil
             } catch {
                 outbox.unresolved(id, error)
                 return outbox.recording(id)?.error

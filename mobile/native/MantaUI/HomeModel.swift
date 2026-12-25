@@ -63,6 +63,8 @@ final class HomeModel {
     /// nil: Home. A slug: that project's page.
     let scope: String?
     private let api: HomeAPI
+    /// `api` for one box, nil unless the phone is paired with it.
+    private let connect: @MainActor (_ boxId: String) -> HomeAPI?
     private let queue: AnswerQueue
     private let boxId: @MainActor () -> String
     private let now: @MainActor () -> Date
@@ -124,11 +126,12 @@ final class HomeModel {
     private var loading = false
     private var loadAgain = false
 
-    init(scope: String? = nil, api: HomeAPI, queue: AnswerQueue = AnswerQueue(),
+    init(scope: String? = nil, api: HomeAPI, connect: (@MainActor (String) -> HomeAPI?)? = nil, queue: AnswerQueue = AnswerQueue(),
          outbox: VoiceOutbox? = nil, press: PressBudget = PressBudget(),
          boxId: @escaping @MainActor () -> String, now: @escaping @MainActor () -> Date = { Date() }) {
         self.scope = scope
         self.api = api
+        self.connect = connect ?? { _ in api }
         self.queue = queue
         self.sent = AnswerQueue(defaults: queue.defaults, key: AnswerQueue.sentKey)
         self.outbox = outbox
@@ -448,6 +451,7 @@ final class HomeModel {
     /// Send what waited for the box, oldest first; stops while it can't be reached.
     func flushQueue() async {
         let box = boxId()
+        guard let api = connect(box) else { return }
         for queued in queue.all where queued.boxId == box {
             do {
                 let response = try await api.send(queued.reply)
@@ -474,7 +478,7 @@ final class HomeModel {
                     else { queueError = "Couldn’t send “\(queued.shown)”: \(AnswerWords.sentence(reason))." }
                 }
             } catch {
-                if HomeErrors.isUnreachable(error) { return }
+                if HomeErrors.isUnreachable(error) || error is BoxChanged { return }
                 tried[queued.key] = queued
                 states[queued.key] = .failed(AnswerWords.sendFailed(HomeErrors.words(error)))
                 queueError = "Couldn’t send “\(queued.shown)”: \(AnswerWords.sentence(HomeErrors.words(error)))."

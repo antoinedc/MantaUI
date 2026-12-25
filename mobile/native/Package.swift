@@ -100,6 +100,7 @@ let package = Package(
                 "UserPromptClamp.swift",
                 "VoiceGesture.swift",
                 "VoiceOutbox.swift",
+                "BoxBinding.swift",
                 "VoiceRecorder.swift",
                 "Waveform.swift",
                 "WebhookModels.swift",

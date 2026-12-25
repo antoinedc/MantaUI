@@ -41,7 +41,9 @@ final class AnswerRecordTests: XCTestCase {
             },
             dismiss: { _ in box.reply },
             looked: { _, _ in })
-        return HomeModel(api: api, queue: AnswerQueue(defaults: defaults), press: PressBudget(lookAfter: [.zero]),
+        return HomeModel(api: api,
+                         connect: { id in api.bound(to: BoxBinding(boxId: id, isPaired: { box.paired == id })) },
+                         queue: AnswerQueue(defaults: defaults), press: PressBudget(lookAfter: [.zero]),
                          boxId: { box.paired }, now: { Date(timeIntervalSince1970: 1_000_000) })
     }
 
@@ -72,21 +74,36 @@ final class AnswerRecordTests: XCTestCase {
 
     func testARemovedBoxGetsNoUploadAfterTheConversationLookup() async throws {
         let box = box
-        let outbox = VoiceOutbox(root: root)
-        let id = outbox.newRecordingID()
-        var recording = VoiceRecording(id: id, sessionId: TalkPlace(boxId: "box_a", key: "atlas").id, state: .waiting)
-        try Data("audio".utf8).write(to: outbox.segmentURL(id, "a.m4a"))
-        recording.segments = ["a.m4a"]
-        try outbox.save(recording)
-        var transport = VoiceTransport(upload: { _, _ in box.uploads += 1; return "hello" },
-                                       transcribe: { _ in "hello" }, join: { _, _ in }, send: { _ in })
-        transport.conversation = { _ in box.paired = ""; return "ses_found" }
-        let sender = VoiceSender(outbox: outbox, pairedBox: { box.paired },
-                                 connect: { $0 == box.paired ? transport : nil },
-                                 voiceOver: { false }, background: { {} }, hold: {})
-        await sender.flush()
-        XCTAssertEqual(box.uploads, 0)
-        XCTAssertNotNil(outbox.recording(id))
+        for duringJoin in [false, true] {
+            box.paired = "box_a"
+            let outbox = VoiceOutbox(root: root.appendingPathComponent("\(duringJoin)"))
+            let id = outbox.newRecordingID()
+            var recording = VoiceRecording(id: id, sessionId: TalkPlace(boxId: "box_a", key: "atlas").id, state: .waiting)
+            for name in ["a.m4a", "b.m4a"] {
+                try Data("audio".utf8).write(to: outbox.segmentURL(id, name))
+                recording.segments.append(name)
+            }
+            try outbox.save(recording)
+            var transport = VoiceTransport(
+                upload: { _, _ in box.uploads += 1; return "hello" }, transcribe: { _ in "hello" },
+                join: { _, output in
+                    try Data("joined".utf8).write(to: output)
+                    if duringJoin { box.paired = "" }
+                },
+                send: { _ in })
+            transport.conversation = { _ in
+                if !duringJoin { box.paired = "" }
+                return "ses_found"
+            }
+            let bound = transport.bound(to: BoxBinding(boxId: "box_a", isPaired: { box.paired == "box_a" }))
+            let sender = VoiceSender(outbox: outbox, pairedBox: { "box_a" }, connect: { _ in bound },
+                                     voiceOver: { false }, background: { {} }, hold: {})
+            await sender.flush()
+            XCTAssertEqual(box.uploads, 0, "removed during the \(duringJoin ? "join" : "lookup")")
+            let kept = try XCTUnwrap(VoiceOutbox(root: root.appendingPathComponent("\(duringJoin)")).recording(id))
+            XCTAssertEqual(kept.state, .waiting)
+            XCTAssertNil(kept.words)
+        }
     }
 
     // MARK: 2. Told too early

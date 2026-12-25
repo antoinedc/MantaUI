@@ -131,11 +131,12 @@ enum VoiceAudioJoiner {
 extension MantaAPIClient {
     /// The paired box's identity, address and credential, read together and fixed: a re-pair
     /// during a request can't send the new credential to the old address.
-    static func paired() -> (boxId: String, api: MantaAPIClient)? {
+    static func paired(session: URLSession = .shared) -> (boxId: String, api: MantaAPIClient, box: BoxBinding)? {
         guard let creds = try? KeychainCredentialStore.shared.load(),
               let url = URL(string: creds.serverUrl) else { return nil }
         let token = creds.boxToken
-        return (creds.boxId, MantaAPIClient(serverURL: url, tokenProvider: { token }))
+        let box = BoxBinding(boxId: creds.boxId, isPaired: { (try? KeychainCredentialStore.shared.load()) == creds })
+        return (creds.boxId, MantaAPIClient(serverURL: url, tokenProvider: { token }, session: session), box)
     }
 }
 
@@ -147,13 +148,14 @@ extension VoiceSender {
             // URL and token are fixed here, so a box switch can't redirect a send.
             guard let bound = MantaAPIClient.paired(), bound.boxId == boxId else { return nil }
             let api = bound.api
+            let box = bound.box
             var transport = VoiceTransport.box(api)
             transport.conversation = { @MainActor slug in
                 try await TalkConversationCache.sessionId(boxId: boxId, key: slug ?? "manta") {
-                    try await TalkConversations.open(TalkTarget(slug: slug), api: api).sessionId
+                    try await TalkConversations.open(TalkTarget(slug: slug), api: api, box: box).sessionId
                 }
             }
-            return transport
+            return transport.bound(to: box)
         },
         voiceOver: { UIAccessibility.isVoiceOverRunning },
         background: {

@@ -22,6 +22,10 @@ struct AnswerFailure: Equatable, Sendable {
 
     /// The call itself threw.
     init(error: Error) {
+        if error is BoxChanged {
+            self = .refused("This phone is no longer paired with your box.")
+            return
+        }
         switch error as? MantaError {
         case .server(let message):
             self = .refused(message)
