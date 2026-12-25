@@ -1208,6 +1208,20 @@ test("a queued task pinned to a code version keeps the pin when its machine refu
 
 const composed = { taskBrief: "Fix the parser", prompt: "Fix the parser\n\n---\nYour brief for this project:\nThe key is in ~/.keys/x" };
 
+test("a task with attached files keeps that on its record, from launch and from the queue", async () => {
+  assert.equal((await start(world(), { boxFiles: true })).boxFiles, true);
+
+  const remote = placedRemote({ max: 0 });
+  const asked = [];
+  remote.room = async (j) => (asked.push(j.boxFiles), "no");
+  const w = world({ remote });
+  const res = await startJobEngine(input({ boxFiles: true }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  await w.engine.startQueued();
+  assert.equal(w.job(res.job.id).boxFiles, true);
+  assert.ok(asked.every((v) => v === true), JSON.stringify(asked));
+});
+
 test("a handed-off task's record keeps the brief apart from what was put around it, from launch and from the queue", async () => {
   const direct = world();
   const job = await start(direct, composed);

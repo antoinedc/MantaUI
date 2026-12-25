@@ -69,6 +69,7 @@ import { createAgentMerger } from "./agentMerge.mjs";
 import { COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
+import { keptFilesAccessEdits } from "./keptFilesAccess.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { createCpuProfileRoute } from "./cpuProfileRoute.mjs";
@@ -6982,6 +6983,11 @@ server.listen(PORT, HOST, () => {
   console.log(`manta listening on http://${HOST}:${PORT}`);
   startHangWatchdog(); // from here on only: start-up may run long one-off migrations
   workers.start();
+
+  // Attached files are kept outside every project: a box that asks before reading there allows that one folder.
+  void editOpencodeConfig((cfg) => keptFilesAccessEdits(cfg)).then((r) => {
+    if (!r.ok) console.warn(`[attachments] couldn't allow reading kept files: ${r.error}`);
+  });
 
   // Warm the model ledger's 30-day horizon a few seconds after boot. The load runs in the
   // db worker thread (modelLedger → dbOffload), so it costs the event loop nothing, and the

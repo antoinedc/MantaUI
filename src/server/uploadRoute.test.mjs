@@ -15,7 +15,7 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -99,7 +99,7 @@ test("success stores the bytes under <root>/<session>/<batch>/<name> and returns
     );
     assert.equal(res.statusCode, 200);
     const parsed = JSON.parse(res.body);
-    assert.deepEqual(parsed, { path: join(root, "better-ui", "123456", "report.pdf") });
+    assert.deepEqual(parsed, { path: join(root, "better-ui", "123456", "report.pdf"), size: 9 });
     assert.equal(await readFile(parsed.path, "utf8"), "FILEBYTES");
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -173,4 +173,66 @@ test("stream failure returns the same 500 contract", async () => {
   assert.equal(res.statusCode, 500);
   assert.deepEqual(JSON.parse(res.body), { error: UPLOAD_SAFE_500_MESSAGE });
   assert.ok(!res.body.includes("mid-pipe"), "raw stream error leaked into the body");
+});
+
+/** One upload request against `root`; answers `{ status, body }`. */
+async function send(handler, bytes, headers) {
+  const res = new FakeRes();
+  await handler(makeReq(bytes, { "x-batch-id": "123456", ...headers }), res, makeUrl("p"));
+  return { status: res.statusCode, body: JSON.parse(res.body) };
+}
+
+test("a file sent in pieces ends up whole, under the name the first piece got", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-upload-test-"));
+  try {
+    const handler = createUploadHandler({ uploadRoot: root });
+    await send(handler, "other", { "x-filename": "big.zip" });
+    const first = await send(handler, "AAAA", { "x-filename": "big.zip" });
+    assert.equal(first.body.path, join(root, "p", "123456", "big (2).zip"));
+    assert.equal(first.body.size, 4);
+    const name = encodeURIComponent("big (2).zip");
+    const second = await send(handler, "BBBB", { "x-filename": name, "x-upload-offset": "4" });
+    const third = await send(handler, "CC", { "x-filename": name, "x-upload-offset": "8" });
+    assert.deepEqual(third, { status: 200, body: { path: first.body.path, size: 10 } });
+    assert.equal(second.body.size, 8);
+    assert.equal(await readFile(first.body.path, "utf8"), "AAAABBBBCC");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a piece that doesn't follow on from what is there is refused and changes nothing", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-upload-test-"));
+  try {
+    const handler = createUploadHandler({ uploadRoot: root });
+    const first = await send(handler, "AAAA", { "x-filename": "big.zip" });
+    for (const headers of [
+      { "x-filename": "big.zip", "x-upload-offset": "3" },
+      { "x-filename": "big.zip", "x-upload-offset": "junk" },
+      { "x-filename": "gone.zip", "x-upload-offset": "4" },
+      { "x-filename": "big.zip", "x-upload-offset": "4", "x-batch-id": "nope" },
+    ]) {
+      const r = await send(handler, "BBBB", headers);
+      assert.equal(r.status, 409, JSON.stringify(headers));
+      assert.match(r.body.error, /Attach the file again/);
+    }
+    assert.equal(await readFile(first.body.path, "utf8"), "AAAA");
+    assert.deepEqual(await readdir(join(root, "p", "123456")), ["big.zip"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("each piece keeps the upload from being swept as an old one", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-upload-test-"));
+  try {
+    const handler = createUploadHandler({ uploadRoot: root });
+    await send(handler, "AAAA", { "x-filename": "big.zip" });
+    const dir = join(root, "p", "123456");
+    await utimes(dir, new Date(0), new Date(0));
+    await send(handler, "BBBB", { "x-filename": "big.zip", "x-upload-offset": "4" });
+    assert.ok((await stat(dir)).mtimeMs > Date.now() - 60_000);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
