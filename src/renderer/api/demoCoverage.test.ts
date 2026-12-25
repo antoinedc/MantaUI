@@ -234,6 +234,7 @@ export const DEMO_UNIMPLEMENTED = [
   "pluginsRegistry",
   "progressGet",
   "projectMetaDelete",
+  "projectsStartTarget",
   "ptyKill",
   "ptyResize",
   "ptySpawn",
