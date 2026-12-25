@@ -22,6 +22,11 @@ export function resumePrompt(job) {
   return `Your last run was interrupted before you finished${why}. Pick up where you left off: check your branch's current state (git status, git log, the files you changed and your own notes), then carry on from there. Don't start over and don't redo what is already done. When you finish, report as you normally do.`;
 }
 
+const killedList = (cut) => `These commands of yours were killed before they finished:\n${cut.map((c) => `- ${c}`).join("\n")}`;
+
+/** What an idle session that was waiting on a background command is told after a restart of OpenCode (`killedCommandNotices.mjs`). */
+export const killedPrompt = (cut) => `OpenCode restarted and killed commands you had running, so no result will come for them.\n\n${killedList(cut)}\n\n${BEFORE_RUNNING_AGAIN}`;
+
 /**
  * What a run cut off by a restart of OpenCode is told when the box resumes it itself. `cut`: its killed commands (redacted), or null when the
  * history couldn't be read.
@@ -30,7 +35,7 @@ export function restartPrompt(cut, sent = null, { onMachine = false } = {}) {
   const commands = cut === null
     ? "The box couldn't read which of your commands were killed: treat any command you ran last as possibly unfinished."
     : cut.length
-      ? `These commands of yours were killed before they finished:\n${cut.map((c) => `- ${c}`).join("\n")}`
+      ? killedList(cut)
       : "The box found no command of yours that was killed, but it can miss one: check what your last command did before going on.";
   const what = onMachine
     ? "The machine you were working on, or its engine, was lost, so your run was cut off. The box resumes it now, on your branch: don't count on anything you hadn't committed."
