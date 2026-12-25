@@ -899,7 +899,6 @@ private struct ChatScreenContent: View {
             onCompact: { store.compact() },
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
-            onOpenTerminal: { Task { await openTerminal() } },
             onDelete: { Task { await deleteSession() } },
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
@@ -913,21 +912,9 @@ private struct ChatScreenContent: View {
                 ))
             },
             // A background job's own session is read-only: Compact / Clear / Fork /
-            // Delete / Trust / Rename / Mode are hidden (WS02 M-02-2).
+            // Delete / Trust / Rename are hidden (WS02 M-02-2).
             isReadOnlyJob: store.isBackgroundJobReadOnly,
             onRename: { beginRename() },
-            mode: sessionWindow == nil ? nil : SessionModeStore.read(sessionID: store.sessionId),
-            launchers: sessionStore.launchers,
-            launcherCatalog: sessionStore.launcherCatalog,
-            onSelectMode: { newMode in
-                guard newMode != .chat, let window = sessionWindow else { return }
-                navigator.switchMode(
-                    windowKey: MantaNavigator.windowKey(project: projectName, windowIndex: window.index),
-                    sessionID: store.sessionId,
-                    to: newMode
-                )
-            },
-            onRetryLaunchers: { Task { await sessionStore.refreshLaunchers() } },
             onWebhooks: { overflowDestination = .webhooks }
         )
         .task {
@@ -1263,20 +1250,6 @@ private struct ChatScreenContent: View {
                 return
             }
             await forkSession(seed: block)
-        }
-    }
-
-    /// "Open terminal" — push the terminal screen for the session's tmux
-    /// window. The target carries NO opencode session id, so SessionListView's
-    /// navigationDestination routes it to the native terminal instead of the
-    /// chat screen.
-    private func openTerminal() async {
-        guard let w = sessionWindow else {
-            store.actionHint = "Can't open terminal — session's window not found. Go back and reopen from the list."
-            return
-        }
-        await MainActor.run {
-            path.append(SessionOpenTarget(project: projectName, windowIndex: w.index, name: title, sessionId: nil))
         }
     }
 

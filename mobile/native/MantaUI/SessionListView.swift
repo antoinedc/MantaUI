@@ -56,9 +56,6 @@ struct SessionListView: View {
     @State private var settingsSection: String?
     /// The project close the user is being asked to confirm.
     @State private var closeProjectPrompt: CloseProjectPrompt?
-    /// A session opened in a saved AI-CLI mode whose installation can't be
-    /// confirmed yet; settled when the catalog turns authoritative.
-    @State private var waitingMode: (sessionID: String, launcherID: String)?
     /// The session a `.message` route last put on screen, so a repeat doesn't
     /// rebuild the stack under the chat.
     @State private var routedSessionID: String?
@@ -249,8 +246,6 @@ struct SessionListView: View {
         // session; this is the one place that owns the stack and so acts on it.
         .onChange(of: navigator.pending) { _, route in handleRoute(route) }
         .onChange(of: navigator.pendingDraft) { _, draft in handleDraft(draft) }
-        // A saved AI-CLI mode waiting on the installed list resolves here.
-        .onChange(of: store.launcherCatalog) { _, _ in settleWaitingMode() }
         // Real close outcomes drive the haptic and the toast — never "an RPC was
         // sent".
         .onChange(of: store.closeFeedback) { _, items in
@@ -319,86 +314,32 @@ struct SessionListView: View {
         }
     }
 
-    // MARK: - Destinations (§2 mode-aware)
+    // MARK: - Destinations
 
     @ViewBuilder
     private func destination(for target: SessionOpenTarget) -> some View {
-        if let sessionId = target.sessionId, !sessionId.isEmpty {
-            let saved = target.mode ?? SessionModeStore.read(sessionID: sessionId)
-            switch SessionModeResolution.resolve(saved: saved, catalog: store.launcherCatalog) {
-            case .ready(.chat):
-                ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft)
-            case .ready(let mode):
-                terminalDestination(for: target, mode: mode, sessionID: sessionId)
-            case .waiting(let launcherID):
-                SessionModePendingView(launcherID: launcherID, name: target.name, sessionStore: store) {
-                    // A one-off choice: the saved mode is left alone, so the CLI
-                    // is back the next time the box confirms it.
-                    var next = NavigationPath()
-                    next.append(SessionOpenTarget(
-                        project: target.project, windowIndex: target.windowIndex,
-                        name: target.name, sessionId: sessionId, mode: .chat
-                    ))
-                    path = next
-                }
+        let window = store.window(session: target.project, index: target.windowIndex)
+        switch SessionDestination.resolve(sessionId: target.sessionId, window: window) {
+        case .chat(let sessionId):
+            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft)
+        case .noConversation:
+            if window != nil {
+                NoConversationView(
+                    name: target.name,
+                    command: SessionDestination.attachCommand(project: target.project, windowIndex: target.windowIndex),
+                    sessionStore: store
+                )
+            } else {
+                SessionScreenPlaceholder(name: target.name)
             }
-        } else {
-            terminalDestination(for: target, mode: .terminal, sessionID: nil)
         }
     }
 
-    @ViewBuilder
-    private func terminalDestination(for target: SessionOpenTarget, mode: SessionMode, sessionID: String?) -> some View {
-        if let project = store.projects.first(where: { $0.tmuxSession == target.project }),
-           let window = project.windows.first(where: { $0.index == target.windowIndex }) {
-            // S6 (BET-598): a non-chat window opens the native terminal
-            // (xterm.js in a WKWebView + the key-row chrome).
-            TerminalScreen(window: window, project: project, sessionStore: store, mode: mode, sessionID: sessionID)
-        } else {
-            SessionScreenPlaceholder(name: target.name)
-        }
-    }
-
-    /// Push a session. Records it as recently opened, and — for a saved AI-CLI
-    /// mode — notes when the catalog can't confirm the CLI yet (the pending view
-    /// waits) or has just told us it is gone (opened in chat, said so).
+    /// Push a session and record it as recently opened.
     private func push(_ target: SessionOpenTarget) {
-        var target = target
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        if let sid = target.sessionId, !sid.isEmpty {
-            // Resolve the saved mode INTO the value (mode is identity), so a row
-            // tap and a route to the same session in the same mode are equal.
-            let saved = target.mode ?? SessionModeStore.read(sessionID: sid)
-            target.mode = saved
-            noteResolution(sessionID: sid, saved: saved)
-        } else {
-            routedSessionID = nil
-        }
+        routedSessionID = target.sessionId
         path.append(target)
-    }
-
-    /// Records what is on top of the stack (for `.message`) and handles a saved
-    /// AI-CLI mode the catalog can't confirm yet, or has just told us is gone.
-    private func noteResolution(sessionID sid: String, saved: SessionMode) {
-        routedSessionID = nil
-        switch SessionModeResolution.resolve(saved: saved, catalog: store.launcherCatalog) {
-        case .waiting(let id):
-            waitingMode = (sid, id)
-        case .ready(.chat):
-            routedSessionID = sid
-            if case .cli(let id) = saved { showFeedback("\(id) isn't installed on your server — opened in chat") }
-        case .ready:
-            break
-        }
-    }
-
-    private func settleWaitingMode() {
-        guard let waiting = waitingMode else { return }
-        guard store.launcherCatalog.authoritativeIDs != nil else { return }
-        waitingMode = nil
-        if case .ready(.chat) = SessionModeResolution.resolve(saved: .cli(launcherID: waiting.launcherID), catalog: store.launcherCatalog) {
-            showFeedback("\(waiting.launcherID) isn't installed on your server — opened in chat")
-        }
     }
 
     // MARK: - C2 routes + drafts (§11, §12)
@@ -435,21 +376,13 @@ struct SessionListView: View {
             showFeedback("That session is no longer open")
             return
         }
-        // The saved mode goes INTO the target: a mode switch then produces a value
-        // different from the one on screen (a real replace), where a plain route
-        // to a session already open in the same mode stays equal.
-        let opened = SessionOpenTarget.opened(
-            project: target.project, windowIndex: target.windowIndex, name: target.name, sessionId: target.sessionId
-        )
         var next = NavigationPath()
         openRow = SessionRowEntry.id(project: target.project, windowIndex: target.windowIndex)
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        if let sid = target.sessionId, !sid.isEmpty, let mode = opened.mode {
-            noteResolution(sessionID: sid, saved: mode)
-        } else {
-            routedSessionID = nil
-        }
-        next.append(opened)
+        routedSessionID = target.sessionId
+        next.append(SessionOpenTarget(
+            project: target.project, windowIndex: target.windowIndex, name: target.name, sessionId: target.sessionId
+        ))
         path = next
     }
 
@@ -461,9 +394,9 @@ struct SessionListView: View {
         var next = NavigationPath()
         if let found = SessionRouteLogic.window(forSessionID: sessionID, in: store.projects) {
             if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
-            next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: sessionID, mode: .chat))
+            next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: sessionID))
         } else {
-            next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: sessionID, mode: .chat))
+            next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: sessionID))
         }
         path = next
     }
@@ -1517,8 +1450,7 @@ private struct CloseProjectPrompt: Equatable {
 /// different destination every time it is constructed.
 ///
 /// Internal (not `private`) so the chat screen can push routes onto the same
-/// NavigationStack path — fork lands on the new session, and "Open terminal"
-/// routes to the terminal surface for the same window.
+/// NavigationStack path — fork lands on the new session.
 struct SessionOpenTarget: Hashable {
     let project: String
     let windowIndex: Int
@@ -1529,24 +1461,62 @@ struct SessionOpenTarget: Hashable {
     /// destination regardless of seed (a seed only ever travels with a fresh
     /// fork, which already has its own sessionId).
     var seed: String? = nil
-    /// The mode to open the session in (spec 04 §2). nil = the device's saved
-    /// mode for the session. Unlike `seed`, mode IS part of identity: the same
-    /// session in a different mode is a different destination.
-    var mode: SessionMode? = nil
     /// The "start a new session with this" draft that seeds the composer ONCE
     /// (D2). Not identity, like `seed`.
     var draft: NewSessionDraft? = nil
 
     static func == (lhs: SessionOpenTarget, rhs: SessionOpenTarget) -> Bool {
         lhs.project == rhs.project && lhs.windowIndex == rhs.windowIndex
-            && lhs.sessionId == rhs.sessionId && lhs.mode == rhs.mode
+            && lhs.sessionId == rhs.sessionId
     }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(project)
         hasher.combine(windowIndex)
         hasher.combine(sessionId)
-        hasher.combine(mode)
+    }
+}
+
+/// A window with no conversation (a terminal), reached anyway: it is still running on the server and the app says
+/// how to attach to it. No terminal is started. The loading state shows first, while the list is re-read, so a
+/// conversation just created (its id not listed yet) never reads this.
+private struct NoConversationView: View {
+    let name: String
+    let command: String
+    let sessionStore: SessionListStore
+    @State private var waited = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var tokens: Tokens { Tokens.scheme(colorScheme) }
+
+    var body: some View {
+        VStack(spacing: Metrics.spacing.sp3) {
+            if waited {
+                Text("Manta no longer opens terminals. This one is still running on your server. To use it, connect over SSH and run:")
+                    .font(.manta(size: Metrics.type.small))
+                    .foregroundColor(tokens.tx2)
+                    .multilineTextAlignment(.center)
+                Text(command)
+                    .font(.system(size: Metrics.type.small, design: .monospaced))
+                    .foregroundColor(tokens.tx1)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+            } else {
+                MantaLoader(caption: "Loading session…", tokens: tokens, size: .screen)
+            }
+        }
+        .padding(.horizontal, Metrics.spacing.sp4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(tokens.canvas.ignoresSafeArea())
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("no-conversation")
+        .task {
+            async let refreshed: Void = sessionStore.refresh()
+            try? await Task.sleep(nanoseconds: SessionDestination.noConversationGraceSeconds * 1_000_000_000)
+            waited = true
+            await refreshed
+        }
     }
 }
 
