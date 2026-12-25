@@ -105,9 +105,10 @@ final class MantaHandoffThreadUITests: XCTestCase {
         return sent.map { "\($0["sessionId"] ?? "?"): \($0["text"] ?? "?")" }
     }
 
-    /// Scroll the transcript, staying above the keyboard's place. Positive reads further down.
+    /// Scroll the transcript, staying between the header and the key row over the keyboard, and clear of the jump
+    /// button in the middle. Positive reads further down.
     private func scroll(_ distance: CGFloat) {
-        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: distance > 0 ? 0.45 : 0.25))
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: distance > 0 ? 0.37 : 0.2))
         let to = from.withOffset(CGVector(dx: 0, dy: -distance))
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
     }
@@ -116,9 +117,9 @@ final class MantaHandoffThreadUITests: XCTestCase {
         let deleted = app.staticTexts["This session was deleted."]
         for attempt in 1...60 {
             if deleted.exists, deleted.isHittable { return }
-            scroll(-200)
+            scroll(-150)
             // Earlier messages load on arriving near the top: leave it and come back for the next ones.
-            if attempt % 6 == 0 { scroll(200) }
+            if attempt % 6 == 0 { scroll(150) }
         }
         XCTFail("never reached \"This session was deleted.\"")
     }
@@ -174,7 +175,7 @@ final class MantaHandoffThreadUITests: XCTestCase {
                 return
             }
             previous = screen
-            scroll(200)
+            scroll(150)
         }
         XCTFail("never reached the end of the thread")
     }
