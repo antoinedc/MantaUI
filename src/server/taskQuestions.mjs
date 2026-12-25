@@ -33,6 +33,7 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
+import { CARD_DISMISSED_REF } from "./chatCommandRules.mjs";
 import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, placeholderAnswer, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
@@ -345,12 +346,13 @@ export function createTaskQuestions({
    * A message into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. `origin`: "user" for the
    * user's own answer or dismissal; "settled" for what Manta says in the user's place (never the user's words: a lead turn answering it has the lead's rights).
    */
-  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user" } = {}) {
+  async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user", dismissed = false } = {}) {
     if (!sessions) return { failed: true, error: "Answers to chats aren't available on this box yet" };
     try {
       const busy = await sessions.isBusy(sessionID);
       if (!busy && steerOnly) return { failed: false, delivery: "none" };
-      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(busy ? { delivery: "steer" } : {}) });
+      // a dismissed card is the user's doing but no answer: it opens no turn for an "Ask" action (chatCommandRules.mjs)
+      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(dismissed ? { sourceRef: CARD_DISMISSED_REF } : {}), ...(busy ? { delivery: "steer" } : {}) });
       return { failed: false, delivery: busy ? "steer" : "send" };
     } catch (e) {
       return { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };
@@ -379,13 +381,13 @@ export function createTaskQuestions({
       } catch (e) {
         return { failed: true, error: `Couldn't send your answer: couldn't check whether the subagent is still running (${errorText(e)})` };
       }
-      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
+      if (busy) return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin, dismissed });
       // it ended: its parent hears of it ONCE. A job's session is reached through the job (steer / continuation); any other parent is messaged
       // (a dismissed question keeps no text: nothing would send it later)
       if (q.rootJobId) return steerOnly ? sendToTaskSteerOnly(q.rootJobId, parentText, messageID) : sendToTask(q.rootJobId, parentText, messageID, { kept: origin === "user" && !dismissed });
-      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin });
+      return sendIntoSession(q.owner?.parentSessionID ?? q.parentSessionID, parentText, messageID, { steerOnly: false, origin, dismissed });
     }
-    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin });
+    return sendIntoSession(q.sessionID, text, messageID, { steerOnly, origin, dismissed });
   }
   async function sendToTaskSteerOnly(rootJobId, text, messageID) {
     const res = await delegate.deliverToTask(rootJobId, text, { messageID, steerOnly: true });
