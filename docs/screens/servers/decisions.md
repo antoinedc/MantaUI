@@ -17,7 +17,19 @@ and to know why it isn't being used. It works when a server goes from "I have on
 | The clean-up command in a dialog that only Done closes | A note above the list | It is shown once; a stray click must not lose it |
 | The intro names what doesn't run there | Leaving it out | Someone using only other models would add a server and see it idle for ever |
 
-**Found while checking the built part (PR 1).** Work left on a removed, silent server is not kept for ever: once the server reaches the box and
+## Round 2: checked against PR 1 as built
+
+| Found | Changed |
+|---|---|
+| A server gets its row when the command is used, before the install. If that fails, the row goes | Listed from its first call. Until then the panel says it is setting itself up. Not a "Setting up" row: it could vanish without a word |
+| The first design said "was added" at that same early moment | Said only once the server has called |
+| Right after the box restarts, no server has been heard: all would show "No contact", and Remove would cut a healthy one off | "Reconnecting" for up to a minute, without Remove |
+| The clean-up command works on any joined server, so on the wrong "ubuntu" too | Both Remove dialogs say when it was added |
+| A failed isolation check stops running tasks too, not only new ones | "it runs none" |
+| Some refusals come after the download, and clean up after themselves | "leaves nothing behind" instead of "changes nothing" |
+| A box on plain http outside Tailscale can't be called | "no https or Tailscale address" instead of "no public…" |
+
+**Found while checking the built part (PR 1), round 1.** Work left on a removed, silent server is not kept for ever: once the server reaches the box and
 learns it was removed, its tasks are stopped and deleted after 7 days. The confirmation says so.
 
 **Only real use can settle:** whether people understand "root access" and "localhost" in the two sentences, and whether they look here or in the chat

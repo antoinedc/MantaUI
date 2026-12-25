@@ -125,6 +125,7 @@ h1{font-size:22px;font-weight:620;line-height:1.2;letter-spacing:-.018em;margin-
 .cmdh{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:20px 0 8px;font-size:13.5px;font-weight:550}
 .cmd{display:block;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--sunk);font:13px/1.55 var(--font-mono);overflow-wrap:anywhere;user-select:all}
 .wait{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:12px;font-size:12.5px;color:var(--tx2)}
+.setup{flex-wrap:nowrap;align-items:baseline;margin-top:4px;font-size:13.5px}.setup b{font-weight:550;color:var(--tx1);overflow-wrap:anywhere}
 .renewed{margin-top:8px;font-size:12.5px;color:var(--wait)}
 .sk{display:block;height:10px;border-radius:4px;background:var(--fill-active)}
 .empty{padding:32px 18px;text-align:center}
@@ -170,8 +171,10 @@ s{color:var(--tx3)}
   <li id="n2"><span class="new">New 2</span> <b>What a server's owner should know</b>: two sentences shown before the command. Required by the spec and the technical review.</li>
   <li id="n3"><span class="new">New 3</span> <b>A command that renews itself</b>: my proposal. When it runs out and the panel is still open, a new one takes its place, like the code under Box → Add a phone. No "new command" button is needed.</li>
   <li id="n4"><span class="new">New 4</span> <b>A server that no longer keeps tasks apart</b>: from the technical review, which checks this at every restart. The spec's list of reasons doesn't have it.</li>
-  <li id="n5"><span class="new">New 5</span> <b>When it was added</b>, shown only when two servers have the same name: my proposal, so the wrong one isn't removed. There is no renaming.</li>
+  <li id="n5"><span class="new">New 5</span> <b>When it was added</b>, shown only when two servers have the same name, in the list and in both Remove dialogs: my proposal, so the wrong one isn't removed or cleaned. There is no renaming.</li>
   <li id="n6"><span class="new">New 6</span> <b>Box page wording</b>: "Remove server" there unpairs the box. Proposed: "Unpair this box", so it can't be mistaken for removing a server here. Same action.</li>
+  <li id="n7"><span class="new">New 7</span> <b>The setup, before a server is listed</b>: my proposal. Setting up took 22 seconds in our test, can take longer, and can fail. The panel says so, instead of showing a server as added that then disappears.</li>
+  <li id="n8"><span class="new">New 8</span> <b>Reconnecting</b>: my proposal. Right after the box restarts it hasn't heard from any server yet. Without this, healthy servers would show "No contact" and could be removed by mistake.</li>
 </ol></section>
 </div>
 
@@ -191,6 +194,7 @@ function describe(s){
     case 'ready': return ['ok','Ready', s.reason==='update_failed'?'The last update didn’t work. It keeps running the previous version, and Manta tries again by itself.':''];
     case 'full': return ['quiet','Full','New tasks go elsewhere until one of these ends.'];
     case 'preparing': return ['run','Preparing','Copying your recent projects to it. It takes tasks when that’s done.'];
+    case 'reconnecting': return ['run','Reconnecting','Your box just restarted. New tasks go elsewhere until this server calls it.',8];
     case 'updating': return ['run','Updating', s.running?'Its running tasks go on. New ones go elsewhere until it’s done.':'New tasks go elsewhere until it’s done.'];
     case 'removing': return s.since
       ? ['danger','Removing',`No contact since ${s.since}, so it isn’t cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand.`]
@@ -201,7 +205,7 @@ function describe(s){
       low_disk:['warn','Low on disk','It needs 10 GB free to take new tasks. Free up some space on it.'],
       starts_failed:['warn','Tasks didn’t start',`The last two couldn’t start here and went elsewhere. Manta tries this server again at ${s.until}.`],
       too_old:['warn','Update failed','Its version is too old for your box, so it gets no new tasks. Manta tries the update again by itself.'],
-      not_isolated:['danger','Not safe for tasks','It no longer keeps tasks away from your files and private network, so it gets none. Restart it to check again, or remove it.',4],
+      not_isolated:['danger','Not safe for tasks','It no longer keeps tasks away from your files and private network, so it runs none. Restart it to check again, or remove it.',4],
       clean_failed:['danger','Not removed','Manta couldn’t clean it up. It gets no tasks. Try Remove again.'],
     }[s.reason]??['warn','Not taking tasks','New tasks go elsewhere.'];
   }
@@ -223,6 +227,8 @@ const STATES={
     S('a','office-nuc',{state:'unused',reason:'low_disk',diskFreeGb:8}),S('b','vps-paris',{state:'unused',reason:'low_memory',running:1,places:4,memUsedPct:88}),
     S('c','build-01',{state:'unused',reason:'starts_failed',until:'15:10'}),S('d','build-02',{state:'unused',reason:'too_old'}),
     S('e','rented-7',{state:'unused',reason:'not_isolated'}),S('f','old-laptop',{state:'unused',reason:'clean_failed'}),S('g','hetzner-fsn1',{reason:'update_failed',running:1})]})],
+  restarted:['Your box just restarted','For up to a minute, until each server has called again. No Remove yet: it would cut off a healthy server. One that was silent before stays silent.',()=>({servers:[
+    S('a','hetzner-fsn1',{state:'reconnecting',running:null,places:null,...none}),S('b','vps-paris',{running:1,places:4}),S('c','old-laptop',{state:'unreachable',since:'22 Dec, 09:41',...none})]})],
   silent:['No contact','Still inside the 10 minutes, after them, and while being removed.',()=>({servers:[
     S('a','vps-paris',{state:'unreachable',running:2,since:'14:02',until:'14:12',...none}),S('b','office-nuc',{state:'unreachable',since:'22 Dec, 09:41',...none}),S('c','old-laptop',{state:'removing',since:'14:02',...none})]})],
   names:['Long, equal and missing','A 64-character name, two servers with one name, and readings that haven’t come yet.',()=>({servers:[
@@ -230,13 +236,17 @@ const STATES={
   add:['Add: the command','Copy it, or press “A server joins” above.',()=>({servers:three(),add:'ready'})],
   addwait:['Add: getting the command','Shown for a moment after pressing Add server.',()=>({servers:three(),add:'loading'})],
   renewed:['Add: the command ran out','The panel stayed open for 15 minutes; a new command took its place.',()=>({servers:three(),add:'ready',renewed:true})],
+  setup:['Add: setting itself up','The command was used. The server is listed only when it has called the box, so a failed setup never shows as added.',()=>({servers:three(),add:'setup',who:'fresh-server'})],
+  setupagain:['Add: repairing one you have','The same step for a server that is already in the list.',()=>({servers:three(),add:'setup',who:'hetzner-fsn1',again:true})],
+  stopped:['Add: the setup stopped','It failed or was cut off in the terminal. A new command is ready, because the first one is used up.',()=>({servers:three(),add:'ready',stopped:'fresh-server'})],
   tailnet:['Add: box only on Tailscale','One more sentence, because the command can’t work elsewhere.',()=>({servers:[],add:'ready',tailnet:true})],
   addfail:['Add: no command','The box didn’t answer.',()=>({servers:three(),add:'error'})],
-  cant:['Can’t add a server','The box has no address a server can call. Servers already there stay listed.',()=>({servers:[],cant:'Servers can’t reach your box: it has no public or Tailscale address. Give it one, then come back here.'})],
+  cant:['Can’t add a server','The box has no address a server can call. Servers already there stay listed.',()=>({servers:[],cant:'Servers can’t reach your box: it has no https or Tailscale address. Give it one, then come back here.'})],
   canthas:['Can’t add, with servers','The box lost its address after servers were added.',()=>({servers:three(),cant:STATES.cant[2]().cant})],
   rmidle:['Remove: idle server','',()=>({servers:three(),ask:'c'})],
   rmbusy:['Remove: with running tasks','',()=>({servers:three(),ask:'a'})],
   rmunsaved:['Remove: with unsaved work','Tasks whose work is on this server only.',()=>({servers:[S('a','hetzner-fsn1',{running:1,unsaved:['Speed up the invoice export','Fix the time zone in weekly reports']}),...three().slice(1)],ask:'a'})],
+  rmtwin:['Remove: equal names','Both dialogs say when it was added: the clean-up command also works on the wrong server.',()=>({servers:[S('b','ubuntu',{running:3}),S('c','ubuntu',{added:'25 Dec, 09:15',state:'unreachable',since:'14:02',...none})],ask:'c'})],
   rmsilent:['Remove: no contact','After Remove, the clean-up command is shown.',()=>({servers:[S('a','vps-paris',{state:'unreachable',running:2,since:'14:02',until:'14:12',unsaved:['Speed up the invoice export'],...none}),...three().slice(2)],ask:'a'})],
   rmrefused:['Remove: the box didn’t answer','Nothing changed; the row says so.',()=>({servers:three(),said:{bad:true,text:'Couldn’t remove vps-paris: the box didn’t answer. Try again.'}})],
   loading:['Loading','',()=>({view:'loading'})],
@@ -252,27 +262,30 @@ function mint(){const base=st.tailnet?'http://box.tail1234.ts.net:8787':'https:/
 /* ---------- drawing ---------- */
 const LEAD='Handed-off tasks that use a Claude model can run on servers of your own. Manta gives each one to the server with the most room, or to your box when none has any. Chats, routines and other models stay on your box.';
 function row(s,twins){
-  const [tone,word,why,n]=describe(s), r=readings(s), can=s.state!=='removing'||s.since;
+  const [tone,word,why,n]=describe(s), r=readings(s), can=s.state!=='reconnecting'&&(s.state!=='removing'||s.since);
   return `<li class="row" data-id="${s.id}"><div class="lab"><div class="name"><b tabindex="-1">${esc(s.name)}</b>${twins?`<small>added ${s.added}</small>${mark(5)}`:''}<span class="pill" data-tone="${tone}"><i aria-hidden="true"></i>${word}</span>${n?mark(n):''}</div>
     <div class="read">${r.length?r.map((t)=>`<span>${t}</span>`).join(''):(s.state==='ready'?'<span>No readings yet</span>':'')}</div>${why?`<p class="why">${why}</p>`:''}</div>
     ${can?`<button class="btn" data-remove="${s.id}" aria-label="Remove ${esc(s.name)}">Remove…</button>`:''}</li>`;
 }
 function addPanel(){
   if(!st.add) return '';
+  if(st.add==='setup') return `<section class="add" id="add" aria-labelledby="add-h"><header><h2 id="add-h" tabindex="-1">Add a server</h2><button class="ibtn" data-act="close" aria-label="Close" title="Close">${icon(X,16)}</button></header>
+    <p class="wait setup"><span class="dot" aria-hidden="true"></span><span>${st.again?`<b>${esc(st.who)}</b> is already here. It’s repairing its connection.`:`<b>${esc(st.who)}</b> is setting itself up. It appears in the list when that’s done.`} ${mark(7)}</span></p>
+    <p class="need">This can take a few minutes. If the terminal stops with an error, close this and press Add server for a new command.</p></section>`;
   const cmd=st.add==='loading'?`<div class="cmd" aria-busy="true" aria-label="Getting the command"><span class="sk" style="width:92%;margin:5px 0 10px"></span><span class="sk" style="width:60%;margin-bottom:5px"></span></div>`
     :st.add==='error'?`<div class="callout bad" role="alert" style="margin:0"><p>Couldn’t get a command: the box didn’t answer.</p><button class="btn" data-act="retry">Try again</button></div>`
     :`<code class="cmd" id="cmd">${esc(command)}</code>${st.renewed?`<p class="renewed">The earlier command ran out. This is a new one, so copy it again. ${mark(3)}</p>`:''}
       <p class="wait"><span class="dot" aria-hidden="true"></span><span>Waiting for the server.</span><span>The command works once, until ${clock(codeUntil)}.</span></p>`;
   return `<section class="add" id="add" aria-labelledby="add-h"><header><h2 id="add-h" tabindex="-1">Add a server ${mark(2)}</h2><button class="ibtn" data-act="close" aria-label="Close" title="Close">${icon(X,16)}</button></header>
-    <ul><li>While a task runs, anyone with root access on the server can read the temporary Claude login it uses. Your full login stays on your box.</li>
+    ${st.stopped?`<p class="renewed" style="margin:0 0 12px;font-size:13.5px">The setup on ${esc(st.stopped)} stopped. Its terminal says why. Below is a new command for the next try. ${mark(7)}</p>`:''}<ul><li>While a task runs, anyone with root access on the server can read the temporary Claude login it uses. Your full login stays on your box.</li>
     <li>Tasks can use programs on the server that answer on localhost without a password, such as a database.</li></ul>
-    <p class="need">It needs Linux with systemd on a 64-bit Intel or AMD processor, 2.5 GB of memory and 20 GB of free disk. If something is missing, the command says what and changes nothing.${st.tailnet?' <b>Your box is only on Tailscale, so the server must be on the same tailnet.</b>':''}</p>
+    <p class="need">It needs Linux with systemd on a 64-bit Intel or AMD processor, 2.5 GB of memory and 20 GB of free disk. If something is missing, the command says what and leaves nothing behind.${st.tailnet?' <b>Your box is only on Tailscale, so the server must be on the same tailnet.</b>':''}</p>
     <div class="cmdh"><span>Run this in a terminal on the server</span>${st.add==='ready'?`<button class="btn primary" data-act="copy">${icon(COPY)}<span>Copy command</span></button>`:''}</div>${cmd}</section>`;
 }
 function draw(){
   $('rail').innerHTML=[['General'],['SETUP',1],['Box',0,'box'],['Servers',0,'servers'],['Accounts'],['Models'],['Background work'],['AGENT',1],['Sessions'],['Knowledge'],['Research sources'],['Files'],['Extensions'],['Secrets'],['Voice']]
     .map(([t,g,go])=>g?`<div aria-hidden="true">${t}</div>`:`<button role="tab" ${go?`data-go="${go}"`:'disabled title="Not part of this mockup"'} aria-selected="${(st.view==='box'?'box':'servers')===go}">${t}</button>`).join('');
-  $('play').innerHTML=st.add==='ready'?'Play: <button data-play="join">A server joins</button><button data-play="again">A server you have runs it</button><button data-play="expire">15 minutes pass</button>':'';
+  $('play').innerHTML=st.add==='setup'?'Play: <button data-play="called">The setup works</button>'+(st.again?'':'<button data-play="stop">The setup stops</button>'):st.add==='ready'?'Play: <button data-play="join">A server joins</button><button data-play="again">A server you have runs it</button><button data-play="expire">15 minutes pass</button>':'';
   if(st.view==='box'){ $('page').innerHTML=`<h1>Box</h1><section class="group"><h2 class="group-h">Danger zone</h2><div class="card dz"><div class="row"><div class="lab"><div class="name"><s>Remove server</s><b>Unpair this box</b>${mark(6)}</div><p class="why" style="color:var(--tx3)">Forget this box on this computer. If the box can be reached, this computer’s access to it ends too.</p></div><button class="btn" data-act="unpair">Unpair…</button></div></div></section>`; return }
   let h=`<h1>Servers ${mark(1)}</h1><p class="lead">${LEAD}</p>`;
   if(st.view==='loading') h+=`<ul class="card" style="margin-top:24px" aria-busy="true" aria-label="Loading servers">${'<li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:300px;margin-bottom:5px"></span></li>'.repeat(2)}</ul>`;
@@ -298,24 +311,25 @@ function load(next){
 /* ---------- what the box would do ---------- */
 const find=(sid)=>st.servers.find((s)=>s.id===sid);
 const later=(ms,fn)=>{const at=seq;setTimeout(()=>{if(at===seq){fn();draw()}},ms)};
-function openAdd(){st.said=null;st.renewed=false;st.add='loading';draw();$('add-h').focus();later(500,()=>{if(st.add==='loading'){mint();st.add='ready'}})}
+function openAdd(){st.said=null;st.renewed=false;st.stopped=null;st.add='loading';draw();$('add-h').focus();later(500,()=>{if(st.add==='loading'){mint();st.add='ready'}})}
 function ask(sid){
-  const s=find(sid), d=$('dlg'), silent=!!s.since, lost=s.unsaved;
+  const s=find(sid), d=$('dlg'), silent=!!s.since, lost=s.unsaved, which=twin(s);
   const list=lost.length?`<ul>${lost.slice(0,5).map((t)=>`<li>${esc(t)}</li>`).join('')}${lost.length>5?`<li>and ${lost.length-5} more</li>`:''}</ul>`:'';
   const body=silent
     ?`<p>Manta has no contact with it, so it can’t clean it up. Its access ends now${s.running?`, and ${s.running===1?'its task goes':`its ${s.running} tasks go`} on elsewhere`:''}. Next you get a command to clean it up yourself.</p>${list?`<p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>${list}`:''}`
     :`<p>${s.running?`Its ${s.running===1?'running task finishes':`${s.running} running tasks finish`} first, and it gets no new ones. Then `:''}Manta deletes everything it put there. Your own programs and files stay.</p>${list?`<p>This work is on that server only and will be lost:</p>${list}`:''}`;
-  d.innerHTML=`<h3 id="dlg-h">Remove ${esc(s.name)}?</h3><div class="body">${body}</div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="yes">${list&&!silent?'Remove and lose this work':'Remove'}</button></footer>`;
+  d.innerHTML=`<h3 id="dlg-h">Remove ${esc(s.name)}?</h3><div class="body">${which}${body}</div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="yes">${list&&!silent?'Remove and lose this work':'Remove'}</button></footer>`;
   d.closedBy='closerequest'; d.onclick=(e)=>{const a=e.target.closest('[data-d]')?.dataset.d;if(a==='yes'){remove(s,silent)}else if(a==='cancel'||e.target===d&&!inside(e,d)) d.close()};
   if(!d.open) d.showModal();
 }
+const twin=(s)=>st.servers.filter((x)=>x.name===s.name).length>1?`<p>The one added ${s.added}. ${mark(5)}</p>`:'';
 const inside=(e,d)=>{const r=d.getBoundingClientRect();return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom};
 function remove(s,silent){
-  const d=$('dlg'); st.said=null;
+  const d=$('dlg'), which=twin(s); st.said=null;
   const gone=(text)=>{st.servers=st.servers.filter((x)=>x!==s);st.said={text}};
   if(silent){
     gone(`${s.name} was removed.`); draw();
-    d.innerHTML=`<h3 id="dlg-h">${esc(s.name)} was removed</h3><div class="body"><p>When you can, run this on it to delete what Manta left there. It works at any time.</p><code class="cmd" id="clean">sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall</code></div><footer><button class="btn" data-d="done">Done</button><button class="btn primary" data-d="copy">${icon(COPY)}<span>Copy command</span></button></footer>`;
+    d.innerHTML=`<h3 id="dlg-h">${esc(s.name)} was removed</h3><div class="body">${which}<p>When you can, run this on it to delete what Manta left there. It works at any time.</p><code class="cmd" id="clean">sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall</code></div><footer><button class="btn" data-d="done">Done</button><button class="btn primary" data-d="copy">${icon(COPY)}<span>Copy command</span></button></footer>`;
     d.closedBy='none'; // the command is shown only here: a stray key or click must not lose it
     d.onclick=(e)=>{const b=e.target.closest('[data-d]');if(b?.dataset.d==='copy')copy(b,'clean');if(b?.dataset.d==='done'){d.close();$('addbtn').focus()}};
     d.querySelector('[data-d=copy]').focus(); return;
@@ -339,9 +353,15 @@ document.addEventListener('click',(e)=>{
   if(act==='copy') copy(b,'cmd');
   if(act==='reload') load('several');
   if(act==='unpair'){const d=$('dlg');d.innerHTML='<h3 id="dlg-h">Unpair this box?</h3><div class="body"><p>This computer forgets the box and your list of projects. If the box can be reached, this computer’s access to it ends too. If it can’t, that access ends when the box next starts.</p></div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="cancel" title="In this mockup it only closes">Unpair</button></footer>';d.closedBy='closerequest';d.onclick=(ev)=>{if(ev.target.closest('[data-d]'))d.close()};d.showModal()}
-  if(play==='expire'){st.renewed=true;mint();draw()}
-  if(play==='again'){st.add=null;st.said={text:`${st.servers[0]?.name??'hetzner-fsn1'} was already here. Its connection is repaired.`};if(!st.servers.length)st.servers=[S('a','hetzner-fsn1')];draw();$('addbtn').focus()}
-  if(play==='join'){const n=S('n'+Date.now(),'fresh-server',{state:'preparing',cpuPct:6,memUsedPct:14,diskFreeGb:75,places:4});st.servers.push(n);st.add=null;st.said={text:'fresh-server was added.'};draw();$('addbtn').focus();later(3500,()=>{n.state='ready'})}
+  if(play==='expire'){st.renewed=true;st.stopped=null;mint();draw()}
+  if(play==='again'){if(!st.servers.length)st.servers=[S('a','hetzner-fsn1')];Object.assign(st,{add:'setup',again:true,who:st.servers[0].name});draw();$('add-h').focus()}
+  if(play==='join'){Object.assign(st,{add:'setup',again:false,who:'fresh-server'});draw();$('add-h').focus()}
+  if(play==='stop'){Object.assign(st,{add:'ready',stopped:st.who,renewed:false});mint();draw();$('add-h').focus()}
+  if(play==='called'){
+    st.add=null;
+    if(st.again) st.said={text:`${st.who} was already here. Its connection is repaired.`};
+    else{const n=S('n'+Date.now(),st.who,{state:'preparing',cpuPct:6,memUsedPct:14,diskFreeGb:75,places:4});st.servers.push(n);st.said={text:`${st.who} was added.`};later(3500,()=>{n.state='ready'})}
+    draw();$('addbtn').focus()}
 });
 document.addEventListener('keydown',(e)=>{if(e.key==='Escape'&&st.add&&!$('dlg').open){st.add=null;draw();$('addbtn')?.focus()}});
 
