@@ -432,6 +432,15 @@ test("room: whether a machine can take a queued task now, without submitting any
   assert.deepEqual(calls, []);
 });
 
+test("the daily limit counts the asking project's machine: too large for what is left goes to the box, and holds no other project back", async () => {
+  // project "p"'s machine would pass the limit; the cheapest one would not
+  const { remote, calls } = setup({ capacity: async (projectId) => ({ machines: 0, spentUsd: projectId === "p" ? 31 : 29 }) });
+  assert.equal(await remote.room(job), "no", '"full" would stop the whole line');
+  assert.equal(await remote.free(), true, "a machine is still open to another project");
+  assert.equal((await remote.launch(job, opts)).accepted, false);
+  assert.equal(calls.some(([n]) => n === "submit"), false, "nothing is prepared for it");
+});
+
 /** The box these briefs talk about: path → where it really is. */
 const onBox = new Map(["/home/me", "/tmp", "/repo", "/home/me/.secrets/token", "/tmp/dump.sql", "/sibling", "/home/me/.local/bin/tool", "/home/me/.manta/agents/dev/agent.md"].map((p) => [p, p]));
 onBox.set("/home/me/linked-repo", "/repo");
@@ -551,5 +560,15 @@ test("a first round whose uploads all failed: the follow-up still gets its commi
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test("a task given attached files stays on the box, whatever the brief's path looks like", async () => {
+  for (const name of ["clip.mp4", "my holiday clip.mp4"]) {
+    const { remote, calls } = setup();
+    const withFiles = { ...job, boxFiles: true, plainBrief: `@dev look @/home/me/.manta-uploads/p/kept/1/${name}` };
+    assert.equal(await remote.room(withFiles), "no", name);
+    assert.deepEqual(await remote.launch(withFiles, opts), { accepted: false, why: "the brief names a file that is only on the box" }, name);
+    assert.equal(calls.some(([n]) => n === "submit"), false, name);
   }
 });

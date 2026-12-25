@@ -48,15 +48,16 @@ describe("flattenDescendants", () => {
 });
 
 describe("windowsInRailOrder / flatSessions (⌘1..9, ⌥⌘↑/↓)", () => {
+  const chat = (index: number, name: string) => win(index, name, `ses_${name}${index}`);
   it("without a tree: the windows, as before", () => {
-    const p = project([win(2, "c"), win(0, "a")]);
+    const p = project([chat(2, "c"), chat(0, "a")]);
     expect(windowsInRailOrder(p).map((w) => w.index)).toEqual([2, 0]);
     expect(flatSessions([p]).map((f) => f.window.index)).toEqual([2, 0]);
   });
 
   it("with a tree: window rows only, in tree order; virtual rows are skipped", () => {
     const p = project(
-      [win(0, "a"), win(1, "b"), win(2, "c"), win(3, "d")],
+      [chat(0, "a"), chat(1, "b"), chat(2, "c"), chat(3, "d")],
       [vn("outside", [wn(3)]), wn(2, [vn("sub", [wn(0)])]), wn(1)],
     );
     expect(windowsInRailOrder(p).map((w) => w.index)).toEqual([3, 2, 0, 1]);
@@ -64,14 +65,19 @@ describe("windowsInRailOrder / flatSessions (⌘1..9, ⌥⌘↑/↓)", () => {
   });
 
   it("spans projects in project order; a window missing from the tree still gets a slot at the end", () => {
-    const a = project([win(0, "a"), win(1, "b")], [wn(1)], "pa");
-    const b = project([win(0, "c")], [wn(0)], "pb");
+    const a = project([chat(0, "a"), chat(1, "b")], [wn(1)], "pa");
+    const b = project([chat(0, "c")], [wn(0)], "pb");
     expect(flatSessions([a, b]).map((f) => `${f.project.tmuxSession}/${f.window.index}`)).toEqual(["pa/1", "pa/0", "pb/0"]);
   });
 
   it("a duplicate window is listed once", () => {
-    const p = project([win(0, "a")], [wn(0, [wn(0)])]);
+    const p = project([chat(0, "a")], [wn(0, [wn(0)])]);
     expect(windowsInRailOrder(p).map((w) => w.index)).toEqual([0]);
+  });
+
+  it("skips a window with no conversation: ⌘K, ⌘1..9 and ⌥⌘↑/↓ walk the chats only", () => {
+    const p = project([chat(0, "a"), win(1, "zsh"), chat(2, "c")], [wn(0), wn(1), wn(2)]);
+    expect(flatSessions([p]).map((f) => f.window.index)).toEqual([0, 2]);
   });
 });
 

@@ -113,6 +113,7 @@ import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
 import { createFiles } from "./files.mjs";
 import { validateAndMergeBackgroundWork } from "./backgroundBudget.mjs";
 import { createReplyOnce } from "./replyOnce.mjs";
+import { keepNamedFiles } from "./promptAttachments.mjs";
 
 // the renderer sends `{id}`; a bare id string is accepted too
 const changeIdOf = (input) => (input && typeof input === "object" ? input.id : input);
@@ -2589,10 +2590,12 @@ export function buildHandlers({
       if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
       // N2: resolves { jobId } (a Manta-wrapped run) or void (always-background).
       if (input?.background === true) return runBackgroundCommand(input);
+      // What this handler runs, the user typed (Ask, chatCommandRules.mjs): set after the spread, so the client's own value never counts.
+      const typed = input && { ...input, userTyped: true };
       if (input && (await isAlwaysBackground(input.sessionId, String(input.command ?? "").trim()))) {
-        return oc.runCommand({ ...withoutBackground(input), noSync: true });
+        return oc.runCommand({ ...withoutBackground(typed), noSync: true });
       }
-      return oc.runCommand(input && "background" in input ? withoutBackground(input) : input);
+      return oc.runCommand(typed && "background" in typed ? withoutBackground(typed) : typed);
     },
 
     // ---- auto-handoff (spec §11 / §15): the REST routes' twins, one implementation ----
@@ -2949,7 +2952,12 @@ export function buildHandlers({
       agentsCall("dispatch", async (a) => {
         // the chat's own folder when the client did not send it
         const directory = input?.directory || (await sessionDirectoryOrUndefined(input?.sessionId)) || "";
-        return a.dispatch({ ...input, directory });
+        const { files, ...task } = input ?? {};
+        if (files?.length) {
+          task.text = await keepNamedFiles(task.text, files);
+          task.boxFiles = true;
+        }
+        return a.dispatch({ ...task, directory });
       }),
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
     // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)

@@ -956,12 +956,8 @@ struct ComposerView: View {
         let id = placeholder.id
         Task {
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                await MainActor.run { failAttachment(id: id, hint: "Couldn't read that file") }
-                return
-            }
             do {
-                let remote = try await api.upload(project: projectName, filename: filename, data: data)
+                let remote = try await api.upload(project: projectName, filename: filename, fileURL: url)
                 await MainActor.run { completeAttachment(id: id, remote: remote, mime: nil) }
             } catch {
                 await MainActor.run { failAttachment(id: id, hint: "Upload failed") }

@@ -235,7 +235,7 @@ enum ChatTranscriptMapper {
         options: TranscriptMapOptions
     ) -> [TranscriptBlock] {
         let voiceMap = buildVoiceNoteMap(messages: messages, notes: voiceNotes)
-        let widgetMap = buildWidgetMap(widgets)
+        let widgetMap = TranscriptViewWidgets.byMessage(messages, live: widgets)
         // An assistant message still streaming (time.completed == nil) is
         // skipped whole: its text arrives live via `stream.flush` and its
         // still-moving tool calls via the live frames. Emitting it now would
@@ -433,19 +433,6 @@ enum ChatTranscriptMapper {
             ids.insert(footer.messageID)
         }
         return ids
-    }
-
-    /// messageId → widgets claimed onto that message. A widget whose message is
-    /// outside the loaded window (or missing) is dropped, exactly like a voice
-    /// note that matches nothing — it carries no id-based claim of its own.
-    static func buildWidgetMap(_ widgets: [WidgetRef]) -> [String: [WidgetRef]] {
-        var map: [String: [WidgetRef]] = [:]
-        for w in widgets {
-            if let mid = w.messageId, !mid.isEmpty {
-                map[mid, default: []].append(w)
-            }
-        }
-        return map
     }
 
     private static func appendWidgets(_ widgets: [WidgetRef]?, into blocks: inout [TranscriptBlock]) {

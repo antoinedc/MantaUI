@@ -119,37 +119,65 @@ struct TranscriptMediaView: Codable, Equatable, Sendable {
     }
 }
 
+/// One inline HTML snippet the box found in the transcript (`view.widgets`). `id` is the snippet's own id, the same
+/// one its live `widget` event carries, so both draw the one row `widget:<id>`.
+struct TranscriptWidgetView: Codable, Equatable, Sendable {
+    var id: String
+    var url: String?
+    var title: String?
+    var width: Double?
+    var height: Double?
+    var aspectRatio: Double?
+
+    private enum CodingKeys: String, CodingKey { case id, url, title, width, height, aspectRatio }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? nil
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil
+        width = (try? c.decodeIfPresent(Double.self, forKey: .width)) ?? nil
+        height = (try? c.decodeIfPresent(Double.self, forKey: .height)) ?? nil
+        aspectRatio = (try? c.decodeIfPresent(Double.self, forKey: .aspectRatio)) ?? nil
+    }
+}
+
 /// `message.view`.
 struct TranscriptMessageView: Codable, Equatable, Sendable {
     var turn: TranscriptTurnView?
     var truncation: TranscriptTruncationView?
     /// Ready media this message OWNS, in first-sight order. A malformed entry is skipped, never the whole list.
     var media: [TranscriptMediaView]
+    /// The HTML snippets this message made, in call order. A malformed entry is skipped, never the whole list.
+    var widgets: [TranscriptWidgetView]
     /// The runs of tool calls this message touches (D11): the full view on the run's placement message, a reference
     /// elsewhere. A malformed entry is skipped, never the whole list.
     var runs: [TranscriptRunEntry]
 
     init(turn: TranscriptTurnView? = nil, truncation: TranscriptTruncationView? = nil, media: [TranscriptMediaView] = [],
-         runs: [TranscriptRunEntry] = []) {
+         runs: [TranscriptRunEntry] = [], widgets: [TranscriptWidgetView] = []) {
         self.turn = turn
         self.truncation = truncation
         self.media = media
+        self.widgets = widgets
         self.runs = runs
     }
 
-    private enum CodingKeys: String, CodingKey { case turn, truncation, media, runs }
+    private enum CodingKeys: String, CodingKey { case turn, truncation, media, widgets, runs }
 
     init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
             turn = nil
             truncation = nil
             media = []
+            widgets = []
             runs = []
             return
         }
         turn = (try? c.decodeIfPresent(TranscriptTurnView.self, forKey: .turn)) ?? nil
         truncation = (try? c.decodeIfPresent(TranscriptTruncationView.self, forKey: .truncation)) ?? nil
         media = ((try? c.decodeIfPresent(LossyList<TranscriptMediaView>.self, forKey: .media)) ?? nil)?.items ?? []
+        widgets = ((try? c.decodeIfPresent(LossyList<TranscriptWidgetView>.self, forKey: .widgets)) ?? nil)?.items ?? []
         runs = ((try? c.decodeIfPresent(LossyList<TranscriptRunEntry>.self, forKey: .runs)) ?? nil)?.items ?? []
     }
 }
@@ -212,6 +240,33 @@ enum TranscriptViewMedia {
     }
 }
 
+
+// MARK: - Snippets
+
+enum TranscriptViewWidgets {
+    /// messageId → the snippets that message draws: the box's `view.widgets` (what survives a restart), then any live
+    /// announcement the transcript does not carry yet. A snippet the box lists is never drawn a second time from its
+    /// live announcement.
+    static func byMessage(_ messages: [OpencodeMessage], live: [WidgetRef]) -> [String: [WidgetRef]] {
+        var map: [String: [WidgetRef]] = [:]
+        var listed = Set<String>()
+        for message in messages {
+            for view in message.view?.widgets ?? [] {
+                listed.insert(view.id)
+                map[message.info.id, default: []].append(WidgetRef(
+                    id: view.id, url: view.url, title: view.title, width: view.width, height: view.height,
+                    aspectRatio: view.aspectRatio, sessionId: message.info.sessionID, messageId: message.info.id
+                ))
+            }
+        }
+        for ref in live where !listed.contains(ref.id) {
+            if let messageID = ref.messageId, !messageID.isEmpty {
+                map[messageID, default: []].append(ref)
+            }
+        }
+        return map
+    }
+}
 
 // MARK: - Plan question (D10)
 

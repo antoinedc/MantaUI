@@ -58,6 +58,7 @@ import {
 import { extractSubagentInfo } from "../shared/streamInterpretation.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { keptFilesPattern } from "./keptFilesAccess.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
@@ -877,6 +878,8 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
     // the research tools and the shared research library: every agent checks what is already known before outside work
     ...SPECIALIST_TASK_TOOLS.map((t) => allow(t, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   return rules;
@@ -929,6 +932,8 @@ export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(
     allow("progress_report", "*"),
     ...ARCHITECT_PLUGIN_TOOLS.map((p) => allow(p, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   rules.push(...jobRules(policy, { home, agentDir, projectPatterns, sessionID, noSecrets: true }));
@@ -3062,7 +3067,8 @@ async function queuePass(deps) {
     if (stale) {
       startingQueued.add(stale.id);
       try {
-        await endQueuedJob(stale, stale.notesRetryAt ? pinRefusal(stale).message : "waited 24 h for a slot", deps);
+        const waitedFor = stale.startUnanswered ? `waited 24 h: ${stale.startUnanswered}` : stale.notesRetryAt ? pinRefusal(stale).message : "waited 24 h for a slot";
+        await endQueuedJob(stale, waitedFor, deps);
       } finally {
         startingQueued.delete(stale.id);
       }
@@ -3107,6 +3113,13 @@ async function queuePass(deps) {
     if (res?.ok) {
       if (res.queued) held.add(next.id); // its machine could not take it and no slot is free: back in line, asked again later
       else started++;
+      continue;
+    }
+    if (res?.unanswered) {
+      // the next pass asks again; the reason is kept for the 24 h limit
+      console.warn(`[delegate] queued task ${next.id} stays queued: ${res.error}`);
+      held.add(next.id);
+      await patchJob(next.id, { startUnanswered: res.error }, deps, { onlyIf: isQueued });
       continue;
     }
     if (res?.stillQueued) {
@@ -3219,7 +3232,7 @@ async function endQueuedJob(stub, error, deps) {
     const jobs = (await load()) ?? [];
     const at = jobs.findIndex((j) => j.id === stub.id);
     if (at !== -1 && !isQueued(jobs[at])) return null; // it is running or over: not ours to end
-    const { queued: _input, waitReason: _w, waitDetail: _d, notesRetryAt: _n, ...rest } = at === -1 ? stub : jobs[at];
+    const { queued: _input, waitReason: _w, waitDetail: _d, notesRetryAt: _n, startUnanswered: _u, ...rest } = at === -1 ? stub : jobs[at];
     const next = { ...rest, status: "failed", error, endReason: "never-started", launchState: "never_started", finishedAt: now(), completionDelivery: resultDeliveryFor(rest, true), cleanedUp: true };
     if (at === -1) jobs.push(next);
     else jobs[at] = next;
@@ -4593,12 +4606,13 @@ async function ownedCommands(shells, sessions, deps, { known = [], startedBefore
 const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
 
 /**
- * What OpenCode leaves in an inbox when its own stop killed a background command. It wakes nobody, now or after the restart: it says the command is
- * gone, not that something is on its way. The next turn reads it.
+ * What OpenCode leaves in an inbox when its own stop killed a background command: `killed: true`, or only the `SIGTERM` that ended it. Left unread
+ * after a restart it wakes nobody: it says the command is gone, not that something is on its way. The next turn reads it. (Outside a restart a
+ * SIGTERM notice does wake the session: its turn starts well within the wait's WAKE_CHECK_MS.)
  */
 const isKilledNotice = (i) => {
   const md = i?.metadata ?? i?.payload?.metadata;
-  return i?.type === "synthetic" && md?.source === "shell" && md.killed === true;
+  return i?.type === "synthetic" && md?.source === "shell" && (md.killed === true || md.signal === "SIGTERM");
 };
 
 /** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read; `killed`: what the killed-command notices name). */
@@ -4791,7 +4805,7 @@ async function stopTaskCommands(job, deps) {
   const ids = new Set(named.map((c) => c.id));
   const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
   const commands = mergeById(job.stopOwed.commands ?? [], named);
-  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory });
+  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory, sessionId: x.sessionID });
   const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])];
   const commandsAtEnd = commands.length
     ? { checked: true, stopped: why, running: commands.map(({ command, startedAt }) => ({ command, startedAt })) }
@@ -5205,32 +5219,37 @@ async function settleDeferred(job, deps) {
 
 // ---- a task cut off because opencode stopped is resumed once (failed-tasks design, brief 3) ----
 
-// Only a task a conversation handed over: the tracker restarts its own, a routine runs again, and the Architect, a background command and an
+// Only a task a conversation handed over, or a routine run's own: the tracker restarts its own, and the Architect, a background command and an
 // opencode subagent are not resumed. Never one the user stopped, paused or tried to stop; once per round someone asked for, never a second time.
 const resumesItself = (job) =>
-  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && !job.routine && job.deliverResult !== false && !job.architect &&
+  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && job.deliverResult !== false && !job.architect &&
   !job.stopRequested && !job.stopTried && !job.pauseRequested;
 
-const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
+export const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
 
 const MAX_LISTED_CUT_COMMANDS = 20;
 
-/** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
-async function readCutCommands(job, deps) {
+/**
+ * The commands of a session that opencode's stop killed, redacted and cut to a line exactly as the commands still running at a job's end are.
+ * Throws when the history can't be read. `ran` (optional): only those started in that span.
+ */
+export async function readCutCommands(sessionId, deps, ran) {
   deps = limitReads(deps);
+  const [assistant, synthetic, inbox] = await Promise.all([
+    deps.listRawTimeline(sessionId, { type: "assistant" }),
+    deps.listRawTimeline(sessionId, { type: "synthetic" }),
+    deps.listInbox(sessionId),
+  ]);
+  const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])], ran);
+  const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sessionId }));
+  const lines = runningCommandsOf(await scanCommands(shells, deps), sessionId).map((c) => c.command);
+  return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+}
+
+/** The killed commands of a job's session; null when the history couldn't be read (the resume says so). */
+export async function readJobCutCommands(job, deps) {
   try {
-    const sid = job.childSessionID;
-    const [assistant, synthetic, inbox] = await Promise.all([
-      deps.listRawTimeline(sid, { type: "assistant" }),
-      deps.listRawTimeline(sid, { type: "synthetic" }),
-      deps.listInbox(sid),
-    ]);
-    const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])]);
-    const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sid }));
-    // redacted and cut to a line exactly as the commands still running at a job's end are
-    const listed = await readCommandsAtEnd(job, { ...deps, listRunningShells: async () => shells });
-    const lines = (listed?.running ?? []).map((c) => c.command);
-    return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+    return await readCutCommands(job.childSessionID, deps);
   } catch (e) {
     console.warn(`[delegate] couldn't read which commands of ${job.id} were killed:`, e?.message ?? e);
     return null;
@@ -5252,6 +5271,11 @@ async function settleCutRound(job, deps) {
     if (live?.completionDelivery !== "deferred") return true;
     if (!live.supersededBy) {
       try {
+        // a routine run another run already stands for (or one that is over) is not picked up: it reports its failure as any refusal does
+        if (live.routine && deps.routineResumes && !(await deps.routineResumes(live))) {
+          await patchJob(job.id, { completionDelivery: "pending" }, deps, deferred);
+          return false;
+        }
         // nothing that may have gone out is repeated (work/recovery/repeatGate.mjs): "checking" is asked again by the sweep
         const may = deps.mayRepeat ? await deps.mayRepeat({ jobId: live.id, how: "resume" }) : "yes";
         if (may === "checking") return true;
@@ -5261,7 +5285,7 @@ async function settleCutRound(job, deps) {
         }
         await retainRequestEvidence(live, deps);
         const sent = await deps.sentBy?.(live.id, "resume");
-        await deps.autoResume(live, { cut: await readCutCommands(live, deps), ...(sent ? { sent } : {}) });
+        await deps.autoResume(live, { cut: await readJobCutCommands(live, deps), ...(sent ? { sent } : {}) });
       } catch (e) {
         live = await read();
         // continued meanwhile (the chat, or a click): there is nothing left to do for this round
@@ -5735,7 +5759,7 @@ async function descendantEvidence(job, active, deps) {
   const synthetics = new Map();
   const assistants = new Map();
   for (const parent of new Set(nodes.map((n) => n.parent))) {
-    if ((((await deps.listInbox?.(parent)) ?? []).length) > 0) return { complete: false, newestSyntheticAt: null };
+    if (((await deps.listInbox?.(parent)) ?? []).some((i) => !isKilledNotice(i))) return { complete: false, newestSyntheticAt: null };
     synthetics.set(parent, (await deps.listRawTimeline(parent, { type: "synthetic" })) ?? []);
     assistants.set(parent, (await deps.listRawTimeline(parent, { type: "assistant" })) ?? []);
   }
@@ -7098,11 +7122,13 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     // Who else is driving the session, and does it still exist? (async reads, so outside the store lock)
     // (a task on a machine: its record decides; the box's session list can't say anything about it)
     const remoteRound = offBox(peeked.job);
+    // No answer from OpenCode says nothing about the task: a queued round keeps its place and is asked again (`unanswered`).
+    const noAnswer = (error) => ({ ok: false, status: 500, error, ...(stub ? { unanswered: true } : {}) });
     let active;
     try {
       active = remoteRound ? [] : await deps.listActiveIds();
     } catch {
-      return { ok: false, status: 500, error: "couldn't check whether the job's session is busy — try again" };
+      return noAnswer("couldn't check whether the job's session is busy — try again");
     }
     if (active.includes(child)) return { ok: false, status: 409, error: "that job's session is busy" };
     let rs;
@@ -7112,7 +7138,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       rs = { state: "unknown" };
     }
     if (rs.state === "missing") return { ok: false, status: 409, error: "that job has no session to continue" };
-    if (rs.state !== "found") return { ok: false, status: 500, error: "couldn't read the job's session — try again" };
+    if (rs.state !== "found") return noAnswer("couldn't read the job's session — try again");
     const sessionDirectory = rs.session?.directory || peeked.job.parentDirectory;
 
     // The round's effort: the one asked for, else the task's own. (A queued round already carries its model and level.)
@@ -7159,7 +7185,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa, plainBrief: _pb,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa, plainBrief: _pb,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
@@ -7171,7 +7197,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
-        ...(input?.boxResume === true ? { autoResumedFrom, stopTried } : {}),
+        ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}) } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
@@ -7226,7 +7252,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         return { ok: true, queued: true, position: queuePositionOf([...jobs, waiting], waiting.id), job: waiting };
       }
       // (the queue starting a waiting round: it becomes the running record it was built as)
-      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, notesRetryAt: _nr, ...waitingRound } = stub ? jobs.find((j) => j.id === stub.id) : {};
+      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, notesRetryAt: _nr, startUnanswered: _su, ...waitingRound } = stub ? jobs.find((j) => j.id === stub.id) : {};
       const started = stub ? { ...waitingRound, status: "running", createdAt: t, startedAt: t, launchState: "creating", submittedAt: null } : job;
       // a tracked task's round is tracked too: a new attempt on the same request takes over the session, and its end records what the round committed
       Object.assign(started, roundTrackingOf(old, started, deps));
@@ -7292,7 +7318,7 @@ async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}
         let error = restored.error; // an unmounted disk: the message is complete as it is
         if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
         else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
-        return { ok: false, status: 409, error };
+        return { ok: false, status: 409, error, ...(restored.unmounted ? {} : { code: "NO_FOLDER" }) };
       }
       undo.worktreeRestored = true;
       if (restored.recreatedAt) {
@@ -7886,6 +7912,8 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...initialTitle(input, prompt),
     prompt,
     ...(plainBrief ? { plainBrief } : {}),
+    // the task was given attached files, which only this box has
+    ...(input?.boxFiles ? { boxFiles: true } : {}),
     ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
@@ -10099,7 +10127,37 @@ async function sweepLiveness(skipIds, deps) {
  * @param {string} id
  * @param {{ minutes: number, reason: string, sessionID: string }} input `sessionID` is the caller's own session
  */
-export async function extendJob(id, input, deps = {}) {
+export function extendJob(id, input, deps = {}) {
+  // one at a time per job: a second extension adds to what the first one's machine has taken
+  const turn = (extending.get(id) ?? Promise.resolve()).then(() => extendNow(id, input, deps));
+  const settled = turn.catch(() => {}).then(() => void (extending.get(id) === settled && extending.delete(id)));
+  extending.set(id, settled);
+  return turn;
+}
+
+const extending = new Map(); // job id → its newest extension, settled
+
+/** A task on a machine is stopped by its worker, not by this record: the worker takes the new limit first, outside the jobs lock. */
+async function extendNow(id, input, deps) {
+  const first = await writeExtension(id, input, deps);
+  if (!first.machine) return first;
+  const { machine, ceilingMs } = first;
+  try {
+    const to = machine.place.local ? deps.local : deps.remote;
+    if (!to) throw new Error(NOT_CONNECTED);
+    await to.limits(machine, { ceilingMs });
+  } catch (e) {
+    console.warn(`[delegate] the new time limit of ${id} did not reach its machine:`, e?.message ?? e);
+    return { ok: false, status: 502, error: `the task's machine did not take the new time limit (${e?.message ?? e}), so the limit is unchanged. Try again` };
+  }
+  return writeExtension(id, input, deps, machine.place.key);
+}
+
+/**
+ * Checks and records an extension under the jobs lock. A task on a machine is only recorded once that machine has it (`takenBy`,
+ * its run's key); before that → `{ machine, ceilingMs }`, what to ask of it.
+ */
+async function writeExtension(id, input, deps, takenBy) {
   const { load = loadJobs, save = saveJobs, now = () => Date.now() } = deps;
   const minutes = input?.minutes;
   const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
@@ -10121,6 +10179,10 @@ export async function extendJob(id, input, deps = {}) {
     const ceilingMs = base.ceilingMs + minutes * 60_000;
     if (ceilingMs > EXTEND_MAX_CEILING_MS) {
       return { ok: false, status: 409, error: "that would let the job run past 12 hours, which is the most it can have" };
+    }
+    if (onMachine(job) && job.place.key !== takenBy) {
+      if (job.launchState !== "running") return { ok: false, status: 409, error: "that job is still being started on its machine. Try again in a minute" };
+      return { machine: job, ceilingMs };
     }
     const next = { ...base, ceilingMs, extensions: [...base.extensions, { at: now(), minutes, reason }].slice(-20) };
     jobs[idx] = next;

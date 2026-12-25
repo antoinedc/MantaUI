@@ -56,6 +56,7 @@ import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
+import { uploadRoot } from "../shared/paths.mjs";
 import { createJobLiveness } from "./jobLiveness.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
@@ -454,7 +455,7 @@ test("agent job: agentName and request reach the client through listJobs", async
 
 test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the folder grant is a glob under it", () => {
   const bare = buildReadOnlyAgentRuleset({ home: "/h" });
-  assert.ok(!bare.some((r) => r.permission === "external_directory" && r.pattern.includes(".manta")));
+  assert.ok(!bare.some((r) => r.permission === "external_directory" && r.pattern.includes("/.manta/")));
   assert.ok(bare.some((r) => r.permission === "external_directory" && r.pattern === "/h/.local/share/opencode/tool-output/*"));
   const withDir = buildReadOnlyAgentRuleset({ home: "/h", agentDir: "/h/.manta/agents/a/" });
   assert.deepEqual(withDir.at(-1), { permission: "external_directory", pattern: "/h/.manta/agents/a/**", action: "allow" });
@@ -6712,11 +6713,12 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
     if (w.down.list) throw new Error("opencode shell list 500");
     return w.shells.map((s) => ({ ...s }));
   };
-  w.deps.removeShell = async ({ id }) => {
+  w.deps.removeShell = async ({ id, sessionId }) => {
     const i = w.shells.findIndex((s) => s.id === id);
     if (i === -1) return;
     const [gone] = w.shells.splice(i, 1);
     w.removed.push(id);
+    assert.equal(sessionId, gone.sessionID, "a stop says whose command it is");
     w.active.add(gone.sessionID);
   };
   w.deps.abortSession = async (sid) => {
@@ -7045,65 +7047,106 @@ test("wait: an OpenCode restart just before the hour: the task is told and goes 
   assert.equal(t.job().result, "Ran it again: green.");
 });
 
-// what OpenCode 2.6.7 leaves behind when it is stopped: read from the inbox of a real task (23 Dec)
-const killedNotice = (command) => ({
+// what OpenCode 2.6.7 leaves behind when it is stopped, read from the inboxes of real tasks: `killed` (23 Dec), or the signal and no `killed` (24 Dec)
+const KILLED_FORMS = { killed: { killed: true }, SIGTERM: { signal: "SIGTERM" } };
+const killedNotice = (command, how = KILLED_FORMS.killed) => ({
   id: "msg_killed", type: "synthetic", delivery: "steer",
-  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", killed: true } },
+  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", ...how } },
 });
 
-for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
-  test(`wait: a restart ${name} leaves an unread 'killed' notice: the task is told and goes on`, async () => {
+for (const [form, how] of Object.entries(KILLED_FORMS)) {
+  for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
+    test(`wait: a restart ${name} leaves an unread ${form} notice: the task is told and goes on`, async () => {
+      const t = await waitingWorld();
+      await t.pass();
+      t.w.shells.length = 0;
+      t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", how)]);
+      t.at(minute * MINUTE);
+      await t.pass();
+      assert.equal(t.w.calls.send.length, opening, "not at the first look");
+      t.at((minute + 2) * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running");
+      assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+      t.w.inboxes.set(t.child, []);
+      t.w.say(t.child, "Ran it again: green.");
+      t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
+      t.at((minute + 3) * MINUTE + 1);
+      await t.pass();
+      assert.equal(t.job().status, "done");
+      assert.equal(t.job().result, "Ran it again: green.");
+    });
+  }
+
+  test(`wait: a restart before any look saw the command (${form}): the notice says what the task was waiting for`, async () => {
     const t = await waitingWorld();
-    await t.pass();
     t.w.shells.length = 0;
-    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
-    t.at(minute * MINUTE);
-    await t.pass();
-    assert.equal(t.w.calls.send.length, opening, "not at the first look");
-    t.at((minute + 2) * MINUTE);
+    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", how)]);
     await t.pass();
     assert.equal(t.job().status, "running");
-    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
-    t.w.inboxes.set(t.child, []);
-    t.w.say(t.child, "Ran it again: green.");
-    t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
-    t.at((minute + 3) * MINUTE + 1);
+    t.at(MINUTE);
     await t.pass();
-    assert.equal(t.job().status, "done");
-    assert.equal(t.job().result, "Ran it again: green.");
+    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
   });
+
+  test(`wait: a ${form} notice in a subagent's inbox tells the task nothing after its answer: it is told once`, async () => {
+    const t = await waitingWorld();
+    addSubagent(t);
+    await t.pass();
+    t.w.shells.length = 0;
+    t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate", how)]);
+    t.at(10 * MINUTE);
+    await t.pass();
+    t.at(12 * MINUTE);
+    await t.pass();
+    assert.equal(t.w.calls.send.length, opening + 1);
+    t.w.say(t.child, "Ran it again: green.");
+    t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
+    for (const m of [14, 16, 18]) {
+      t.at(m * MINUTE);
+      await t.pass();
+    }
+    assert.equal(t.w.calls.send.length, opening + 1, "once");
+    assert.equal(t.job().status, "done");
+  });
+
+  // a session with a subagent is asked for its inbox before the task's end is looked at: the notice must not read as "a subagent still working"
+  for (const [name, noticed] of [["its own inbox", "task"], ["the inbox of a subagent that had a subagent", "kid"]]) {
+    test(`wait: a task that used a subagent, a ${form} notice in ${name}: the task is told its commands are gone`, async () => {
+      const t = await waitingWorld();
+      addSubagent(t);
+      if (noticed === "kid") {
+        t.w.sessions.set("ses_grandkid", { id: "ses_grandkid", parentID: "ses_kid" });
+        t.w.timelines.set("ses_kid", [{ type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_grandkid" } } }] }]);
+      }
+      await t.pass();
+      t.w.shells.length = 0;
+      t.w.inboxes.set(noticed === "kid" ? "ses_kid" : t.child, [killedNotice("sleep 360; echo gate", how)]);
+      t.at(10 * MINUTE);
+      await t.pass();
+      t.at(12 * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running");
+      assert.equal(t.w.calls.send.length, opening + 1);
+      assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+    });
+  }
 }
 
-test("wait: a restart before any look saw the command: the notice says what the task was waiting for", async () => {
+// outside a restart OpenCode does wake the session for such a notice: the turn starts before the box would say anything
+test("wait: a command ended by SIGTERM whose turn starts is not reported as gone", async () => {
   const t = await waitingWorld();
-  t.w.shells.length = 0;
-  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
-  await t.pass();
-  assert.equal(t.job().status, "running");
-  t.at(MINUTE);
-  await t.pass();
-  assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
-});
-
-test("wait: a killed notice in a subagent's inbox tells the task nothing after its answer: it is told once", async () => {
-  const t = await waitingWorld();
-  addSubagent(t);
   await t.pass();
   t.w.shells.length = 0;
-  t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate")]);
+  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", KILLED_FORMS.SIGTERM)]);
   t.at(10 * MINUTE);
   await t.pass();
+  t.w.inboxes.set(t.child, []);
+  t.w.active.add(t.child);
   t.at(12 * MINUTE);
   await t.pass();
-  assert.equal(t.w.calls.send.length, opening + 1);
-  t.w.say(t.child, "Ran it again: green.");
-  t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
-  for (const m of [14, 16, 18]) {
-    t.at(m * MINUTE);
-    await t.pass();
-  }
-  assert.equal(t.w.calls.send.length, opening + 1, "once");
-  assert.equal(t.job().status, "done");
+  assert.equal(t.w.calls.send.length, opening);
+  assert.equal(t.job().status, "running");
 });
 
 test("wait: a killed notice the task never reads ends it after the hour, it is not held for ever", async () => {
@@ -7465,4 +7508,19 @@ test("a task under such a chat with no main folder left is refused with the reas
   assert.match(res.error, /\/gone-worktree no longer exists, and there is no main folder/);
   assert.equal(w.calls.create.length, 0);
   assert.equal(parentMoves(w).length, 0);
+});
+
+test("kept attached files: the read-only and Architect rulesets may open the kept folder, and nothing else under uploads", () => {
+  const kept = joinPath(uploadRoot(), "proj", "kept", "1700-42");
+  // OpenCode's matching: `*` is any run of characters, the last rule that matches wins.
+  const verdict = (rules, permission, resource) =>
+    rules.findLast((r) => [permission, "*"].includes(r.permission) && new RegExp(`^${r.pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "s").test(resource))?.action;
+  for (const [who, rules] of [
+    ["read-only", buildReadOnlyAgentRuleset({ home: HOME })],
+    ["Architect", buildArchitectRuleset({ policy: BAL, agentDir: ARCH_DIR, home: HOME, sessionID: "ses_child1" })],
+  ]) {
+    assert.equal(verdict(rules, "external_directory", joinPath(kept, "*")), "allow", who);
+    assert.equal(verdict(rules, "read", joinPath(kept, "clip.mp4")), "allow", who);
+    assert.equal(verdict(rules, "external_directory", joinPath(uploadRoot(), "proj", "1700", "*")), "deny", who);
+  }
 });

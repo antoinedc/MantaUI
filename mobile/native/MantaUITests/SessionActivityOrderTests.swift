@@ -424,11 +424,11 @@ final class SessionActivityOrderTests: XCTestCase {
         XCTAssertEqual(Set(candidates.map(\.project)), ["a"])
     }
 
-    func testProjectSwitcherPutsUnknownActivityAndTerminalsAfterTheDatedSessions() throws {
+    func testProjectSwitcherPutsUnknownActivityAfterTheDatedSessionsAndNeverOffersATerminal() throws {
         let projects = [proj("a", [win(0), win(1, sid: "a1"), win(2, sid: "a2"), win(3, sid: "a3")])]
         let candidates = try XCTUnwrap(switcher("a", projects, activity: ["a3": 50]))
-        // a3 is dated; a1/a2 have no activity yet (list order); the terminal window (0) is last.
-        XCTAssertEqual(candidates.map(\.key), ["a#3", "a#1", "a#2", "a#0"])
+        // a3 is dated; a1/a2 have no activity yet (list order); the terminal window (0) is not offered.
+        XCTAssertEqual(candidates.map(\.key), ["a#3", "a#1", "a#2"])
     }
 
     func testProjectSwitcherNeverOffersAJobWindow() throws {
@@ -444,8 +444,8 @@ final class SessionActivityOrderTests: XCTestCase {
             treeProj("b", [win(0, sid: "b0")], tree: [windowNode(0, sid: "b0")]),
         ]
         let candidates = try XCTUnwrap(switcher("a", projects, activity: ["a0": 100, "ses_v": 300, "b0": 999]))
-        XCTAssertEqual(candidates.map(\.key), ["a#v:ses_v", "a#0", "a#2"], "newest first, terminal last, no job window")
-        XCTAssertEqual(candidates.map(\.project), ["a", "a", "a"])
+        XCTAssertEqual(candidates.map(\.key), ["a#v:ses_v", "a#0"], "newest first, no terminal, no job window")
+        XCTAssertEqual(candidates.map(\.project), ["a", "a"])
         XCTAssertEqual(candidates[0].name, "driver")
         XCTAssertEqual(candidates[0].virtualSessionId, "ses_v")
         XCTAssertNil(candidates[1].virtualSessionId)

@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { previewClose, closeSession, METADATA_WARNING, CLOSE_FAILED, SESSION_CHANGED, CONVERSATION_WARNING } from "./sessionClose.mjs";
 
 const win = (index, name, over = {}) => ({ index, name, ...over });
+const conv = (index, name, over = {}) => win(index, name, { opencodeSessionId: `ses_${name}`, ...over });
 const projects = [
-  { tmuxSession: "p", windows: [win(0, "a"), win(1, "b", { worktreePath: "/wt/b" }), win(2, "c", { worktreePath: "/wt/b" })] },
+  { tmuxSession: "p", windows: [conv(0, "a"), conv(1, "b", { worktreePath: "/wt/b" }), conv(2, "c", { worktreePath: "/wt/b" })] },
   { tmuxSession: "empty", windows: [] },
-  { tmuxSession: "one", windows: [win(0, "solo")] },
+  { tmuxSession: "one", windows: [conv(0, "solo")] },
 ];
 const running = (set) => (w, p) => set.has(`${p}:${w.index}`);
 
@@ -74,7 +75,7 @@ test("close window: a dirty worktree asks first and kills NOTHING", async () => 
 
 test("close window: dirtyWorktree 'remove' forces; 'keep' leaves it with today's notice", async () => {
   const f1 = fakes();
-  const forced = await closeSession({ project: "p", windowIndex: 1, dirtyWorktree: "remove", expect: { opencodeSessionId: null, worktreePath: "/wt/b" } }, f1.d);
+  const forced = await closeSession({ project: "p", windowIndex: 1, dirtyWorktree: "remove", expect: { opencodeSessionId: "ses_b", worktreePath: "/wt/b" } }, f1.d);
   assert.deepEqual(f1.calls[0][1], { path: "/wt/b", force: true });
   assert.deepEqual(forced.removed, ["/wt/b"]);
   const f2 = fakes();
@@ -250,4 +251,17 @@ test("close: nothing named / not a window is refused with a sentence and touches
   assert.equal(calls[0][0], "remove");
   const gone = fakes();
   assert.equal((await closeSession({ project: "p", windowIndex: 9 }, gone.d)).ok, true);
+});
+
+test("preview: a project close names the hidden terminals (0, 1, 2), never Manta's own placeholder", () => {
+  const chat = (i) => win(i, `c${i}`, { opencodeSessionId: `ses_${i}` });
+  const body = (tmuxSession, windows) =>
+    previewClose({ project: tmuxSession, projects: [{ tmuxSession, windows }], cleanOnClose: false, isRunning: () => false }).body;
+  assert.doesNotMatch(body("p", [chat(0), chat(1)]), /terminal/);
+  assert.equal(body("p", [chat(0), win(1, "zsh")]), "All 2 tmux windows will be killed on the server. This includes 1 terminal that Manta no longer shows.");
+  assert.equal(body("p", [win(0, "zsh"), win(1, "aws", { opencodeSessionId: null })]), "All 2 tmux windows will be killed on the server. This includes 2 terminals that Manta no longer shows.");
+  assert.doesNotMatch(body("manta-agents", [win(0, "agents"), chat(1)]), /terminal/);
+  assert.match(body("manta-agents", [win(0, "agents"), win(1, "zsh")]), /This includes 1 terminal that/);
+  // only that workspace has a placeholder: a user's own window of the same name counts
+  assert.match(body("p", [win(0, "agents")]), /This includes 1 terminal that/);
 });

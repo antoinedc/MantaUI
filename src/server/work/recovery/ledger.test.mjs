@@ -255,3 +255,15 @@ test("a later sweep keeps the cause confirmed at the end, though the fact has si
     assert.equal(r.rows()[0].cause, "folder-missing");
   } finally { r.close(); }
 });
+
+test("a routine run is held while its row is active, and a late report closes it", async () => {
+  const r = rig();
+  try {
+    r.run("job_r", r.item());
+    r.fx.handle.run("UPDATE item_run SET run_id='run_1' WHERE job_id='job_r'");
+    await r.ledger.sweep();
+    assert.equal(r.ledger.holdsRun("run_1"), true);
+    r.ledger.closeRun("run_1");
+    assert.deepEqual([r.ledger.holdsRun("run_1"), r.rows()[0].settled_as], [false, "fixed"]);
+  } finally { r.close(); }
+});

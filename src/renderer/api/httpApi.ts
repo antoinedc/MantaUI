@@ -815,6 +815,9 @@ async function upgradeReclaimAction(): Promise<ReclaimResult> {
   return { ok: false, error: json.error || `HTTP ${res.status}` };
 }
 
+/** One request of a large upload. */
+export const UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
+
 export const httpApi: Api = {
   // -- config --
   // configGet gates the app shell; a stalled connection must fail fast (and be
@@ -953,21 +956,38 @@ export const httpApi: Api = {
    * The preload packs args as a single object { projectName, filename, buffer }.
    * We match that exactly; the return value is the remote path string.
    */
-  uploadBuffer: async ({ projectName, filename, buffer }) => {
+  uploadBuffer: async ({ projectName, filename, buffer, signal }) => {
     const url = `${serverBase()}/api/upload?session=${encodeURIComponent(projectName)}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: authHeaders(clientToken(), {
-        "x-filename": encodeURIComponent(filename),
-        "content-type": "application/octet-stream",
-      }),
-      body: buffer,
-    });
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { path?: string; error?: string } = {};
-    try { json = (await res.json()) as { path?: string; error?: string }; } catch { /* non-JSON body (proxy/HTML error) */ }
-    if (!res.ok || json.error) throw new Error(json.error ?? `HTTP ${res.status}`);
-    return json.path ?? "";
+    const send = async (body: ArrayBuffer | Blob, name: string, headers: Record<string, string> = {}) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: authHeaders(clientToken(), {
+          "x-filename": encodeURIComponent(name),
+          "content-type": "application/octet-stream",
+          ...headers,
+        }),
+        body,
+        signal,
+      });
+      if (res.status === 401) throw new AuthRequiredError();
+      let json: { path?: string; size?: number; error?: string } = {};
+      try { json = (await res.json()) as typeof json; } catch { /* non-JSON body (proxy/HTML error) */ }
+      if (!res.ok || json.error) throw new Error(json.error ?? `HTTP ${res.status}`);
+      return json;
+    };
+    // A large file goes in pieces, read from disk as they are sent: a tunnel caps one request at 100 MB.
+    if (!(buffer instanceof Blob) || buffer.size <= UPLOAD_CHUNK_BYTES) return (await send(buffer, filename)).path ?? "";
+    const batch = { "x-batch-id": `${Date.now()}${Math.floor(Math.random() * 1e6)}` };
+    const first = await send(buffer.slice(0, UPLOAD_CHUNK_BYTES), filename, batch);
+    // A box that doesn't say the size can't take pieces: send the file in one request, as before.
+    if (first.size !== UPLOAD_CHUNK_BYTES || !first.path) return (await send(buffer, filename)).path ?? "";
+    const saved = first.path.slice(first.path.lastIndexOf("/") + 1);
+    for (let offset = UPLOAD_CHUNK_BYTES; offset < buffer.size; offset += UPLOAD_CHUNK_BYTES) {
+      const end = Math.min(offset + UPLOAD_CHUNK_BYTES, buffer.size);
+      const next = await send(buffer.slice(offset, end), saved, { ...batch, "x-upload-offset": String(offset) });
+      if (next.size !== end) throw new Error("The upload is incomplete. Attach the file again.");
+    }
+    return first.path;
   },
 
   // Electron-only: returns the OS path for a File object.

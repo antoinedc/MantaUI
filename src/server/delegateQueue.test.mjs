@@ -462,6 +462,47 @@ test("a refused task whose queued follow-up never starts reads never-started, no
   assert.equal(causeOf({ error: ended.error, endReason: ended.endReason, failure: ended.failure }).code, "never-started");
 });
 
+for (const [check, read, silent] of [
+  ["whether the task's session is busy", "listActiveIds", async () => { throw new Error("The operation was aborted due to timeout"); }],
+  ["the task's session", "readSession", async () => ({ state: "unknown" })],
+]) {
+  test(`a queued continuation whose start gets no answer about ${check} keeps its place, and starts on a later pass`, async () => {
+    const { w, old } = withFinishedTask();
+    const res = await continueJob(old.id, round(), w.deps);
+    const behind = (await startJob(chatInput(), w.deps)).job;
+    const answering = w.deps[read];
+    w.deps[read] = silent;
+    w.jobs[0].status = "done"; // one slot
+    await startQueued(w.deps);
+    assert.equal(w.job(res.job.id).status, "queued");
+    assert.equal(w.job(old.id).supersededBy, res.job.id);
+    assert.equal(w.calls.synth.length, 0, "the chat hears nothing");
+    assert.equal(w.job(behind.id).status, "running", "work that doesn't need that answer isn't held up");
+
+    w.deps[read] = answering;
+    w.jobs[1].status = "done";
+    await startQueued(w.deps);
+    assert.equal(w.job(res.job.id).status, "running");
+    assert.deepEqual(w.calls.send.map((c) => c.messageID).filter((id) => id === w.job(res.job.id).launch.messageId).length, 1, "sent once");
+    assert.equal(w.job(res.job.id).startUnanswered, undefined);
+  });
+}
+
+test("a queued continuation that never gets that answer ends at the 24 h limit, saying what couldn't be checked", async () => {
+  const { w, old } = withFinishedTask();
+  const res = await continueJob(old.id, round(), w.deps);
+  w.deps.listActiveIds = async () => { throw new Error("timeout"); };
+  w.jobs[0].status = "done";
+  await startQueued(w.deps);
+  assert.equal(w.job(res.job.id).status, "queued");
+  w.state.now += QUEUE_MAX_WAIT_MS + 1;
+  await startQueued(w.deps);
+  const ended = w.job(res.job.id);
+  assert.equal(ended.status, "failed");
+  assert.match(ended.error, /couldn't check whether the job's session is busy/);
+  assert.equal(w.calls.synth.filter((x) => x.sid === PARENT && x.body.id === ended.completionMessageId).length, 1);
+});
+
 test("a queued continuation whose task's earlier round was pruned while it waited ends failed once with one result (it does not sit in the queue)", async () => {
   const { w, old } = withFinishedTask();
   const res = await continueJob(old.id, round(), w.deps);

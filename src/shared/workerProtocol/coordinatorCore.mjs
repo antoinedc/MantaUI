@@ -97,6 +97,15 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     return true;
   }
 
+  function takesLimits(key) {
+    const r = store.getRun(key);
+    if (!r || r.run.status === "terminal") return false;
+    const l = links.get(r.run.workerId);
+    // (a run no worker is at yet carries them in its offer)
+    return !LIVE.includes(r.run.status) || Boolean(l?.conn && l.welcomed);
+  }
+  const sendLimits = (t, { run, params }) => send(t, run.workerId, draft("job.limits", { jobId: run.jobId, attempt: run.attempt, epoch: run.epoch, limits: params.limits }));
+
   // ---- reducers over the store ----
   function onRun(t, key, event) {
     const row = store.getRun(key);
@@ -255,7 +264,10 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
       const reconcile = b.runs.map((r) => ({ jobId: r.jobId, attempt: r.attempt, epoch: r.epoch, action: mine(r) ? reconcileAction(store.getRun(runKey(r)).run, r) : "cancel" }));
       l.welcomed = true;
       t.out.unshift({ workerId, d: draft("welcome", { ack: l.tracker.ack(), serverTime: now(), desired, accept, timers: { heartbeatMs: TIMERS.heartbeatMs, deadAfterMs: TIMERS.deadAfterMs, idleAfterMs: TIMERS.idleAfterMs }, reconcile }) });
-      for (const row of store.runsOf(workerId)) onRun(t, row.key, { kind: "cmd", name: "resync" });
+      for (const row of store.runsOf(workerId)) {
+        onRun(t, row.key, { kind: "cmd", name: "resync" });
+        if (row.limitsChanged && row.run.status !== "terminal") sendLimits(t, row);
+      }
       for (const c of store.convsOf(workerId)) {
         onConv(t, c.id, { kind: "cmd", name: "resync" });
         if (lost) send(t, workerId, draft("conv.resync", { convId: c.id }));
@@ -512,10 +524,21 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     offer: offerRun,
     /** stop | pause */
     command: (key, name) => unit((t) => onRun(t, key, { kind: "cmd", name })),
+    /** Would `limits` reach the run: it is not over, and a worker that is at it is connected. */
+    takesLimits,
+    /**
+     * Kept with the run: a later offer carries them, and a worker that dials again is told. → false, with nothing changed, when
+     * the run is over or the worker at it can't be told now.
+     */
     limits(key, limits) {
-      const r = store.getRun(key);
-      if (!r || !LIVE.includes(r.run.status)) return false;
-      return sendNow(r.run.workerId, draft("job.limits", { jobId: r.run.jobId, attempt: r.run.attempt, epoch: r.run.epoch, limits }));
+      if (!takesLimits(key)) return false;
+      unit((t) => {
+        const r = store.getRun(key);
+        const row = { ...r, params: { ...r.params, limits: { ...r.params.limits, ...limits } }, limitsChanged: true };
+        store.putRun(row);
+        if (row.run.workerId) sendLimits(t, row);
+      });
+      return true;
     },
     openConv({ workerId, ...open }) {
       must(draft("conv.open", open));

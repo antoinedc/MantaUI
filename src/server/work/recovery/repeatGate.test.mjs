@@ -411,3 +411,25 @@ test("secret files under their usual names are not readable", async () => {
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+// the 8 routine runs of 23 Dec: the queued launch was refused ("Session folder … no longer exists"), so the record names a session
+// that was never made and has no `submittedAt` at all
+const NEVER_CREATED = { launchState: "never_started", endReason: "never-started", submittedAt: undefined, error: 'opencode createSession 400: "Session folder /gone no longer exists"' };
+
+test("a run whose session was never created may be repeated without reading anything", async () => {
+  for (let i = 0; i < 8; i++) {
+    const w = world(() => { throw new Error("no such session"); }, { job: NEVER_CREATED });
+    assert.equal(await w.gate.mayRepeat({ jobId: "job_1", how: "retry" }), "yes");
+    assert.equal(w.asked.length, 0);
+  }
+});
+
+test("a missing answer is not proof that nothing started", async () => {
+  const w = world(() => { throw new Error("no such session"); }, { job: { ...NEVER_CREATED, launchState: "uncertain" } });
+  assert.equal(await w.gate.mayRepeat({ jobId: "job_1", how: "retry" }), "checking");
+});
+
+test("a later round that never started is judged on the session's earlier calls", async () => {
+  const w = world([step(call("shell", { command: "send-all" }, { output: "sent 7 of 7 emails" }))], { job: { ...NEVER_CREATED, continues: "job_0" }, replies: [answer("all", "sent 7 of 7 emails")] });
+  assert.equal(await w.verdict("retry"), "done");
+});

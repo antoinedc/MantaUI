@@ -15,6 +15,7 @@ import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import { useStore } from "./store";
 import { refreshModelCatalog } from "./modelCatalog";
 import type { Attachment } from "./chatShared";
+import { resetPackageAgentsForTest } from "./packageAgents";
 import { sessionAutoKey, readSessionAuto } from "./modelPrefs";
 import {
   installMockApi,
@@ -1738,6 +1739,22 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
     h = null;
   });
 
+  it("sends a file the model can't read, with no words, instead of refusing it", async () => {
+    const attachments: Attachment[] = [
+      { id: "a1", filename: "clip.mp4", mime: "video/mp4", remotePath: "/remote/clip.mp4", status: "ready", source: "drop" },
+    ];
+    h = mount(
+      <ChatPanel {...PROPS} autoSubmit={{ text: "", model: { providerID: "anthropic", modelID: "claude-x" }, attachments }} />,
+    );
+    await h.flush();
+
+    const calls = api.calls["opencodePrompt"] ?? [];
+    expect(calls.length).toBe(1);
+    expect(calls[0]?.[1]).toBe("");
+    expect(calls[0]?.[3]).toEqual([{ remotePath: "/remote/clip.mp4", mime: "video/mp4", filename: "clip.mp4" }]);
+    expect(h.text()).not.toContain("doesn't accept");
+  });
+
   it("seeds the composer strip and carries attachments through the first prompt", async () => {
     const attachments: Attachment[] = [
       {
@@ -1747,7 +1764,6 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
         remotePath: "/remote/notes.md",
         status: "ready",
         source: "drop",
-        asPathRef: true,
       },
       {
         id: "a2",
@@ -1756,7 +1772,6 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
         remotePath: "/remote/img.png",
         status: "ready",
         source: "drop",
-        asPathRef: false,
       },
     ];
     h = mount(
@@ -1771,18 +1786,16 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
     );
     // submit() clears the composer strip after a successful send, so the
     // seeding is asserted through its effects: only a panel whose strip was
-    // seeded (attachments in composer state) can fold the path-ref chip into
-    // the text or send the media chip as a FilePart.
+    // seeded (attachments in composer state) can send the chips as files.
     await h.flush();
 
     const calls = api.calls["opencodePrompt"] ?? [];
     expect(calls.length).toBe(1);
-    const sentText = calls[0]?.[1] as string;
-    // Path-ref chip folded into the text as @<path> for the AI's Read tool.
-    expect(sentText).toContain("@/remote/notes.md");
-    // Media chip is NOT folded into the text.
-    expect(sentText).not.toContain("@/remote/img.png");
-    // Media chip travels as a FilePart attachment.
+    // Every chip travels as a file; the box decides what goes inside the message.
+    expect(calls[0]?.[1]).toBe("review these");
+    expect(calls[0]?.[3]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ remotePath: "/remote/notes.md", mime: "text/markdown" })]),
+    );
     expect(calls[0]?.[3]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1873,5 +1886,129 @@ describe("ChatPanel plan question (box-decided)", () => {
     await open(question());
     expect(h!.text()).toContain("Plan at x ready. Switch?");
     expect(h!.text()).not.toContain("Build here");
+  });
+});
+
+// Files of every kind, staged by dropping them on the panel (jsdom has no OS path, so each goes through uploadBuffer).
+describe("ChatPanel attached files", () => {
+  let h: Harness | null = null;
+  let api: MockApi;
+  let bus: MockEventBus;
+
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    localStorage.clear();
+    resetPackageAgentsForTest();
+  });
+
+  async function open(overrides: Record<string, unknown> = {}): Promise<Harness> {
+    ({ api, bus } = installMockApi({
+      uploadBuffer: (a: { filename: string }) => Promise.resolve(`/remote/${a.filename}`),
+      ...overrides,
+    }));
+    resetPackageAgentsForTest();
+    resetStore();
+    h = mount(<ChatPanel {...PROPS} />);
+    await h.flush();
+    return h;
+  }
+
+  async function drop(panel: Harness, ...names: string[]) {
+    const mimes: Record<string, string> = { mp4: "video/mp4", png: "image/png", zip: "application/zip" };
+    const files = names.map((n) => new File(["x"], n, { type: mimes[n.split(".")[1]] }));
+    await act(async () => {
+      const ev = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files } });
+      panel.container.querySelector(".manta-chat-panel")!.dispatchEvent(ev);
+    });
+    await panel.flush();
+  }
+
+  async function type(panel: Harness, value: string) {
+    const el = panel.container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  async function pressEnter(panel: Harness) {
+    await act(async () => {
+      panel.container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await panel.flush();
+  }
+
+  const chip = (panel: Harness, name: string) => panel.container.querySelector(`[title="/remote/${name}"]`);
+  const sendButton = (panel: Harness) => panel.container.querySelector('button[aria-label="Send message"]');
+
+  const AGENTS = [{ slug: "dev", name: "Dev", description: "", color: null, role: "specialist", seats: [], isolation: "none", model: null, builtIn: false }];
+  const PATHS = ["/remote/clip.mp4", "/remote/shot.png", "/remote/d.zip"];
+
+  it("an @agent task gets every attached file's path, and the sent files leave the composer", async () => {
+    const panel = await open({ agentsList: () => Promise.resolve(AGENTS), agentsDispatch: () => Promise.resolve({ jobId: "job_1" }) });
+    await drop(panel, "clip.mp4", "shot.png", "d.zip");
+    await type(panel, "@dev look at these");
+    await pressEnter(panel);
+
+    expect(api.calls.agentsDispatch?.[0]?.[0]).toMatchObject({
+      text: `@dev look at these ${PATHS.map((p) => `@${p}`).join(" ")}`,
+      files: PATHS,
+    });
+    for (const name of ["clip.mp4", "shot.png", "d.zip"]) expect(chip(panel, name)).toBeNull();
+    expect(api.calls.opencodePrompt ?? []).toHaveLength(0);
+  });
+
+  it("a task that doesn't start keeps the text and the files", async () => {
+    const panel = await open({ agentsList: () => Promise.resolve(AGENTS), agentsDispatch: () => Promise.reject(new Error("too many tasks")) });
+    await drop(panel, "d.zip");
+    await type(panel, "@dev look");
+    await pressEnter(panel);
+
+    expect(panel.text()).toContain("Couldn't start the task: too many tasks");
+    expect(panel.container.querySelector("textarea")!.value).toBe("@dev look");
+    expect(chip(panel, "d.zip")).not.toBeNull();
+  });
+
+  it("files with no words have a Send button, and it sends them", async () => {
+    const panel = await open({ opencodePrompt: () => Promise.resolve({ ok: true }) });
+    expect(sendButton(panel)).toBeNull();
+    await drop(panel, "d.zip");
+    await act(async () => {
+      sendButton(panel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await panel.flush();
+
+    expect(api.calls.opencodePrompt?.[0]?.[3]).toEqual([{ remotePath: "/remote/d.zip", mime: "application/zip", filename: "d.zip" }]);
+  });
+
+  it("attaching a file the model can't see doesn't make Auto pick again; a picture it can't see does", async () => {
+    localStorage.setItem(sessionAutoKey("ses_test"), "1");
+    const model = { providerID: "p", modelID: "words-only" };
+    const panel = await open({
+      opencodeModels: () =>
+        Promise.resolve([
+          { id: "words-only", providerID: "p", name: "Words", limit: { context: 200_000, output: 100 }, capabilities: { input: ["text"], output: ["text"] } },
+        ]),
+      opencodePrompt: () => Promise.resolve({ ok: true }),
+      routingChoose: () => Promise.resolve({ model, alternatives: [], reason: "first" }),
+    });
+    await act(async () => {
+      await refreshModelCatalog();
+    });
+    const send = async (text: string) => {
+      await type(panel, text);
+      await pressEnter(panel);
+      await emitAndFlush(bus, panel, { type: "session.idle", properties: { sessionID: "ses_test" } });
+    };
+    await send("hello");
+    expect(api.calls.routingChoose).toHaveLength(1);
+    await drop(panel, "d.zip", "clip.mp4");
+    await send("look");
+    expect(api.calls.routingChoose).toHaveLength(1);
+    await drop(panel, "shot.png");
+    await send("and this");
+    expect(api.calls.routingChoose).toHaveLength(2);
   });
 });

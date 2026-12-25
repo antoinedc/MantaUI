@@ -1208,6 +1208,20 @@ test("a queued task pinned to a code version keeps the pin when its machine refu
 
 const composed = { taskBrief: "Fix the parser", prompt: "Fix the parser\n\n---\nYour brief for this project:\nThe key is in ~/.keys/x" };
 
+test("a task with attached files keeps that on its record, from launch and from the queue", async () => {
+  assert.equal((await start(world(), { boxFiles: true })).boxFiles, true);
+
+  const remote = placedRemote({ max: 0 });
+  const asked = [];
+  remote.room = async (j) => (asked.push(j.boxFiles), "no");
+  const w = world({ remote });
+  const res = await startJobEngine(input({ boxFiles: true }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  await w.engine.startQueued();
+  assert.equal(w.job(res.job.id).boxFiles, true);
+  assert.ok(asked.every((v) => v === true), JSON.stringify(asked));
+});
+
 test("a handed-off task's record keeps the brief apart from what was put around it, from launch and from the queue", async () => {
   const direct = world();
   const job = await start(direct, composed);
@@ -2024,4 +2038,15 @@ test("a worktree something is still using is not removed: the follow-up stays on
   const removed = w.calls.rmWorktree.length;
   const round = await follow(w, job.id);
   assert.deepEqual([round.place, round.worktree, w.calls.rmWorktree.length - removed, w.remote.named("nextRound").length], [undefined, job.worktree, 0, 0]);
+});
+
+test("more time for a task on a machine is asked of the machines before it is recorded", async () => {
+  const w = world();
+  const job = await start(w);
+  const asked = [];
+  w.deps.remote.limits = async (to, limits) => void asked.push([to.place.key, limits.ceilingMs, w.job(job.id).ceilingMs]);
+  const res = await w.engine.extendJob(job.id, { minutes: 30, reason: "almost there", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(asked, [[job.place.key, job.ceilingMs + 30 * 60_000, job.ceilingMs]]);
+  assert.equal(w.job(job.id).ceilingMs, job.ceilingMs + 30 * 60_000);
 });

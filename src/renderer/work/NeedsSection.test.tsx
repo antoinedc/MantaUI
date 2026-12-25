@@ -259,14 +259,53 @@ describe("NeedsSection", () => {
       expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_3q", answers: [["Postgres (Recommended)"], ["US"], ["Me"]] });
       expect(q('[role="status"]')!.textContent).toContain("Answer sent · “Postgres; US; Me”.");
     });
+    const typeOwn = (i: number, value: string) =>
+      act(async () => {
+        const el = qa('input[type="text"]')[i] as HTMLInputElement;
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    it("typing your own answer to a single choice clears its chosen option, so only what was typed is sent", async () => {
+      await open(read(needsData({ questions: [three()] })));
+      await press(button(/Show all 3 questions/));
+      await typeOwn(0, "MySQL"); // over the preselected recommended one
+      await pick("US");
+      await typeOwn(1, "Asia"); // over one the person picked
+      await pick("Me");
+      await typeOwn(2, "  "); // nothing typed yet: the pick stays
+      await submit();
+      await settle();
+      expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_3q", answers: [["MySQL"], ["Asia"], ["Me"]] });
+    });
+    it("picking an option after typing sends only the option", async () => {
+      await open(read(needsData({ questions: [three()] })));
+      await press(button(/Show all 3 questions/));
+      await typeOwn(0, "MySQL");
+      await pick("SQLite");
+      await pick("US");
+      await pick("Me");
+      await submit();
+      await settle();
+      expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_3q", answers: [["SQLite"], ["US"], ["Me"]] });
+    });
+    it("unfolding moves focus to the second question, off the button that becomes Submit", async () => {
+      await open(read(needsData({ questions: [three()] })));
+      const show = button(/Show all 3 questions/);
+      show.focus();
+      await press(show);
+      const active = document.activeElement as HTMLElement;
+      expect(active.getAttribute("role")).toBe("group");
+      expect(document.getElementById(active.getAttribute("aria-labelledby")!)!.textContent).toBe("Which region?");
+    });
     it("a multiple choice sends each option picked", async () => {
       await open(read(needsData({ questions: [multi()] })));
       expect(q(".wm-ask-q")!.textContent).toBe("Which checks?");
       await pick("Lint");
       await pick("Tests");
+      await typeOwn(0, "and a smoke run"); // several may be chosen: typing adds to them
       await submit();
       await settle();
-      expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_m", answers: [["Lint", "Tests"]] });
+      expect(api.calls.agentsQuestionAnswer.at(-1)![0]).toEqual({ id: "sq_m", answers: [["Lint", "Tests", "and a smoke run"]] });
     });
     it.each([["3 questions", three, "sq_3q"], ["multiple choice", multi, "sq_m"]] as const)("%s: Dismiss calls the question's dismissal", async (_name, make, id) => {
       await open(read(needsData({ questions: [make()] })));

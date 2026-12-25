@@ -11,6 +11,8 @@ const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
 const ASK_MS = 2000;
+/** New limits may also go to the machine's provider. */
+const LIMITS_MS = 30_000;
 const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
 
 /** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
@@ -55,8 +57,9 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  */
 export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
-  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it. */
-  const boxOnly = (job) => boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath });
+  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
+   *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
+  const boxOnly = (job) => (job.boxFiles ? "attached files" : boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath }));
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
 
   /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
@@ -307,9 +310,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
       const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true, boxOnly: boxOnly(job) });
       if (listed.on !== "machine") return "no";
       // a launch waits for this answer
-      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
+      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity(slug)]);
       const [{ ready }, capacity] = await within(asked, launchMs);
-      if (!underLimits(capacity, s)) return "full";
+      // "full" holds the whole line: not when only this project's machine is too large for what is left of the day
+      if (!underLimits(capacity, s)) return underLimits(await within(link.capacity(), launchMs), s) ? "no" : "full";
       return ready ? "yes" : "no";
     },
 
@@ -320,7 +324,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
           listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
-          link.capacity(),
+          link.capacity(slug),
           commitHere(directory, baseCommit),
         ]);
         const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
@@ -343,6 +347,11 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     },
 
     stop: async (job) => void (await link.stop(job.place.key)),
+    /** Throws unless the run has the new limits, its machine's own time cap included. */
+    async limits(job, limits) {
+      const res = await within(link.limits(job.place.key, limits), LIMITS_MS);
+      if (!res.ok) throw new Error(res.error);
+    },
     pause: async (job) => void (await link.pause(job.place.key)),
     remove: async (job) => void (await link.remove(job.place.key)),
 
