@@ -188,7 +188,74 @@ test("the rows past the edge of a scrolling box with a height or max-height of i
   assert.equal(await measured(box('data-px-height="120"')), 136);
   assert.equal(await measured(box('data-px-max-height="120"')), 136);
   assert.equal(await measured(box("")), 1214, "no height of its own");
-  assert.equal(await measured(box('data-px-height="240"')), 1214, "a height:100vh app shell grows to show everything, as before");
   assert.equal(await measured(box('data-px-height="120"'), { typedOm: false }), 1214, "no computedStyleMap: the rule is skipped");
   assert.equal(await measured('<details data-bottom="40"><p data-bottom="900">a</p></details>', { typedOm: false }), 40);
+});
+
+// a browser computes `60vh` to px, so only the declaration says whether a scrolling box follows the frame (the card would collapse if such a box's rows were left out)
+const list = (computed, attrs = "") => `<div data-bottom="40">head</div><div class="l" style="overflow-y:auto" data-bottom="184" data-scroll="1200" data-client="144" data-px-${computed}="144" ${attrs}><p data-bottom="1238">rows</p></div>`;
+const rule = (selectorText, declared) => ({ selectorText, style: style(declared) });
+
+test("a scrolling box sized by the viewport is measured, before and after the frame is resized", async () => {
+  const sized = {
+    "max-height": [rule(".l", { "max-height": "60vh" })],
+    height: [rule("div.l", { height: "calc(100vh - 60px)" })],
+    "in a media rule": [{ cssRules: [rule(".l", { height: "50dvh" })] }],
+    "a variable with a viewport fallback": [rule(".l", { "max-height": "var(--unset, 60vh)" })],
+    "block-size": [rule(".l", { "max-block-size": "70vmin" })],
+    "a nested rule": [{ ...rule("main", {}), cssRules: [rule("main:scope .l", { height: "60vh" })] }],
+    "declarations nested after a rule": [{ ...rule(".l", {}), cssRules: [{ style: style({ height: "60vh" }) }] }],
+  };
+  for (const [name, rules] of Object.entries(sized)) {
+    const f = await boot(list(name === "max-height" ? "max-height" : "height"), { rules });
+    assert.deepEqual(f.told, [1238], name);
+    f.resize(1238);
+    f.doc.body.appendChild(f.doc.createElement("i"));
+    await f.settle();
+    assert.deepEqual(f.told, [1238], `${name}, after a resize and a page change`);
+  }
+});
+
+test("a scrolling box sized by the viewport in its own style is measured", async () => {
+  const f = await boot(list("height"));
+  Object.defineProperty(f.doc.querySelector(".l"), "style", { value: style({ height: "60vh" }) });
+  f.doc.body.appendChild(f.doc.createElement("i"));
+  await f.settle();
+  assert.deepEqual(f.told, [184, 1238]);
+});
+
+test("a rule for another element, or a min-height in viewport units, does not make a box viewport-sized", async () => {
+  const rules = [rule(".other", { height: "60vh" }), rule(".l", { height: "144px", "min-height": "10vh" })];
+  assert.equal(await measured(list("height"), { rules }), 184);
+});
+
+test("a stylesheet that can't be read may size the box by the viewport: its rows are measured", async () => {
+  const unreadable = { get cssRules() { throw new Error("SecurityError"); } };
+  assert.equal(await measured(list("height"), { rules: [unreadable] }), 1238);
+});
+
+test("a 300 px log stays one height in a frame that is itself 300 px", async () => {
+  const f = await boot('<div class="l" style="overflow-y:auto" data-bottom="300" data-scroll="1200" data-client="300" data-px-height="300"><p data-bottom="1200">rows</p></div>', { rules: [rule(".l", { height: "300px" })] });
+  f.resize(300);
+  for (let i = 0; i < 3; i++) {
+    f.doc.body.firstChild.appendChild(f.doc.createElement("i"));
+    await f.settle();
+  }
+  assert.deepEqual(f.told, [300]);
+});
+
+test("a variable makes a box viewport-sized only when what it holds does", async () => {
+  const rules = [rule(".l", { height: "var(--list)" })];
+  const sized = (held) => list("height").replace("overflow-y:auto", `overflow-y:auto; --list: ${held}`);
+  assert.equal(await measured(sized("60vh"), { rules }), 1238);
+  assert.equal(await measured(sized("calc(100vh - 60px)"), { rules }), 1238);
+  assert.equal(await measured(sized("144px"), { rules }), 184, "a log sized by a variable in px");
+});
+
+// `calc(100vh - 300px)` in a 240 px card: the list is 0 px tall, and leaving it out would keep the card too short to ever open it
+test("a viewport-sized box that the frame leaves 0 px tall is not taken for a collapsed panel", async () => {
+  const body = '<div data-bottom="40">head</div><div style="overflow-y:auto" data-bottom="40" data-scroll="1200" data-client="0"><p data-bottom="1238">rows</p></div>';
+  const f = await boot(body);
+  assert.deepEqual(f.told, [40], "with no viewport-sized declaration it is a collapsed panel");
+  assert.equal(await measured(body.replace("<div style=", '<div class="l" style='), { rules: [rule(".l", { height: "calc(100vh - 300px)" })] }), 1238);
 });

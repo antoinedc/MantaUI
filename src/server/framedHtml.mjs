@@ -43,7 +43,10 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     only, so a centred `body { min-height: 100vh }` keeps following the frame. `height` in viewport units stays the page's (an app shell grows to show everything). Styles added later are held on the next page
 //     change. A card that comes back starts at its remembered height, so the app names its frame `manta-start:<px>` and the hold applies from the start.
 //   - What the page does not show is not measured (a Range counts it): the content of a closed `details`, of a clipped box of height 0 (a collapsed panel), and what is past the edge of an `auto`/`scroll` box with
-//     a px `height` or `max-height` of its own that is not the frame's height (a scrolling log). Without `computedStyleMap` that last rule is skipped.
+//     a px `height` or `max-height` of its own (a scrolling log). Without `computedStyleMap` that last rule is skipped.
+//     A box sized by the viewport is neither: leaving its rows out would shrink the card, the card the box, and so on down to nothing, and one the frame leaves 0 px tall (`calc(100vh - 300px)`) could never
+//     open. `computedStyleMap` gives `60vh` in px, so the DECLARATIONS say it: any rule that matches the box, or its own style, with a height or max-height in viewport units, written or held by a `var()`
+//     it uses, keeps the box measured. The cascade is not worked out, and a sheet that can't be read or a nested selector counts as matching: measuring too much only shows more.
 //     Siblings are measured in runs with one Range (one Range per child is far too slow on a big page).
 //   - The rewrite takes the page's changes not yet delivered first, so what it drops afterwards is only what it did itself. A sheet that can't be read throws and is left as it is.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
@@ -77,11 +80,29 @@ const HEIGHT_SOURCE = `
     if (e.localName === "details") return !e.open;
     if (e.scrollHeight <= e.clientHeight) return false;
     var y = getComputedStyle(e).overflowY;
-    return y !== "visible" && (e.clientHeight === 0 || (/auto|scroll/.test(y) && (ownPx(e, "height") || ownPx(e, "max-height"))));
+    return y !== "visible" && (e.clientHeight === 0 || (/auto|scroll/.test(y) && (ownPx(e, "height") || ownPx(e, "max-height")))) && !viewportSized(e);
   }
   function ownPx(e, p) {
     var v = e.computedStyleMap ? e.computedStyleMap().get(p) : null;
-    return !!v && v.unit === "px" && Math.abs(v.value - window.innerHeight) >= 1;
+    return !!v && v.unit === "px";
+  }
+  function viewportSized(e) {
+    return byViewport(e.style, e) || [].some.call(document.styleSheets, function (sheet) {
+      try { return ruledByViewport(sheet.cssRules, e); } catch (x) { return true; }
+    });
+  }
+  function ruledByViewport(rules, e) {
+    return [].some.call(rules, function (r) {
+      var s = r.selectorText;
+      return (!!r.style && byViewport(r.style, e) && (!s || /&|:scope/.test(s) || e.matches(s))) || (!!r.cssRules && ruledByViewport(r.cssRules, e));
+    });
+  }
+  function byViewport(style, e) {
+    return ["height", "max-height", "block-size", "max-block-size"].some(function (p) {
+      var v = style.getPropertyValue(p);
+      var held = (v.match(/--[^,\\s)]+/g) || []).map(function (name) { return getComputedStyle(e).getPropertyValue(name); });
+      return /\\d[dsl]?v(h|b|min|max)\\b/.test([v].concat(held).join(" "));
+    });
   }
   function lowest(n, hides, around, r) {
     if (hides.indexOf(n) >= 0) return n.getBoundingClientRect().bottom;
