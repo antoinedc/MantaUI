@@ -3928,6 +3928,7 @@ rpcHandlers = buildHandlers({
   pageShare: createPageShare({ book: artifactWork.book, store: artifactWork.pageStore, baseUrl: () => publicBaseUrl(), publish: BUS_PUBLISH_DEPS.publish }),
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
+  failureContext: FAILURE_RECOVERY ? { context: async (waitId) => (await recoveryLater).context(waitId) } : null,
   workFeed,
   workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle(), handed: handedActions },
   workStatus,
