@@ -94,3 +94,5 @@ Spec `docs/superpowers/specs/2026-12-25-handoff-one-conversation.md`. A handoff 
 - The handoff message is a `HandoffRow` (native `<details>`). A part whose message isn't marked (`view.handoff`) gets a plain "Handoff" line and its text stays visible: never guess from headings.
 - "Load earlier" holds the reader's place itself (`holdPlace.ts`): Virtuoso estimates added rows from the first row, which here is often the thin handoff line.
 - Delete removes one session, as before the handoff work; deleting a whole conversation is not built (the box's `wholeThread` is not asked for).
+- With the thread read the old "Previous sessions" walk is not run (a lookup per part on the box); it lists branch origins only. A box without it walks as before, and a continued agent chat keeps its "Earlier part" fold there (`EarlierPartFold`), the only way back in an agent's menu.
+- A voice take's words that come back after the composer changed are sent alone; the composer is left as it is (`useVoice` `sendAloneRef`). Reads still in flight for the session before a switch are dropped.
