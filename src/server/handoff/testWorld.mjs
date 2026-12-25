@@ -40,6 +40,7 @@ export function createWorld({ mode = "auto" } = {}) {
     jobs: [], // the delegate job records the engine's loadJobs dep returns
     failReads: new Set(), // sessions whose inbox / message / timeline reads fail (the destination can't be asked)
     unreadable: new Set(), // sessions whose read answers "unknown" (opencode unreachable for them)
+    failMessageReads: new Set(), // sessions whose message read alone answers "unknown" (the inbox still answers)
     beforeRead: null, // async (sid) => void, run at the start of every readSession
     statuses: new Map(), // session -> job status, for the engines that are given jobStatusOf by the world
     repointed: [],
@@ -137,7 +138,7 @@ export function createWorld({ mode = "auto" } = {}) {
       return w.inbox.get(id) ?? [];
     },
     readMessage: async (sid, mid) => {
-      if (w.failReads.has(sid)) return { state: "unknown" };
+      if (w.failReads.has(sid) || w.failMessageReads.has(sid)) return { state: "unknown" };
       return { state: msgs(sid).has(mid) ? "found" : "missing" };
     },
     cancelInboxItem: async (sid, inboxId) => {
