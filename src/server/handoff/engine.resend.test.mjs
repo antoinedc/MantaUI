@@ -1,0 +1,80 @@
+// A sender that lost the reply sends the same message again, to the part it first sent it to. After a handoff that
+// part forwards to its successor, so the box must first look where the message already is.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readyRecord, standardWorld } from "./testWorld.mjs";
+
+const PROMPT = { sessionId: "ses_p", text: "deploy it", messageID: "msg_phone1", origin: "user" };
+
+const RESEND = { ...PROMPT, resend: true };
+
+async function replaced(w) {
+  const r = await readyRecord(w);
+  return (await w.engine.start(r.id, { how: "clear", disposition: "send" })).successorId;
+}
+const copies = (w) => w.posts.filter((p) => p.id === "msg_phone1").map((p) => p.target);
+
+test("resend after a handoff: a message the first part already holds is not sent again to the successor", async () => {
+  const w = standardWorld();
+  await w.engine.admitPrompt(PROMPT); // accepted; the reply is lost
+  await replaced(w);
+  assert.deepEqual(await w.engine.admitPrompt(RESEND), { deliveredTo: "ses_p" });
+  assert.deepEqual(copies(w), ["ses_p"]);
+});
+
+test("resend after a handoff: a message still waiting in the first part's inbox is not sent again", async () => {
+  const w = standardWorld();
+  await replaced(w);
+  w.inbox.set("ses_p", [{ id: "msg_phone1" }]);
+  assert.deepEqual(await w.engine.admitPrompt(RESEND), { deliveredTo: "ses_p" });
+  assert.deepEqual(copies(w), []);
+});
+
+test("resend after a handoff: a message that never arrived goes to the successor", async () => {
+  const w = standardWorld();
+  const succ = await replaced(w);
+  assert.deepEqual(await w.engine.admitPrompt(RESEND), { deliveredTo: succ });
+  assert.deepEqual(copies(w), [succ]);
+});
+
+test("resend after a handoff: when the first part can't be asked, nothing is sent and the sender is told", async () => {
+  const w = standardWorld();
+  await replaced(w);
+  w.failReads.add("ses_p");
+  await assert.rejects(w.engine.admitPrompt(RESEND));
+  assert.deepEqual(copies(w), []);
+});
+
+test("resend after a handoff: a first part that no longer exists has no inbox, and the message goes on", async () => {
+  const w = standardWorld();
+  const succ = await replaced(w);
+  w.beforeInbox = async (id) => {
+    if (id === "ses_p") throw Object.assign(new Error("not found"), { status: 404 });
+  };
+  assert.deepEqual(await w.engine.admitPrompt(RESEND), { deliveredTo: succ });
+});
+
+test("resend while the handoff is being committed: a message already in the first part is not held for the successor", async () => {
+  const w = standardWorld();
+  await w.engine.admitPrompt(PROMPT);
+  const r = await readyRecord(w);
+  let release, reached;
+  const parked = new Promise((res) => (release = res));
+  const atCreate = new Promise((res) => (reached = res));
+  const engine = w.build({
+    hooks: {
+      step: async (n) => {
+        if (n === "create") {
+          reached();
+          await parked;
+        }
+      },
+    },
+  });
+  const start = engine.start(r.id, { how: "clear", disposition: "send" });
+  await atCreate;
+  assert.deepEqual(await engine.admitPrompt(RESEND), { deliveredTo: "ses_p" });
+  release();
+  await start;
+  assert.deepEqual(copies(w), ["ses_p"]);
+});

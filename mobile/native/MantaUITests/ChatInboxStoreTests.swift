@@ -538,6 +538,45 @@ final class ChatInboxStoreTests: XCTestCase {
         XCTAssertEqual(InboxRPCStub.calls.filter { $0.channel == "opencode:inbox-cancel" }.count, 1)
     }
 
+    // MARK: - An ordinary (idle) send that may have been accepted
+
+    func testAnIdleSendWhoseReplyWasLostKeepsItsIDAndTheRetryIsMarkedAResend() async {
+        nonisolated(unsafe) var prompts = 0
+        InboxRPCStub.handler = { channel, _ in
+            guard channel == "opencode:prompt" else { return .result("null") }
+            prompts += 1
+            return prompts == 1 ? .failure(.networkConnectionLost) : .result("{}")
+        }
+        let h = makeHarness()
+        await h.store.send(text: "deploy it", attachments: [], model: nil)
+
+        let row = h.store.pendingPrompts.first
+        XCTAssertEqual(row?.state, .uncertain, "no reply is not a refusal")
+        XCTAssertEqual(PendingPromptStore.load().first?.messageID, row?.messageID, "the id is saved with the row")
+        XCTAssertTrue((row?.messageID ?? "").hasPrefix("msg_"))
+        XCTAssertNil(promptCalls().first?["resend"], "a first send is not a resend")
+
+        h.store.retry(promptID: row?.id ?? "")
+        await waitUntil { h.store.pendingPrompts.isEmpty }
+
+        let calls = promptCalls()
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[1]["messageID"] as? String, calls[0]["messageID"] as? String)
+        XCTAssertEqual(calls[1]["resend"] as? Bool, true, "so the box looks where it was first sent")
+    }
+
+    func testAnIdleSendTheBoxRefusesIsFailedWithTheReason() async {
+        InboxRPCStub.handler = { channel, _ in
+            channel == "opencode:prompt" ? .rpcError("opencode sendPrompt 400: nope") : .result("null")
+        }
+        let h = makeHarness()
+        await h.store.send(text: "refused", attachments: [], model: nil)
+
+        XCTAssertEqual(h.store.pendingPrompts.first?.state, .failed)
+        XCTAssertTrue(h.store.pendingPrompts.first?.failureReason?.contains("nope") ?? false)
+        XCTAssertFalse(h.store.running)
+    }
+
     // MARK: - Event store seam
 
     func testInboxFrameIsDeliveredOutOfBandNotAsSessionState() async {

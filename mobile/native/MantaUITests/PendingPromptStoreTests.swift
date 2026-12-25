@@ -86,6 +86,19 @@ final class PendingPromptStoreTests: XCTestCase {
         XCTAssertEqual(migrated.map(pendingState), [.failed])
     }
 
+    func testFailStaleKeepsAPostedRowUnknown() {
+        var sending = prompt("s", state: .sending)
+        sending.messageID = "msg_s"
+        var retried = prompt("r", state: .waiting)
+        retried.messageID = "msg_r"
+        retried.resend = true
+        var unsent = prompt("w", state: .waiting)
+        unsent.messageID = "msg_w"
+        PendingPromptStore.save([sending, retried, unsent], to: defaults)
+        XCTAssertEqual(PendingPromptStore.failStaleOnLaunch(defaults).map(pendingState),
+                       [.uncertain, .uncertain, .failed])
+    }
+
     func testFailStaleLeavesFailedAlone() {
         PendingPromptStore.save([prompt("f", state: .failed)], to: defaults)
         let migrated = PendingPromptStore.failStaleOnLaunch(defaults)

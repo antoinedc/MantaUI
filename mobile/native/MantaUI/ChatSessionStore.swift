@@ -1612,7 +1612,8 @@ final class ChatSessionStore: ObservableObject {
             model: model,
             mentions: mentions,
             agent: agent,
-            state: .waiting
+            state: .waiting,
+            messageID: PendingPrompt.mintMessageID()
         )
         pendingPrompts = PendingPromptStore.upsert(prompt, into: pendingPrompts)
         persistPending()
@@ -1740,7 +1741,8 @@ final class ChatSessionStore: ObservableObject {
                     attachments: prompt.attachments.isEmpty ? nil : prompt.attachments,
                     mentions: prompt.mentions,
                     messageID: prompt.messageID,
-                    delivery: prompt.delivery
+                    delivery: prompt.delivery,
+                    resend: prompt.resend
                 ))
             }
             // In the box's inbox now: the pending card (from the `inbox` frame)
@@ -1915,7 +1917,8 @@ final class ChatSessionStore: ObservableObject {
                     attachments: prompt.attachments.isEmpty ? nil : prompt.attachments,
                     mentions: prompt.mentions,
                     agent: prompt.agent,
-                    messageID: prompt.messageID
+                    messageID: prompt.messageID,
+                    resend: prompt.resend
                 ))
             }
             // Success: nothing is outstanding any more. Drop the pending row;
@@ -1925,24 +1928,39 @@ final class ChatSessionStore: ObservableObject {
             // notes so its player bubble attaches under it (BET-1029).
             Task { await refreshVoiceNotes() }
         } catch {
+            // Its id turned up while the POST was in flight: it arrived, and
+            // the row has already settled.
+            guard pendingPrompts.contains(where: { $0.id == prompt.id }) else { return }
             // Surface the failure instead of swallowing it: stop the running
             // state and clear the optimistic tail so the spinner doesn't stay
-            // on forever. The failed row in the transcript is the error
-            // surface — no separate `actionHint` for this flow.
+            // on forever. The row in the transcript is the error surface — no
+            // separate `actionHint` for this flow.
             // The turn state below belongs to the session it was sent to.
-            guard sid == sessionId else { mark(prompt, .failed); return }
-            optimisticRunning = false
-            let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
-                running: running,
-                turnComplete: turnComplete,
-                streamingTailID: streamingTailID,
-                locallyAnsweredQuestionIDs: locallyAnsweredQuestionIDs,
-                questions: questions
-            ))
-            running = rolledBack.running
-            turnComplete = rolledBack.turnComplete
-            streamingTailID = rolledBack.streamingTailID
-            mark(prompt, .failed)
+            if sid == sessionId {
+                optimisticRunning = false
+                let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
+                    running: running,
+                    turnComplete: turnComplete,
+                    streamingTailID: streamingTailID,
+                    locallyAnsweredQuestionIDs: locallyAnsweredQuestionIDs,
+                    questions: questions
+                ))
+                running = rolledBack.running
+                turnComplete = rolledBack.turnComplete
+                streamingTailID = rolledBack.streamingTailID
+            }
+            switch BusySendClassifier.classify(error) {
+            case .delivered:
+                remove(prompt.id)
+            case .refused(let reason):
+                update(prompt.id) { $0.state = .failed; $0.failureReason = reason }
+            case .uncertain:
+                update(prompt.id) { $0.state = .uncertain; $0.failureReason = nil }
+                // It may have landed: ask the box, so the row clears itself if so.
+                refreshInbox()
+                scheduleRefetch()
+            }
+            rebuildBlocks()
         }
     }
 
@@ -1959,8 +1977,9 @@ final class ChatSessionStore: ObservableObject {
 
     /// User-initiated retry of a failed (or "may have been sent") prompt. The
     /// ONLY path out of `.failed` / `.uncertain`. Reuses the prompt's id — row
-    /// identity survives the retry — and its message id, so a message that did
-    /// reach the box is not enqueued a second time.
+    /// identity survives the retry — and its message id, sent as a `resend`,
+    /// so a message that did reach the box is not run a second time, even when
+    /// a handoff has moved the chat on since.
     ///
     /// A send-while-running row retried while the turn still runs goes back out
     /// the same way (same delivery); retried after the turn ended it is an
@@ -1968,6 +1987,11 @@ final class ChatSessionStore: ObservableObject {
     func retry(promptID: String) {
         guard let index = pendingPrompts.firstIndex(where: { $0.id == promptID }),
               pendingPrompts[index].state == .failed || pendingPrompts[index].state == .uncertain else { return }
+        update(promptID) {
+            $0.resend = true
+            // A row saved by an earlier version has no id: from here on it does.
+            $0.messageID = $0.messageID ?? PendingPrompt.mintMessageID()
+        }
         switch gate(.send) {
         case .refuse(let reason):
             actionHint = reason
