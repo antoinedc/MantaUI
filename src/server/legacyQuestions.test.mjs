@@ -19,12 +19,13 @@ const FORM = (over = {}) => ({ id: "frm_1", sessionID: CHAT, metadata: { kind: "
 const CTX = { kind: "chat", parentSessionID: CHAT, title: "chat", agentName: "Manta" };
 const CARD = { id: null, sessionID: "", question: "Ship it?" };
 
-async function rig(t, { replyFails = false } = {}) {
+async function rig(t, { replyFails = false, send } = {}) {
   const root = await mkdtemp(join(tmpdir(), "legacy-questions-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bus = createBus();
   const sent = [];
   const jobs = [];
+  const movedTo = new Map(); // a replaced chat → its successor
   const make = () =>
     createTaskQuestions({
       root,
@@ -40,7 +41,7 @@ async function rig(t, { replyFails = false } = {}) {
         },
         listQuestions: async () => [{ id: "frm_1" }],
       },
-      sessions: { isBusy: async () => false, send: async (a) => void sent.push(a), liveEnd: async (s) => s },
+      sessions: { isBusy: async () => false, send: async (a) => (sent.push(a), send?.()), liveEnd: async (s) => movedTo.get(s) ?? s },
       schedule: () => {},
       log: {},
     });
@@ -57,7 +58,7 @@ async function rig(t, { replyFails = false } = {}) {
     return { legacy, base, call, list: (ua = DESKTOP_OLD, sid = CHAT) => call("opencode:questions", ua, sid) };
   };
   const tq = make();
-  return { tq, bus, sent, jobs, make, open, ...open(tq) };
+  return { tq, bus, sent, jobs, movedTo, make, open, ...open(tq) };
 }
 
 /** Let the queued store reads and the delivery after a response finish. */
@@ -207,4 +208,76 @@ test("the box's own merge and settings cards are not given to old apps", async (
   const r = await rig(t);
   await r.tq.raise({ sessionID: CHAT, question: "Merge it?", options: [{ label: "Merge" }], box: { kind: "merge" } });
   assert.deepEqual(await r.list(), []);
+});
+
+test("the old calls refuse the box's own merge and settings cards and change nothing, whatever app version is claimed", async (t) => {
+  const r = await rig(t);
+  const handled = [];
+  r.tq.onBoxAnswer("merge", async (...a) => (handled.push(a), { failed: false, delivery: "send" }));
+  const { id } = await r.tq.raise({ sessionID: CHAT, question: "Merge it?", options: [{ label: "Merge" }], box: { kind: "merge" } });
+  for (const ua of [DESKTOP_OLD, IPHONE, DESKTOP_NEW, undefined]) {
+    await assert.rejects(r.call("opencode:question-reply", ua, { requestId: id, answers: [["Merge"]] }), { rpcStatus: 400 });
+    await assert.rejects(r.call("opencode:question-reject", ua, { requestId: id }), { rpcStatus: 400 });
+  }
+  await settle(r.tq);
+  assert.equal((await r.tq.read(id)).question.state, "open");
+  assert.deepEqual(handled, []);
+});
+
+test("an old answer that can't be delivered is an error, for every app that sent it, and the question stays", async (t) => {
+  let fail;
+  const gate = new Promise((_, reject) => (fail = reject));
+  gate.catch(() => {});
+  const r = await rig(t, { send: () => gate });
+  const { id } = await r.tq.captureSession(FORM(), CTX);
+  const reply = (ua) => r.call("opencode:question-reply", ua, { requestId: id, answers: [["typed words"]] });
+
+  const outcomes = [reply(DESKTOP_OLD), reply(IPHONE)].map((p) => p.then(() => "success", (e) => `${e.rpcStatus} ${e.message}`));
+  await new Promise((res) => setTimeout(res, 30));
+  outcomes.push(reply(IPHONE).then(() => "success", (e) => `${e.rpcStatus} ${e.message}`)); // a retry while it is still being sent
+  await new Promise((res) => setTimeout(res, 30));
+  fail(new Error("chat is gone"));
+
+  assert.deepEqual(await Promise.all(outcomes), Array(3).fill("400 Couldn't send your answer: chat is gone"));
+  assert.equal(r.sent.length, 1);
+  assert.equal((await r.tq.read(id)).question.state, "open");
+});
+
+test("a slow delivery: a retry waits for it and nothing is sent twice", async (t) => {
+  let deliver;
+  const gate = new Promise((resolve) => (deliver = resolve));
+  const r = await rig(t, { send: () => gate });
+  const { id } = await r.tq.captureSession(FORM(), CTX);
+  const reply = () => r.call("opencode:question-reply", IPHONE, { requestId: id, answers: [["Yes"]] });
+  let done = 0;
+  const first = reply().then((v) => (done++, v));
+  await new Promise((res) => setTimeout(res, 30));
+  const second = reply().then((v) => (done++, v));
+  await new Promise((res) => setTimeout(res, 30));
+  assert.equal(done, 0);
+  deliver();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  assert.equal(r.sent.length, 1);
+});
+
+test("a committed handoff sends the waiting card to the successor chat once; a rolled-back one leaves it", async (t) => {
+  const r = await rig(t);
+  const app = connect(r.legacy, IPHONE);
+  const { id } = await r.tq.captureSession(FORM(), CTX);
+  await settle(r.tq);
+  app.frames.length = 0;
+  const handoff = (state) => r.bus.publish({ kind: "handoff", payload: { id: "ho_1", fromSessionId: CHAT, successorId: "ses_next", state } });
+  const framed = () => app.frames.map((f) => [f.sessionId, f.payload.questions.map((q) => q.id)]);
+
+  handoff("starting");
+  handoff("ready"); // rolled back
+  await settle(r.tq);
+  assert.deepEqual(framed(), []);
+
+  r.movedTo.set(CHAT, "ses_next");
+  handoff("committed");
+  await settle(r.tq);
+  handoff("committed"); // published again once the carried context is sent
+  await settle(r.tq);
+  assert.deepEqual(framed().sort(), [["ses_chat", []], ["ses_next", [id]]]);
 });

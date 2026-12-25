@@ -36,8 +36,15 @@ export function createLegacyQuestions({ questions, bus, warn = (m) => console.wa
   }
   const merge = (list, cards, formIds) => [...list.filter((q) => !formIds.has(formOf(q))), ...cards.map(oldShape)];
 
+  /** Refuses a card these apps are never shown (`load`'s rule), before anything changes. */
+  async function theirs(id) {
+    if ((await questions.listFacts({ strict: true })).boxIds.has(id)) throw Object.assign(new Error("Answer that one in an up to date Manta app."), { rpcStatus: 400 });
+    return id;
+  }
+
   async function refused(result) {
-    const out = await result;
+    let out = await result;
+    if (out.done) out = await out.done; // an answer is delivered after it is taken in: these apps hear how that went
     if (!out.ok) throw Object.assign(new Error(out.error), { rpcStatus: 400 });
     return true;
   }
@@ -55,10 +62,10 @@ export function createLegacyQuestions({ questions, bus, warn = (m) => console.wa
     }
     // (by the id, whoever sends it: only an app that was given a stored card here replies to one through these calls)
     if (channel === "opencode:question-reply") {
-      return { [channel]: (input) => (STORED_ID.test(input?.requestId) ? refused(questions.answer(input.requestId, input.answers)) : handlers[channel](input)) };
+      return { [channel]: (input) => (STORED_ID.test(input?.requestId) ? theirs(input.requestId).then((id) => refused(questions.answer(id, input.answers))) : handlers[channel](input)) };
     }
     if (channel === "opencode:question-reject") {
-      return { [channel]: (input) => (STORED_ID.test(input?.requestId) ? refused(questions.dismiss(input.requestId)) : handlers[channel](input)) };
+      return { [channel]: (input) => (STORED_ID.test(input?.requestId) ? theirs(input.requestId).then((id) => refused(questions.dismiss(id))) : handlers[channel](input)) };
     }
     return handlers;
   }
@@ -100,7 +107,8 @@ export function createLegacyQuestions({ questions, bus, warn = (m) => console.wa
             return;
           }
           send(evt);
-          if (evt?.kind === "taskQuestion") refresh();
+          // (a handoff moves a chat's cards to its successor without a question event of its own)
+          if (evt?.kind === "taskQuestion" || (evt?.kind === "handoff" && evt.payload?.state === "committed")) refresh();
         });
         refresh();
         return () => {

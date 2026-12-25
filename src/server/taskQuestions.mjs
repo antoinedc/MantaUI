@@ -1072,7 +1072,7 @@ export function createTaskQuestions({
         if (closed !== null) return { write: false, result: { refusal: closed, q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
-        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
+        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
         if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
@@ -1087,7 +1087,10 @@ export function createTaskQuestions({
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
-    if (claim.unchanged) return { ok: true, question: claim.unchanged };
+    if (claim.unchanged) {
+      const done = inflight.get(claim.sendingAs)?.run; // the same answer is still being sent: its outcome is this one's too
+      return { ok: true, question: claim.unchanged, ...(done ? { sending: true, done } : {}) };
+    }
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
     // the claim is stored: the user hears of it now, the delivery follows the response. (Other windows are told too: the card leaves them while it is sent.)
@@ -1308,8 +1311,8 @@ export function createTaskQuestions({
   }
 
   /** What `listOpen` doesn't carry (legacyQuestions.mjs): which cards the box itself put up, and the forms of the open questions. */
-  async function listFacts() {
-    const list = await readLoose();
+  async function listFacts({ strict = false } = {}) {
+    const list = strict ? await mutate((l) => ({ write: false, result: [...l] })) : await readLoose();
     return { boxIds: new Set(list.filter((q) => q.box).map((q) => q.id)), formIds: new Set(list.filter((q) => q.state === "open" && q.formID).map((q) => q.formID)) };
   }
 
