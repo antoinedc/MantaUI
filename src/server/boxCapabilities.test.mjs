@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // The ids added after WS11, named once for both lists below: work modes (UI build plan §1.1 S1), then the iPhone app (B2).
-const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1", "merge-result-1", "work-overview-1"];
+const LATER_IDS = ["work-reads-1", "needs-context-1", "question-act-1", "question-push-1", "spoken-1", "merge-result-1", "work-overview-1", "handoff-thread-1"];
 
 // The master "Capability id registry" (00-master.md, D25) — a set literal copied
 // from it. An id nobody registered there must not ship.
@@ -130,4 +130,8 @@ test("needs-context-1 is advertised, and `needs:context` is a registered channel
   assert.ok(BOX_CAPABILITIES.includes("needs-context-1"));
   const handlers = buildHandlers({ tmux: {}, oc: {}, pty: {}, bus: { publish() {} }, local: {}, push: {} });
   assert.equal(typeof handlers["needs:context"], "function");
+});
+
+test("handoff-thread-1 is advertised", () => {
+  assert.ok(BOX_CAPABILITIES.includes("handoff-thread-1"));
 });

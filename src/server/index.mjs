@@ -1935,6 +1935,7 @@ const sessionStatus = createSessionStatus({
   // The session graph's conversation nodes (a handoff chain is one node).
   chainOf: (sid) => handoffEngine.chainOf(sid),
   successorOf: (sid) => handoffEngine.successorOf(sid),
+  threadResolver: () => handoffEngine.threadResolver(), // `threadId` on every window
   // Manta's own sessions are never rows (same predicate the delegate engine uses).
   isInternalSession: (sid) => isInternalSession(sid),
   // A row's role (consolidated work, phase 1): routine runs, agent homes and empty conversations are read in the background.

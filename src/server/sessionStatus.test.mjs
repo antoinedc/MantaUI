@@ -2231,3 +2231,10 @@ test("tree: successors that can't be read exclude every windowless row, and no w
   broken = true;
   assert.equal(show(h.tree()), "w1");
 });
+
+test("every window holding a conversation carries its threadId (handoff-thread-1)", () => {
+  const st = createSessionStatus({ publish: () => {}, threadResolver: () => (sid) => ({ threadId: `first-of-${sid}` }) });
+  const [p] = st.annotateProjects([{ tmuxSession: "p", windows: [{ index: 0, name: "a", opencodeSessionId: "ses_a" }, { index: 1, name: "shell", opencodeSessionId: null }] }]);
+  assert.equal(p.windows[0].threadId, "first-of-ses_a");
+  assert.equal("threadId" in p.windows[1], false);
+});

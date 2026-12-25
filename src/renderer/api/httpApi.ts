@@ -1507,6 +1507,7 @@ export const httpApi: Api = {
   // REST routes, plus the single `handoff` bus kind published on every record
   // change. Channel names are literal here — the IPC table in shared/types.ts is
   // the desktop-main vestige and the box owns these.
+  threadGet: (sessionId) => rpc("thread:get", sessionId),
   handoffCreate: (input) => rpc("handoff:create", input),
   // Fired on every chat-panel mount, so a box that predates the feature (unknown
   // channel) reads as "no handoffs" instead of a red 500 per panel.

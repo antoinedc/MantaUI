@@ -768,6 +768,16 @@ export interface HandoffEventPayload {
   rewriteEstimate?: HandoffRewriteEstimate;
 }
 
+/** `thread:get` (handoff-thread-1): the sessions that form one conversation, and what its handoff is doing. */
+export interface SessionThread {
+  /** The oldest session of the conversation. */
+  threadId: string;
+  liveSessionId: string;
+  /** Oldest first, live last (at most 50 earlier parts). */
+  parts: { sessionId: string }[];
+  handoff: null | { id: string; state: "suggested" | "waiting" | "running" | "failed"; paused: boolean; reason?: string };
+}
+
 export interface HandoffCreateInput {
   sessionId: string;
   trigger: "user" | "button";
@@ -868,6 +878,8 @@ export interface Api {
     windowIndex?: number;
     dirtyWorktree?: "remove" | "keep";
     deleteConversation?: boolean;
+    /** With `deleteConversation`: delete every part of a conversation that handoffs continued, not just the live one. */
+    wholeThread?: boolean;
     /** The window the user confirmed (from its row): the box refuses if the index now names another window. */
     expect?: { opencodeSessionId?: string | null; worktreePath?: string | null };
   }): Promise<SessionCloseResult>;
@@ -1410,6 +1422,8 @@ export interface Api {
   // returns a no-op unsubscribe).
   onAppControl(cb: (payload: AppControlPayload) => void): () => void;
 
+  /** handoff-thread-1: accepts any session of the conversation. */
+  threadGet(sessionId: string): Promise<SessionThread>;
   // Auto-handoff (spec §15). All eight are `/rpc` channels, implemented once on
   // the box next to the REST routes. rpc errors reject with the box's error
   // code as the message (`busy`, `not_ready`, `already_started`, `expired`, …).
@@ -1733,6 +1747,8 @@ export interface Api {
     scope?: "all";
     primarySessionId?: string;
     sessionIds?: string[];
+    /** With `scope: "all"`: also search the earlier parts of each conversation. */
+    thread?: boolean;
   }): Promise<{
     supported: boolean;
     hits: TranscriptHit[];

@@ -265,3 +265,48 @@ test("preview: a project close names the hidden terminals (0, 1, 2), never Manta
   // only that workspace has a placeholder: a user's own window of the same name counts
   assert.match(body("p", [win(0, "agents")]), /This includes 1 terminal that/);
 });
+
+// ---- wholeThread (handoff-thread-1) ----
+const threaded = (over = {}) => {
+  const deleted = [];
+  const f = fakes({
+    listProjects: async () => [{ tmuxSession: "c", windows: [win(0, "a", { opencodeSessionId: "ses_3" })] }],
+    deleteConversation: async (sid) => void deleted.push(sid),
+    threadOf: (sid) => (sid === "ses_b" ? { liveSessionId: sid, all: [sid] } : { liveSessionId: "ses_3", all: ["ses_1", "ses_2", "ses_3"] }),
+    ...over,
+  });
+  return { ...f, deleted };
+};
+const wholeClose = (d, extra = { wholeThread: true }) =>
+  closeSession({ project: "c", windowIndex: 0, deleteConversation: true, expect: { opencodeSessionId: "ses_3" }, ...extra }, d);
+
+test("delete with wholeThread removes every part, oldest first and the live one last", async () => {
+  const f = threaded();
+  const r = await wholeClose(f.d);
+  assert.deepEqual(f.deleted, ["ses_1", "ses_2", "ses_3"]);
+  assert.deepEqual(r.warnings, []);
+});
+
+test("delete without wholeThread removes only the live part", async () => {
+  const f = threaded();
+  await wholeClose(f.d, {});
+  assert.deepEqual(f.deleted, ["ses_3"]);
+});
+
+test("wholeThread: a part already gone is fine; a part that fails warns once and the rest still go", async () => {
+  const tried = [];
+  const failing = (error) => threaded({ deleteConversation: async (sid) => { tried.push(sid); if (sid !== "ses_3") throw error; } });
+  const gone = await wholeClose(failing(Object.assign(new Error("gone"), { status: 404 })).d);
+  assert.deepEqual(gone.warnings, []);
+  tried.length = 0;
+  const broken = await wholeClose(failing(new Error("boom")).d);
+  assert.deepEqual(tried, ["ses_1", "ses_2", "ses_3"]);
+  assert.deepEqual(broken.warnings, [CONVERSATION_WARNING]);
+  assert.equal(broken.ok, true);
+});
+
+test("wholeThread on a window showing an earlier part deletes only that part", async () => {
+  const f = threaded({ listProjects: async () => [{ tmuxSession: "c", windows: [win(0, "a", { opencodeSessionId: "ses_1" })] }] });
+  await wholeClose(f.d, { wholeThread: true, expect: { opencodeSessionId: "ses_1" } });
+  assert.deepEqual(f.deleted, ["ses_1"]);
+});

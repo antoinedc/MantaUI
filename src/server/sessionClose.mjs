@@ -98,8 +98,10 @@ function keptNotice(kept, { chose }) {
 /**
  * Close one window or a project.
  * @param {{ project: string, windowIndex?: number, dirtyWorktree?: "remove"|"keep", deleteConversation?: boolean,
- *           expect?: { opencodeSessionId?: string|null, worktreePath?: string|null } }} input
+ *           wholeThread?: boolean, expect?: { opencodeSessionId?: string|null, worktreePath?: string|null } }} input
  *   `deleteConversation` (single window only) also deletes the window's opencode conversation — iOS's "delete".
+ *   `wholeThread` (with `deleteConversation`) deletes every part of the conversation a handoff continued, oldest first,
+ *   the live one last; without it only the window's own session goes.
  *   `expect` binds the call to the window the user confirmed (taken from its row): a window index can be re-used by
  *   another window between the confirm and the call, so every key sent must still match what is at the index, or the
  *   close is refused and nothing is touched. A forced worktree removal additionally needs `expect.worktreePath` to be
@@ -109,6 +111,7 @@ function keptNotice(kept, { chose }) {
  *   cleanOnClose: () => Promise<boolean>,
  *   removeWorktree: (a: {path: string, force: boolean}) => Promise<{removed: boolean, reason?: string}>,
  *   deleteConversation?: (sessionId: string) => Promise<unknown>,
+ *   threadOf?: (sessionId: string) => { liveSessionId: string, all: string[] },
  *   killWindow: (a: {sessionName: string, windowIndex: number}) => Promise<unknown>,
  *   killSession: (name: string) => Promise<unknown>,
  *   projectMetaDelete: (name: string) => Promise<unknown>,
@@ -118,7 +121,7 @@ function keptNotice(kept, { chose }) {
  */
 export async function closeSession(input, d) {
   const warn = d.warn ?? ((m, e) => console.warn(m, e?.message ?? e ?? ""));
-  const { project, windowIndex, dirtyWorktree, deleteConversation, expect } = input ?? {};
+  const { project, windowIndex, dirtyWorktree, deleteConversation, wholeThread, expect } = input ?? {};
   // Nothing named (or something that can't be a window) is a refusal the caller can show, never a silent success.
   if (typeof project !== "string" || !project || (windowIndex != null && !Number.isInteger(windowIndex))) {
     return { ok: false, reason: "invalid", message: NO_WINDOW_NAMED, error: NO_WINDOW_NAMED };
@@ -193,15 +196,22 @@ export async function closeSession(input, d) {
   }
   const conversation = single && deleteConversation === true ? expect.opencodeSessionId : null;
   if (conversation && d.deleteConversation) {
-    try {
-      await d.deleteConversation(conversation);
-    } catch (e) {
-      // A conversation that is already gone is done; anything else is a warning — the window IS closed.
-      if (!isNotFound(e)) {
-        warn(`[close] conversation ${conversation} not deleted`, e);
-        warnings.push(CONVERSATION_WARNING);
+    // Only from the live session: a window that shows an earlier part never takes the rest of the conversation with it.
+    const thread = wholeThread === true ? d.threadOf?.(conversation) : null;
+    const parts = thread?.liveSessionId === conversation ? thread.all : [conversation];
+    let undeleted = false;
+    for (const id of parts) {
+      try {
+        await d.deleteConversation(id);
+      } catch (e) {
+        // A conversation that is already gone is done; anything else is a warning — the window IS closed.
+        if (!isNotFound(e)) {
+          warn(`[close] conversation ${id} not deleted`, e);
+          undeleted = true;
+        }
       }
     }
+    if (undeleted) warnings.push(CONVERSATION_WARNING);
   }
   if (!single) {
     try {

@@ -11,12 +11,14 @@ export function closeSession(
     windowIndex?: number;
     dirtyWorktree?: "remove" | "keep";
     deleteConversation?: boolean;
+    wholeThread?: boolean;
     expect?: { opencodeSessionId?: string | null; worktreePath?: string | null };
   },
   deps: {
     listProjects: () => Promise<unknown[]>;
     cleanOnClose: () => Promise<boolean>;
     deleteConversation?: (sessionId: string) => Promise<unknown>;
+    threadOf?: (sessionId: string) => { liveSessionId: string; all: string[] };
     removeWorktree: (a: { path: string; force: boolean }) => Promise<unknown>;
     killWindow: (a: { sessionName: string; windowIndex: number }) => Promise<unknown>;
     killSession: (n: string) => Promise<unknown>;

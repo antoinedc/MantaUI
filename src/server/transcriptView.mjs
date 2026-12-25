@@ -13,6 +13,7 @@
 import { classifyFinish, describeTruncation } from "../shared/streamInterpretation.mjs";
 import { MIME_BY_EXT } from "../shared/mediaMime.mjs";
 import { activityView, computeRuns, runView } from "./transcriptRuns.mjs";
+import { isHandoffText } from "./handoff/thread.mjs";
 
 /**
  * A finished background run (v2-next N4) carries a `background-result` part; a message the box posted by itself (a topic's
@@ -259,6 +260,17 @@ export function filePartMedia(part) {
   return path ? { kind, path } : null;
 }
 
+/**
+ * Is `message` (the `index`th of the list) the one holding the session's handoff text? `rule` is the handoff engine's
+ * (`handoffMessageOf`). Without a stored id only the session's very first message can be it.
+ */
+function holdsHandoff(message, index, rule, reachedStart) {
+  if (rule?.id) return message?.info?.id === rule.id;
+  if (!rule?.byHeadings || !reachedStart || index !== 0 || message?.info?.role !== "user") return false;
+  const text = (message.parts ?? []).filter((p) => p?.type === "text" && !p.synthetic && !p.ignored).map((p) => p.text).join("\n\n");
+  return isHandoffText(text);
+}
+
 const withFileViews = (message) => {
   if (!Array.isArray(message?.parts)) return message;
   let changed = false;
@@ -347,9 +359,10 @@ function withRunViews(messages, ledger, { single = false, runContext = null, run
  * `running`: the session has a turn in flight (the box reads it from the interpreter), which withholds the footer of
  * the in-flight turn. `ledger` / `single` / `runContext`: see `withRunViews`.
  * @param {any[]} messages
- * @param {{running?: boolean, ledger?: any, single?: boolean, runContext?: any[]|null, runContextOpen?: boolean}} [opts]
+ * `handoffMessage` / `reachedStart` (the list starts at the session's first message): see `holdsHandoff`.
+ * @param {{running?: boolean, ledger?: any, single?: boolean, runContext?: any[]|null, runContextOpen?: boolean, handoffMessage?: {id?: string, byHeadings?: boolean}|null, reachedStart?: boolean}} [opts]
  */
-export function annotateView(messages, { running = false, ledger = null, single = false, runContext = null, runContextOpen = false } = {}) {
+export function annotateView(messages, { running = false, ledger = null, single = false, runContext = null, runContextOpen = false, handoffMessage = null, reachedStart = false } = {}) {
   const turns = computeTurns(messages, { running });
   const mediaByOwner = new Map();
   for (const entry of canonicalMediaEntries(messages)) {
@@ -359,9 +372,10 @@ export function annotateView(messages, { running = false, ledger = null, single 
   }
   const widgetsByOwner = canonicalWidgetEntries(messages);
   const withRuns = withRunViews(messages, ledger, { single, runContext, runContextOpen });
-  return withRuns.map((raw) => {
+  return withRuns.map((raw, index) => {
     const m = withFileViews(raw);
     const view = { ...(m.view ?? {}) };
+    if (holdsHandoff(m, index, handoffMessage, reachedStart)) view.handoff = true;
     const turn = turns.get(m?.info?.id);
     if (turn) view.turn = turn;
     const truncation = truncationOf(m);
@@ -377,11 +391,11 @@ export function annotateView(messages, { running = false, ledger = null, single 
 /**
  * A single message annotated alone (`getMessage`): truncation, media and its runs, never a turn (a turn needs neighbours).
  * @param {any} message
- * @param {{ledger?: any}} [opts]
+ * @param {{ledger?: any, handoffMessage?: {id?: string}|null}} [opts]
  */
-export function annotateSingle(message, { ledger = null } = {}) {
+export function annotateSingle(message, { ledger = null, handoffMessage = null } = {}) {
   if (!message) return message;
-  const [annotated] = annotateView([message], { running: true, ledger, single: true });
+  const [annotated] = annotateView([message], { running: true, ledger, single: true, handoffMessage });
   if (!annotated?.view?.turn) return annotated;
   const { turn: _turn, ...rest } = annotated.view;
   const { view: _v, ...bare } = annotated;

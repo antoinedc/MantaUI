@@ -3825,3 +3825,35 @@ test("getProviders: a catalogue read opencode never answers ends at its limit wi
     _resetProvidersCacheForTests();
   }
 });
+
+// ---- view.handoff (handoff-thread-1) ----
+const HANDOFF_BODY = ["Goal", "Current state", "Decisions (and why)", "Dead ends tried", "Next step", "Open questions"].map((h) => `## ${h}\nx`).join("\n\n");
+const marked = (messages) => messages.filter((m) => m.view?.handoff).map((m) => m.info.id);
+
+test("view.handoff: the stored id marks its message on the list and single reads, only with view", async () => {
+  const record = U("msg_h", "the handoff");
+  const timeline = { "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [U("msg_2", "next"), record], cursor: { next: null } }, "GET /api/session/ses_a/message/msg_h": { data: record } };
+  await withV2(timeline, async () => {
+    const handoffMessage = { id: "msg_h" };
+    assert.deepEqual(marked(await listMessages("ses_a", { view: true, handoffMessage })), ["msg_h"]);
+    assert.equal((await getMessage("ses_a", "msg_h", { view: true, handoffMessage })).view.handoff, true);
+    assert.deepEqual(marked(await listMessages("ses_a", { handoffMessage })), []);
+    assert.deepEqual(marked(await listMessages("ses_a", { view: true })), []);
+  });
+});
+
+test("view.handoff by headings: the first message of a fully read session, never of a partial read or a carried-over message", async () => {
+  const handoffMessage = { byHeadings: true };
+  const read = async (first, opts = {}) => {
+    let out;
+    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "GET /api/session/ses_a/message": { data: [U("msg_2", "next"), U("msg_1", first)], cursor: { next: null } }, "GET /api/session/ses_a/message/msg_1": { data: U("msg_1", first) } }, async () => {
+      out = opts.single ? [await getMessage("ses_a", "msg_1", { view: true, handoffMessage })] : await listMessages("ses_a", { view: true, handoffMessage, ...opts });
+    });
+    return marked(out);
+  };
+  assert.deepEqual(await read(HANDOFF_BODY), ["msg_1"]);
+  assert.deepEqual(await read(HANDOFF_BODY, { limit: 100 }), ["msg_1"]);
+  assert.deepEqual(await read(HANDOFF_BODY, { limit: 1 }), [], "the read did not reach the start");
+  assert.deepEqual(await read(`${HANDOFF_BODY}\n\n---\n\nfix the tests`), [], "carried-over context mixed into the user's message");
+  assert.deepEqual(await read(HANDOFF_BODY, { single: true }), [], "a single read can't tell it is the first");
+});

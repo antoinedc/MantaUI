@@ -87,6 +87,7 @@ import { backupClaudeCredentials, CREDENTIALS_PATH } from "./claudeAuth.mjs";
 import { addApnsToken } from "./push.mjs";
 import { getRegistry as pluginsGetRegistry } from "./plugins.mjs";
 import { searchMessages, projectsFromSyncState } from "./messageSearch.mjs";
+import { stampThreadIds } from "./handoff/thread.mjs";
 import { ledgerSummary } from "./modelLedger.mjs";
 import { getDb } from "./opencodeDb.mjs";
 import { ERROR_STATUS as HANDOFF_ERROR_STATUS } from "./handoff/engine.mjs";
@@ -790,6 +791,15 @@ export function buildHandlers({
   const nudgeSummaryModel = () => {
     void Promise.resolve(summaryModel?.reconcile?.()).catch((e) => console.warn("[summary-model] reconcile after a provider change failed:", e?.message ?? e));
   };
+  // The project lists answered straight from tmux carry `threadId` like the session list does.
+  // Takes a list, or a reply carrying one as `projects`.
+  const withThreadIds = (reply) => {
+    if (!handoff?.threadResolver) return reply;
+    if (Array.isArray(reply)) return stampThreadIds(reply, handoff.threadResolver());
+    return Array.isArray(reply?.projects) ? { ...reply, projects: stampThreadIds(reply.projects, handoff.threadResolver()) } : reply;
+  };
+  // The read options of a `view` read: which message holds the session's handoff text.
+  const handoffViewOpts = (sessionId, opts) => (opts?.view === true && handoff?.handoffMessageOf ? { handoffMessage: handoff.handoffMessageOf(sessionId) } : {});
   function handoffExpired() {
     return Object.assign(new Error("This handoff has expired."), { code: "expired", name: "HandoffError" });
   }
@@ -1635,7 +1645,7 @@ export function buildHandlers({
       // sessions up with existing ones on name collisions).
       // BET-675: refresh materialized state so the sync delta publishes now.
       await syncState.refreshNow();
-      return { ...result, name };
+      return withThreadIds({ ...result, name });
     },
     // WS11 D5 (S1): a preview of the name a create would pick; the create re-checks.
     "sessions:propose-name": async (i) => {
@@ -1655,7 +1665,7 @@ export function buildHandlers({
     "tmux:new-window": async (i) => {
       const result = await tmux.newWindow({ ...i, cwd: await resolveProjectCwd(i.sessionName, i.cwd), oc });
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     "tmux:rename-session": async (i) => {
       // WS11 D5 (S2): validated on the box with a sentence a person can read; unchanged → no tmux call.
@@ -1664,7 +1674,7 @@ export function buildHandlers({
       // tmux silently rewrites "." and ":" in a session name: apply the same rule here so the name we report
       // (`returnName`) is the one that exists, and map tmux's "duplicate session" to the sentence a person can read.
       const finalName = tmuxSafeName(valid.name);
-      const reply = (projects) => (i?.returnName === true ? { projects, name: finalName } : projects);
+      const reply = (projects) => (i?.returnName === true ? withThreadIds({ projects, name: finalName }) : withThreadIds(projects));
       if (finalName === i?.oldName) return reply(await tmux.listProjects());
       let result;
       try {
@@ -1681,10 +1691,10 @@ export function buildHandlers({
       if (!valid.ok) throw new Error(valid.error);
       const projects = await tmux.listProjects();
       const current = projects.find((p) => p.tmuxSession === i?.sessionName)?.windows?.find((w) => w.index === i?.windowIndex);
-      if (current && current.name === valid.name) return projects;
+      if (current && current.name === valid.name) return withThreadIds(projects);
       const result = await tmux.renameWindow({ ...i, newName: valid.name });
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     // WS11 D7 (S14): every windowed session's `windowStatus` payload — a FULL replacement for the client.
     "sessions:window-status": async () => sessionStatus?.windowStatusMap() ?? {},
@@ -1711,6 +1721,7 @@ export function buildHandlers({
           windowIndex: i?.windowIndex ?? undefined,
           dirtyWorktree: i?.dirtyWorktree,
           deleteConversation: i?.deleteConversation === true,
+          wholeThread: i?.wholeThread === true,
           expect: i?.expect && typeof i.expect === "object" ? i.expect : undefined,
         },
         {
@@ -1718,6 +1729,7 @@ export function buildHandlers({
           cleanOnClose: async () => (await local.configGet())?.worktreeCleanOnClose === true,
           removeWorktree: (a) => local.gitRemoveWorktree(a),
           deleteConversation: (sid) => oc.deleteSessionRaw(sid),
+          threadOf: handoff?.threadResolver?.(),
           killWindow: (a) => tmux.killWindow(a),
           killSession: (n) => tmux.killSession(n),
           projectMetaDelete: (n) => local.projectMetaDelete(n),
@@ -1727,17 +1739,17 @@ export function buildHandlers({
     "tmux:kill-session": async (n) => {
       const result = await tmux.killSession(n);
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     "tmux:kill-window": async (i) => {
       const result = await tmux.killWindow(i);
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
     "tmux:select-window": async (i) => {
       const result = await tmux.selectWindow(i);
       await syncState.refreshNow();
-      return result;
+      return withThreadIds(result);
     },
 
     // ---- opencode: simple pass-throughs ----
@@ -1755,6 +1767,7 @@ export function buildHandlers({
         ...(opts ?? {}),
         running: streamInterp?.getState(sessionId)?.running === true,
         ledger: streamInterp?.ledgerFor?.(sessionId) ?? null,
+        ...handoffViewOpts(sessionId, opts),
       }),
 
     // Context usage for a session that may be idle. The live `stream/context`
@@ -1800,7 +1813,7 @@ export function buildHandlers({
 
     // Single-message fetch for live-turn splice (returns null on miss).
     "opencode:message": (sessionId, messageId, opts) =>
-      oc.getMessage(sessionId, messageId, { ...(opts ?? {}), ledger: streamInterp?.ledgerFor?.(sessionId) ?? null }),
+      oc.getMessage(sessionId, messageId, { ...(opts ?? {}), ledger: streamInterp?.ledgerFor?.(sessionId) ?? null, ...handoffViewOpts(sessionId, opts) }),
 
     // preload: ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
     // → args[0] = that object; opencode.mjs sendPrompt expects the same shape
@@ -2549,7 +2562,7 @@ export function buildHandlers({
     // runtime; { degraded:true } when the search itself fails.
     // preload: ipcRenderer.invoke(IPC.opencodeSearchMessages, { query, scope, primarySessionId })
     "opencode:search-messages": (input) =>
-      searchMessages(input ?? {}, { listProjects: projectsFromSyncState(syncState) }),
+      searchMessages(input ?? {}, { listProjects: projectsFromSyncState(syncState), threadResolver: handoff?.threadResolver }),
 
     // BET-1219: read-only spend/latency ledger over opencode's SQLite
     // (modelLedger.mjs). Args { sinceMs } — filters assistant rows to
@@ -2597,6 +2610,9 @@ export function buildHandlers({
       }
       return oc.runCommand(typed && "background" in typed ? withoutBackground(typed) : typed);
     },
+
+    // ---- one conversation across handoffs: which sessions it is made of, and what its handoff is doing ----
+    "thread:get": (sessionId) => requireHandoff().thread(sessionId),
 
     // ---- auto-handoff (spec §11 / §15): the REST routes' twins, one implementation ----
     // Errors are HandoffError (code + safe message); the transport shows `message`.

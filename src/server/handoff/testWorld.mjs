@@ -179,6 +179,7 @@ export function createWorld({ mode = "auto" } = {}) {
     },
   };
 
+  w.tmux = tmux; // so a test can step in on a tmux call
   w.build = (overrides = {}) =>
     createHandoffEngine({
       load: () => (w.disk.json ? JSON.parse(w.disk.json) : null),
