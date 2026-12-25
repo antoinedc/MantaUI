@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
+import { pidFileHeld } from "./claudeUpgradeLock.mjs";
 import { createCliDetector, runUpgrade } from "./cliUpdates.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -117,6 +118,8 @@ async function killedMidUpgrade(b, args) {
   started.push(parent.pid);
   const exited = new Promise((r) => parent.on("close", r));
   const pids = await updaterPids(b);
+  // The updater can report in before the parent has named it in the lock.
+  await until("the lock to be handed over", () => !existsSync(b.lock) || readFileSync(b.lock, "utf8").trim() !== String(parent.pid));
   parent.kill("SIGKILL");
   await exited;
   return pids;
@@ -159,7 +162,7 @@ for (const [name, parentArgs] of [
     assert.match(pressed.error, /already running/);
 
     b.release();
-    await until("the updater to exit", () => !alive(updater));
+    await until("the updater to exit", () => !alive(updater) && !pidFileHeld(b.lock));
     writeFileSync(join(b.root, "pids"), "");
     assert.equal((await autoUpdater(b).update()).ok, true);
   });
