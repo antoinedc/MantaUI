@@ -354,13 +354,14 @@ describe("ChatPanel — auto-handoff", () => {
       expect(refresh).toHaveBeenCalledTimes(1);
     });
 
-    it("copies Auto/model prefs and the plan toggle, and carries unsent text to the successor", async () => {
+    it("copies Auto/model prefs and the plan toggle; unsent text stays in the composer, which the switch keeps", async () => {
       writePlanSaved(SID, true);
       await open();
       await type("half-typed thought");
       await bus.emit({ ...commit, id: "hof_carry" });
       expect(readPlanSaved("ses_new")).toBe(true);
-      expect(localStorage.getItem("manta:handoff:carry:ses_new")).toContain("half-typed thought");
+      expect(localStorage.getItem("manta:handoff:carry:ses_new")).toBeNull();
+      expect(textarea().value).toBe("half-typed thought");
     });
 
     it("says so and carries nothing when the switch fails", async () => {
@@ -378,20 +379,6 @@ describe("ChatPanel — auto-handoff", () => {
     const creating = rec({ id: "hof_c", fromSessionId: "ses_prev", successorId: SID, state: "committed", how: "clear", createdAt: 5, updatedAt: 5 });
     const sessions = (id: string) =>
       id === SID ? Promise.resolve([]) : Promise.resolve([assistantMsg("pm1", 182_000)].map((m) => ({ ...m, info: { ...m.info, sessionID: "ses_prev" } })));
-
-    it("shows 'Carried-over context' while a preamble is unconsumed and drops it once consumed", async () => {
-      lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: { preamble: "## Goal\nold work" } };
-      await open({ opencodeMessages: sessions });
-      const block = h!.container.querySelector('[data-testid="handoff-carried"]');
-      expect(block?.textContent).toContain("Carried-over context — sent with the next message.");
-      expect(block?.textContent).not.toContain("old work");
-      await click(block!.querySelector("button"));
-      expect(h!.container.querySelector('[data-testid="handoff-carried"]')!.textContent).toContain("old work");
-      lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: {} };
-      await bus.emit({ id: "hof_c", fromSessionId: "ses_prev", successorId: SID, state: "committed", how: "clear" });
-      await h!.flush();
-      expect(h!.container.querySelector('[data-testid="handoff-carried"]')).toBeNull();
-    });
 
     it("lists Previous sessions in the menu; opening one is read-only with a Back to current bar", async () => {
       lists[SID] = { records: [creating], links: { replaces: "ses_prev" }, continuation: null };

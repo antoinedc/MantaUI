@@ -343,6 +343,28 @@ export function useSseBus(params: {
     initialFetchRef.current();
   }, []);
 
+  // A panel outlives a handoff (its session id changes under it): everything above belongs to a SESSION and is dropped in
+  // the same render. The finish / command maps are keyed by message id and the child status by child session, so they stay.
+  const [stateSession, setStateSession] = useState(sessionId);
+  if (stateSession !== sessionId) {
+    setStateSession(sessionId);
+    abortedBannerRef.current = false;
+    setRunning(false);
+    setSendErrorState(null);
+    setAuthReconnectState(null);
+    setPermissions([]);
+    setQuestions([]);
+    setStepTokens(null);
+    setContextPayload(null);
+    setCachePayload(null);
+    setCompactionState(null);
+    setCompactionNotice(null);
+    setLiveTodos(null);
+    setTodosDismissed(false);
+    setRetryInfo(null);
+    setTranscriptLoadError(null);
+  }
+
   // Preserve last-known branch on a transient null. getVcsBranch resolves
   // null (never rejects) for a git-index-lock / spawn blip as well as a
   // genuine non-git cwd, so blanking on every null made the indicator

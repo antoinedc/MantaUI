@@ -608,3 +608,18 @@ html, body, #root {
 .composer-saving-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 9px;border-radius:var(--r-full);background:var(--accent-bg);color:var(--accent);border:1px solid rgb(var(--accent-rgb) / 0.4);white-space:nowrap}
 .composer-saving-pill .tx-faint{color:var(--tx4);font-weight:400}
 .opt-compact-line{font-size:11.5px;color:var(--tx4);font-family:var(--font-mono);padding:8px 12px;border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card)}
+
+/* The handoff row opens with a short slide where the engine can size to content (progressive: otherwise at once). */
+@media (prefers-reduced-motion: no-preference) {
+  .manta-handoff-row::details-content {
+    block-size: 0;
+    overflow: clip;
+    interpolate-size: allow-keywords;
+    transition:
+      block-size 0.2s ease,
+      content-visibility 0.2s allow-discrete;
+  }
+  .manta-handoff-row[open]::details-content {
+    block-size: auto;
+  }
+}

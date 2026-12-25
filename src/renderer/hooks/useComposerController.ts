@@ -78,6 +78,8 @@ export type ComposerControllerConfig = {
   // The opencode session id this composer targets. Model choice + effort are
   // keyed by it (the box-backed store), so the picks persist on every device.
   sessionId: string;
+  /** The conversation the composer belongs to (ChatPanel). Staged attachments and mentions reset with it, not with the session. */
+  conversationId?: string;
   // The transcript — prompt history is derived from its user turns and the
   // composer's model-name pill reads the last assistant model from it.
   messages: OpencodeMessage[] | null;
@@ -285,6 +287,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     refreshing,
     canStartNew = true,
   } = config;
+  const conversationId = config.conversationId ?? sessionId;
 
   // ---- Trust toggle (a single global config value) ----
   const chatAutoAllow = useStore((s) => s.chatAutoAllow);
@@ -369,9 +372,12 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     setRoutedReason(null);
     routedModelRef.current = null;
     pendingAutoUserRef.current = false;
+  }, [sessionId]);
+  // What is staged in the box belongs to the CONVERSATION: a handoff moves the panel to a new session and keeps it.
+  useEffect(() => {
     setAttachments([]);
     setAgentMentions([]);
-  }, [sessionId]);
+  }, [conversationId]);
 
   // If the saved model references one that isn't in the current list, clear it
   // (BET-1281) — otherwise the server rejects the prompt with a not-found error.

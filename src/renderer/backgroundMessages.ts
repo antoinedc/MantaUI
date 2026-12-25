@@ -27,7 +27,8 @@ export const BACKGROUND_LABEL: Record<BackgroundKind, string> = {
 
 /** `info.origin.kind` → the kind drawn as a source row, or null (a person's message, `job`, a kind this client does not know). */
 export function backgroundKindOf(m: OpencodeMessage): BackgroundKind | null {
-  if (m.info.role !== "user") return null;
+  // The handoff message is the handoff row, whatever sent it.
+  if (m.info.role !== "user" || m.view?.handoff) return null;
   switch (m.info.origin?.kind) {
     case "schedule":
     case "routine":
