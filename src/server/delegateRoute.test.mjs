@@ -10,6 +10,8 @@ test("a job path takes an 8-hex id and a request-tracked job_<uuid> id, with or 
   assert.deepEqual(matchDelegateJobPath(`/api/delegate/${TRACKED}/extend`), { id: TRACKED, action: "extend" });
   assert.deepEqual(matchDelegateJobPath(`/api/delegate/${TRACKED}/send`), { id: TRACKED, action: "send" });
   assert.deepEqual(matchDelegateJobPath(`/api/delegate/${TRACKED}`), { id: TRACKED, action: undefined });
+  const routineRun = `job_${"0123456789abcdef".repeat(2)}`; // as routines.mjs mints it
+  for (const action of ["stop", "extend", "send"]) assert.deepEqual(matchDelegateJobPath(`/api/delegate/${routineRun}/${action}`), { id: routineRun, action });
 });
 
 test("anything else is not a job path", () => {
