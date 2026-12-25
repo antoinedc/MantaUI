@@ -277,7 +277,7 @@ private struct ChatScreenContent: View {
     /// When the branch was last fetched, so a 5s tick only refetches once the
     /// interval has elapsed (see `BranchFreshnessPolicy`).
     @State private var lastBranchFetch: Date?
-    @State private var sessionWindow: (name: String, index: Int, cwd: String, worktree: String?)?
+    @State private var sessionWindow: (name: String, index: Int, cwd: String, worktree: String?, clearRoute: SessionClearRoute)?
     /// A dirty worktree the box asked about while deleting this session (the answer is sent back to `sessions:close`).
     @State private var deletePrompt: SessionWorktreePrompt?
     /// Which overflow-sheet item's card is presented (BET-627).
@@ -900,6 +900,7 @@ private struct ChatScreenContent: View {
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
             onDelete: { Task { await deleteSession() } },
+            canDelete: MantaOwnChat.offersDelete(project: projectName, clearRoute: sessionWindow?.clearRoute),
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
             scheduleCount: scheduleCount,
@@ -1126,7 +1127,8 @@ private struct ChatScreenContent: View {
         else { return }
         let cwd = window.paneCurrentPath.isEmpty ? project.defaultCwd : window.paneCurrentPath
         await MainActor.run {
-            sessionWindow = (project.tmuxSession, window.index, cwd, window.worktreePath)
+            sessionWindow = (project.tmuxSession, window.index, cwd, window.worktreePath,
+                             SessionClearRoute.of(project: project.tmuxSession, window: window))
             branchRelPath = Self.relativeWorkingPath(cwd: cwd, root: project.defaultCwd)
         }
         await refreshBranch()
@@ -1182,10 +1184,17 @@ private struct ChatScreenContent: View {
         }
         let newId: String?
         do {
-            newId = try await api.clearSession(
-                sessionName: w.name, windowIndex: w.index, cwd: w.cwd, title: title)
+            switch w.clearRoute {
+            case .mantaChat:
+                newId = try await api.clearMantaChat(fromSessionId: store.sessionId)
+            case .window:
+                newId = try await api.clearSession(
+                    sessionName: w.name, windowIndex: w.index, cwd: w.cwd, title: title)
+            }
         } catch {
-            await MainActor.run { store.actionHint = "Clear failed — the session is still there" }
+            let hint = BoxCapabilities.isUnknownChannel(error)
+                ? UpdateBoxNote.text : "Clear failed — the session is still there"
+            await MainActor.run { store.actionHint = hint }
             return
         }
         guard let newId, !newId.isEmpty else {

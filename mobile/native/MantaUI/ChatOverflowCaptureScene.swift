@@ -37,6 +37,7 @@ struct ChatOverflowCaptureScene: View {
                     onClear: {},
                     onFork: {},
                     onDelete: {},
+                    canDelete: true,
                     settingsStore: settingsStore,
                     onToggleTrust: { _ in }
                 )

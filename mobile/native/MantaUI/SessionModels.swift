@@ -108,6 +108,41 @@ struct MantaWorktree: Codable, Equatable, Sendable {
     var detached: Bool
 }
 
+// MARK: - Manta's own conversation (#589)
+
+/// The folder rule desktop uses (`isLeadConversationWindow`): a chat window of the agents' tmux session running in
+/// Manta's home. That conversation can't be deleted, and Clear goes through Manta's own channel.
+enum MantaOwnChat {
+    static let tmuxSession = "manta-agents"
+    static let slug = "manta"
+
+    static func matches(project: String, window: MantaWindow) -> Bool {
+        guard project == tmuxSession, window.hasChatSession else { return false }
+        var folder = window.paneCurrentPath
+        if folder.hasSuffix("/") { folder.removeLast() }
+        return folder == "agents/manta/home" || folder.hasSuffix("/agents/manta/home")
+    }
+
+    /// The chat menu's Delete. `clearRoute` is nil until the screen has found its window: in the agents' session
+    /// Delete stays hidden until then.
+    static func offersDelete(project: String, clearRoute: SessionClearRoute?) -> Bool {
+        guard let clearRoute else { return project != tmuxSession }
+        return clearRoute == .window
+    }
+}
+
+/// Which channel "Clear session" goes through.
+enum SessionClearRoute: Equatable, Sendable {
+    /// `opencode:clear-session`: a new session in the same window.
+    case window
+    /// `agents:clear-chat`: also moves the box's record of Manta's conversation.
+    case mantaChat
+
+    static func of(project: String, window: MantaWindow) -> SessionClearRoute {
+        MantaOwnChat.matches(project: project, window: window) ? .mantaChat : .window
+    }
+}
+
 // MARK: - Background jobs (BET-1213)
 
 /// A background-delegation job record, mirrored from the box's `delegate:list`

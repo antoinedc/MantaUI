@@ -301,6 +301,14 @@ final class MantaAPIClient: Sendable {
         return result?.newSessionId
     }
 
+    /// `agents:clear-chat` — Clear for Manta's own conversation: the box starts the new chat, records it as
+    /// Manta's and moves the window showing `fromSessionId` onto it. Returns the new session id.
+    func clearMantaChat(fromSessionId: String) async throws -> String? {
+        let dict: [String: Any] = ["slug": MantaOwnChat.slug, "fromSessionId": fromSessionId]
+        let result = try await call("agents:clear-chat", args: [dict], as: ClearMantaChatResult.self)
+        return result?.sessionId
+    }
+
     /// `opencode:vcs-branch` — the git branch for a working directory, or nil
     /// (not a repo, detached head, unreachable). Spawned locally by the box,
     /// so a terminal-side checkout is reflected on the next call.
@@ -1100,4 +1108,8 @@ private struct ForkSessionResult: Decodable {
 
 private struct ClearSessionResult: Decodable {
     let newSessionId: String?
+}
+
+private struct ClearMantaChatResult: Decodable {
+    let sessionId: String?
 }

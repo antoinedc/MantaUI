@@ -786,6 +786,8 @@ struct SessionListView: View {
         // reads identically in both orderings (the raw tmux name stays the
         // row's identity for open/pin/delete below).
         let caption = showsProject ? titleCased(projectName) : nil
+        // Manta's own conversation can't be deleted (#589).
+        let canDelete = !MantaOwnChat.matches(project: projectName, window: window)
         Button {
             openRow = SessionRowEntry.id(project: projectName, windowIndex: window.index)
             push(SessionOpenTarget(project: projectName, windowIndex: window.index, name: window.name, sessionId: window.opencodeSessionId))
@@ -814,16 +816,20 @@ struct SessionListView: View {
                 fork(window: window, projectName: projectName)
                 SessionHaptics.fire(.selection, enabled: store.hapticsEnabled)
             }
-            Divider()
-            Button("Delete", role: .destructive) {
-                requestDelete(window: window, projectName: projectName)
+            if canDelete {
+                Divider()
+                Button("Delete", role: .destructive) {
+                    requestDelete(window: window, projectName: projectName)
+                }
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                requestDelete(window: window, projectName: projectName)
-            } label: {
-                Label("Delete", systemImage: "trash")
+            if canDelete {
+                Button(role: .destructive) {
+                    requestDelete(window: window, projectName: projectName)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {

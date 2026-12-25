@@ -46,6 +46,8 @@ struct ChatOverflowSheet: View {
     var onClear: () -> Void
     var onFork: () -> Void
     var onDelete: () -> Void
+    /// false hides "Delete session" (Manta's own conversation). Required, so no caller offers it by omission.
+    let canDelete: Bool
 
     /// Observed so the trust toggle below reflects the live `chatAutoAllow`
     /// value (and reverts on a failed update) without the sheet holding its
@@ -180,7 +182,9 @@ struct ChatOverflowSheet: View {
                         // so it confirms in an action sheet, not an alert — with the
                         // destructive item at the top (DECISIONS.md:709-715).
                         Button("Clear session", role: .destructive) { confirmingClear = true }
-                        Button("Delete session", role: .destructive) { confirmingDelete = true }
+                        if canDelete {
+                            Button("Delete session", role: .destructive) { confirmingDelete = true }
+                        }
                     }
                 }
             }

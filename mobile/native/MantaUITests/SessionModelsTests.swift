@@ -475,4 +475,43 @@ final class SessionModelsTests: XCTestCase {
     func testCreateFailureUnrelatedErrorFallsBackToGeneric() {
         XCTAssertEqual(SessionCreateFailure.message(for: URLError(.timedOut)), SessionCreateFailure.generic)
     }
+
+    // MARK: - Manta's own conversation (#589)
+
+    private func chatWindow(_ path: String, sessionId: String? = "ses_1") -> MantaWindow {
+        MantaWindow(index: 0, name: "w", active: true, paneCurrentPath: path, opencodeSessionId: sessionId)
+    }
+
+    func testMantaHomeInTheAgentsProjectIsMantasOwnChat() {
+        for path in ["/home/u/.manta/agents/manta/home", "/home/u/.manta/agents/manta/home/"] {
+            XCTAssertTrue(MantaOwnChat.matches(project: "manta-agents", window: chatWindow(path)), path)
+            XCTAssertEqual(SessionClearRoute.of(project: "manta-agents", window: chatWindow(path)), .mantaChat, path)
+        }
+    }
+
+    func testOtherWindowsAreNotMantasOwnChat() {
+        let mantaHome = "/home/u/.manta/agents/manta/home"
+        let others: [(String, MantaWindow)] = [
+            ("manta-agents", chatWindow("/home/u/.manta/agents/dev/home")),
+            ("manta-agents", chatWindow("/home/u/projects/app")),
+            ("app", chatWindow(mantaHome)),
+            ("manta-agents", chatWindow(mantaHome, sessionId: nil)),
+            ("manta-agents", chatWindow("")),
+        ]
+        for (project, window) in others {
+            XCTAssertFalse(MantaOwnChat.matches(project: project, window: window), "\(project) \(window.paneCurrentPath)")
+            XCTAssertEqual(SessionClearRoute.of(project: project, window: window), .window, "\(project) \(window.paneCurrentPath)")
+        }
+    }
+
+    func testChatMenuDeleteFollowsTheResolvedWindow() {
+        XCTAssertFalse(MantaOwnChat.offersDelete(project: "manta-agents", clearRoute: .mantaChat))
+        XCTAssertTrue(MantaOwnChat.offersDelete(project: "manta-agents", clearRoute: .window))
+        XCTAssertTrue(MantaOwnChat.offersDelete(project: "app", clearRoute: .window))
+    }
+
+    func testChatMenuDeleteWaitsForTheFolderOnlyInTheAgentsProject() {
+        XCTAssertFalse(MantaOwnChat.offersDelete(project: "manta-agents", clearRoute: nil))
+        XCTAssertTrue(MantaOwnChat.offersDelete(project: "app", clearRoute: nil))
+    }
 }
