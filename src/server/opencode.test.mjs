@@ -34,6 +34,7 @@ import {
   forkSession,
   compactSession,
   abortSession,
+  boxAbortedAt,
   deleteSessionRaw,
   getSessionStatus,
   listSessionStatuses,
@@ -527,6 +528,16 @@ test("compactSession / deleteSessionRaw / abortSession hit the V2 routes", async
   );
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session/ses_a/compact", "POST /api/session/ses_a/interrupt", "DELETE /api/session/ses_a"]);
   assert.equal(calls[1].query.resume, "false");
+});
+
+test("boxAbortedAt: the box's own aborts are remembered (opencode reports them as asked for, like a Stop); the user's Stop is not one", async () => {
+  await withV2({ "POST /api/session/ses_own/interrupt": { interrupted: true }, "POST /api/session/ses_stop/interrupt": { interrupted: true } }, async () => {
+    const before = Date.now();
+    await abortSession("ses_own");
+    await interruptSession("ses_stop", { resume: true });
+    assert.ok(boxAbortedAt("ses_own") >= before);
+    assert.equal(boxAbortedAt("ses_stop"), undefined);
+  });
 });
 
 test("abortSession carries a caller's bounded signal and throws on non-2xx", async () => {

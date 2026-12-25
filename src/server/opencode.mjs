@@ -1224,6 +1224,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
 }
 
+const MAX_BOX_ABORTS = 500;
+const boxAborts = new Map(); // sessionId → when this box last interrupted it on its own
+
+/** When the box itself (never the user's Stop) last interrupted this session, since manta-server started. opencode reports both as asked for. */
+export const boxAbortedAt = (sessionId) => boxAborts.get(sessionId);
+
 /**
  * Abort the running generation for a session (idempotent — interrupting an
  * idle session answers `{interrupted:false}`). P3a2 blocker 2: an optional
@@ -1238,6 +1244,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * @param {{ signal?: AbortSignal }} [opts]
  */
 export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
+  boxAborts.delete(sessionId); // re-inserted last, so the cap drops the oldest
+  boxAborts.set(sessionId, Date.now());
+  if (boxAborts.size > MAX_BOX_ABORTS) boxAborts.delete(boxAborts.keys().next().value);
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 

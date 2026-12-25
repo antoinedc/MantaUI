@@ -4376,6 +4376,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
     notify: (a) => void push.fireNotify({ title: a.title, message: a.message }),
     abortSession: (sid) => oc.abortSession(sid),
+    boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
     store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
     candidates: createCandidates({
