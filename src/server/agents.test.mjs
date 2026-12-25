@@ -397,6 +397,19 @@ test("create: slug, files, compiled block; a collision numbers the slug; bad inp
   }
 });
 
+test("dispatch: a task with attached files says so to the job, one without doesn't", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const ask = { sessionId: "ses_parent", directory: "/repo", slug: "dev", text: "@dev look" };
+    await f.engine.dispatch({ ...ask, boxFiles: true });
+    await f.engine.dispatch(ask);
+    assert.deepEqual(f.calls.startJob.map((j) => j.boxFiles), [true, undefined]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("dispatch: builds the job input — request, seat brief, conversation — and returns the job id", async () => {
   const f = await fixture();
   try {

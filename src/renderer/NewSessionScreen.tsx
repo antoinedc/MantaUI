@@ -55,7 +55,7 @@ import { StatusDot } from "./StatusDot";
 import { worktreeName } from "./folderPicker";
 import { useVoiceRecorder } from "./voice";
 import { usePackageAgents } from "./packageAgents";
-import { agentInitial, agentMentionQuery, insertAgentMention, matchAgents, pickAgentDispatch } from "./agentDispatch";
+import { agentInitial, agentMentionQuery, agentTaskRequest, insertAgentMention, matchAgents, pickAgentDispatch } from "./agentDispatch";
 import {
   describeRepoRow,
   formatAge,
@@ -79,7 +79,6 @@ import {
   type Attachment,
   type ModelSelection,
   guessMime,
-  mimeToInputMode,
   resolveActiveModel,
 } from "./chatShared";
 
@@ -127,11 +126,10 @@ export async function uploadDraftAttachment(
   projectName: string,
   a: { filename: string; file: File },
 ): Promise<string | null> {
-  const buffer = await a.file.arrayBuffer();
   const rp = await window.api.uploadBuffer({
     projectName,
     filename: a.filename,
-    buffer,
+    buffer: a.file,
   });
   return rp ? rp : null;
 }
@@ -251,7 +249,6 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
         id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         filename: f.name,
         mime,
-        asPathRef: mimeToInputMode(mime) === "other",
         file: f,
       };
     });
@@ -734,7 +731,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
       if (sessionId && text) {
         // BET-1124: upload staged files into the new project's uploads dir,
         // then pass them to the panel's auto-submit so the first prompt carries
-        // them (media → FileParts; non-media → @<path> appended). A failed
+        // them. A failed
         // upload aborts the whole send — no session left without its files.
         const attachments: Attachment[] = [];
         for (const a of draft.attachments) {
@@ -747,7 +744,6 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
               remotePath: rp,
               status: "ready",
               source: "drop",
-              asPathRef: a.asPathRef,
             });
           } else {
             setError("Failed to upload " + a.filename);
@@ -848,7 +844,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
         const pick = pickAgentDispatch(text, [], packageAgents);
         if (pick && "error" in pick) throw new Error(pick.error);
         if (pick) {
-          await window.api.agentsDispatch({ sessionId, directory: first.path, slug: pick.slug, text });
+          await window.api.agentsDispatch({ sessionId, directory: first.path, slug: pick.slug, ...agentTaskRequest(text, attachments) });
           dismissDraft(draftId);
           onDone?.();
           return;
@@ -1093,7 +1089,6 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                   mime: a.mime,
                   status: "ready" as const,
                   source: "drop" as const,
-                  asPathRef: a.asPathRef,
                   remotePath: undefined,
                 }))}
                 onRemove={(id) =>

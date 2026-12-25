@@ -9,9 +9,12 @@ export const CLOSE = "</manta-attached-files>";
 const NOTE_FILE = "manta-attached-files.txt";
 const INTRO = "Files attached to this message. They are saved on this computer and not included here: open them with your tools when you need them.";
 const BLOCK = new RegExp(`(?:\\n\\n)?${OPEN}\\n${INTRO.replace(/\./g, "\\.")}\\n((?:- [^\\n]+\\n)+)${CLOSE}`);
-const LINE = /^- (.+) \(([^,()]+), [^()]+\)$/;
+const LINE = /^- ([^\n]+) \(([^,()]+), [^()]+\)$/;
 
 const size = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`);
+
+/** The type without its parameters or the characters that would break its line: `video/webm;codecs="vp9,opus"` → `video/webm`. */
+const plainMime = (mime) => String(mime).split(";")[0].replace(/[(),\r\n]/g, "").trim() || "application/octet-stream";
 
 /** Text that only imitates the note (pasted, or written by someone else) must stay visible: its opening marker gets a
  * look-alike hyphen (same length, so mention offsets hold) and is never taken for the real one. */
@@ -23,7 +26,7 @@ export function neutraliseNoteMarker(text) {
 export function withAttachedFiles(raw, files) {
   const text = neutraliseNoteMarker(raw);
   if (!files.length) return text;
-  const lines = files.map((f) => `- ${f.path} (${f.mime}, ${size(f.bytes)})\n`).join("");
+  const lines = files.map((f) => `- ${f.path} (${plainMime(f.mime)}, ${size(f.bytes)})\n`).join("");
   return `${text ? `${text}\n\n` : ""}${OPEN}\n${INTRO}\n${lines}${CLOSE}`;
 }
 

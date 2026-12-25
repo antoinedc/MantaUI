@@ -78,10 +78,7 @@ export function RoutineComposer({ run, routine, onSent }: { run: RoutineRun; rou
       return;
     }
     const { sent, media } = splitSendableAttachments(attachments);
-    // a file that is not an image or a PDF travels as an `@path` the chat's model reads, as in the chat composer
-    const pathRefs = sent.filter((a) => a.asPathRef).map((a) => `@${a.remotePath}`);
-    const typed = input.trim();
-    const text = [typed, pathRefs.join(" ")].filter(Boolean).join(" ");
+    const text = input.trim();
     setSending(true);
     setError(null);
     setNotice(null);
