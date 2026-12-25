@@ -105,8 +105,43 @@ describe("start work from +", () => {
   });
 
   it("no projects: today's screen", async () => {
-    await open({ workHome: () => Promise.resolve({ version: 1, projects: [] }) });
+    await open({
+      workHome: () => Promise.resolve({ version: 1, projects: [] }),
+      forgeProbe: () => Promise.resolve({ repos: [repo("webapp", null), repo("api", null)], cli: null, homeDir: "/code" }),
+    });
     expect(h!.text()).not.toContain("Your projects");
     expect(h!.text()).toContain("Found 2 repositories on your server.");
+  });
+
+  it("first project not listed yet: its repository isn't offered, and browsing to its folder opens no second workspace", async () => {
+    const { api } = await open({
+      workHome: () => Promise.resolve({ version: 1, projects: [] }),
+      fsListDirs: (dir: unknown) => Promise.resolve({ dir: dir as string, entries: [] }),
+      gitListWorktrees: () => Promise.resolve([]),
+    }, { cwd: "/code/webapp", input: "go" });
+    expect(h!.container.querySelector('input[aria-label="Set up webapp"]')).toBeNull();
+    expect(h!.container.querySelector('input[aria-label="Set up api"]')).not.toBeNull();
+    const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+    await press(button("Browse for a folder…"));
+    await press(button("Select folder"));
+    expect(h!.text()).toContain("This folder belongs to Webapp.");
+    await press(send());
+    expect(api.calls.tmuxNewWindow?.[0]?.[0]).toMatchObject({ sessionName: "web", cwd: "/code/webapp" });
+    expect(api.calls.tmuxNewSession).toBeUndefined();
+  });
+
+  it("sending before the git check answers still makes the ticked worktree", async () => {
+    let answer!: (wts: unknown[]) => void;
+    const git = new Promise<unknown[]>((r) => { answer = r; });
+    const { api } = await open({
+      gitListWorktrees: () => git,
+      gitAddWorktree: () => Promise.resolve({ path: "/code/webapp-worktree", branch: "worktree" }),
+    }, { input: "go" });
+    useStore.setState({ worktreePerSession: true });
+    await press(row());
+    await press(send());
+    await act(async () => { answer([{ path: "/code/webapp", branch: "main" }]); });
+    for (let i = 0; i < 3; i++) await h!.flush();
+    expect(api.calls.tmuxNewWindow?.[0]?.[0]).toMatchObject({ cwd: "/code/webapp-worktree", worktreePath: "/code/webapp-worktree" });
   });
 });

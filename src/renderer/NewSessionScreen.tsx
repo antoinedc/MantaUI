@@ -211,15 +211,15 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // the sidebar's own two reads: its names, order and marks
   const home = useWorkRead(offers ? () => window.api.workHome() : null, `${offers}:${projectsAttempt}`);
   const counts = useWorkRead(offers ? () => window.api.workCounts() : null, `${offers}:${projectsAttempt}`);
+  const chosenProject = !offers || draft.scratch ? null : (draft.startProject ?? null);
   // no projects, or an older box: exactly the screen as it was
-  const plain = !offers || home.data?.projects.length === 0;
+  const plain = !offers || (home.data?.projects.length === 0 && !chosenProject);
   const railList = railProjects(home.data, counts.data);
   const projectsRead: ProjectsRead = home.data
     ? { state: "ready", projects: railList }
     : home.error
       ? { state: "failed", retry: () => setProjectsAttempt((n) => n + 1) }
       : { state: "loading" };
-  const chosenProject = plain || draft.scratch ? null : (draft.startProject ?? null);
   // the box is being asked about a picked folder, or couldn't say: nothing can be sent
   const [check, setCheck] = useState<"wait" | "fail" | null>(null);
   const [busyProject, setBusyProject] = useState<string | null>(null);
@@ -679,7 +679,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
     setBusyProject(null);
     const ask = ++askRef.current;
     showComposerFor();
-    if (plain) {
+    if (!offers) {
       setCheck(null);
       updateDraft(draftId, { cwd: path, startProject: null });
       return;
@@ -821,7 +821,8 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
       // worktree block is entirely skipped in scratch mode (nothing to branch
       // from).
       let worktreePath: string | undefined;
-      if (!draft.scratch && draft.wantWorktree && isGitRepo) {
+      // Asked here: a send can come before the screen's own git check of this folder has answered.
+      if (!draft.scratch && draft.wantWorktree && (await window.api.gitListWorktrees(draft.cwd)).length > 0) {
         const wt = await window.api.gitAddWorktree({ cwd: draft.cwd, name: draft.worktreeBranch });
         worktreePath = wt.path;
       }
@@ -919,7 +920,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
     try {
       const [first, ...rest] = wts;
       // The folder of a project whose workspace is open: the copies open there, never in a second workspace.
-      const workspace = offers && !plain ? (await window.api.projectsStartTarget({ directory: baseCwd })).tmuxSession : null;
+      const workspace = offers ? (await window.api.projectsStartTarget({ directory: baseCwd })).tmuxSession : null;
       const firstWindow = { cwd: first.path, windowName: worktreeName(first), chatMode: true };
       const created = workspace
         ? await window.api.tmuxNewWindow({ sessionName: workspace, ...firstWindow })
@@ -1058,8 +1059,8 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   const scratchHint = draft.scratch ? (scratchProposal?.hint ?? null) : null;
 
   const waiting = draft.input.trim() || draft.attachments.length > 0 ? { text: draft.input.trim(), files: draft.attachments.length } : null;
-  // repositories that are already one of your projects aren't offered again
-  const newRows = plain ? rows : rows.filter((r) => !r.project);
+  // repositories that are already one of your projects aren't offered again (only a box that knows projects marks them)
+  const newRows = rows.filter((r) => !r.project);
   const repoSentence = probePending
     ? "Looking for repositories on your server…"
     : probeFailed
@@ -1602,7 +1603,9 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                     <div className="text-center space-y-1 mb-4">
                       <h1 className="text-display font-bold tracking-tight text-text">What's up next?</h1>
                       <p className="text-body text-text-faint">
-                        Found {probeRepos.length} {probeRepos.length === 1 ? "repository" : "repositories"} on your server.
+                        {newRows.length === 0
+                          ? "No other repositories to set up."
+                          : `Found ${newRows.length} ${newRows.length === 1 ? "repository" : "repositories"} on your server.`}
                       </p>
                     </div>
 
@@ -1630,12 +1633,14 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                     <ZeroStateActions
                       className="mt-3"
                       actions={[
-                        {
-                          label: `Set up ${checked.size} workspace${checked.size === 1 ? "" : "s"}`,
-                          tone: "primary",
-                          onClick: () => void setupWorkspaces(),
-                          disabled: checked.size === 0 || namingBlocked,
-                        },
+                        ...(newRows.length > 0
+                          ? [{
+                              label: `Set up ${checked.size} workspace${checked.size === 1 ? "" : "s"}`,
+                              tone: "primary" as const,
+                              onClick: () => void setupWorkspaces(),
+                              disabled: checked.size === 0 || namingBlocked,
+                            }]
+                          : []),
                         { label: "Browse for a folder…", tone: "default", onClick: () => setPickerOpen(true) },
                         { label: "Clone from GitHub…", tone: "default", onClick: () => setCloneOpen(true), disabled: cloneBlocked },
                         { label: "Start from scratch", tone: "default", onClick: startScratch },
@@ -1644,7 +1649,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                   )
                 }
               >
-                <div className="space-y-1">{rows.map(batchDone ? batchRow : setupRow)}</div>
+                <div className="space-y-1">{newRows.map(batchDone ? batchRow : setupRow)}</div>
               </ScrollFrame>
             )}
         </>
