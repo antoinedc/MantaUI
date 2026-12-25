@@ -1,0 +1,9 @@
+# Holds a task workspace's local port; the port itself is in the instance's drop-in (workspace.mjs).
+[Unit]
+Description=manta: the local port of task workspace %i
+
+[Socket]
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

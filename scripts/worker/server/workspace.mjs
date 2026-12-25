@@ -135,6 +135,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   const loginFile = (name) => join(paths.run, `${name}.json`);
   const unit = (name) => `manta-ws@${name}.service`;
   const dropIn = (name) => join(paths.units, `${unit(name)}.d`);
+  const socket = (name) => `manta-ws@${name}.socket`;
+  const socketDropIn = (name) => join(paths.units, `${socket(name)}.d`);
   const user = (name) => `mw-${name}`;
   const disk = freeDisk ?? (() => ((s) => s.bavail * s.bsize)(statfsSync(paths.state)));
   const systemctl = (...args) => exec("systemctl", args);
@@ -194,6 +196,10 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const config = JSON.parse(await readFile(join(paths.state, "config.json"), "utf8"));
     const rel = rec.release;
     const lines = [
+      "[Unit]",
+      // never without its port held
+      `Requires=${socket(rec.name)}`,
+      `After=${socket(rec.name)}`,
       "[Service]",
       "ExecStart=",
       `ExecStart=${rel}/node/bin/node ${rel}/app/src/cli/manta.mjs worker run`,
@@ -209,8 +215,36 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await systemctl("daemon-reload");
   }
 
+  /** systemd listens on the workspace's port from here until `halt`, so no other task can take it while the daemon restarts. */
+  async function holdSocket(rec) {
+    await mkdir(socketDropIn(rec.name), { recursive: true });
+    await writeAtomic(join(socketDropIn(rec.name), "port.conf"), `[Socket]\nListenStream=127.0.0.1:${rec.port}\n`, 0o644);
+    await systemctl("daemon-reload");
+    await systemctl("enable", "--quiet", socket(rec.name));
+    await systemctl("start", socket(rec.name));
+  }
+
+  /** Holds `rec.port`, or another one if something took it while the workspace was not holding it (`rec.port` is then changed). */
+  async function holdPort(rec) {
+    const taken = new Set((await all()).filter((r) => r.name !== rec.name).map((r) => r.port));
+    let failure;
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        return await holdSocket(rec);
+      } catch (e) {
+        failure = e;
+        await systemctl("disable", "--quiet", "--now", socket(rec.name));
+        taken.add(rec.port);
+        rec.port = await freePort(taken);
+      }
+    }
+    throw failure;
+  }
+
   /** No process of the workspace is left when this returns. */
   async function halt(name) {
+    // first: a connection to a held port would start the service again
+    if (existsSync(socketDropIn(name))) await systemctl("disable", "--quiet", "--now", socket(name));
     if (existsSync(dropIn(name))) {
       await systemctl("disable", "--quiet", unit(name));
       await systemctl("stop", unit(name));
@@ -234,6 +268,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     }
     await halt(rec.name);
     await rm(dropIn(rec.name), { recursive: true, force: true });
+    await rm(socketDropIn(rec.name), { recursive: true, force: true });
     await systemctl("daemon-reload");
     await rm(loginFile(rec.name), { force: true });
     await rm(join(homes, rec.name), { recursive: true, force: true });
@@ -278,6 +313,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await rm(temp, { recursive: true, force: true });
     await mkdir(temp, { recursive: true, mode: 0o700 });
     await chmod(temp, 0o1777);
+    await holdPort(rec);
     await writeDropIn(rec);
     rec.state = "made";
     await save(rec);
@@ -285,6 +321,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   async function begin(rec, url, { limitMs, keepMs }) {
+    await holdPort(rec);
     await writeDropIn(rec, await allowed(url));
     // recorded before it runs: cut here, it is held to these times and not to the older ones
     Object.assign(rec, { state: "running", url, limitMs, keepMs, expiresAt: now() + limitMs });

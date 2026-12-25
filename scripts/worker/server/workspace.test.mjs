@@ -20,8 +20,12 @@ function world(t, { memoryGB = 8 } = {}) {
   const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null };
   async function run(command, args, { input } = {}) {
     w.calls.push([command, ...args].join(" "));
+    if (w.failOnce === w.calls.at(-1)) {
+      w.failOnce = null;
+      throw new Error("address already in use");
+    }
     if (input !== undefined) w.inputs.push(input);
-    if (w.cutAt === command || w.cutAt === `${command} ${args[0]}`) throw new Error(`cut at ${command}`);
+    if (w.cutAt === command || w.cutAt === `${command} ${args[0]}` || w.cutAt === w.calls.at(-1)) throw new Error(`cut at ${command}`);
     if (command === "getent") return { status: w.users.has(args[1]) ? 0 : 2 };
     if (command === "useradd") {
       assert.ok(!w.users.has(args.at(-1)), "useradd of a user that exists");
@@ -134,12 +138,33 @@ for (const at of ["useradd", "cp", "chown", "runuser", "systemctl"]) {
   });
 }
 
+test("systemd holds each workspace's port before anything runs in it; a port taken meanwhile is replaced", async (t) => {
+  const w = world(t);
+  const socketFile = () => readFileSync(join(w.paths.units, "manta-ws@a.socket.d/port.conf"), "utf8");
+  await w.make();
+  assert.match(socketFile(), /ListenStream=127\.0\.0\.1:8800\n/);
+  assert.match(w.dropIn("a"), /Requires=manta-ws@a\.socket\n/);
+  assert.ok(w.calls.includes("systemctl start manta-ws@a.socket"), "held from make on");
+  await w.call("start a", ENROL);
+  w.calls.length = 0;
+  await w.call("rest a --for-ms 9000");
+  const at = (c) => w.calls.indexOf(c);
+  assert.ok(at("systemctl disable --quiet --now manta-ws@a.socket") >= 0);
+  assert.ok(at("systemctl disable --quiet --now manta-ws@a.socket") < at("systemctl stop manta-ws@a.service"), "or a connection would start it again");
+  w.failOnce = "systemctl start manta-ws@a.socket";
+  await w.call("wake a --limit-ms 60000 --keep-ms 5000").catch((e) => assert.fail(e.message));
+  assert.doesNotMatch(socketFile(), /:8800\n/);
+  assert.equal(/:(\d+)\n/.exec(socketFile())[1], /LOOPBACK_PORT=(\d+)\n/.exec(w.dropIn("a"))[1]);
+  await w.call("remove a");
+  assert.ok(!existsSync(join(w.paths.units, "manta-ws@a.socket.d")));
+});
+
 test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {
   const w = world(t);
   await w.make();
   await w.call("start a", ENROL);
   await w.call("rest a --for-ms 1000");
-  w.cutAt = "systemctl start";
+  w.cutAt = "systemctl start manta-ws@a.service";
   await assert.rejects(w.call("wake a --limit-ms 60000 --keep-ms 5000"), /cut at/);
   w.cutAt = null;
   w.clock += 2_000; // past the rest's time
