@@ -1,0 +1,12 @@
+const F="font:14px/20px sans-serif;",L=Array.from({length:60},(_,i)=>`<div>row ${i+1}</div>`).join("");
+const btn="<button style='height:30px' onclick=\"s.textContent=++window.n||(window.n=1)\">Go</button><b id=s>0</b>";
+const doc=(css,b)=>`<!doctype html><style>body{margin:0;${F}}${css}</style><body>${b}</body>`;
+const B=[20,15],P={};
+for(const v of [50,60,70]) P["max"+v+"vh"]={html:doc(`.l{max-height:${v}vh;overflow:auto}`,`<div style=height:40px>${btn}</div><div class=l>${L}</div>`),steps:[B,B]};
+P.short60vh={html:doc(`.l{max-height:60vh;overflow:auto}`,`<div style=height:40px>${btn}</div><div class=l>${L.slice(0,250)}</div>`),steps:[B]};
+P.h50vh={html:doc(".l{height:50vh;overflow:auto}",`<div style=height:40px>${btn}</div><div class=l>${L}</div>`),steps:[B,B]};
+for(const n of [20,40,60,100]) P["calc"+n+"head40"]={html:doc(`.l{height:calc(100vh - ${n}px);overflow:auto}`,`<div style=height:40px>${btn}</div><div class=l>${L}</div>`),steps:[B,B,B]};
+P.modal={html:doc(`body{padding:16px}.l{max-height:80vh;overflow-y:auto;border:1px solid}`,`<div class=l><h3>Results</h3>${btn}${L}</div>`),steps:["wait"]};
+P.log300append={html:doc(".l{height:300px;overflow:auto}",`<div class=l id=l>${L}</div><script>setInterval(function(){l.insertAdjacentHTML('beforeend','<div>x</div>')},400)</script>`),steps:["wait"]};
+P.log300margin={html:doc("body{margin:8px}.l{height:300px;overflow:auto}",`<div class=l id=l>${L}</div><script>setInterval(function(){l.insertAdjacentHTML('beforeend','<div>x</div>')},400)</script>`),steps:["wait"]};
+export const PAGES=P;
