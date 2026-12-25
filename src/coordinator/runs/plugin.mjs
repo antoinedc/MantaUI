@@ -5,6 +5,7 @@
 // attempt) and `abandoned` (the task runs on the box instead).
 import { clearImmediate, setImmediate } from "node:timers";
 import { initialRun } from "../../shared/workerProtocol/runReducer.mjs";
+import { createFreestyleClient } from "../machines/client.mjs";
 import { freestyleFromConfig } from "../machines/freestyle.mjs";
 import { createPlugin as createMachinesPlugin } from "../machines/plugin.mjs";
 import { hourlyUsd, worstCase } from "../machines/spend.mjs";
@@ -37,9 +38,13 @@ async function whenFree(work) {
   }
 }
 
-export function createPlugin({ core, store, gateway, events, config, client, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
+export function createPlugin({ core, store, gateway, events, config, client, clientFor, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
-  const provider = freestyleFromConfig(m, { client, log });
+  /** `key` → the key to call with; without it `m.keyFile` is read at each call. */
+  const clientOf = client ? () => client : (clientFor ?? ((key) => createFreestyleClient({ keyFile: () => m.keyFile, key })));
+  // with Manta's own copy of the key, the calls go with the one in use, not with whatever the file says now
+  const provider = freestyleFromConfig(m, { client: clientOf(m.usedKeyFile ? () => base.account.key() : undefined), log });
+  const listWith = (key) => freestyleFromConfig(m, { client: clientOf(() => key), log }).list();
   /**
    * What is on the job's machine after this run, as a result's `git`. A run that never started added nothing: it is what the last round
    * that ran left. (The machines' own sweep must read it the same way, so they get this store.)
@@ -59,8 +64,9 @@ export function createPlugin({ core, store, gateway, events, config, client, now
       return row && { ...row, git: gitAfter(key, row) };
     },
   };
-  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, now, log });
-  const { machines } = base;
+  const onRefused = (why) => void events.emit("account", { why });
+  const base = createMachinesPlugin({ core, store: machineStore, gateway, config, provider, listWith, onRefused, now, log });
+  const { machines, account } = base;
   /** The machines' own file, as of now: it is written before anything it describes happens. */
   const state = () => openState(m.stateFile);
   const records = () => state().data.machines;
@@ -204,18 +210,23 @@ export function createPlugin({ core, store, gateway, events, config, client, now
     /** Waits for what is being done with the job's machine; several in a row are applied in the order they came. */
     login: (next) => inTurn(jobOf(next.key), () => whenFree(() => base.login(next))),
 
-    prepare: ({ projectId, repoDir }) => base.prepare(projectId, { repoDir }),
+    async prepare({ projectId, repoDir }) {
+      await account.settle();
+      return base.prepare(projectId, { repoDir });
+    },
     abandon,
     abandoned: isAbandoned,
     engine: sessions.engine,
 
     /** `spentUsd` counts as `assertAffordable` will, with one more of the cheapest machine: else launches it refuses are prepared again and again. */
-    capacity() {
+    async capacity() {
+      await account.settle();
+      const blocked = account.blocked();
       const { data, openRuns } = state();
       const [cheapest] = Object.values(data.snapshots).flatMap((s) => s.current ?? []).sort((a, b) => hourlyUsd(a) - hourlyUsd(b));
       const { cpu, memoryGiB, storageGiB } = cheapest ?? {};
       const next = cheapest ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
-      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()) };
+      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked } : {}) };
     },
 
     /** Before anything of a submission is stored. → why it is refused, or null. */
@@ -225,6 +236,9 @@ export function createPlugin({ core, store, gateway, events, config, client, now
       if (run || !params?.projectId) return null; // known already, or the core refuses it
       const { data } = state();
       const kept = attempt > 1 && Object.values(data.machines).some((r) => jobOf(r.runKey) === jobId && (r.state === "running" || r.state === "paused"));
+      // a kept machine is still woken on a paused account (it exists already), not without a key or in the middle of a change of it
+      const blocked = account.blocked();
+      if (blocked && (!kept || blocked === "no-key" || blocked === "switching")) return { code: "blocked", error: `the account takes no task now (${blocked})` };
       return kept || data.snapshots[params.projectId]?.current ? null : { code: "no-snapshot", error: "no snapshot of the project is ready" };
     },
 

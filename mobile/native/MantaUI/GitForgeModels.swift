@@ -23,6 +23,7 @@ private enum WireKey: String, CodingKey {
     case ok, error, kind, message
     case head, base, fileCount, title, body
     case pr, url, draft
+    case secretCheck
 }
 
 /// One element of a list that decodes to nil instead of failing the whole list.
@@ -498,14 +499,27 @@ enum GitShipPreviewResult: Decodable, Equatable, Sendable {
     }
 }
 
+/// The box's secret check stopped the push (nothing was sent). The box words it;
+/// `sha` is what "Push anyway" sends back.
+struct GitSecretCheck: Decodable, Equatable, Sendable {
+    var sha: String
+    var title: String
+    var detail: String
+}
+
 /// `forge:ship`.
 enum GitShipResult: Decodable, Equatable, Sendable {
     case ok(pr: GitPullRequest?, url: String)
     case failed(GitFailure)
+    case stopped(GitSecretCheck)
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: WireKey.self)
         guard gitOk(c) else {
+            if let check = try? c.decodeIfPresent(GitSecretCheck.self, forKey: .secretCheck) {
+                self = .stopped(check)
+                return
+            }
             self = .failed(GitFailure(from: c))
             return
         }

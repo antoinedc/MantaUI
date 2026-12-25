@@ -36,7 +36,6 @@ import {
   COMPACT_CACHE_TTL_FALLBACK_MS,
 } from "./optimizer/compaction.mjs";
 import { createConstraintStore, createConstraintExtractor } from "./optimizer/constraints.mjs";
-import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
 import { startQuietChildren } from "./quietChildren.mjs";
 import { createHistoryArchive } from "./historyArchive.mjs";
 import { ensureHistoryCommand } from "./historyShim.mjs";
@@ -45,7 +44,6 @@ import { parseTailnetHosts } from "./tailnet.mjs";
 import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
 import {
   resolvePolicy,
-  validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
 import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesIn } from "./jsonStore.mjs";
@@ -61,6 +59,10 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { createWorkers } from "./workers.mjs";
+import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
+import { isPrivateServerUrl } from "../shared/transport.mjs";
+import { checkKey } from "../coordinator/machines/freestyle.mjs";
+import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
@@ -177,7 +179,9 @@ import { createAccountsEvents } from "./accountsEvents.mjs";
 import { createAccountsManager } from "./accountsManager.mjs";
 import { createLimitSignalHandler } from "./seatLimitSignal.mjs";
 import { createSeatAssigner, seatMoveActivityEntry } from "./seatAssignment.mjs";
+import { readSeatStatesFrom } from "./seatTable.mjs";
 import { installShutdownFlush } from "./shutdownFlush.mjs";
+import { startHangWatchdog } from "./hangWatchdog.mjs";
 import { createDrain } from "./drain.mjs";
 import { createUsageCalibration } from "./usageCalibration.mjs";
 import { createSeatAttribution } from "./seatAttribution.mjs";
@@ -194,7 +198,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt } from "./delegate.mjs";
+import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -834,6 +838,12 @@ const opencodeService = createOpencodeService();
 const boxAuth = await ensureAuth();
 const SERVER_VERSION = await readServerVersion(PROJECT_ROOT);
 const bootConfig = await local.configGet();
+// The address a task's machine calls back, "" without one: a private one (Tailscale) can't be reached from there, and on macOS the
+// installer sets up no public one.
+function machineAddress() {
+  const url = publicBaseUrl();
+  return process.platform === "darwin" || isPrivateServerUrl(url) ? "" : url;
+}
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -848,13 +858,14 @@ const workers = await createWorkers({
     const offRefresh = accountsService.onRefreshOutcome(() => listener());
     return () => (off(), offRefresh());
   },
-  publicUrl: () => publicBaseUrl(),
+  publicUrl: machineAddress,
   boxId: () => boxAuth.box_id,
   api: `http://127.0.0.1:${Number(process.env.MANTA_MOBILE_PORT ?? 8787)}`,
   releaseRoot: PROJECT_ROOT,
   onEvent: (raw) => onOpencodeEvent(raw),
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
+  onAccountRefused: (why) => void ownFreestyleKey.refused(why),
 });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
@@ -1131,6 +1142,9 @@ const accountsManager = createAccountsManager({
   accounts: accountsService,
   seatAssigner,
   listSeatSnapshots,
+  // The Settings views read the seat table (memory), not disk + opencode on every click (#76).
+  readSeatStates: readSeatStatesFrom(seatAssigner.seatTable, (provider) => accountsService.seatStates(provider)),
+  refreshSeatStates: () => seatAssigner.refreshSeatTable(),
   kFor: (provider) => usageCalibration.readerFor(provider),
   claudeLogin: {
     start: (configDir, seatId) => startClaudeLogin("anthropic", { configDir, seatId }),
@@ -2324,7 +2338,7 @@ const optimizerCounterfactual = createCounterfactualStore({
 
 // Optimizer P2.5 (BET-1347): the activity log store — the trust surface that
 // lists every parameter change the optimizer made on its own. Wired so the
-// tuner, the compaction scheduler and the eco recorder can append, and exposed
+// compaction scheduler and the eco recorder can append, and exposed
 // on the `optimizer:summary` read model's `activity` slice.
 const optimizerActivity = createActivityLog({
   load: () => readJsonSync(statePath("optimizer-log.json"), []),
@@ -2807,83 +2821,6 @@ const stopCompactionScheduler = startPoller(() => compactionScheduler.tick(), {
 // eslint-disable-next-line no-unused-vars
 void stopCompactionScheduler;
 
-// ---------------------------------------------------------------------------
-// Optimizer P2.5 (BET-1347) — the tuner + guardrails + telemetry wiring.
-//
-// The tuner is the conservative bandit that earns its own parameter changes.
-// It ONLY runs when the optimizer switch is on; with it off it neither
-// observes nor writes (`createTuner` guards this internally). It is the ONLY
-// writer of `optimizer-policy.json`. Guardrails trip -> instant revert + a
-// rolled-back activity entry naming which.
-// ---------------------------------------------------------------------------
-
-// Cache-hit guardrail reader. Tracks a rolling per-hour history of the
-// summary's cache-hit %; trips when the CURRENT rate has fallen more than
-// GUARD_CACHE_HIT_DROP_PTS below the value ~GUARD_SUSTAIN_MS ago, sustained.
-// Churn and cost-per-turn guardrails are not derived here — the ledger/parts
-// the plugin would need to report do not exist on the server yet, so those
-// two default to no-trip (fail-open: the bandit only acts on evidence).
-const cacheHitHistory = []; // { at, pct }
-function readGuardrails() {
-  const summary = optimizerSummaryCached();
-  let hitPct = null;
-  try {
-    const s = summary?.cacheShare;
-    const denom = (s?.cacheRead ?? 0) + (s?.cacheWrite ?? 0) + (s?.input ?? 0);
-    if (denom > 0) hitPct = ((s.cacheRead ?? 0) / denom) * 100;
-  } catch {
-    hitPct = null;
-  }
-  const t = Date.now();
-  if (typeof hitPct === "number") {
-    cacheHitHistory.push({ at: t, pct: hitPct });
-    while (cacheHitHistory.length && t - cacheHitHistory[0].at > GUARD_SUSTAIN_MS * 4) cacheHitHistory.shift();
-    const earlier = cacheHitHistory.find((e) => t - e.at >= GUARD_SUSTAIN_MS - 5_000);
-    if (earlier && earlier.pct - hitPct >= GUARD_CACHE_HIT_DROP_PTS) {
-      return { tripped: true, which: "cache-hit", evidence: { hitDropPts: Math.round((earlier.pct - hitPct) * 10) / 10 } };
-    }
-  }
-  return null;
-}
-let optimizerSummaryCachedValue = null;
-function optimizerSummaryCached() {
-  return optimizerSummaryCachedValue;
-}
-
-// The repo the tuner tunes: the box's primary project directory (config's
-// first project), or "" -> no tuning. Single-primary on a single-user box; the
-// policy route reads this same repo table by directory.
-const tunerDirectory = (bootConfig?.projects?.[0]?.defaultCwd ?? "").trim();
-
-const optimizerTuner = createTuner({
-  directory: tunerDirectory,
-  enabled: async () => (await local.configGet())?.optimizerEnabled === true,
-  now: Date.now,
-  activityLog: optimizerActivity,
-  sessionCount: async () => (await optimizerSummary())?.bySession?.length ?? 0,
-  observeGuardrails: readGuardrails,
-  loadTunerState: () => readJsonSync(statePath("optimizer-tuner.json"), {}),
-  saveTunerState: (s) => writeJsonAtomic(statePath("optimizer-tuner.json"), JSON.stringify(s, null, 2)),
-});
-
-// Backstop sweep only — the event-driven triggers (new sessions, regime change,
-// guardrail trip) also call tune() from their publish points; this is just the
-// floor that guarantees a box seeing none of them still gets evaluated.
-const stopTuner = startPoller(async () => {
-  // Refresh the cached summary the guardrail reader peeks at.
-  try {
-    optimizerSummaryCachedValue = await optimizerSummary();
-  } catch {
-    optimizerSummaryCachedValue = null;
-  }
-  await optimizerTuner.tune();
-}, {
-  intervalMs: TUNE_IDLE_SWEEP_MS,
-  label: "optimizer-tuner",
-});
-// eslint-disable-next-line no-unused-vars
-void stopTuner;
-
 // The internal-session provenance list is bounded: 50 ids per 5 min are checked against opencode (each id about every 40 min), and an id is
 // dropped only once its session is confirmed gone twice, at least 6 h apart (internalSessions.mjs), so more reads than that buy nothing.
 // `readSession` answers found / missing / unknown.
@@ -3183,7 +3120,10 @@ const agentsEngine = createAgentsEngine({
   sessionLines: createSessionLines({
     readReports: () => listProgress(),
     todosOf: (sid) => streamInterp.getState(sid)?.todos ?? null,
-    lastAssistantOf: async (sid) => summarizeTranscript(await oc.listMessages(sid, { limit: 6 })).lastAssistant ?? "",
+    // every row's last words in one read of opencode's database, never one request per row (#455); the request is only for a
+    // session that database doesn't have (a task machine's) or when it can't be read
+    readLastLines: async (ids) => (await knowledgeRunDbTask("sessionLastLines", { ids }, { timeoutMs: 5_000, lane: "user" })).lines,
+    lastAssistantOf: async (sid, { signal }) => summarizeTranscript(await oc.listMessages(sid, { limit: 6, signal })).lastAssistant ?? "",
   }),
   delegateView,
   // Phase 2 (the lead): "is this chat led?" must never read an unreadable store as "no" — the reader THROWS instead.
@@ -3240,6 +3180,30 @@ startFolderNotice(
     },
   }),
 );
+// The user's own Freestyle key (ownFreestyleKey.mjs): the secret `MANTA_FREESTYLE_KEY` turns task machines on, and Manta says in its
+// own chat what became of it. No key: no file and no timer.
+const WORKERS_FILE = statePath("workers.json");
+const ownFreestyleKey = createOwnFreestyleKey({
+  loadSecrets: loadSecretsStrict,
+  keyFile: workers.keyCopy,
+  stateFile: statePath("freestyle-notices.json"),
+  machinesFile: statePath("coordinator-machines.json"),
+  settings: workers.settings,
+  publicUrl: machineAddress,
+  checkKey,
+  records: () => loadDelegateJobsShared(),
+  limitsNote: `\n\nFor later, not for this reply: if the user asks to change the limits (5 machines at once, $5 a day), write ${WORKERS_FILE} as ${JSON.stringify(OWN_ACCOUNT)} with maxMachines or dailyUsd changed, and change nothing else in it.`,
+  post: async (text, id) => {
+    const sid = (await agentsEngine.leadConversation())?.sessionId;
+    if (!sid) return false;
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Freestyle", metadata: { source: "freestyle" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+    return true;
+  },
+});
+// at start and at every change of a secret; a message that can't be posted yet waits for the module's own next pass
+void ownFreestyleKey.sync();
+bus.subscribe((evt) => evt?.kind === "secrets.updated" && void ownFreestyleKey.sync());
 // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
 const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
@@ -3267,7 +3231,7 @@ projectSummariesWriter = createProjectSummaries({
   readTasks: async () => {
     // the writer's code is synchronous about names: refresh them before every pass (read beside the tasks, not before them)
     const [tasks] = await Promise.all([
-      agentsEngine.fleetTasks(),
+      agentsEngine.fleetTasks({ waitInFull: true }), // a summary is never written from rows with a missing project (#422)
       agentsEngine
         .scan()
         .then((scanned) => {
@@ -3277,7 +3241,10 @@ projectSummariesWriter = createProjectSummaries({
     ]);
     return tasks;
   },
-  readNeeds: () => needsYouMemo.get(),
+  readNeeds: async () => {
+    const shared = await needsYouMemo.get();
+    return shared.projectsMissing ? agentsEngine.needsYou({ waitInFull: true }) : shared; // as above
+  },
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
   recentEndedAll: () => agentsEngine.recentEndedAll(),
@@ -3516,7 +3483,7 @@ const trackerEngine = createTrackerEngine({
   runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
   mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
-  isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
+  isInfrastructureEnd: (job) => retryableEnd(job) || cutOffEnd(job), // a failed end a retry may help (tracker/engine.mjs), plus a run the box cut off
   // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
   limitOfJob: (job) => providerLimits.limitOfJob(job),
   limitForHandler: async (slug, { provider } = {}) => {
@@ -6269,26 +6236,20 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Optimizer policy (BET-1343, READ-ONLY) ----------
-  // GET /api/optimizer/policy?sessionID=&directory= → the resolved policy
+  // GET /api/optimizer/policy?sessionID= → the resolved policy
   // (resolvePolicy result) plus `sessionID` echoed back. The route is on the
   // observe plugin's refresh path, so it must answer in single-digit ms:
   // `cacheTtlMs` is read from the SHARED memoized optimizer:summary's `ttl`
-  // slice (never re-measured, never a DB query here), config is the in-memory
-  // AppConfig, and the per-repo tuner table is a tiny `optimizer-policy.json`
-  // read through the shared readJsonSync. `directory` (empty allowed) is used
-  // only as the repo-table key. An absent file is the normal case and is
-  // silent (validateRepoTable → {repos:{}}). Nothing writes the table in this
-  // stage. Behind the /api/* Bearer gate (no exemption).
+  // slice (never re-measured, never a DB query here) and config is the in-memory
+  // AppConfig. Behind the /api/* Bearer gate (no exemption).
   if (path === "/api/optimizer/policy") {
     try {
       if (req.method === "GET") {
         const sessionID = url.searchParams.get("sessionID") || "";
-        const directory = url.searchParams.get("directory") || undefined;
         const summary = await optimizerSummary();
         const cacheTtlMs = optimizerCacheTtlMs(summary?.ttl ?? null);
-        const repoTable = validateRepoTable(readJsonSync(statePath("optimizer-policy.json"), {}));
         const config = await local.configGet();
-        const policy = resolvePolicy({ config, repoTable, directory, cacheTtlMs });
+        const policy = resolvePolicy({ config, cacheTtlMs });
         // §15: the handoff budget block — authoritative for THIS session only (null when unmeasured).
         respondJson(res, 200, { ...policy, sessionID, handoff: sessionID ? await handoffEngine.policyFor(sessionID) : null });
         return;
@@ -6949,6 +6910,7 @@ server.on("upgrade", handleUpgrade);
 
 server.listen(PORT, HOST, () => {
   console.log(`manta listening on http://${HOST}:${PORT}`);
+  startHangWatchdog(); // from here on only: start-up may run long one-off migrations
   workers.start();
 
   // Warm the model ledger's 30-day horizon a few seconds after boot. The load runs in the

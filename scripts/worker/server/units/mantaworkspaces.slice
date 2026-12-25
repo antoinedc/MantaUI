@@ -1,0 +1,3 @@
+# Every task workspace (walls.conf), together. No dash in the name: it would nest this under a parent of normal weight.
+[Slice]
+CPUWeight=20

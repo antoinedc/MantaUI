@@ -1,5 +1,5 @@
 // The Freestyle SDK behind a small interface, so everything else is tested with a fake. The API key is read from its file at
-// call time. No error leaves here with the key, a secret of the request, or the SDK's error object (which may hold both).
+// call time, or asked of `key` when one is given. No error leaves here with the key, a secret of the request, or the SDK's error object (which may hold both).
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -14,9 +14,9 @@ function secretsOf(args) {
   return rules.flatMap((r) => (r.transform ?? []).flatMap((t) => Object.values(t.headers ?? {}).flatMap((v) => [v, v.replace(/^\w+ /, "")])));
 }
 
-export function createFreestyleClient({ keyFile, load = () => import("freestyle"), writeWaitsMs = WRITE_WAITS_MS }) {
+export function createFreestyleClient({ keyFile, key: given, load = () => import("freestyle"), writeWaitsMs = WRITE_WAITS_MS }) {
   let cached = null;
-  async function sdk() {
+  async function fromFile() {
     const file = keyFile();
     let key = "";
     try {
@@ -25,6 +25,10 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
       throw new Error(`the Freestyle API key file ${file} can't be read (${e.code})`);
     }
     if (!key) throw new Error(`the Freestyle API key file ${file} is empty`);
+    return key;
+  }
+  async function sdk() {
+    const key = await (given ?? fromFile)();
     if (cached?.key !== key) {
       const { Freestyle } = await load();
       // the SDK's own transport shares one HTTP/2 connection: during a big upload a third of the other calls on it are cut off
@@ -73,6 +77,8 @@ export function createFreestyleClient({ keyFile, load = () => import("freestyle"
   };
 
   return {
+    /** One read call: does the account answer this key? */
+    check: () => call("check", (f) => f.vms.list({ limit: 1 })),
     createVm: (spec) => call("createVm", (f) => create(f, spec), { args: spec, again: (f) => createdOrCreate(f, spec) }),
     getVm: (id) => call("getVm", async (f) => view(await f.vms.get(id)), { gone: null }),
     listVms: () => call("listVms", async (f) => {

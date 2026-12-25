@@ -8,6 +8,7 @@
 //     requires none (a private repository on a free plan can't) goes by the checks reported on that exact commit: one still running
 //     is pending, one failed refuses, all passed merges. Nothing merges there until 2 minutes after the pull request last changed
 //     (a push changes it), whatever has reported, so checks that haven't appeared yet don't slip through.
+//   - a failed check nobody requires never holds a merge back, but the card and the result name it.
 //   - a branch rule that is no check (a review, a code scan, …) and isn't met refuses, naming it. ONE exception, the user's choice of
 //     22 Dec ("Merge with your rights"): when a missing approval is all that is unmet, Manta merges with the owner's login, which the
 //     forge lets past it, and says which rule was passed over; on Ask the card names it before the yes. Checks, changes requested,
@@ -51,7 +52,9 @@ const REPO_MESSAGES = Object.freeze({
 
 const errorText = (e) => String(e?.message ?? e);
 const refuse = (error, message) => ({ ok: false, error, message });
-const list = (checks) => checks.map((c) => `${c.name} (${{ pending: "still running", missing: "not reported yet", failed: "failed" }[c.state]})`).join(", ");
+/** A check's name as one short line: whoever opens the pull request can choose it. */
+const checkName = (name) => String(name).replace(/\s+/g, " ").trim().slice(0, 80);
+const list = (checks) => checks.map((c) => `${checkName(c.name)} (${{ pending: "still running", missing: "not reported yet", failed: "failed" }[c.state]})`).join(", ");
 
 /** With no required check: what the checks on the commit say (verdict and why), or null when they let it merge. */
 function byReported({ reported = [], updatedAt }, now) {
@@ -67,11 +70,17 @@ function byReported({ reported = [], updatedAt }, now) {
   return null;
 }
 
+/** The failed checks nobody requires, in one sentence; "" for none. */
+const optionalNote = (names = []) => (names.length ? `${names.length} optional check${names.length > 1 ? "s" : ""} failed: ${names.map(checkName).join(", ")}.` : "");
+
 /** Which rule let it merge, for the chat. */
-function basisOf({ required, reported = [], partial }) {
-  if (required.length) return "Its required checks had passed.";
+function basisOf({ required, reported = [], partial, optionalFailed }) {
+  if (required.length) {
+    const note = optionalNote(optionalFailed);
+    return note ? `Its required checks had passed. ${note} Say so to the user.` : "Its required checks had passed.";
+  }
   const rule = reported.length
-    ? `This branch has no required checks, so Manta went by the checks reported on this commit, all passed: ${reported.map((c) => c.name).join(", ")}.`
+    ? `This branch has no required checks, so Manta went by the checks reported on this commit, all passed: ${reported.map((c) => checkName(c.name)).join(", ")}.`
     : "This branch has no required checks and no check was reported on this commit, so none ran.";
   return partial ? `${rule} ${PARTIAL}` : rule;
 }
@@ -230,6 +239,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
         project: entry.project,
         question: [
           `Merge ${nameOf(entry)} into ${entry.base}, at commit ${entry.sha.slice(0, 7)}?`,
+          optionalNote(entry.optionalFailed),
           entry.passed ? `This rule isn't met: ${entry.passed}. Merging uses your own rights to go past it.` : "",
         ]
           .filter(Boolean)
@@ -238,7 +248,8 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
           { label: YES, description: entry.whenChecksPass ? "Manta merges it once its required checks have passed" : "Manta merges it now" },
           { label: NO, description: "Nothing is merged" },
         ],
-        box: { kind: "merge", key: entry.key, sha: entry.sha, base: entry.base, ...(entry.passed && { passed: entry.passed }) },
+        // what the card says is part of which card it is
+        box: { kind: "merge", key: entry.key, sha: entry.sha, base: entry.base, ...(entry.passed && { passed: entry.passed }), ...(entry.optionalFailed?.length && { optionalFailed: entry.optionalFailed }) },
         ...(result && { result }),
       });
     } catch (e) {
@@ -335,6 +346,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       sha: gate.pr.headSha,
       method,
       basis: basisOf(gate),
+      optionalFailed: gate.optionalFailed,
       whenChecksPass,
       waiters: [sessionID],
       state: "waiting",
@@ -369,11 +381,11 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     if (state.verdict === "wait" && !whenChecksPass) {
       return refuse("checks_pending", `${notMerged(fresh, state.why)} Call git_merge again with whenChecksPass: true, and Manta merges once they pass.`);
     }
-    const next = { ...(entry ?? fresh), basis: fresh.basis, waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
+    const next = { ...(entry ?? fresh), basis: fresh.basis, optionalFailed: fresh.optionalFailed, waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
 
     const askHere = async () => {
       // a card that doesn't say what would be passed over now makes way for one that does
-      if (entry && (entry.passed ?? null) !== passed) await withdraw(entry, "What the merge would go past changed.");
+      if (entry && ((entry.passed ?? null) !== passed || optionalNote(entry.optionalFailed) !== optionalNote(next.optionalFailed))) await withdraw(entry, "What the merge would go past changed.");
       const asked = await ask({ ...next, passed }, sessionID);
       if (!asked.ok) return refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
       return { ok: true, status: "asking", message: `${asked.already ? "The user was already asked about this pull request. " : ""}${ASKED(next)}` };
@@ -441,7 +453,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     }
     const state = assess(read.gate, entry.sha, entry.base, entry.method, now());
     // a merged pull request's checks aren't read again: keep what was true when Manta merged it
-    const current = state.verdict === "merged" ? entry : { ...entry, basis: basisOf(read.gate) };
+    const current = state.verdict === "merged" ? entry : { ...entry, basis: basisOf(read.gate), optionalFailed: read.gate.optionalFailed };
     // the setting is read just before anything is merged
     const lvl = await level();
     if (state.verdict === "merged") return finish(current, current.merging ? mergedText(current, lvl) : `${nameOf(current)} is already merged.`);

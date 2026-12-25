@@ -17,9 +17,9 @@ import Foundation
 // The mime is `audio/mp4`: iOS records AAC-in-.m4a via AVAudioRecorder, the
 // only sane container on Apple platforms.
 //
-// A take is written into the `VoiceOutbox` as it goes. An interruption closes
-// the current segment and pauses the take; resume opens a new segment, and the
-// segments are joined when it is sent.
+// A take is written into the `VoiceOutbox` as it goes. Pause, or an
+// interruption, closes the current segment and releases the microphone; resume
+// opens a new segment, and the segments are joined when it is sent.
 //
 // Foundation-only (the microphone is behind `VoiceCaptureDevice`, implemented
 // in AVVoiceCaptureDevice.swift), so it is unit-tested on Linux too.
@@ -221,6 +221,11 @@ final class VoiceRecorder {
         }
         let (next, _) = VoiceGesture.transition(
             currentPhase: phase, input: .interrupted, elapsedMs: currentElapsedMs())
+        holdTake(in: next, nothingCaptured: "Recording was interrupted before anything was captured")
+    }
+
+    /// Stop the microphone and keep what was captured, in the given phase.
+    private func holdTake(in next: VoicePhase, nothingCaptured: String) {
         accumulatedMs = currentElapsedMs()
         segmentStart = nil
         meterTimer?.invalidate()
@@ -228,7 +233,7 @@ final class VoiceRecorder {
         endSegment()
         guard var kept = take, !kept.segments.isEmpty else {
             reset()
-            lastError = "Recording was interrupted before anything was captured"
+            lastError = nothingCaptured
             return
         }
         kept.durationMs = accumulatedMs
@@ -349,35 +354,29 @@ final class VoiceRecorder {
         haptic = nil
     }
 
-    /// Pause an active locked take (the sibling locked-bar UI). Paused time is
-    /// frozen out of the elapsed clock (decision #5).
+    /// Pause an active locked take (the sibling locked-bar UI). The microphone
+    /// stops, and paused time is frozen out of the elapsed clock (decision #5).
     func pause() {
         guard phase == .recordingLocked else { return }
         let (nextPhase, _) = VoiceGesture.transition(
             currentPhase: phase, input: .tapPause, elapsedMs: currentElapsedMs())
         guard nextPhase == .paused else { return }
-        accumulatedMs = currentElapsedMs()
-        segmentStart = nil
-        phase = .paused
+        holdTake(in: nextPhase, nothingCaptured: "Nothing was recorded before the pause")
     }
 
     /// Resume a paused take, re-basing the time origin so the paused interval
-    /// never counts toward the cap. After an interruption the file is closed,
-    /// so capture continues in a new segment.
+    /// never counts toward the cap. A paused take's file is closed, so capture
+    /// continues in a new segment.
     func resume() {
         guard phase == .paused else { return }
         let (nextPhase, _) = VoiceGesture.transition(
             currentPhase: phase, input: .tapResume, elapsedMs: currentElapsedMs())
         guard nextPhase == .recordingLocked else { return }
-        if openSegment == nil {
-            do {
-                try beginSegment()
-            } catch {
-                lastError = "Couldn't resume — send or discard what you have"
-                return
-            }
-        } else {
-            segmentStart = now()
+        do {
+            try beginSegment()
+        } catch {
+            lastError = "Couldn't resume — send or discard what you have"
+            return
         }
         phase = .recordingLocked
         startMetering()

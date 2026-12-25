@@ -7,10 +7,8 @@
 // Resolution order, LAST WINS:
 //   1. DEFAULT_POLICY
 //   2. the global config (optimizerEnabled)
-//   3. the per-repo tuner table entry (maskAfterUses / batchTokens /
-//      protectTailTokens only — unknown keys are ignored, never merged)
-//   4. cacheTtlMs when a finite number is supplied (from the measured summary
-//      TTL, never from the repo table)
+//   3. cacheTtlMs when a finite number is supplied (from the measured summary
+//      TTL)
 
 export const MASK_AFTER_TOOL_USES   = 12;
 export const MIN_BATCH_TOKENS       = 20_000;
@@ -38,61 +36,18 @@ export const DEFAULT_POLICY = Object.freeze({
   transformBudgetMs: TRANSFORM_BUDGET_MS,
 });
 
-// The only keys a per-repo tuner entry may carry. Unknown keys in a repo entry
-// are ignored (never merged) — the tuner's surface is deliberately narrow.
-// `margin` is deliberately NOT here: it is a gate-safety constant, not a tuned
-// knob (the tuner is out of scope for sticky trims).
-const REPO_NUMERIC_KEYS = ["maskAfterUses", "batchTokens", "protectTailTokens"];
-
-// Coerce a knob to a positive finite number; anything else falls back to the
-// given default. A declared 0 / negative / NaN / non-number is junk — treated
-// as "not set", never honoured.
-function coerceNum(v, fallback) {
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
-}
-
 /**
- * PURE. Resolve the effective policy from defaults ← global config ← per-repo
- * tuner table ← measured cache TTL. Never returns null, never throws; every
- * numeric field is coerced with a DEFAULT_POLICY fallback.
+ * PURE. Resolve the effective policy from defaults ← global config ← measured
+ * cache TTL. Never returns null, never throws.
  */
-export function resolvePolicy({ config, repoTable, directory, cacheTtlMs } = {}) {
+export function resolvePolicy({ config, cacheTtlMs } = {}) {
   const policy = { ...DEFAULT_POLICY };
   // Strict: only the literal boolean true enables the optimizer.
   policy.enabled = config?.optimizerEnabled === true;
-  const repo = repoTable?.repos?.[directory];
-  if (repo && typeof repo === "object" && !Array.isArray(repo)) {
-    for (const key of REPO_NUMERIC_KEYS) {
-      if (repo[key] !== undefined) policy[key] = coerceNum(repo[key], DEFAULT_POLICY[key]);
-    }
-  }
   if (typeof cacheTtlMs === "number" && Number.isFinite(cacheTtlMs) && cacheTtlMs > 0) {
     policy.cacheTtlMs = cacheTtlMs;
   }
   return policy;
-}
-
-/**
- * PURE. Normalize a raw `optimizer-policy.json` value into the repo-table
- * shape `{ repos: { "<absolute directory>": { maskAfterUses?, batchTokens?,
- * protectTailTokens? } } }`. Anything malformed degrades to `{ repos: {} }`.
- * Only positive finite numerics survive; unknown keys are dropped.
- */
-export function validateRepoTable(raw) {
-  const clean = { repos: {} };
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return clean;
-  if (!raw.repos || typeof raw.repos !== "object" || Array.isArray(raw.repos)) return clean;
-  for (const [dir, entry] of Object.entries(raw.repos)) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const repo = {};
-    for (const key of REPO_NUMERIC_KEYS) {
-      if (typeof entry[key] === "number" && Number.isFinite(entry[key]) && entry[key] > 0) {
-        repo[key] = entry[key];
-      }
-    }
-    clean.repos[dir] = repo;
-  }
-  return clean;
 }
 
 /**

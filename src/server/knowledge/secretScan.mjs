@@ -1,6 +1,6 @@
 // secretScan.mjs — the secret scanner every knowledge write passes through (spec §9.1).
 //
-// secretlint's recommended preset (shipped inside @secretlint/core 14 as
+// secretlint's recommended preset minus its `secretlint-disable` comments (shipped inside @secretlint/core 14 as
 // `@secretlint/core/builtin` → `presetRecommend`) PLUS an exact-match check
 // against the values in Manta's own secrets store. A hit redacts (notes) or
 // drops the decision (store commits, managed blocks, PR text, commit messages).
@@ -19,7 +19,10 @@ export const MIN_SECRET_LENGTH = 8;
 async function defaultLoadLint() {
   const core = await import("@secretlint/core");
   const builtin = await import("@secretlint/core/builtin");
-  return { lintSource: core.lintSource, preset: builtin.presetRecommend };
+  // without the rule that lets `secretlint-disable` comments switch the check off: whoever writes the text could then hide a secret in it
+  const rules = builtin.recommendedRules.filter((r) => r.meta.id !== "@secretlint/secretlint-rule-filter-comments");
+  const preset = { ...builtin.presetRecommend, rules, create: (context) => rules.forEach((r) => context.registerRule(r)) };
+  return { lintSource: core.lintSource, preset };
 }
 
 /**
@@ -32,6 +35,9 @@ export function defaultSecretValues(path) {
     .map((s) => s?.value)
     .filter((v) => typeof v === "string" && v.length >= MIN_SECRET_LENGTH);
 }
+
+/** What may be logged of an error here: its message can hold the text being scanned or the secrets store itself. */
+const errorKind = (e) => e?.code ?? e?.name ?? "unknown error";
 
 function mergeRanges(ranges) {
   const sorted = ranges.filter((r) => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
@@ -85,7 +91,7 @@ export function createSecretScanner({ loadLint = defaultLoadLint, secretValues: 
         if (m.type === "message" && Array.isArray(m.range)) hits.push({ source: "secretlint", ruleId: m.ruleId, range: [m.range[0], m.range[1]] });
       }
     } catch (e) {
-      console.warn("[knowledge] secret scanner unavailable:", e?.message ?? e);
+      console.warn("[knowledge] secret scanner unavailable:", errorKind(e));
       unavailable = true;
     }
     return { clean: hits.length === 0 && !unavailable, unavailable, hits };
@@ -110,7 +116,7 @@ export function createSecretScanner({ loadLint = defaultLoadLint, secretValues: 
     try {
       values = secretValues();
     } catch (e) {
-      console.warn("[knowledge] secret scanner unavailable: the secrets store can't be read:", e?.message ?? e);
+      console.warn("[knowledge] secret scanner unavailable: the secrets store can't be read:", errorKind(e));
       return {
         scan: async () => ({ clean: false, unavailable: true, hits: [] }),
         redact: async (text) => ({ text: String(text ?? ""), redacted: 0, unavailable: true }),

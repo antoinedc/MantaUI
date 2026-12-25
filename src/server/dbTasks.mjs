@@ -16,10 +16,12 @@
 // server".
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
-import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
+import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
+import { statusLineOf } from "./sessionLine.mjs";
+import { mapTimeline } from "../shared/opencodeV2.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -229,6 +231,49 @@ function ledgerStore(_db, { storePath, sinceMs = 0, known = {}, budgetMs = 3_000
   } finally {
     store.close();
   }
+}
+
+/**
+ * The spend card's summary of assistant messages created >= sinceMs, newest first, window by window; read and aggregated here.
+ * `storePath`: tasks on machines count too. The figures are aggregates, so both files' rows are folded together here (a message both
+ * hold counts once, as OpenCode has it). That read takes at most half the budget and a failure leaves this box's figures as they are.
+ * `complete:false` → the deadline hit: the figures cover the turns since `coveredFromMs` only. The newest window is always read.
+ */
+function ledgerSummary(db, { sinceMs = 0, budgetMs = 20_000, windowMessages = 400, storePath = null } = {}) {
+  const startedAt = Date.now();
+  const budget = intOr(budgetMs, 20_000);
+  const since = Math.max(0, intOr(sinceMs, 0));
+  const read = (handle, deadlineAt) => {
+    const meta = readAllSessionMeta(handle);
+    const entries = [];
+    let coveredFromMs = null;
+    for (const w of windowRanges(handle, { dir: "desc", to: since, windowMessages })) {
+      if (coveredFromMs !== null && Date.now() >= deadlineAt) return { entries, complete: false, coveredFromMs };
+      for (const e of ledgerRowsBetween(handle, w.lo, w.hi, meta)) entries.push(e);
+      coveredFromMs = w.lo;
+    }
+    return { entries, complete: true, coveredFromMs };
+  };
+  const sides = [];
+  if (storePath) {
+    let store;
+    try {
+      store = openStoreReader(storePath, { abandoned: true }); // what an abandoned run's machine spent stays counted
+      sides.push(read(store, startedAt + Math.ceil(budget / 2)));
+    } catch (e) {
+      console.warn("[dbTasks] ledgerSummary: the coordinator history can't be read:", e?.message ?? e);
+    } finally {
+      store?.close();
+    }
+  }
+  sides.push(read(db, startedAt + budget));
+  // One side cut short: the totals are only true from where it got to, so both are cut there.
+  const cut = sides.filter((s) => !s.complete).map((s) => s.coveredFromMs);
+  const complete = cut.length === 0;
+  const coveredFromMs = complete ? sides.at(-1).coveredFromMs : Math.max(...cut);
+  const rows = new Map(); // message id → row
+  for (const side of sides) for (const e of side.entries) if (complete || e.createdMs >= coveredFromMs) rows.set(e.id, e.row);
+  return { ...aggregate([...rows.values()]), complete, coveredFromMs };
 }
 
 /**
@@ -689,4 +734,44 @@ export function runOverFiles(task, args, { engine, store }) {
   }
 }
 
-export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+/** How many of a session's newest messages can give its line (what the transcript read it replaces asked for). */
+const LINE_MESSAGES = 6;
+
+/**
+ * The line each session's last words give, for many sessions in one job (sessionLine.mjs): the newest assistant message with text
+ * among the session's newest 6 messages, as a transcript read maps them (all its text parts joined), cut from its END to the one
+ * line `statusLineOf` shows. Rows are walked newest first and only as far as needed. A session this database doesn't have is
+ * ABSENT from the answer (it may run on a task machine); one it has with nothing to say is "".
+ * @returns {{ lines: Record<string, string> }}
+ */
+function sessionLastLines(db, { ids = [] }) {
+  const known = db.prepare("SELECT 1 AS x FROM session_v2 WHERE id = ?");
+  const newest = db.prepare("SELECT id, type, seq FROM session_message WHERE session_id = ? AND type IN ('user', 'assistant', 'synthetic', 'compaction') ORDER BY seq DESC");
+  const body = db.prepare("SELECT data FROM session_message WHERE id = ?");
+  const lineOf = (sid) => {
+    let seen = 0;
+    for (const r of newest.iterate(sid)) {
+      // a human message counts as one of the 6 and can't give the line: its text is not read
+      if (r.type !== "user") {
+        const [message] = mapTimeline([{ ...JSON.parse(body.get(r.id).data), id: r.id, type: r.type }], { sessionID: sid });
+        if (!message) continue;
+        const text = message.info.role === "assistant" ? message.parts.map((p) => (p.type === "text" ? p.text : "")).join("").trim() : "";
+        if (text) return (text.split(/\r?\n/).findLast((l) => statusLineOf(l)) ?? "").trim();
+      }
+      if (++seen >= LINE_MESSAGES) break;
+    }
+    return "";
+  };
+  const lines = {};
+  for (const id of ids) {
+    if (!known.get(id)) continue;
+    try {
+      lines[id] = lineOf(id);
+    } catch (e) {
+      console.warn(`[dbTasks] sessionLastLines: ${id} can't be read:`, e?.message ?? e);
+    }
+  }
+  return { lines };
+}
+
+export const TASKS = { sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

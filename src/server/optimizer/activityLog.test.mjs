@@ -74,26 +74,6 @@ test("append: entries are newest-first", async () => {
   assert.deepEqual(recent.map((e) => e.ts), [T0, T0 - 100, T0 - 200]);
 });
 
-test("markReverted stamps revertedAt on the named entry", async () => {
-  const { log, get } = makeLog({ now: fixed(T0) });
-  const a = await log.append({ kind: "tune", verdict: "kept", ts: T0 - 200 });
-  const b = await log.append({ kind: "eco", verdict: "kept", ts: T0 - 100 });
-  const res = await log.markReverted(a.entry.id, 5000);
-  assert.equal(res.ok, true);
-  const e = get().find((x) => x.id === a.entry.id);
-  assert.equal(e.revertedAt, 5000);
-  const untouched = get().find((x) => x.id === b.entry.id);
-  assert.equal(untouched.revertedAt, undefined);
-});
-
-test("markReverted: unknown id is a no-op error, does not corrupt the log", async () => {
-  const { log, get } = makeLog({ now: fixed(T0) });
-  await log.append({ kind: "tune", verdict: "kept", ts: T0 });
-  const res = await log.markReverted("does-not-exist", 5000);
-  assert.equal(res.ok, false);
-  assert.equal(get().length, 1);
-});
-
 test("retention: caps at MAX_ENTRIES, newest kept", async () => {
   const nowMs = T0;
   const { log, get } = makeLog({ now: fixed(nowMs), initial: [] });

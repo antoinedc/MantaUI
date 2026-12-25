@@ -7,6 +7,7 @@ import { createFleetHint, isFleetRelevant } from "./fleetHints.mjs";
 test("isFleetRelevant: a session's status frame and a progress report are; a text delta is not", () => {
   assert.equal(isFleetRelevant({ kind: "stream", sub: "windowStatus", sessionId: "s" }), true);
   assert.equal(isFleetRelevant({ kind: "progress.updated", payload: { sessionID: "s" } }), true);
+  assert.equal(isFleetRelevant({ kind: "stream", sub: "permissions", sessionId: "s" }), true, "a second ask in one chat moves no status");
   assert.equal(isFleetRelevant({ kind: "stream", sub: "flush", sessionId: "s" }), false);
   assert.equal(isFleetRelevant({ kind: "status" }), false);
   assert.equal(isFleetRelevant(null), false);

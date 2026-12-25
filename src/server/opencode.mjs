@@ -1232,10 +1232,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * its barrier until a definitive response). V2 reports the stop as its own
  * `session.execution.interrupted` event, surfaced to clients as `aborted`.
  *
+ * Always bounded: a task's Stop waits for this under the box-wide jobs lock, so an OpenCode that accepts
+ * the call and never answers it would hold up every launch. The limit rejects like any other failure.
  * @param {string} sessionId
  * @param {{ signal?: AbortSignal }} [opts]
  */
-export async function abortSession(sessionId, { signal } = {}) {
+export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 
@@ -2550,10 +2552,10 @@ export function _modelFromV2(m) {
   };
 }
 
-/** One client read that never throws: a non-2xx or a transport failure is `null`. */
-async function readSoft(read) {
+/** One client read that never throws: a non-2xx, a transport failure or an abort of `signal` is `null`. */
+async function readSoft(read, signal) {
   try {
-    return (await ocCall("readSoft", read, { onHttpError: () => null })) ?? null;
+    return (await ocCall("readSoft", read, { onHttpError: () => null, signal })) ?? null;
   } catch {
     return null;
   }
@@ -2623,6 +2625,9 @@ let providersNow = () => Date.now();
 let providersRestartAt = -Infinity;
 /** Whether the current grace window has already logged a refused read. */
 let providersRestartWarned = false;
+/** The longest one catalogue read waits for opencode: every caller shares it, so a silent request would hold them all (#422). */
+const PROVIDERS_READ_TIMEOUT_MS = 20_000;
+let providersReadTimeoutMs = PROVIDERS_READ_TIMEOUT_MS;
 
 /**
  * Mark the cached catalogue stale WITHOUT discarding it: the next `getProviders()` re-reads
@@ -2645,9 +2650,10 @@ export function invalidateProvidersCache({ restarted = false, removed = false } 
   if (removed) providersRestartAt = -Infinity;
 }
 
-/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock. */
-/** @param {{ now?: () => number }} [opts] */
-export function _resetProvidersCacheForTests({ now } = {}) {
+/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock and the read limit. */
+/** @param {{ now?: () => number, readTimeoutMs?: number }} [opts] */
+export function _resetProvidersCacheForTests({ now, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+  providersReadTimeoutMs = readTimeoutMs;
   providersSnapshot = null;
   providersInFlight = null;
   providersGen += 1;
@@ -2694,16 +2700,17 @@ async function refreshProviders(gen) {
   return { connected: [], unavailable: /** @type {const} */ (true) };
 }
 
-/** One full read, or `null` when any of provider/model/integration did not answer with data.
+/** One full read, or `null` when any of provider/model/integration did not answer with data within the read limit.
  *  @param {ProvidersResult} [previous]
  *  @returns {Promise<ProvidersResult|null>} */
 async function fetchProviders(previous) {
   try {
+    const signal = AbortSignal.timeout(providersReadTimeoutMs);
     const [prov, integ, models, def] = await Promise.all([
-      readSoft((c, o) => c.provider.list(undefined, o)),
-      readSoft((c, o) => c.integration.list(undefined, o)),
-      readSoft((c, o) => c.model.list(undefined, o)),
-      readSoft((c, o) => c.model.default(undefined, o)),
+      readSoft((c, o) => c.provider.list(undefined, o), signal),
+      readSoft((c, o) => c.integration.list(undefined, o), signal),
+      readSoft((c, o) => c.model.list(undefined, o), signal),
+      readSoft((c, o) => c.model.default(undefined, o), signal),
     ]);
     if (!Array.isArray(prov?.data) || !Array.isArray(integ?.data) || !Array.isArray(models?.data)) return null;
     const hasConnection = new Map();

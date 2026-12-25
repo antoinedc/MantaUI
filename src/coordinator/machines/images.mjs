@@ -11,11 +11,14 @@ import { promisify } from "node:util";
 import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
 import { gitRun } from "../../server/gitExec.mjs";
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
+import { recipeOf } from "../runs/settings.mjs";
 import { assertAffordable } from "./machines.mjs";
 import { book } from "./spend.mjs";
 
 const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
 const BUILD_SECONDS = 3600;
+/** A build that found the account full is not tried again sooner: every try uses up its allowance. */
+const FULL_WAIT_MS = 3_600_000;
 /** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
 const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
@@ -23,8 +26,9 @@ const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/ope
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 
-export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {} }) {
+export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {} }) {
   const building = new Map(); // projectId → promise
+  const fullAt = new Map(); // projectId → when its build found the account full
   const out = async (dir, ...args) => (await git(["-C", dir, ...args], { timeoutMs: 300000 })).stdout.trim();
 
   async function releaseId(root) {
@@ -34,7 +38,7 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
   }
 
   async function plan(projectId, { repoDir, ref }) {
-    const recipe = settings().projects?.[projectId];
+    const recipe = recipeOf(settings(), projectId);
     if (!recipe?.setup) throw new Error(`project ${projectId} has no machine recipe (a setup command) in the settings`);
     const size = { cpu: recipe.cpu ?? DEFAULT_SIZE.cpu, memoryGiB: recipe.memoryGiB ?? DEFAULT_SIZE.memoryGiB };
     const fullRef = await out(repoDir, "rev-parse", "--symbolic-full-name", ref);
@@ -95,15 +99,27 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
       const work = async () => {
         const current = state.data.snapshots[projectId]?.current;
         if (current?.key === p.key && (await provider.images()).some((s) => s.id === current.id)) return current;
-        return build(projectId, p);
+        // (a plain error: a remembered refusal must not pause the account again)
+        if (now() - fullAt.get(projectId) < FULL_WAIT_MS) throw new Error("the account was full at its last snapshot build: not tried again within the hour");
+        return build(projectId, p).catch((e) => {
+          if (provider.refusal(e) === "full") fullAt.set(projectId, now());
+          throw e;
+        });
       };
-      building.set(projectId, work().finally(() => building.delete(projectId)));
+      const told = work().catch((e) => {
+        refused(e);
+        throw e;
+      });
+      building.set(projectId, told.finally(() => building.delete(projectId)));
     }
     return building.get(projectId);
   }
 
   return {
     ensure,
+    idle: () => building.size === 0,
+    /** The key changed: what its account refused says nothing about the new one. */
+    forget: () => fullAt.clear(),
     ready: (projectId) => state.data.snapshots[projectId]?.current ?? null,
     /** A machine started from the image `imageId`: if that is the newest, the ones before it go. */
     async started(projectId, imageId) {

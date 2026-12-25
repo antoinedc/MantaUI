@@ -2,11 +2,12 @@
 // progress report, changes what the page shows without any job event, so those frames become the same hint here — throttled to one
 // per window (the first at once, whatever else arrives inside the window as ONE trailing hint). The client debounces on top.
 
-/** Frames that can change a Fleet row: a session's status (running / busy / ask) and a progress report. */
+/** Frames that can change a Fleet row: a session's status (running / busy / ask), its pending permission requests and a progress report. */
 export function isFleetRelevant(evt) {
   if (!evt || typeof evt !== "object") return false;
   if (evt.kind === "progress.updated") return true;
-  return evt.kind === "stream" && evt.sub === "windowStatus";
+  // (`permissions`: a second ask, or one of two answered, leaves the chat's status as it was while what waits has changed)
+  return evt.kind === "stream" && (evt.sub === "windowStatus" || evt.sub === "permissions");
 }
 
 export function createFleetHint({ publish, intervalMs = 2000, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {

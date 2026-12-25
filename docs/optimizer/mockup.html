@@ -141,16 +141,8 @@ body{margin:0;background:var(--canvas);color:var(--tx2);font-family:var(--font-s
 
 <div class="frame" style="margin-top:20px">
   <b style="color:var(--tx1);font-size:13.5px">Activity</b>
-  <p style="font-size:11.5px;color:var(--tx4);margin:2px 0 0">Every parameter change the optimizer made on its own, with the evidence it used. Rolled-back entries stay — that is the point.</p>
+  <p style="font-size:11.5px;color:var(--tx4);margin:2px 0 0">Every change the optimizer made on its own, with the evidence it used.</p>
   <div class="feed">
-    <div class="ev"><span class="when">14:02</span><div class="body">
-      <div class="hd">Kept — trim threshold 16 → 12 tool uses</div>
-      <div class="why">Cache hit held at 74% over 62 turns and re-fetch churn stayed at 0.4%.
-        <em>evidence: 62 turns · hit 74.1% (was 74.6%) · churn 0.4% · cost/turn −6%</em></div></div></div>
-    <div class="ev"><span class="when">Mon 09:41</span><div class="body">
-      <div class="hd">Rolled back — protected tail 40k → 24k</div>
-      <div class="why">Re-fetch churn rose to 3.1% of masked parts, over the 2% guardrail. Reverted after 41 minutes; the old value is back.
-        <em>evidence: 38 turns · churn 3.1% (limit 2%) · 12 tools re-run · reverted 10:22</em></div></div></div>
     <div class="ev" style="border-bottom:none"><span class="when">Sun 22:15</span><div class="body">
       <div class="hd">Kept — eco level 0 → 2 while the weekly window is over pace</div>
       <div class="why">Weekly window ran 23 points ahead of pace with 4 days left. Explore and general work moved down one tier; build and plan kept their floor.
@@ -160,7 +152,7 @@ body{margin:0;background:var(--canvas);color:var(--tx2);font-family:var(--font-s
 
 <div class="frame" style="margin-top:20px">
   <b style="color:var(--tx1);font-size:13.5px">Activity — empty state</b>
-  <div class="empty">Nothing changed yet. Manta needs a few days of your usage before it starts tuning anything.</div>
+  <div class="empty">Nothing changed yet. When Manta changes something to save usage, it shows up here.</div>
 </div>
 
 <div class="phase">In-conversation surfaces</div>

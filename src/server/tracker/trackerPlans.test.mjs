@@ -17,6 +17,7 @@ const P = "proj-1";
 const ENDED = 4_000; // the live store had 2,630 ended dispatch rows and 2,358 work-ended events; the cost of a pass without the index is their product, so a larger one shows it sooner
 const LABELLED = 3_000; // of them, the ones whose label is still open
 const HELD = 150;
+const LOOKED_AT = 1_000;
 
 /** A request store holding a tracker's history at about the live size, built with set-based statements. Every ended task's end was already looked at (`end-checked`). */
 function trackerStore(path) {
@@ -39,18 +40,23 @@ function trackerStore(path) {
     h.run(`${seq(ENDED)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||n, 'code-version', '{}', '{"commitSha":"abc'||n||'"}', ${NOW} - n FROM c WHERE n>${LABELLED}`);
     h.run(`${seq(HELD)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||(n+${ENDED}), 'held', '{}', '{"reason":"scope"}', ${NOW} - n FROM c`);
     h.run(`${seq(HELD)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_'||(n+${ENDED}), 'work-started', '{}', '{}', ${NOW} - n FROM c WHERE n%2=0`);
+    // finished items whose noted lines were already looked at: each pass must skip them without a transaction of its own
+    h.run(`${seq(LOOKED_AT)} INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at)
+      SELECT 'itm_done_'||n, '${P}', n+${items}, 'Done '||n, 'why', 'agent', 'a', 'done', '{}', 'd'||n, ${NOW}, ${NOW} FROM c`);
+    h.run(`${seq(LOOKED_AT)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_done_'||n, 'commented', '{}', '{"text":"x","finding":"f"}', ${NOW} FROM c`);
+    h.run(`${seq(LOOKED_AT)} INSERT INTO item_event(item_id,kind,actor,data,at) SELECT 'itm_done_'||n, 'look-filed', '{}', '{}', ${NOW} FROM c`);
   });
   return store;
 }
 
 /** The tracker's own handle, recording every statement it is asked to run. */
-function recording(store, seen) {
+function recording(store, seen, count) {
   return {
     ...store,
     trackerHandle() {
       const h = store.trackerHandle();
       const note = (fn) => (sql, ...args) => { seen.add(sql); return fn(sql, ...args); };
-      return { ...h, get: note(h.get), all: note(h.all), run: note(h.run) };
+      return { ...h, tx: (fn) => { count.tx += 1; return h.tx(fn); }, get: note(h.get), all: note(h.all), run: note(h.run) };
     },
   };
 }
@@ -59,15 +65,15 @@ function recording(store, seen) {
 async function onePass(t) {
   const dir = mkdtempSync(join(tmpdir(), "manta-tracker-plans-"));
   const store = trackerStore(join(dir, "state.sqlite"));
-  const seen = new Set();
+  const seen = new Set(), count = { tx: 0 };
   const engine = createTrackerEngine({
-    requestStore: recording(store, seen), setup: async () => ({ labels: [], rules: [] }), now: () => NOW, autoKick: false, landed: async () => false,
+    requestStore: recording(store, seen, count), setup: async () => ({ labels: [], rules: [] }), now: () => NOW, autoKick: false, landed: async () => false,
     setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
   });
   t.after(() => { engine.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   const started = performance.now();
   await engine.tick();
-  return { store, seen, ms: performance.now() - started };
+  return { store, seen, tx: count.tx, ms: performance.now() - started };
 }
 
 test("every read of the event log by item that a tracker pass issues starts from the item's index entries", async (t) => {
@@ -103,4 +109,9 @@ test("the guard reports a lookup by item that the planner answers from another i
 test("one tracker pass over a live-sized history takes well under the freeze it used to cause", async (t) => {
   const { ms } = await onePass(t);
   assert.ok(ms < 2_000, `a pass took ${Math.round(ms)} ms (the live store took 15 s before the index)`);
+});
+
+test("a pass opens no transaction for a finished item whose lines were already looked at", async (t) => {
+  const { tx } = await onePass(t);
+  assert.ok(tx < LOOKED_AT, `${tx} transactions for ${LOOKED_AT} such items (each one reads the whole store again)`);
 });

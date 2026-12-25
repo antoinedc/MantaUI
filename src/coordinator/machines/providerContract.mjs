@@ -4,6 +4,7 @@
 //   provider, logs (what the provider logged), files (name → bytes, what an image of it is built from),
 //   stranger(name) → id of a machine of that name that the provider didn't make,
 //   strangerImage() → { id, slug } of an image it didn't make,
+//   answers: { refused, full, other }, lists of functions, each arranging what the account answers to the next `make`,
 //   timers(id) → { stopsAfterMs, goneAfterMs }, what the machine does with this server down }
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -137,6 +138,17 @@ export function providerContract(title, harness) {
     ];
     for (const failure of failures) await assert.rejects(failure, (e) => !`${e.message}\n${e.stack}\n${JSON.stringify(e)}`.includes("MARKER"));
     assert.doesNotMatch(w.logs.join("\n"), /MARKER/);
+  });
+
+  is("says why the account said no: refused, full, or null for anything else", async (w) => {
+    for (const [kind, why] of [["refused", "refused"], ["full", "full"], ["other", null]]) {
+      assert.ok(w.answers[kind].length, `the harness arranges "${kind}"`);
+      for (const arrange of w.answers[kind]) {
+        arrange();
+        const error = await w.make().then(() => assert.fail(`${kind}: make did not fail`), (e) => e);
+        assert.equal(w.provider.refusal(error), why, `${kind}: ${error.message}`);
+      }
+    }
   });
 
   is("says what size a machine really has, and how many more may run", async (w) => {

@@ -80,9 +80,9 @@ afterEach(() => {
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
-async function boot(directory = "/proj/a") {
+async function boot() {
   const mod = await import("./manta-optimizer");
-  const hooks: any = await (mod as any).MantaOptimizerMask({ directory });
+  const hooks: any = await (mod as any).MantaOptimizerMask({});
   const run = async (messages: any[]) => {
     await hooks["experimental.chat.messages.transform"]({}, { messages });
     await settle(); // let the un-awaited reports / refreshes land
@@ -95,8 +95,8 @@ const policyOn = { ...POLICY, enabled: true };
 const policyOff = { ...POLICY, enabled: false };
 
 describe("cold start / provisional policy", () => {
-  it("a cold session: untouched, no report, and the first request triggers the policy + prices fetches (with directory)", async () => {
-    const { run } = await boot("/proj/a");
+  it("a cold session: untouched, no report, and the first request triggers the policy + prices fetches", async () => {
+    const { run } = await boot();
     const ms = hist("ses_c", 80);
     const before = outputs(ms);
     await run(ms);
@@ -104,7 +104,6 @@ describe("cold start / provisional policy", () => {
     expect(reports).toHaveLength(0);
     const policyReq = askedUrls.find((u) => u.includes("/api/optimizer/policy"))!;
     expect(new URL(policyReq).searchParams.get("sessionID")).toBe("ses_c");
-    expect(new URL(policyReq).searchParams.get("directory")).toBe("/proj/a");
     expect(askedUrls.some((u) => u.includes("/api/optimizer/prices"))).toBe(true);
     expect(existsSync(trimsDir())).toBe(false);
   });

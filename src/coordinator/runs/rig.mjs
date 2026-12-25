@@ -15,7 +15,7 @@ export { until };
 export const LOGIN = { token: "MARKER-model-token" };
 
 /** `server`: the handlers of a server under test, read at each event (it fills them once it has its link). */
-export async function createBox(t, { settings = {}, server = {} } = {}) {
+export async function createBox(t, { settings = {}, server = {}, machines = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-runs-"));
   const repo = join(dir, "project");
   execFileSync("git", ["init", "--quiet", "-b", "main", repo]);
@@ -45,7 +45,7 @@ export async function createBox(t, { settings = {}, server = {} } = {}) {
       plugin: fileURLToPath(new URL("./plugin.fixture.mjs", import.meta.url)),
       logDir: join(dir, "logs"),
       tmpDir: join(dir, "tmp"),
-      machines: { url: "https://box.example", box: "box-1", prefix: "dev-mantaui-runs-", stateFile: join(dir, "machines.json"), releaseRoot: release, settings: { maxMachines: 3, dailyUsd: 30, projects: { "proj-1": { setup: "true" }, "proj-2": { setup: "true" } }, ...settings } },
+      machines: { url: "https://box.example", box: "box-1", prefix: "dev-mantaui-runs-", stateFile: join(dir, "machines.json"), releaseRoot: release, settings: { maxMachines: 3, dailyUsd: 30, projects: { "proj-1": { setup: "true" }, "proj-2": { setup: "true" } }, ...settings } , ...machines },
     },
     handlers: {
       result: async (key, r) => {
@@ -53,7 +53,7 @@ export async function createBox(t, { settings = {}, server = {} } = {}) {
         if (box.refusing) throw new Error("the server could not store it");
         await server.result?.(key, r);
       }, run: note("run"), progress: note("progress"), conv: note("conv"),
-      waiting: note("waiting"),
+      waiting: note("waiting"), account: note("account"),
     },
     scanner: { snapshot: () => ({ scan: async () => ({ clean: true }) }) },
     log: (level, msg) => logs.push(`${level} ${msg}`),

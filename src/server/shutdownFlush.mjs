@@ -15,11 +15,37 @@
 // clean, and `Restart=on-failure` would then no longer restart after a plain
 // `kill`. The Node we ship now has the fix, but `process.exit` can come back only when no supported box runs an older Node.
 //
+// NO EXIT WAITS FOR A DEBUGGER. Once someone has opened the debugger port (SIGUSR1), Node ends the process only when every inspector session
+// is gone, and the freeze profiler's never is: the exit hangs, and an uncaught error is never printed. So each way out closes the inspector
+// first: `endProcess` before its kill, and an uncaught error or rejection after writing itself to stderr.
+//
 // `target.drain` (optional, drain.mjs) runs FIRST: stop accepting, let the requests in flight finish, close the sockets.
 // It bounds itself (its own deadline) and only ever runs on these two signals, so a crash never waits on it.
 
+import { writeSync } from "node:fs";
+import inspector from "node:inspector";
+import { inspect } from "node:util";
+
 export const SHUTDOWN_FLUSH_CAP_MS = 3_000;
 const EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
+
+function closeInspector() {
+  try {
+    inspector.close();
+  } catch (e) {
+    console.warn("[shutdown] could not close the inspector:", e?.message ?? e);
+  }
+}
+
+/** The observer of an uncaught error or rejection: Node still ends the process as a failure afterwards. */
+function reportFatal(error) {
+  try {
+    writeSync(2, `[fatal] ${inspect(error)}\n`); // synchronous: whatever follows may block
+  } catch {
+    // stderr is full or gone: a throw here would replace the original error
+  }
+  closeInspector();
+}
 
 /**
  * End the process without Node's exit path: 'exit' listeners, then SIGKILL to itself. `code` reaches the listeners, and is the exit
@@ -33,6 +59,7 @@ export function endProcess(code, { proc = process } = {}) {
   }
   // So the journal's "status=9/KILL" after a stop is not read as the hang, or as the kernel's out-of-memory killer.
   console.log("[shutdown] done; ending with SIGKILL on purpose (nodejs/node#66171)");
+  closeInspector();
   try {
     proc.kill(proc.pid, "SIGKILL");
   } catch (e) {
@@ -47,6 +74,7 @@ export function endProcess(code, { proc = process } = {}) {
  */
 export function installShutdownFlush(target, { proc = process, exit = endProcess, setTimer = setTimeout, clearTimer = clearTimeout, capMs = SHUTDOWN_FLUSH_CAP_MS } = {}) {
   let ran = false;
+  proc.on?.("uncaughtExceptionMonitor", reportFatal);
   for (const signal of Object.keys(EXIT_CODES)) {
     proc.once(signal, () => {
       if (ran) return;

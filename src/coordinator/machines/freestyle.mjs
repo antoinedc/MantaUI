@@ -91,6 +91,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
   return {
     machineName: (kind, id) => `${prefix}${kind}-${id.slice(-12).toLowerCase()}`,
     imageName: (projectId, key, id) => `${owned}${slugPart(projectId)}-${key.slice(0, 8)}-${id}`,
+    refusal,
     checkLogin: (login) => void edgeRules(login, {}, hosts),
     sizes({ cpu, memoryGiB }) {
       const base = baseFor({ cpu, memoryGiB });
@@ -164,7 +165,23 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
   };
 }
 
-/** The provider of the plugin's `config.machines`. `client`: the fake, in tests. */
+/** Why the account said no, from a client's error. What it answers when the month's allowance is spent isn't documented: null. */
+function refusal(error) {
+  if (error?.status === 401) return "refused";
+  return error?.status === 429 && error.code === "LIMIT_EXCEEDED" ? "full" : null;
+}
+
+/** One read call with `key` → "ok", "refused" or "unknown". */
+export async function checkKey(key, { client = createFreestyleClient({ key: () => key }) } = {}) {
+  try {
+    await client.check();
+    return "ok";
+  } catch (e) {
+    return refusal(e) === "refused" ? "refused" : "unknown";
+  }
+}
+
+/** The provider of the plugin's `config.machines`. `client`: the fake, in tests, or one that asks for another key. */
 export function freestyleFromConfig(m, { client, log }) {
   const hosts = PROVIDERS[m.provider ?? "anthropic"];
   if (!hosts) throw new Error(`unknown model provider ${m.provider}`);

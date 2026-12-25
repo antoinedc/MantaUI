@@ -42,6 +42,8 @@ export function assertAffordable(state, run, dailyUsd) {
 export function createMachines({
   provider, core, state, settings, enrol, lookup, images,
   acquireMs = 20000, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
+  // the account's part (`account.mjs`), and whether any run of a job is live
+  refused = () => {}, stamp = () => null, settle = () => {}, jobLive = () => false,
 }) {
   const records = state.data.machines;
   const busy = new Map(); // runKey an operation of this process is working on → resolves when it is done; the sweep leaves those alone
@@ -49,6 +51,7 @@ export function createMachines({
   const hellos = new Map(); // workerId → resolve
   const probes = new Map(); // workerId → the next question to the provider about a silent machine (null while one is out)
   let timer = null;
+  let sweeping = 0;
 
   async function exclusive(runKey, fn) {
     if (busy.has(runKey)) throw new Error(`run ${runKey}: its machine is being worked on`);
@@ -108,6 +111,28 @@ export function createMachines({
     }
   }
 
+  /** Deletes the machine that has rested longest and holds nothing unsaved. → false: there is none. */
+  async function freeOne() {
+    const resting = Object.values(records).filter((r) => r.state === "paused" && !r.keep).sort((a, b) => a.billing.since - b.billing.since);
+    for (const rec of resting) {
+      if (jobLive(jobOf(rec.runKey)) || (await lookup(rec.runKey))?.live) continue;
+      if (busy.has(rec.runKey) || records[rec.runKey] !== rec || rec.state !== "paused") continue;
+      await exclusive(rec.runKey, () => discard(rec));
+      return true;
+    }
+    return false;
+  }
+  /** `work`, and the account is told why it was refused, if it was. */
+  const told = (work) => work.catch((e) => {
+    refused(e);
+    throw e;
+  });
+  /** Recorded under a key that isn't the one in use: that it isn't found says nothing, it may be another account's. */
+  const elsewhere = (rec) => {
+    const key = stamp();
+    return Boolean(key && rec.account && rec.account !== key && !(rec.state === "paused" && now() >= rec.deleteAt));
+  };
+
   function assertRoom(room, size, maxRunSeconds) {
     const { maxMachines, dailyUsd } = settings();
     if (Object.values(records).filter((r) => r.state !== "paused").length >= maxMachines) throw new Error(`refused: the limit of ${maxMachines} task machines is reached`);
@@ -118,7 +143,7 @@ export function createMachines({
   }
 
   async function acquire({ runKey, projectId, login, limitMs }) {
-    return exclusive(runKey, async () => {
+    return told(exclusive(runKey, async () => {
       const jobId = jobOf(runKey);
       if (!(limitMs > 0)) throw new Error("acquire needs the task's time limit");
       if (records[runKey]?.state === "creating" || records[runKey]?.state === "doomed") await discard(records[runKey]); // left by a crash
@@ -134,6 +159,7 @@ export function createMachines({
       const workerId = ulid();
       const size = { memoryGiB: image.memoryGiB, storageGiB: image.storageGiB };
       const rec = { runKey, workerId, vmId: null, slug: provider.machineName("task", workerId), projectId, state: "creating", createdAt: now(), limitMs, size, billing };
+      if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
       try {
@@ -145,7 +171,15 @@ export function createMachines({
             rec.vmId = id;
             state.save();
           };
-          const { id, kind } = await provider.make({ name: rec.slug, image: image.id, size, limitMs: maxRunSeconds * 1000, tag: runKey, login, made });
+          const make = () => provider.make({ name: rec.slug, image: image.id, size, limitMs: maxRunSeconds * 1000, tag: runKey, login, made });
+          // a full account may only be full of resting machines: one with nothing unsaved goes, and this one is made once more
+          const { id, kind } = await make().catch(async (e) => {
+            if (rec.vmId || provider.refusal(e) !== "full") throw e;
+            signal.throwIfAborted();
+            if (!(await freeOne())) throw e;
+            signal.throwIfAborted();
+            return make();
+          });
           signal.throwIfAborted();
           core.addWorker({ id: workerId, kind, jobId, lostAfterMs: limitMs + 1800000 });
           const { url, code } = await enrol({ workerId, vmId: id });
@@ -162,7 +196,7 @@ export function createMachines({
       state.save();
       images.started(projectId, image.id).catch((e) => log("warn", `old snapshot of ${projectId} not deleted: ${e.message}`));
       return { workerId, vmId: rec.vmId };
-    });
+    }));
   }
 
   /**
@@ -199,7 +233,7 @@ export function createMachines({
 
   /** A follow-up round goes back to its paused machine, under the new run's key if it has one. */
   async function resume(previousKey, { runKey = previousKey, login, limitMs }) {
-    return exclusive(previousKey, () => (runKey === previousKey ? wake() : exclusive(runKey, wake)));
+    return told(exclusive(previousKey, () => (runKey === previousKey ? wake() : exclusive(runKey, wake))));
     async function wake() {
       const rec = need(previousKey);
       if (rec.state !== "paused") throw new Error(`run ${previousKey}: its machine is not paused`);
@@ -214,6 +248,7 @@ export function createMachines({
       delete records[previousKey];
       // (`keep` stays until the next result says what is on the disk)
       Object.assign(rec, { runKey, state: "running", billing, limitMs });
+      if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
       try {
@@ -287,7 +322,7 @@ export function createMachines({
   async function sweepRecord(rec, listed) {
     if (rec.state === "creating" || rec.state === "doomed") return discard(rec);
     const vm = listed.get(rec.vmId) ?? (await provider.get(rec.vmId));
-    if (!vm) return forget(rec);
+    if (!vm) return elsewhere(rec) ? "elsewhere" : forget(rec);
     const run = await lookup(rec.runKey);
     if (run?.live) return;
     if (rec.state === "paused") {
@@ -304,12 +339,34 @@ export function createMachines({
 
   /** No live run and not kept → deleted; a run whose machine is gone is told. */
   async function sweep() {
+    await settle();
+    sweeping++;
+    try {
+      await sweepNow();
+    } finally {
+      sweeping--;
+    }
+  }
+  /** One of an earlier key's machines is found: it is the same account, so all that key recorded are its own. */
+  function restamp(listed) {
+    const key = stamp();
+    if (!key) return;
+    const all = Object.values(records);
+    for (const rec of all) rec.account ??= state.data.keyHash ?? key;
+    const same = new Set(all.filter((r) => r.account !== key && listed.has(r.vmId)).map((r) => r.account));
+    for (const rec of all) if (same.has(rec.account)) rec.account = key;
+    state.save();
+  }
+  async function sweepNow() {
     const listed = new Map((await provider.list()).map((v) => [v.id, v]));
+    restamp(listed);
     const failed = [];
+    let kept = 0;
     for (const runKey of Object.keys(records)) {
       if (busy.has(runKey) || !records[runKey]) continue;
-      await exclusive(runKey, () => sweepRecord(records[runKey], listed)).catch((e) => failed.push(e));
+      await exclusive(runKey, () => sweepRecord(records[runKey], listed)).then((r) => void (r === "elsewhere" && kept++), (e) => failed.push(e));
     }
+    if (kept) log("error", `${kept} recorded machines are not on the account of the key now in use: their records are kept`);
     // machines nobody recorded (the server died between create and record)
     const known = new Set([...Object.values(records), ...Object.values(state.data.builds)].flatMap((r) => [r.vmId, r.slug]));
     for (const vm of listed.values()) {
@@ -333,7 +390,7 @@ export function createMachines({
     try {
       if (rec.vmId && !busy.has(rec.runKey)) {
         await exclusive(rec.runKey, async () => {
-          if (!(await provider.get(rec.vmId))) forget(rec);
+          if (!(await provider.get(rec.vmId)) && !elsewhere(rec)) forget(rec);
         });
       }
     } catch (e) {
@@ -354,6 +411,8 @@ export function createMachines({
     remove,
     isGone,
     sweep,
+    /** No machine of ours is running or being worked on. */
+    idle: () => !sweeping && busy.size === 0 && Object.values(records).every((r) => r.state === "paused"),
     /** Wire the coordinator core's `host.onWorker` here. */
     onWorker(name, workerId) {
       if (name === "online") hellos.get(workerId)?.();

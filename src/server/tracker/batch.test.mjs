@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MODES } from "../../shared/autonomyShared.mjs";
 import { buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
+import { WORTH_AN_ITEM } from "../../../docs/opencode-plugins-v2/manta/lib/filingRule.mjs";
 
 const JSON_REPLY = '[{"item": 3, "priority": "high", "owner": null, "labels": ["l1"]}, {"item": 4, "priority": "low"}]';
 const expectChoices = (r) => {
@@ -165,3 +166,21 @@ test("needs-you AC1: only a real ask is the user's; bookkeeping and a task's fai
   for (const reason of ["scope", "priority", "user-visible", "no-project", "duty-conflict"]) assert.equal(holdIsForUser({ reason, text: "x" }), true, reason);
   assert.equal(holdIsForUser({ reason: "scope", text: "x", settle: { pending: true } }), false, "a question the settle check hasn't looked at is nobody's yet");
 });
+
+test("the sorter gets the filing test, drops what fails it, and keeps what it may never drop", () => {
+  const sort = buildSortPrompt({ instructions: "", labels: [], owners: [], items: [{ number: 3, title: "t" }] });
+  assert.ok(sort.includes(WORTH_AN_ITEM));
+  assert.match(sort, /drop is the normal answer/);
+  assert.match(sort, /Never drop on your own an item filedBy "user"/);
+  assert.match(sort, /priority low and no labels/);
+  assert.match(sort, /a small part of, or one about the same place/);
+});
+
+test("the sorter is told how to read a look item, and takes its note", () => {
+  const sort = buildSortPrompt({ instructions: "", labels: [], owners: [], items: [{ number: 3, title: "t", gathered: true }] });
+  assert.match(sort, /"gathered": true/);
+  assert.match(sort, /decides the technical approach/);
+  assert.doesNotMatch(buildSortPrompt({ instructions: "", labels: [], owners: [], items: [{ number: 3, title: "t" }] }), /"gathered"/);
+  for (const note of ["only the second", null, "", "x".repeat(1500)]) assert.deepEqual(parseBatchReply("sort", JSON.stringify([{ item: 3, priority: "low", note }])).bad, []);
+});
+

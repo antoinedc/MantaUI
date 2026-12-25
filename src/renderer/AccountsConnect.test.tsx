@@ -79,7 +79,7 @@ async function mountCard(opts: {
     accountsAddSeat: () => Promise.resolve({ seatId: "n1", connect: DEVICE_CONNECT }),
     ...(opts.api ?? {}),
   });
-  resetStore({ accounts: [], usage: [], appToasts: [] } as never);
+  resetStore({ accounts: [], accountsLoaded: false, usage: [], appToasts: [] } as never);
   h = mount(<AccountsCard />);
   await h.flush();
   return { m, providerAuth };
@@ -238,5 +238,67 @@ describe("Add account / Add seat in the seats panel", () => {
     expect(h!.container.querySelector('[role="status"]')?.textContent).toContain("Added Seat 2 to Work.");
     expect(h!.container.querySelector('[data-seat-id="s2"]')).toBeTruthy();
     expect(h!.text()).toMatch(/2 logins?/);
+  });
+});
+
+// The live box answered `accounts:list` in 10–26 s under load (#76). A subscription row's Connect used to wait for a fresh list
+// before doing anything, so the click looked dead. It now opens at once from the list the app already holds (refreshing it in
+// the background), and only waits — showing "…" from the click — when that list has never loaded.
+describe("subscription row Connect while the box is slow to answer the seat read (#76)", () => {
+  const codexView = (): ProviderView => ({ ...oneSeatView(), provider: "codex" });
+  const rows = (connected: boolean) => [
+    { id: "anthropic", label: "Claude", plan: "Max 20x", console: null, docs: "", connected },
+    { id: "openai", label: "Codex", plan: "Plus", console: null, docs: "", connected },
+  ];
+  const providerAuthFor = (connected: boolean) =>
+    vi.fn((req: { action: string }) =>
+      Promise.resolve(
+        req.action === "status"
+          ? { action: "status" as const, providers: rows(connected) }
+          : req.action === "start"
+            ? { action: "start" as const, ...DEVICE_CONNECT, methodIndex: 0 }
+            : { action: req.action, ok: true },
+      ),
+    );
+  const connectButtons = () => Array.from(h!.container.querySelectorAll("button")).filter((b) => b.textContent === "Connect");
+
+  it.each([
+    ["Claude", 0],
+    ["Codex", 1],
+  ])("%s: with the list already loaded, Connect opens the seat flow at once though the next list read never answers", async (_n, idx) => {
+    let calls = 0;
+    await mountCard({
+      connected: false,
+      views: () => [oneSeatView(), codexView()],
+      api: {
+        opencodeProviderAuth: providerAuthFor(false),
+        accountsList: () => (calls++ === 0 ? Promise.resolve({ providers: [oneSeatView(), codexView()] }) : new Promise(() => {})),
+      },
+    });
+    expect(useStore.getState().accounts).toHaveLength(2);
+    expect(connectButtons()).toHaveLength(2);
+    await click(connectButtons()[idx]);
+    expect(h!.text()).toContain("may breach the provider's terms"); // the seat flow's terms note: it opened
+    expect(calls).toBeGreaterThan(1); // …and the list is being refreshed in the background
+  });
+
+  it("with the list never loaded, Connect shows … at once and opens when the list arrives", async () => {
+    let release: (v: { providers: ProviderView[] }) => void = () => {};
+    const pending = new Promise<{ providers: ProviderView[] }>((r) => (release = r));
+    await mountCard({
+      connected: false,
+      views: () => [],
+      api: { opencodeProviderAuth: providerAuthFor(false), accountsList: () => pending },
+    });
+    expect(useStore.getState().accounts).toHaveLength(0);
+    await click(connectButtons()[0]);
+    expect(h!.text()).not.toContain("may breach the provider's terms");
+    expect(Array.from(h!.container.querySelectorAll("button")).some((b) => b.textContent === "…")).toBe(true);
+    await act(async () => {
+      release({ providers: [oneSeatView()] });
+    });
+    await h!.flush();
+    expect(h!.text()).toContain("may breach the provider's terms");
+    expect(Array.from(h!.container.querySelectorAll("button")).some((b) => b.textContent === "…")).toBe(false);
   });
 });
