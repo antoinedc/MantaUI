@@ -25,6 +25,7 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {string} [p.jobStorePath]  the delegate job store file the repair reads strictly (default: the box's own)
  * @param {() => void} [p.onLinksChanged]  a replacement link was cut by the repair: re-read the session graph
  * @param {(pred: string, succ: string) => Promise<unknown>} [p.onConversationReplaced]  a conversation continued in a successor session (an agent's chat record follows it)
+ * @param {(sid: string) => void} [p.onReplaced]  `sid` was replaced and the link is on disk: retire its "needs you" mark
  * @param {(pred: string, succ: string) => Promise<void>} [p.inheritSeat]  the successor starts on the predecessor's organisation
  * @param {() => any} p.loadState  synchronous read of handoffs.json
  * @param {(snapshot: any) => Promise<void>} p.saveState
@@ -65,6 +66,7 @@ export function createProductionHandoff(p) {
     contextLimitFor: p.contextLimitFor,
     inheritChatOrigin: p.inheritChatOrigin,
     inheritSeat: p.inheritSeat,
+    onReplaced: p.onReplaced,
     oc: {
       readSession: (sid) => oc.readSession(sid),
       createSession: (input) => oc.createSession(input),
@@ -72,7 +74,7 @@ export function createProductionHandoff(p) {
       generate: (sid, prompt, opts) => oc.generateInSession(sid, prompt, opts),
       sendPrompt: (args) => oc.sendPrompt(args),
       postSynthetic: (sid, body) => oc.postSynthetic(sid, body),
-      listInbox: (sid) => oc.listInbox(sid),
+      listInbox: (sid, opts) => oc.listInbox(sid, opts),
       cancelInboxItem: (sid, inboxId) => oc.cancelInboxItem(sid, inboxId),
       listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
       getMessage: (sid, mid) => oc.getMessage(sid, mid),
@@ -130,7 +132,7 @@ export function createProductionHandoff(p) {
         return { tokens: (t.input ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0), providerID: found.providerID, modelID: found.modelID };
       },
       // The transcript, read once per produced text by the engine and handed to the condenser and to `facts`.
-      messages: (sid) => oc.listMessages(sid),
+      messages: (sid, opts) => oc.listMessages(sid, opts),
       facts: async (sid, { messages: given } = {}) => {
         const rs = await oc.readSession(sid);
         const session = rs.state === "found" ? rs.session : null;

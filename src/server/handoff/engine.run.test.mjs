@@ -538,3 +538,19 @@ test("clearing a chat with no handoff writes nothing", async () => {
   await w.engine.withoutHandoff("ses_p", {}, async () => {});
   assert.equal(w.disk.json, null);
 });
+
+for (const at of ["fence", "create", "prepare"]) {
+  test(`a crash at "${at}" and a turn while the box was down: the written text is not sent`, async () => {
+    const w = standardWorld();
+    w.crashAt = at;
+    await press(w);
+    await settle(30);
+    w.crashAt = null;
+    w.timelines.set("ses_p", [{ id: "msg_new", type: "assistant" }]);
+    await restart(w);
+    assert.equal(records(w)[0].state, "failed");
+    assert.deepEqual(w.posts, []);
+    assert.deepEqual([...w.sessions.keys()], ["ses_p"]);
+    assert.deepEqual(w.engine._state.fences, {});
+  });
+}
