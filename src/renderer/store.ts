@@ -280,6 +280,9 @@ export type NewSessionDraft = {
   // Held in-memory (File refs) and uploaded lazily when the draft commits —
   // same lifetime as the draft (lost on reload like everything else here).
   attachments: DraftAttachment[];
+  // The "+" screen: which of your projects the composer's folder belongs to, as the box said it; null or absent: a new project.
+  // `picked`: the folder was picked (browsed, or a repository), not taken from the project itself.
+  startProject?: { slug: string; name: string; picked?: boolean } | null;
 };
 
 // A file staged in a new-session draft before the session exists. `file` holds

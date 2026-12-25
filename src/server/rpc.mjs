@@ -588,6 +588,7 @@ const RETIRED_CONFIG_KEYS = [
 const isRetiredConfigKey = (k) => RETIRED_CONFIG_KEYS.includes(k) || k.startsWith("cto.");
 
 export function buildHandlers({
+  projectStart,
   tmux,
   oc,
   pty,
@@ -1293,7 +1294,12 @@ export function buildHandlers({
     // Server-side only; no renderer-supplied depth/caps (a renderer-supplied
     // depth would be a DoS on the user's own box).
     // preload: ipcRenderer.invoke(IPC.forgeProbe)  → no args
-    "forge:probe": () => local.forgeProbe(),
+    // `project` (which of your projects a repository already is) is added per call: the scan itself is kept 60 s.
+    "forge:probe": async () => (projectStart ? projectStart.withProjects(await local.forgeProbe()) : local.forgeProbe()),
+    "projects:start-target": (input) => {
+      if (!projectStart) throw Object.assign(new Error("This box can't check projects yet."), { rpcStatus: 503 });
+      return projectStart.startTarget(input);
+    },
 
     // BET-788: forge read path. Both box-side only — the renderer stays
     // ignorant of forge identity. forge:status reports connected/login without

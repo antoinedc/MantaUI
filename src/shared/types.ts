@@ -501,6 +501,18 @@ export type RepoHit = {
   forge: string | null;         // "github" | "gitlab" | null
   repoKey: string | null;       // `host/owner/repo` join key | null
   lastCommitAt: number | null;  // mtime ms of .git/HEAD (approximate, for sort)
+  /** The slug of your project this repository already is; null: none. Absent on a box without `project-start-1`. */
+  project?: string | null;
+};
+
+/** `projects:start-target` (capability `project-start-1`): where a new conversation goes. */
+export type StartTarget = {
+  /** Null: the folder is none of your projects. */
+  project: { slug: string; name: string } | null;
+  /** The project's folder, or the directory asked about. */
+  folder: string;
+  /** The workspace to open the conversation in; null: create one on send. */
+  tmuxSession: string | null;
 };
 
 // BET-786: the gh CLI status probed from the box. Presence + identity only —
@@ -1448,6 +1460,7 @@ export const IPC = {
   // BET-786: probe the box for git repos + read their origins + detect the gh
   // CLI. Server-side only, cached in server memory for 60s.
   forgeProbe: "forge:probe",
+  projectsStartTarget: "projects:start-target",
 
   // BET-788: forge read path. Both server-side only — the renderer stays
   // ignorant of forge identity; forge:pull-request takes a session cwd and the

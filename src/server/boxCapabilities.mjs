@@ -43,6 +43,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   "accounts-copy-1",
   // WS11 D5 (naming, rename, proposed root)
   "sessions-naming-1",
+  // the "+" screen offers your projects: `projects:start-target`, and `project` on each `forge:probe` repository
+  "project-start-1",
   "forge-clone-view-1",
   // WS11 D6 (close flow)
   "sessions-close-1",

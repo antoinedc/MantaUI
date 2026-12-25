@@ -355,9 +355,11 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
     /**
      * A READ-ONLY identify: the registered project whose canonical id or alias `directory` resolves to, else null. Unlike
      * `identify` it never registers a project, records a path or saves anything — it only answers "is this folder that project?".
+     * `strict`: a folder the resolver can't answer about (git failed or timed out) throws instead of reading as "no project".
      */
-    async lookup(directory) {
+    async lookup(directory, { strict = false } = {}) {
       const r = await resolver.resolve(directory);
+      if (!r && strict) throw new Error(`couldn't tell which project ${directory} belongs to`);
       if (!r) return null;
       const p = byId(await ensure(), r.canonicalId);
       return p ? { slug: p.slug, canonicalId: p.canonicalId, displayName: p.displayName } : null;

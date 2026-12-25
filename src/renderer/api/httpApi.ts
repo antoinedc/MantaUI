@@ -871,6 +871,7 @@ export const httpApi: Api = {
 
   // -- repo probe (BET-786) --
   forgeProbe: () => rpc(IPC.forgeProbe),
+  projectsStartTarget: (input) => rpc(IPC.projectsStartTarget, input),
 
   // -- forge read path (BET-788) --
   forgeStatus: (opts) => rpc(IPC.forgeStatus, opts),

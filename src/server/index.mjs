@@ -310,6 +310,7 @@ import { createSpokenNotes } from "./spokenNotes.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
+import { createProjectStart } from "./projectStart.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
@@ -3902,7 +3903,17 @@ const requestArtifacts = registerRequestArtifacts({
 startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "request-artifacts-sweep" });
 process.once("exit", () => requestArtifacts.dispose());
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false, skip: backoffWhileOcQueued("requests-reconcile") });
+// the "+" screen's two questions (which of your projects a folder is, and where its new conversation opens): reads only
+const projectStart = createProjectStart({
+  registry: openedRegistry,
+  sidebarProjects: async () => (await workStatusReads.snapshot()).home.projects,
+  sessions: () => tmux.listProjects(),
+  projectFolders: (slug) => agentsEngine.registeredFoldersOf(slug),
+  chatWorkspace: (slug) => agentsEngine.projectChatWorkspace(slug),
+  agentsSession: AGENTS_TMUX_SESSION,
+});
 rpcHandlers = buildHandlers({
+  projectStart,
   // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
   noteUserStop: async (sid) => {
     const live = handoffEngine.resolveAdmissionTarget(sid).target;

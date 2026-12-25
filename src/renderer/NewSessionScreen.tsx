@@ -24,7 +24,7 @@
 // The folder chip opens FolderPickerModal (§B). Worktree fan-out is asked
 // inside the picker, not as a post-Create interstitial.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   CornerDownLeft,
@@ -66,6 +66,11 @@ import {
 import { generateProjectName, promptWindowName } from "../shared/projectName.mjs";
 import { UpdateBoxNote } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
+import { RepoPickRow, StartChoice, type ProjectsRead } from "./StartChoice";
+import { StatusLogo } from "./work/StatusLogo";
+import { railProjects } from "./work/homeView";
+import { useWorkRead } from "./work/useWorkRead";
+import { errText } from "./agents/agentsView";
 import type { VoicePhase } from "./voice";
 import type {
   ForgeCliStatus,
@@ -149,13 +154,14 @@ type ZeroAction = {
   tone: "primary" | "default" | "ghost";
   onClick: () => void;
   disabled?: boolean;
+  title?: string;
 };
 
 function ZeroStateActions({ actions, className }: { actions: ZeroAction[]; className?: string }) {
   return (
     <div className={"flex items-center flex-wrap gap-2" + (className ? " " + className : "")}>
       {actions.map((a) => (
-        <Button key={a.label} tone={a.tone} onClick={a.onClick} disabled={a.disabled}>
+        <Button key={a.label} tone={a.tone} onClick={a.onClick} disabled={a.disabled} title={a.title}>
           {a.label}
         </Button>
       ))}
@@ -198,6 +204,29 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   const namingChecking = isNewProject && namingCapability === null;
   // WS11 D5 (S8): clone errors, kinds and the destination are the box's; an older box can't clone from here.
   const cloneBlocked = useBoxCapability("forge-clone-view-1") === false;
+
+  // ---- your projects (the "+" screen only; capability `project-start-1`) ----
+  const offers = useBoxCapability("project-start-1") === true && isNewProject;
+  const [projectsAttempt, setProjectsAttempt] = useState(0);
+  // the sidebar's own two reads: its names, order and marks
+  const home = useWorkRead(offers ? () => window.api.workHome() : null, `${offers}:${projectsAttempt}`);
+  const counts = useWorkRead(offers ? () => window.api.workCounts() : null, `${offers}:${projectsAttempt}`);
+  // no projects, or an older box: exactly the screen as it was
+  const plain = !offers || home.data?.projects.length === 0;
+  const railList = railProjects(home.data, counts.data);
+  const projectsRead: ProjectsRead = home.data
+    ? { state: "ready", projects: railList }
+    : home.error
+      ? { state: "failed", retry: () => setProjectsAttempt((n) => n + 1) }
+      : { state: "loading" };
+  const chosenProject = plain || draft.scratch ? null : (draft.startProject ?? null);
+  // the box is being asked about a picked folder, or couldn't say: nothing can be sent
+  const [check, setCheck] = useState<"wait" | "fail" | null>(null);
+  const [busyProject, setBusyProject] = useState<string | null>(null);
+  // only the latest question's answer counts
+  const askRef = useRef(0);
+  const screenRef = useRef<HTMLDivElement>(null);
+  const focusRef = useRef<"message" | "list" | null>(null);
 
   // ---- local (non-persisted) UI state ----
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -303,9 +332,8 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // The box's proposal for where new workspaces go (forge:probe → proposedRoot; WS11 D5 / S3).
   const [proposedRoot, setProposedRoot] = useState("");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
-  // The user chose "Browse for a folder…" (or the picker returned a worktree
-  // fan-out) → render today's full composer for that folder. This is how the
-  // Browse escape path keeps working exactly as it did before the list.
+  // The user chose a project or a folder (Browse, a repository, or a worktree
+  // fan-out) → render the composer for it.
   const [browseChosen, setBrowseChosen] = useState(false);
   // Per-row batch progress (BET-787 [S8]): "queued" / "creating…" / "ready" /
   // "error". Partial failure is legible and does not abort the batch.
@@ -525,12 +553,18 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // BET-1093: "Start from scratch" — flip this draft into scratch mode and name
   // it immediately (generation is local + instant, so the composer never opens
   // with an empty-name state and Create is never blocked on naming).
-  const startScratch = () =>
+  const startScratch = () => {
+    askRef.current++;
+    setCheck(null);
+    setError(null);
+    setBusyProject(null);
     updateDraft(draftId, {
       scratch: true,
+      startProject: null,
       projectName: generateProjectName(),
       scratchRoot: proposedWorkspaceRoot,
     });
+  };
 
   // The scratch folder name and its one hint ("needs a letter or number" / "x already exists —
   // will create x-2") are the BOX's (`sessions:propose-name`, WS11 D5 / S1), previewed on a
@@ -601,6 +635,95 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
     }
   }, [isNewProject, projectName, existingProjects, draft.cwd, draftId, updateDraft]);
 
+  // ---- choosing where the work goes ----
+  const showComposerFor = () => {
+    focusRef.current = "message";
+    setBrowseChosen(true);
+  };
+
+  const pickProject = async (slug: string) => {
+    setError(null);
+    const ask = ++askRef.current;
+    setCheck(null);
+    // the same choice again: folder and branch stay as they were
+    if (draft.startProject?.slug === slug && !draft.scratch && draft.cwd !== "~") {
+      setBusyProject(null);
+      showComposerFor();
+      return;
+    }
+    setBusyProject(slug);
+    try {
+      const t = await window.api.projectsStartTarget({ project: slug });
+      if (ask !== askRef.current) return;
+      updateDraft(draftId, {
+        startProject: t.project,
+        cwd: t.folder,
+        scratch: false,
+        wantWorktree: useStore.getState().worktreePerSession ?? true,
+        worktreeBranch: "worktree",
+      });
+      showComposerFor();
+    } catch (e) {
+      if (ask === askRef.current) setError(errText(e));
+    } finally {
+      if (ask === askRef.current) setBusyProject(null);
+    }
+  };
+
+  /** A folder was picked: on a box that can, ask which project it belongs to (never guessed, and a failed check never makes a new project). */
+  const pickFolder = async (path: string) => {
+    setError(null);
+    setBusyProject(null);
+    const ask = ++askRef.current;
+    showComposerFor();
+    if (plain) {
+      setCheck(null);
+      updateDraft(draftId, { cwd: path, startProject: null });
+      return;
+    }
+    updateDraft(draftId, { cwd: path, startProject: null, scratch: false, wantWorktree: false });
+    setCheck("wait");
+    try {
+      const t = await window.api.projectsStartTarget({ directory: path });
+      if (ask !== askRef.current) return;
+      updateDraft(draftId, { startProject: t.project && { ...t.project, picked: true } });
+      setCheck(null);
+    } catch (e) {
+      if (ask !== askRef.current) return;
+      setCheck("fail");
+      // the box's "Try again." is what the Retry button beside it says
+      setError(errText(e).replace(/\s*Try again\.$/, ""));
+    }
+  };
+
+  const backToChoice = () => {
+    askRef.current++;
+    setCheck(null);
+    setError(null);
+    setBusyProject(null);
+    setChecked(new Set());
+    focusRef.current = "list";
+    if (draft.scratch) updateDraft(draftId, { scratch: false });
+    setBrowseChosen(false);
+  };
+
+  // after a choice the message has the focus; after going back, the chosen project's row
+  useEffect(() => {
+    const want = focusRef.current;
+    if (!want) return;
+    if (want === "message") {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    } else {
+      const rows = [...(screenRef.current?.querySelectorAll<HTMLElement>("[data-pick]") ?? [])];
+      const li = rows.find((r) => r.dataset.pick === draft.startProject?.slug) ?? rows[0];
+      li?.querySelector<HTMLElement>('[role="button"]')?.focus();
+    }
+    focusRef.current = null;
+  });
+
   // ---- probe git state for the current cwd ----
   useEffect(() => {
     if (!draft.cwd || draft.cwd === "~") {
@@ -670,7 +793,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // Everything is driven by the server's returned window identity (no name
   // lookup, no transient panel, no depending on extra server fields).
   const submit = async () => {
-    if (sending || namingBlocked) return;
+    if (sending || namingBlocked || check) return;
     const text = draft.input.trim();
     if (!text && !draft.scratch) return;
     setSending(true);
@@ -688,6 +811,9 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
         });
         scratchPath = res.path;
       }
+      // A project you have: ask where its workspace is NOW (it may have been opened or closed since it was picked). Before the worktree, so a refusal
+      // leaves nothing behind.
+      const at = chosenProject ? await window.api.projectsStartTarget({ project: chosenProject.slug }) : null;
       // Resolve folder + (optionally) a fresh worktree once, up front. The
       // worktree block is entirely skipped in scratch mode (nothing to branch
       // from).
@@ -697,20 +823,21 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
         worktreePath = wt.path;
       }
       const dir = scratchPath ?? worktreePath ?? draft.cwd;
-      const newProject = isNewProject;
+      // The workspace the conversation opens in; null: a new one is made (a new project, or a project with none open).
+      const workspace = isNewProject ? (at?.tmuxSession ?? null) : projectName;
       // The session name comes from the REAL directory (the server may have
       // suffixed / slugified the scratch name) — the folder is the truth; the box turns it
       // into the final tmux-safe, unique name and returns it (WS11 D5).
-      const created = newProject
+      const created = !workspace
         ? await window.api.tmuxNewSession({
-            nameHint: dir,
+            nameHint: at ? at.folder : dir,
             cwd: dir,
-            windowName: "default",
+            windowName: at ? promptWindowName(text) : "default",
             chatMode: true,
-            ...(worktreePath || draft.scratch ? {} : { createDir: true }),
+            ...(worktreePath || draft.scratch || at ? {} : { createDir: true }),
           })
         : await window.api.tmuxNewWindow({
-            sessionName: projectName!,
+            sessionName: workspace,
             windowName: promptWindowName(text),
             cwd: dir,
             chatMode: true,
@@ -718,7 +845,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
           });
       const createdNorm = normalizeCreate(created);
       applyProjects(createdNorm.projects);
-      const sessionName = newProject ? createdNorm.name : projectName!;
+      const sessionName = workspace ?? createdNorm.name;
       if (!sessionName) throw new Error("The box didn't report the new session's name.");
 
       const { win, sessionId } = findCreatedWindow(createdNorm, sessionName);
@@ -788,13 +915,13 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
     setError(null);
     try {
       const [first, ...rest] = wts;
-      const created = await window.api.tmuxNewSession({
-        nameHint: baseCwd,
-        cwd: first.path,
-        windowName: worktreeName(first),
-        chatMode: true,
-      });
-      const sessionName = normalizeCreate(created).name;
+      // The folder of a project whose workspace is open: the copies open there, never in a second workspace.
+      const workspace = offers && !plain ? (await window.api.projectsStartTarget({ directory: baseCwd })).tmuxSession : null;
+      const firstWindow = { cwd: first.path, windowName: worktreeName(first), chatMode: true };
+      const created = workspace
+        ? await window.api.tmuxNewWindow({ sessionName: workspace, ...firstWindow })
+        : await window.api.tmuxNewSession({ nameHint: baseCwd, ...firstWindow });
+      const sessionName = workspace ?? normalizeCreate(created).name;
       if (!sessionName) throw new Error("The box didn't report the new session's name.");
       for (const w of rest) {
         try {
@@ -907,7 +1034,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // Empty state (BET-445): new-project mode opens on "~", which is never a
   // git repo, so the worktree intent can't be honored yet. Render the chip
   // unchecked and enabled so the picker can choose a folder first.
-  const emptyWorktree = isNewProject && !isGitRepo;
+  const emptyWorktree = isNewProject && !isGitRepo && !chosenProject;
   // A repo with no commits has nothing to branch from. The worktree checkbox
   // no longer renders in scratch mode, so there's no scratch guard needed.
   const worktreeChipEnabled = emptyWorktree || isGitRepo;
@@ -927,11 +1054,113 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
   // all, or it collides with something already under the root. Never both.
   const scratchHint = draft.scratch ? (scratchProposal?.hint ?? null) : null;
 
+  const waiting = draft.input.trim() || draft.attachments.length > 0 ? { text: draft.input.trim(), files: draft.attachments.length } : null;
+  // repositories that are already one of your projects aren't offered again
+  const newRows = plain ? rows : rows.filter((r) => !r.project);
+  const repoSentence = probePending
+    ? "Looking for repositories on your server…"
+    : probeFailed
+      ? "Couldn’t scan for repositories. Point Manta at a folder instead."
+      : newRows.length === 0
+        ? "No other repositories to set up."
+        : newRows.length === 1
+          ? "Found 1 repository that isn’t a project yet."
+          : `Found ${newRows.length} repositories that aren’t projects yet.`;
+
+  // what the project chip says (only where your projects are offered)
+  const chipWords = check === "wait" ? "Checking…" : check === "fail" ? "Choose a project" : (chosenProject?.name ?? "New project");
+  const chipLogo = chosenProject && !check ? railList.find((p) => p.slug === chosenProject.slug)?.logo : undefined;
+  const projectChip = plain ? null : (
+    <Chip onClick={backToChoice} label={`Project: ${chipWords}. Change`} title={`${chipWords}. Click to choose another; your message is kept`}>
+      {chipLogo && <StatusLogo state={chipLogo} still />}
+      <span className="truncate max-w-[200px]">{chipWords}</span>
+      <ChevronDown size={13} className="shrink-0 text-text-faint" aria-hidden="true" />
+    </Chip>
+  );
+  const composerSentence: ReactNode = plain
+    ? "Start a session on any folder your server can see."
+    : check === "wait"
+      ? "Checking which project this folder belongs to…"
+      : check === "fail"
+        ? "Check again, or choose a project."
+        : chosenProject
+          ? chosenProject.picked
+            ? <>This folder belongs to <b>{chosenProject.name}</b>. Your message starts a new chat there.</>
+            : <>Your message starts a new chat in <b>{chosenProject.name}</b>.</>
+          : <>Your message starts a new project in <b>{folderLabel}</b>.</>;
+
+  // ---- one repository row, and the footer of a set-up under way (both new-project screens) ----
+  const batchRow = (r: RepoRow) => (
+    <ListRow
+      key={r.path}
+      leading={
+        <StatusDot
+          tone={
+            rowPhase[r.path] === "ready"
+              ? "ok"
+              : rowPhase[r.path] === "creating"
+                ? "running"
+                : rowPhase[r.path] === "error"
+                  ? "error"
+                  : "idle"
+          }
+        />
+      }
+      name={<span className="truncate">{r.name}</span>}
+      secondary={
+        rowPhase[r.path] === "error" ? (
+          <span className="truncate text-danger">{rowError[r.path]}</span>
+        ) : (
+          <span className="truncate">
+            {rowPhase[r.path] === "ready" ? "ready" : rowPhase[r.path] === "creating" ? "creating…" : "queued"}
+          </span>
+        )
+      }
+      trailing={
+        rowPhase[r.path] === "error" ? (
+          <Button tone="default" onClick={() => void retryRow(r)}>
+            Retry
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+  const setupRow = (r: RepoRow) => (
+    <ListRow
+      key={r.path}
+      leading={
+        <Checkbox
+          checked={checked.has(r.path)}
+          onChange={(v) => toggleRow(r.path, v)}
+          ariaLabel={`Set up ${r.name}`}
+        />
+      }
+      name={<span className="truncate">{r.name}</span>}
+      secondary={<span className="truncate">{describeRepoRow(r, homeDir)}</span>}
+      trailing={<span>{r.lastCommitAt ? formatAge(Date.now() - r.lastCommitAt) : "—"}</span>}
+      onClick={() => toggleRow(r.path, !checked.has(r.path))}
+      title={r.originUrl ? undefined : r.path}
+    />
+  );
+  const batchFooter =
+    !sending && hasFailed ? (
+      <div className="flex items-center flex-wrap gap-2 mt-3">
+        <Button tone="primary" onClick={() => void finishSetup()}>
+          Done
+        </Button>
+      </div>
+    ) : (
+      <div className="flex items-center flex-wrap gap-2 mt-3">
+        <span className="text-meta text-text-faint">Setting up workspaces…</span>
+      </div>
+    );
+
   return (
     // data-screen is the visual harness's handle on this screen (see
     // scripts/visual/screens.mjs). One stable attribute per screen root, so
     // the harness never depends on a class name or DOM position.
     <div
+      ref={screenRef}
       data-screen="welcome"
       className="h-full flex flex-col items-center justify-center px-8 relative"
       onDragEnter={onDragEnter}
@@ -976,9 +1205,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
           ) : (
             <>
               <h1 className="text-display font-bold tracking-tight text-text">What's up next?</h1>
-              <p className="text-body text-text-faint">
-                Start a session on any folder your server can see.
-              </p>
+              <p className="text-body text-text-faint">{composerSentence}</p>
             </>
           )}
         </div>
@@ -987,7 +1214,8 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
             empty directory has no branch and nothing to branch from, so there
             is no folder chip, no branch chip and no worktree checkbox. */}
         <div className="self-start flex flex-col gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {projectChip}
           {draft.scratch ? (
             <input
               value={draft.projectName}
@@ -1151,12 +1379,16 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
 
           <button
             onClick={() => void submit()}
-            disabled={sending || namingBlocked || (draft.scratch ? !scratchCreatable : !draft.input.trim())}
+            disabled={sending || namingBlocked || check != null || (draft.scratch ? !scratchCreatable : !draft.input.trim())}
             aria-label={createLabel}
             title={
               sending
                 ? "Starting…"
-                : namingChecking
+                : check === "wait"
+                  ? "Checking which project this folder belongs to…"
+                  : check === "fail"
+                  ? "Check the folder’s project first"
+                  : namingChecking
                   ? "Checking your box…"
                   : draft.input.trim()
                   ? "Start a session"
@@ -1237,6 +1469,73 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
             mode — edits blocked"; else the chatAutoAllow bypass). */}
         <TrustRow planOn={plan.on} chatAutoAllow={chatAutoAllow} setChatAutoAllow={setChatAutoAllow} />
         </>
+        ) : !plain ? (
+          <StartChoice
+            waiting={waiting}
+            projects={projectsRead}
+            chosen={draft.startProject?.slug ?? null}
+            busy={busyProject}
+            onPick={(slug) => void pickProject(slug)}
+            repoSentence={repoSentence}
+            github={
+              !waiting && newRows.length > 0 && cliStatus?.authenticated ? (
+                <span className="flex items-center gap-[7px] text-meta text-text-faint">
+                  <StatusDot tone="ok" />
+                  <span>
+                    GitHub connected as <b className="text-text-muted font-semibold">@{cliStatus.login}</b>
+                  </span>
+                </span>
+              ) : null
+            }
+            repoRows={
+              probePending ? (
+                <div className="px-[10px] py-2 space-y-3" aria-hidden="true">
+                  <Skeleton width={38} />
+                  <Skeleton width={52} />
+                </div>
+              ) : batchDone ? (
+                <div className="space-y-1">{newRows.map(batchRow)}</div>
+              ) : waiting ? (
+                <div className="space-y-1">
+                  {newRows.map((r) => (
+                    <RepoPickRow
+                      key={r.path}
+                      name={r.name}
+                      secondary={describeRepoRow(r, homeDir)}
+                      age={r.lastCommitAt ? formatAge(Date.now() - r.lastCommitAt) : "—"}
+                      onPick={() => void pickFolder(r.path)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-1">{newRows.map(setupRow)}</div>
+              )
+            }
+            footer={
+              batchDone ? (
+                batchFooter
+              ) : (
+                <ZeroStateActions
+                  className="mt-3"
+                  actions={[
+                    // while a message waits nothing is set up in bulk: that would drop it
+                    ...(!waiting && newRows.length > 0
+                      ? [{
+                          label: `Set up ${checked.size} workspace${checked.size === 1 ? "" : "s"}`,
+                          tone: "primary" as const,
+                          onClick: () => void setupWorkspaces(),
+                          disabled: checked.size === 0 || namingBlocked,
+                          title: checked.size === 0 ? "Tick a repository first" : undefined,
+                        }]
+                      : []),
+                    { label: "Browse for a folder…", tone: "default", onClick: () => setPickerOpen(true) },
+                    ...(!waiting ? [{ label: "Clone from GitHub…", tone: "default" as const, onClick: () => setCloneOpen(true), disabled: cloneBlocked }] : []),
+                    { label: "Start from scratch", tone: "default", onClick: startScratch },
+                  ]}
+                />
+              )
+            }
+          />
         ) : (
         <>
             {zeroState === "scanning" ? (
@@ -1322,16 +1621,8 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                   </>
                 }
                 footer={
-                  batchDone && !sending && hasFailed ? (
-                    <div className="flex items-center flex-wrap gap-2 mt-3">
-                      <Button tone="primary" onClick={() => void finishSetup()}>
-                        Done
-                      </Button>
-                    </div>
-                  ) : batchDone ? (
-                    <div className="flex items-center flex-wrap gap-2 mt-3">
-                      <span className="text-meta text-text-faint">Setting up workspaces…</span>
-                    </div>
+                  batchDone ? (
+                    batchFooter
                   ) : (
                     <ZeroStateActions
                       className="mt-3"
@@ -1350,69 +1641,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                   )
                 }
               >
-                <div className="space-y-1">
-                  {rows.map((r) =>
-                    batchDone ? (
-                      <ListRow
-                        key={r.path}
-                        leading={
-                          <StatusDot
-                            tone={
-                              rowPhase[r.path] === "ready"
-                                ? "ok"
-                                : rowPhase[r.path] === "creating"
-                                  ? "running"
-                                  : rowPhase[r.path] === "error"
-                                    ? "error"
-                                    : "idle"
-                            }
-                          />
-                        }
-                        name={<span className="truncate">{r.name}</span>}
-                        secondary={
-                          rowPhase[r.path] === "error" ? (
-                            <span className="truncate text-danger">{rowError[r.path]}</span>
-                          ) : (
-                            <span className="truncate">
-                              {rowPhase[r.path] === "ready"
-                                ? "ready"
-                                : rowPhase[r.path] === "creating"
-                                  ? "creating…"
-                                  : "queued"}
-                            </span>
-                          )
-                        }
-                        trailing={
-                          rowPhase[r.path] === "error" ? (
-                            <Button tone="default" onClick={() => void retryRow(r)}>
-                              Retry
-                            </Button>
-                          ) : undefined
-                        }
-                      />
-                    ) : (
-                      <ListRow
-                        key={r.path}
-                        leading={
-                          <Checkbox
-                            checked={checked.has(r.path)}
-                            onChange={(v) => toggleRow(r.path, v)}
-                            ariaLabel={`Set up ${r.name}`}
-                          />
-                        }
-                        name={<span className="truncate">{r.name}</span>}
-                        secondary={<span className="truncate">{describeRepoRow(r, homeDir)}</span>}
-                        trailing={
-                          <span>
-                            {r.lastCommitAt ? formatAge(Date.now() - r.lastCommitAt) : "—"}
-                          </span>
-                        }
-                        onClick={() => toggleRow(r.path, !checked.has(r.path))}
-                        title={r.originUrl ? undefined : r.path}
-                      />
-                    ),
-                  )}
-                </div>
+                <div className="space-y-1">{rows.map(batchDone ? batchRow : setupRow)}</div>
               </ScrollFrame>
             )}
         </>
@@ -1420,9 +1649,16 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
 
         {((namingBlocked && !namingChecking) || (cloneBlocked && isNewProject && !showComposer)) && <UpdateBoxNote />}
         {error && (
-          <Card danger>
-            <span className="text-meta text-danger break-words">{error}</span>
-          </Card>
+          <div role="alert">
+            <Card danger>
+              <span className="text-meta text-danger break-words">{error}</span>
+              {check === "fail" && (
+                <div className="mt-2">
+                  <Button tone="default" onClick={() => void pickFolder(draft.cwd)}>Retry</Button>
+                </div>
+              )}
+            </Card>
+          </div>
         )}
       </div>
       )}
@@ -1434,16 +1670,17 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
             if (pickerTarget === "root") {
               // Editing the scratch root: write it, don't touch cwd/browse.
               updateDraft(draftId, { scratchRoot: path });
+            } else if (isNewProject) {
+              void pickFolder(path);
             } else {
               updateDraft(draftId, { cwd: path });
-              if (isNewProject) setBrowseChosen(true);
             }
             setPickerOpen(false);
             setPickerTarget("cwd");
           }}
           onFanOut={(baseCwd, wts) => {
-            updateDraft(draftId, { cwd: baseCwd });
-            if (isNewProject) setBrowseChosen(true);
+            if (isNewProject) void pickFolder(baseCwd);
+            else updateDraft(draftId, { cwd: baseCwd });
             setPickerTarget("cwd");
             // Carry the worktree list straight into the submit — the picker
             // stays open and OWNS the in-flight state (its buttons disable and
