@@ -1721,14 +1721,15 @@ export function buildHandlers({
             ? Boolean(streamInterp?.getState(w.opencodeSessionId)?.running)
             : terminalRunning(project, w.index) === true,
       }),
-    "sessions:close": (i) =>
-      closeSession(
+    // (`wholeThread` is refused until its delete is safe against a window or a handoff that starts meanwhile, and can be finished after a
+    // failure: B3 of docs/superpowers/specs/2026-12-25-handoff-one-conversation.md)
+    "sessions:close": async (i) =>
+      i?.wholeThread === true ? { ok: false, error: "This box can't delete a whole conversation yet." } : closeSession(
         {
           project: i?.project,
           windowIndex: i?.windowIndex ?? undefined,
           dirtyWorktree: i?.dirtyWorktree,
           deleteConversation: i?.deleteConversation === true,
-          wholeThread: i?.wholeThread === true,
           expect: i?.expect && typeof i.expect === "object" ? i.expect : undefined,
         },
         {

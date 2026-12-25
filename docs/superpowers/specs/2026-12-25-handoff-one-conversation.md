@@ -203,13 +203,14 @@ B1 box: the thread ──► B2 box: the run ──► D2 desktop rows and pause
 |---|---|---|
 | B1 | Medium | A continued chat keeps its title |
 | B2 | Medium | A message sent during an automatic handoff no longer cancels it; a restart resumes the writing |
+| B3 | Medium | Nothing yet: deleting a whole conversation is safe, and apps may offer it |
 | D1 | **Large** | On desktop: one thread, handoff text behind a thin row, same panel, draft and recording kept |
 | D2 | Medium | On desktop: thin rows instead of the card, composer paused while it runs |
 | I1 | **Large** | The same as D1 on the iPhone |
 | I2 | Medium | The same as D2 on the iPhone |
 | C1 | Small | Nothing |
 
-In parallel: B2, D1 and I1 (after B1); then D2 and I2. B1 and B2 change the same engine file, so never together. Between D1 and D2 the old card still works inside the new thread: a complete state, fit to release.
+In parallel: B2, D1 and I1 (after B1); then D2 and I2. B1, B2 and B3 change the same engine file, so never together: B3 follows B1 at once, B2 follows B3. The apps send `wholeThread` only when the box says `handoff-delete-1` (B3); without it, delete works as today. Between D1 and D2 the old card still works inside the new thread: a complete state, fit to release.
 
 ## 12. Briefs
 
@@ -227,9 +228,17 @@ Rules for every brief: work on your own branch; publish it as a draft. No contro
 >
 > **Must not change:** answers to callers that don't send the new options, apart from added fields.
 
+### B3 · Box: deleting a whole conversation
+
+> After B1. B1 merged with `sessions:close` `wholeThread` refused, because `docs/reviews/2026-12-25-owner-review-handoff-b1-r2.md` found three ways it could lose or strand history. Fix those three and build that review's "Finished tasks" brief (a finished task's transcript goes with the conversation; running, queued or paused work, and anything kept on its own, refuses). Then allow the flag and add the capability `handoff-delete-1`.
+>
+> **Owned:** `sessionClose.mjs`, `sessionMaterialize.mjs` (the shared exclusion only), the delete hold and the start claim in `src/server/handoff/engine.mjs`, the wiring in `rpc.mjs`, `boxCapabilities.mjs`, tests.
+>
+> **Must not change:** close and delete without the flag.
+
 ### B2 · Box: the run
 
-> After B1 is merged. Build section 3 ("Messages from elsewhere") and section 4 (box side).
+> After B3 is merged. Build section 3 ("Messages from elsewhere") and section 4 (box side).
 >
 > **Owned:** `src/server/handoff/{engine,state,policy,thread}.mjs`, `handoffRoute.mjs`, handoff lines of `rpc.mjs` and `src/shared/api.ts`, `boxCapabilities.mjs` (`handoff-run-1`).
 >

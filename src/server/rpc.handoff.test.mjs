@@ -142,21 +142,9 @@ test("thread:get answers from the engine, and the reads and the window lists car
   assert.equal(killed[0].windows[0].threadId, "ses_1");
 });
 
-test("sessions:close wholeThread asks the engine, the agents and OpenCode's child list, and deletes each part", async () => {
-  let agentChat = false;
-  const deleted = [];
-  const asked = [];
-  const handoff = { withWholeThread: async (sid, run) => run({ parts: ["ses_1", sid], isLinked: () => true }) };
-  const oc = { deleteSessionRaw: async (sid) => void deleted.push(sid), listChildSessions: async (sid) => (asked.push(sid), []) };
-  const tmux = { listProjects: async () => [{ tmuxSession: "p", windows: [{ index: 0, opencodeSessionId: "ses_2" }] }], killWindow: async () => [] };
-  const agents = { isAgentConversation: async () => agentChat };
-  const handlers = buildHandlers({ ...stubDeps(), oc, tmux, handoff, agents });
-  const close = () => dispatch(handlers, "sessions:close", [{ project: "p", windowIndex: 0, deleteConversation: true, wholeThread: true, expect: { opencodeSessionId: "ses_2" } }]);
-  agentChat = true;
-  assert.equal((await close()).ok, false);
-  assert.deepEqual(deleted, []);
-  agentChat = false;
-  assert.equal((await close()).ok, true);
-  assert.deepEqual(asked, ["ses_1"]);
-  assert.deepEqual(deleted, ["ses_1", "ses_2"]);
+test("sessions:close wholeThread is refused and nothing is deleted or closed", async () => {
+  const no = async () => assert.fail("touched");
+  const handlers = buildHandlers({ ...stubDeps(), oc: { deleteSessionRaw: no }, tmux: { listProjects: no, killWindow: no } });
+  const res = await dispatch(handlers, "sessions:close", [{ project: "p", windowIndex: 0, deleteConversation: true, wholeThread: true, expect: { opencodeSessionId: "ses_2" } }]);
+  assert.deepEqual(res, { ok: false, error: "This box can't delete a whole conversation yet." });
 });
