@@ -211,6 +211,19 @@ test("until the probe proves the walls, nothing is made or started; the probe le
   assert.equal((await w.make()).state, "made");
 });
 
+test("uninstall leaves no workspace, unit, user, file or release", async (t) => {
+  const w = world(t);
+  await w.make("a");
+  await w.call("start a", ENROL);
+  writeFileSync(join(w.paths.units, "manta-link.service"), "x");
+  w.users.add("manta-login");
+  assert.deepEqual(await w.call("uninstall"), { uninstalled: true });
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(w.paths.units), []);
+  assert.deepEqual([w.paths.state, w.paths.releases, w.paths.run].map((p) => existsSync(p)), [false, false, false]);
+  assert.ok(w.calls.includes("systemctl disable --quiet --now manta-link.service"));
+});
+
 test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {
   const w = world(t);
   await w.make();

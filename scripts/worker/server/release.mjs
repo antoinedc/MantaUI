@@ -1,0 +1,178 @@
+// Releases on a server of the user's own, under <releases>/<id>/{app,node,opencode}, with `current` naming the one in use.
+//
+//   release.mjs setup   the first install, run by join.sh from the unpacked release (the join's answer on standard input). A failure
+//                       leaves nothing behind (unless the server was already one of this box's, which is then only repaired).
+//   update()            `manta-workspace release`: the new one is installed beside the old, checks itself, connects to the box once,
+//                       then becomes current; on any failure the old one stays.
+import { createHash } from "node:crypto";
+import { createWriteStream, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { mkdir, rename, rm, symlink } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
+import { fileLock, PATHS, run, writeAtomic } from "./workspace.mjs";
+
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SHA = /^[0-9a-f]{64}$/;
+const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const SERVER = "app/scripts/worker/server";
+
+/** `{ releaseId, releaseSha256, nodeVersion, nodeSha256 }`, checked: these name folders and addresses. */
+export function parseSpec(value) {
+  const ok = ID.test(value?.releaseId ?? "") && !/\.new$|^current$/.test(value.releaseId) && SHA.test(value.releaseSha256 ?? "") && VERSION.test(value.nodeVersion ?? "") && SHA.test(value.nodeSha256 ?? "");
+  if (!ok) throw new Error("the box described the release in a way that can't be used");
+  return value;
+}
+
+export const currentRelease = (paths = PATHS) => (existsSync(join(paths.releases, "current")) ? basename(realpathSync(join(paths.releases, "current"))) : "");
+
+export const linkFile = (paths = PATHS) => join(paths.state, "link.json");
+export const readLink = (paths = PATHS) => JSON.parse(readFileSync(linkFile(paths), "utf8"));
+const base = (url) => `${url.replace(/\/+$/, "")}/worker/v1/server`;
+
+/** The file at `url` → `file`, only if its SHA-256 is `sha256`. */
+async function download(url, file, sha256, { fetchImpl, headers }) {
+  const res = await fetchImpl(url, { headers, redirect: "error", signal: AbortSignal.timeout(600_000) });
+  if (!res.ok) throw new Error(`a download answered HTTP ${res.status}`);
+  const hash = createHash("sha256");
+  const source = Readable.fromWeb(res.body);
+  source.on("data", (chunk) => hash.update(chunk));
+  await pipeline(source, createWriteStream(file));
+  if (hash.digest("hex") !== sha256) throw new Error("a download's checksum is wrong");
+}
+
+/** Dependencies and the pinned OpenCode into an unpacked release at `dir`, then proof that both programs start. */
+async function build(dir, { exec }) {
+  const node = join(dir, "node/bin/node");
+  const app = join(dir, "app");
+  const home = join(dir, "home"); // caches, deleted with it
+  const env = { HOME: home, PATH: `${join(dir, "node/bin")}:/usr/sbin:/usr/bin:/sbin:/bin` };
+  await exec(node, [join(dir, "node/lib/node_modules/npm/bin/npm-cli.js"), "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", app], { env });
+  const fetched = await exec(node, [join(app, "scripts/opencode-v2/fetch-binary.mjs")], { env });
+  const opencode = join(dir, "opencode/opencode");
+  await exec("install", ["-D", "-m", "755", fetched.stdout.trim().split("\n").at(-1), opencode]);
+  await exec(node, ["--version"], { env });
+  await exec(opencode, ["--version"], { env });
+  await rm(home, { recursive: true, force: true });
+  // a task's user reads it
+  await exec("chmod", ["-R", "a+rX,go-w", dir]);
+}
+
+async function makeCurrent(paths, id) {
+  const next = join(paths.releases, "current.new");
+  await rm(next, { force: true });
+  await symlink(id, next);
+  await rename(next, join(paths.releases, "current"));
+}
+
+/** The units of the release that is current, then the wall proof under them. */
+async function apply(paths, exec) {
+  const current = join(paths.releases, "current");
+  const node = join(current, "node/bin/node");
+  await exec(node, [join(current, SERVER, "install.mjs")]);
+  await exec(node, [join(current, SERVER, "manta-workspace"), "probe"]);
+}
+
+/** Releases that neither `current` nor a workspace names go. */
+async function prune(paths, lock) {
+  await lock("place", async () => {
+    const records = join(paths.state, "workspaces");
+    const used = new Set([currentRelease(paths)]);
+    for (const file of existsSync(records) ? readdirSync(records) : []) {
+      if (file.endsWith(".json")) used.add(basename(JSON.parse(readFileSync(join(records, file), "utf8")).release));
+    }
+    for (const name of readdirSync(paths.releases)) {
+      if (name !== "current" && !used.has(name)) await rm(join(paths.releases, name), { recursive: true, force: true });
+    }
+  });
+}
+
+export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetch, lock = fileLock(paths.state) } = {}) {
+  const want = parseSpec(spec);
+  return lock("release", async () => {
+    const before = currentRelease(paths);
+    if (before === want.releaseId) return { release: before };
+    const link = readLink(paths);
+    const staging = join(paths.releases, `${want.releaseId}.new`);
+    const target = join(paths.releases, want.releaseId);
+    await rm(staging, { recursive: true, force: true });
+    try {
+      await mkdir(join(staging, "app"), { recursive: true });
+      await download(`${base(link.url)}/release`, join(staging, "release.tgz"), want.releaseSha256, { fetchImpl, headers: { authorization: `Server ${link.credential}` } });
+      await exec("tar", ["-xzf", join(staging, "release.tgz"), "-C", join(staging, "app")]);
+      await rm(join(staging, "release.tgz"));
+      const old = join(paths.releases, "current/node");
+      const same = existsSync(old) && (await exec(join(old, "bin/node"), ["--version"])).stdout.trim() === `v${want.nodeVersion}`;
+      if (same) await exec("cp", ["-a", "--reflink=auto", realpathSync(old), join(staging, "node")]);
+      else {
+        const name = `node-v${want.nodeVersion}-linux-x64.tar.xz`;
+        await download(`https://nodejs.org/dist/v${want.nodeVersion}/${name}`, join(staging, name), want.nodeSha256, { fetchImpl });
+        await mkdir(join(staging, "node"));
+        await exec("tar", ["-xJf", join(staging, name), "-C", join(staging, "node"), "--strip-components=1"]);
+        await rm(join(staging, name));
+      }
+      await build(staging, { exec });
+      await exec(join(staging, "node/bin/node"), [join(staging, SERVER, "link.mjs"), "--check"]);
+      await rm(target, { recursive: true, force: true });
+      await rename(staging, target);
+    } catch (e) {
+      await rm(staging, { recursive: true, force: true });
+      throw e;
+    }
+    await makeCurrent(paths, want.releaseId);
+    try {
+      await apply(paths, exec);
+    } catch (e) {
+      await makeCurrent(paths, before);
+      await apply(paths, exec);
+      await rm(target, { recursive: true, force: true });
+      throw e;
+    }
+    await prune(paths, lock);
+    return { release: want.releaseId };
+  });
+}
+
+/** `staging`: where join.sh unpacked `app/` and `node/`. */
+export async function setup(joined, { paths = PATHS, exec = run, staging = join(paths.releases, `${joined.releaseId}.new`), fetchImpl = fetch } = {}) {
+  const want = parseSpec(joined);
+  const repair = existsSync(linkFile(paths));
+  try {
+    const target = join(paths.releases, want.releaseId);
+    if (currentRelease(paths) !== want.releaseId) {
+      await build(staging, { exec });
+      await rm(target, { recursive: true, force: true });
+      await rename(staging, target);
+      await makeCurrent(paths, want.releaseId);
+    } else await rm(staging, { recursive: true, force: true });
+    await mkdir(paths.state, { recursive: true });
+    await writeAtomic(linkFile(paths), JSON.stringify({ url: joined.url, serverId: joined.serverId, credential: joined.credential, boxId: joined.boxId }));
+    await apply(paths, exec);
+    await exec("systemctl", ["enable", "--quiet", "manta-link.service"]);
+    await exec("systemctl", ["restart", "manta-link.service"]);
+  } catch (e) {
+    if (!repair) {
+      const left = [];
+      // the box drops the row it made, and the server is as it was
+      await fetchImpl(`${base(joined.url)}/leave`, { method: "POST", headers: { authorization: `Server ${joined.credential}` } }).catch((x) => left.push(`the box was not told (${x.message})`));
+      const current = join(paths.releases, "current");
+      if (existsSync(current)) await exec(join(current, "node/bin/node"), [join(current, SERVER, "manta-workspace"), "uninstall"]).catch((x) => left.push(x.message));
+      await rm(paths.releases, { recursive: true, force: true });
+      if (left.length) e.message = `${e.message}\nNot everything could be cleaned up: ${left.join("; ")}`;
+    }
+    throw e;
+  }
+}
+
+if (process.argv[1] && process.argv[2] === "setup" && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  await setup(JSON.parse(Buffer.concat(chunks).toString("utf8"))).then(
+    () => console.log("This server is added. Manta prepares it now."),
+    (e) => {
+      console.error(`The server was not added: ${e.message}`);
+      process.exitCode = 1;
+    },
+  );
+}

@@ -28,7 +28,7 @@ test("join once, take a command, answer it, be removed", async (t) => {
   const code = command.split("'").at(-2);
   const [status, joined] = await post("join", { code, hostname: "h1" });
   assert.equal(status, 200);
-  assert.equal(joined.release.id, "r1");
+  assert.equal(joined.releaseId, "r1");
   assert.equal((await post("join", { code }))[0], 403, "a code works once");
   for (const secret of [code, joined.credential]) assert.ok(!readFileSync(file, "utf8").includes(secret));
 

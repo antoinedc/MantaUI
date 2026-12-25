@@ -5,6 +5,7 @@
 //   POST /worker/v1/server/poll      held up to 25 s: the server's release and readings in, commands `{ id, argv, stdin? }` out
 //   POST /worker/v1/server/result    a command's answer
 //   GET  /worker/v1/server/release   this box's release, as a tar
+//   POST /worker/v1/server/leave     a join that failed on the server: its row goes
 //
 // A command is sent again until its result arrives (the verbs are safe to repeat) and is kept in memory only: it may carry a login.
 // Only hashes of codes and credentials are stored. With no server added, nothing here makes a file or a timer. A server whose
@@ -132,7 +133,8 @@ export function createOwnServers({
       throw e;
     });
     const [{ id, sha256 }, sum] = await Promise.all([packed(), nodeAsked]);
-    return { release: { id, sha256 }, node: { version: nodeVersion, sha256: sum } };
+    // flat: join.sh reads it without a JSON parser
+    return { releaseId: id, releaseSha256: sha256, nodeVersion, nodeSha256: sum };
   }
 
   /** `argv` for `manta-workspace` on that server → its answer (`{ ok, … }`). Rejects when none comes. */
@@ -190,7 +192,7 @@ export function createOwnServers({
     state.updating = true;
     const failed = (why) => {
       state.updateFailedAt = now();
-      log(`server ${server.hostname} (${server.id}): the update to ${wanted.release.id} failed: ${why}`);
+      log(`server ${server.hostname} (${server.id}): the update to ${wanted.releaseId} failed: ${why}`);
     };
     send(server.id, ["release"], JSON.stringify(wanted))
       .then((answer) => (answer.ok ? (state.updateFailedAt = undefined) : failed(answer.error)), (e) => failed(e.message))
@@ -262,9 +264,11 @@ export function createOwnServers({
     const body = await read(req, 16_384);
     if (!body || typeof body.release !== "string") return reply(res, 400, { error: "not a poll" });
     const state = of(server.id);
-    Object.assign(state, { heardAt: now(), release: body.release, readings: body.readings ?? null });
+    state.heardAt = now();
+    if (body.check) return reply(res, 200, { commands: [] }); // a new release proving it can reach the box
+    Object.assign(state, { release: body.release, readings: body.readings ?? null });
     const wanted = await install();
-    if (body.release !== wanted.release.id) update(server, state, wanted);
+    if (body.release !== wanted.releaseId) update(server, state, wanted);
     const running = new Set(Array.isArray(body.running) ? body.running : []);
     const due = () => [...commands.values()].filter((c) => c.serverId === server.id && !running.has(c.id)).map(({ id, argv, stdin }) => ({ id, argv, ...(stdin === undefined ? {} : { stdin }) }));
     if (!due().length) {
@@ -306,6 +310,8 @@ export function createOwnServers({
     if (!server) return;
     if (name === "poll" && req.method === "POST") return poll(req, res, server);
     if (name === "result" && req.method === "POST") return result(req, res, server);
+    // a join that failed on the server, after it was given its row
+    if (name === "leave" && req.method === "POST") return revoke(server).then(() => reply(res, 200, { ok: true }));
     if (name === "release" && req.method === "GET") {
       const { file: tar } = await packed();
       res.writeHead(200, { "content-type": "application/gzip", "content-length": (await stat(tar)).size, "cache-control": "no-store" });

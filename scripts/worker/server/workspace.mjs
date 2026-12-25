@@ -46,6 +46,9 @@ const LOGIN_USER = "manta-login";
 /** What the service's user sees as its home: the same path as on a Freestyle machine. */
 const HOME = "/home/manta-worker";
 
+/** Every unit install.mjs installs. */
+export const UNITS = Object.freeze(["manta-ws@.service", "manta-ws@.service.d/walls.conf", "manta-ws@.socket", "mantaworkspaces.slice", "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer", "manta-link.service"]);
+
 export class Refused extends Error {}
 export class Busy extends Error {}
 const BUSY_STATUS = 75;
@@ -71,8 +74,8 @@ export const fileLock = (dir, waitSeconds = 900) => async (name, fn) => {
 };
 
 /** `--limit-ms`: how long it may run. `--keep-ms`: how long its files are kept once that limit stopped it. `--for-ms`: how long it rests. */
-const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [], probe: [] };
-const NAMELESS = ["list", "room", "expire", "readings", "probe"];
+const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [], probe: [], release: [], uninstall: [] };
+const NAMELESS = ["list", "room", "expire", "readings", "probe", "release", "uninstall"];
 /** A workspace name no caller can have (no `_` in NAME). */
 const PROBE = "probe_";
 
@@ -138,9 +141,9 @@ function meminfo() {
 }
 
 /** Run a program with arguments (no shell); rejects on a non-zero exit, unless that status is in `ok`. */
-export function run(command, args, { input, ok = [0] } = {}) {
+export function run(command, args, { input, ok = [0], env } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576 }, (error, stdout, stderr) => {
+    const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576, ...(env ? { env } : {}) }, (error, stdout, stderr) => {
       const status = error ? error.code : 0;
       if (ok.includes(status)) return resolve({ status, stdout });
       reject(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`));
@@ -157,7 +160,7 @@ export async function writeAtomic(file, text, mode = 0o600) {
   await rename(`${file}.tmp`, file);
 }
 
-export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true } = {}) {
+export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true, update, fromLink = false } = {}) {
   const records = join(paths.state, "workspaces");
   const homes = join(paths.state, "homes");
   const images = join(paths.state, "images");
@@ -516,7 +519,35 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     }
   }
 
+  /** `update` of release.mjs, with what the box described on standard input. */
+  async function updateRelease(_, stdin) {
+    let spec;
+    try {
+      spec = JSON.parse(await stdin());
+    } catch {
+      throw new Refused("the release's description is not JSON");
+    }
+    return update(spec);
+  }
+
+  /** Nothing of Manta is left on this server: every workspace, unit, user, file and release. */
+  async function uninstall() {
+    for (const name of names()) await lock(`ws-${name}`, () => verbs.remove({ name }));
+    const installed = (unit) => existsSync(join(paths.units, unit));
+    for (const unit of ["manta-expire.timer", "manta-login.socket"]) if (installed(unit)) await systemctl("disable", "--quiet", "--now", unit);
+    if (installed("manta-login.service")) await systemctl("stop", "manta-login.service");
+    // asked by the link itself, stopping it would cut this verb off: it ends once it has sent the answer
+    if (installed("manta-link.service")) await systemctl("disable", "--quiet", ...(fromLink ? [] : ["--now"]), "manta-link.service");
+    for (const unit of [...UNITS, "manta-ws@.service.d"]) await rm(join(paths.units, unit), { recursive: true, force: true });
+    await systemctl("daemon-reload");
+    if ((await exec("getent", ["passwd", LOGIN_USER], { ok: [0, 2] })).status === 0) await exec("userdel", [LOGIN_USER]);
+    for (const dir of [paths.run, paths.releases, paths.state]) await rm(dir, { recursive: true, force: true });
+    return { uninstalled: true };
+  }
+
   const verbs = {
+    release: updateRelease,
+    uninstall,
     probe,
     make,
     start,
