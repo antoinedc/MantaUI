@@ -48,8 +48,10 @@ enum PagePresenter {
         var next = root()?.presentedViewController
         while let current = next {
             if let host = current as? PageHost {
-                await withCheckedContinuation { done in
-                    host.presentingViewController?.dismiss(animated: false) { done.resume() } ?? done.resume()
+                if let presenter = host.presentingViewController {
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        presenter.dismiss(animated: false) { done.resume() }
+                    }
                 }
                 host.closed()
                 return
@@ -334,7 +336,7 @@ final class PageWebCoordinator: NSObject, WKURLSchemeHandler, WKNavigationDelega
         onLink(url)
     }
 
-    // No new windows, no native-looking dialogs, no menu on a link.
+    // No new windows, no native-looking dialogs.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         nil
@@ -352,11 +354,6 @@ final class PageWebCoordinator: NSObject, WKURLSchemeHandler, WKNavigationDelega
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
-                 completionHandler: @escaping @MainActor @Sendable (UIContextMenuConfiguration?) -> Void) {
         completionHandler(nil)
     }
 }

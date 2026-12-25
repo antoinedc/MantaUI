@@ -153,7 +153,11 @@ final class PageModelsTests: XCTestCase {
 
     func testVersionAgesReadAsOnTheDesktop() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        func ago(_ seconds: Double) -> String { PageWords.ago((now.timeIntervalSince1970 - seconds) * 1000, now: now) }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        func ago(_ seconds: Double) -> String {
+            PageWords.ago((now.timeIntervalSince1970 - seconds) * 1000, now: now, calendar: utc)
+        }
         XCTAssertEqual(ago(10), "just now")
         XCTAssertEqual(ago(25 * 60), "25 min ago")
         XCTAssertEqual(ago(2 * 3600), "2 h ago")
