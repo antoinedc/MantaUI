@@ -177,7 +177,7 @@ final class NotificationAnswerTests: XCTestCase {
 
     func testATapOpensTheSessionElseHome() {
         XCTAssertEqual(AlertDestination.of(userInfo: ["sessionId": "ses_1", "target": ["kind": "decision"]]), .session("ses_1"))
-        XCTAssertEqual(AlertDestination.of(userInfo: ["target": ["kind": "artifact", "id": "a"]]), .home)
+        XCTAssertEqual(AlertDestination.of(userInfo: ["target": ["kind": "artifact", "id": "a"]]), .artifact("a"))
         XCTAssertEqual(AlertDestination.of(userInfo: ["sessionId": ""]), .home)
     }
 }

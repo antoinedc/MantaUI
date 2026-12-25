@@ -41,7 +41,7 @@ final class NeedsCardsTests: XCTestCase {
         XCTAssertEqual(others.map(\.title), ["Approve creating Scout?", "Docs pass needs your decision", "Choose",
                                              "Ship it · allow it to run npm test?"])
         XCTAssertNil(others[0].open)
-        XCTAssertEqual(others[1].open, .job("j1"))
+        XCTAssertEqual(others[1].open, .projectChat("atlas"))
         XCTAssertEqual(others[2].open, .projectChat(nil))
     }
 

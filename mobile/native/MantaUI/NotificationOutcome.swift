@@ -64,10 +64,28 @@ struct AnswerFailure: Equatable, Sendable {
 enum AlertDestination: Equatable, Sendable {
     case session(String)
     case home
+    /// Home, with this question open.
+    case decision(String)
+    case artifact(String)
+    /// A failed task: its project's page.
+    case failure(String)
 
-    /// The chat the alert came from, else Home. The alert's `target` names a Home card, an artifact or a failed
-    /// run; the app has no screen of its own for any of them yet, so each falls through to this.
+    /// The alert's `target` (a Home card, an artifact or a failed run), else the chat it came from, else Home.
     static func of(userInfo: [AnyHashable: Any]) -> AlertDestination {
+        let target = userInfo["target"] as? [String: Any]
+        func text(_ key: String) -> String? {
+            (target?[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        switch target?["kind"] as? String {
+        case "decision":
+            if let key = text("key") { return .decision(key) }
+        case "artifact":
+            if let id = text("id") { return .artifact(id) }
+        case "failure":
+            if let item = text("itemId") { return .failure(item) }
+        default:
+            break
+        }
         if let sessionId = userInfo["sessionId"] as? String, !sessionId.isEmpty { return .session(sessionId) }
         return .home
     }

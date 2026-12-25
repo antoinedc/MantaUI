@@ -199,7 +199,6 @@ struct Decision: Equatable, Sendable, Identifiable {
 /// Where a row the card can't answer leads; nil: the phone has no screen for it.
 enum OtherAction: Equatable, Sendable {
     case projectChat(String?)
-    case job(String)
     case session(String, fallbackSlug: String?)
 }
 
@@ -367,7 +366,7 @@ enum NeedsCards {
         }
         for r in needs.reviews where r.endedBlocked == true {
             others.append(OtherNeed(key: "review:\(r.jobId)", project: r.project, title: "\(r.name) needs your decision",
-                                    at: r.finishedAt ?? 0, open: .job(r.jobId)))
+                                    at: r.finishedAt ?? 0, open: .projectChat(r.project)))
         }
         return (decisions.sorted { $0.at < $1.at }, others.sorted { $0.at < $1.at })
     }

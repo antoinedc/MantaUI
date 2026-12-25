@@ -241,6 +241,11 @@ final class HomeModel {
         }
     }
 
+    /// A spoken answer that takes a tap before it is sent.
+    func askTap(_ key: String, words: String) {
+        states[key] = .confirm(words: words)
+    }
+
     /// "Not yet" on the tap card: nothing was sent.
     func unconfirm(_ key: String) {
         states[key] = nil

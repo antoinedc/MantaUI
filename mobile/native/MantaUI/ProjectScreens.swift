@@ -1,0 +1,240 @@
+import SwiftUI
+
+// ===========================================================================
+// A project's page (status, questions, now, earlier, its links) and the
+// Artifacts list, one project's or every project's.
+// ===========================================================================
+
+struct ProjectPageScreen: View {
+    let slug: String
+    let name: String
+    let eventStore: MantaEventStore
+    let actions: HomeActions
+
+    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var model: HomeModel
+    @State private var cardVoice: Decision?
+    @State private var opening = false
+    @State private var error: String?
+
+    init(slug: String, name: String, eventStore: MantaEventStore, actions: HomeActions) {
+        self.slug = slug
+        self.name = name
+        self.eventStore = eventStore
+        self.actions = actions
+        _model = StateObject(wrappedValue: HomeModel.live(scope: slug))
+    }
+
+    private var tokens: Tokens { Tokens.scheme(colorScheme) }
+    private var target: TalkTarget { TalkTarget(slug: slug, projectName: name) }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: Metrics.spacing.sp3) {
+                Text(name)
+                    .font(.manta(size: Metrics.type.display, weight: .semibold))
+                    .foregroundColor(tokens.tx1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                HomeBanner(model: model, tokens: tokens)
+                if model.isLoading {
+                    ProgressView().accessibilityLabel("Loading").padding(Metrics.spacing.sp8)
+                } else {
+                    content
+                }
+                links
+                if let error {
+                    Text(error)
+                        .font(.manta(size: Metrics.type.small))
+                        .foregroundColor(tokens.danger)
+                }
+            }
+            .padding(.horizontal, Metrics.spacing.sp4)
+            .padding(.bottom, Metrics.spacing.sp4)
+        }
+        .background(tokens.canvas)
+        .refreshable { await model.load() }
+        .safeAreaInset(edge: .bottom) {
+            TalkDock(target: target, cardVoice: $cardVoice, model: model, onOpenConversation: actions.openConversation)
+        }
+        .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
+        .task { await model.appeared() }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let project = model.project {
+            if !model.offline {
+                Text(WorkWords.statusSentence(project.facts))
+                    .font(.manta(size: Metrics.type.body))
+                    .foregroundColor(tokens.tx2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        HomeNeedsSection(model: model, tokens: tokens, projectName: { _ in name },
+                         onSayElse: { cardVoice = $0 }, onOpen: open)
+        if let now = model.project?.now, !now.isEmpty {
+            HomeSectionTitle(text: "Now", tokens: tokens)
+            HomeCard(tokens: tokens) {
+                ForEach(Array(now.enumerated()), id: \.element.itemId) { index, row in
+                    if index > 0 { Divider() }
+                    nowRow(row)
+                }
+            }
+        }
+        if let lines = WorkWords.earlierLines(model.project?.earlier) {
+            HomeSectionTitle(text: "Earlier", tokens: tokens)
+            HomeCard(tokens: tokens) {
+                HomeRow(title: lines.line1, subtitle: lines.line2, tokens: tokens) {
+                    HomeStatusLogo(status: "done", tokens: tokens)
+                } trailing: {
+                    EmptyView()
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func nowRow(_ row: WorkNowRow) -> some View {
+        let minutes = WorkWords.durationText(Date().timeIntervalSince1970 * 1000 - row.startedAt)
+        // A task being recovered says so in the box's words.
+        let subtitle = row.recovery?.text
+            ?? [row.agentName ?? row.agent, minutes].compactMap { $0 }.joined(separator: " · ")
+        return HomeRow(title: row.title, subtitle: subtitle, tokens: tokens) {
+            HomeStatusLogo(status: row.recovery == nil ? "on-track" : "blocked", tokens: tokens)
+        } trailing: {
+            EmptyView()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var links: some View {
+        VStack(spacing: Metrics.spacing.sp3) {
+            HomeSectionTitle(text: "In this project", tokens: tokens)
+            HomeCard(tokens: tokens) {
+                link("Conversation", "bubble.left.and.bubble.right") { actions.openConversation(target) }
+                Divider()
+                link("Artifacts", "shippingbox") { actions.open(.artifacts(slug: slug)) }
+                Divider()
+                link("Sessions", "rectangle.stack") { openSessions() }
+                    .disabled(opening)
+            }
+        }
+    }
+
+    private func link(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HomeRow(title: title, tokens: tokens) {
+                Image(systemName: icon).frame(width: 24).foregroundColor(tokens.tx2).accessibilityHidden(true)
+            } trailing: {
+                HomeChevron(tokens: tokens)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The box says which workspace holds the project's sessions, as for the desktop's Sessions tab.
+    private func openSessions() {
+        opening = true
+        error = nil
+        Task {
+            do {
+                let found = try await MantaAPIClient.live().openProjectChat(slug)
+                actions.open(.sessions(slug: slug, name: name, tmuxSession: found.tmuxSession))
+            } catch {
+                self.error = "Couldn’t open the sessions: \(HomeErrors.words(error))"
+            }
+            opening = false
+        }
+    }
+
+    private func open(_ action: OtherAction) {
+        switch action {
+        case .projectChat: actions.openConversation(target)
+        case .session(let sessionId, _): actions.openSession(sessionId)
+        }
+    }
+}
+
+/// Everything agents made, newest first, by day.
+struct ArtifactsScreen: View {
+    /// nil: every project.
+    let slug: String?
+    let eventStore: MantaEventStore
+
+    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var actions = ArtifactPresser()
+    @State private var rows: [ReadyArtifact] = []
+    @State private var next: String?
+    @State private var loaded = false
+    @State private var error: String?
+
+    private var tokens: Tokens { Tokens.scheme(colorScheme) }
+
+    private var days: [(day: Date, rows: [ReadyArtifact])] {
+        let calendar = Calendar.current
+        let grouped = Dictionary(grouping: rows) { calendar.startOfDay(for: Date(timeIntervalSince1970: $0.createdAt / 1000)) }
+        return grouped.keys.sorted(by: >).map { ($0, grouped[$0] ?? []) }
+    }
+
+    private func title(_ day: Date) -> String {
+        if Calendar.current.isDateInToday(day) { return "Today" }
+        if Calendar.current.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday().month().day())
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: Metrics.spacing.sp3) {
+                if let error {
+                    Text(error)
+                        .font(.manta(size: Metrics.type.small))
+                        .foregroundColor(tokens.danger)
+                }
+                if !loaded && error == nil {
+                    ProgressView().accessibilityLabel("Loading")
+                }
+                ForEach(days, id: \.day) { group in
+                    HomeSectionTitle(text: title(group.day), tokens: tokens)
+                    HomeCard(tokens: tokens) {
+                        ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
+                            if index > 0 { Divider() }
+                            ArtifactRowView(row: row, showProject: slug == nil, actions: actions, tokens: tokens)
+                        }
+                    }
+                }
+                if next != nil {
+                    // Reaching the end reads the next page.
+                    ProgressView().task(id: next) { await load(before: next) }
+                }
+            }
+            .padding(Metrics.spacing.sp4)
+        }
+        .background(tokens.canvas)
+        .navigationTitle("Artifacts")
+        .refreshable { await load(before: nil) }
+        .modifier(ArtifactPresentations(actions: actions, tokens: tokens))
+        .modifier(WorkRefresh(eventStore: eventStore) { await load(before: nil) })
+        .task { await load(before: nil) }
+    }
+
+    private func load(before: String?) async {
+        do {
+            let page = try await MantaAPIClient.live().artifactsAll(project: slug, before: before)
+            rows = before == nil ? page.rows : rows + page.rows
+            next = page.nextCursor
+            loaded = true
+            error = nil
+        } catch {
+            self.error = "Couldn’t load the artifacts: \(HomeErrors.words(error))"
+            next = nil
+        }
+    }
+}
+
+extension HomeModel {
+    static func live(scope: String? = nil) -> HomeModel {
+        HomeModel(scope: scope, api: .box(.live()), boxId: { KeychainCredentialStore.shared.boxId ?? "" })
+    }
+}
