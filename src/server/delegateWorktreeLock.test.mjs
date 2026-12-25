@@ -695,12 +695,57 @@ test("a folder kept dirty before this release, or saved but not yet removed, goe
     assert.equal(w.job(job.id).cleanupReason, "dirty");
     w.deps.keptWork = keptWork;
     // cut off between the save and the removal
-    assert.equal(await keptWork.save({ worktree: job.worktree, taskId: job.id, endedAt: T0 }), null);
+    assert.equal(await keptWork.save({ worktree: job.worktree, taskId: job.id, savedAt: T0 }), null);
     w.state.now += 6 * 60_000; // (a refused removal is tried again after 5 minutes)
     await createDelegateEngine(w.deps).sweep();
     assert.equal(existsSync(job.worktree), false);
     assert.equal(w.job(job.id).cleanedUp, true);
     assert.equal(keptRefs(sh).length, 1, "the same state is not saved twice");
+  });
+});
+
+test("a save that fails at the task's end keeps the folder and its work", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    w.deps.keptWork = createKeptWork({
+      git: (args, opts) => (args.includes("commit-tree") ? Promise.reject(new Error("No space left on device")) : gitRun(args, opts)),
+      warn: () => {},
+    });
+    const { job } = await endDirty(v);
+    assert.equal(await readFile(join(job.worktree, "new.txt"), "utf8"), "new");
+    assert.equal(w.job(job.id).cleanupReason, "save-failed");
+    assert.equal(w.job(job.id).cleanedUp, false);
+    assert.deepEqual(keptRefs(sh), []);
+  });
+});
+
+test("a follow-up in a folder that was saved but not removed sets the saved state aside", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    w.deps.keptWork.remove = async () => {
+      throw new Error("busy");
+    };
+    const { job } = await warnedResult(() => endDirty(v));
+    assert.deepEqual(keptRefs(sh), [`refs/manta/kept/${job.id}`]);
+    const res = await warnedResult(() => nextRound(w, job));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const refs = keptRefs(sh);
+    assert.equal(refs.length, 1);
+    assert.match(refs[0], new RegExp(`^refs/manta/kept/${job.id}\\.[0-9a-f]{12}$`));
+  });
+});
+
+test("a commit no branch holds, made by a task that then ended, is there when the task is continued", async () => {
+  await withKept(async (v) => {
+    const { w, start: startHere } = v;
+    const job = await startHere();
+    git(job.worktree, "checkout", "--detach");
+    git(job.worktree, "commit", "--allow-empty", "-m", "only copy");
+    const sha = git(job.worktree, "rev-parse", "HEAD").trim();
+    await finishOk(w, job);
+    assert.equal(existsSync(job.worktree), false);
+    assert.equal((await nextRound(w, job)).ok, true);
+    assert.equal(git(job.worktree, "rev-parse", "HEAD").trim(), sha);
   });
 });
 

@@ -2577,7 +2577,7 @@ async function savable(job, refusal, deps) {
 
 /** Save the folder's work on the task's reference, then remove the folder. Null when it is gone, else why it stays. */
 async function saveAndRemove(job, deps) {
-  const why = await deps.keptWork.save({ worktree: job.worktree, taskId: rootJobOf(job), endedAt: job.finishedAt ?? clockOf(deps) });
+  const why = await deps.keptWork.save({ worktree: job.worktree, taskId: rootJobOf(job), savedAt: clockOf(deps) });
   if (why) return why;
   try {
     await deps.keptWork.remove(job.parentDirectory, job.worktree);
@@ -6975,7 +6975,7 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
     try {
       const res = await deps.gitRemoveWorktree({ path: job.worktree, force: false });
       // the saved work the restore put back in it goes on the reference again
-      if (res?.removed === false && (await savable(job, res.reason, deps))) await saveAndRemove({ ...job, finishedAt: null }, deps);
+      if (res?.removed === false && (await savable(job, res.reason, deps))) await saveAndRemove(job, deps);
     } catch (e) {
       console.warn(`[delegate] removing the re-added worktree of ${job.id} failed:`, e?.message ?? e);
     }

@@ -1,5 +1,6 @@
 // worktreeGc.mjs (tracker item #69). Real git repositories and worktrees in a throwaway folder; the job store and tmux are in memory; nothing here
 // touches the box's own projects, jobs or windows.
+import { createKeptWork } from "./keptWork.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -1049,15 +1050,35 @@ test("at 14 days, work that can't be saved whole keeps its folder, and so does u
   }
 });
 
-test("the weekly prune drops saved work older than 30 days", async () => {
+test("at 14 days, a save that fails keeps the folder and its unsaved work", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("fulldisk", { dirty: true });
+    const failing = createKeptWork({
+      git: (args, opts) => (args.includes("commit-tree") ? Promise.reject(new Error("git exited 128: fatal: No space left on device")) : gitRun(args, opts)),
+      warn: () => {},
+    });
+    const w = world([job(wt)]);
+    const r = await sweep(w, { keptWork: failing });
+    assert.equal(r.skipped["save-failed"], 1);
+    assert.equal(r.removed, 0);
+    assert.equal(existsSync(join(wt, "uncommitted.txt")), true);
+    assert.equal(git(s.repo, "for-each-ref", "refs/manta/kept"), "");
+  } finally {
+    await s.done();
+  }
+});
+
+test("the weekly prune drops work saved more than 30 days ago, not before", async () => {
   const s = await sandbox();
   try {
     const wt = await s.addWorktree("expiring", { dirty: true });
     const w = world([job(wt, { finishedAt: NOW - 31 * DAY })]);
     await sweep(w);
     assert.notEqual(git(s.repo, "for-each-ref", "refs/manta/kept"), "");
-    const res = await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, log: () => {} });
-    assert.equal(res.expired, 1);
+    const prune = (days) => pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, now: () => NOW + days * DAY, log: () => {} });
+    assert.equal((await prune(29)).expired, 0);
+    assert.equal((await prune(31)).expired, 1);
     assert.equal(git(s.repo, "for-each-ref", "refs/manta/kept"), "");
   } finally {
     await s.done();

@@ -6,7 +6,8 @@
 // the folder is touched. `apply` lays that state over a fresh checkout of HEAD. Files git ignores are not saved.
 //
 // A state that can't be saved whole is not saved at all, and the caller keeps the folder. A reference is never overwritten: an earlier state
-// that differs stays under `<ref>.<sha>`. All of them go 30 days after the task ended (the commit's date).
+// that differs stays under `<ref>.<sha>`. All of them go 30 days after they were last saved (the commit's date): counted from the
+// task's end, work of a task that ended long ago would go in the same run that saves it.
 //
 // `git(args, { env?, timeoutMs? }) → Promise<{ stdout }>`.
 import { copyFile, lstat, rm, stat, unlink, utimes } from "node:fs/promises";
@@ -73,7 +74,7 @@ export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
   }
 
   /** Record the folder's state on the task's reference. Null when it is saved, else why it isn't. Never throws. */
-  async function save({ worktree, taskId, endedAt }) {
+  async function save({ worktree, taskId, savedAt }) {
     let index = null;
     try {
       const why = await incomplete(worktree);
@@ -84,7 +85,7 @@ export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
       // git trusts a file's stat only when it is older than its index: the copy must not look newer than the original
       const { atime, mtimeMs } = await stat(real);
       await utimes(index, atime, Math.floor(mtimeMs / 1000) - 1);
-      const date = `@${Math.floor(endedAt / 1000)} +0000`;
+      const date = `@${Math.floor(savedAt / 1000)} +0000`;
       const env = {
         GIT_INDEX_FILE: index,
         GIT_AUTHOR_NAME: "Manta",
@@ -102,15 +103,15 @@ export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
 
       const ref = `${KEPT_REF_PREFIX}${taskId}`;
       const old = await commitOf(worktree, ref);
-      if (old) {
-        // the same state, or what a removal cut half way leaves of it (files missing, nothing else): the saved one stays
-        const same = (await one(worktree, ["rev-parse", `${old}^1`])) === head && (await one(worktree, ["rev-parse", `${old}^2^{tree}`])) === indexTree;
-        if (same && !(await out(worktree, ["diff-tree", "-r", "--name-only", "--diff-filter=d", `${old}^{tree}`, workTree]))) return null;
+      // the same state, or what a removal cut half way leaves of it (files missing, nothing else): the saved one stays, with today's date
+      let same = false;
+      if (old && (await one(worktree, ["rev-parse", `${old}^1`])) === head && (await one(worktree, ["rev-parse", `${old}^2^{tree}`])) === indexTree) {
+        same = !(await out(worktree, ["diff-tree", "-r", "--name-only", "--diff-filter=d", `${old}^{tree}`, workTree]));
       }
       const staged = await one(worktree, ["commit-tree", indexTree, "-p", head, "-m", "index of unsaved work"], { env });
       // (`HEAD` for a detached one)
-      const commit = await one(worktree, ["commit-tree", workTree, "-p", head, "-p", staged, "-m", `unsaved work of task ${taskId}\n\nbranch: ${branch}`], { env });
-      if (old) await git(["-C", worktree, "update-ref", `${ref}.${old.slice(0, 12)}`, old]);
+      const commit = await one(worktree, ["commit-tree", same ? `${old}^{tree}` : workTree, "-p", head, "-p", staged, "-m", `unsaved work of task ${taskId}\n\nbranch: ${branch}`], { env });
+      if (old && !same) await git(["-C", worktree, "update-ref", `${ref}.${old.slice(0, 12)}`, old]);
       await git(["-C", worktree, "update-ref", ref, commit]);
       return null;
     } catch (e) {
@@ -134,6 +135,7 @@ export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
   /** Lay a saved state over a fresh checkout of its HEAD. Rejects on failure. */
   async function apply(worktree, kept) {
     await git(["-C", worktree, "read-tree", "--reset", "-u", `${kept.sha}^{tree}`], { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS });
+    // the index as it was; not `read-tree`, which shows the files a sparse checkout leaves out as deleted
     await git(["-C", worktree, "read-tree", `${kept.sha}^2^{tree}`]);
   }
 
@@ -163,7 +165,7 @@ export function createKeptWork({ git, warn = (...a) => console.warn(...a) }) {
     return packages.length > 0;
   }
 
-  /** Drop the saved states of tasks that ended more than 30 days ago, in the repository with this git folder. How many went. */
+  /** Drop the states saved more than 30 days ago, in the repository with this git folder. How many went. */
   async function expire(gitDir, now) {
     const list = await out(gitDir, ["for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", KEPT_REF_PREFIX.slice(0, -1)]);
     let dropped = 0;

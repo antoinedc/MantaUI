@@ -14,7 +14,7 @@
 // TWO AGES. After 24 hours (the safe pass) only a clean, unlocked worktree goes, and one that isn't is left whole, window included. After 14
 // days one with uncommitted changes, or a HEAD that no branch, remote branch or tag holds, goes too, AFTER its state is saved on
 // `refs/manta/kept/<task id>` (keptWork.mjs; the task's end does the same at once). What can't be saved whole, or has a person's window on it,
-// stays. The weekly prune drops saved states 30 days after their task ended.
+// stays. The weekly prune drops states saved more than 30 days ago.
 //
 // WHAT IT DOES TO ONE. Under the engine's lock for that job's session (`reclaimStaleWorktree`, delegate.mjs) it closes the job's own window
 // (only one stamped as the job's: a window a person opened stays), checks that nothing live holds the folder, removes the worktree with
@@ -305,7 +305,7 @@ export async function sweepStaleWorktrees({
         }
       }
       // uncommitted work goes on the task's reference before the folder does; what can't be saved keeps the folder
-      const why = await keptWork.save({ worktree: ctx.real, taskId: rootJobOf(job), endedAt: job.finishedAt });
+      const why = await keptWork.save({ worktree: ctx.real, taskId: rootJobOf(job), savedAt: now() });
       if (why) return why;
       ctx.dirty = true;
       await rm(true);
@@ -454,7 +454,7 @@ export async function pruneWorktreeMetadata({
     if (now() > startedAt + maxRunMs) break;
     const expire = `--expire=${dayCount(maxAgeMs)}.days.ago`;
     try {
-      res.expired += await keptWork.expire(gitDir, now()); // saved work of tasks that ended over 30 days ago
+      res.expired += await keptWork.expire(gitDir, now()); // work saved over 30 days ago
       // Dry run first: a data volume that did not mount makes every worktree on it look gone, and a real prune would forget them all.
       const dry = await git(["-C", gitDir, "worktree", "prune", "--dry-run", "--verbose", expire]); // git reports on stderr
       const doubt = await unmountedDoubt(gitDir, `${dry.stdout ?? ""}\n${dry.stderr ?? ""}`, worktreeRoot);
