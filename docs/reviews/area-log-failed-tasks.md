@@ -4,10 +4,12 @@
 |---|---|---|---|---|---|
 | 2026-12-25 | #565 one guard before every fresh start | what was sent is forgotten | signed off to merge switched off; changes before the switch | `19325803`; `2026-12-25-fix-design-one-sure-fresh-start.md`, `2026-12-25-owner-review-one-sure-fresh-start.md` | lead merges; @dev builds the review's section 4; then the measurement |
 | 2026-12-25 | #565 last recovery fixes, round 3 | repeats after a fresh start | changes requested (mergeable switched off) | 2026-12-25-owner-review-lost-machine-resume.md, 2bc330bb | @dev: incomplete machine record; retry with no row. Tests not re-run by owner |
+| 2026-12-25 | #565 incomplete machine records, retry with no row, round 4 | repeats after a fresh start | signed off to merge switched off; one change before the switch | 65afb8be; 2026-12-25-owner-review-recovery-round4.md | lead merges; @dev: the outside check never opens files (#712), then owner review |
 
 ## Cause groups
 
-- **What a run sent is forgotten.** Row-to-row copying: fixed by 19325803 (general). "Same session" that is a new conversation, and a retry with no record: open.
+- **What a run sent is forgotten.** Row-to-row copying: fixed by 19325803 (general). "Same session" that is a new conversation, an incomplete machine record, and a retry with no record: fixed by 65afb8be (general).
 - **A marked task goes silent** (three cases): open.
 
+Review rule: measure the check exactly as it runs live (same access, same number of asks).
 Review rule: "same session" is not "same conversation". Check where the continued run really goes.
