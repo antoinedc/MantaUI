@@ -161,7 +161,11 @@ export function useCatchUp(params: {
   const submitAfterTurn = useCallback(() => trySend(undefined, undefined, "queue"), [trySend]);
 
   // A message of its own (a late voice take): no attachments, and the composer is left as it is.
-  const sendAlone = useCallback((text: string) => trySend(text, [], undefined, true), [trySend]);
+  // Words that read as a command are never run for it (/clear would take the draft with it): they wait under the text.
+  const sendAlone = useCallback(
+    (text: string) => (text.startsWith("/") ? setInput((prev) => underDraft(prev, text)) : trySend(text, [], undefined, true)),
+    [trySend, setInput],
+  );
 
   const state: CatchUpPillState | null =
     !isActive

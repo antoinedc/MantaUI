@@ -169,4 +169,14 @@ describe("ChatPanel — a recording transcribed late", () => {
     await arrive();
     expect(textarea().value).toBe("typed while transcribing\n\nRecorded words");
   });
+
+  it("a take of its own that reads as a command isn't run: it waits under the newer text", async () => {
+    await open({ voiceUploadNote: () => new Promise((resolve) => (transcribed = () => resolve({ ok: true, note: { ...note, transcript: "/clear" } }))) });
+    await record();
+    await sendTake();
+    await type("typed while transcribing");
+    await arrive();
+    expect(prompts()).toEqual([]);
+    expect(textarea().value).toBe("typed while transcribing\n\n/clear");
+  });
 });
