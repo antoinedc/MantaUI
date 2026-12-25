@@ -994,3 +994,15 @@ test("a finished shell call retains no command text: not in its input and not in
   assert.ok(!kept.includes("cccccccccc"), `command text kept: ${kept.length} characters`);
   assert.ok(kept.length < 1000, `${kept.length} characters kept for one finished call`);
 });
+
+test("a replaced session stops asking for the user; its open card is still sent, also to a client that connects later", () => {
+  let retired = false;
+  const { interp, events } = make({ isRetired: () => retired });
+  interp.interpret({ id: "p1", type: "permission.asked", data: PERM });
+  retired = true;
+  interp.retireAttention(SID);
+  assert.deepEqual(subs(events, "attention").map((e) => e.payload.kind), ["permission", null]);
+  const snap = interp.snapshotState();
+  assert.equal(snap.some((e) => e.sub === "attention"), false);
+  assert.equal(snap.find((e) => e.sub === "permissions").payload.permissions[0].id, "per_1");
+});

@@ -1396,7 +1396,10 @@ export function createHandoffEngine(deps = {}) {
     } finally {
       endRun(rec);
     }
-    if (!j.press || signal.aborted) return false;
+    if (!j.press || signal.aborted) {
+      if (rec.state === "ready") touch(rec); // it won't start after all: no longer running
+      return false;
+    }
     // the start found that the chat had moved on since the text was begun
     const collided = rec.state === "ready" && Boolean(rec.reason);
     if (collided && !j.collided) {
@@ -1407,10 +1410,7 @@ export function createHandoffEngine(deps = {}) {
     j.writing = false;
     touch(rec);
     await persist();
-    if (rec.state !== "requested") {
-      if (collided) onPendingSendCleared(sid);
-      return false;
-    }
+    if (rec.state !== "requested") return false;
     if (collided && (await quietState(sid)) === "quiet") return rec.state === "requested";
     awaitedTurns.set(rec.id, {});
     return false;
@@ -1574,6 +1574,7 @@ export function createHandoffEngine(deps = {}) {
       }
       for (const r of recordsFor(sid)) {
         if (["requested", "generating", "ready"].includes(r.state)) {
+          runs.get(r.id)?.abort();
           r.state = "cancelled";
           touch(r);
           changed = true;
@@ -1680,8 +1681,9 @@ export function createHandoffEngine(deps = {}) {
     rec.reason = undefined;
     if (origin === "user") {
       // an explicit press on a written card: no writer's starting point to hold it to, and its own five minutes
-      j.press = j.writing = j.boundary = j.pauseUntil = undefined;
+      j.press = j.boundary = j.pauseUntil = undefined;
     }
+    j.writing = undefined; // from here a restart continues the start itself
     if (how === "clear" && !j.pauseUntil) {
       j.pauseUntil = now() + PAUSE_MAX_MS;
       armDeadline(rec);
@@ -1749,7 +1751,7 @@ export function createHandoffEngine(deps = {}) {
     touch(rec);
     await persist();
     // (a press that will try again keeps the send pending)
-    if (rec.internal.plan?.disposition === "send" && !(rec.internal.press && !rec.internal.collided)) onPendingSendCleared(sid);
+    if (rec.internal.plan?.disposition === "send" && !(rec.internal.press && !rec.internal.collided && runs.has(rec.id))) onPendingSendCleared(sid);
     if (queueLen(sid) > 0) detach(`drain:${sid}`, () => drainHeld(sid));
     return rec;
   }
@@ -1822,9 +1824,11 @@ export function createHandoffEngine(deps = {}) {
     const sid = followReplacement(sessionId);
     const endsHold = writing.delete(sid);
     let moves = false; // a replacement past its first message commits, and takes the held results with it
+    const stopped = []; // records whose writing is no longer waited for
     for (const r of recordsFor(followReplacement(sessionId))) {
       if (!isSendRecord(r)) continue;
       if (r.state === "requested" || r.state === "generating") {
+        stopped.push(r.id);
         r.state = "cancelled";
         r.reason = "the job was stopped or paused";
         touch(r);
@@ -1850,6 +1854,7 @@ export function createHandoffEngine(deps = {}) {
       await persist();
       await drainHeld(sid);
     }
+    for (const id of stopped) runs.get(id)?.abort(); // after the drain above: the run's own end would start it unawaited
     if (!changed) return false;
     await persist();
     onPendingSendCleared(followReplacement(sessionId));
@@ -1867,20 +1872,26 @@ export function createHandoffEngine(deps = {}) {
     const over = () => rec.state !== "starting" || rec.successorId !== succ;
     try {
       // 1. fence (replacement only)
-      if (rec.how === "clear" && !j.commit && state.fences[pred]?.recordId !== rec.id) {
+      // after a restart, a press that hasn't sent anything proves again that its text still applies
+      const fenced = state.fences[pred]?.recordId === rec.id;
+      const recheck = recovering && fenced && j.press && !pointOfNoReturn(rec);
+      if (rec.how === "clear" && !j.commit && (!fenced || recheck)) {
         const why = tryFence(rec, { recovering });
         if (why) return await abortToReady(rec, why);
         rec.step = "fence";
         await hook("fence");
         await persist();
         const signal = runs.get(rec.id)?.signal;
-        const quiet = await sessionQuiet(pred, signal);
+        const quiet = await quietState(pred, signal);
         if (over()) return rec;
-        if (!quiet) return await abortToReady(rec, "couldn't confirm the conversation is idle");
+        if (recheck && quiet === "unknown") throw new Error("opencode unreachable"); // asked again, like any recovery read
+        // (after a restart the successor may exist: undo it too)
+        const stop = (why) => (recheck ? rollback(rec, why) : abortToReady(rec, why));
+        if (quiet !== "quiet") return await stop("couldn't confirm the conversation is idle");
         // a whole turn may have come and gone while the text was written, leaving nothing running
         const moved = j.press && (await position(pred, signal)) !== j.boundary;
         if (over()) return rec;
-        if (moved) return await abortToReady(rec, "you kept working");
+        if (moved) return await stop("you kept working");
       }
       // 2. create — not for a job that was stopped / paused / finished while this start was under way
       if (!j.created) {

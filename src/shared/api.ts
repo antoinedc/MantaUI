@@ -784,6 +784,8 @@ export interface HandoffCreateInput {
   trigger: "user" | "button";
   action: "suggest";
   goal?: string;
+  /** Hand off by itself (once the turn under way ends) instead of showing a card to review. Send only with `handoff-run-1`. */
+  start?: boolean;
 }
 
 export interface HandoffStartInput {
@@ -1439,7 +1441,11 @@ export interface Api {
   handoffRewrite(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
   handoffDraftConsumed(input: { id: string; draftRevision: number }): Promise<void>;
   /** Dismiss a ready/failed card and stop unasked handoff proposals in its session. */
-  handoffDismiss(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
+  handoffDismiss(input: {
+    id: string;
+    /** `false` only removes the row; unasked suggestions stay on. */
+    silence?: boolean;
+  }): Promise<{ handoff: HandoffRecord }>;
   /** Set one session's handoff mode (never the box default). */
   handoffSetMode(input: { sessionId: string; mode: HandoffMode }): Promise<{ mode: HandoffMode }>;
   // The box publishes `{kind:"handoff", payload}` on every record change. No-op

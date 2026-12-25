@@ -46,6 +46,7 @@ export function createHandoffHandler({ engine, readJson: rawReadJson }) {
             action: body?.action,
             goal: body?.goal,
             body: body?.body,
+            ...(body?.start !== undefined ? { start: body.start } : {}),
           });
           send(res, 200, { handoff });
           return true;
@@ -96,7 +97,7 @@ export function createHandoffHandler({ engine, readJson: rawReadJson }) {
         } else if (action === "rewrite") {
           send(res, 200, { handoff: await engine.rewrite(id) });
         } else if (action === "dismiss") {
-          send(res, 200, { handoff: await engine.dismiss(id) });
+          send(res, 200, { handoff: await engine.dismiss(id, { silence: body?.silence }) });
         } else {
           await engine.draftConsumed(id, body?.draftRevision);
           send(res, 204);
