@@ -1,7 +1,6 @@
 // The gate every AUTOMATIC repeat of a failed task asks first (failed-tasks design §5). `how`: "resume" (the same session goes on) or
 // "retry" (a fresh one); "record" reads what "retry" reads, for a message, under its own verdict so it decides no repeat. "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
 // Verdicts live in memory: after a restart of the box the check is made again, and nothing is repeated meanwhile.
-import { offBox } from "../../../shared/jobPlace.mjs";
 import { callsInDoubt, canActOutside, CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 
 const SUBAGENT_DEPTH = 3;
@@ -14,10 +13,9 @@ export const sentNote = (evidence) => `This step had already taken effect: ${evi
  * @param {() => Promise<object[]>} deps.loadJobs  throws when the store can't be read
  * @param {(sessionId: string) => Promise<object[]>} deps.readHistory  the session's raw assistant records; throws when it can't be read
  * @param {(sessionId: string) => Promise<{ id: string }[]>} [deps.listChildSessions]  its subagents' sessions
- * @param {(path: string) => boolean} deps.folderExists
- * @param {(a: { calls: object[], folder: string|null }) => Promise<object>} deps.check  outsideCheck.mjs
+ * @param {(a: { calls: object[] }) => Promise<object>} deps.check  outsideCheck.mjs
  */
-export function createRepeatGate({ loadJobs, readHistory, listChildSessions = async () => [], folderExists, check, now = Date.now, log = console }) {
+export function createRepeatGate({ loadJobs, readHistory, listChildSessions = async () => [], check, now = Date.now, log = console }) {
   const seen = new Map(); // `${jobId}|${how}` → { since, verdict?, answer?, running? }
 
   async function historyOf(sessionId, depth = 0) {
@@ -33,7 +31,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     return "ask";
   };
 
-  /** `ran`: `{ sessionId, started, folder? }` as the run recorded it, for a run with no job record (a headless routine run, or a record cleaned up since). */
+  /** `ran`: `{ sessionId, started }` as the run recorded it, for a run with no job record (a headless routine run, or a record cleaned up since). */
   async function mayRepeat({ jobId, how, ran = null }) {
     const key = `${jobId}|${how}`;
     let entry = seen.get(key);
@@ -53,7 +51,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     };
     let calls;
     try {
-      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null, parentDirectory: ran.folder });
+      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null });
       if (!job) return settle("ask", { effect: "unknown", why: "its record is gone" });
       // never started: there is nothing to have sent. `never_started` is what the box writes once it has proven that a launch made no
       // session, or prompted none (a later round of a task has the earlier rounds' session, so it is judged on that)
@@ -66,9 +64,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     if (entry.running) return "checking"; // another caller got here during the reads
     if (!canActOutside(calls)) return settle("yes");
     entry.running = true;
-    // (a run on a machine left its files there: a folder of this box would answer for another run's)
-    const folder = offBox(job) ? null : ([job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null);
-    void check({ calls, folder }).then(
+    void check({ calls }).then(
       (answer) => settle(verdictOf(answer, how), answer),
       (e) => settle("ask", { effect: "unknown", why: String(e?.message ?? e) }),
     );
