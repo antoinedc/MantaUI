@@ -28,6 +28,8 @@ function causeSentence(row, { run, job }) {
   const newest = run.job_id === row.latest_job_id;
   const code = newest ? row.cause : causeOf({ error: job?.error, endReason: job?.endReason ?? run.end_reason, failure: job?.failure, lostRun: LOST_RUN_MESSAGES.includes(job?.error) }).code;
   const provider = code === "signed-out" || code === "plan-limit" ? row.subject : providerOf(job, run.model);
+  // an earlier run is read again without the facts that confirmed its cause: "isn't known" would not be true of it
+  if (!newest && (code === "unknown" || !SENTENCES[code])) return "It failed.";
   return (SENTENCES[code] ?? SENTENCES.unknown)(provider);
 }
 
