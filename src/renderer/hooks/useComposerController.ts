@@ -103,6 +103,8 @@ export type ComposerControllerConfig = {
   // (ChatPanel) passes a hold-aware one; absent, voice submits through
   // `submitRef`.
   voiceSubmitRef?: React.RefObject<() => void>;
+  /** See `useVoice`: where a take goes when the composer changed while it was transcribed. */
+  voiceSendAloneRef?: React.RefObject<(text: string) => void>;
   // The resource toolbar (⏰ schedules / 🔑 secrets / 🪝 webhooks). Host-owned
   // because each surface opens its own panels.
   scheduleCount: number;
@@ -515,6 +517,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     setInput,
     inputRef,
     submitRef: config.voiceSubmitRef ?? submitRef,
+    sendAloneRef: config.voiceSendAloneRef,
     setSendError,
     setSystemNotice,
     groqApiKey,

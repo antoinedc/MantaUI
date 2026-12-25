@@ -567,8 +567,10 @@ export function ChatPanel({
   // through; assigned from the catch-up controller below. `submitRef` stays RAW
   // for the programmatic bridges (/clear, auto-submit, quotes), which are never held.
   const voiceSubmitRef = useRef<() => void>(() => {});
+  const voiceSendAloneRef = useRef<(text: string) => void>(() => {});
   const composer = useComposerController({
     voiceSubmitRef,
+    voiceSendAloneRef,
     sessionId,
     conversationId,
     messages,
@@ -1651,7 +1653,7 @@ export function ChatPanel({
   // user sends meanwhile is held until it lands (spec 2026-10-30-session-catch-up).
   // `catchUpSendRef` / `catchUpHasDraftRef` are filled below, once `submit` exists.
   const catchUpSendRef = useRef<
-    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: "steer" | "queue") => void) | null
+    ((textOverride?: string, attachmentsOverride?: Attachment[], delivery?: "steer" | "queue", keepDraft?: boolean) => void) | null
   >(null);
   const catchUpHasDraftRef = useRef(false);
   const catchUpCtl = useCatchUp({
@@ -1665,6 +1667,7 @@ export function ChatPanel({
     setSendError,
   });
   voiceSubmitRef.current = catchUpCtl.submit;
+  voiceSendAloneRef.current = catchUpCtl.sendAlone;
   const runCatchUp = catchUpCtl.run;
   useEffect(() => {
     if (!isActive) return;
@@ -1853,7 +1856,8 @@ export function ChatPanel({
   const submit = useCallback(async (
     textOverride?: string,
     attachmentsOverride?: Attachment[],
-    opts?: { delivery?: "steer" | "queue" },
+    /** keepDraft: this message is not the composer's: leave its text, mentions and attachments alone. */
+    opts?: { delivery?: "steer" | "queue"; keepDraft?: boolean },
   ) => {
     const submitAttachments = attachmentsOverride ?? attachments;
     // Block submit while any attachment is still uploading.
@@ -1938,7 +1942,7 @@ export function ChatPanel({
     setHistoryEpoch((e) => e + 1);
     setSendError(null);
     setRunning(true); // optimistic — session.status will confirm
-    setInput("");
+    if (!opts?.keepDraft) setInput("");
     // Snap the branch indicator to current truth on every submit.
     refreshBranch(cwd);
     // Forge state rides the same "ask the box" moment — a submit is the other
@@ -2159,8 +2163,10 @@ export function ChatPanel({
           { messageID: optimisticUserId },
         ));
       }
-      setAttachments([]);
-      setAgentMentions([]);
+      if (!opts?.keepDraft) {
+        setAttachments([]);
+        setAgentMentions([]);
+      }
     } catch (e) {
       // The composer was cleared above: put the message back unless the user has
       // already started a new one. Attachments were never cleared (only a
@@ -2169,7 +2175,7 @@ export function ChatPanel({
       // showing the sent text counts as "nothing newer typed".)
       const sentText = textOverride ?? input;
       const shown = inputRef.current?.value ?? "";
-      const restored = shown === "" || shown === sentText;
+      const restored = !opts?.keepDraft && (shown === "" || shown === sentText);
       if (restored) setInput(sentText);
       setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) ?? String((e as Error)?.message ?? e));
       setRunning(false);
@@ -2197,8 +2203,8 @@ export function ChatPanel({
   // draft check its release uses. ⌥Enter / Alt+Enter is "After this turn": while
   // the agent runs it is the same busy send with delivery:"queue"; idle it is an
   // ordinary send (submit ignores `delivery` outside the busy branch).
-  catchUpSendRef.current = (textOverride, attachmentsOverride, delivery) => {
-    void submit(textOverride, attachmentsOverride, delivery ? { delivery } : undefined);
+  catchUpSendRef.current = (textOverride, attachmentsOverride, delivery, keepDraft) => {
+    void submit(textOverride, attachmentsOverride, { delivery, keepDraft });
   };
   catchUpHasDraftRef.current =
     !!input.trim() || splitSendableAttachments(attachments).sent.length > 0;
@@ -3115,6 +3121,7 @@ export function ChatPanel({
   const retryVoiceNote = useCallback(
     async (noteId: string) => {
       if (!pendingVoiceNote) return;
+      const draftAtPress = inputRef.current?.value ?? "";
       const prev = pendingVoiceNote;
       setPendingVoiceNote({ ...prev, error: undefined });
       try {
@@ -3141,6 +3148,10 @@ export function ChatPanel({
           setPendingVoiceNote(null);
           const text = res.transcript.trim();
           if (!text) return;
+          if ((inputRef.current?.value ?? "") !== draftAtPress) {
+            voiceSendAloneRef.current(text);
+            return;
+          }
           setInput((prev) => (prev ? `${prev}\n${text}` : text));
           setTimeout(() => voiceSubmitRef.current?.(), 0);
           return;
