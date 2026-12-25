@@ -309,8 +309,9 @@ test("the programs go last: an uninstall that fails on the state folder can be r
   const w = await installed(t);
   const stuck = join(w.paths.state, "stuck");
   mkdirSync(stuck);
-  writeFileSync(join(stuck, "file"), "x");
-  // root writes into a folder whatever its mode: for root the file is made immutable instead
+  mkdirSync(join(stuck, "file"));
+  // root writes into a folder whatever its mode: for root what is inside is made immutable instead (a folder: an immutable file makes
+  // Node's rm answer ENOTDIR)
   const hold = (on) => (process.getuid() === 0 ? assert.equal(spawnSync("chattr", [on ? "+i" : "-i", join(stuck, "file")]).status, 0) : chmodSync(stuck, on ? 0o500 : 0o700));
   hold(true);
   t.after(() => existsSync(stuck) && hold(false));
