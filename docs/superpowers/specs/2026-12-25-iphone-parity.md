@@ -1,6 +1,6 @@
 # iPhone parity with desktop: build spec (25 Dec 2026)
 
-**Status: version 3, waiting for the user's approval.** Mockup: `docs/screens/iphone-parity/mockup.html`. Base: main `8a09355876`; the user's phone runs `092b650215`. For the version after 1.5.0.
+**Status: version 3, approved by the user on 25 Dec 2026, with Apple's standard bottom icons.** The expanding icons in the mockup are not built. Mockup: `docs/screens/iphone-parity/mockup.html`. Base: main `8a09355876`; the user's phone runs `092b650215`. For the version after 1.5.0.
 
 **Problem.** On the phone the user can't see how to reach Manta, can't see what waits or what happened, can't open a mockup, and reads a noisier conversation than on the desktop.
 **Rule.** Same decisions and words as the desktop, in native iPhone patterns. No control beyond the mockup. If one seems needed, stop and ask.
@@ -10,14 +10,15 @@
 2. Bottom icons: Liquid Glass, only on the project page.
 3. Trust mode, Handoff, Secrets, Webhooks and Scheduled tasks: in the header menu. The text box keeps its paperclip.
 4. No "Tell Manta about <project>" line. The project's conversation is where you write or talk to it.
-5. Bottom icons: icons that expand to text, not icons with permanent names. Which form is still open (section 5).
+5. Bottom icons: Apple's standard bottom toolbar, icons only. This replaces the expanding icons everywhere below.
+7. The git row goes, and with it pull requests, checks and Connect GitHub on the phone.
 6. Home's bar with "Opens your conversation": no note on it, so accepted.
 
 ## 1. Parity
 | Item | Desktop | iPhone today | Change | Brief |
 |---|---|---|---|---|
 | Reach Manta | "Manta" in the sidebar | Tap the bar's text; nothing says so | The bar on Home gets a second line, "Opens your conversation", and opens it ready to read | P2 |
-| Project sections | Pages of the project | List at the bottom of the page | Four floating glass icons that expand to their name: Conversation, Artifacts, Sessions, Files. Only on the project page | P2 |
+| Project sections | Pages of the project | List at the bottom of the page | The system's bottom toolbar with four icons: Conversation, Artifacts, Sessions, Files. Only on the project page | P2 |
 | Write or talk to a project | In its conversation | "Tell Manta about X" bar on the project page, its Sessions and its Artifacts | Bar removed on all three; open Conversation | P2 |
 | Waiting for a free slot | One counted row | Not shown | One line, opens a sheet with the tasks by name | P3 |
 | Next | Rows | Not shown | One line, opens a sheet | P3 |
@@ -48,11 +49,11 @@
 | Error | One sentence and Try again. A refused action shows the box's own sentence; typed text stays |
 | Offline | Home and project: the existing notice, cached content, actions disabled. Files, page: "can't be reached" and Try again |
 | Old box | No `work-reads-1`: today's screens. `next` missing: no Next or Waiting line. No `fs:list` (unknown channel): "Update your box to browse files." No `handoff-thread-1`: today's previous-session behaviour stays |
-| Large text | Rows grow and wrap; nothing is cut but one-line pills and nav titles. An icon's name grows one step above default, then stops; at accessibility sizes, holding an icon shows the system's large-content viewer. The bar's two lines wrap |
+| Large text | Rows grow and wrap; nothing is cut but one-line pills and nav titles. At accessibility sizes, holding a bottom icon shows the system's large-content viewer. The bar's two lines wrap |
 | Reduce Transparency, Increase Contrast | The system makes the glass frostier, or gives it a contrasting border; labels stay readable. No code of ours |
-| VoiceOver | Each row is one element: title, state word, detail, time. Pills say "Task, title, running". Bottom icons = four buttons that always read their name, expanded or not; one double tap opens. Home's bar = one button, "Ask or tell Manta, opens your conversation". Focus returns to what opened a sheet |
-| Reduced motion | The breathing logo is still. A bottom icon's name fades in; the pill changes width without a spring |
-| Bottom icons | Rest: four icons. Finger down or keyboard focus: that icon opens to icon + name. Lift: the section opens. Slide off: it closes, nothing opens. First time: all four show their name, two per row, until one has been opened |
+| VoiceOver | Each row is one element: title, state word, detail, time. Pills say "Task, title, running". Bottom icons = four buttons that read their name; one double tap opens. Home's bar = one button, "Ask or tell Manta, opens your conversation". Focus returns to what opened a sheet |
+| Reduced motion | The breathing logo is still. |
+| Bottom icons | The system's own: no expansion, no first-time form |
 | Recording an answer ("Say something else") | The recording bar, and any recording still waiting, show above the icons and leave when done. Nothing shows there otherwise |
 
 ## 3. Acceptance
@@ -62,8 +63,8 @@
 4. Waiting lists the queued tasks by name. If the count is higher than the rows sent, the last line says "and N more".
 5. Failed task: only the actions the box lists. Drop asks first.
 6. A finished reply has at most one steps line. A running reply shows only the working line.
-7. The bottom icons are on the project page and nowhere else. They are glass, content passes under them, and the last row scrolls fully clear of them at every text size, also in the first-time form. They stay readable with Reduce Transparency and Increase Contrast on.
-7a. One tap opens a section, with no wait for the animation. Holding an icon shows its name; sliding off opens nothing. The expanded pill stays under the finger and inside the screen on the smallest supported iPhone.
+7. The bottom icons are on the project page and nowhere else. They are glass, content passes under them, and the last row scrolls fully clear of them at every text size. They stay readable with Reduce Transparency and Increase Contrast on.
+7a. One tap opens a section. Each icon has its name as accessibility label.
 7b. No "Tell Manta about X" on the project page, its Sessions or its Artifacts, in any state. "Say something else" still records and sends from the project page, and a recording already waiting there is still shown and can be sent or discarded.
 8. Header menu of an ordinary chat, in order: Fork session, Compact context, Clear session, Delete session; Scheduled tasks, Secrets, Webhooks; Trust mode, Handoff. The paperclip offers what it offers today.
 9. No branch, checks, PR or "Connect GitHub" in a conversation. No "Previous sessions" when the box has `handoff-thread-1`.
@@ -78,10 +79,7 @@
 **P2 · Home's bar says what it opens, glass icons, shorter menu (small, ship second).**
 - *Bar on Home (`TalkDock`, Manta target only).* Today a tap on its text already opens Manta's conversation, but with the keyboard up over half of it, and nothing says so. Add a second small line, "Opens your conversation", inside the same button; the first line goes from placeholder grey to the text colour. Home passes the existing `openConversation` action as the tap instead of `typeToConversation`, so the keyboard stays down. The mic and recording states don't change.
 - *No bar on a project.* The project page, and a project's Sessions and Artifacts lists, no longer show it. On the project page keep `TalkDock` mounted without its idle bar: it still records "Say something else" and shows errors, waiting recordings and the answer sheet. On the two lists remove it; their waiting recordings share the project's key, so they show on the project page. The Artifacts list opened from Home (no project) keeps Manta's bar.
-- *Bottom icons, recommended form.* Replace "In this project"; three until P6 adds Files. `GlassEffectContainer(spacing: 8)` around a centred `HStack(spacing: 8)` of four `Button`s. Each: icon, plus its name when expanded, `.glassEffect(.regular.interactive(), in: .capsule)` and `.glassEffectID(section, in: namespace)`. Expansion comes from a `ButtonStyle` reading `configuration.isPressed` (and focus), animated with `.bouncy`; no gesture of our own, so tap, slide-off, VoiceOver and Voice Control stay the system's. Keep the icon expanded until the push has started. Each button is at least 54 pt; `.accessibilityLabel(name)` always.
-- *First time.* The same buttons, all expanded, two per row. One stored flag per phone, set when a section is opened from them; the glass IDs morph them into the row. When P6 adds Files, show the names once more.
-- *Mounting.* `.safeAreaBar(edge: .bottom)` in place of today's `safeAreaInset`: it insets the content and adds the system's edge fade. No background of our own.
-- *If the user picks Apple's standard instead.* `ToolbarItemGroup(placement: .bottomBar)` with four `Button`s using `Label(name, systemImage:)`. The system draws one glass group with icons only. No first-time form, no flag, no custom glass.
+- *Bottom icons.* Replace "In this project"; three until P6 adds Files. `ToolbarItemGroup(placement: .bottomBar)` with four `Button`s using `Label(name, systemImage:)`. The system draws one glass group with icons only. No first-time form, no flag, no custom glass.
 - *Why not `TabView`.* Apple wants a tab bar for an app's top-level sections, with names, visible in every section. These four are links that open screens from one page: none is ever "selected", minimizing on scroll would fold to a selected tab that doesn't exist, and in a conversation the bar would compete with the text box.
 - *Fallback.* Older iOS: none needed, the app's minimum is iOS 26.0, where these APIs start. Reduce Transparency, Increase Contrast and Reduce Motion: the system adapts `.regular` glass by itself; don't replace it by hand, check it on a device.
 - *Header menu.* The existing `ChatOverflowSheet`, in three groups: Fork session, Compact context, Clear session, Delete session · Scheduled tasks, Secrets, Webhooks · Trust mode, Handoff. Manta and project conversations follow the desktop's rule: "Summarize earlier messages now", then Scheduled tasks and Webhooks only when there are any; no Secrets, Trust mode or Handoff. The sheets behind the rows and the confirmations stay; a read-only job keeps today's rules. Out: Previous sessions (kept on a box without `handoff-thread-1`), Artifacts, Rename (touch and hold in Sessions), "Show reasoning & full output" (stays in the Activity sheet).
@@ -99,8 +97,8 @@
 
 P1, P2, P3 and P6 can run in parallel; P2 and P3 both touch the project page, so the second one rebases. Existing briefs A1–A6 don't change.
 
-## 5. Open choices
-1. Which bottom icons? Marked `bottom-icons` in the mockup, with a switch above the phone. **Icons that expand (recommended):** you can always find out what an icon is, and a tap still opens it at once. **Apple's standard:** the least to build and maintain, but Artifacts and Sessions have no icon everyone knows, and nothing on screen names them.
+## 5. Notes
+No open choices.
 
 Assumption: "remove tell manta line" also covers a project's Sessions and Artifacts lists, which have the same bar. Said in the mockup under "How I read your message".
 
