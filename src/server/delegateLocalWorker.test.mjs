@@ -266,7 +266,7 @@ test("more time goes to the worker before it is recorded; a worker that doesn't 
 // ---- both kinds of worker on: the real coordinator with its machines plugin over a fake Freestyle, the real daemon beside the server ----
 
 /** `listed`: the project is in the machines' list. `answers`: a daemon runs for the local worker. */
-async function both(t, { listed = true, answers = true, launchMs, assignMs, holdPrompt = false, holdSubmit = false, more = () => ({}) } = {}) {
+async function both(t, { listed = true, answers = true, launchMs, assignMs, holdPrompt = false, holdSubmit = false, withdraw, more = () => ({}) } = {}) {
   const server = {};
   // (the real daemon says its own build, the played machines 1.0.0)
   const box = await createBox(t, { server, accept: { min: "0.0.0", max: "999.0.0" } });
@@ -293,7 +293,11 @@ async function both(t, { listed = true, answers = true, launchMs, assignMs, hold
   let arrive;
   const arrival = new Promise((r) => (arrive = r));
   let submitting = false;
-  const link = holdSubmit ? { ...box.link, submit: async (run) => ((submitting = true), await arrival, box.link.submit(run)) } : box.link;
+  const link = {
+    ...box.link,
+    ...(holdSubmit ? { submit: async (run) => ((submitting = true), await arrival, box.link.submit(run)) } : {}),
+    ...(withdraw ? { withdraw: (key) => withdraw(() => box.link.withdraw(key), w) } : {}),
+  };
   const local = createLocalWorker({
     settings: () => settings, link: () => link, engine: () => engine, records: async () => w.jobs, projectOf: async () => "p", syncControls: async () => {}, url: box.url, version: "1",
     service: { supported: () => true, install: async () => {}, start: async () => run(), restart: async () => (await stopDaemon(), run()), stop: stopDaemon },
@@ -318,7 +322,8 @@ async function both(t, { listed = true, answers = true, launchMs, assignMs, hold
     },
   });
   engine = w.engine;
-  server.result = (key, r) => engine.remoteResult(r.jobId, r.attempt, r);
+  let muted = false;
+  server.result = async (key, r) => (muted ? undefined : engine.remoteResult(r.jobId, r.attempt, r));
   server.run = ({ key, status }) => local.ran(key, status);
   /** The opening prompts that reached the session, whoever sent them. */
   const workerSent = () => {
@@ -339,7 +344,7 @@ async function both(t, { listed = true, answers = true, launchMs, assignMs, hold
     assert.equal(res.ok, true, JSON.stringify(res));
     return w.jobs.find((j) => j.id === res.job.id);
   };
-  return { box, w, local, begin, finish, launches, workerSent, arrive, submitting: () => submitting, takeBackDead, switchOff: async () => ((settings = undefined), await local.sweep()) };
+  return { box, w, local, begin, finish, launches, workerSent, arrive, submitting: () => submitting, takeBackDead, muteResults: () => (muted = true), switchOff: async () => ((settings = undefined), await local.sweep()) };
 }
 
 /** The worker has the run: the prompt is its alone, and one result arrives. */
@@ -502,6 +507,36 @@ for (const verb of ["stop", "pause"]) {
     assert.deepEqual([w.jobs[0].status, w.jobs[0].place], [verb === "stop" ? "stopped" : "paused", undefined]);
     assert.equal(w.calls.synth.length, verb === "stop" ? 1 : 0);
   });
+
+  // a queued run is closed: the task's own hand-over, or the run's result, is heard before the answer to the stop or pause
+  for (const first of ["hand-over", "result"]) {
+    test(`${verb} of a run no worker took, the ${first} first: it ends as asked and nothing is sent`, { timeout: 90_000 }, async (t) => {
+      let asked = 0;
+      const s = await both(t, {
+        listed: false, answers: false, assignMs: 1500,
+        withdraw: async (ask, w) => {
+          const mine = ++asked === 1; // the stop or pause; the hand-over asks when its time is up
+          const answer = await ask();
+          const heard = () => (first === "result" ? w.jobs[0].status !== "running" : asked > 1 && !w.jobs[0].place);
+          if (mine) await until(heard, 10_000);
+          return answer;
+        },
+      });
+      const { w } = s;
+      if (first === "hand-over") s.muteResults();
+      const started = s.begin().catch((e) => e);
+      await until(() => s.box.sql("SELECT data FROM run").some((r) => r.data.includes('"local-')), 10_000);
+      const [job] = w.jobs;
+      const res = await (verb === "stop" ? w.engine.stopJob(job.id) : w.engine.pauseJob(job.id));
+      assert.equal(res.ok, true, JSON.stringify(res));
+      await started;
+      const engine = createDelegateEngine({ ...w.deps, local: undefined, uncertainGraceMs: 0 });
+      for (let i = 0; i < 4; i++) await engine.reconcileV2();
+      assert.deepEqual([w.jobs[0].status, w.jobs[0].place], [verb === "stop" ? "stopped" : "paused", undefined]);
+      assert.equal(w.calls.send.length + s.workerSent().length, 0);
+      assert.equal(w.calls.synth.length, verb === "stop" ? 1 : 0);
+    });
+  }
 
   test(`${verb} after the worker has the run goes to the worker`, { timeout: 90_000 }, async (t) => {
     const s = await both(t, { listed: false });

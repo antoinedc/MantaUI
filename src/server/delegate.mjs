@@ -8999,9 +8999,12 @@ async function askMachine(id, name, deps) {
   return told;
 }
 
-/** A Stop or Pause of a local run that was closed before any worker had it: nothing was sent, so nothing will report it. */
+/**
+ * A Stop or Pause of a local run that was closed before any worker had it: nothing was sent, so nothing will report it. The hand-over
+ * may have cleared the place already; it sends nothing once a stop or pause is asked, so the task ends here in either order.
+ */
 async function endWithdrawn(id, deps) {
-  const job = await patchJob(id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.local });
+  const job = await patchJob(id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && (j.stopRequested || j.pauseRequested) });
   if (job) await endTakenBack(job, deps);
   return { ok: true, job: await liveRecord(id, deps) };
 }
@@ -9304,8 +9307,12 @@ async function remoteResult(jobId, attempt, result, deps) {
     return;
   }
   if (job.status !== "running") return;
-  // the local worker did not take it in time and the run was withdrawn: the prompt goes from here, so this ends nothing
-  if (job.place.local && result.endCode === "cancelled-before-start" && !job.stopRequested && !job.pauseRequested) return;
+  // a local run that never started: withdrawn because no worker took it in time (the prompt goes from here, so this ends nothing), or
+  // stopped or paused, which may be heard here before the withdrawal's answer
+  if (job.place.local && result.endCode === "cancelled-before-start") {
+    if (job.stopRequested || job.pauseRequested) await endWithdrawn(job.id, deps);
+    return;
+  }
   // the local worker's result that today's path must finish: an engine that died (today's one automatic resume) or a session that moved on
   if (job.place.local && (result.endCode === "engine-lost" || deps.deferSettlement?.(job.childSessionID) || job.childSessionID !== job.place.session)) {
     await patchJob(job.id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.key === job.place.key });
