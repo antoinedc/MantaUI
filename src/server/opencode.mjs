@@ -781,7 +781,7 @@ export const listMessagesForRebuild = (sessionId) => listMessages(sessionId, { l
 /** Fetch a session's message transcript, in the `{info, parts}[]` shape every client reads.
  *
  *  @param {string} sessionId
- *  @param {{limit?: number, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal}} [opts]
+ *  @param {{limit?: number, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal, handoffMessage?: object|null}} [opts]
  *    signal — cancels the transcript requests (the timeline pages and the session lookup) once it aborts.
  *    limit — return only the most recent N messages (the TAIL, chronological).
  *      Omit for the whole history (the desktop's "Load earlier" / refetches).
@@ -813,6 +813,7 @@ export async function listMessages(sessionId, opts = {}) {
         ledger: opts.ledger ?? null,
         runContext: context ? context.map(stripDuplicateToolOutput) : null,
         runContextOpen: meta.exhausted !== true,
+        handoffMessage: opts.handoffMessage ?? null,
       })
     : stripped;
   return opts.slim ? slimTranscript(viewed) : viewed;
@@ -884,7 +885,7 @@ export async function listMessagesSince(sessionId, { after = null, max = 2000, i
  *  Returns null on miss/error so the caller can fall back to a full refetch.
  *  @param {string} sessionId
  *  @param {string} messageId
- *  @param {{view?: boolean, ledger?: object|null}} [opts]
+ *  @param {{view?: boolean, ledger?: object|null, handoffMessage?: object|null}} [opts]
  */
 export async function getMessage(sessionId, messageId, opts = {}) {
   try {
@@ -893,7 +894,7 @@ export async function getMessage(sessionId, messageId, opts = {}) {
     const [mapped] = stampOrigins(stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf));
     if (!mapped) return null;
     const stripped = stripDuplicateToolOutput(mapped);
-    return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null }) : stripped;
+    return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null, handoffMessage: opts.handoffMessage ?? null }) : stripped;
   } catch {
     return null;
   }

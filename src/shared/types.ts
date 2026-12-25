@@ -324,6 +324,9 @@ export type TmuxWindow = {
   // a pre-existing worktree is never identified by this stamp, so the
   // renderer can safely remove ONLY what manta created.
   worktreePath?: string | null;
+  // handoff-thread-1: the conversation this window holds. Unchanged when a handoff continues it in a new session.
+  // Absent on a window without a conversation and on an older box.
+  threadId?: string;
   // WS11 D7 (S13): set by the box (sessions-window-status-1) on a window that IS a background job's child —
   // `parentWindowIndex` is the top-level window it nests under, or null when it stays top-level. Null / absent
   // on every other window and on an older box (which sends no nesting, so the rail renders flat).
@@ -2174,6 +2177,8 @@ export const IPC = {
 // returns a flat list the client groups by).
 export type TranscriptHit = {
   sessionId: string;
+  /** `thread: true` searches only: the live session of the hit's conversation (the one to open). */
+  openSessionId?: string;
   messageId: string;
   role: "user" | "assistant";
   pre: string;
@@ -3589,6 +3594,8 @@ export type MessageView = {
   media?: MediaViewEntry[];
   /** The inline HTML snippets this message made (`canonicalWidgetEntries`): kept as long as the conversation, so a reload draws them. */
   widgets?: WidgetViewEntry[];
+  /** handoff-thread-1: this message holds the handoff text that started its session. */
+  handoff?: true;
   /** The runs this message touches (the full view on the run's placement message, a RunRef elsewhere). */
   runs?: Array<RunView | RunRef>;
 };

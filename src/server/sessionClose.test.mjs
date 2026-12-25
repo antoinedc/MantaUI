@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { previewClose, closeSession, METADATA_WARNING, CLOSE_FAILED, SESSION_CHANGED, CONVERSATION_WARNING } from "./sessionClose.mjs";
+import { previewClose, closeSession, METADATA_WARNING, CLOSE_FAILED, SESSION_CHANGED, CONVERSATION_WARNING, HANDOFF_BUSY, AGENT_CHAT_REFUSAL, KEPT_WORK_REFUSAL, BOUNDARY_UNKNOWN } from "./sessionClose.mjs";
 
 const win = (index, name, over = {}) => ({ index, name, ...over });
 const conv = (index, name, over = {}) => win(index, name, { opencodeSessionId: `ses_${name}`, ...over });
@@ -264,4 +264,100 @@ test("preview: a project close names the hidden terminals (0, 1, 2), never Manta
   assert.match(body("manta-agents", [win(0, "agents"), win(1, "zsh")]), /This includes 1 terminal that/);
   // only that workspace has a placeholder: a user's own window of the same name counts
   assert.match(body("p", [win(0, "agents")]), /This includes 1 terminal that/);
+});
+
+// ---- wholeThread (handoff-thread-1) ----
+const CHAIN = ["ses_1", "ses_2", "ses_3"];
+const threaded = (over = {}) => {
+  const deleted = [];
+  const f = fakes({
+    listProjects: async () => [{ tmuxSession: "c", windows: [win(0, "a", { opencodeSessionId: "ses_3", worktreePath: "/wt/a" })] }],
+    deleteConversation: async (sid) => void deleted.push(sid),
+    holdThread: async (sid, fn) => fn(sid === "ses_3" ? { parts: CHAIN, isLinked: (id) => CHAIN.includes(id) } : { refused: "stale" }),
+    isAgentConversation: async () => false,
+    childrenOf: async () => [],
+    ...over,
+  });
+  return { ...f, deleted };
+};
+const wholeClose = (d, extra = { wholeThread: true }) =>
+  closeSession({ project: "c", windowIndex: 0, deleteConversation: true, expect: { opencodeSessionId: "ses_3" }, ...extra }, d);
+const refusesUntouched = async (f, r, error) => {
+  assert.deepEqual(r, { ok: false, error });
+  assert.deepEqual(f.deleted, []);
+  assert.deepEqual(f.calls, [], "no worktree removal, no window kill");
+};
+const task = (id, over = {}) => ({ id, metadata: { manta: {}, codemodeAgent: { childID: id } }, ...over });
+
+test("delete with wholeThread removes every part, oldest first and the live one last", async () => {
+  const f = threaded();
+  const r = await wholeClose(f.d);
+  assert.deepEqual(f.deleted, CHAIN);
+  assert.deepEqual(r.warnings, []);
+});
+
+test("delete without wholeThread removes only the live part, asking nothing about the conversation", async () => {
+  const asked = () => assert.fail("not asked without wholeThread");
+  const f = threaded({ holdThread: asked, isAgentConversation: asked, childrenOf: asked });
+  await wholeClose(f.d, {});
+  assert.deepEqual(f.deleted, ["ses_3"]);
+});
+
+test("wholeThread: a part already gone is fine; a part that fails warns once and the rest still go", async () => {
+  const tried = [];
+  const failing = (error) => threaded({ deleteConversation: async (sid) => { tried.push(sid); if (sid !== "ses_3") throw error; } });
+  const gone = await wholeClose(failing(Object.assign(new Error("gone"), { status: 404 })).d);
+  assert.deepEqual(gone.warnings, []);
+  tried.length = 0;
+  const broken = await wholeClose(failing(new Error("boom")).d);
+  assert.deepEqual(tried, CHAIN);
+  assert.deepEqual(broken.warnings, [CONVERSATION_WARNING]);
+  assert.equal(broken.ok, true);
+});
+
+test("wholeThread from a window showing an earlier part is refused with nothing changed", async () => {
+  const f = threaded({ listProjects: async () => [{ tmuxSession: "c", windows: [win(0, "a", { opencodeSessionId: "ses_1", worktreePath: "/wt/a" })] }] });
+  await refusesUntouched(f, await wholeClose(f.d, { wholeThread: true, expect: { opencodeSessionId: "ses_1" } }), SESSION_CHANGED);
+});
+
+test("wholeThread while a handoff is starting is refused with nothing changed", async () => {
+  const f = threaded({ holdThread: async (_sid, fn) => fn({ refused: "busy" }) });
+  await refusesUntouched(f, await wholeClose(f.d), HANDOFF_BUSY);
+});
+
+test("wholeThread on an agent's conversation is refused: it keeps its own delete", async () => {
+  const f = threaded({ isAgentConversation: async (sid) => sid === "ses_1" });
+  await refusesUntouched(f, await wholeClose(f.d), AGENT_CHAT_REFUSAL);
+});
+
+test("wholeThread is refused when an earlier part holds a chat that is kept on its own", async () => {
+  const kept = {
+    "a task, however deep": { ses_1: [{ id: "ses_sub" }], ses_sub: [task("ses_task")] },
+    "a session shown in a window": { ses_2: [{ id: "ses_shown" }] },
+    "a session with handoff links": { ses_2: [{ id: "ses_3" }] },
+  };
+  for (const [name, children] of Object.entries(kept)) {
+    const f = threaded({
+      childrenOf: async (sid) => children[sid] ?? [],
+      listProjects: async () => [{ tmuxSession: "c", windows: [win(0, "a", { opencodeSessionId: "ses_3", worktreePath: "/wt/a" }), win(1, "b", { opencodeSessionId: "ses_shown" })] }],
+    });
+    const r = await wholeClose(f.d);
+    assert.equal(r.error, KEPT_WORK_REFUSAL, name);
+    await refusesUntouched(f, r, KEPT_WORK_REFUSAL);
+  }
+});
+
+test("wholeThread: an earlier part's own subagents go with it, and the live part's children as they do today", async () => {
+  const children = { ses_1: [{ id: "ses_sub", metadata: { manta: {}, codemodeAgent: { childID: "ses_other" } } }], ses_3: [task("ses_task")] };
+  const f = threaded({ childrenOf: async (sid) => children[sid] ?? [] });
+  assert.equal((await wholeClose(f.d)).ok, true);
+  assert.deepEqual(f.deleted, CHAIN);
+});
+
+test("wholeThread is refused when what it would delete can't be established", async () => {
+  const unreachable = async () => { throw new Error("opencode unreachable"); };
+  for (const over of [{ childrenOf: unreachable }, { isAgentConversation: unreachable }, { isAgentConversation: undefined }, { holdThread: undefined }, { childrenOf: undefined }]) {
+    const f = threaded(over);
+    await refusesUntouched(f, await wholeClose(f.d), BOUNDARY_UNKNOWN);
+  }
 });

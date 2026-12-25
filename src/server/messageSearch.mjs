@@ -85,6 +85,29 @@ export function resolveSearchScope(projects, primarySessionId) {
   return { sessionIds, labels };
 }
 
+// Pure: `thread:true` — add the earlier parts of every conversation in the scope (after the current ones, so those are
+// scanned first under the budget). `liveOf` maps each session to the live one of its conversation; `labels` gains a
+// label for a live session no window carries.
+export function withEarlierParts(sessionIds, labels, resolve) {
+  const liveOf = new Map();
+  const live = [];
+  const earlier = [];
+  const named = new Map(labels);
+  for (const sid of sessionIds) {
+    if (liveOf.has(sid)) continue;
+    const t = resolve(sid);
+    if (!named.has(t.liveSessionId) && labels.has(sid)) named.set(t.liveSessionId, labels.get(sid));
+    live.push(t.liveSessionId);
+    for (const { sessionId } of [...t.parts].reverse()) {
+      liveOf.set(sessionId, t.liveSessionId);
+      if (sessionId !== t.liveSessionId) earlier.push(sessionId);
+    }
+    liveOf.set(sid, t.liveSessionId);
+    if (!t.parts.some((p) => p.sessionId === sid)) earlier.push(sid);
+  }
+  return { sessionIds: [...new Set([...live, ...earlier])], liveOf, labels: named };
+}
+
 // Pure: group the flat, scope-ordered hits by session in first-appearance
 // order, the primary's group first (`isCurrent`). `label` is the ONLY title
 // policy both clients render verbatim: "<workspace> › <name>" when both are
@@ -93,20 +116,21 @@ export function groupHits(hits, { primarySessionId = null, labels = new Map() } 
   const order = [];
   const bySession = new Map();
   for (const h of Array.isArray(hits) ? hits : []) {
-    let g = bySession.get(h.sessionId);
+    const key = h.openSessionId ?? h.sessionId; // a conversation in several parts is one group, under its live session
+    let g = bySession.get(key);
     if (!g) {
-      const known = labels.get(h.sessionId);
+      const known = labels.get(key);
       const workspace = known?.workspace ? known.workspace : null;
       const name = known?.name ? known.name : null;
       g = {
-        sessionId: h.sessionId,
-        isCurrent: primarySessionId != null && h.sessionId === primarySessionId,
+        sessionId: key,
+        isCurrent: primarySessionId != null && key === primarySessionId,
         workspace,
         name,
-        label: workspace && name ? `${workspace} › ${name}` : h.sessionId,
+        label: workspace && name ? `${workspace} › ${name}` : key,
         hits: [],
       };
-      bySession.set(h.sessionId, g);
+      bySession.set(key, g);
       order.push(g);
     }
     g.hits.push(h);
@@ -147,7 +171,9 @@ const DEGRADED = () => ({ supported: true, hits: [], groups: [], degraded: true 
 //   • legacy { query, sessionIds, … } — sessionIds[0] is the primary; the
 //     scope and caps come only from these arguments. deps.listProjects is used
 //     solely to label the groups and a failure there never changes the hits.
-// `deps` = { listProjects?: () => Promise<Project[]>, runDbTask? } (runDbTask
+//     `thread:true` also searches the earlier parts of each conversation: groups
+//     are per conversation and every hit carries `openSessionId` (the live one).
+// `deps` = { listProjects?, runDbTask?, threadResolver?: () => (sid) => thread } (runDbTask
 // is a test seam).
 export async function searchMessages(input = {}, deps = {}) {
   const {
@@ -171,6 +197,8 @@ export async function searchMessages(input = {}, deps = {}) {
     typeof primaryInput === "string" && primaryInput !== "" ? primaryInput : null;
   let scope;
   let labels = new Map();
+  let liveOf = null; // set by thread:true
+  let primaryLive = primarySessionId;
   let maxPrimary = maxPrimaryInput;
   if (scopeMode === "all") {
     // Never answer a partial, primary-only search while claiming full scope.
@@ -186,6 +214,10 @@ export async function searchMessages(input = {}, deps = {}) {
       return DEGRADED();
     }
     ({ sessionIds: scope, labels } = resolveSearchScope(projects, primarySessionId));
+    if (input.thread === true && deps?.threadResolver) {
+      ({ sessionIds: scope, labels, liveOf } = withEarlierParts(scope, labels, deps.threadResolver()));
+      primaryLive = liveOf.get(primarySessionId) ?? primarySessionId;
+    }
     // No conversation is favoured without a primary.
     if (maxPrimary === undefined) maxPrimary = primarySessionId ? 50 : maxPerSession;
   } else {
@@ -220,7 +252,8 @@ export async function searchMessages(input = {}, deps = {}) {
     });
     const hits = buildHits(rows, q, {
       sessionIds: scope,
-      primarySessionId: scope[0],
+      primarySessionId: liveOf ? (liveOf.get(scope[0]) ?? scope[0]) : scope[0],
+      liveOf,
       maxPrimary,
       maxPerSession,
       maxTotal,
@@ -233,7 +266,7 @@ export async function searchMessages(input = {}, deps = {}) {
         console.warn("[messageSearch] label lookup failed:", e?.message ?? e);
       }
     }
-    const groups = groupHits(hits, { primarySessionId, labels });
+    const groups = groupHits(hits, { primarySessionId: primaryLive, labels });
     return complete
       ? { supported: true, hits, groups }
       : { supported: true, hits, groups, truncated: true };
@@ -263,12 +296,15 @@ export function buildHits(rows, query, opts = {}) {
     maxPrimary = 50,
     maxPerSession = 3,
     maxTotal = 200,
+    liveOf = null, // sid -> its conversation's live session: caps and order are then per conversation
   } = opts;
+  const conversation = (sid) => liveOf?.get(sid) ?? sid;
   const q = String(query ?? "").toLowerCase();
   if (!q) return [];
 
   const clean = (s) => String(s ?? "").replace(/\s+/g, " ");
-  const rankOf = new Map(sessionIds.map((s, i) => [s, i]));
+  const rankOf = new Map();
+  sessionIds.forEach((s, i) => rankOf.has(conversation(s)) || rankOf.set(conversation(s), i));
   const perSession = new Map(); // session_id -> hit count produced
   const byMessage = new Set(); // message_id already produced a hit
 
@@ -307,7 +343,7 @@ export function buildHits(rows, query, opts = {}) {
     if (idx < 0) continue;
 
     // Per-session hit cap.
-    const sid = row.session_id;
+    const sid = conversation(row.session_id);
     const cap = sid === primarySessionId ? maxPrimary : maxPerSession;
     const count = perSession.get(sid) ?? 0;
     if (count >= cap) continue;
@@ -317,7 +353,8 @@ export function buildHits(rows, query, opts = {}) {
     // Snippet fields — same contract as the deleted renderer searchTranscript.
     const start = Math.max(0, idx - SNIPPET_PRE_CHARS);
     hits.push({
-      sessionId: sid,
+      sessionId: row.session_id,
+      ...(liveOf ? { openSessionId: sid } : {}),
       messageId: row.message_id,
       role,
       pre: (start > 0 ? "…" : "") + clean(text.slice(start, idx)),
@@ -332,6 +369,7 @@ export function buildHits(rows, query, opts = {}) {
   // Final order: by the session's index in sessionIds, then time_created
   // descending within a session (stable sort preserves the input order, and
   // the input is already time-descending per session).
-  hits.sort((a, b) => (rankOf.get(a.sessionId) ?? 0) - (rankOf.get(b.sessionId) ?? 0));
+  const rank = (h) => rankOf.get(h.openSessionId ?? h.sessionId) ?? 0;
+  hits.sort((a, b) => rank(a) - rank(b));
   return hits;
 }

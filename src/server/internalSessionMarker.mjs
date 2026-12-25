@@ -22,3 +22,9 @@ export function isMarkedInternal(session) {
   if (session.metadata?.manta?.internal === true) return true;
   return typeof session.agent === "string" && INTERNAL_AGENTS.has(session.agent);
 }
+
+/** A task Manta started as a child session (delegate.mjs): it has its own metadata and the quiet mark naming itself
+ *  (opencode.mjs `createSession`). OpenCode's own subagents have no mark naming themselves. */
+export function isMantaTaskSession(session) {
+  return Boolean(session?.metadata?.manta) && session.metadata.codemodeAgent?.childID === session.id;
+}
