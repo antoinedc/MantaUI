@@ -236,8 +236,8 @@ final class ChatStreamMergeTests: XCTestCase {
             return false
         }
         XCTAssertEqual(userBlocks.count, 0, "a failed send must not leave the message in the transcript")
-        XCTAssertEqual(store.pendingPrompts.filter { $0.state == .failed }.count, 1,
-                       "a failed send must leave a failed pending row with tap-to-retry")
+        XCTAssertEqual(store.pendingPrompts.filter { $0.state == .uncertain }.count, 1,
+                       "no verdict from the box: a \"may have been sent\" row with tap-to-retry")
     }
 
     // MARK: - Permissions routing (BET-715)

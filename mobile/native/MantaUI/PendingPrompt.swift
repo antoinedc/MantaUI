@@ -8,15 +8,15 @@ struct PendingPrompt: Equatable, Codable, Identifiable, Sendable {
         case waiting
         /// The POST is in flight right now.
         case sending
-        /// The POST failed, or the process died while it was in flight.
-        /// Terminal until the user taps retry. NEVER retried automatically.
+        /// The box refused it, or it never left the phone. Terminal until the
+        /// user taps retry. NEVER retried automatically.
         case failed
-        /// A send made while a turn runs whose POST ended without a verdict
-        /// (timeout / network / 5xx, or the process died mid-flight): the box
-        /// may have accepted it. Terminal until the user taps retry — which is
-        /// safe, because the row's `messageID` is reused and V2 treats a
-        /// repeated id as idempotent. The row disappears by itself the moment
-        /// its id shows up in the box's pending list or the transcript.
+        /// The POST ended without a verdict (timeout / network / 5xx, or the
+        /// process died mid-flight): the box may have accepted it. Terminal
+        /// until the user taps retry — which is safe, because the row's
+        /// `messageID` is reused and the box does not run a repeated id twice.
+        /// The row disappears by itself the moment its id shows up in the box's
+        /// pending list or the transcript.
         case uncertain
     }
 
@@ -29,16 +29,33 @@ struct PendingPrompt: Equatable, Codable, Identifiable, Sendable {
     let mentions: [SendPromptInput.Mention]?
     let agent: String?
     var state: State
-    /// The client-minted V2 message id of a send made while a turn runs
-    /// (`PendingPrompt.mintMessageID()`). Persisted with the row and reused on
-    /// every retry so a retry after an uncertain failure can never enqueue the
-    /// message twice. nil for an ordinary idle send.
+    /// The client-minted V2 message id (`PendingPrompt.mintMessageID()`),
+    /// saved with the row before the first POST and reused on every retry so a
+    /// retry after an uncertain failure can never run the message twice. nil
+    /// only on a row saved by an earlier app version.
     var messageID: String? = nil
     /// `"steer"` or `"queue"` for a send made while a turn runs; nil for an
     /// idle send. A row with a `delivery` is a busy-send row.
     var delivery: String? = nil
     /// Why the box refused the send (a definite 4xx), shown on the failed row.
     var failureReason: String? = nil
+    /// Set once the user has tapped retry (`SendPromptInput.resend`).
+    var resend: Bool? = nil
+    /// The session the row was held under before its conversation first moved;
+    /// nil on a row that never moved. Every POST made so far named it or a
+    /// later part, so a `resend` naming it has the box look in all of them.
+    var firstSessionId: String? = nil
+
+    /// The session a POST of this row names while the chat is at `current`.
+    func postSessionId(current: String) -> String {
+        resend == true ? firstSessionId ?? current : current
+    }
+
+    /// Take the row along to the session the conversation continues in.
+    mutating func move(to session: String) {
+        firstSessionId = firstSessionId ?? sessionId
+        sessionId = session
+    }
 
     /// True for a row created by the send-while-running path.
     var isBusySend: Bool { delivery != nil }
@@ -69,15 +86,17 @@ enum PendingPromptStore {
 
     /// Called ONCE per app launch, before any session screen reads the outbox.
     /// Every prompt that was `waiting` or `sending` when the process died
-    /// becomes `failed` — the user decides whether it is still wanted. A
-    /// busy-send row that was `sending` becomes `uncertain` instead: its POST
-    /// may have landed before the process died, and its id lets the row vanish
-    /// by itself if it did. Returns the migrated list AND writes it back.
+    /// becomes `failed` — the user decides whether it is still wanted. A row
+    /// that was `sending`, or waiting to go out again after a retry, becomes
+    /// `uncertain` instead: a POST may have landed before the process died, and
+    /// its id lets the row vanish by itself if it did. Returns the migrated
+    /// list AND writes it back.
     static func failStaleOnLaunch(_ defaults: UserDefaults = .standard) -> [PendingPrompt] {
         let migrated = load(defaults).map { prompt -> PendingPrompt in
             guard prompt.state == .waiting || prompt.state == .sending else { return prompt }
             var p = prompt
-            p.state = (prompt.state == .sending && prompt.messageID != nil) ? .uncertain : .failed
+            let mayHaveLanded = prompt.state == .sending || prompt.resend == true
+            p.state = (mayHaveLanded && prompt.messageID != nil) ? .uncertain : .failed
             return p
         }
         save(migrated, to: defaults)
@@ -129,7 +148,7 @@ enum PendingPromptStore {
         all.map { prompt in
             guard prompt.sessionId == old else { return prompt }
             var moved = prompt
-            moved.sessionId = new
+            moved.move(to: new)
             return moved
         }
     }
@@ -144,7 +163,7 @@ enum PendingPromptStore {
             guard replaced.contains(prompt.sessionId), prompt.state != .sending else { return prompt }
             guard held.insert(prompt.id).inserted else { return nil }
             var moved = prompt
-            moved.sessionId = session
+            moved.move(to: session)
             return moved
         }
     }
