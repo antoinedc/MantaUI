@@ -350,3 +350,13 @@ test("an answer naming its own session and another conversation's ask removes no
   assert.deepEqual(ids(asks.questions()), ["f1"]);
   assert.deepEqual(ids(asks.permissions()), ["per_1"]);
 });
+
+test("an id another session holds is ignored, in the live event and in the re-read", async () => {
+  const lists = { ses_a: [{ id: "perm_1", sessionID: "ses_a" }], ses_b: [{ id: "perm_1", sessionID: "ses_b" }] };
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async (sid) => lists[sid] ?? [], sessionIds: async () => ["ses_b", "ses_a"] });
+  asks.observe({ type: "permission.asked", data: { id: "perm_1", sessionID: "ses_a", action: "bash", resources: [] } });
+  asks.observe({ type: "permission.asked", data: { id: "perm_1", sessionID: "ses_b", action: "bash", resources: [] } });
+  assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
+  await asks.reconcile();
+  assert.equal(asks.holderOf("permission", "perm_1"), "ses_a");
+});

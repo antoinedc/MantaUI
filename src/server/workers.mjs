@@ -88,7 +88,7 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
  * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
  * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID), onAccountRefused(why) (the Freestyle account said no).
  */
-export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, onAccountRefused = () => {}, ownServers = null, ownTasks = process.env.MANTA_OWN_SERVER_TASKS === "1", settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, askHolder = () => undefined, onAccountRefused = () => {}, ownServers = null, ownTasks = process.env.MANTA_OWN_SERVER_TASKS === "1", settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
   // Manta's own copy of the key (`ownFreestyleKey.mjs`), and beside it the one in use
   const keyCopy = join(serverOnlyRoot(), "freestyle-key");
   const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
@@ -131,6 +131,9 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   async function question({ ask }) {
     const now = Date.now();
     for (const [id, at] of asked) if (now - at > ASK_AGAIN_MS) asked.delete(id);
+    // an id another task holds is ignored: a machine writes its own ids, and an answer must reach the task that asked
+    const holder = askHolder(ask.kind, ask.body.id);
+    if (holder && holder !== ask.body.sessionID) return void log(`[workers] a ${ask.kind} of session ${ask.body.sessionID} has the id of another's: ignored`);
     if (asked.has(ask.askId)) return;
     if (ask.kind === "question" && (await hasForm(ask.body.id))) return;
     asked.set(ask.askId, now);

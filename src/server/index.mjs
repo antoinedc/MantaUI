@@ -885,6 +885,7 @@ const workers = await createWorkers({
   onEvent: (raw) => onOpencodeEvent(raw),
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
+  askHolder: (kind, id) => pendingAsks.holderOf(kind, id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
 });

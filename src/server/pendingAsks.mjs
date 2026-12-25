@@ -48,15 +48,23 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
     map.delete(id);
   }
 
+  /** → the session holding the ask `id` ("question" | "permission"), or undefined. */
+  const holderOf = (kind, id) => (kind === "question" ? questions : permissions).get(id)?.sessionID;
+  /** An id is its first holder's: a task machine writes its own ids, so another task's never takes it over. */
+  const othersId = (kind, id, sessionID) => {
+    const holder = holderOf(kind, id);
+    return Boolean(holder) && holder !== sessionID;
+  };
+
   function apply(raw) {
     const d = raw.data;
     if (raw.type === "form.created") {
-      if (isQuestionForm(d?.form) && d.form.id) questions.set(d.form.id, questionFromForm(d.form));
+      if (isQuestionForm(d?.form) && d.form.id && !othersId("question", d.form.id, d.form.sessionID)) questions.set(d.form.id, questionFromForm(d.form));
     } else if (raw.type === "form.replied" || raw.type === "form.cancelled") {
       answered(questions, d?.id, d?.sessionID);
     } else if (raw.type === "permission.asked") {
       const p = permissionFromV2(d);
-      if (p?.id) permissions.set(p.id, p);
+      if (p?.id && !othersId("permission", p.id, p.sessionID)) permissions.set(p.id, p);
     } else if (raw.type === "permission.replied") {
       answered(permissions, d?.requestID, d?.sessionID);
     } else if (SESSION_ENDS.has(raw.type) && typeof d?.sessionID === "string" && d.sessionID) {
@@ -80,9 +88,16 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
   async function read() {
     const qs = new Map();
     const ps = new Map();
+    // of two sessions with one id, the one that already held it keeps it, else the first read
+    const put = (next, kind, v) => {
+      const id = String(v.id);
+      const other = next.get(id);
+      if (other && other.sessionID !== v.sessionID && holderOf(kind, id) !== v.sessionID) return;
+      next.set(id, v);
+    };
     const take = (qList, pList) => {
-      for (const q of qList) if (q?.id) qs.set(String(q.id), q);
-      for (const p of pList) if (p?.id) ps.set(String(p.id), p);
+      for (const q of qList) if (q?.id) put(qs, "question", q);
+      for (const p of pList) if (p?.id) put(ps, "permission", p);
     };
     const [boxQ, boxP, named] = await Promise.all([listQuestions(undefined, { strict: true }), listPermissions(undefined, { strict: true }), sessionIds()]);
     take(boxQ, boxP);
@@ -148,6 +163,7 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
   }
 
   return {
+    holderOf,
     /** A raw event of opencode's stream. Returns at once for every event that is not an ask or the end of a session's turn. */
     observe(raw) {
       if (!ASK_EVENTS.has(raw?.type)) return;

@@ -18,7 +18,7 @@ const temp = (t) => {
   return dir;
 };
 
-async function world(t, { settings, jobs = [], forms = [], readSession, refused, publicUrl = () => "" } = {}) {
+async function world(t, { settings, jobs = [], forms = [], readSession, refused, publicUrl = () => "", ...more } = {}) {
   const dir = temp(t);
   const settingsFile = join(dir, "workers.json");
   if (settings) writeFileSync(settingsFile, JSON.stringify(settings));
@@ -56,6 +56,7 @@ async function world(t, { settings, jobs = [], forms = [], readSession, refused,
     settingsFile,
     log: () => {},
     start: (opts) => (seen.starts.push(opts), link),
+    ...more,
   });
   t.after(() => workers.close());
   return { workers, seen, settingsFile, dir };
@@ -311,4 +312,31 @@ test("a server on Tailscale or macOS has no address for machines: Manta says so 
   assert.match(posts.join(), /machines can't reach this server, so tasks still run here/);
   assert.equal(await workers.remote().room({ id: "j1" }), "full");
   assert.equal(seen.starts.length, 0);
+});
+
+const oneServer = { list: () => [{ id: "srv1", address: "https://box.example" }], reachable: () => true };
+
+test("tasks on the user's own server: off without the test switch, on with it and no settings file", async (t) => {
+  const off = await world(t, { ownServers: oneServer, ownTasks: false });
+  assert.equal(off.workers.remote(), undefined);
+  off.workers.start();
+  assert.equal(off.seen.starts.length, 0);
+  const none = await world(t, { ownServers: { list: () => [], reachable: () => false }, ownTasks: true });
+  assert.equal(none.workers.remote(), undefined);
+  const on = await world(t, { ownServers: oneServer, ownTasks: true });
+  assert.ok(on.workers.remote());
+  on.workers.start();
+  const [{ config }] = on.seen.starts;
+  assert.match(config.plugin, /ownPlugin\.mjs$/);
+  assert.deepEqual(config.machines.own.servers, [{ id: "srv1", address: "https://box.example" }]);
+});
+
+test("a question whose id another task holds is ignored", async (t) => {
+  const { workers, seen } = await world(t, { settings: ON, askHolder: (_kind, id) => (id === "per_a" ? "ses_a" : undefined) });
+  workers.start();
+  const { handlers } = seen.starts[0];
+  await handlers.question({ ask: { askId: "per_a", kind: "permission", body: { id: "per_a", sessionID: "ses_other" } } });
+  assert.deepEqual(seen.events, []);
+  await handlers.question({ ask: { askId: "per_a", kind: "permission", body: { id: "per_a", sessionID: "ses_a" } } });
+  assert.equal(seen.events.length, 1);
 });
