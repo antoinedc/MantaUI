@@ -10,6 +10,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | #486 PR 2 "Tasks on one server" | new feature | being built (job_645e0faa) | M1 passed with named limits (PR #2341); three additions in the PR 1 review, section 4, and one in round 4, section 3 point 2 | on return @tech-lead |
 | 2026-12-25 | #486 joins under way, box restart, repair lockout (contract points 6 to 8) | the two sides disagree | signed off, not merged | `2026-12-25-owner-review-own-servers-joins-and-restart.md`; 76049a3f | lead merges; then PR 3 takes finding 1 (a failed save at the first call), PR 2 takes finding 2 (address before proof) |
 | 2026-12-25 | #486 PR 3 choice, PR 4 screen | new feature | specced | PR 3 after 10 real tasks compared with the box | after PR 2 |
+| 2026-12-25 | A paused task machine missed four wakes in a row | A failed step leaves a dead end | specced, brief ready | `2026-12-25-fix-design-machine-wake.md` | lead launches @dev; on return @tech-lead |
 
 ## Cause groups
 
