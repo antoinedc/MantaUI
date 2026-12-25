@@ -619,3 +619,12 @@ test("a restart of the box before any one pass changes nothing that is done or a
     assert.deepEqual(killed, unbroken, `killed before pass ${step}`);
   }
 });
+
+test("the time running out while a chosen account is waited for doesn't ask: the one more try is made", () => world({}, async (r) => {
+  r.world.remedies = accountRemedies({ provider: "claude", seatId: "seat-a" });
+  r.run("job_1", r.item(), { at: T0 - 4 * HOUR + 10_000, job: refusedJob });
+  await r.pass();
+  await r.pass(31_000);
+  assert.deepEqual(await r.engine.waits(), []);
+  assert.equal(r.calls("resume").length, 1);
+}));
