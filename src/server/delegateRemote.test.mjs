@@ -596,6 +596,22 @@ test("the other reasons end as today's end reasons", async () => {
   }
 });
 
+test("a machine's refused sign-in is recorded typed, from the type the worker put before the message", async () => {
+  const failed = async (over) => {
+    const w = world();
+    const job = await start(w);
+    await w.deps.save((await w.deps.load()).map((j) => ({ ...j, model: "acme/large" })));
+    return report(w, job, { outcome: "failed", endCode: "agent-failed", resultText: "", ...over });
+  };
+  const done = await failed({ endReason: "provider.auth: OAuth access token has expired" });
+  assert.equal(done.error, "provider.auth: OAuth access token has expired");
+  assert.deepEqual(done.failure, { type: "provider.auth", status: null, provider: "acme", model: "large", seatId: null });
+  // only what the worker itself reports as the turn's error: not the agent's words, nor another kind of end
+  assert.equal((await failed({ endReason: null, resultText: "provider.auth: I could not push" })).failure, undefined);
+  assert.equal((await failed({ endReason: "the sign-in said provider.auth: no" })).failure, undefined);
+  assert.equal((await failed({ endCode: "launch-failed", endReason: "provider.auth: no" })).failure, undefined);
+});
+
 test("an interrupted turn: plain is failed 'interrupted'; a stored decision wins", async () => {
   const interrupted = { outcome: "failed", endCode: "agent-failed", endReason: "the turn was interrupted", resultText: "" };
   const w = world();

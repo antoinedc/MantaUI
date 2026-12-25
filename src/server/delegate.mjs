@@ -4941,7 +4941,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   // never a reason to delay or change the end: a failed read is recorded as "couldn't check".
   const commandsAtEnd = !offBox(job) && completionOwnerOf(job) === "manta" && !(interrupted && job.pauseRequested) ? await readCommandsAtEnd(job, deps) : undefined;
 
-  const failure = status === "failed" && !offBox(job) ? await readFailure(job, endReason, deps) : undefined;
+  const failure = status !== "failed" ? undefined : offBox(job) ? ended?.failure : await readFailure(job, endReason, deps);
 
   let paused = null;
   let guardSkipped = false;
@@ -5070,20 +5070,28 @@ export function refusalCategoryOf(message) {
   return REFUSAL_CATEGORIES.has(category) ? category : null;
 }
 
+/** A failure's record before anything typed is known: what the job says it ran on. */
+function untypedFailure(job) {
+  const cut = typeof job.model === "string" ? job.model.indexOf("/") : -1;
+  return { type: null, status: null, provider: cut > 0 ? job.model.slice(0, cut) : null, model: cut > 0 ? job.model.slice(cut + 1) : null, seatId: null };
+}
+
+/**
+ * A refused sign-in on another computer, whose history isn't here: the worker reports the failed turn's error as `<type>: <message>`
+ * (`src/worker/engine.mjs`, `facts`). Only that type is read, and only of an agent's failed turn; other types stay unrecorded.
+ */
+function remoteFailure(job, result) {
+  if (result.endCode !== "agent-failed" || !/^provider\.auth: /.test(result.endReason ?? "")) return undefined;
+  return { ...untypedFailure(job), type: "provider.auth" };
+}
+
 /**
  * What a failed end was, typed: `{ type, status, provider, model, seatId }`, and a refusal's `category`. Never the provider's text. The type and status are the
  * session's last turn's, and only when that turn itself failed this attempt (a job ended by the box, `endReason`, has none). A read
  * that fails leaves them null (the cause is then not confirmed) and says so.
  */
 async function readFailure(job, endReason, deps) {
-  const cut = typeof job.model === "string" ? job.model.indexOf("/") : -1;
-  const failure = {
-    type: null,
-    status: null,
-    provider: cut > 0 ? job.model.slice(0, cut) : null,
-    model: cut > 0 ? job.model.slice(cut + 1) : null,
-    seatId: null,
-  };
+  const failure = untypedFailure(job);
   try {
     failure.seatId = deps.seatOf?.(job.childSessionID) ?? null;
     if (job.childSessionID && job.submittedAt != null && typeof deps.listRawTimeline === "function") {
@@ -9036,6 +9044,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       text: result.resultText || "",
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
+      failure: offBox(job) ? remoteFailure(job, result) : undefined,
       fields: { ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
     },
   });
