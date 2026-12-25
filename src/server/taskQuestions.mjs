@@ -1055,7 +1055,7 @@ export function createTaskQuestions({
    * fails puts the question back to open with the reason; one a restart cut short is settled by the sweep from the session. The same answer pressed
    * again while it is being sent (or after it was sent) is `unchanged`, never an error.
    * @returns {Promise<{ok: true, sending?: true, question: object, done?: Promise<object>} | {ok: false, error: string, question?: object}>}
-   *   `done` (only with `sending`) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
+   *   `done` (with `sending`, and on the same answer pressed again while it is still being sent) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
    */
   async function answer(id, answers, { via, confirmed } = {}) {
     // a spoken answer the person hasn't confirmed may only go where the settings don't ask first (read before the claim, so a refusal writes nothing)
@@ -1089,7 +1089,7 @@ export function createTaskQuestions({
     }
     if (claim.unchanged) {
       const done = inflight.get(claim.sendingAs)?.run; // the same answer is still being sent: its outcome is this one's too
-      return { ok: true, question: claim.unchanged, ...(done ? { sending: true, done } : {}) };
+      return { ok: true, question: claim.unchanged, ...(done ? { done } : {}) };
     }
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
