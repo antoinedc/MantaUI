@@ -29,12 +29,12 @@ function useCardCall(decision: Decision, onDone: (d: Decision, settled: Settled)
   const [error, setError] = useState("");
   const pressed = useRef(false);
 
-  const run = async (kind: "answer" | "dismiss", call: () => Promise<Settled>) => {
+  const run = async (kind: "answer" | "dismiss", call: () => Promise<Settled | null>) => {
     if (pressed.current) return;
     pressed.current = true;
     setBusy(kind);
     setError("");
-    let settled: Settled;
+    let settled: Settled | null;
     try {
       settled = await call();
     } catch (e) {
@@ -45,7 +45,9 @@ function useCardCall(decision: Decision, onDone: (d: Decision, settled: Settled)
       return;
     }
     pressed.current = false;
-    onDone(decision, settled);
+    // nothing settled (the press opened the place where it is done): the card stays as it was
+    if (settled) onDone(decision, settled);
+    else setBusy(null);
   };
   return { busy, failed, error, setError, run };
 }
@@ -87,7 +89,7 @@ export function DecisionCard({ decision, projectName, onAnswer, onDismiss, onDon
   onContext?: (d: Decision) => void;
   /** Shown before the meta line where the list mixes projects (Home); left out inside a project. */
   projectName?: string | null;
-  onAnswer: (d: Decision, a: Answer) => Promise<Settled>;
+  onAnswer: (d: Decision, a: Answer) => Promise<Settled | null>;
   onDismiss: (d: Decision) => Promise<Settled>;
   onDone: (d: Decision, settled: Settled) => void;
 }) {
@@ -215,7 +217,7 @@ export function FormCard({ decision, question, projectName, onAnswer, onDismiss,
   decision: Decision;
   question: TaskQuestion;
   projectName?: string | null;
-  onAnswer: (d: Decision, a: Answer) => Promise<Settled>;
+  onAnswer: (d: Decision, a: Answer) => Promise<Settled | null>;
   onDismiss: (d: Decision) => Promise<Settled>;
   onDone: (d: Decision, settled: Settled) => void;
 }) {

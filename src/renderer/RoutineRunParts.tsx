@@ -44,6 +44,7 @@ import { nowMs } from "./clock";
 import { nextCronRun } from "./chatUtils";
 import type { Routine, RoutineReport, RoutineRun } from "../shared/routines";
 import { sentLine } from "./routineSentLine";
+import { useRecoveryOn } from "./work/workModes";
 
 
 /** The SessionHeader slots of a routine run: crumb, tag and Close (back to the routine's page). */
@@ -222,6 +223,10 @@ function RoutineBadgeIcon({ icon }: { icon: string }) {
 /** Only a run that didn't finish is labelled; a report needs no kind label. */
 function KindLabel({ run }: { run: RoutineRun }) {
   const status = run.status;
+  const recovery = useRecoveryOn();
+  const quiet = "text-micro font-semibold uppercase tracking-wider text-text-faint";
+  if (run.recovery) return <div className={quiet}>{run.recovery.state === "asking" ? "Waiting for your answer" : "Recovering"}</div>;
+  if (recovery && (status === "failed" || status === "timed_out")) return <div className={quiet}>Didn’t finish</div>;
   if (isResolvedUpdate(run)) return <div className="text-micro font-semibold uppercase tracking-wider text-text-faint">Resolved</div>;
   if (status === "failed") return <div className="text-micro font-semibold uppercase tracking-wider text-danger">Failed</div>;
   if (status === "timed_out") return <div className="text-micro font-semibold uppercase tracking-wider text-danger">Timed out</div>;

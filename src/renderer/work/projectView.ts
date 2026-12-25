@@ -1,7 +1,7 @@
 // The project page as words and rows (UI build plan rows 4–5, P2; round 6 §1–§2, round 9 §4, mockup `#project`). Pure: no DOM, no reads. The sentence and the Earlier lines are
 // `src/shared/workWords.mjs`'s (the iOS app ports it); this file decides which rows the Activity draws and how each reads.
 
-import { defaultClockFormat, defaultTimeFormat, earlierLines, failureReason, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
+import { defaultClockFormat, defaultTimeFormat, earlierLines, failureReason, modelLabel, recoveryText, slotsText, statusSentence } from "../../shared/workWords.mjs";
 import type { NeedsYou } from "../../shared/types";
 import type { ActivityRow, FailureAction, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
@@ -42,9 +42,10 @@ const RULE_WORDS: Record<WorkStatusState, [string, string]> = {
 export type RuleRow = { state: WorkStatusState; name: string; when: string; figure: string; note: string | null; matched: boolean };
 
 /** The pill's explanation table, one row per state of the box's `rule`, the matched row marked; the figures are this project's own counts. */
-export function ruleRows(status: StatusBlock): RuleRow[] {
-  return status.rule.map(({ state, matched, counts: c }) => {
-    const [name, when] = RULE_WORDS[state];
+export function ruleRows(status: StatusBlock, recovery = false): RuleRow[] {
+  return status.rule.filter((r) => !(recovery && r.state === "failed")).map(({ state, matched, counts: c }) => {
+    const [name, words] = RULE_WORDS[state];
+    const when = recovery && state === "on-track" ? "Work is running, recovering or queued." : words;
     let figure = "—";
     let note: string | null = null;
     if (state === "needs-you") figure = String(c.needs ?? 0);
@@ -105,6 +106,8 @@ export type RowView = {
   item: string | null;
   title: string;
   sub: string | null;
+  /** A failed task the box is recovering: `sub` is the words after "Recovering · ". */
+  recovering?: boolean;
   /** The right column, first line: a time, or how long it has been running. */
   time: string;
   /** Its second line: "dev · Sonnet 5.5". */
@@ -117,8 +120,8 @@ const lowerFirst = (s: string) => (s ? `${s[0].toLowerCase()}${s.slice(1)}` : s)
 
 /** A running item is one row however many runs it has (the box groups them; `runs` only says how many). */
 export function nowRowView(r: NowRow, now: number, catalogue: Map<string, string>): RowView {
-  const sub = [r.line ?? "Running", r.step ? `next: ${lowerFirst(r.step)}` : null].filter(Boolean).join(" · ");
-  return { key: `now:${r.itemId}`, phase: "now", logo: "run", number: r.number, item: r.itemId, title: r.title, sub, time: elapsedText(now - r.startedAt), who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto) };
+  const sub = r.recovery ? recoveryText(r.recovery, (ms) => timeText(ms, now)) : [r.line ?? "Running", r.step ? `next: ${lowerFirst(r.step)}` : null].filter(Boolean).join(" · ");
+  return { key: `now:${r.itemId}`, phase: "now", logo: "run", number: r.number, item: r.itemId, title: r.title, sub, time: elapsedText(now - r.startedAt), who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto), ...(r.recovery ? { recovering: true } : {}) };
 }
 
 const tasks = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`;
@@ -176,7 +179,7 @@ const RUN_END: Record<NonNullable<ActivityRow["status"]>, { logo: LogoState; sub
 };
 
 /** One of the box's activity rows (`work:activity`) as an Earlier row. */
-export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<string, string>): RowView {
+export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<string, string>, recovery = false): RowView {
   let logo: LogoState = "ok";
   let sub: string | null = r.text ?? null;
   switch (r.kind) {
@@ -185,7 +188,7 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
       break;
     case "run-ended": {
       const end = RUN_END[r.status ?? "done"];
-      logo = end.logo;
+      logo = recovery && r.status === "failed" ? "queued" : end.logo; // recovery on: the history keeps the fact, in grey
       // a failed run says why in one plain sentence (the box's `text` is its raw end reason); the agent's own line when the reason isn't one the words know
       sub = r.status === "failed" ? failureReason(r.text, { durationMs: r.durationMs ?? null }) ?? end.sub : r.text ?? end.sub;
       break;

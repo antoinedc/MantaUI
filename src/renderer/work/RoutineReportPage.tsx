@@ -32,7 +32,8 @@ import { StatusLogo } from "./StatusLogo";
 import { openNeedAction } from "./openNeed";
 import { ITEM_WORD, itemCounts, memoryLine, noReportLine, replacesRefs, reportState, runLine, runWhen, sortedItems, type ReportState } from "./routineReportView";
 import { hasProject, projectSlugOf } from "./routineProject";
-import { cadenceWords, lastRunKind, logoOf, runLabel, tellsYou } from "./schedulesView";
+import { cadenceWords, lastRunKind, logoOf, runLabel, runState, tellsYou } from "./schedulesView";
+import { useRecoveryOn } from "./workModes";
 
 type Loaded = RoutineRunGet;
 
@@ -76,6 +77,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   const alive = useAlive();
   const pushAppToast = useStore((s) => s.pushAppToast);
   const { models } = useModelCatalog();
+  const recovery = useRecoveryOn();
   const catalogue = useMemo(() => catalogueOf(models), [models]);
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -151,7 +153,8 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
 
   const { run, routine, prevRunId, nextRunId, pages = [], pagesError } = data;
   const state = reportState(run);
-  const kind = lastRunKind(run);
+  const { kind, label: recoveryLabel } = runState(run, recovery);
+  const label = recoveryLabel ?? runLabel(run);
   const now = nowMs();
   const inChat = routine.destination.type === "session";
   const canSeeSession = run.sessionID != null && hasProject(run, routine) && state !== "waiting" && typeof window.api.agentsTasks === "function" && typeof window.api.agentsOpenProjectChat === "function";
@@ -270,9 +273,9 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
     if (s === "failed") {
       return (
         <>
-          {heading("The run didn’t finish")}
+          {heading(run.recovery ? label : "The run didn’t finish")}
           {metaEl}
-          <p className="wm-rsum wm-bad">{noReportLine(run)}</p>
+          <p className={recovery ? "wm-rsum" : "wm-rsum wm-bad"}>{noReportLine(run)}</p>
           {folded}
           {transcriptButton && <p className="wm-rstate">{transcriptButton}</p>}
         </>
@@ -413,7 +416,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
               <span className="wm-rwhen">
                 Run #{run.seq} · {runWhen(run, now)}
               </span>
-              <Pill tone={PILL_TONE[kind]} label={runLabel(run)} />
+              <Pill tone={PILL_TONE[kind]} label={label} />
             </div>
             {reportBody(state)}
           </article>
