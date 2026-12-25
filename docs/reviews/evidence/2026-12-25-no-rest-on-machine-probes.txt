@@ -1,0 +1,34 @@
+// appended to src/server/work/recovery/engine.test.mjs
+
+// ==== OWNER PROBES (no "Send the rest" off the box) ====
+const PLACES = {
+  "no place": {},
+  "place undefined": { place: undefined },
+  "own worker": { place: { on: "machine", local: true, key: "job_1:1" } },
+  "machine": offBoxJob,
+  "machine, continued round": { place: { on: "machine", key: "job_1:2", conv: "job-x", boxSession: "ses_old", boxWorktree: "/w" } },
+};
+for (const routine of [null, "rtn_1"]) for (const [name, job] of Object.entries(PLACES)) test(`OWNER ${routine ?? "task"} ${name}`, () => world({}, async (r) => {
+  const { wait } = await cutRoutine(r, { routine, job });
+  console.log("PROBE", routine ?? "task", "|", name, "|", wait.question, "|", JSON.stringify(wait.options));
+  if (wait.optionValues.includes("send-rest")) { await sendRest(r, wait); await r.pass(MIN); }
+  else await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "Send the 4" });
+  console.log("PROBE    → resume", r.calls("resume").length, "runRoutine", r.calls("runRoutine").length, "handOff", r.calls("handOffAgain").length, "lead", r.calls("tellLead").length);
+  if (name === "machine" && !routine) console.log("PROBE TEXT", r.calls("tellLead")[0][1].text);
+}));
+for (const routine of [null, "rtn_1"]) test(`OWNER job missing ${routine}`, () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", routine });
+  await r.ledger.sweep();
+  r.jobs.length = 0;
+  for (let i = 0; i < 4; i++) await r.pass(MIN);
+  for (const w of await r.engine.waits()) console.log("PROBE missing", routine, "|", w.question, "|", JSON.stringify(w.options));
+  console.log("PROBE missing → resume", r.calls("resume").length, "runRoutine", r.calls("runRoutine").length, "handOff", r.calls("handOffAgain").length);
+}));
+
+// ==== what a new conversation is told of the earlier one ====
+import { earlierConversation } from "<repo>/src/coordinator/runs/recovery.mjs";
+const tool=(input,output,status="completed")=>({type:"tool",tool:"bash",callID:"c"+Math.random(),state:{status,input,output,metadata:{}}});
+const mk=(parts)=>[{info:{id:"u",role:"user"},parts:[{type:"text",text:"Send the digest to the ten people on list.csv"}]},{info:{id:"a",role:"assistant"},parts}];
+console.log("A one script\n",earlierConversation(mk([tool({command:"python send.py list.csv"},"sent ana@x.io\nsent bo@x.io\nsent cy@x.io\nsent di@x.io\nsent ed@x.io\nsent fay@x.io\n6 sent")])));
+console.log("B one call each\n",earlierConversation(mk(["ana","bo","cy"].map(n=>tool({command:`mail ${n}@x.io < digest.txt`},"ok")))));

@@ -22,7 +22,8 @@ if (test.slowBoot) {
 }
 _setWorkerTestOverrides({
   publicUrl: test.publicUrl,
-  plugin: fileURLToPath(new URL("../coordinator/runs/plugin.fixture.mjs", import.meta.url)),
+  // (`ownServer`: a real server of the user's own, so the real plugin; not the fake Freestyle's)
+  ...(test.ownServer ? {} : { plugin: fileURLToPath(new URL("../coordinator/runs/plugin.fixture.mjs", import.meta.url)) }),
   allowLocalRemotes: true,
   config: { dir: test.dir },
   machines: { releaseRoot: test.releaseRoot, prefix: "dev-mantaui-e2e-" },

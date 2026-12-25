@@ -8,6 +8,9 @@
 | 2026-12-25 | #712 the outside check opens no files, round 5 | repeats after a fresh start | signed off | 340d2ded; 2026-12-25-owner-review-outside-check-no-files.md | lead merges, closes #712; brief 7's last commit may then turn recovery on |
 | 2026-12-25 | #565 desktop screens, brief 7 | recovery screens | signed off to merge switched off; the switch waits for the question's context | c190df54; 2026-12-25-owner-review-recovery-desktop.md | lead merges (main's `delegate.mjs`); @dev: box sends the context of a failure question, then owner review, then the switch-on commit |
 | 2026-12-25 | #565 the failure question opens to show why | recovery screens | signed off to merge switched off; the switch waits for "Send the rest" on a routine | dd209a29; 2026-12-25-owner-review-failure-question-context.md | lead merges; @dev: the review's brief, then owner review, then the switch-on commit |
+| 2026-12-25 | #565 wording of the recovery screens | recovery screens | signed off to merge switched off; nothing here blocks the switch | 4aaee61a; 2026-12-25-owner-review-recovery-wording.md | lead merges that commit alone; the switch waits for "Send the rest" (job_597768d8), then the switch-on commit of this review |
+| 2026-12-25 | #565 "Send the rest" for a cut-off routine run | recovery screens | signed off to merge switched off (review 06ef3ad3, on its own branch) | 04e6ef9b, here as d9262a4f | lead merges with the next row; one real continue before the switch |
+| 2026-12-25 | #565 no "Send the rest" for a run on another machine | what was sent is forgotten | signed off to merge switched off; the switch waits for one sentence in the message to the lead | a29cfedc; 2026-12-25-owner-review-no-rest-on-machine.md | lead merges both; @dev: that review's brief; then the real continue, the screen look and the switch-on commit |
 
 ## Cause groups
 
@@ -17,3 +20,4 @@
 Review rule: measure the check exactly as it runs live (same access, same number of asks).
 Review rule: "same session" is not "same conversation". Check where the continued run really goes.
 Review rule: run each approved case as the kind of work it is drawn with (a routine, not only a task).
+Review rule: when an option is removed because it isn't safe, check what the way left to the user does.

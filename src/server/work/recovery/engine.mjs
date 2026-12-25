@@ -45,8 +45,10 @@ export const SQL = Object.freeze({
   openOfItem: `SELECT * FROM recovery WHERE ${ACTIVE} AND item_id=?`,
   openOfJob: `SELECT * FROM recovery WHERE ${ACTIVE} AND (latest_job_id=? OR root_job_id=?)`,
   rowsOfItem: "SELECT * FROM recovery WHERE item_id=? ORDER BY first_failed_at DESC, rowid DESC",
-  // the runs of a task that could have sent something a fresh start wouldn't know of: a later success ends the memory
-  taskRuns: `SELECT r.* FROM item_run r WHERE r.item_id=? AND r.status IN ('failed','stopped','lost') AND r.routine_id IS NULL
+  // the runs of a task that could have sent something a fresh start wouldn't know of: a later success ends the memory. A routine's run counts
+  // only once its own task was continued ("Send the rest"): its next run is not held back by it
+  taskRuns: `SELECT r.* FROM item_run r WHERE r.item_id=? AND r.status IN ('failed','stopped','lost')
+    AND (r.routine_id IS NULL OR EXISTS (SELECT 1 FROM item_run c WHERE c.item_id=r.item_id AND c.continues=r.job_id AND c.routine_id IS NULL))
     AND NOT EXISTS (SELECT 1 FROM item_run d WHERE d.item_id=r.item_id AND d.status='done' AND d.created_at>=COALESCE(r.ended_at, r.created_at)) ORDER BY r.created_at, r.rowid`,
   reopen: "UPDATE recovery SET state='recovering', settled_as=NULL, claimed_by=NULL, step=NULL, step_at=NULL WHERE id=? AND settled_as IN ('queued','superseded','history')",
   claim: "UPDATE recovery SET claimed_by=? WHERE id=? AND state IN ('recovering','retrying') AND (claimed_by IS NULL OR claimed_by=?)",
@@ -80,6 +82,9 @@ const sentIn = (f) => f.effect === "all" || f.effect === "some";
 const quotesOf = (findings) => [...new Set(findings.filter(sentIn).flatMap((f) => f.evidence ?? []))];
 const wholeRead = (run) => run.findings.some((f) => f.how !== "resume"); // of the finished steps too, not only the cut-off ones
 const namesOf = (runs) => runs.map((r) => r.job_id).join(", ");
+
+// the quotes can say how many went out without saying to whom, and a continued task can be a new conversation that doesn't know either
+const CAREFULLY = "Carry out their answer, but never repeat what did go out. First find in the run's record exactly what was done and for whom. If you can't tell, repeat nothing and ask the user, unless their answer accepts repeats. Say the same to whoever does the work.";
 
 /** What a message about a failed task says had gone out, and how its work goes on. `runs`: its runs, each with what was found of it. */
 function beforeStartingAgain(row, runs) {
@@ -283,7 +288,11 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     }
     if (cause === "may-have-sent" || cause === "check-failed") {
       const seen = parse(row.outside_effect, {});
-      out.sent = { done: seen.done ?? null, total: seen.total ?? null, kind: seen.kind ?? null, canResume: !!(await canResume(row, job)) };
+      out.sent = { done: seen.done ?? null, total: seen.total ?? null, kind: seen.kind ?? null };
+      // a routine's session is looked at only when "the rest" could be offered: nothing else of its question depends on it.
+      // From another computer it can't be: the continue may be a new conversation, which doesn't know who already got it
+      const rest = !offBox(job) && (!row.routine_id || (Number.isInteger(seen.done) && seen.total > seen.done && !out.tried.includes("send-rest")));
+      out.sent.canResume = rest && !!(await canResume(row, job, { ownSession: true }));
     }
     return out;
   }
@@ -454,8 +463,12 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     await ask(row, jobs, { tried, actionRefused: true });
   }
 
-  const startedSince = async (row, at, jobs) => {
-    if (row.routine_id) return actions.routineRanSince(row.routine_id, at);
+  /** `ownTask`: the answer continues the failed run's task, so for a routine too that task counts, not only a new run of it. */
+  const startedSince = async (row, at, jobs, ownTask) => {
+    if (row.routine_id) {
+      if (await actions.routineRanSince(row.routine_id, at)) return true;
+      if (!ownTask) return false;
+    }
     if (row.item_id && get(SQL.since, row.item_id, at)) return true;
     return jobs.some((j) => rootJobOf(j) === row.root_job_id && j.createdAt >= at);
   };
@@ -465,8 +478,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
    * Can the failed run's own session go on? Else its work starts in a fresh one, which knows nothing of what was done. null: it still couldn't
    * be read after ten minutes (before that the read throws, and the next pass tries again).
    */
-  async function canResume(row, job) {
-    if (row.routine_id || !job?.childSessionID || job.submittedAt === null) return false;
+  async function canResume(row, job, { ownSession = false } = {}) {
+    // `ownSession`: a routine's work goes on as a new run, except "Send the rest", which goes on in the session of the run that was cut off
+    if ((row.routine_id && !ownSession) || !job?.childSessionID || job.submittedAt === null) return false;
     try {
       const there = await facts.sessionExists(job.childSessionID);
       unreadable.delete(row.id);
@@ -487,12 +501,13 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   /**
    * Starts the failed work again, the way its kind is started: "started", or for a fresh session "checking" | "ask". Throws the refusal.
    * `note`: what a resumed session is told had gone out. `told`: the person answered after hearing that something may have.
+   * `ownTask`: only the failed run's task may go on, also for a routine, which is then never run.
    */
-  async function startAgain(row, jobs, { prompt, model, note = null, told = false } = {}) {
-    if (row.routine_id) { await actions.runRoutine(row.routine_id); return "started"; }
+  async function startAgain(row, jobs, { prompt, model, note = null, told = false, ownTask = false } = {}) {
+    if (row.routine_id && !ownTask) { await actions.runRoutine(row.routine_id); return "started"; }
     const job = jobOf(row, jobs);
     const tracked = row.item_id && get(SQL.launchedBy, row.latest_job_id);
-    if (await canResume(row, job)) {
+    if (await canResume(row, job, { ownSession: ownTask })) {
       // going on from a machine can be a new session that remembers little: behind the guard like a fresh start
       if (offBox(job) && !told) { const may = await freshStart(row); if (may !== "yes") return may; }
       await actions.resume(job, { prompt: note ? `${prompt ?? resumePrompt(job)}\n\n${note}` : prompt, model });
@@ -526,7 +541,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const key = said.key ?? "words";
     try {
       if (said.words) {
-        await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_${q.id}_${row.id}`, text: `A task failed (${row.cause}) and Manta asked the user: “${storedOptions(q).text}” They answered: “${said.words}”. ${beforeStartingAgain(row, foundOf(row))} Carry out their answer.` });
+        const runs = foundOf(row);
+        const wentOut = runs.some((r) => r.findings.some((f) => f.effect !== "none"));
+        await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_${q.id}_${row.id}`, text: `A task failed (${row.cause}) and Manta asked the user: “${storedOptions(q).text}” They answered: “${said.words}”. ${beforeStartingAgain(row, runs)} ${wentOut ? CAREFULLY : "Carry out their answer."}` });
         return void settle(row, "answered");
       }
       if (key === "leave") return void settle(row, "answered");
@@ -538,7 +555,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
         await actions.pauseRoutine(row.routine_id);
         return void settle(row, "answered");
       }
-      if (await startedSince(row, said.at, jobs)) return void run(SQL.set, "retrying", null, now(), row.id);
+      if (await startedSince(row, said.at, jobs, key === "send-rest")) return void run(SQL.set, "retrying", null, now(), row.id);
       const told = ["may-have-sent", "check-failed"].includes(storedOptions(q).cause);
       const note = noteOf(row);
       let started;
@@ -557,7 +574,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
         started = await startAgain(row, jobs, { prompt: "The user chose another model for this task. Carry on where you stopped.", model: { providerID: said.value.providerID, modelID: said.value.modelID }, note });
       } else if (key === "send-rest") {
         const seen = parse(row.outside_effect, {});
-        started = await startAgain(row, jobs, { prompt: `Your run was cut off. This part had already gone out, don't repeat it: ${(seen.evidence ?? []).join(" | ")}. The user approved sending the rest, although some of it may have gone out too. Do only the rest.`, note });
+        started = await startAgain(row, jobs, { prompt: `Your run was cut off. This part had already gone out, don't repeat it: ${(seen.evidence ?? []).join(" | ")}. The user approved sending the rest, although some of it may have gone out too. Do only the rest.`, note, ownTask: true });
       } else started = await startAgain(row, jobs, { note, told });
       if (started === "checking") return; // the next pass goes on
       if (started === "ask") {

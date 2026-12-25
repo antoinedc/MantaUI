@@ -20,6 +20,7 @@ import {
   type BackgroundResultPart,
 } from "../backgroundRun";
 import { StatusLogo } from "./StatusLogo";
+import { RUN_RECOVERY, useRunRecovery } from "./recoveryState";
 import { TaskProjectContext } from "./chatRefs";
 import { openJobPanel } from "./jobPanelStore";
 import { jobAuto } from "./jobPanelView";
@@ -55,12 +56,12 @@ type LineModel = {
   canOpen: boolean;
 };
 
-function Pill({ tone, sentence, at, onOpen }: { tone: Parameters<typeof StatusLogo>[0]["state"]; sentence: string; at: number | null; onOpen: () => void }) {
+function Pill({ tone, label, sentence, at, onOpen }: { tone: Parameters<typeof StatusLogo>[0]["state"]; label?: string; sentence: string; at: number | null; onOpen: () => void }) {
   const time = formatClockTime(at);
   return (
     <div className="wm-stline">
       <button type="button" className="wm-st" aria-haspopup="dialog" onClick={onOpen} title={sentence}>
-        <StatusLogo state={tone} />
+        <StatusLogo state={tone} label={label} />
         <span className="wm-st-text">{sentence}</span>
         {time && <span className="wm-st-tm">{time}</span>}
       </button>
@@ -71,14 +72,15 @@ function Pill({ tone, sentence, at, onOpen }: { tone: Parameters<typeof StatusLo
 function TaskLine({ m }: { m: LineModel }) {
   const project = useContext(TaskProjectContext);
   const facts = useTaskFacts({ kind: m.query.kind, jobId: m.jobId, at: m.at, agent: m.agent, title: m.title });
-  const words = lineWords(m.state);
+  const recovery = useRunRecovery(m.jobId);
+  const words = lineWords(m.state, recovery);
   const model = m.model ?? facts?.model ?? null;
   const agentName = m.agentName ?? facts?.agentName ?? m.agent;
   // the run's own model (not the task's newest run's): only what this chip carries
   const run: RunDetail = { jobId: m.jobId, canOpen: m.canOpen, agentName, report: m.report ?? null, notes: m.notes ?? [], error: m.error ?? null, model: m.model, auto: m.model != null && m.auto };
   // the task's own panel when the box says which task this run is; else the job's
   const open = () => (facts ? openWorkItem({ item: facts.itemId, number: facts.number, title: facts.title, project: project ?? undefined, run }) : openJobPanel({ title: m.title, state: m.state, at: m.at, model, run }));
-  return <Pill tone={words.tone} sentence={lineSentence(m.title, words)} at={m.at} onOpen={open} />;
+  return <Pill tone={words.tone} label={recovery && RUN_RECOVERY[recovery].label} sentence={lineSentence(m.title, words)} at={m.at} onOpen={open} />;
 }
 
 // ---- a task from the job store: starting, running, or one that did not start ----

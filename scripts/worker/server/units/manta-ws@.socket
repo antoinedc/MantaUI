@@ -4,6 +4,10 @@ Description=manta: the local port of task workspace %i
 
 [Socket]
 NoDelay=true
+# A connection made while the service may not start (no proven walls, no login) is dropped, and the port stays held. Without
+# both lines systemd asks again for the same connection until it gives the socket up, which frees the port for another task.
+FlushPending=yes
+TriggerLimitIntervalSec=0
 
 [Install]
 WantedBy=sockets.target

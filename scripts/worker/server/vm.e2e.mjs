@@ -169,6 +169,7 @@ const usersService = (unit, js) => execFileSync("systemd-run", ["--quiet", `--un
 async function processorShares(enrolFile) {
   for (const name of ["p", "q"]) {
     must(`make ${name} --image proj --limit-ms 3600000 --keep-ms 3600000`);
+    must(`login ${name}`, `${TOKEN}\n`);
     must(`start ${name}`, enrolFile());
     await until(`${name}'s engine`, () => engineUp(name), 120_000);
   }
@@ -277,6 +278,7 @@ async function fullDisk(enrolFile) {
     const removed = ws("remove f");
     check("full disk: remove removes a workspace all the same", removed.ok && gone("f"), JSON.stringify(removed));
     rmSync(`${STATE}/filler`, { force: true });
+    must("login g", TOKEN);
     must("start g", enrolFile());
     await until("g's engine", () => engineUp("g"), 120_000);
     fill();
@@ -614,13 +616,14 @@ async function main() {
 
   // left for the `reboot` phase: one running, one resting
   must("make keep --image proj --limit-ms 3600000 --keep-ms 3600000");
+  must("login keep", TOKEN);
   must("start keep", enrolFile());
   await until("keep's engine", () => enginePid("keep"), 120_000);
   must("make nap --image proj --limit-ms 3600000 --keep-ms 3600000");
+  must("login nap", TOKEN);
   must("start nap", enrolFile());
   await until("nap's engine", () => enginePid("nap"), 120_000);
   must("rest nap --for-ms 3600000");
-  must("login keep", TOKEN);
 }
 
 async function fetchEngine(home, path) {
