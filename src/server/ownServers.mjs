@@ -1,0 +1,338 @@
+// The box's side of the servers the user adds (#486): a server calls the box, never the other way round, so it needs no open port.
+//
+//   GET  /worker/v1/server/join.sh   the script the Add command runs
+//   POST /worker/v1/server/join      a code that works once, for 15 minutes → the server's own credential and what to install
+//   POST /worker/v1/server/poll      held up to 25 s: the server's release and readings in, commands `{ id, argv, stdin? }` out
+//   POST /worker/v1/server/result    a command's answer
+//   GET  /worker/v1/server/release   this box's release, as a tar
+//
+// A command is sent again until its result arrives (the verbs are safe to repeat) and is kept in memory only: it may carry a login.
+// Only hashes of codes and credentials are stored. With no server added, nothing here makes a file or a timer. A server whose
+// release isn't the box's is told to update.
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, readFileSync } from "node:fs";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { addressOf } from "../coordinator/workers/gateway.mjs";
+import { perMinute } from "../coordinator/workers/limits.mjs";
+import { packRelease, releaseId } from "../coordinator/machines/images.mjs";
+import { statePath } from "../shared/paths.mjs";
+import { writeJsonAtomic } from "./jsonStore.mjs";
+import { respondSafe500 } from "./safeApiError.mjs";
+
+export const PREFIX = "/worker/v1/server/";
+export const CODE_TTL_MS = 15 * 60_000;
+const HOLD_MS = 25_000;
+/** A server heard from within this is reachable. */
+const HEARD_MS = 40_000;
+const COMMAND_MS = 15 * 60_000;
+/** A failed update is tried again, not at once: it downloads and installs. */
+const UPDATE_AGAIN_MS = 10 * 60_000;
+export const CLEANUP_COMMAND = "sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall";
+
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const secret = () => randomBytes(32).toString("base64url");
+
+/** HTTPS, or plain HTTP inside a tailnet (which encrypts): the link carries the model login's access token. */
+export function serverAddressOk(address) {
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") return false;
+  if (url.protocol === "https:") return true;
+  const host = url.hostname;
+  const [a, b, ...rest] = host.split(".");
+  const tailscaleIp = /^\d+\.\d+\.\d+\.\d+$/.test(host) && rest.length === 2 && a === "100" && Number(b) >= 64 && Number(b) <= 127;
+  return url.protocol === "http:" && (host.endsWith(".ts.net") || tailscaleIp);
+}
+
+/** Node's published checksum of the Linux x64 archive of `version`. */
+async function publishedNodeSum(version, fetchImpl = fetch) {
+  const res = await fetchImpl(`https://nodejs.org/dist/v${version}/SHASUMS256.txt`, { signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw new Error(`nodejs.org answered ${res.status} for the checksums of ${version}`);
+  const line = (await res.text()).split("\n").find((l) => l.endsWith(` node-v${version}-linux-x64.tar.xz`));
+  if (!line) throw new Error(`no checksum of node ${version} for linux x64`);
+  return line.split(" ")[0];
+}
+
+export function createOwnServers({
+  releaseRoot,
+  boxId,
+  file = statePath("own-servers.json"),
+  cacheDir = statePath("own-servers-release"),
+  nodeVersion = process.versions.node,
+  nodeSum = publishedNodeSum,
+  release = () => releaseId(releaseRoot),
+  pack = packRelease,
+  holdMs = HOLD_MS,
+  now = Date.now,
+  log = (line) => console.warn(`[own-servers] ${line}`),
+}) {
+  let data = null;
+  const live = new Map(); // serverId → { heardAt, release, readings, wake, updateFailedAt, updating }
+  const commands = new Map(); // id → { id, serverId, argv, stdin, resolve }
+  const failures = perMinute({ max: 5, now });
+  let packing = null;
+
+  function load() {
+    if (data) return data;
+    try {
+      data = JSON.parse(readFileSync(file, "utf8"));
+    } catch (e) {
+      if (e.code !== "ENOENT") throw new Error(`the list of own servers can't be read (${e.code ?? "not JSON"})`);
+      data = { codes: [], servers: [], removed: [] };
+    }
+    return data;
+  }
+  const save = () => writeJsonAtomic(file, JSON.stringify(data), { mode: 0o600 });
+  const of = (id) => {
+    if (!live.has(id)) live.set(id, {});
+    return live.get(id);
+  };
+
+  /** → `{ command, expiresAt }`. `address`: where the server reaches this box. */
+  async function mintCommand(address) {
+    if (!serverAddressOk(address)) throw new Error("a server can reach this box over https, or over plain http only inside a tailnet");
+    const base = address.replace(/\/+$/, "");
+    const code = secret();
+    const expiresAt = now() + CODE_TTL_MS;
+    const d = load();
+    d.codes = [...d.codes.filter((c) => c.expiresAt > now()), { hash: hash(code), expiresAt }];
+    await save();
+    return { command: `curl -fsSL '${base}${PREFIX}join.sh' | sudo bash -s -- '${base}' '${code}'`, expiresAt };
+  }
+
+  /** The release's tar and its checksum, packed once per release; earlier ones are deleted. */
+  async function packed() {
+    const id = await release();
+    if (packing?.id !== id) {
+      const work = async () => {
+        await mkdir(cacheDir, { recursive: true });
+        const target = join(cacheDir, `${id}.tgz`);
+        await pack(releaseRoot, `${target}.tmp`);
+        await rename(`${target}.tmp`, target);
+        for (const name of await readdir(cacheDir)) if (name !== `${id}.tgz`) await rm(join(cacheDir, name), { force: true });
+        const digest = createHash("sha256");
+        for await (const chunk of createReadStream(target)) digest.update(chunk);
+        return { id, sha256: digest.digest("hex"), file: target };
+      };
+      const promise = work();
+      packing = { id, promise };
+      promise.catch(() => packing?.promise === promise && (packing = null));
+    }
+    return packing.promise;
+  }
+  let nodeAsked = null;
+  async function install() {
+    nodeAsked ??= nodeSum(nodeVersion).catch((e) => {
+      nodeAsked = null;
+      throw e;
+    });
+    const [{ id, sha256 }, sum] = await Promise.all([packed(), nodeAsked]);
+    return { release: { id, sha256 }, node: { version: nodeVersion, sha256: sum } };
+  }
+
+  /** `argv` for `manta-workspace` on that server → its answer (`{ ok, … }`). Rejects when none comes. */
+  function send(serverId, argv, stdin, { timeoutMs = COMMAND_MS } = {}) {
+    if (!load().servers.some((s) => s.id === serverId)) return Promise.reject(new Error("there is no such server"));
+    const id = secret();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        commands.delete(id);
+        reject(new Error(`the server did not answer ${argv[0]} in time`));
+      }, timeoutMs);
+      timer.unref();
+      commands.set(id, { id, serverId, argv, ...(stdin === undefined ? {} : { stdin }), done: (body) => (clearTimeout(timer), commands.delete(id), resolve(body)), cancel: () => (clearTimeout(timer), commands.delete(id), reject(new Error("the server was removed"))) });
+      of(serverId).wake?.();
+    });
+  }
+
+  async function revoke(server) {
+    const d = load();
+    d.servers = d.servers.filter((s) => s.id !== server.id);
+    d.removed.push(server.credentialHash); // told "removed", not just "unknown", when it calls again
+    await save();
+    for (const c of [...commands.values()]) if (c.serverId === server.id) c.cancel();
+    of(server.id).wake?.();
+    live.delete(server.id);
+  }
+
+  /**
+   * Reachable: the server cleans itself, then loses its access; a failed cleaning keeps it, to be removed again. Unreachable: its
+   * access ends at once → `cleanupCommand`, which cleans it by hand without this box.
+   */
+  async function remove(serverId) {
+    const server = load().servers.find((s) => s.id === serverId);
+    if (!server) return { ok: false, code: "not_found", message: "There is no such server." };
+    if (now() - (of(serverId).heardAt ?? -Infinity) > HEARD_MS) {
+      await revoke(server);
+      return { ok: true, cleanupCommand: CLEANUP_COMMAND };
+    }
+    let answer;
+    try {
+      answer = await send(serverId, ["uninstall"]);
+    } catch (e) {
+      answer = { ok: false, error: e.message };
+    }
+    if (!answer.ok) {
+      log(`removing ${serverId}: ${answer.error}`);
+      return { ok: false, code: "clean_failed", message: "The server could not be cleaned. Try removing it again." };
+    }
+    await revoke(server);
+    return { ok: true };
+  }
+
+  function update(server, state, wanted) {
+    if (state.updating || now() - (state.updateFailedAt ?? -Infinity) < UPDATE_AGAIN_MS) return;
+    state.updating = true;
+    const failed = (why) => {
+      state.updateFailedAt = now();
+      log(`server ${server.hostname} (${server.id}): the update to ${wanted.release.id} failed: ${why}`);
+    };
+    send(server.id, ["release"], JSON.stringify(wanted))
+      .then((answer) => (answer.ok ? (state.updateFailedAt = undefined) : failed(answer.error)), (e) => failed(e.message))
+      .finally(() => (state.updating = false));
+  }
+
+  const reply = (res, status, body) => {
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(JSON.stringify(body));
+  };
+
+  async function read(req, max) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > max) return null;
+      chunks.push(chunk);
+    }
+    try {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      return body && typeof body === "object" ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function joinServer(req, res) {
+    const from = addressOf(req);
+    if (failures.full(from)) return reply(res, 429, { error: "Too many failed attempts. Wait a minute." });
+    const body = await read(req, 4096);
+    const expired = () => {
+      failures.add(from);
+      reply(res, 403, { error: "This command has expired. Copy a new one from Manta." });
+    };
+    const codeHash = typeof body?.code === "string" ? hash(body.code) : null;
+    const valid = () => load().codes.some((c) => c.hash === codeHash && c.expiresAt > now());
+    if (!valid()) return expired();
+    // what can fail comes first: the code is still good for another try
+    const wanted = await install();
+    const d = load();
+    if (!valid()) return expired();
+    d.codes = d.codes.filter((c) => c.hash !== codeHash);
+    // run again on a server of this box: the same row
+    const known = typeof body.credential === "string" ? d.servers.find((s) => s.credentialHash === hash(body.credential)) : null;
+    const credential = secret();
+    const server = known ?? { id: `srv-${randomBytes(8).toString("hex")}`, addedAt: now() };
+    Object.assign(server, { hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
+    if (!known) d.servers.push(server);
+    await save();
+    reply(res, 200, { serverId: server.id, credential, boxId: boxId(), ...wanted });
+  }
+
+  /** → the server this request's credential belongs to, or null with the refusal answered. */
+  function authenticate(req, res) {
+    const from = addressOf(req);
+    if (failures.full(from)) return void reply(res, 429, { error: "too many failed attempts" });
+    const token = /^Server ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1];
+    const d = load();
+    const server = token ? d.servers.find((s) => s.credentialHash === hash(token)) : null;
+    if (server) return server;
+    if (token && d.removed.includes(hash(token))) return void reply(res, 410, { error: "removed" });
+    failures.add(from);
+    reply(res, 401, { error: "not allowed" });
+    return null;
+  }
+
+  async function poll(req, res, server) {
+    const body = await read(req, 16_384);
+    if (!body || typeof body.release !== "string") return reply(res, 400, { error: "not a poll" });
+    const state = of(server.id);
+    Object.assign(state, { heardAt: now(), release: body.release, readings: body.readings ?? null });
+    const wanted = await install();
+    if (body.release !== wanted.release.id) update(server, state, wanted);
+    const running = new Set(Array.isArray(body.running) ? body.running : []);
+    const due = () => [...commands.values()].filter((c) => c.serverId === server.id && !running.has(c.id)).map(({ id, argv, stdin }) => ({ id, argv, ...(stdin === undefined ? {} : { stdin }) }));
+    if (!due().length) {
+      state.wake?.(); // an older poll of this server is over
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          res.off("close", finish);
+          if (state.wake === finish) state.wake = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, holdMs);
+        state.wake = finish;
+        res.once("close", finish);
+      });
+      if (res.destroyed) return;
+      state.heardAt = now();
+      if (!load().servers.includes(server)) return reply(res, 410, { error: "removed" });
+    }
+    reply(res, 200, { commands: due() });
+  }
+
+  async function result(req, res, server) {
+    const body = await read(req, 1048576);
+    if (!body || typeof body.id !== "string" || typeof body.body !== "object") return reply(res, 400, { error: "not a result" });
+    const command = commands.get(body.id);
+    if (command?.serverId === server.id) command.done(body.body ?? { ok: false, error: "no answer" });
+    reply(res, 200, { ok: true }); // a result nobody waits for any more is taken all the same, or it would come for ever
+  }
+
+  async function route(req, res, name) {
+    if (name === "join.sh" && req.method === "GET") {
+      const script = readFileSync(join(releaseRoot, "scripts/worker/server/join.sh"), "utf8").replaceAll("@BOX_ID@", boxId());
+      res.writeHead(200, { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" });
+      return res.end(script);
+    }
+    if (name === "join" && req.method === "POST") return joinServer(req, res);
+    const server = authenticate(req, res);
+    if (!server) return;
+    if (name === "poll" && req.method === "POST") return poll(req, res, server);
+    if (name === "result" && req.method === "POST") return result(req, res, server);
+    if (name === "release" && req.method === "GET") {
+      const { file: tar } = await packed();
+      res.writeHead(200, { "content-type": "application/gzip", "content-length": (await stat(tar)).size, "cache-control": "no-store" });
+      const stream = createReadStream(tar);
+      stream.on("error", () => res.destroy());
+      return stream.pipe(res);
+    }
+    reply(res, 404, { error: "not found" });
+  }
+
+  return {
+    /** → false: not ours. Every route has its own check (a code, or the server's credential). */
+    handle(req, res, path) {
+      if (!path.startsWith(PREFIX)) return false;
+      route(req, res, path.slice(PREFIX.length)).catch((e) => {
+        if (res.headersSent) return res.destroy();
+        respondSafe500(res, "own-servers", "Manta could not do this. Try again.", e);
+      });
+      return true;
+    },
+    mintCommand,
+    send,
+    remove,
+    /** Ends the held polls (a restart must not wait for them). */
+    wakeAll: () => live.forEach((state) => state.wake?.()),
+    list: () => load().servers.map((s) => ({ id: s.id, hostname: s.hostname, addedAt: s.addedAt, ...pick(live.get(s.id)) })),
+  };
+}
+
+const pick = (state) => ({ heardAt: state?.heardAt ?? null, release: state?.release ?? null, readings: state?.readings ?? null });

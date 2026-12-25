@@ -62,6 +62,7 @@ import { createWorkers } from "./workers.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
+import { createOwnServers } from "./ownServers.mjs";
 import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
@@ -867,6 +868,8 @@ const workers = await createWorkers({
   hasForm: (id) => taskQuestions.hasForm(id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
 });
+// The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
+const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -1134,6 +1137,8 @@ installShutdownFlush({
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
   flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close()]),
 });
+// a server's held poll is answered at once: the drain above must not wait for it
+for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => ownServers.wakeAll());
 // Multi-account phase 3: the `accounts:*` RPC surface (list, mode, active seat,
 // rename, remove, add-a-seat sign-in). The sign-in flows are the EXISTING ones —
 // the claude-login launcher (pointed at the seat's own directory) and opencode's
@@ -5000,6 +5005,9 @@ const handleRequest = async (req, res) => {
     await artifactPageView(req, res, path);
     return;
   }
+
+  // The user's own servers: a one-time code or the server's own credential on every route (ownServers.mjs).
+  if (ownServers.handle(req, res, path)) return;
 
   // A machine's worker: passed through unread; the coordinator's own token check decides (workers.mjs).
   if (workers.pipeHttp(req, res, path)) return;
