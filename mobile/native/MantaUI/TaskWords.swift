@@ -202,13 +202,12 @@ enum TaskWords {
 
     /// Everything upcoming that isn't waiting for a slot: queued, then waits, then scheduled.
     static func next(_ next: [WorkNextRow]?, now: Double, catalogue: [String: String]) -> [WorkRowView] {
-        let rank = ["queued": 0, "wait": 1, "scheduled": 3]
-        let kept = (next ?? []).filter { r in
-            rank[r.kind] != nil && !waitsForSlot(r) && !(r.kind == "wait" && r.waitKind == "slots")
-        }
+        let ranks = ["queued": 0, "wait": 1, "scheduled": 2]
+        let kept = (next ?? []).filter { !waitsForSlot($0) && !($0.kind == "wait" && $0.waitKind == "slots") }
         return kept.enumerated()
-            .sorted { (rank[$0.element.kind]!, $0.offset) < (rank[$1.element.kind]!, $1.offset) }
-            .map { i, r in
+            .compactMap { offset, row in ranks[row.kind].map { (rank: $0, offset: offset, row: row) } }
+            .sorted { ($0.rank, $0.offset) < ($1.rank, $1.offset) }
+            .map { _, i, r in
                 let id = "next:\(i):\(r.itemId ?? r.title ?? "")"
                 let time = r.at.map { HomeWords.timeText($0, now: now) } ?? ""
                 switch r.kind {
@@ -230,6 +229,15 @@ enum TaskWords {
     }
 
     // MARK: Earlier
+
+    /// The Earlier line's text; nil (a box that sends no Earlier) is no line. With nothing since the last look the
+    /// line stays: it is the way to Today and Last 7 days.
+    static func earlierLine(_ earlier: WorkEarlier?, recovery: Bool = false,
+                            time: (Double) -> String = WorkWords.defaultClock) -> String? {
+        guard let earlier else { return nil }
+        if earlier.total == 0 { return "Nothing since \(time(earlier.since))" }
+        return WorkWords.earlierLines(earlier, time: time, recovery: recovery)?.line1
+    }
 
     static func rangeStart(_ range: ActivityRange, since: Double?, now: Double, calendar: Calendar = .current) -> Double {
         let day = 86_400_000.0
@@ -413,6 +421,53 @@ enum TaskWords {
         return FailureAction.allCases.filter {
             $0 == .reconnect ? WorkWords.isLostLogin(failure.endReason) : has($0.rawValue)
         }
+    }
+}
+
+/// The box's `work.changed` hint, as far as one project's screen reads it.
+struct WorkHint: Decodable, Equatable, Sendable {
+    var projects: [String]?
+
+    /// A hint that names no project means any of them may have changed.
+    func concerns(_ slug: String) -> Bool {
+        guard let projects, !projects.isEmpty else { return true }
+        return projects.contains(slug)
+    }
+}
+
+/// One read at a time, with at most one follow-up: however often it is asked while a read runs, one more read
+/// comes after it. Only an answer to what is asked for now is handed over, so an older one never replaces a newer one.
+@MainActor
+final class OneReadAtATime<Key: Equatable & Sendable, Value: Sendable> {
+    typealias Read = @MainActor (Key) async throws -> Value
+    typealias Deliver = @MainActor (Result<Value, Error>) -> Void
+
+    private var wanted: (key: Key, read: Read, deliver: Deliver)?
+    private var askedAgain = false
+    private var running: Task<Void, Never>?
+
+    /// The returned task ends when nothing is left to read.
+    @discardableResult
+    func ask(_ key: Key, read: @escaping Read, deliver: @escaping Deliver) -> Task<Void, Never> {
+        wanted = (key, read, deliver)
+        if let running {
+            askedAgain = true
+            return running
+        }
+        let task = Task {
+            repeat {
+                askedAgain = false
+                guard let asked = wanted else { break }
+                let result: Result<Value, Error>
+                do { result = .success(try await asked.read(asked.key)) } catch { result = .failure(error) }
+                if let latest = wanted, latest.key == asked.key { latest.deliver(result) }
+            } while askedAgain
+            // The closures hold the screen, which holds this.
+            wanted = nil
+            running = nil
+        }
+        running = task
+        return task
     }
 }
 

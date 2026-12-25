@@ -160,8 +160,9 @@ private struct WorkRowsCard: View {
         if !rows.isEmpty || more > 0 { card }
     }
 
+    /// Lazy: seven days can be well over a thousand rows. Drawn as `HomeCard` is.
     private var card: some View {
-        HomeCard(tokens: tokens) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { Divider() }
                 if let item = row.item {
@@ -182,6 +183,9 @@ private struct WorkRowsCard: View {
                     .padding(Metrics.spacing.sp3)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tokens.card, in: RoundedRectangle(cornerRadius: Metrics.radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Metrics.radius.xl).strokeBorder(tokens.borderSubtle))
     }
 }
 
@@ -247,7 +251,7 @@ struct ProjectWorkLines: View {
     var body: some View {
         let waiting = TaskWords.waiting(project.next, facts: project.facts, catalogue: [:])
         let next = TaskWords.nextLine(TaskWords.next(project.next, now: nowMs(), catalogue: [:]))
-        let summary = WorkWords.earlierLines(earlier, recovery: recoveryOn)
+        let summary = TaskWords.earlierLine(earlier, recovery: recoveryOn)
         if waiting.count > 0 || next != nil || summary != nil {
             HomeCard(tokens: tokens) {
                 if waiting.count > 0 {
@@ -259,7 +263,7 @@ struct ProjectWorkLines: View {
                 }
                 if let summary {
                     if waiting.count > 0 || next != nil { Divider() }
-                    line(.earlier, .ok, "Earlier", summary.line1)
+                    line(.earlier, .ok, "Earlier", summary)
                 }
             }
         }
@@ -292,8 +296,9 @@ private struct WorkListSheet: View {
     @ObservedObject private var catalogue = ChatModelCatalog.shared
     @AccessibilityFocusState private var focus: String?
     @State private var range = ActivityRange.look
-    @State private var rows: [WorkActivityRow]?
+    @State private var rows: [WorkRowView]?
     @State private var error: String?
+    @State private var reads = OneReadAtATime<ActivityRange, [WorkActivityRow]>()
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
     private var since: Double? { model.earlier?.since }
@@ -332,36 +337,79 @@ private struct WorkListSheet: View {
                 if let error {
                     WorkReadError(message: error, tokens: tokens) {
                         self.error = nil
-                        Task { await load() }
+                        load()
                     }
                 }
                 if let rows {
-                    WorkRowsCard(rows: TaskWords.earlier(rows, now: nowMs(), recovery: recoveryOn),
-                                 sheets: sheets, focus: $focus, tokens: tokens)
+                    WorkRowsCard(rows: rows, sheets: sheets, focus: $focus, tokens: tokens)
                 } else if error == nil {
                     ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity)
                 }
             }
-            .modifier(WorkRefresh(eventStore: eventStore) { await load() })
+            .modifier(ProjectChanges(eventStore: eventStore, slug: slug) { load() })
             .task(id: range) {
                 rows = nil
                 error = nil
-                await load()
+                load()
             }
         }
     }
 
-    private func load() async {
-        let asked = range
-        do {
+    private func load() {
+        reads.ask(range, read: { asked in
             let after = TaskWords.rangeStart(asked, since: since, now: nowMs())
-            let read = try await MantaAPIClient.live().workActivity(slug, after: after)
-            guard asked == range else { return }
-            rows = read
-            error = nil
-        } catch {
-            if Task.isCancelled || asked != range { return }
-            self.error = "Couldn’t load earlier activity: \(HomeErrors.words(error))"
+            return try await MantaAPIClient.live().workActivity(slug, after: after)
+        }, deliver: { result in
+            switch result {
+            case .success(let read):
+                rows = TaskWords.earlier(read, now: nowMs(), recovery: recoveryOn)
+                error = nil
+            case .failure(let failure):
+                error = "Couldn’t load earlier activity: \(HomeErrors.words(failure))"
+            }
+        })
+    }
+}
+
+/// Calls `changed` when this project's work changed, or events may have been missed: a second after the last
+/// such hint, as the desktop does.
+private struct ProjectChanges: ViewModifier {
+    let eventStore: MantaEventStore
+    let slug: String
+    let changed: @MainActor () -> Void
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var registration: MantaRawFrameRegistration?
+    @State private var waiting: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard registration == nil else { return }
+                registration = eventStore.addRawFrameHandler(kinds: ["work.changed"]) { frame in
+                    // A hint that can't be read may be about this project.
+                    let hint = (try? frame.decodedPayload(WorkHint.self)) ?? WorkHint()
+                    if hint.concerns(slug) { soon() }
+                }
+            }
+            .onDisappear {
+                if let registration { eventStore.removeRawFrameHandler(registration) }
+                registration = nil
+                waiting?.cancel()
+            }
+            .onReceive(eventStore.$connectionState.dropFirst()) { state in
+                if state == .connected { soon() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { soon() }
+            }
+    }
+
+    private func soon() {
+        waiting?.cancel()
+        waiting = Task {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            changed()
         }
     }
 }

@@ -285,6 +285,26 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertEqual(routes.landing(new, asked: "z", live: "z", onScreen: []), .open)
     }
 
+    /// Conversation, back, then "Show where it started" on a task of that conversation: the project page is still
+    /// on the stack, and the chat opens again.
+    func testAChatLeftBehindOpensAgainFromItsTask() throws {
+        var routes = ThreadRoutes()
+        _ = routes.begin() // the Conversation button pushes the chat
+        let ticket = try XCTUnwrap(routes.lookUp("s1"), "nothing remembers the chat that was left")
+        XCTAssertEqual(routes.landing(ticket, asked: "s1", live: "s1", onScreen: []), .open)
+        XCTAssertNotNil(routes.lookUp("s1"), "left again, it opens again")
+    }
+
+    func testARepeatedLinkWaitsForTheLookupUnderWay() throws {
+        var routes = ThreadRoutes()
+        let ticket = try XCTUnwrap(routes.lookUp("s1"))
+        XCTAssertNil(routes.lookUp("s1"))
+        XCTAssertEqual(routes.landing(ticket, asked: "s1", live: "s1", onScreen: []), .open)
+        _ = routes.lookUp("s2")
+        _ = routes.begin() // another navigation took over
+        XCTAssertNotNil(routes.lookUp("s2"))
+    }
+
     // MARK: - A jump past a long part (review #6)
 
     func testAJumpReadsALongPartInBetweenWholeAndReachesTheTarget() throws {

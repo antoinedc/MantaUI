@@ -137,6 +137,87 @@ final class TaskWordsTests: XCTestCase {
         }
     }
 
+    private func project(_ earlier: String) throws -> WorkProject {
+        try JSONDecoder().decode(WorkProject.self, from: Data(
+            "{\"project\":\"atlas\",\"facts\":{},\"now\":[],\"lastLookedAt\":999000000\(earlier)}".utf8))
+    }
+
+    func testTheEarlierLineStaysWhenNothingHappenedSinceTheLastLook() throws {
+        let time: (Double) -> String = { "@\(Int($0))" }
+        let now = 1_000_000_000.0
+        let null = try project(#","earlier":null"#).earlierForVisit(now: now)
+        XCTAssertEqual(TaskWords.earlierLine(null, time: time), "Nothing since @999000000")
+        let empty = try project(#","earlier":{"since":5,"counts":{},"total":0}"#).earlierForVisit(now: now)
+        XCTAssertEqual(TaskWords.earlierLine(empty, time: time), "Nothing since @5")
+        let some = try project(#","earlier":{"since":5,"counts":{"shipped":1},"total":1}"#).earlierForVisit(now: now)
+        XCTAssertEqual(TaskWords.earlierLine(some, time: time), "Since @5 · 1 shipped")
+    }
+
+    func testNoEarlierLineWhenTheBoxSendsNoEarlier() throws {
+        XCTAssertNil(TaskWords.earlierLine(try project("").earlierForVisit(now: 1_000_000_000)))
+    }
+
+    func testOnlyThisProjectsHintsCount() {
+        XCTAssertTrue(WorkHint(projects: ["harbor", "atlas"]).concerns("atlas"))
+        XCTAssertFalse(WorkHint(projects: ["harbor"]).concerns("atlas"))
+        XCTAssertTrue(WorkHint(projects: []).concerns("atlas"))
+        XCTAssertTrue(WorkHint().concerns("atlas"))
+    }
+
+    /// Reads that end when the test says so.
+    @MainActor
+    private final class SlowBox {
+        private(set) var asked: [String] = []
+        private(set) var delivered: [String] = []
+        private var pending: [CheckedContinuation<String, Never>] = []
+        let reads = OneReadAtATime<String, String>()
+
+        func ask(_ key: String) -> Task<Void, Never> {
+            reads.ask(key, read: { key in
+                await withCheckedContinuation { self.asked.append(key); self.pending.append($0) }
+            }, deliver: { result in
+                if case .success(let value) = result { self.delivered.append(value) }
+            })
+        }
+
+        func answer(_ value: String) async {
+            while pending.isEmpty { await Task.yield() }
+            pending.removeFirst().resume(returning: value)
+        }
+
+        func started(_ count: Int) async {
+            while asked.count < count { await Task.yield() }
+        }
+    }
+
+    @MainActor
+    func testOneReadRunsAtATimeWithOneFollowUp() async {
+        let box = SlowBox()
+        let task = box.ask("week")
+        await box.started(1)
+        _ = box.ask("week"); _ = box.ask("week"); _ = box.ask("week")
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(box.asked, ["week"], "no second read beside the first")
+        await box.answer("one")
+        await box.answer("two")
+        await task.value
+        XCTAssertEqual(box.asked, ["week", "week"])
+        XCTAssertEqual(box.delivered, ["one", "two"])
+    }
+
+    @MainActor
+    func testAnAnswerToWhatIsNoLongerAskedIsDropped() async {
+        let box = SlowBox()
+        let task = box.ask("week")
+        await box.started(1)
+        _ = box.ask("today")
+        await box.answer("old")
+        await box.answer("new")
+        await task.value
+        XCTAssertEqual(box.asked, ["week", "today"])
+        XCTAssertEqual(box.delivered, ["new"])
+    }
+
     private func failure(_ actions: [String], _ reason: String? = nil) -> [FailureAction] {
         TaskWords.failureActions(WorkItem.Failure(actions: actions, endReason: reason))
     }

@@ -130,6 +130,32 @@ struct WorkProject: Decodable, Equatable, Sendable {
     /// Absent from a box that doesn't send it: no Waiting or Next line.
     var next: [WorkNextRow]?
     var lastLookedAt: Double?
+    /// The box sent `earlier`, also as null: nothing since the last look.
+    var sendsEarlier = false
+
+    /// What the Earlier line is about. The box sends null when nothing happened: the boundary is then worked
+    /// out as the box does it (`earlierSince` in `src/server/work/feed.mjs`).
+    func earlierForVisit(now: Double) -> WorkEarlier? {
+        if let earlier { return earlier }
+        guard sendsEarlier else { return nil }
+        let day = 86_400_000.0
+        return WorkEarlier(since: max(lastLookedAt ?? now - day, now - 7 * day), counts: .init(), total: 0)
+    }
+}
+
+extension WorkProject {
+    private enum CodingKeys: String, CodingKey { case project, facts, earlier, now, next, lastLookedAt }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        project = try c.decode(String.self, forKey: .project)
+        facts = try c.decode(SentenceFacts.self, forKey: .facts)
+        earlier = try c.decodeIfPresent(WorkEarlier.self, forKey: .earlier)
+        now = try c.decode([WorkNowRow].self, forKey: .now)
+        next = try c.decodeIfPresent([WorkNextRow].self, forKey: .next)
+        lastLookedAt = try c.decodeIfPresent(Double.self, forKey: .lastLookedAt)
+        sendsEarlier = c.contains(.earlier)
+    }
 }
 
 /// One thing an agent made for the person (`artifacts:ready`).
