@@ -16,6 +16,11 @@ function world(t, { memoryGB = 8 } = {}) {
   for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images/proj/project"), join(paths.releases, "r1"), paths.units]) mkdirSync(d, { recursive: true });
   symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
   writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
+  paths.rootHome = join(root, "root-home");
+  mkdirSync(paths.rootHome);
+  // as `probe` leaves it
+  mkdirSync(paths.run);
+  writeFileSync(join(paths.run, "walls-ok"), "ok");
   writeFileSync(join(root, "resolv.conf"), "nameserver 127.0.0.53\nnameserver 192.0.2.53\n");
   const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null };
   async function run(command, args, { input } = {}) {
@@ -35,6 +40,7 @@ function world(t, { memoryGB = 8 } = {}) {
     if (command === "cp" && w.stall && args[3].includes("/homes/a.new")) await w.stall;
     if (command === "cp") cpSync(args[2], args[3], { recursive: true });
     if (command === "pgrep") return { status: 1 };
+    if (command === "systemctl" && args[0] === "show") return { status: 0, stdout: `${w.status}\n` };
     return { status: 0 };
   }
   const ws = createWorkspaces({
@@ -187,6 +193,22 @@ test("two made at once never take the same port or the last place", async (t) =>
   assert.equal(made.filter((r) => r.status === "fulfilled").length, 2);
   const ports = made.flatMap((r) => (r.status === "fulfilled" ? [/PORT=(\d+)/.exec(w.dropIn(r.value.name))[1]] : []));
   assert.equal(new Set(ports).size, 2);
+});
+
+test("until the probe proves the walls, nothing is made or started; the probe leaves nothing", async (t) => {
+  const w = world(t);
+  rmSync(join(w.paths.run, "walls-ok"));
+  await assert.rejects(w.make(), /not proven/);
+  assert.equal((await w.call("readings")).walls, false);
+  w.failOnce = "systemctl start manta-ws@probe_.service";
+  w.status = "10";
+  await assert.rejects(w.call("probe"), /metadata address can be reached/);
+  await assert.rejects(w.make(), /not proven/);
+  const left = () => [w.users.size, readdirSync(w.paths.rootHome), readdirSync(w.paths.run), existsSync(join(w.paths.units, "manta-ws@probe_.service.d")), readdirSync(join(w.paths.state, "homes"))];
+  assert.deepEqual(left(), [0, [], [], false, []]);
+  assert.deepEqual(await w.call("probe"), { walls: true });
+  assert.deepEqual(left(), [0, [], ["walls-ok"], false, []]);
+  assert.equal((await w.make()).state, "made");
 });
 
 test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {

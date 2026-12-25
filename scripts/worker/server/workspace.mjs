@@ -17,6 +17,7 @@
 //   <state>/tmp/<name>/            its /tmp and /var/tmp: they outlive a restart of the service, as the engine does
 //   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`
 //   <run>/<name>.json              the login proxy's file of a workspace; memory only
+//   <run>/walls-ok                 `probe` proved the walls since this boot (memory only): without it nothing starts
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { execFile, spawn } from "node:child_process";
@@ -25,12 +26,14 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { isIP } from "node:net";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
+import { OPEN } from "./probe.mjs";
 
 export const PATHS = Object.freeze({
   state: "/var/lib/manta-server",
   releases: "/opt/manta-releases",
   units: "/etc/systemd/system",
   run: "/run/manta-login",
+  rootHome: "/root",
 });
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/;
@@ -68,8 +71,10 @@ export const fileLock = (dir, waitSeconds = 900) => async (name, fn) => {
 };
 
 /** `--limit-ms`: how long it may run. `--keep-ms`: how long its files are kept once that limit stopped it. `--for-ms`: how long it rests. */
-const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [] };
-const NAMELESS = ["list", "room", "expire", "readings"];
+const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [], probe: [] };
+const NAMELESS = ["list", "room", "expire", "readings", "probe"];
+/** A workspace name no caller can have (no `_` in NAME). */
+const PROBE = "probe_";
 
 /** argv → { verb, name, image, limitMs, keepMs, forMs }. Nothing but the exact shape passes; a refusal never quotes the input. */
 export function parseArgs(argv) {
@@ -159,6 +164,10 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   const temps = join(paths.state, "tmp");
   const recordFile = (name) => join(records, `${name}.json`);
   const loginFile = (name) => join(paths.run, `${name}.json`);
+  const wallsFile = join(paths.run, "walls-ok");
+  const needWalls = () => {
+    if (!existsSync(wallsFile)) throw new Refused("the network wall of this server is not proven since it started; run `manta-workspace probe`");
+  };
   const unit = (name) => `manta-ws@${name}.service`;
   const dropIn = (name) => join(paths.units, `${unit(name)}.d`);
   const socket = (name) => `manta-ws@${name}.socket`;
@@ -202,7 +211,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function readings() {
     const mem = memory();
     const running = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
-    return { memoryTotal: mem.total, memoryAvailable: mem.available, load: load(), cores: cores(), diskFree: disk(), running, max: capacity(mem.total) };
+    return { memoryTotal: mem.total, memoryAvailable: mem.available, load: load(), cores: cores(), diskFree: disk(), running, max: capacity(mem.total), walls: existsSync(wallsFile) };
   }
 
   function release() {
@@ -321,6 +330,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       if (old.image !== image) throw new Refused(`workspace ${name} exists, made from another image`);
       return view(old);
     }
+    needWalls();
     const source = join(images, image);
     if (!existsSync(source)) throw new Refused(`there is no image ${image}`);
     if (old) await destroy(old);
@@ -364,6 +374,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   async function begin(rec, url, { limitMs, keepMs }) {
+    needWalls();
     await holdPort(rec);
     await writeDropIn(rec, await allowed(url));
     // recorded before it runs: cut here, it is held to these times and not to the older ones
@@ -459,7 +470,54 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     return { expired: done };
   }
 
+  /**
+   * Starts the probe under the real walls (the template and walls.conf every workspace has) and keeps the answer until the next
+   * boot. Nothing of it stays behind, whatever happens.
+   */
+  async function probe() {
+    await rm(wallsFile, { force: true });
+    const rel = release();
+    const home = join(homes, PROBE);
+    const temp = join(temps, PROBE);
+    const markers = [join(paths.rootHome, ".manta-probe"), join(paths.run, ".probe")];
+    const clean = async () => {
+      if (existsSync(dropIn(PROBE))) await systemctl("stop", unit(PROBE));
+      await rm(dropIn(PROBE), { recursive: true, force: true });
+      await systemctl("daemon-reload");
+      for (const path of [...markers, home, temp]) await rm(path, { recursive: true, force: true });
+      await lock("place", async () => {
+        if (await userExists(PROBE)) await exec("userdel", [user(PROBE)]);
+      });
+    };
+    await clean(); // what a cut run left
+    try {
+      await lock("place", () => exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/usr/sbin/nologin", user(PROBE)]));
+      await mkdir(home, { recursive: true });
+      await mkdir(temp, { recursive: true });
+      await mkdir(paths.run, { recursive: true });
+      // readable by anyone: that the probe can't read them is then the walls' doing, as far as the folders allow
+      for (const marker of markers) await writeFile(marker, "probe", { mode: 0o644 });
+      await mkdir(dropIn(PROBE), { recursive: true });
+      const script = `${rel}/app/scripts/worker/server/probe.mjs`;
+      await writeAtomic(join(dropIn(PROBE), "workspace.conf"), `[Service]\nType=oneshot\nRestart=no\nExecStart=\nExecStart=${rel}/node/bin/node ${script} ${markers.join(" ")}\n`, 0o644);
+      await systemctl("daemon-reload");
+      try {
+        await systemctl("start", unit(PROBE));
+      } catch (e) {
+        const shown = await exec("systemctl", ["show", "--property=ExecMainStatus", "--value", unit(PROBE)]);
+        const status = Number(shown.stdout);
+        await systemctl("reset-failed", unit(PROBE));
+        throw new Refused(Object.hasOwn(OPEN, status) ? `the walls don't work on this server: ${OPEN[status]}` : `the walls could not be checked on this server: ${e.message}`);
+      }
+      await writeFile(wallsFile, "ok", { mode: 0o600 });
+      return { walls: true };
+    } finally {
+      await clean();
+    }
+  }
+
   const verbs = {
+    probe,
     make,
     start,
     rest,
