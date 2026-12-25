@@ -857,7 +857,10 @@ export function createTrackerEngine({
     const key = oneLine(input.dedupeKey, 200) || `${normalise(title)}|${filerKind}:${filerId}`;
     const actor = actorOf(caller);
     return transact(() => {
-      const existing = get("SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')", project, key);
+      const existing = get("SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')", project, key)
+        // (filed with no project before and placed since: the same work, so the user isn't asked again which project it is for)
+        ?? (project == null ? get(`SELECT * FROM item WHERE dedupe_key=? AND filer_kind=? AND filer_id=? AND state_category IN ('open','active')
+          AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=item.id AND e.kind='created' AND json_extract(e.data,'$.unplaced')=1) LIMIT 1`, key, filerKind, filerId) : null);
       if (existing) {
         run("UPDATE item SET seen_again=seen_again+1 WHERE id=?", existing.id);
         if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", existing.id, caller.jobId);

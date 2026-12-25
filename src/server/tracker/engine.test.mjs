@@ -5378,6 +5378,21 @@ test("a task closes what it filed in the project it works in, or unplaced, thoug
   }
 });
 
+test("the same thing filed again with no project, after the first was placed, is that item seen again: nothing new to ask", async (t) => {
+  const w = world(t);
+  const nowhere = (id) => ({ ...filer("a"), project: null, jobId: id, capKey: id });
+  const first = (await w.engine.file(nowhere("job_1"), { title: "Backup fails", why: "w" })).item;
+  await w.engine.set({ ...you, project: null }, { item: first.id, project: P });
+  const again = await w.engine.file(nowhere("job_2"), { title: "Backup fails", why: "w" });
+  assert.deepEqual([again.deduped, again.item.id], [true, first.id]);
+  // (another agent's filing with the same key is its own item)
+  const keyed = (await w.engine.file(nowhere("job_4"), { title: "Keyed", why: "w", dedupeKey: "k" })).item;
+  await w.engine.set({ ...you, project: null }, { item: keyed.id, project: P });
+  assert.equal((await w.engine.file({ ...nowhere("job_5"), filerId: "b" }, { title: "Other", why: "w", dedupeKey: "k" })).deduped, false);
+  await w.engine.set(you, { item: first.id, state: "done" });
+  assert.equal((await w.engine.file(nowhere("job_3"), { title: "Backup fails", why: "w" })).deduped, false);
+});
+
 test("an item in a project with no folder asks which project instead of retrying, and the answer moves it there and starts it", async (t) => {
   const folders = new Set([P, "box-1"]);
   const w = world(t, { hasFolder: async (p) => folders.has(p), projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });

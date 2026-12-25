@@ -10020,7 +10020,8 @@ export function createAgentsEngine({
       // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
       let project = await storedProjectId(job);
       // a task started from Manta's own chat is recorded under Box, where no task can start: what it files belongs to the project it works in
-      if (op === "file" && !b.project && (!project || !(await hasFolder(project)))) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
+      // (a real project whose folder is missing stays named: its finding never goes to another project)
+      if (op === "file" && !b.project && (!project || (await registry?.get?.(project))?.canonicalId === BOX_ID)) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
       return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
