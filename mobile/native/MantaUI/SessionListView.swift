@@ -538,8 +538,9 @@ struct SessionListView: View {
                 return
             case .stay:
                 // The chat didn't know this session as its own: hand it the jump under the name it has.
-                if navigator.pending == .message(sessionID: sessionID, messageID: messageID, partID: partID) {
-                    navigator.open(.message(sessionID: live, messageID: messageID, partID: partID ?? sessionID))
+                // The newest link to that session counts: one tapped meanwhile waited for this lookup.
+                if case .message(sessionID, let latest, let part)? = navigator.pending {
+                    navigator.open(.message(sessionID: live, messageID: latest, partID: part ?? sessionID))
                 }
                 return
             case .open:

@@ -97,6 +97,14 @@ enum PendingPromptStore {
         all.filter { $0.sessionId == sessionId }
     }
 
+    /// A screen's rows without the saved ones that have left `sessionId` since: the conversation's newer session took
+    /// them over (and may have sent them already), so an old screen must neither send them nor write them back.
+    static func stillOwned(_ rows: [PendingPrompt], sessionId: String, saved: Set<String>,
+                           in all: [PendingPrompt]) -> [PendingPrompt] {
+        let owned = Set(prompts(for: sessionId, in: all).map(\.id))
+        return rows.filter { !saved.contains($0.id) || owned.contains($0.id) }
+    }
+
     static func upsert(_ prompt: PendingPrompt, into all: [PendingPrompt]) -> [PendingPrompt] {
         if let index = all.firstIndex(where: { $0.id == prompt.id }) {
             var out = all

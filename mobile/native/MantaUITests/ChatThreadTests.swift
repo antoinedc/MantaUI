@@ -186,6 +186,23 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertEqual(all.first { $0.id == "5" }?.sessionId, "a", "a send in flight stays with its sender")
     }
 
+    /// The old screen's send ends after the new session took over its other row and sent it.
+    func testAnOldScreenDoesNotBringBackARowTheNewSessionTook() {
+        func row(_ id: String, _ session: String, _ state: PendingPrompt.State) -> PendingPrompt {
+            PendingPrompt(id: id, sessionId: session, text: id, attachments: [], model: nil,
+                          mentions: nil, agent: nil, state: state)
+        }
+        let screen = [row("1", "a", .sending), row("2", "a", .waiting), row("3", "a", .waiting)]
+        let saved: Set<String> = ["1", "2"]
+        let previous = [HandoffPreviousEntry(sessionId: "a", kind: .predecessor)]
+        let taken = PendingPromptStore.adopting(Array(screen.prefix(2)), previous: previous, into: "b")
+        let sent = PendingPromptStore.remove(id: "2", from: taken)
+        for disk in [taken, sent] {
+            let rows = PendingPromptStore.stillOwned(screen, sessionId: "a", saved: saved, in: disk)
+            XCTAssertEqual(rows.map(\.id), ["1", "3"], "3 is new and not saved yet")
+        }
+    }
+
     // MARK: - Late callbacks (review #3)
 
     func testALateSwitchNeverMovesTheChatBackwards() {
