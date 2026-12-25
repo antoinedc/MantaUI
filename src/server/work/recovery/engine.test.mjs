@@ -6,6 +6,9 @@ import { openFixture } from "../artifactFixture.mjs";
 import { createRecoveryLedger } from "./ledger.mjs";
 import { createRecoveryEngine } from "./engine.mjs";
 import { createRecoveryView } from "./view.mjs";
+import { createRepeatGate } from "./repeatGate.mjs";
+import { createTrackerEngine } from "../../tracker/engine.mjs";
+import { readFileSync } from "node:fs";
 
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
@@ -20,11 +23,15 @@ function rig(over = {}) {
   const note = (name) => async (...args) => { did.push([name, ...args]); return { ok: true }; };
   const world = {
     verdicts: new Map(), answers: new Map(), usable: null, resetsAt: null, projectFolder: false, accounts: true, remedies: null, nextRun: null,
-    chosen: { ok: true }, fail: {}, mayRepeat: "yes", paused: false, gone: false, sent: null, folder: false, ran: false, ...over,
+    chosen: { ok: true }, fail: {}, mayRepeat: "yes", paused: false, gone: false, folder: false, ran: false, ...over,
   };
-  const gate = {
-    mayRepeat: async ({ jobId, how }) => { world.verdicts.set(`${jobId}|${how}`, world.mayRepeat); did.push(["gate", jobId, how]); return world.mayRepeat; },
-    sentBy: () => world.sent,
+  const fakeGate = {
+    mayRepeat: async ({ jobId, how }) => {
+      const verdict = world.gateFor?.[jobId] ?? world.mayRepeat;
+      world.verdicts.set(`${jobId}|${how}`, verdict);
+      did.push(["gate", jobId, how]);
+      return verdict;
+    },
     resultOf: (jobId, how) => {
       const verdict = world.verdicts.get(`${jobId}|${how}`);
       return verdict && verdict !== "checking" ? { verdict, answer: world.answers.get(jobId) ?? null } : null;
@@ -37,7 +44,12 @@ function rig(over = {}) {
   }]));
   actions.chooseAccount = async (...args) => { did.push(["chooseAccount", ...args]); return world.chosen; };
   actions.routineRanSince = async () => world.ran;
+  const realGate = () => createRepeatGate({
+    loadJobs: async () => jobs, readHistory: async () => world.realGate.history, folderExists: () => false,
+    check: async () => world.realGate.answer, now: () => clock, log: { log: () => {}, warn: () => {} },
+  });
   const build = () => {
+    const gate = world.realGate ? realGate() : fakeGate;
     const ledger = createRecoveryLedger({
       handle: fx.handle, loadJobs: async () => jobs, folderState: async () => ({ exists: false, mounted: true }), usableAccounts: async () => world.usable,
       planLimit: () => (world.resetsAt ? { resetsAt: world.resetsAt } : null), processStartedAt: async () => null, now: () => clock, log: { warn: () => {} },
@@ -47,7 +59,7 @@ function rig(over = {}) {
       refusals: { remediesFor: async () => world.remedies },
       facts: {
         usableAccounts: async () => world.usable, limitResetsAt: async () => world.resetsAt, projectFolderExists: async () => world.projectFolder, folderExists: async () => world.folder,
-        hasAccounts: async () => world.accounts, sessionExists: async () => true, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
+        hasAccounts: async () => world.accounts, sessionExists: async () => { if (world.unreadable) throw new Error("couldn't check its session"); return !world.sessionGone; }, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
       },
     });
     return { ledger, engine };
@@ -428,7 +440,10 @@ test("the deadline passing while the check for what went out runs asks nothing p
   assert.equal(r.calls("resume").length, 0);
 }));
 
-test("the box's own resume says what had already gone out", () => world({ sent: "This step had already taken effect: deployed v3. Don't repeat it." }, async (r) => {
+const DEPLOYED = { effect: "all", kind: "deploy", done: null, total: null, evidence: ["deployed v3"] };
+
+test("the box's own resume says what had already gone out", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
   r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
   await r.pass();
   const [[, , options]] = r.calls("resume");
@@ -712,7 +727,8 @@ test("the last failed try had sent something: asked with what went out, not Try 
   assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
 }));
 
-test("Try again after a check found it all went out: the resumed session is told", () => world({ sent: "This step had already taken effect: deployed v3. Don't repeat it." }, async (r) => {
+test("Try again after a check found it all went out: the resumed session is told", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
   r.run("job_1", r.item(), { job: { error: "provider error 500" } });
   await r.pass();
   await r.pass(61 * MIN);
@@ -759,3 +775,548 @@ test("a routine waiting for a slot after its start isn't asked about", () => wor
   await r.pass(11 * MIN);
   assert.deepEqual([r.row().state, (await r.engine.waits()).length], ["retrying", 0]);
 }));
+
+// ---- what has already gone out is never left out of a message -------------------------------------------------------------------------------
+/** A run whose record holds one finished send; the check reads it and says `effect`. The real gate: its verdicts are lost at a restart. */
+const SENT = "sent 10 of 10 digests";
+const finishedSend = (effect = "all") => ({
+  realGate: {
+    history: [{ content: [{ type: "tool", name: "shell", state: { status: "completed", input: { command: "python send.py" }, output: SENT } }] }],
+    answer: { effect, kind: "send", done: null, total: null, evidence: [SENT], files: [] },
+  },
+});
+const passes = async (r, ms) => { await r.pass(ms); await new Promise(setImmediate); };
+/** Says what went out, or that it wasn't checked; and continue the same task before any fresh start. */
+const keepsTheTask = (text) => assert.match(text, /Before any fresh start, continue the same task, or check its record \(run job_1\)/);
+
+test("the lead is told of a send that had finished, and to continue the same task before any fresh start", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /Known to have already gone out, don't repeat it: sent 10 of 10 digests/);
+  keepsTheTask(text);
+  assert.deepEqual(await r.engine.waits(), [], "the lead has its hour: the person isn't asked");
+  await passes(r, MIN);
+  assert.equal(r.calls("tellLead").length, 1);
+}));
+
+test("the lead gets the user's typed answer with what had gone out, and is told to continue the same task", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  r.restart();
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "Run it on the other box instead" });
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /Run it on the other box instead/);
+  assert.match(text, /Known to have already gone out, don't repeat it: sent 10 of 10 digests/);
+  keepsTheTask(text);
+}));
+
+test("a typed answer about a failure nobody checked says it wasn't checked", () => world({ usable: 0 }, async (r) => {
+  r.run("job_1", r.item(), { job: { error: "401 revoked", failure: { status: 401, provider: "anthropic" } } });
+  await r.pass(); // signed out: the question starts nothing, so nothing is read
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "split it in two" });
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /What had already gone out wasn't checked\./);
+  keepsTheTask(text);
+}));
+
+test("a typed answer after counts were verified carries them", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "ask the list owner first" });
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /don't repeat it: 6 sent\. 6 of 10 are confirmed; the others may have gone out too\./);
+  assert.match(text, /steps that had finished weren't checked/);
+}));
+
+test("what had gone out is still said to a resumed session after a restart of the box", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  r.restart();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  const [[, , options]] = r.calls("resume");
+  assert.match(options.prompt, /already taken effect: sent 10 of 10 digests\. Don't repeat it\./);
+}));
+
+test("a direct question looks at what went out first: nothing is asked in plain words", () => world({ mayRepeat: "checking" }, async (r) => {
+  r.run("job_1", r.item(), { endReason: "stalled" });
+  await r.pass();
+  r.run("job_2", r.rows()[0].item_id, { status: "lost", at: T0 + MIN }); // nothing to try from: asked directly
+  await r.pass(2 * MIN);
+  assert.deepEqual(await r.engine.waits(), [], "still checking");
+  r.world.mayRepeat = "ask";
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  await r.pass(MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?");
+}));
+
+test("a session that can't be read counts as couldn't check after ten minutes", () => world({ unreadable: true }, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  await r.pass(9 * MIN);
+  assert.deepEqual(await r.engine.waits(), []);
+  await r.pass(2 * MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest failed, and Manta couldn't check what had already gone out. Run it again?");
+  assert.equal(r.calls("resume").length + r.calls("handOffAgain").length, 0);
+}));
+
+test("a shared question that gains Try again looks at the tasks that joined unlooked at", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  r.run("job_1", r.item(), { routine: "rtn_1", job: { error: GONE } });
+  await r.pass();
+  assert.equal(r.calls("gate").length, 0, "a question that only pauses starts nothing");
+  r.world.mayRepeat = "yes";
+  r.world.verdicts.set("job_1|retry", "ask");
+  r.run("job_2", r.item(), { at: T0 + 30_000, job: { error: GONE } });
+  r.world.gateFor = { job_1: "ask" };
+  for (let i = 0; i < 3; i++) await r.pass(MIN);
+  const questions = (await r.engine.waits()).map((w) => w.question).sort();
+  assert.deepEqual(questions, [
+    "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?",
+    "Digest didn't finish after 1 try: its folder was deleted. Try again?",
+  ].sort());
+}));
+
+// ---- review of 88d97a57: what the FIRST run sent, after a fresh start (red until fixed) ------------------------------------------------------
+/** job_1 has sent, and the lead was told so. From here on every session read is a new one that has done nothing. */
+async function sentThenFresh(r, item) {
+  r.run("job_1", item, { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  assert.match(r.calls("tellLead")[0][1].text, /sent 10 of 10 digests/);
+  r.did.length = 0;
+}
+const nothingDone = (r) => { r.world.realGate = { history: [], answer: null }; r.restart(); };
+
+test("a fresh start that fails too: the lead is still told what the first run sent", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, { at: T0 + 5 * MIN, job: { error: "provider error 500" } });
+  for (let i = 0; i < 4; i++) await passes(r, MIN);
+  assert.match(r.calls("tellLead")[0][1].text, /sent 10 of 10 digests/);
+}));
+
+test("a fresh start that runs out of time: the box's own repeat says what the first run sent, or asks", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, { at: T0 + 5 * MIN, endReason: "time-limit" });
+  for (let i = 0; i < 50; i++) await passes(r, MIN);
+  for (const [, , options] of r.calls("resume")) assert.match(options.prompt ?? "", /sent 10 of 10 digests/);
+}));
+
+test("the same after a typed answer, which settles the first row", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "go on" });
+  nothingDone(r);
+  r.run("job_2", item, { at: T0 + 66 * MIN, endReason: "time-limit" });
+  for (let i = 0; i < 40; i++) await passes(r, MIN);
+  for (const [, , options] of r.calls("resume")) assert.match(options.prompt ?? "", /sent 10 of 10 digests/);
+}));
+
+test("Try again once the run's record is cleaned up: no fresh start before the person hears what had gone out", () => world(finishedSend(), async (r) => {
+  await sentThenFresh(r, r.item());
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  assert.deepEqual([wait.options[0], wait.failure.effects[0]], ["Try again", "It starts again now."]);
+  r.jobs.length = 0; // the box keeps the last 50 finished records (jobRetention.mjs)
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  assert.equal(r.calls("handOffAgain").length, 0);
+}));
+
+/** job_2 as the box records a launch that made no session. */
+const neverStarted = { at: T0 + 5 * MIN, endReason: "never-started", job: { childSessionID: null, submittedAt: null, launchState: "never_started" } };
+const SOME_WENT = "Digest was cut off while sending. Some may have gone out. Run it again?";
+
+test("a fresh start that never started: the box asks instead of starting afresh again", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, neverStarted);
+  for (let i = 0; i < 60; i++) await passes(r, MIN);
+  assert.equal(r.calls("handOffAgain").length + r.calls("rerunTracked").length + r.calls("resume").length, 0);
+  assert.deepEqual((await r.engine.waits()).map((w) => w.question), [SOME_WENT]);
+  assert.equal(await r.engine.mayRepeat({ jobId: "job_2", how: "retry" }), "ask", "the tracker's own retry is told too");
+}));
+
+test("a routine's next run is not held back by what an earlier run sent", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { routine: "rtn_1", job: { error: "provider error 500" } });
+  r.run("job_x", r.item(), { routine: "rtn_2", job: { error: "provider error 500" } });
+  await r.pass();
+  r.fx.handle.run("UPDATE recovery SET outside_effect=? WHERE latest_job_id='job_1'", JSON.stringify({ record: { how: "retry", effect: "all", evidence: [SENT] } }));
+  nothingDone(r);
+  r.run("job_2", item, { ...neverStarted, routine: "rtn_1" });
+  for (let i = 0; i < 60; i++) await passes(r, MIN);
+  assert.deepEqual(r.calls("runRoutine").filter(([, id]) => id === "rtn_1").length, 1);
+  assert.notEqual(await r.engine.mayRepeat({ jobId: "job_2", how: "retry" }), "ask");
+}));
+
+test("a person who answers that some may have gone out, run it again, isn't asked again", () => world(finishedSend(), async (r) => {
+  await sentThenFresh(r, r.item());
+  await passes(r, 61 * MIN);
+  const [first] = await r.engine.waits();
+  r.jobs.length = 0;
+  await r.engine.answer({ waitId: first.waitId, holdSeq: first.holdSeq, choice: "retry" });
+  const [again] = await r.engine.waits();
+  assert.equal(again.question, SOME_WENT);
+  assert.deepEqual(again.options, ["Don't run it", "Run it again"]);
+  await r.engine.answer({ waitId: again.waitId, holdSeq: again.holdSeq, choice: "retry" });
+  assert.equal(r.calls("handOffAgain").length, 1);
+  await passes(r, MIN);
+  assert.deepEqual(await r.engine.waits(), []);
+}));
+
+// ---- one guard in front of every fresh start (docs/reviews/2026-12-25-fix-design-one-sure-fresh-start.md, rows of its section 2) -------------
+const startsNone = (r) => assert.equal(r.calls("handOffAgain").length + r.calls("rerunTracked").length, 0, "started afresh without a word");
+const freshStarts = (r) => r.calls("handOffAgain").length + r.calls("rerunTracked").length;
+const settleDown = async (r, n = 40, ms = MIN) => { for (let i = 0; i < n; i++) await passes(r, ms); };
+const questions = async (r) => (await r.engine.waits()).map((w) => w.question);
+const CHECK_FAILED_OR_SENT = /Some may have gone out\. Run it again\?|couldn't check what had already gone out\. Run it again\?/;
+const FINDS_NOTHING = {
+  history: [{ content: [{ type: "tool", name: "shell", state: { status: "running", input: { command: "npm test" }, output: "tests ok, nothing sent" } }] }],
+  answer: { effect: "none", kind: null, done: null, total: null, evidence: ["tests ok, nothing sent"], files: [] },
+};
+
+test("row 1: a second run whose own check finds nothing doesn't erase what the first run sent", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  r.world.realGate = FINDS_NOTHING;
+  r.restart();
+  r.run("job_2", item, { at: T0 + 5 * MIN, endReason: "time-limit" });
+  await settleDown(r, 50);
+  const [[, , options]] = r.calls("resume");
+  assert.match(options.prompt ?? "", /sent 10 of 10 digests/);
+}));
+
+test("row 1: run 1 was never read, run 2 resumes: its session is told run 1 wasn't checked", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { job: { error: "provider error 500" } });
+  await r.ledger.sweep();
+  r.run("job_2", item, { at: T0 + MIN, endReason: "time-limit" });
+  await settleDown(r, 50);
+  const [[, , options]] = r.calls("resume");
+  assert.match(options.prompt ?? "", /What run job_1 sent wasn't fully checked/);
+}));
+
+test("row 2a: run 1 was never read, run 2 never started: run 1 is read before anything starts", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { job: { error: "provider error 500" } });
+  await r.ledger.sweep();
+  r.run("job_2", item, { ...neverStarted, at: T0 + MIN });
+  await settleDown(r, 60);
+  startsNone(r);
+  assert.deepEqual(await questions(r), [SOME_WENT]);
+}));
+
+test("row 2b: a run that failed while the box was off is in no row, and is still read", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 10 * MIN, job: { error: "provider error 500" } });
+  r.run("job_2", item, { ...neverStarted, at: T0 - MIN });
+  await settleDown(r);
+  startsNone(r);
+  assert.deepEqual(await questions(r), [SOME_WENT]);
+}));
+
+test("row 2c: a run the user stopped came between: the third run never starts", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, { status: "stopped", at: T0 + 5 * MIN });
+  await passes(r, MIN);
+  assert.equal(r.row().settled_as, "superseded");
+  r.run("job_3", item, { ...neverStarted, at: T0 + 8 * MIN });
+  await settleDown(r);
+  startsNone(r);
+  assert.deepEqual(await questions(r), [SOME_WENT]);
+}));
+
+test("row 2c: the user stopped run 2, which had sent; run 3 never starts", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_2", item, { status: "stopped", at: T0 - 30 * MIN });
+  r.run("job_3", item, { ...neverStarted, at: T0 - MIN });
+  await settleDown(r);
+  startsNone(r);
+}));
+
+test("row 2d: what went out is kept after the person dismissed the question", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  await r.engine.dismiss({ waitId: wait.waitId, holdSeq: wait.holdSeq });
+  nothingDone(r);
+  r.run("job_2", item, { ...neverStarted, at: T0 + 66 * MIN });
+  await settleDown(r, 30);
+  startsNone(r);
+}));
+
+test("row 2e: the session goes between the check and the start: no fresh start", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  let n = 0;
+  Object.defineProperty(r.jobs[0], "childSessionID", { get: () => (n++ < 2 ? "ses_1" : null) });
+  await r.pass();
+  startsNone(r);
+  assert.deepEqual(await questions(r), ["Digest was cut off while deploying. Some may have gone out. Run it again?"]);
+}));
+
+test("row 3: run 1 sent, run 2's check finds nothing, Try again: the resumed session is told", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  r.world.realGate = FINDS_NOTHING;
+  r.restart();
+  r.run("job_2", item, { at: T0 + 5 * MIN, job: { error: "provider error 500" } });
+  await settleDown(r, 5);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  assert.match(r.calls("resume")[0][2].prompt, /sent 10 of 10 digests/);
+}));
+
+/** A restart cut, asked about; then the run's record is cleaned up while its session stays readable. */
+async function cutThenCleaned(r) {
+  r.run("job_1", r.item(), { endReason: "stalled" });
+  r.fx.handle.run("UPDATE item_run SET session_id='ses_job_1'");
+  await r.pass();
+  r.fx.handle.run("UPDATE recovery SET cause='restart'");
+  await settleDown(r, 20);
+  const [wait] = await r.engine.waits();
+  r.jobs.length = 0;
+  return wait;
+}
+
+test("row 4: Try again after a restart cut and a cleaned-up record: finished sends are said before a fresh start", () => world(finishedSend(), async (r) => {
+  const wait = await cutThenCleaned(r);
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  await settleDown(r, 5);
+  startsNone(r);
+  assert.deepEqual(await questions(r), [SOME_WENT]);
+}));
+
+test("row 4: record cleaned up, session readable, nothing sent: starts once with no second question", () => world({ realGate: { history: [], answer: null } }, async (r) => {
+  const wait = await cutThenCleaned(r);
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  await settleDown(r, 5);
+  assert.equal(freshStarts(r), 1);
+  assert.deepEqual(await questions(r), []);
+}));
+
+test("row 6: 'send the rest' of run 2 says what run 1 sent", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  r.world.realGate = { history: [{ content: [{ type: "tool", name: "shell", state: { status: "running", input: { command: "python send.py" }, output: "6 of 10 sent" } }] }],
+    answer: { effect: "some", kind: "send", done: 6, total: 10, evidence: ["6 of 10 sent"], files: [] } };
+  r.restart();
+  r.run("job_2", item, { at: T0 + 5 * MIN, endReason: "time-limit" });
+  await settleDown(r, 60);
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "send-rest" });
+  assert.match(r.calls("resume")[0][2].prompt, /sent 10 of 10 digests/);
+}));
+
+test("row 7: the session is gone and another account is chosen: nothing starts afresh, asked again", () => world({}, async (r) => {
+  r.world.remedies = accountRemedies(null);
+  r.run("job_1", r.item(), { job: refusedJob });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  r.world.sessionGone = true;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "Use the Ronda account" });
+  await r.pass(31_000);
+  startsNone(r);
+  assert.equal(r.calls("resume").length, 0);
+  assert.equal((await r.engine.waits()).length, 1);
+}));
+
+test("row 8: a known send is not replaced by 'its session can't be read'", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  r.world.fail.resume = "the box is busy";
+  await r.pass();
+  r.world.unreadable = true;
+  await settleDown(r);
+  const [wait] = await r.engine.waits();
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "go on" });
+  assert.match(r.calls("tellLead")[0][1].text, /deployed v3/);
+}));
+
+test("row 8: a typed answer after a later run names what the first run sent", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, neverStarted);
+  await settleDown(r, 60);
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "go on" });
+  assert.match(r.calls("tellLead")[0][1].text, /sent 10 of 10 digests.*earlier run of this task did \(run job_1\)/);
+}));
+
+test("row 9: run 1 was never read, run 2 fails: the lead's message names run 1's sends", () => world({}, async (r) => {
+  const item = r.item();
+  r.world.answers.set("job_1", DEPLOYED);
+  r.run("job_1", item, { job: { error: "provider error 500" } });
+  await r.ledger.sweep();
+  r.run("job_2", item, { at: T0 + MIN, job: { error: "provider error 500" } });
+  await settleDown(r, 3);
+  assert.match(r.calls("tellLead")[0][1].text, /deployed v3.*earlier run of this task did \(run job_1\)/);
+}));
+
+/** A real tracker dispatcher over the rig's store, its retry gated by the recovery engine as index.mjs wires it. */
+async function dispatched(r) {
+  const setup = { labels: [{ name: "L1", handlers: ["h1"], next: [], oneAtATime: false }], rules: [] };
+  const launches = [];
+  let clock = T0;
+  const tracker = createTrackerEngine({
+    requestStore: r.fx.store, setup: async () => setup, capabilities: async () => [{ slug: "h1", duties: ["handle L1"] }], now: () => clock,
+    autoKick: false, hasSeat: async () => true, ensureTrackerSession: async () => "ses_tracker", ask: async () => ({ ok: false, code: "budget" }),
+    launch: async (spec) => (launches.push(spec), { ok: true }), jobById: async () => null, projectChoices: async () => [{ slug: "orchard", name: "Orchard" }],
+    mayRepeat: (a) => r.engine.mayRepeat(a), recoveryOwnsFailures: true, setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: () => {} },
+  });
+  const you = { kind: "you", id: "user", project: "orchard" };
+  const item = (await tracker.file(you, { title: "Digest", why: "because" })).item.id;
+  await tracker.label(you, { item, add: ["L1"], note: "n" });
+  await tracker.dispatchDue();
+  const job = { id: launches[0].ids.jobId, status: "failed", endReason: "time-limit", tracker: launches[0].tracker };
+  await tracker.jobEnded(job);
+  r.run(job.id, item, { at: T0 - MIN, endReason: "never-started", job: { childSessionID: null, submittedAt: null } });
+  await r.ledger.jobEnded(r.jobs.at(-1)); // as the box records it at the end
+  return { tracker, item, launches, retry: async () => { clock += 5 * HOUR; r.fx.handle.run("UPDATE dispatch SET next_at=0 WHERE state='waiting'"); await tracker.dispatchDue(); } };
+}
+
+test("row 10: the dispatcher launches nothing when an earlier run sent, and the next pass asks once", () => world({}, async (r) => {
+  const t = await dispatched(r);
+  r.world.answers.set("job_0", DEPLOYED);
+  r.run("job_0", t.item, { at: T0 - HOUR });
+  await t.retry();
+  assert.equal(t.launches.length, 1);
+  await r.pass();
+  await r.pass(MIN);
+  assert.deepEqual(await questions(r), ["Digest was cut off while deploying. Some may have gone out. Run it again?"]);
+  assert.equal(freshStarts(r), 0);
+}));
+
+test("row 10: the dispatcher launches its retry when nothing went out", () => world({}, async (r) => {
+  const t = await dispatched(r);
+  await t.retry();
+  assert.equal(t.launches.length, 2);
+}));
+
+test("row 11: closed as queued after 4 h, then the tracker asks: the person is asked, not dropped", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.run("job_2", item, neverStarted);
+  r.fx.handle.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('l','orchard','build','[]','[]')");
+  r.fx.handle.run("INSERT INTO dispatch(id,item_id,label_id,round,handler,state,job_id,session_id,message_id,completion_message_id,next_at) VALUES ('d1',?,'l',1,'dev','waiting','job_next','s','m','c',0)", item);
+  r.fx.handle.run("INSERT INTO tracker_wait(dispatch_id,kind,reason,since,last_at) VALUES ('d1','slots','full',?,?)", T0, T0);
+  await passes(r, 5 * MIN);
+  await passes(r, 5 * HOUR);
+  assert.equal(r.row().settled_as, "queued");
+  assert.equal(await r.engine.mayRepeat({ jobId: "job_2", how: "retry" }), "ask");
+  r.fx.handle.run("UPDATE dispatch SET state='ended'"); // what the dispatcher does with a refused retry
+  await passes(r, MIN);
+  assert.deepEqual(await questions(r), [SOME_WENT]);
+}));
+
+for (const [name, close] of [["dismissed", (r, w) => r.engine.dismiss({ waitId: w.waitId, holdSeq: w.holdSeq })], ["answered \"Don't run it\"", (r, w) => r.engine.answer({ waitId: w.waitId, holdSeq: w.holdSeq, choice: "leave" })]]) {
+  test(`row 11: the tracker's waiting retry after the question was ${name}`, () => world(finishedSend(), async (r) => {
+    const item = r.item();
+    await sentThenFresh(r, item);
+    nothingDone(r);
+    r.run("job_2", item, neverStarted);
+    await settleDown(r, 60);
+    const [wait] = await r.engine.waits();
+    await close(r, wait);
+    assert.equal(await r.engine.mayRepeat({ jobId: "job_2", how: "retry" }), "ask");
+  }));
+}
+
+test("row 13: signed in again after run 1 sent and run 2 never started: asks", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  await sentThenFresh(r, item);
+  nothingDone(r);
+  r.world.usable = 0;
+  r.run("job_2", item, { ...neverStarted, job: { ...neverStarted.job, error: "401 revoked", failure: { status: 401, provider: "anthropic" } } });
+  await passes(r, 6 * MIN);
+  assert.match((await questions(r))[0], /is signed out/);
+  r.world.usable = 1;
+  await settleDown(r, 5);
+  startsNone(r);
+  assert.deepEqual(await questions(r), [SOME_WENT]);
+}));
+
+test("writers: one statement writes what was found, and each fresh start has one caller", () => {
+  const src = readFileSync(new URL("./engine.mjs", import.meta.url), "utf8");
+  const count = (re) => src.match(re)?.length ?? 0;
+  assert.equal(count(/SET outside_effect/g), 1);
+  assert.equal(count(/run\(SQL\.outside/g), 1);
+  assert.equal(count(/actions\.rerunTracked\(/g), 1);
+  assert.equal(count(/actions\.handOffAgain\(/g), 1);
+  assert.match(src, /await freshStart\(row\);\s*if \(may !== "yes"\) return may;\s*if \(tracked\) await actions\.rerunTracked[^\n]*\n\s*else await actions\.handOffAgain/);
+});
+
+test("control: a later round whose earlier step is closed starts by itself", () => world(finishedSend(), async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 30 * MIN, job: { error: "provider error 500" } });
+  r.fx.handle.run("INSERT OR IGNORE INTO label(id,project_slug,name,handlers,next) VALUES ('lab','orchard','needs build','[]','[]')");
+  r.fx.handle.run("INSERT INTO item_label(item_id,label_id,round,added_at,removed_at) VALUES (?,'lab',1,1,2)", item);
+  r.fx.handle.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'work-ended','{}',?,?)", item, JSON.stringify({ label: "needs build", round: 1, jobId: "job_1" }), T0);
+  r.run("job_2", item, { ...neverStarted, at: T0 });
+  await settleDown(r, 20);
+  assert.equal(freshStarts(r), 1);
+  assert.deepEqual(await questions(r), []);
+}));
+
+test("restart: the box killed between any two passes never starts afresh or asks twice", async () => {
+  const stories = {
+    "row 2a": async (r, pass) => {
+      const item = r.item();
+      r.run("job_1", item, { job: { error: "provider error 500" } });
+      await r.ledger.sweep();
+      r.run("job_2", item, { ...neverStarted, at: T0 + MIN });
+      for (let i = 0; i < 12; i++) await pass(10 * MIN);
+    },
+    "row 4": async (r, pass) => {
+      r.run("job_1", r.item(), { endReason: "stalled" });
+      r.fx.handle.run("UPDATE item_run SET session_id='ses_job_1'");
+      await pass(0);
+      r.fx.handle.run("UPDATE recovery SET cause='restart'");
+      for (let i = 0; i < 3; i++) await pass(10 * MIN);
+      const [wait] = await r.engine.waits();
+      r.jobs.length = 0;
+      await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+      for (let i = 0; i < 6; i++) await pass(MIN);
+    },
+  };
+  for (const [name, story] of Object.entries(stories)) {
+    for (let killBefore = 0; killBefore < 12; killBefore++) {
+      await world(finishedSend(), async (r) => {
+        let n = 0;
+        await story(r, async (ms) => {
+          if (n++ === killBefore) r.restart();
+          await passes(r, ms);
+          await passes(r, 0);
+        });
+        startsNone(r);
+        const [question, ...more] = await questions(r);
+        assert.equal(more.length, 0, `${name}, killed before pass ${killBefore}`);
+        assert.match(question ?? "", CHECK_FAILED_OR_SENT, `${name}, killed before pass ${killBefore}`);
+      });
+    }
+  }
+});
