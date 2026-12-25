@@ -335,6 +335,11 @@ export function createTrackerEngine({
     return actor?.kind === "duty" && actor.id === caller.filerId;
   }
 
+  const filedByRun = (itemId, capKey) => {
+    const created = get("SELECT actor FROM item_event WHERE item_id=? AND kind='created' ORDER BY seq LIMIT 1", itemId);
+    return created != null && parse(created.actor)?.capKey === capKey;
+  };
+
   function find(caller, ref, { input = {}, mutate = true } = {}) {
     if (ref == null || ref === "") fail("INVALID", "Name the item: its id (itm_…) or #number");
     const text = String(ref).trim();
@@ -348,7 +353,9 @@ export function createTrackerEngine({
     if (mutate && row) keepInScope(caller, row.project_slug, "changed");
     // A caller that is not the user sees only its own project's items; one it may not see is answered as missing.
     const scoped = caller.kind === "you" || caller.kind === "system" || caller.kind === "sorter" || caller.kind === "chaser";
-    if (!row || (!scoped && (row.project_slug == null || row.project_slug !== (caller.project ?? null)))) fail("NOT_FOUND", `No item ${text} in this project. Use tracker_read to see the items`, 404);
+    // (or what its own task filed: a task of Manta's own chat files into the project it works in, not the one it runs in)
+    const own = () => text.startsWith("itm_") && caller.kind === "filer" && !!caller.capKey && filedByRun(row.id, caller.capKey);
+    if (!row || (!scoped && (row.project_slug == null || row.project_slug !== (caller.project ?? null)) && !own())) fail("NOT_FOUND", `No item ${text} in this project. Use tracker_read to see the items`, 404);
     if (mutate && caller.kind === "duty" && caller.itemId !== row.id) fail("NOT_ALLOWED", "This task was started for another item and can only change that one", 403);
     return row;
   }
