@@ -20,6 +20,11 @@ const OFFLINE_MS = 2 * 60_000;
 const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const UP = ["online", "idle"];
+/**
+ * The local worker's run of a task has a key of its own: a machine asked for the same task before it took `<jobId>:1` (or a later
+ * round's number), and a run given up stays closed for good. No machine round reaches this number.
+ */
+const LOCAL_ATTEMPT = 1_000_000;
 
 /** The user service of the worker. Linux with systemd only: elsewhere tasks stay on today's path. */
 export function systemdService({ releaseRoot, unitDir = join(homedir(), ".config", "systemd", "user"), exec = run } = {}) {
@@ -128,7 +133,7 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
       log(`[workers] ${job.id} is not given to the local worker: ${e?.message ?? e}`);
       return null;
     }
-    return { on: "machine", local: true, key: `${job.id}:1`, session: job.childSessionID };
+    return { on: "machine", local: true, key: `${job.id}:${LOCAL_ATTEMPT}`, session: job.childSessionID };
   }
 
   /** → does the worker have it? Not: the caller sends the prompt itself. */
@@ -144,10 +149,11 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
       const res = await within(
         link().submit({
           jobId: job.id,
-          attempt: 1,
+          attempt: LOCAL_ATTEMPT,
           params: {
             kind: "job",
-            convId: `job-${job.id}`,
+            // (not the machine's `job-<id>`: a late machine submission shares nothing with this run)
+            convId: `local-${job.id}`,
             projectId: slug,
             workdir: { source: "local", localPath: job.executionDirectory, branch: job.branch, baseSha: job.baseSha },
             session: {
