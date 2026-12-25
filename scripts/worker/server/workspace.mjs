@@ -54,14 +54,16 @@ export class Busy extends Error {}
 const BUSY_STATUS = 75;
 
 /**
- * `lock(name, fn)`: `fn` under the lock file `<dir>/.<name>.lock`. A `flock` child holds it for as long as its standard input is
- * open, so it ends with this process too.
+ * `lock(name, fn)`: `fn` under the lock file `<dir>/.<name>.lock`. A shell holds it (`flock`) for as long as its standard input is
+ * open, so it ends with this process too. A lock file may be deleted by the one holding it, as the last thing it does: who then gets
+ * the deleted file's lock takes the new one instead.
  */
+const HOLD = 'while :; do exec 9>>"$1" || exit; flock --wait "$2" --conflict-exit-code "$3" 9 || exit; [ "/proc/$$/fd/9" -ef "$1" ] && break; done; echo; exec cat';
 export const fileLock = (dir, waitSeconds = 900) => async (name, fn) => {
-  const child = spawn("flock", ["--wait", String(waitSeconds), "--conflict-exit-code", String(BUSY_STATUS), join(dir, `.${name}.lock`), "sh", "-c", "echo; exec cat"], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn("sh", ["-c", HOLD, "sh", join(dir, `.${name}.lock`), String(waitSeconds), String(BUSY_STATUS)], { stdio: ["pipe", "pipe", "inherit"] });
   const exited = new Promise((resolve) => child.once("close", resolve));
   await new Promise((resolve, reject) => {
-    child.once("error", (e) => reject(new Error(`flock could not be run (${e.code})`)));
+    child.once("error", (e) => reject(new Error(`the lock ${name} can't be taken (${e.code})`)));
     child.stdout.once("data", resolve);
     exited.then((status) => reject(status === BUSY_STATUS ? new Busy("the server is busy with another verb; try again") : new Error(`the lock ${name} can't be taken (flock ended with ${status})`)));
   });
@@ -469,6 +471,14 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
         failed.push(`${name}: ${e.message}`);
       }
     }
+    // the lock file of a workspace that is gone: one for every task otherwise
+    for (const file of existsSync(paths.state) ? readdirSync(paths.state) : []) {
+      const name = /^\.ws-(.+)\.lock$/.exec(file)?.[1];
+      if (!name || !NAME.test(name)) continue;
+      await lock(`ws-${name}`, async () => {
+        if (!(await read(name))) await rm(join(paths.state, file), { force: true });
+      });
+    }
     if (failed.length) throw new Error(`could not expire ${failed.join("; ")}`);
     return { expired: done };
   }
@@ -530,8 +540,17 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     return update(spec);
   }
 
-  /** Nothing of Manta is left on this server: every workspace, unit, user, file and release. */
+  /**
+   * Nothing of Manta is left on this server: every workspace, unit, user, file and release. It waits for a running update or wall
+   * proof, which write into what goes. The programs go last, so that one cut or failed can always be run again.
+   */
   async function uninstall() {
+    await mkdir(paths.state, { recursive: true }); // the locks' folder; gone after a cut run
+    await lock("release", () => lock("probe", takeAway));
+    return { uninstalled: true };
+  }
+
+  async function takeAway() {
     for (const name of names()) await lock(`ws-${name}`, () => verbs.remove({ name }));
     const installed = (unit) => existsSync(join(paths.units, unit));
     for (const unit of ["manta-expire.timer", "manta-login.socket"]) if (installed(unit)) await systemctl("disable", "--quiet", "--now", unit);
@@ -541,8 +560,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     for (const unit of [...UNITS, "manta-ws@.service.d"]) await rm(join(paths.units, unit), { recursive: true, force: true });
     await systemctl("daemon-reload");
     if ((await exec("getent", ["passwd", LOGIN_USER], { ok: [0, 2] })).status === 0) await exec("userdel", [LOGIN_USER]);
-    for (const dir of [paths.run, paths.releases, paths.state]) await rm(dir, { recursive: true, force: true });
-    return { uninstalled: true };
+    for (const dir of [paths.run, paths.state, paths.releases]) await rm(dir, { recursive: true, force: true });
   }
 
   const verbs = {

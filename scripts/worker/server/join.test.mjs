@@ -24,6 +24,7 @@ function world(t, { uid = 0, arch = "x86_64", memoryKB = 4_000_000, free = 50e9,
   // the box says no, so that a server that passes the checks goes no further
   stub("curl", `cat >/dev/null; echo '{"error":"This command has expired. Copy a new one from Manta."}'`);
   for (const name of ["tar", "xz", "sha256sum", "flock", "git", "useradd", "userdel", "runuser", "pkill", "pgrep", "getent", "systemctl"]) stub(name, "exit 0");
+  stub("ldconfig", `echo "	libatomic.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libatomic.so.1"`);
   if (systemd) mkdirSync(join(root, "run/systemd/system"), { recursive: true });
   writeFileSync(join(root, "meminfo"), `MemTotal:       ${memoryKB} kB\n`);
   const run = ({ umask = "022" } = {}) => spawnSync("bash", ["-c", `umask ${umask}; sed "s/@BOX_ID@/box-1/" "$1" | bash -s -- https://box.example CODE`, "sh", SCRIPT], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, MANTA_JOIN_ROOT: root, MANTA_JOIN_MEMINFO: join(root, "meminfo") } });
@@ -65,9 +66,9 @@ test("the box itself and another box's server are refused; a fit server gets the
   assert.equal(existsSync(join(fit.root, "opt")), false);
 });
 
-/** A box that takes the join; `node` is what happens to the download of Node. Every call of `tar` is noted. */
-function joining(t, node) {
-  const w = world(t);
+/** A box that takes the join; `node` is what happens to the download of Node, `starts` what the unpacked Node does. Every call of `tar` is noted. */
+function joining(t, node, { starts = "exit 0", free } = {}) {
+  const w = world(t, { free });
   w.stub(
     "curl",
     `out=; prev=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
@@ -79,7 +80,8 @@ case "$*" in
 esac`,
   );
   w.stub("sha256sum", "cat >/dev/null");
-  w.stub("tar", `echo "$*" >>"${w.root}/tar"`);
+  writeFileSync(join(w.root, "node-stub"), `#!/bin/sh\n${starts}\n`, { mode: 0o755 });
+  w.stub("tar", `echo "$*" >>"${w.root}/tar"; [ "$1" != -xJf ] || { mkdir -p "$5/bin"; cp "${w.root}/node-stub" "$5/bin/node"; }`);
   return w;
 }
 
@@ -112,4 +114,34 @@ test("an answer that is not the box's says so", (t) => {
   const r = w.run();
   assert.equal(r.status, 1);
   assert.match(r.stderr, /https:\/\/box\.example did not answer as a Manta box/);
+});
+
+test("a server without libatomic is told its package's name, before anything changes", (t) => {
+  const w = world(t);
+  // (another processor's copy does not count)
+  w.stub("ldconfig", `echo "	libatomic.so.1 (libc6) => /lib/i386-linux-gnu/libatomic.so.1"`);
+  const r = w.run();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Install these first.*libatomic1 \(libatomic on Fedora and Rocky\)/);
+  assert.equal(existsSync(join(w.root, "opt")), false);
+});
+
+test("a server on which Node does not start says why, keeps nothing, and the box is told", (t) => {
+  const w = joining(t, `: >"$out"`, { starts: `echo "version GLIBC_2.28 not found" >&2; exit 127` });
+  const r = w.run();
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /Node does not start on this server: version GLIBC_2\.28 not found/);
+  assert.equal(readFileSync(join(w.root, "left"), "utf8"), "left\n");
+  assert.equal(existsSync(join(w.root, "opt/manta-releases")), false);
+});
+
+test("a repair needs only a release's room, not a first join's", (t) => {
+  const repair = (free) => {
+    const w = joining(t, "exit 22", { free });
+    mkdirSync(join(w.root, "var/lib/manta-server"), { recursive: true });
+    writeFileSync(join(w.root, "var/lib/manta-server/link.json"), '{"boxId":"box-1","credential":"c"}');
+    return w.run();
+  };
+  assert.equal(repair(3e9).status, 22); // as far as the download
+  assert.match(repair(1e9).stderr, /at least 2 GB of free disk/);
 });

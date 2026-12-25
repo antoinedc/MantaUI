@@ -33,15 +33,27 @@ function workspace(argv, stdin) {
   });
 }
 
+/** `link()` → link.json as it is now: a repair gives the server a new credential while this runs, and the old one then ends. */
 export function createLink({ link, ws = workspace, release = currentRelease, fetchImpl = fetch, log = console.log, pause = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
-  const post = (name, body) =>
-    fetchImpl(`${link.url.replace(/\/+$/, "")}/worker/v1/server/${name}`, {
+  let known = null;
+  const current = () => {
+    try {
+      return (known = link());
+    } catch (e) {
+      if (!known) throw e;
+      return known; // uninstalled: the last answers go out all the same
+    }
+  };
+  const post = (name, body) => {
+    const { url, credential } = current();
+    return fetchImpl(`${url.replace(/\/+$/, "")}/worker/v1/server/${name}`, {
       method: "POST",
       redirect: "error",
-      headers: { authorization: `Server ${link.credential}`, "content-type": "application/json" },
+      headers: { authorization: `Server ${credential}`, "content-type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(POLL_MS),
     });
+  };
   const running = new Set();
   let exit = null;
   let uninstalled = false;
@@ -124,7 +136,7 @@ export function createLink({ link, ws = workspace, release = currentRelease, fet
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const link = createLink({ link: readLink() });
+  const link = createLink({ link: () => readLink() });
   if (process.argv[2] === "--check") await link.check();
   else process.exit(await link.run());
 }

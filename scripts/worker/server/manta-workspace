@@ -5,9 +5,6 @@
 //   rest <name> --for-ms <ms>                     remove <name> | get <name> | list | room | readings | expire
 //   probe | release (stdin: what to install) | uninstall
 // One line of JSON on stdout: {"ok":true,…} or {"ok":false,"error":…} with status 1; status 75 when another verb kept its lock too long (workspace.mjs: Locks).
-//
-// Behind a restricted SSH key the forced command is `manta-workspace ssh "$SSH_ORIGINAL_COMMAND"` (through sudo when the user is not
-// root): the client's words arrive as ONE argument. They are split on spaces only; no allowed word holds one.
 import { createServer } from "node:net";
 import { update } from "./release.mjs";
 import { Busy, createWorkspaces, parseArgs } from "./workspace.mjs";
@@ -35,9 +32,7 @@ const portFree = (port) =>
     server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
   });
 
-const argv = process.argv[2] === "ssh" ? (process.argv[3] ?? "").split(" ").filter(Boolean) : process.argv.slice(2);
-// the SSH client may send the program's name first, as in any command line
-if (process.argv[2] === "ssh" && argv[0]?.split("/").at(-1) === "manta-workspace") argv.shift();
+const argv = process.argv.slice(2);
 
 try {
   parseArgs(argv); // refused before anything, the lock included

@@ -23,12 +23,20 @@ async function world(t, { release = "r1", answers = {} } = {}) {
     calls.push([argv.join(" "), stdin]);
     return answers[argv[0]] ?? { ok: true };
   };
-  const link = createLink({ link: { url, credential: joined.credential }, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
+  const saved = { url, credential: joined.credential };
+  const link = createLink({ link: () => ({ ...saved }), ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
   const until = async (fn) => {
     for (let i = 0; i < 500 && !fn(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(fn(), "timed out");
   };
-  return { box, link, calls, id: joined.serverId, until };
+  // as join.sh's repair does: a new credential, written to link.json
+  const rejoin = async () => {
+    const { command } = await box.mintCommand("https://box.example");
+    const again = await (await fetch(`${url}/worker/v1/server/join`, { method: "POST", body: JSON.stringify({ code: command.split("'").at(-2), hostname: "h", credential: saved.credential }) })).json();
+    saved.credential = again.credential;
+    return { old: joined.credential };
+  };
+  return { box, link, calls, id: joined.serverId, until, rejoin, url };
 }
 
 const verbs = (calls) => calls.map(([argv]) => argv).filter((v) => v !== "readings");
@@ -78,5 +86,19 @@ test("a server whose walls fail stops its tasks", async (t) => {
   await until(() => box.list()[0].heardAt);
   assert.deepEqual(verbs(calls).slice(0, 3), ["probe", "list", `rest a --for-ms ${7 * 86_400_000}`]);
   await box.remove(box.list()[0].id);
+  assert.equal(await exit, 0);
+});
+
+test("the running link takes up a repair's new credential, so it isn't locked out when the old one ends", async (t) => {
+  const { box, link, id, until, rejoin, url } = await world(t);
+  const exit = link.run();
+  await until(() => box.list()[0].heardAt);
+  const { old } = await rejoin();
+  // the new one is used (as an update's download does), so the old one is over
+  const poll = () => fetch(`${url}/worker/v1/server/poll`, { method: "POST", headers: { authorization: `Server ${old}` }, body: JSON.stringify({ release: "r1", check: true }) });
+  await until(() => box.list()[0].heardAt);
+  assert.deepEqual(await box.send(id, ["readings"], undefined, { timeoutMs: 3000 }), { ok: true });
+  assert.equal((await poll()).status, 401);
+  await box.remove(id);
   assert.equal(await exit, 0);
 });

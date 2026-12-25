@@ -43,9 +43,9 @@ async function until(what, fn, ms = 90_000) {
 const sh = (cmd) => execFileSync("bash", ["-c", cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const shTry = (cmd) => spawnSync("bash", ["-c", cmd], { encoding: "utf8" }).stdout.trim();
 
-/** `manta-workspace` as Manta calls it over SSH: the words in one argument, secrets on standard input. */
+/** `manta-workspace` as the link calls it: the words as arguments, secrets on standard input. */
 function ws(words, input) {
-  const r = spawnSync(`${REL}/node/bin/node`, [WS, "ssh", words], { input: input ?? "", encoding: "utf8" });
+  const r = spawnSync(`${REL}/node/bin/node`, [WS, ...words.split(" ")], { input: input ?? "", encoding: "utf8" });
   let body = null;
   try {
     body = JSON.parse(r.stdout);

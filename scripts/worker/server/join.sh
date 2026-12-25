@@ -30,11 +30,16 @@ main() {
   [ "$memory" -ge 2441406 ] || die "Manta needs a server with at least 2.5 GB of memory."
   local dir=$releases
   until [ -d "$dir" ]; do dir=$(dirname "$dir"); done
-  [ "$(df -PB1 "$dir" | awk 'NR==2 {print $4}')" -ge 20000000000 ] || die "Manta needs at least 20 GB of free disk space for $releases."
+  # a repair brings no more than a release, and a server in use can hold less than a first join asks
+  local disk=20
+  [ ! -f "$state/link.json" ] || disk=2
+  [ "$(df -PB1 "$dir" | awk 'NR==2 {print $4}')" -ge "${disk}000000000" ] || die "Manta needs at least $disk GB of free disk space for $releases."
   local tool missing=""
   for tool in curl tar xz sha256sum flock git useradd userdel runuser pkill pgrep getent systemctl; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
   done
+  # the box's Node needs it, and stock Debian, Fedora and Rocky servers don't have it
+  grep -q 'libatomic\.so\.1 (libc6,x86-64' <<<"$(ldconfig -p)" || missing="$missing libatomic1 (libatomic on Fedora and Rocky)"
   [ -z "$missing" ] || die "Install these first, then run the command again:$missing"
   local auth
   for auth in "$root"/root/.manta/auth.json "$root"/home/*/.manta/auth.json; do
@@ -86,6 +91,9 @@ main() {
   # --no-same-owner: as root, tar would keep the archive's owners, and an ordinary user with that number could rewrite what root runs
   tar -xJf "$staging/$archive" --no-same-owner -C "$staging/node" --strip-components=1
   rm "$staging/$archive"
+  # while the clean-up is still armed: a Node that can't start here would never clean up after itself
+  local started
+  started=$("$staging/node/bin/node" --version 2>&1) || die "Node does not start on this server: $started"
   curl -fsSL --retry 3 -o "$staging/release.tgz" -H @<(printf 'authorization: Server %s\n' "$credential") "$url/worker/v1/server/release"
   echo "$release_sum  $staging/release.tgz" | sha256sum -c --quiet - || die "The download from your box is damaged. Run the command again."
   tar -xzf "$staging/release.tgz" --no-same-owner -C "$staging/app"

@@ -3,11 +3,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { capacity, createWorkspaces, parseArgs, parseEnrol } from "./workspace.mjs";
+import { capacity, createWorkspaces, fileLock, parseArgs, parseEnrol } from "./workspace.mjs";
 
 function world(t, { memoryGB = 8 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-ws-"));
@@ -70,12 +70,14 @@ test("only the exact shape of each verb is accepted", () => {
   }
 });
 
-test("the entry refuses before it touches anything, also when the words come from SSH as one argument", () => {
+test("the entry refuses before it touches anything", () => {
   const entry = fileURLToPath(new URL("./manta-workspace", import.meta.url));
-  for (const args of [["ssh", "make x$(id) --image p --limit-ms 1 --keep-ms 1"], ["ssh", "rm -rf /"], ["ssh"], ["make", "../x"]]) {
+  for (const args of [["ssh", "list"], ["rm", "-rf", "/"], [], ["make", "../x"]]) {
     const r = spawnSync(process.execPath, [entry, ...args], { encoding: "utf8" });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(JSON.parse(r.stdout).ok, false);
+    // there is one way in: the verbs themselves
+    if (args[0] === "ssh") assert.match(JSON.parse(r.stdout).error, /^unknown verb/);
   }
 });
 
@@ -236,6 +238,104 @@ test("uninstall leaves no workspace, unit, user, file or release", async (t) => 
   assert.deepEqual(readdirSync(w.paths.units), []);
   assert.deepEqual([w.paths.state, w.paths.releases, w.paths.run].map((p) => existsSync(p)), [false, false, false]);
   assert.ok(w.calls.includes("systemctl disable --quiet --now manta-link.service"));
+});
+
+/** A server with something of everything uninstall takes away. */
+async function installed(t) {
+  const w = world(t);
+  await w.make("a");
+  await w.call("start a", ENROL);
+  for (const unit of ["manta-expire.timer", "manta-login.socket", "manta-login.service", "manta-link.service"]) writeFileSync(join(w.paths.units, unit), "x");
+  w.users.add("manta-login");
+  return w;
+}
+const nothingLeft = (w) => {
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(w.paths.units), []);
+  assert.deepEqual([w.paths.state, w.paths.releases, w.paths.run].map((p) => existsSync(p)), [false, false, false]);
+};
+const tick = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+
+for (const busy of ["release", "probe"]) {
+  test(`uninstall waits for a running ${busy} before it touches anything`, async (t) => {
+    const w = await installed(t);
+    let done;
+    let removing;
+    await fileLock(w.paths.state)(busy, async () => {
+      removing = w.call("uninstall").then(() => (done = true));
+      await tick();
+      assert.ok(!done);
+      assert.ok(w.users.has("mw-a"));
+      assert.ok(existsSync(join(w.paths.units, "manta-link.service")));
+    });
+    await removing;
+    nothingLeft(w);
+  });
+}
+
+test("an uninstall that was cut at any of its steps leaves nothing when run again", async (t) => {
+  const whole = await installed(t);
+  const from = whole.calls.length;
+  await whole.call("uninstall");
+  const steps = [...new Set(whole.calls.slice(from))];
+  assert.ok(steps.length > 8, String(steps.length));
+  for (const step of steps) {
+    const w = await installed(t);
+    w.cutAt = step.replaceAll(whole.paths.units, w.paths.units);
+    await assert.rejects(w.call("uninstall"), /cut at/, step);
+    w.cutAt = null;
+    await w.call("uninstall");
+    nothingLeft(w);
+  }
+});
+
+test("the programs go last: an uninstall that fails on the state folder can be run again", async (t) => {
+  const w = await installed(t);
+  const stuck = join(w.paths.state, "stuck");
+  mkdirSync(stuck);
+  writeFileSync(join(stuck, "file"), "x");
+  chmodSync(stuck, 0o500);
+  t.after(() => existsSync(stuck) && chmodSync(stuck, 0o700));
+  await assert.rejects(w.call("uninstall"), /EACCES|EPERM|ENOTEMPTY/);
+  assert.ok(existsSync(join(w.paths.releases, "current")));
+  chmodSync(stuck, 0o700);
+  await w.call("uninstall");
+  nothingLeft(w);
+  // cut between the state folder and the programs
+  mkdirSync(join(w.paths.releases, "r1"), { recursive: true });
+  await w.call("uninstall");
+  nothingLeft(w);
+});
+
+test("the hourly cleanup deletes the lock file of a workspace that is gone", async (t) => {
+  const w = world(t);
+  await w.make("a");
+  await w.make("b");
+  await w.call("remove a");
+  await w.call("expire");
+  assert.deepEqual(readdirSync(w.paths.state).filter((f) => f.startsWith(".ws-")), [".ws-b.lock"]);
+});
+
+test("one who waited on a lock file that was deleted still takes turns with the next", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lock = fileLock(dir);
+  const events = [];
+  let waiter;
+  let next;
+  await lock("x", async () => {
+    waiter = lock("x", async () => events.push("waiter"));
+    await tick();
+    rmSync(join(dir, ".x.lock"));
+    next = lock("x", async () => {
+      events.push("next in");
+      await tick(400);
+      events.push("next out");
+    });
+    await tick();
+  });
+  await Promise.all([waiter, next]);
+  assert.deepEqual(events, ["next in", "next out", "waiter"]);
 });
 
 test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {
