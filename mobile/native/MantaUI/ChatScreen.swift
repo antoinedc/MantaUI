@@ -900,7 +900,7 @@ private struct ChatScreenContent: View {
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
             onDelete: { Task { await deleteSession() } },
-            canDelete: MantaOwnChat.offersDelete(project: projectName, clearRoute: sessionWindow?.clearRoute),
+            canDelete: MantaOwnChat.offersDelete(clearRoute: sessionWindow?.clearRoute),
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
             scheduleCount: scheduleCount,

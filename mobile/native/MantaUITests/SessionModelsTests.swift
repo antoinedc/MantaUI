@@ -505,13 +505,11 @@ final class SessionModelsTests: XCTestCase {
     }
 
     func testChatMenuDeleteFollowsTheResolvedWindow() {
-        XCTAssertFalse(MantaOwnChat.offersDelete(project: "manta-agents", clearRoute: .mantaChat))
-        XCTAssertTrue(MantaOwnChat.offersDelete(project: "manta-agents", clearRoute: .window))
-        XCTAssertTrue(MantaOwnChat.offersDelete(project: "app", clearRoute: .window))
+        XCTAssertFalse(MantaOwnChat.offersDelete(clearRoute: .mantaChat))
+        XCTAssertTrue(MantaOwnChat.offersDelete(clearRoute: .window))
     }
 
-    func testChatMenuDeleteWaitsForTheFolderOnlyInTheAgentsProject() {
-        XCTAssertFalse(MantaOwnChat.offersDelete(project: "manta-agents", clearRoute: nil))
-        XCTAssertTrue(MantaOwnChat.offersDelete(project: "app", clearRoute: nil))
+    func testChatMenuDeleteWaitsForTheWindow() {
+        XCTAssertFalse(MantaOwnChat.offersDelete(clearRoute: nil))
     }
 }

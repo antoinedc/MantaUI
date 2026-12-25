@@ -123,11 +123,10 @@ enum MantaOwnChat {
         return folder == "agents/manta/home" || folder.hasSuffix("/agents/manta/home")
     }
 
-    /// The chat menu's Delete. `clearRoute` is nil until the screen has found its window: in the agents' session
-    /// Delete stays hidden until then.
-    static func offersDelete(project: String, clearRoute: SessionClearRoute?) -> Bool {
-        guard let clearRoute else { return project != tmuxSession }
-        return clearRoute == .window
+    /// The chat menu's Delete. `clearRoute` is nil until the screen has found its window: Delete stays hidden
+    /// until then.
+    static func offersDelete(clearRoute: SessionClearRoute?) -> Bool {
+        clearRoute == .window
     }
 }
 
