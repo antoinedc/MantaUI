@@ -81,6 +81,22 @@ export function createPlugin(args) {
   }
 
   const silentSince = new Map(); // workerId → when this process first saw it silent: a restart of the box starts the clock again
+  /** jobId → the login last sent for it. Memory only; after a restart of the box the server process sends each running task's again. */
+  const logins = new Map();
+  /** The workers that are gone and whose server has taken the login since. */
+  const restored = new Set();
+  /** A server that restarted has lost its logins and started nothing: the task's is given again, which starts it. */
+  async function restore(set, runKey, workerId) {
+    const login = logins.get(jobOf(runKey));
+    if (!login || restored.has(workerId)) return;
+    restored.add(workerId);
+    try {
+      await set.plugin.login({ key: runKey, token: login.token });
+    } catch (e) {
+      restored.delete(workerId); // asked again at the next check
+      log("warn", `run ${runKey}: its login is not back on its server yet: ${e.message}`);
+    }
+  }
   async function checkLost() {
     const lostMs = own.lostMs ?? LOST_SILENT_MS;
     const seen = new Set();
@@ -88,6 +104,7 @@ export function createPlugin(args) {
       for (const { runKey, workerId, state } of Object.values(set.plugin.records())) {
         if (state !== "running" || store.getRun(runKey)?.run.status === "terminal" || LIVE.includes(core.linkState(workerId))) continue;
         seen.add(workerId);
+        await restore(set, runKey, workerId);
         if (!silentSince.has(workerId)) silentSince.set(workerId, now());
         if (now() - silentSince.get(workerId) < lostMs) continue;
         // the outage may be ours: then nothing is moved
@@ -102,6 +119,7 @@ export function createPlugin(args) {
       }
     }
     for (const workerId of silentSince.keys()) if (!seen.has(workerId)) silentSince.delete(workerId);
+    for (const workerId of restored) if (!seen.has(workerId)) restored.delete(workerId);
   }
   const timer = setInterval(() => void checkLost().catch((e) => log("error", `silent servers not checked: ${e.message}`)), CHECK_MS);
   timer.unref();
@@ -141,6 +159,7 @@ export function createPlugin(args) {
     async submitted(key, login) {
       const set = ownOf(key);
       if (!set) return main.submitted(key, login);
+      if (login) logins.set(jobOf(key), login);
       const row = store.getRun(key);
       const { projectId, workdir } = row.params;
       await recipe(set, projectId, workdir.localPath);
@@ -158,7 +177,10 @@ export function createPlugin(args) {
     },
     remove: (key) => pluginFor(key).remove(key),
     limits: (key, next) => pluginFor(key).limits(key, next),
-    login: (next) => pluginFor(next.key).login(next),
+    login: (next) => {
+      if (ownOf(next.key)) logins.set(jobOf(next.key), { token: next.token });
+      return pluginFor(next.key).login(next);
+    },
     abandon: (key) => pluginFor(key).abandon(key),
     worker: (name, workerId) => all().forEach((p) => p.worker(name, workerId)),
     stop() {

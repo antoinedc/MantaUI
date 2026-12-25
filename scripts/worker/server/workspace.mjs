@@ -305,6 +305,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       // never without its port held
       `Requires=${socket(rec.name)}`,
       `After=${socket(rec.name)}`,
+      // not before this boot's walls are proven, whoever asks for it (the held port, a restart)
+      `ConditionPathExists=${wallsFile}`,
       "[Service]",
       "ExecStart=",
       `ExecStart=${rel}/node/bin/node ${rel}/app/src/cli/manta.mjs worker run`,
@@ -526,7 +528,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     // recorded before it runs: cut here, it is held to these times and not to the older ones
     Object.assign(rec, { state: "running", url, limitMs, keepMs, expiresAt: now() + limitMs });
     await save(rec);
-    await systemctl("enable", "--quiet", unit(rec.name));
+    // never enabled: after a restart of the server `login` starts it
     await systemctl("start", unit(rec.name));
     return view(rec);
   }
@@ -586,6 +588,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await exec("chown", [`root:${LOGIN_USER}`, paths.run, `${file}.tmp`]);
     await chmod(`${file}.tmp`, 0o640);
     await rename(`${file}.tmp`, file);
+    // after a restart of the server a running task's service waits for this: it starts with its login in place
+    if (rec.state === "running") {
+      needWalls();
+      await systemctl("start", unit(name)); // nothing for one that runs
+    }
     return { name, login: true };
   }
 

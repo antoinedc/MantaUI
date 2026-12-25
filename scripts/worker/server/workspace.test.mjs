@@ -272,6 +272,34 @@ test("loopback and private name servers and box addresses are opened as before",
   assert.match(w.dropIn("a"), /IPAddressAllow=192\.168\.1\.10 127\.0\.0\.53 10\.0\.0\.2\n/);
 });
 
+test("a task's service is not started at boot: only behind proven walls, once the box gives the login again", async (t) => {
+  const w = world(t);
+  const unitOf = "manta-ws@a.service";
+  const starts = () => w.calls.filter((c) => c === `systemctl start ${unitOf}`).length;
+  await w.make("a");
+  await w.call("login a", "MARKER-TOKEN\n");
+  assert.equal(starts(), 0, "made, not started: a login starts nothing");
+  await w.call("start a", ENROL);
+  assert.ok(!w.calls.includes(`systemctl enable --quiet ${unitOf}`), "nothing starts it at boot");
+  assert.match(w.dropIn("a"), new RegExp(`\\[Unit\\][^[]*ConditionPathExists=${join(w.paths.run, "walls-ok")}\n`));
+  // a reboot: /run is gone
+  rmSync(join(w.paths.run, "walls-ok"));
+  rmSync(join(w.paths.run, "a.json"));
+  w.calls.length = 0;
+  await assert.rejects(w.call("login a", "MARKER-TOKEN\n"), /not proven/);
+  assert.equal(starts(), 0, "a failed proof starts nothing");
+  await w.call("probe");
+  let loginThere = false;
+  w.onCommand = (line) => line === `systemctl start ${unitOf}` && (loginThere = existsSync(join(w.paths.run, "a.json")));
+  await w.call("login a", "MARKER-TOKEN\n");
+  assert.equal(starts(), 1);
+  assert.equal(loginThere, true, "the login is there before the task runs");
+  await w.call("rest a --for-ms 9000");
+  w.calls.length = 0;
+  await w.call("login a", "MARKER-TOKEN\n");
+  assert.equal(starts(), 0, "a resting one stays stopped");
+});
+
 test("after a restart of the server, nothing is started or woken until the walls are proven again", async (t) => {
   const w = world(t);
   await w.make();
