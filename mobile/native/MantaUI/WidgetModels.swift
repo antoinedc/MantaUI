@@ -208,6 +208,20 @@ struct WidgetHeightBook {
 
 // MARK: - The two pages of a widget web view (pure)
 
+/// The scheme loads WebKit is still waiting on. Answering a task after WebKit stopped it raises "This task has
+/// already been stopped" and ends the app, and a fetch can outlive its web view: every answer is claimed here first.
+/// The answer holds its task, so an id cannot be reused while it is in flight.
+struct WidgetSchemeLoads {
+    private var waiting: Set<ObjectIdentifier> = []
+
+    mutating func start(_ task: AnyObject) { waiting.insert(ObjectIdentifier(task)) }
+
+    mutating func stop(_ task: AnyObject) { waiting.remove(ObjectIdentifier(task)) }
+
+    /// True once, for a task that was started and not stopped: answer it now.
+    mutating func claim(_ task: AnyObject) -> Bool { waiting.remove(ObjectIdentifier(task)) != nil }
+}
+
 /// `manta-widget://<id>/card` is the app's wrapper page (the web view's own
 /// document); `manta-widget://<id>/` is the snippet, in the wrapper's frame.
 enum WidgetRoute: Equatable {

@@ -4,7 +4,7 @@
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { createForeignResumeWatch, isRestartNotice, parseEtimeMs, readServeUptimeMs, SERVE_START_GRACE_MS } from "./foreignResume.mjs";
+import { createForeignResumeWatch, isRestartNotice, parseEtimeMs, readServeProcess, readServeUptimeMs, SERVE_START_GRACE_MS } from "./foreignResume.mjs";
 
 const NOW = 10_000_000_000;
 const HOUR = 3600_000;
@@ -180,6 +180,13 @@ describe("helpers", () => {
     assert.equal(parseEtimeMs("2-00:00:10"), (48 * 3600 + 10) * 1000);
     assert.equal(parseEtimeMs(""), null);
     assert.equal(parseEtimeMs("abc"), null);
+  });
+
+  test("readServeProcess: the same process reads the same every time; no pid or an unreadable start is null", async () => {
+    const read = (lstart) => readServeProcess({ supervisor: "systemd", readPid: async () => 4242, lstart: async () => lstart });
+    assert.deepEqual(await read("Thu Dec 24 05:00:00 2026\n"), { id: `4242:${Date.UTC(2026, 11, 24, 5)}`, startedAt: Date.UTC(2026, 11, 24, 5) });
+    assert.equal(await read(""), null);
+    assert.equal(await readServeProcess({ supervisor: "nohup", readPid: async () => null }), null);
   });
 
   test("readServeUptimeMs: pid → ps etime; no pid or a failing read is null", async () => {

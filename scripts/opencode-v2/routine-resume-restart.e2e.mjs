@@ -140,7 +140,7 @@ try {
       chats: { projectOf: async (dir) => (dir === repo ? { slug: "app", name: "App" } : null), open: async () => ({ sessionId: chat.id, chatName: "App" }) },
       mayRepeat: gate.mayRepeat,
       sentBy: gate.sentBy,
-      cutCommands: (job) => delegateMod.readCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: async (t) => t }),
+      cutCommands: (job) => delegateMod.readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: async (t) => t }),
     });
     return { engine, routines };
   };
