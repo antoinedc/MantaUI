@@ -99,6 +99,47 @@ final class PendingPromptStoreTests: XCTestCase {
                        [.uncertain, .uncertain, .failed])
     }
 
+    // MARK: - A retry after the conversation moved
+
+    private func noVerdictRow(_ session: String) -> PendingPrompt {
+        var row = prompt("u", sessionId: session, state: .uncertain)
+        row.messageID = "msg_u"
+        return row
+    }
+
+    func testAResendAfterMovesNamesTheSessionTheRowWasFirstSentTo() {
+        var all = PendingPromptStore.moving([noVerdictRow("a")], from: "a", to: "b")
+        all = PendingPromptStore.moving(all, from: "b", to: "c")
+        PendingPromptStore.save(all, to: defaults)
+        var row = PendingPromptStore.load(defaults)[0]
+        row.resend = true
+        XCTAssertEqual(row.sessionId, "c", "the row is shown where the conversation is")
+        XCTAssertEqual(row.postSessionId(current: "c"), "a")
+        XCTAssertEqual(row.messageID, "msg_u")
+    }
+
+    func testAResendAfterAdoptionNamesTheSessionTheRowWasFirstSentTo() {
+        var row = PendingPromptStore.adopting(
+            [noVerdictRow("a")], previous: [HandoffPreviousEntry(sessionId: "a", kind: .predecessor)], into: "b")[0]
+        row.resend = true
+        XCTAssertEqual(row.sessionId, "b")
+        XCTAssertEqual(row.postSessionId(current: "b"), "a")
+        XCTAssertEqual(row.messageID, "msg_u")
+    }
+
+    func testAFirstSendOfAMovedRowNamesTheCurrentSession() {
+        let row = PendingPromptStore.moving([prompt("w", sessionId: "a")], from: "a", to: "b")[0]
+        XCTAssertEqual(row.postSessionId(current: "b"), "b")
+    }
+
+    func testARowSavedByAnEarlierVersionStillDecodesAndRetriesWhereItIs() {
+        let saved = #"[{"id":"o","sessionId":"a","text":"hi","attachments":[],"state":"failed"}]"#
+        defaults.set(Data(saved.utf8), forKey: PendingPromptStore.defaultsKey)
+        var row = PendingPromptStore.load(defaults).first
+        row?.resend = true
+        XCTAssertEqual(row?.postSessionId(current: "a"), "a")
+    }
+
     func testFailStaleLeavesFailedAlone() {
         PendingPromptStore.save([prompt("f", state: .failed)], to: defaults)
         let migrated = PendingPromptStore.failStaleOnLaunch(defaults)

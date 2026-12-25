@@ -565,6 +565,84 @@ final class ChatInboxStoreTests: XCTestCase {
         XCTAssertEqual(calls[1]["resend"] as? Bool, true, "so the box looks where it was first sent")
     }
 
+    // MARK: - A lost reply, then the conversation moves (#769)
+
+    /// The first `opencode:prompt` gets no answer; later ones succeed.
+    private func loseTheFirstReply() {
+        nonisolated(unsafe) var prompts = 0
+        InboxRPCStub.handler = { channel, _ in
+            guard channel == "opencode:prompt" else { return .result("null") }
+            prompts += 1
+            return prompts == 1 ? .failure(.networkConnectionLost) : .result("{}")
+        }
+    }
+
+    private func assertResendOfTheFirstSend(file: StaticString = #filePath, line: UInt = #line) {
+        let calls = promptCalls()
+        XCTAssertEqual(calls.count, 2, file: file, line: line)
+        XCTAssertEqual(calls.last?["sessionId"] as? String, "ses", "asked where it was first sent", file: file, line: line)
+        XCTAssertEqual(calls.last?["messageID"] as? String, calls.first?["messageID"] as? String, file: file, line: line)
+        XCTAssertEqual(calls.last?["resend"] as? Bool, true, file: file, line: line)
+    }
+
+    func testARetryAfterAMoveNamesTheSessionTheMessageWasFirstSentTo() async {
+        loseTheFirstReply()
+        let h = makeHarness()
+        await h.store.send(text: "deploy it", attachments: [], model: nil)
+        h.store.move(to: "ses2", from: "ses")
+
+        h.store.retry(promptID: h.store.pendingPrompts.first?.id ?? "")
+        await waitUntil { h.store.pendingPrompts.isEmpty }
+        assertResendOfTheFirstSend()
+        XCTAssertFalse(h.store.running, "it may only be found in the earlier part: nothing starts here")
+    }
+
+    func testARetryAfterAdoptionNamesTheSessionTheMessageWasFirstSentTo() async {
+        loseTheFirstReply()
+        await makeHarness().store.send(text: "deploy it", attachments: [], model: nil)
+
+        // The chat is opened again after a handoff, under the successor.
+        let h = makeHarness(sessionId: "ses2")
+        h.store.adoptHeld([HandoffPreviousEntry(sessionId: "ses", kind: .predecessor)])
+        h.store.retry(promptID: h.store.pendingPrompts.first?.id ?? "")
+        await waitUntil { h.store.pendingPrompts.isEmpty }
+        assertResendOfTheFirstSend()
+    }
+
+    func testASendInFlightDuringAMoveThatGetsNoAnswerLeavesTheNewSessionsTurnAlone() async {
+        nonisolated(unsafe) var prompts = 0
+        InboxRPCStub.handler = { channel, _ in
+            guard channel == "opencode:prompt" else { return .result("null") }
+            prompts += 1
+            guard prompts == 1 else { return .result("{}") }
+            Thread.sleep(forTimeInterval: 0.3)
+            return .failure(.networkConnectionLost)
+        }
+        let h = makeHarness()
+        let first = Task { await h.store.send(text: "first", attachments: [], model: nil) }
+        await waitUntil { !self.promptCalls().isEmpty }
+        h.store.move(to: "ses2", from: "ses")
+        await h.store.send(text: "second", attachments: [], model: nil)
+        await first.value
+
+        XCTAssertTrue(h.store.running, "the second message's turn is still running")
+        XCTAssertEqual(h.store.pendingPrompts.map(\.text), ["first"])
+        XCTAssertEqual(h.store.pendingPrompts.first?.state, .uncertain)
+    }
+
+    func testARetryOfARowAnotherScreenTookSendsNothing() async {
+        loseTheFirstReply()
+        let h = makeHarness()
+        await h.store.send(text: "deploy it", attachments: [], model: nil)
+        let id = h.store.pendingPrompts.first?.id ?? ""
+        PendingPromptStore.save(PendingPromptStore.moving(PendingPromptStore.load(), from: "ses", to: "ses2"))
+
+        h.store.retry(promptID: id)
+
+        XCTAssertTrue(h.store.pendingPrompts.isEmpty)
+        XCTAssertEqual(promptCalls().count, 1)
+    }
+
     func testAnIdleSendTheBoxRefusesIsFailedWithTheReason() async {
         InboxRPCStub.handler = { channel, _ in
             channel == "opencode:prompt" ? .rpcError("opencode sendPrompt 400: nope") : .result("null")

@@ -1736,7 +1736,7 @@ final class ChatSessionStore: ObservableObject {
         do {
             try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
-                    sessionId: sessionId,
+                    sessionId: prompt.postSessionId(current: sessionId),
                     text: prompt.text,
                     attachments: prompt.attachments.isEmpty ? nil : prompt.attachments,
                     mentions: prompt.mentions,
@@ -1893,21 +1893,26 @@ final class ChatSessionStore: ObservableObject {
     private func deliver(_ prompt: PendingPrompt) async {
         mark(prompt, .sending)
         guard pendingPrompts.contains(where: { $0.id == prompt.id }) else { return }
+        let sid = prompt.postSessionId(current: sessionId)
+        // A resend naming an earlier part of the conversation may find the
+        // message there and start nothing here: the box's frames say what runs.
+        let ownsTurn = sid == sessionId
         // Set up the optimistic turn state `send()` used to set inline. A user
         // submit is a genuinely new turn: re-arm the one-per-turn completion
         // latch, mint the streaming tail's stable id, and assume the turn is
         // running until the box confirms (the running frame, then the canonical
         // refetch of the real user message, land within a second).
-        running = true
-        optimisticRunning = true
-        turnComplete = false
-        completionArmed = true
-        sessionError = nil
-        if runningSince == nil {
-            runningSince = Date()
-            streamingTailID = "live-\(sessionId)-\(UUID().uuidString)"
+        if ownsTurn {
+            running = true
+            optimisticRunning = true
+            turnComplete = false
+            completionArmed = true
+            sessionError = nil
+            if runningSince == nil {
+                runningSince = Date()
+                streamingTailID = "live-\(sessionId)-\(UUID().uuidString)"
+            }
         }
-        let sid = sessionId
         do {
             try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
@@ -1924,6 +1929,7 @@ final class ChatSessionStore: ObservableObject {
             // Success: nothing is outstanding any more. Drop the pending row;
             // the canonical refetch already carries the real user message.
             remove(prompt.id)
+            if !ownsTurn { scheduleRefetch() }
             // A dictated note's user message now exists on the box; refetch the
             // notes so its player bubble attaches under it (BET-1029).
             Task { await refreshVoiceNotes() }
@@ -1936,7 +1942,7 @@ final class ChatSessionStore: ObservableObject {
             // on forever. The row in the transcript is the error surface — no
             // separate `actionHint` for this flow.
             // The turn state below belongs to the session it was sent to.
-            if sid == sessionId {
+            if ownsTurn, sid == sessionId {
                 optimisticRunning = false
                 let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
                     running: running,
@@ -1985,13 +1991,16 @@ final class ChatSessionStore: ObservableObject {
     /// the same way (same delivery); retried after the turn ended it is an
     /// ordinary idle send, so the model / agent choice applies.
     func retry(promptID: String) {
-        guard let index = pendingPrompts.firstIndex(where: { $0.id == promptID }),
-              pendingPrompts[index].state == .failed || pendingPrompts[index].state == .uncertain else { return }
+        guard pendingPrompts.contains(where: {
+            $0.id == promptID && ($0.state == .failed || $0.state == .uncertain)
+        }) else { return }
         update(promptID) {
             $0.resend = true
             // A row saved by an earlier version has no id: from here on it does.
             $0.messageID = $0.messageID ?? PendingPrompt.mintMessageID()
         }
+        // Saving drops a row another screen has taken over meanwhile.
+        guard let index = pendingPrompts.firstIndex(where: { $0.id == promptID }) else { return }
         switch gate(.send) {
         case .refuse(let reason):
             actionHint = reason

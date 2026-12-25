@@ -45,6 +45,14 @@ test("resend after a handoff: when the first part can't be asked, nothing is sen
   assert.deepEqual(copies(w), []);
 });
 
+test("resend after a handoff: when the first part's inbox answers but its messages can't be read, nothing is sent", async () => {
+  const w = standardWorld();
+  await replaced(w);
+  w.failMessageReads.add("ses_p");
+  await assert.rejects(w.engine.admitPrompt(RESEND));
+  assert.deepEqual(copies(w), []);
+});
+
 test("resend after a handoff: a first part that no longer exists has no inbox, and the message goes on", async () => {
   const w = standardWorld();
   const succ = await replaced(w);

@@ -41,6 +41,21 @@ struct PendingPrompt: Equatable, Codable, Identifiable, Sendable {
     var failureReason: String? = nil
     /// Set once the user has tapped retry (`SendPromptInput.resend`).
     var resend: Bool? = nil
+    /// The session the row was held under before its conversation first moved;
+    /// nil on a row that never moved. Every POST made so far named it or a
+    /// later part, so a `resend` naming it has the box look in all of them.
+    var firstSessionId: String? = nil
+
+    /// The session a POST of this row names while the chat is at `current`.
+    func postSessionId(current: String) -> String {
+        resend == true ? firstSessionId ?? current : current
+    }
+
+    /// Take the row along to the session the conversation continues in.
+    mutating func move(to session: String) {
+        firstSessionId = firstSessionId ?? sessionId
+        sessionId = session
+    }
 
     /// True for a row created by the send-while-running path.
     var isBusySend: Bool { delivery != nil }
@@ -133,7 +148,7 @@ enum PendingPromptStore {
         all.map { prompt in
             guard prompt.sessionId == old else { return prompt }
             var moved = prompt
-            moved.sessionId = new
+            moved.move(to: new)
             return moved
         }
     }
@@ -148,7 +163,7 @@ enum PendingPromptStore {
             guard replaced.contains(prompt.sessionId), prompt.state != .sending else { return prompt }
             guard held.insert(prompt.id).inserted else { return nil }
             var moved = prompt
-            moved.sessionId = session
+            moved.move(to: session)
             return moved
         }
     }
