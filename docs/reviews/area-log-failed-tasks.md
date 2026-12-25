@@ -8,6 +8,7 @@
 | 2026-12-25 | #712 the outside check opens no files, round 5 | repeats after a fresh start | signed off | 340d2ded; 2026-12-25-owner-review-outside-check-no-files.md | lead merges, closes #712; brief 7's last commit may then turn recovery on |
 | 2026-12-25 | #565 desktop screens, brief 7 | recovery screens | signed off to merge switched off; the switch waits for the question's context | c190df54; 2026-12-25-owner-review-recovery-desktop.md | lead merges (main's `delegate.mjs`); @dev: box sends the context of a failure question, then owner review, then the switch-on commit |
 | 2026-12-25 | #565 the failure question opens to show why | recovery screens | signed off to merge switched off; the switch waits for "Send the rest" on a routine | dd209a29; 2026-12-25-owner-review-failure-question-context.md | lead merges; @dev: the review's brief, then owner review, then the switch-on commit |
+| 2026-12-25 | #565 wording of the recovery screens | recovery screens | signed off to merge switched off; nothing here blocks the switch | 4aaee61a; 2026-12-25-owner-review-recovery-wording.md | lead merges that commit alone; the switch waits for "Send the rest" (job_597768d8), then the switch-on commit of this review |
 
 ## Cause groups
 

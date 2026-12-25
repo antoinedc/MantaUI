@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { act } from "react";
 import type { AgentFleet, AgentProfile, AgentSeat } from "../../shared/types";
 import { installMockApi, mount, type Harness, type MockApi } from "../testHarness";
+import { useStore } from "../store";
 import { AgentSeats, MemoryMap } from "./AgentSeats";
 import { useHarnessLifecycle, buttonIn, clickEl } from "./agentsTestFixtures";
 
@@ -69,6 +70,28 @@ describe("AgentSeats", () => {
       el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
     });
   }
+
+  const failedSeat = async (capabilities: string[]) => {
+    const read = fleetFor();
+    read.rows[0].cells["manta-aaaaaaaaaa"] = { jobId: "job1", title: "Pricing audit", at: 1, state: "failed", detail: "boom" };
+    await open(profile(), {}, { fleet: read });
+    // after the mock api: a fresh one forgets the box's capabilities
+    act(() => void useStore.setState({ boxCapabilities: { state: "loaded", ids: capabilities, loadedOnce: true }, jobRecovery: { job1: "recovering" } }));
+    return [rows()[0].textContent, rows()[0].querySelector(".wm-logo")?.getAttribute("data-state") ?? null];
+  };
+
+  it("a failed task being recovered says Recovering with the blue logo, without the error", async () => {
+    const [text, logo] = await failedSeat(["failure-recovery-1"]);
+    expect(text).toContain("Pricing audit · Recovering");
+    expect(text).not.toContain("boom");
+    expect(logo).toBe("run");
+  });
+
+  it("with recovery off a failed task reads as before", async () => {
+    const [text, logo] = await failedSeat([]);
+    expect(text).toContain("Pricing audit · Failed · boom");
+    expect(logo).toBeNull();
+  });
 
   it("two columns: the seats under a plain title, the tinted pane beside them", async () => {
     await open();
