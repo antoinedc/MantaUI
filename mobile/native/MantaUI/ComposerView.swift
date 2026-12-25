@@ -960,7 +960,7 @@ struct ComposerView: View {
                 let remote = try await api.upload(project: projectName, filename: filename, fileURL: url)
                 await MainActor.run { completeAttachment(id: id, remote: remote, mime: nil) }
             } catch {
-                await MainActor.run { failAttachment(id: id, hint: "Upload failed") }
+                await MainActor.run { failAttachment(id: id, hint: Self.uploadFailureHint(error, else: "Upload failed")) }
             }
         }
     }
@@ -1007,7 +1007,7 @@ struct ComposerView: View {
                 let remote = try await api.upload(project: projectName, filename: entry.filename, data: data)
                 completeAttachment(id: entry.id, remote: remote, mime: mime)
             } catch {
-                failAttachment(id: entry.id, hint: "Photo upload failed")
+                failAttachment(id: entry.id, hint: Self.uploadFailureHint(error, else: "Photo upload failed"))
             }
         }
     }
@@ -1029,6 +1029,12 @@ struct ComposerView: View {
         guard attachments.contains(where: { $0.id == id }) else { return }
         attachments.removeAll { $0.id == id }
         surfaceHint(hint)
+    }
+
+    /// The server's own sentence when it gave one (a full disk, say), else `fallback`.
+    private static func uploadFailureHint(_ error: Error, else fallback: String) -> String {
+        if case MantaError.server(let sentence) = error { return sentence }
+        return fallback
     }
 
     /// Zero-size host for the photo/file pickers. See the call site.
@@ -1968,7 +1974,8 @@ struct ComposerView: View {
     // MARK: - Hint
 
     /// The capsule shown just above the input row while `showHint` is true.
-    /// Single line, truncating tail; text and accent treatment reuse the model
+    /// Up to three lines (a server's refusal is a whole sentence), then a
+    /// truncating tail; text and accent treatment reuse the model
     /// chip's token lookups (no new literals). Tapping it dismisses at once.
     private func hintCapsule(text: String) -> some View {
         Button {
@@ -1978,7 +1985,7 @@ struct ComposerView: View {
             Text(text)
                 .font(.manta(size: Metrics.type.small, weight: mantaFontWeight(Metrics.type.medium)))
                 .foregroundColor(tokens.accentTx)
-                .lineLimit(1)
+                .lineLimit(3)
                 .truncationMode(.tail)
                 .padding(.horizontal, Metrics.spacing.sp2)
                 .padding(.vertical, Metrics.spacing.sp1)

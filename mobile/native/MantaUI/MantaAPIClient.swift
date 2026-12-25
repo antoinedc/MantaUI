@@ -408,6 +408,9 @@ final class MantaAPIClient: Sendable {
             if sent > 0 {
                 headers["X-Upload-Offset"] = String(sent)
                 name = (path as NSString).lastPathComponent
+            } else {
+                // The whole size, so a server without room refuses before the rest is sent.
+                headers["X-Upload-Size"] = String(total)
             }
             let reply = try await uploadRequest(project: project, filename: name, data: piece, headers: headers)
             sent += piece.count
