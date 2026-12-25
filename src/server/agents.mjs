@@ -1383,6 +1383,153 @@ async function readJsonOptional(fs, path) {
   return parseJsonOrNull(await readOptional(fs, path));
 }
 
+// ---- has an item's work landed? (the tracker's closing check) ----
+
+// The tracker asks whether an item's work landed on every pass, and each full answer spawns several git processes from this large
+// process (a main-thread cost on a busy box). An answer depends only on the commit asked about and the tip of the default branch, so it is
+// kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
+// and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
+// Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
+/** One box's landed check with its own memory of answers. `recheckMs` 0 keeps nothing (tests). */
+export function createLandedCheck({ recheckMs = 60_000 } = {}) {
+  const LANDED_VERSIONS_MAX = 5_000;
+  const UNCACHED_PER_PASS = 20;
+  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
+  const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
+  const ancestry = new Map(); // `${directory}\0${commit}\0${other}` → git's answer to "is commit an ancestor of other" (0 yes, 1 no)
+  /**
+   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
+   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
+   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
+   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
+   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `pass.tips` (a Map) is shared by the
+   * items of one pass so a repository's tip is read once; without it the call reads its own.
+   */
+  async function trackerLanded(project, versions, pass) {
+    if (!Array.isArray(versions) || versions.length === 0) return false;
+    // At most `UNCACHED_PER_PASS` items of one pass may need git for more than a tip read, so a merge never starts hundreds of git calls:
+    // past that the item says "not landed" and `pass.skipped`, and is asked again in a later pass.
+    let counted = false;
+    const spend = () => {
+      if (counted || typeof pass?.uncached !== "number") return true;
+      if (pass.uncached >= UNCACHED_PER_PASS) { pass.skipped = true; return false; }
+      pass.uncached += 1;
+      counted = true;
+      return true;
+    };
+    const rounds = await lastOfEachLine(versions, spend);
+    if (!rounds) return false;
+    const tips = pass?.tips instanceof Map ? pass.tips : new Map();
+    const keep = recheckMs > 0; // 0 = nothing is kept (tests)
+    const cachedPositives = [];
+    let checkedNow = false;
+    for (const v of rounds) {
+      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
+      const key = `${v.directory}\0${v.commitSha}`;
+      if (keep && landedVersions.has(key)) {
+        cachedPositives.push({ v, key });
+        continue;
+      }
+      const target = await defaultTargetTip(v.directory, tips);
+      if (!target) return false;
+      if (keep && notLandedOn.get(key) === target.id) return false;
+      if (!spend()) return false;
+      checkedNow = true;
+      const answer = await landedOn(v, target.tip);
+      if (answer === true) {
+        if (keep) rememberIn(landedVersions, key, target.id);
+        notLandedOn.delete(key);
+        continue;
+      }
+      if (answer === false && keep) rememberIn(notLandedOn, key, target.id);
+      return false;
+    }
+    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
+    // default branch may have been rewound or force-pushed since. Each is read again before the item is closed on it, unless it was found on this very tip.
+    if (checkedNow) {
+      for (const { v, key } of cachedPositives) {
+        const target = await defaultTargetTip(v.directory, tips);
+        if (target && landedVersions.get(key) === target.id) continue;
+        const answer = target ? await landedOn(v, target.tip) : null;
+        if (answer === true) {
+          rememberIn(landedVersions, key, target.id);
+          continue;
+        }
+        landedVersions.delete(key);
+        if (answer === false) rememberIn(notLandedOn, key, target.id);
+        return false;
+      }
+    }
+    return true;
+  }
+  /**
+   * The versions no other version already contains. Several rounds of one piece of work merged as ONE squash leave no patch of the earlier round
+   * on the default branch: only the last commit of a line can be found there, and it holds the earlier ones. null when git didn't answer.
+   */
+  async function lastOfEachLine(versions, spend) {
+    const unique = [...new Map(versions.map((v) => [v.commitSha, v])).values()];
+    if (unique.length < 2 || !unique.every((v) => typeof v.directory === "string" && v.directory && /^[0-9a-f]{40}$/.test(v.commitSha ?? ""))) return unique;
+    const out = [];
+    for (const v of unique) {
+      let contained = false;
+      for (const other of unique) {
+        if (other === v) continue;
+        const key = `${other.directory}\0${v.commitSha}\0${other.commitSha}`;
+        let code = ancestry.get(key);
+        if (code === undefined) {
+          if (!spend()) return null;
+          code = await gitExitCode(["-C", other.directory, "merge-base", "--is-ancestor", v.commitSha, other.commitSha]);
+          if (code === "error") return null;
+          if (code === 0 || code === 1) rememberIn(ancestry, key, code); // (commits never change: kept for good)
+        }
+        if (code === 0) { contained = true; break; }
+      }
+      if (!contained) out.push(v);
+    }
+    return out;
+  }
+  /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
+  async function landedOn(v, tip) {
+    const code = await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
+    if (code === 0) return true;
+    if (code === "error") return null;
+    return squashProbe(v.directory, v.commitSha, tip);
+  }
+  function rememberIn(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > LANDED_VERSIONS_MAX) map.delete(map.keys().next().value); // the oldest goes
+  }
+  /** `{ ref, tip, id }` of a repository's default branch (`id` = "ref@tip"), read once per `tips` map; null when it can't be told. */
+  function defaultTargetTip(directory, tips) {
+    let read = tips.get(directory);
+    if (!read) {
+      read = readDefaultTargetTip(directory);
+      tips.set(directory, read);
+    }
+    return read;
+  }
+  async function readDefaultTargetTip(directory) {
+    const out = await gitStdout(["-C", directory, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]);
+    if (out === null) return null;
+    const refs = new Map();
+    for (const line of out.split("\n")) {
+      const [name, symref, oid] = line.split(" ");
+      if (name && /^[0-9a-f]{40}$/.test(oid ?? "")) refs.set(name, { symref, oid });
+    }
+    // The remote's default branch: `origin/HEAD` points at a branch that is there (a broken pointer isn't listed).
+    const remote = refs.get("refs/remotes/origin/HEAD");
+    if (remote?.symref) return { ref: remote.symref, tip: remote.oid, id: `${remote.symref}@${remote.oid}` };
+    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
+    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
+    // (a remote list git couldn't give is unverified too)
+    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
+    const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
+    return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
+  }
+  return trackerLanded;
+}
+
 /**
  * @param {object} deps
  * @param {string} [deps.root]          ~/.manta/agents
@@ -9873,7 +10020,8 @@ export function createAgentsEngine({
       // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
       let project = await storedProjectId(job);
       // a task started from Manta's own chat is recorded under Box, where no task can start: what it files belongs to the project it works in
-      if (op === "file" && !b.project && (!project || !(await hasFolder(project)))) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
+      // (a real project whose folder is missing stays named: its finding never goes to another project)
+      if (op === "file" && !b.project && (!project || (await registry?.get?.(project))?.canonicalId === BOX_ID)) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
       return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
@@ -9950,105 +10098,7 @@ export function createAgentsEngine({
       return null;
     }
   }
-  // The tracker asks whether an item's work landed on every pass, and each full answer spawns several git processes from this large
-  // process (a main-thread cost on a busy box). An answer depends only on the commit asked about and the tip of the default branch, so it is
-  // kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
-  // and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
-  // Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
-  const LANDED_VERSIONS_MAX = 5_000;
-  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
-  const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
-  /**
-   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
-   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
-   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
-   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
-   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `pass.tips` (a Map) is shared by the
-   * items of one pass so a repository's tip is read once; without it the call reads its own.
-   */
-  async function trackerLanded(project, versions, pass) {
-    if (!Array.isArray(versions) || versions.length === 0) return false;
-    const tips = pass?.tips instanceof Map ? pass.tips : new Map();
-    const keep = trackerLandedRecheckMs > 0; // 0 = nothing is kept (tests)
-    const cachedPositives = [];
-    let checkedNow = false;
-    for (const v of versions) {
-      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
-      const key = `${v.directory}\0${v.commitSha}`;
-      if (keep && landedVersions.has(key)) {
-        cachedPositives.push({ v, key });
-        continue;
-      }
-      const target = await defaultTargetTip(v.directory, tips);
-      if (!target) return false;
-      if (keep && notLandedOn.get(key) === target.id) return false;
-      checkedNow = true;
-      const answer = await landedOn(v, target.tip);
-      if (answer === true) {
-        if (keep) rememberIn(landedVersions, key, target.id);
-        notLandedOn.delete(key);
-        continue;
-      }
-      if (answer === false && keep) rememberIn(notLandedOn, key, target.id);
-      return false;
-    }
-    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
-    // default branch may have been rewound or force-pushed since. Each is read again before the item is closed on it, unless it was found on this very tip.
-    if (checkedNow) {
-      for (const { v, key } of cachedPositives) {
-        const target = await defaultTargetTip(v.directory, tips);
-        if (target && landedVersions.get(key) === target.id) continue;
-        const answer = target ? await landedOn(v, target.tip) : null;
-        if (answer === true) {
-          rememberIn(landedVersions, key, target.id);
-          continue;
-        }
-        landedVersions.delete(key);
-        if (answer === false) rememberIn(notLandedOn, key, target.id);
-        return false;
-      }
-    }
-    return true;
-  }
-  /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
-  async function landedOn(v, tip) {
-    const code = await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
-    if (code === 0) return true;
-    if (code === "error") return null;
-    return squashProbe(v.directory, v.commitSha, tip);
-  }
-  function rememberIn(map, key, value) {
-    map.delete(key);
-    map.set(key, value);
-    if (map.size > LANDED_VERSIONS_MAX) map.delete(map.keys().next().value); // the oldest goes
-  }
-  /** `{ ref, tip, id }` of a repository's default branch (`id` = "ref@tip"), read once per `tips` map; null when it can't be told. */
-  function defaultTargetTip(directory, tips) {
-    let read = tips.get(directory);
-    if (!read) {
-      read = readDefaultTargetTip(directory);
-      tips.set(directory, read);
-    }
-    return read;
-  }
-  async function readDefaultTargetTip(directory) {
-    const out = await gitStdout(["-C", directory, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]);
-    if (out === null) return null;
-    const refs = new Map();
-    for (const line of out.split("\n")) {
-      const [name, symref, oid] = line.split(" ");
-      if (name && /^[0-9a-f]{40}$/.test(oid ?? "")) refs.set(name, { symref, oid });
-    }
-    // The remote's default branch: `origin/HEAD` points at a branch that is there (a broken pointer isn't listed).
-    const remote = refs.get("refs/remotes/origin/HEAD");
-    if (remote?.symref) return { ref: remote.symref, tip: remote.oid, id: `${remote.symref}@${remote.oid}` };
-    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
-    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
-    // (a remote list git couldn't give is unverified too)
-    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
-    const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
-    return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
-  }
+  const trackerLanded = createLandedCheck({ recheckMs: trackerLandedRecheckMs });
   /**
    * The chats Manta leads, most recently active first, across every workspace's windows (activity is the session's own last update, not the
    * window's number: a user who goes back to an older tab is working in it). With a `project`, only chats whose OWN folder is verified to belong

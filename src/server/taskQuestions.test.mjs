@@ -584,6 +584,20 @@ test("listOpen: follows the task's chat when the chat was replaced (a handoff re
   await r.cleanup();
 });
 
+test("openCardRefs: each unresolved card names its task's jobs, or the items a chat's card mentions; an unreadable store throws", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", item: { id: "itm_1" } }),
+    stored({ id: "tq_2222222222222222", rootJobId: "", jobId: "", project: "proj-1", questions: [{ question: "Ship #12 now?" }] }),
+    stored({ id: "tq_3333333333333333", rootJobId: "r3", state: "dismissed" }),
+  ]);
+  const refs = await r.tq.openCardRefs();
+  assert.deepEqual(refs.map((c) => [c.itemId, c.rootJobId, c.numbers]), [["itm_1", "job1", []], [null, null, [12]]]);
+  await writeFile(join(r.root, QUESTIONS_FILE), "{not json");
+  const broken = createTaskQuestions({ root: r.root, now: () => T0, publish() {}, delegate: {}, oc: {}, log: { warn() {} } });
+  await assert.rejects(broken.openCardRefs());
+});
+
 test("hasOpen: open, delivering and continue-pending count; answered, dismissed and failed don't. openCountFor (the badge) counts only what still waits for the user: an answer being sent is not one. Keyed by the task's root", async () => {
   const r = await rig();
   await r.write([
@@ -2397,5 +2411,16 @@ test("full store: a closed card whose note couldn't be sent yet is kept until it
   await r.tq.clearObsolete();
   assert.equal(r.notes.length, 1);
   assert.match(r.notes[0].text, new RegExp(id));
+  await r.cleanup();
+});
+
+test("a dismissed chat card is recorded as no answer: it opens no turn for an Ask action (chatCommandRules.mjs)", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.equal((await r.tq.dismiss(id)).ok, true);
+  assert.equal(r.sess.sent[0].sourceRef, "card-dismissed");
+  const other = await r.tq.captureSession(CHATFORM({ id: "frm_2", fields: [{ ...CHATFORM().fields[0], description: "Another one?" }] }), chatCtx());
+  await r.answered(other.id, [["Create @pricing-copy"]]);
+  assert.equal(r.sess.sent[1].sourceRef, undefined);
   await r.cleanup();
 });

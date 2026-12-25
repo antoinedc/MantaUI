@@ -282,6 +282,8 @@ test("a task continued after the later cleanup removed its kept worktree gets it
   w.state.dirty = true;
   const a = await start(w);
   await finishOk(w, a);
+  const scratchGone = [];
+  w.deps.removeTaskScratch = async (folder) => scratchGone.push(folder);
   const gone = await reclaimStaleWorktree(a.id, w.deps, {
     isStale: () => true,
     guard: async () => null,
@@ -292,6 +294,7 @@ test("a task continued after the later cleanup removed its kept worktree gets it
     },
   });
   assert.deepEqual(gone, { reclaimed: true });
+  assert.deepEqual(scratchGone, [a.worktree]);
   const res = await continueJob(a.id, { prompt: "next round", sessionID: PARENT }, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.onDisk.has(a.worktree), true);
@@ -803,3 +806,23 @@ async function warnedResult(fn) {
   });
   return result;
 }
+
+test("a task's scratch goes last: the work is on its reference and the folder gone; a folder that stays keeps it", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const seen = [];
+    w.deps.removeTaskScratch = async (folder) => void seen.push([existsSync(folder), keptRefs(sh).length]);
+    await endDirty(v);
+    assert.deepEqual(seen, [[false, 1]]);
+  });
+  await withKept(async (v) => {
+    const { w } = v;
+    const seen = [];
+    w.deps.removeTaskScratch = async (folder) => void seen.push(folder);
+    w.deps.keptWork.save = async () => "save-failed";
+    const { job } = await endDirty(v);
+    // the later sweep's way: its `remove` answers why the folder stays
+    const later = await reclaimStaleWorktree(job.id, w.deps, { isStale: () => true, guard: async () => null, afterClose: async () => null, remove: async () => "save-failed" });
+    assert.deepEqual([later, seen, existsSync(job.worktree)], [{ reclaimed: false, reason: "save-failed" }, [], true]);
+  });
+});

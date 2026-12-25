@@ -1612,6 +1612,12 @@ test("a task with no worktree of its own files into the project it worked in: th
   }
 });
 
+test("a task of a real project whose folder is gone never files into another project it touched", () => run(async (f) => {
+  await boxTask(f, { projectKey: "gone" });
+  f.world.projects.set("gone", { slug: "gone", canonicalId: "github.com/acme/gone", displayName: "Gone", paths: [join(f.base, "gone")] });
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }]]), "gone");
+}));
+
 test("what a task worked in decides over what it only read; two projects worked in, or none, leave it under Box for the tracker to ask", () => run(async (f) => {
   await boxTask(f);
   const other = join(f.base, "projects", "atlas");

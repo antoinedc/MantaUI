@@ -583,6 +583,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (job.status === "done") throw e;
       warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
     }
+    // A task on a machine is read here from a fresh checkout, always clean: what it left only on its machine is on its record.
+    if (job.place?.onlyThere === true) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes", { reason: "uncommitted-changes" }, at);
     record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked, ...(job.commandsAtEnd ? { commandsAtEnd: job.commandsAtEnd } : {}) }, at);
     const op = store.resolvePending(t.operationId);
     if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");

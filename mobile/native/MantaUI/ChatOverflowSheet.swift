@@ -31,22 +31,6 @@ enum CompactConfirmGate {
     static func shouldProceed(confirmed: Bool) -> Bool { confirmed }
 }
 
-/// Which of the second section's mode controls the overflow shows. The mode rows
-/// (Chat / Terminal / AI CLI) are mounted only when the caller supplies ALL of
-/// `mode`, `onSelectMode` and `onRetryLaunchers` — so a failed launcher catalog's
-/// "Try again" row can never be a dead button — and never in a read-only
-/// background-job chat. Otherwise the legacy "Open terminal" row stays (capture scene,
-/// older callers); a read-only job shows neither.
-enum OverflowModeRowsGate {
-    static func mount(hasMode: Bool, hasSelect: Bool, hasRetry: Bool, readOnly: Bool) -> Bool {
-        !readOnly && hasMode && hasSelect && hasRetry
-    }
-
-    static func showsOpenTerminal(hasMode: Bool, hasSelect: Bool, hasRetry: Bool, readOnly: Bool) -> Bool {
-        !readOnly && !mount(hasMode: hasMode, hasSelect: hasSelect, hasRetry: hasRetry, readOnly: readOnly)
-    }
-}
-
 struct ChatOverflowSheet: View {
     let sessionTitle: String
     let projectName: String
@@ -61,7 +45,6 @@ struct ChatOverflowSheet: View {
     var onCompact: () -> Void
     var onClear: () -> Void
     var onFork: () -> Void
-    var onOpenTerminal: () -> Void
     var onDelete: () -> Void
 
     /// Observed so the trust toggle below reflects the live `chatAutoAllow`
@@ -91,19 +74,11 @@ struct ChatOverflowSheet: View {
     // MARK: Received mounts (WS07). Declared LAST: argument order at a call site is
     // declaration order, so a caller appends these after `onOpenPrevious:` in the order below.
     /// A read-only background-job chat (M-02-2): Compact, Clear, Fork, Delete, the Trust
-    /// toggle, Rename and the mode rows are hidden. Scheduled / Secrets / Artifacts /
+    /// toggle and Rename are hidden. Scheduled / Secrets / Artifacts /
     /// Webhooks / Background jobs and the display toggle stay.
     var isReadOnlyJob: Bool = false
     /// "Rename session" (M-04-1) — hidden when nil.
     var onRename: (() -> Void)? = nil
-    /// The Mode rows (M-04-2): current mode, the installed-CLI list and its catalog
-    /// state, and the two closures. Mounted only when `mode`, `onSelectMode` and
-    /// `onRetryLaunchers` are all present.
-    var mode: SessionMode? = nil
-    var launchers: [AvailableLauncher] = []
-    var launcherCatalog: SessionLauncherCatalog = .loading
-    var onSelectMode: ((SessionMode) -> Void)? = nil
-    var onRetryLaunchers: (() -> Void)? = nil
     /// Opens the Webhooks card — the row is hidden when nil (a control with nothing to
     /// drive is not drawn).
     var onWebhooks: (() -> Void)? = nil
@@ -126,16 +101,6 @@ struct ChatOverflowSheet: View {
     @AppStorage(TranscriptDisplayOptions.defaultsKey) private var showDetails = false
 
     @Environment(\.dismiss) private var dismiss
-
-    private var modeRowsMounted: Bool {
-        OverflowModeRowsGate.mount(hasMode: mode != nil, hasSelect: onSelectMode != nil,
-                                   hasRetry: onRetryLaunchers != nil, readOnly: isReadOnlyJob)
-    }
-
-    private var showsOpenTerminal: Bool {
-        OverflowModeRowsGate.showsOpenTerminal(hasMode: mode != nil, hasSelect: onSelectMode != nil,
-                                               hasRetry: onRetryLaunchers != nil, readOnly: isReadOnlyJob)
-    }
 
     var body: some View {
         NavigationStack {
@@ -166,26 +131,7 @@ struct ChatOverflowSheet: View {
                         }
                         .buttonStyle(.plain)
                         row("Fork session", systemImage: "arrow.triangle.branch", action: onFork)
-                        if showsOpenTerminal {
-                            row("Open terminal", systemImage: "terminal", action: onOpenTerminal)
-                        }
                     }
-                }
-                // `SessionModeRows` emits its own top-level Sections ("Mode", and "AI CLI"
-                // when there is something to show), so it is a SIBLING of the sections
-                // around it — nested in a `Section {}` it would lose its header and
-                // grouping. Its rows do not dismiss themselves, hence the wrapper.
-                if modeRowsMounted, let mode, let onSelectMode, let onRetryLaunchers {
-                    SessionModeRows(
-                        current: mode,
-                        launchers: launchers,
-                        catalog: launcherCatalog,
-                        onSelect: { selected in
-                            dismiss()
-                            onSelectMode(selected)
-                        },
-                        onRetry: onRetryLaunchers
-                    )
                 }
                 // Trust mode — the on/off autonomy switch (BET-748 gap #14). This
                 // is the ONLY trust control in chat (no permission allow-lists);

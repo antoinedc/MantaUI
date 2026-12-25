@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import type { AvailableLauncher } from "../shared/types";
+import { useState } from "react";
 
 /**
  * Shared settings logic used by both desktop Settings.tsx and mobile
@@ -7,31 +6,6 @@ import type { AvailableLauncher } from "../shared/types";
  * These hooks/functions are code-organization extractions, NOT Settings UI
  * restructuring (which is deferred to sub-issue 14).
  */
-
-/**
- * Fetch the AI CLI TUI launchers available on this box. Non-fatal — an empty
- * list just hides the launch-options section. Guarded: on an unpaired /
- * mid-onboarding boot, window.api may still be the raw preload OS-bridge subset
- * (no launchersList) until the http-mode transport swap completes, so a bare
- * call would throw synchronously.
- */
-export function useLaunchers(): [
-  AvailableLauncher[],
-  React.Dispatch<React.SetStateAction<AvailableLauncher[]>>,
-] {
-  const [available, setAvailable] = useState<AvailableLauncher[]>([]);
-  useEffect(() => {
-    if (!window.api.launchersList) {
-      setAvailable([]);
-      return;
-    }
-    window.api
-      .launchersList()
-      .then((list) => setAvailable(list))
-      .catch(() => {});
-  }, []);
-  return [available, setAvailable];
-}
 
 /**
  * Manages the skill-registry-URL list + the "add new URL" input. Shared by

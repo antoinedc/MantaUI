@@ -332,6 +332,12 @@ enum ChatCardFocusPolicy {
         phase == .none
     }
 
+    /// A card that resizes moves no scroll position by itself, so the list has
+    /// to be put back: only for a reader who was at the bottom before it.
+    static func keepsBottomOnResize(scrolledUp: Bool, phase: ChatCardFocusPhase) -> Bool {
+        !scrolledUp && allowsBottomJump(phase: phase)
+    }
+
     static func loadEarlierAction(index: Int) -> ChatCardLoadEarlierAction {
         index > 0 ? .revealLocal : .revealLocalThenWiden
     }

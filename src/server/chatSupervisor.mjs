@@ -725,6 +725,42 @@ export function createChatSupervisor({
     }
   }
 
+  /**
+   * One message the box has for an idle chat after a restart (the commands it lost: killedCommandNotices.mjs). It is a wake like any other: never
+   * over the user's Stop or to a handed-off chat, counted against the chat's budgets, spaced like the others, and it stands for the wake an
+   * incident had armed. `send` answers false when OpenCode already holds the message (nothing is counted).
+   * @returns {Promise<"sent"|"no"|"later"|undefined>} "later" or undefined (something couldn't be read or sent): ask again
+   */
+  function tell(sid, send) {
+    return exclusive(sid, async () => {
+      if (stops.has(sid)) return "no";
+      const kind = await supervisedKind(sid);
+      if (!kind) return "no";
+      const handoff = handoffOf(sid);
+      if (handoff) return handoff === "replaced" ? "no" : "later";
+      if (live.has(sid)) return "no"; // already working
+      const c = chatOf(sid, kind);
+      if (c.incident?.escalated || kept.get(sid)?.incident?.escalated) return "no"; // the user was told this chat couldn't be brought back
+      if (!budgetOk(c) || now() - (c.wakeTimes.at(-1) ?? -Infinity) < MIN_GAP_MS) return "later";
+      const slot = Math.max(now(), boxNextSlot);
+      boxNextSlot = slot + BOX_GAP_MS;
+      if (slot > now()) await new Promise((resolve) => setTimeoutFn(resolve, slot - now()));
+      if (stops.has(sid) || live.has(sid) || handoffOf(sid)) return "later";
+      if (!(await send())) return "no";
+      c.wakeTimes.push(now());
+      counts.wakes += 1;
+      log(`[supervise] wake session=${sid} class=killed-commands`);
+      // the chat has its turn now: the end the box was about to wake it for is answered, and the next end is judged afresh
+      closeIncident(c);
+      c.end = null;
+      const k = keptOf(sid);
+      delete k.incident;
+      k.wakes = [...c.wakeTimes];
+      void persist();
+      return "sent";
+    });
+  }
+
   /** The box saw a restart notice in a session while its own serve did not restart (foreignResume.mjs): a wake event and an incident. */
   function noteForeignResume(sid) {
     if (typeof sid !== "string" || !sid) return Promise.resolve();
@@ -863,6 +899,8 @@ export function createChatSupervisor({
     observeEvent,
     noteUserStop,
     noteUserPrompt,
+    tell,
+    userStopped: (sid) => stops.has(sid),
     noteForeignResume,
     noteArrival,
     /** The event stream (re)connected: what the box believes about running turns is no longer known, and the chats it has work for are looked at once. */
