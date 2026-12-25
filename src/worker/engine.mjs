@@ -19,7 +19,7 @@ const AGENT_WAIT_MS = 15_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
 
-export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_000, pageSize = 200, log = () => {} }) {
+export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_000, callTimeoutMs = CALL_TIMEOUT_MS, pageSize = 200, log = () => {} }) {
   if (!env?.HOME) throw new Error("engine: env.HOME is required (the worker's own)");
   const configHome = env.XDG_CONFIG_HOME || join(env.HOME, ".config");
   const stateHome = env.XDG_STATE_HOME || join(env.HOME, ".local", "state");
@@ -28,6 +28,7 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
 
   let at = null; // { url, pid, password }
   const directories = new Map(); // command id → the folder the engine lists it under
+  const owners = new Map(); // command id → its session: the events that end a command name none
   /** What `hello.opencode` needs; the version is known once the binary has been asked. */
   const info = { version: "", records: RECORDS };
 
@@ -38,7 +39,7 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     }
   }
 
-  async function call(method, path, { body, signal, timeoutMs = CALL_TIMEOUT_MS } = {}) {
+  async function call(method, path, { body, signal, timeoutMs = callTimeoutMs } = {}) {
     if (!at) throw new Error("engine: not started");
     const res = await fetch(`${at.url}${path}`, {
       method,
@@ -209,6 +210,12 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     await call("POST", `/api/session/${enc(sid)}/interrupt?resume=false`, { signal });
   }
 
+  /** Talk to an engine somebody else runs (attached.mjs): where it is and its password. */
+  function use(connection) {
+    at = connection;
+  }
+  const ping = async () => void (await call("GET", "/api/plugin", { timeoutMs: 5000 }));
+
   async function pages(path, signal) {
     const all = [];
     let cursor = null;
@@ -223,8 +230,33 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     return all;
   }
 
-  /** The conversation's records with a place > `after`, oldest first. A record's place never changes: the history only grows. */
-  async function records(sid, { after = -1, signal } = {}) {
+  /** The records newer than the record `id`, oldest first, read newest-first down to it; null: it is not in the conversation. */
+  async function newerThan(sid, id, signal) {
+    const path = `/api/session/${enc(sid)}/message`;
+    const newer = [];
+    // (a small first page: nearly always only a record or two are new)
+    for (let limit = Math.min(20, pageSize), query = `order=desc`; ; ) {
+      const res = await call("GET", `${path}?limit=${limit}&${query}`, { signal });
+      if (!Array.isArray(res?.data)) throw new Error(`engine GET ${path}: unexpected answer`);
+      for (const record of res.data) {
+        if (record.id === id) return newer.reverse();
+        newer.push(record);
+      }
+      if (res.data.length < limit || !res.cursor?.next) return null;
+      query = `cursor=${enc(res.cursor.next)}`;
+      limit = pageSize;
+    }
+  }
+
+  /**
+   * The conversation's records with a place > `after`, oldest first. A record's place never changes: the history only grows.
+   * `afterId`: the id of the record at `after`; with it only what is newer is read.
+   */
+  async function records(sid, { after = -1, afterId, signal } = {}) {
+    if (afterId) {
+      const newer = await newerThan(sid, afterId, signal);
+      if (newer) return newer.map((record, i) => ({ seq: after + 1 + i, record }));
+    }
     const all = await pages(`/api/session/${enc(sid)}/message?order=asc`, signal);
     return all.map((record, seq) => ({ seq, record })).slice(after + 1);
   }
@@ -268,6 +300,7 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
       sessions,
     );
     for (const c of own) directories.set(c.id, directory);
+    for (const c of res.data) if (c.metadata?.sessionID) owners.set(c.id, c.metadata.sessionID);
     return own;
   }
 
@@ -288,10 +321,10 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     return out;
   }
 
-  /** Whose subagent a session is, and what it is called. */
+  /** Whose subagent a session is, what it is called and where it works. */
   async function session(sid, { signal } = {}) {
     const { data } = await call("GET", `/api/session/${enc(sid)}`, { signal });
-    return { parentId: data.parentID ?? null, title: data.title ?? null, agent: data.agent ?? null };
+    return { parentId: data.parentID ?? null, title: data.title ?? null, agent: data.agent ?? null, directory: data.location?.directory ?? null };
   }
 
   /**
@@ -360,7 +393,11 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     const base = { sessionId: d.sessionID ?? d.form?.sessionID ?? d.info?.metadata?.sessionID ?? null, at: raw.created ?? null, raw };
     const messageId = d.assistantMessageID;
     if (type === "session.created" && d.parentID) return { ...base, kind: "child", parentId: d.parentID };
-    if (type.startsWith("shell.")) return { ...base, kind: "shell" };
+    if (type.startsWith("shell.")) {
+      const id = d.info?.id ?? d.id;
+      if (id && base.sessionId) owners.set(id, base.sessionId);
+      return { ...base, sessionId: base.sessionId ?? owners.get(id) ?? null, kind: "shell" };
+    }
     if (!base.sessionId) return null;
     // `waits`: from here the engine waits for the model (a step is announced only when the model's first token is in)
     if (type === "session.execution.started") return { ...base, kind: "status", state: "busy", waits: true };
@@ -419,5 +456,5 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     return { ready, stop: () => controller.abort() };
   }
 
-  return { info, logFile, start, attach, alive, stop, createSession, session, prompt, answer, abort, records, state, commands, stopCommand, reapOrphans, asks, facts, normalise, events };
+  return { info, logFile, use, ping, start, attach, alive, stop, createSession, session, prompt, answer, abort, records, state, commands, stopCommand, reapOrphans, asks, facts, normalise, events };
 }

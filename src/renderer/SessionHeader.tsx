@@ -34,7 +34,8 @@ import {
   type StatusItem,
 } from "./chatUtils";
 import type { SessionMode } from "./chatShared";
-import type { AvailableLauncher, ForgeCheckRun, ForgePullRequestView, PullRequest } from "../shared/types";
+import type { AvailableLauncher, ForgeCheckRun, ForgePullRequestView, ForgeSecretCheck, PullRequest } from "../shared/types";
+import { ConfirmDialog } from "./work/ConfirmDialog";
 
 type ChecksChipTone = "ok" | "warn" | "danger";
 import { Button } from "./Button";
@@ -116,6 +117,8 @@ export function SessionHeader({
   mergeError,
   shipBusy,
   shipError,
+  shipWarning,
+  onShipWarningResult,
   shipBase,
   shipFileCount,
   shipTitle,
@@ -200,6 +203,9 @@ export function SessionHeader({
   mergeError?: string | null;
   shipBusy?: boolean;
   shipError?: string | null;
+  /** The box's secret check stopped the push; the owner's choice goes to `onShipWarningResult`. */
+  shipWarning?: ForgeSecretCheck | null;
+  onShipWarningResult?: (pushAnyway: boolean) => void;
   // The ship preview's default base branch + file count (fetched once when the
   // no-PR popover opens). null while the preview is still loading → rows render
   // "—".
@@ -459,6 +465,8 @@ export function SessionHeader({
           onMerge={onMerge}
           shipBusy={shipBusy ?? false}
           shipError={shipError ?? null}
+          shipWarning={shipWarning ?? null}
+          onShipWarningResult={onShipWarningResult}
           shipBase={shipBase ?? null}
           shipFileCount={shipFileCount ?? null}
           shipTitle={shipTitle ?? null}
@@ -1297,6 +1305,8 @@ type BranchPanelProps = {
   onMerge?: () => void;
   shipBusy: boolean;
   shipError: string | null;
+  shipWarning: ForgeSecretCheck | null;
+  onShipWarningResult?: (pushAnyway: boolean) => void;
   shipBase: string | null;
   shipFileCount: number | null;
   shipTitle: string | null;
@@ -1353,7 +1363,8 @@ function BranchChip({
         open={open}
         // BET-925: a click-away while a PR is being created would tear down the
         // only surface reporting it. Held open until the write settles.
-        onClose={() => { if (!panelProps.shipBusy) setOpen(false); }}
+        // Same while the secret warning is up: it lives in this popover, so Escape must only answer it.
+        onClose={() => { if (!panelProps.shipBusy && !(panelProps.shipWarning && !pr)) setOpen(false); }}
         anchorRef={triggerRef}
         role="dialog"
         ariaLabel={label}
@@ -1411,6 +1422,8 @@ function BranchPanel({
   onMerge,
   shipBusy,
   shipError,
+  shipWarning,
+  onShipWarningResult,
   shipBase,
   shipFileCount,
   shipTitle,
@@ -1487,6 +1500,17 @@ function BranchPanel({
             </div>
           </>
         ) : null}
+        {/* Inside the popover, so a click in it is not a click-away. */}
+        <ConfirmDialog
+          open={shipWarning != null}
+          title={shipWarning?.title ?? ""}
+          safeLabel="Cancel"
+          actLabel="Push anyway"
+          danger
+          onResult={(act) => onShipWarningResult?.(act)}
+        >
+          <p className="whitespace-pre-line break-words">{shipWarning?.detail}</p>
+        </ConfirmDialog>
       </div>
     );
   }

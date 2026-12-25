@@ -2,6 +2,7 @@
 import { realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { PACK_ROOTS } from "../workers/packs.mjs";
+import { recipeOf } from "./settings.mjs";
 
 const box = (why) => ({ on: "box", why });
 
@@ -41,20 +42,21 @@ export function boxOnlyPath(text, { home, project, realpath = onDisk }) {
 
 /**
  * `facts`: { settings (workers.json, or null), projectId, snapshotReady, machines (running now), spentUsd (today), baseExists,
- * boxOnly (what `boxOnlyPath` found in the brief) }.
+ * blocked (why the account takes no task now, or nothing), boxOnly (what `boxOnlyPath` found in the brief) }.
  * A fact that could not be read is missing, and a missing fact keeps the task on the box.
  */
-export function placeRun(job, { settings, projectId, snapshotReady, machines, spentUsd, baseExists, boxOnly }) {
+export function placeRun(job, { settings, projectId, snapshotReady, machines, spentUsd, baseExists, blocked, boxOnly }) {
   if (settings?.enabled !== true) return box("workers are off");
-  if (!projectId || !Object.hasOwn(settings.projects ?? {}, projectId)) return box("the project is not listed");
+  if (!recipeOf(settings, projectId)) return box("the project is not listed");
   const agent = job.agent?.startsWith("agent-") ? job.agent.slice("agent-".length) : null;
-  if (!agent || !settings.agents?.includes(agent)) return box("the agent is not listed");
+  if (!agent || (settings.agents !== "all" && !settings.agents?.includes(agent))) return box("the agent is not listed");
   if (job.isolation !== "worktree") return box("the task has no worktree of its own");
   if (job.launch?.model?.providerID !== "anthropic") return box("not a Claude model");
   if (job.routine) return box("a routine");
   if (job.architect) return box("the Architect");
   if (job.continues && job.place?.on !== "machine") return box("a round of a task that ran on the box");
   if (boxOnly !== null) return box("the brief names a file that is only on the box"); // (without the path: it may name a secret)
+  if (blocked) return box(`the account takes no task now (${blocked})`);
   if (!snapshotReady) return box("no snapshot of the project is ready");
   if (!(machines < settings.maxMachines)) return box("the machine limit");
   if (!(spentUsd < settings.dailyUsd)) return box("the daily limit");

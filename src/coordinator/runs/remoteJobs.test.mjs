@@ -87,6 +87,23 @@ test("a refused or failing submission is abandoned; a box placement submits noth
   assert.deepEqual(calls, [["abandon", "j1:1"]]);
 });
 
+test("an account that takes no task: no machine is free, none is asked for", async () => {
+  const { remote, calls } = setup({ capacity: async () => ({ machines: 0, spentUsd: 0, blocked: "refused" }) });
+  assert.equal(await remote.free(), false);
+  assert.equal(await remote.room(job), "full");
+  assert.deepEqual(await remote.launch(job, opts), { accepted: false, why: "the account takes no task now (refused)" });
+  assert.deepEqual(calls, [["abandon", "j1:1"]]);
+});
+
+test("every project and agent: a project without a recipe is submitted with nothing to set up, for a task and its next round", async () => {
+  const all = () => ({ enabled: true, projects: "all", agents: "all", maxMachines: 3, dailyUsd: 30 });
+  const { remote, calls } = setup({}, { settings: all });
+  assert.equal(await remote.room(job), "yes");
+  assert.equal((await remote.launch(job, opts)).accepted, true);
+  assert.equal((await remote.nextRound({ ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] }, { text: "again" })).accepted, true);
+  assert.deepEqual(calls.map(([, s]) => s.params.workdir.setup), ["true", "true"]);
+});
+
 test("the next round is the next attempt, from the delivered tip", async () => {
   const { remote, calls } = setup();
   const answer = await remote.nextRound({ ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] }, { text: "again" });

@@ -1,0 +1,36 @@
+singles 19238 of 29133 tries 420s {
+  raw: 196592489,
+  z3: 94818041,
+  z10: 92466062,
+  z19: 0,
+  gz: 93924101,
+  b64: 43361356
+} {
+  assistant: { n: 16220, raw: 186350495 },
+  idle: { n: 1088, raw: 94928 },
+  user: { n: 1315, raw: 4783092 },
+  synthetic: { n: 299, raw: 1706049 },
+  system: { n: 184, raw: 455563 },
+  compaction: { n: 38, raw: 3184687 },
+  'location-switched': { n: 43, raw: 13921 },
+  'agent-switched': { n: 41, raw: 2832 },
+  'model-switched': { n: 10, raw: 922 }
+} idle share of messages 0.66
+whole 421s {
+  conv: 950,
+  msgs: 123154,
+  raw: 1221366240,
+  single3: 596501507,
+  whole3: 456387617,
+  whole10: 436492484,
+  whole3long: 0,
+  chunk1m: 461096850,
+  ms3: 17603.718541997718,
+  ms10: 72303.96103200037,
+  w: []
+} ratio {
+  single3: 2.047549294791639,
+  chunk1m: 2.648827984836591,
+  whole3: 2.6761599011570025,
+  whole10: 2.7981380774474
+}

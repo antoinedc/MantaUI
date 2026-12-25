@@ -86,10 +86,11 @@ const clip = (s, n) => {
 
 // One session's user messages since a time, with whether an assistant message precedes each. The
 // table alias MUST be `p` (dbTasks.scanWindows windows on `p.time_created`); params: session id, since.
-const USER_MESSAGES_SQL = `
+// The inner `seq` is selected so the lookup stays an indexed walk over the conversation archive's UNION view (see dbTasks).
+export const USER_MESSAGES_SQL = `
   SELECT p.id AS id, p.session_id AS session_id, p.time_created AS time_created,
          json_extract(p.data, '$.text') AS text,
-         COALESCE((SELECT a.type = 'assistant' FROM session_message a WHERE a.session_id = p.session_id AND a.type IN ('user', 'assistant') AND a.seq < p.seq ORDER BY a.seq DESC LIMIT 1), 0) AS after_assistant
+         COALESCE((SELECT t.type = 'assistant' FROM (SELECT a.type, a.seq FROM session_message a WHERE a.session_id = p.session_id AND a.type IN ('user', 'assistant') AND a.seq < p.seq ORDER BY a.seq DESC LIMIT 1) t), 0) AS after_assistant
   FROM session_message p
   WHERE p.session_id = ? AND p.type = 'user' AND p.time_created >= ? /*RANGE*/
   ORDER BY p.time_created DESC`;

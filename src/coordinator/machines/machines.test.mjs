@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createCoordinatorCore, memStore } from "../../shared/workerProtocol/index.mjs";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
+import { createFreestyleProvider } from "./freestyle.mjs";
 import { createMachines } from "./machines.mjs";
 import { openState } from "./state.mjs";
 
@@ -19,9 +20,9 @@ function world({ settings = {}, hello = true, ...options } = {}) {
   if (hello) w.f.hooks.exec = (vmId, command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("online", JSON.parse(o.stdin).workerId)));
   w.boot = () => {
     w.m = createMachines({
-      client: w.f.client, core, state: openState(w.file), box: "box-1", settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
+      provider: createFreestyleProvider({ client: w.f.client, box: "box-1", runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
       lookup: async (runKey) => w.runs[runKey] ?? null,
-      snapshots: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
+      images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
       now: () => w.t, acquireMs: 300, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
     });
     return w.m;
@@ -155,24 +156,40 @@ test("over the daily limit acquire refuses, counting what open machines may stil
   await w.acquire("b:1");
 });
 
-test("after a result with nothing left on it the machine is paused and Freestyle itself deletes it after 24 h", async () => {
+test("after a result with nothing left on it the machine is paused and Freestyle itself deletes it after 4 h", async () => {
   const w = world();
   await w.acquire();
   w.t += HOUR;
   const r = await w.m.pause("job-1:1", { keep: false, git: SAVED });
   const vm = w.vm();
   assert.equal(vm.state, "paused");
-  assert.deepEqual(vm.patches.at(-1), { autoDeleteSeconds: 86400, ttlSeconds: 3600 + 86400 + 6 * 3600 });
+  assert.deepEqual(vm.patches.at(-1), { autoDeleteSeconds: 4 * 3600, ttlSeconds: 3600 + 4 * 3600 + 6 * 3600 });
   assert.equal(r.note, null);
   assert.deepEqual(w.coreCalls.slice(-2).map((c) => c[0]), ["pause", "paused"]);
   w.runs["job-1:1"] = { live: false, git: SAVED };
-  w.t += 24 * HOUR - 1;
+  w.t += 4 * HOUR - 1;
   await w.m.sweep();
   assert.equal(w.f.vms.size, 1);
   w.t += 1;
   await w.m.sweep();
   assert.equal(w.f.vms.size, 0);
 });
+
+for (const [what, keep, git, left] of [["with nothing left on it is deleted after 4 h", false, SAVED, 0], ["with work left on it is kept", true, LEFT, 1]]) {
+  test(`a machine paused before the keep time became shorter, ${what}`, async () => {
+    const w = world();
+    await w.acquire();
+    await w.m.pause("job-1:1", { keep, git });
+    const old = w.saved();
+    old.machines["job-1:1"].deleteAt = w.t + 24 * HOUR;
+    writeFileSync(w.file, JSON.stringify(old));
+    w.boot();
+    w.runs["job-1:1"] = { live: false, git };
+    w.t += 4 * HOUR;
+    await w.m.sweep();
+    assert.equal(w.f.vms.size, left);
+  });
+}
 
 test("a paused machine stays paused: its worker and open connections are ended first (Freestyle wakes a machine on their traffic), and a resume starts the worker", async () => {
   const w = world();
@@ -258,10 +275,10 @@ test("a paused machine's disk and saved memory count against the daily limit", a
   await w.acquire("a:1");
   await w.m.pause("a:1", { keep: false, git: SAVED });
   const rec = w.saved().machines["a:1"];
-  assert.deepEqual([rec.billing.cpu, rec.billing.memoryGiB, rec.billing.storageGiB, rec.billing.maxRunSeconds], [0, 0, 80, 86400]);
-  w.t += 10 * HOUR; // $0.07 of storage
+  assert.deepEqual([rec.billing.cpu, rec.billing.memoryGiB, rec.billing.storageGiB, rec.billing.maxRunSeconds], [0, 0, 80, 4 * 3600]);
+  w.t += 3 * HOUR; // $0.02 of storage
   await w.m.remove("a:1");
-  assert.equal(w.saved().days["2026-12-23"].toFixed(4), "0.0688");
+  assert.equal(w.saved().days["2026-12-23"].toFixed(4), "0.0206");
 });
 
 test("revoked before every delete, gone after it", async () => {
@@ -344,7 +361,7 @@ test("a resume with no hello pauses the machine again and fails", async () => {
   await w.m.pause("job-1:1", { keep: false, git: SAVED });
   await assert.rejects(w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR }), /no machine within/);
   assert.equal(w.vm().state, "paused");
-  assert.equal(w.vm().patches.at(-1).autoDeleteSeconds, 86400);
+  assert.equal(w.vm().patches.at(-1).autoDeleteSeconds, 4 * 3600);
 });
 
 test("remove deletes at once (branch merged or dropped), and isGone says so", async () => {
@@ -470,3 +487,91 @@ test("a login that waited for a resume that failed is answered as a failure", as
   assert.equal(await w.m.login("job-1:1", { token: "tok-newer" }), false);
   await resumed;
 });
+
+/** An account that takes `limit` machines, resting ones included. */
+function limited(w, limit) {
+  w.f.hooks.createVm = () => {
+    if (w.f.vms.size >= limit) throw Object.assign(new Error("limit"), { status: 429, code: "LIMIT_EXCEEDED" });
+  };
+}
+const rests = async (w, runKey, git) => {
+  await w.acquire(runKey);
+  await w.m.pause(runKey, { git, keep: git !== SAVED });
+  w.runs[runKey] = { live: false, git };
+  w.t += 1000;
+};
+const runsOf = (w) => [...w.f.vms.values()].map((v) => v.spec.metadata.run).sort();
+
+test("a full account: the machine resting longest with nothing unsaved goes, and the new one is made", async () => {
+  const w = world();
+  await rests(w, "unsaved:1", LEFT);
+  await rests(w, "old:1", SAVED);
+  await rests(w, "new:1", SAVED);
+  limited(w, 3);
+  await w.acquire("job-1:1");
+  assert.deepEqual(runsOf(w), ["job-1:1", "new:1", "unsaved:1"]);
+  assert.deepEqual(Object.keys(w.saved().machines).sort(), ["job-1:1", "new:1", "unsaved:1"]);
+});
+
+test("a full account with one resting machine with unsaved work and one without: only the second goes; with only the first, nothing goes", async () => {
+  const w = world();
+  await rests(w, "unsaved:1", LEFT);
+  await rests(w, "saved:1", SAVED);
+  limited(w, 2);
+  await w.acquire("job-1:1");
+  assert.deepEqual(runsOf(w), ["job-1:1", "unsaved:1"]);
+  await w.m.pause("job-1:1", { git: LEFT, keep: true });
+  await assert.rejects(w.acquire("job-2:1"), /limit/);
+  assert.deepEqual(runsOf(w), ["job-1:1", "unsaved:1"]);
+  assert.deepEqual(Object.keys(w.saved().machines).sort(), ["job-1:1", "unsaved:1"]);
+});
+
+test("a full account: a resting machine with a live run, or being worked on, is not taken; a second 'full' is the answer", async () => {
+  const w = world({ jobLive: (jobId) => jobId === "followed" });
+  await rests(w, "followed:1", SAVED);
+  await rests(w, "live:1", SAVED);
+  await rests(w, "busy:1", SAVED);
+  w.runs["live:1"] = { live: true };
+  let release;
+  w.f.hooks.startVm = () => new Promise((r) => (release = r));
+  const waking = w.m.resume("busy:1", { runKey: "busy:2", login: LOGIN, limitMs: HOUR }).catch(() => {});
+  while (!release) await new Promise((r) => setTimeout(r, 1));
+  limited(w, 3);
+  await assert.rejects(w.acquire("job-1:1"), /limit/);
+  assert.deepEqual(runsOf(w), ["busy:1", "followed:1", "live:1"]);
+  release();
+  await waking;
+});
+
+test("a full account that stays full after a delete: one machine goes, not every one", async () => {
+  const w = world();
+  await rests(w, "old:1", SAVED);
+  await rests(w, "new:1", SAVED);
+  limited(w, 0);
+  await assert.rejects(w.acquire("job-1:1"), /limit/);
+  assert.deepEqual(runsOf(w), ["new:1"]);
+});
+
+// the saved states of making room: the victim marked for deletion, then the victim gone with the new one only recorded
+for (const cut of ["deleteVm", "createVm"]) {
+  test(`a restart while room is made, held at ${cut}: the same machines in the end`, async () => {
+    const w = world({ acquireMs: 100 });
+    await rests(w, "unsaved:1", LEFT);
+    await rests(w, "saved:1", SAVED);
+    limited(w, 2);
+    const full = w.f.hooks.createVm;
+    let creates = 0;
+    if (cut === "createVm") w.f.hooks.createVm = async (...a) => (++creates === 2 ? new Promise(() => {}) : full(...a));
+    else w.f.hooks.deleteVm = () => new Promise(() => {});
+    w.acquire("job-1:1").catch(() => {});
+    await new Promise((r) => setTimeout(r, 30));
+    delete w.f.hooks.deleteVm;
+    w.f.hooks.createVm = full;
+    w.boot();
+    await w.m.sweep();
+    await w.acquire("job-1:1");
+    assert.deepEqual(runsOf(w), ["job-1:1", "unsaved:1"]);
+    assert.deepEqual(Object.keys(w.saved().machines).sort(), ["job-1:1", "unsaved:1"]);
+    w.m.stop();
+  });
+}

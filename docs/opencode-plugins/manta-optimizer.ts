@@ -878,7 +878,7 @@ function touchFile(sessionID: string, entry: Entry, now: number): void {
 // parallel sessions can no longer evict each other's policy and flip a session
 // between trimmed and untrimmed.
 //
-function createPolicyClient(directory: string) {
+function createPolicyClient() {
   const sessions = new Map<string, { policy: any; at: number; authoritative: true }>()
   const inflight = new Set<string>()
   let lastAny: any = null
@@ -886,10 +886,7 @@ function createPolicyClient(directory: string) {
   function refresh(sessionID: string): void {
     if (inflight.has(sessionID)) return
     inflight.add(sessionID)
-    // `directory` is the plugin instance's project directory (opencode instantiates
-    // plugins per project instance); it lets the server apply the per-repo tuner table.
-    const dir = directory ? `&directory=${encodeURIComponent(directory)}` : ""
-    void fetch(`${SERVER}/api/optimizer/policy?sessionID=${encodeURIComponent(sessionID)}${dir}`, {
+    void fetch(`${SERVER}/api/optimizer/policy?sessionID=${encodeURIComponent(sessionID)}`, {
       headers: authHeaders(),
       signal: AbortSignal.timeout(1500),
     })
@@ -1203,11 +1200,8 @@ function resolveCachedConstraints(sessionID: string): string[] {
   return []
 }
 
-export const MantaOptimizerMask: Plugin = async (pluginInput: any) => {
-  // opencode instantiates plugins per project instance, so `directory` is this
-  // instance's project directory (verified against @opencode-ai/plugin PluginInput).
-  const directory: string = typeof pluginInput?.directory === "string" ? pluginInput.directory : ""
-  const policies = createPolicyClient(directory)
+export const MantaOptimizerMask: Plugin = async () => {
+  const policies = createPolicyClient()
   maybeRefreshPrices(Date.now()) // warm the price map before the first request
   return {
     "experimental.chat.messages.transform": async (_input: any, output: any) => {

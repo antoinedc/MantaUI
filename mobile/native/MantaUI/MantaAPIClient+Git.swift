@@ -30,13 +30,12 @@ extension MantaAPIClient {
         return try await callRequired("forge:ship-preview", args: [input], as: GitShipPreviewResult.self)
     }
 
-    /// `forge:ship` — push the branch and open the pull request.
-    func forgeShip(cwd: String, title: String, body: String) async throws -> GitShipResult {
-        try await callRequired(
-            "forge:ship",
-            args: [["cwd": cwd, "title": title, "body": body]],
-            as: GitShipResult.self
-        )
+    /// `forge:ship` — push the branch and open the pull request. `pushAnywaySha` is
+    /// the owner's "Push anyway" for the commits the secret check warned about.
+    func forgeShip(cwd: String, title: String, body: String, pushAnywaySha: String? = nil) async throws -> GitShipResult {
+        var input = ["cwd": cwd, "title": title, "body": body]
+        if let pushAnywaySha { input["pushAnywaySha"] = pushAnywaySha }
+        return try await callRequired("forge:ship", args: [input], as: GitShipResult.self)
     }
 
     /// `forge:merge` — always with the head SHA the user confirmed; the box

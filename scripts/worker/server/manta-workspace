@@ -3,7 +3,7 @@
 //   make <name> --image <image> --limit-ms <ms> --keep-ms <ms>   login <name>  (stdin: the access token)
 //   start <name>  (stdin: the enrol file)                        wake <name> --limit-ms <ms> --keep-ms <ms>
 //   rest <name> --for-ms <ms>                     remove <name> | get <name> | list | room | expire
-// One line of JSON on stdout: {"ok":true,…} or {"ok":false,"error":…} with status 1.
+// One line of JSON on stdout: {"ok":true,…} or {"ok":false,"error":…} with status 1; status 75 when another verb kept the server busy.
 //
 // Behind a restricted SSH key the forced command is `manta-workspace ssh "$SSH_ORIGINAL_COMMAND"` (through sudo when the user is not
 // root): the client's words arrive as ONE argument. They are split on spaces only; no allowed word holds one.
@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorkspaces, parseArgs, PATHS } from "./workspace.mjs";
 
+const BUSY = 75;
 const answer = (body) => process.stdout.write(`${JSON.stringify(body)}\n`);
 const fail = (message) => {
   answer({ ok: false, error: message });
@@ -45,12 +46,13 @@ try {
   if (process.getuid() !== 0) throw new Error("manta-workspace must run as root");
   if (!process.env.MANTA_WORKSPACE_LOCKED) {
     // one verb at a time, the hourly timer included; the kernel frees the lock however this ends
-    const r = spawnSync("flock", ["--wait", "900", join(PATHS.state, ".lock"), process.execPath, fileURLToPath(import.meta.url), ...argv], {
+    const r = spawnSync("flock", ["--wait", "900", "--conflict-exit-code", String(BUSY), join(PATHS.state, ".lock"), process.execPath, fileURLToPath(import.meta.url), ...argv], {
       stdio: "inherit",
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", MANTA_WORKSPACE_LOCKED: "1" },
     });
     if (r.error) throw new Error(`flock could not be run (${r.error.code})`);
-    if (r.status !== 0 && r.status !== 1) throw new Error(`the server is busy or the verb was cut (${r.signal ?? r.status})`);
+    if (r.status === BUSY) answer({ ok: false, error: "the server is busy with another verb; try again" });
+    else if (r.status !== 0 && r.status !== 1) throw new Error(`the verb was cut (${r.signal ?? r.status})`);
     process.exitCode = r.status;
   } else {
     answer({ ok: true, ...(await createWorkspaces({ portFree }).call(argv, readStdin)) });

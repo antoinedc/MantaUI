@@ -32,6 +32,8 @@ export function openStoreReader(path, { abandoned = false } = {}) {
     db.exec(`CREATE TEMP VIEW session_v2 AS SELECT ${columns.join(", ")} FROM main.session_v2 s LEFT JOIN temp.folder f ON f.directory = s.directory
       WHERE s.slug IN (SELECT conv_id FROM temp.shown)`);
     db.exec("CREATE TEMP VIEW session_message AS SELECT * FROM main.session_message WHERE session_id IN (SELECT session_id FROM temp.shown)");
+    // the name the window walk reads (dbTasks.windowEdge); OpenCode's handle has its own (historyArchiveFile.attachArchive)
+    db.exec("CREATE TEMP VIEW session_message_keys AS SELECT id, session_id, type, time_created FROM session_message");
   } catch (e) {
     db.close();
     throw e;

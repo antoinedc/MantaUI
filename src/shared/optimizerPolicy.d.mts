@@ -1,13 +1,3 @@
-export type OptimizerTunerEntry = {
-  maskAfterUses?: number;
-  batchTokens?: number;
-  protectTailTokens?: number;
-};
-
-export type OptimizerRepoTable = {
-  repos: Record<string, OptimizerTunerEntry>;
-};
-
 export type OptimizerPolicy = {
   enabled: boolean;
   maskAfterUses: number;
@@ -38,11 +28,7 @@ export const DEFAULT_POLICY: OptimizerPolicy;
 
 export function resolvePolicy(input?: {
   config?: { optimizerEnabled?: unknown } | null;
-  repoTable?: OptimizerRepoTable | null;
-  directory?: string | null;
   cacheTtlMs?: number | null;
 }): OptimizerPolicy;
-
-export function validateRepoTable(raw: unknown): OptimizerRepoTable;
 
 export function optimizerCacheTtlMs(ttl?: OptimizerSummaryTtl | null): number;

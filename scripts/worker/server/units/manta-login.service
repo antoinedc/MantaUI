@@ -1,6 +1,8 @@
 [Unit]
 Description=manta login proxy
 Requires=manta-login.socket
+# never given up on: with it systemd would free the port, for a task to take and receive the others' conversations
+StartLimitIntervalSec=0
 
 [Service]
 User=manta-login

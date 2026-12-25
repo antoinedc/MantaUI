@@ -11,6 +11,7 @@
 //   <state>/config.json            { proxyPort }, written by install.mjs
 //   <state>/workspaces/<name>.json one record each, root's (0600)
 //   <state>/homes/<name>/          the workspace's /home/manta-worker
+//   <state>/tmp/<name>/            its /tmp and /var/tmp: they outlive a restart of the service, as the engine does
 //   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`
 //   <run>/<name>.json              the login proxy's file of a workspace; memory only
 import { createHash, randomBytes } from "node:crypto";
@@ -120,10 +121,16 @@ export function run(command, args, { input, ok = [0] } = {}) {
   });
 }
 
+export async function writeAtomic(file, text, mode = 0o600) {
+  await writeFile(`${file}.tmp`, text, { mode });
+  await rename(`${file}.tmp`, file);
+}
+
 export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true } = {}) {
   const records = join(paths.state, "workspaces");
   const homes = join(paths.state, "homes");
   const images = join(paths.state, "images");
+  const temps = join(paths.state, "tmp");
   const recordFile = (name) => join(records, `${name}.json`);
   const loginFile = (name) => join(paths.run, `${name}.json`);
   const unit = (name) => `manta-ws@${name}.service`;
@@ -132,11 +139,6 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   const disk = freeDisk ?? (() => ((s) => s.bavail * s.bsize)(statfsSync(paths.state)));
   const systemctl = (...args) => exec("systemctl", args);
   const asUser = (name, script, args = [], options) => exec("runuser", ["-u", user(name), "--", "/bin/sh", "-c", `umask 077; ${script}`, "sh", ...args], options);
-
-  async function writeAtomic(file, text, mode = 0o600) {
-    await writeFile(`${file}.tmp`, text, { mode });
-    await rename(`${file}.tmp`, file);
-  }
 
   async function read(name) {
     try {
@@ -225,14 +227,20 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   async function destroy(rec) {
-    await save({ ...rec, state: "removing" });
+    try {
+      await save({ ...rec, state: "removing" });
+    } catch (e) {
+      if (e.code !== "ENOSPC") throw e; // a full disk must not stop what frees it
+    }
     await halt(rec.name);
     await rm(dropIn(rec.name), { recursive: true, force: true });
     await systemctl("daemon-reload");
     await rm(loginFile(rec.name), { force: true });
     await rm(join(homes, rec.name), { recursive: true, force: true });
     await rm(join(homes, `${rec.name}.new`), { recursive: true, force: true });
+    await rm(join(temps, rec.name), { recursive: true, force: true });
     if (await userExists(rec.name)) await exec("userdel", [user(rec.name)]);
+    await rm(`${recordFile(rec.name)}.tmp`, { force: true });
     await rm(recordFile(rec.name), { force: true });
   }
 
@@ -265,6 +273,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const credentials = JSON.stringify({ claudeAiOauth: { accessToken: rec.placeholder, refreshToken: "placeholder", expiresAt: 4102444800000, scopes: ["user:inference"], subscriptionType: "max" } });
     await asUser(name, 'mkdir -p "$1/.config/opencode/plugins" "$1/.claude" && cp -r "$2/." "$1/.config/opencode/plugins/" && cat >"$1/.claude/.credentials.json"', [half, join(rel, "app/docs/opencode-plugins-v2")], { input: credentials });
     await rename(half, home);
+    // as a /tmp is (1777, root's); the folder above it lets no one else in
+    const temp = join(temps, name);
+    await rm(temp, { recursive: true, force: true });
+    await mkdir(temp, { recursive: true, mode: 0o700 });
+    await chmod(temp, 0o1777);
     await writeDropIn(rec);
     rec.state = "made";
     await save(rec);

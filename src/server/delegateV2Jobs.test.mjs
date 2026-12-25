@@ -7,6 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+import { createServer } from "node:http";
+import { abortSession as ocAbortSession, _setApiBase } from "./opencode.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { shellCapArmOf } from "./shellCapTrial.mjs";
 import { sessionExclusion } from "./knowledge/sessionMap.mjs";
@@ -29,6 +31,7 @@ import {
   stopOwnedJob,
   runningJobCount,
   continueJob,
+  cutOffEnd,
   loadJobsStrict,
   ADMIT_STORE_ERROR,
   WORKTREE_AGENT_GRANTS,
@@ -42,6 +45,7 @@ import {
   listJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
+  TRACKER_MAX_RUNNING,
   _resetLostRuns,
   LOST_RUN_MESSAGE,
 } from "./delegate.mjs";
@@ -2150,6 +2154,33 @@ test("stopJob: a failed interrupt leaves a running job running for the UI (an er
   oneResult(w, id, "cancelled");
 });
 
+// an OpenCode that accepts the interrupt and never answers it, behind the real client
+test("stopJob: an interrupt OpenCode never answers is given up on — the job stays running, and launches waiting on the jobs lock go ahead", { timeout: 5000 }, async (t) => {
+  const asked = [];
+  const server = createServer((req) => asked.push(req.url));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  _setApiBase(`http://127.0.0.1:${server.address().port}`);
+  t.after(() => { _setApiBase(null); server.closeAllConnections(); server.close(); });
+  // the real limit, shortened
+  const limits = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms) => { limits.push(ms); return timeout(50); });
+  const w = liveWorld();
+  const id = await start(w);
+  w.deps.abortSession = (sid) => ocAbortSession(sid);
+  const stop = stopJob(id, w.deps);
+  const launch = startJob(input({ name: "another task", prompt: "Write the changelog" }), w.deps);
+  const res = await stop;
+  assert.equal(res.ok, false);
+  assert.match(res.error, /couldn't interrupt .*still running\. Try again/i);
+  const launched = await launch;
+  assert.equal(launched.ok, true, JSON.stringify(launched));
+  assert.equal(w.job(id).status, "running");
+  assert.deepEqual(results(w), { records: 0 });
+  assert.equal(asked.length, 1);
+  assert.ok(limits.includes(8000), `the interrupt is limited to 8 s (limits used: ${limits})`);
+});
+
 test("stopOwnedJob: a paused job of the caller can be stopped too (it holds no turn to interrupt)", async () => {
   const w = liveWorld();
   const id = await pausedJob(w);
@@ -2629,6 +2660,40 @@ async function finishedLeadJob(extra = {}) {
   assert.equal(w.job(id).completionDelivery, "delivered");
   return { w, id };
 }
+
+test("continueJob for the tracker's relaunch: the round takes the launch's ids and item, in the same session and worktree", async () => {
+  const tracker = { itemId: "itm_1", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_1", project: "p" };
+  // the tracker's own task: nobody reads its result, and this one failed
+  const w = liveWorld();
+  w.deps.autonomyPolicy = async () => MODES.balanced;
+  const id = await start(w, { agent: "agent-dev", isolation: "worktree", tracker, deliverResult: false, specialist: true, autonomy: { load: async () => MODES.balanced, check: () => null } });
+  const child = w.job(id).childSessionID;
+  w.finish(child, "failed", T0 + 1);
+  await w.engine.observeRaw(raw("session.execution.failed", child));
+  assert.equal(w.job(id).status, "failed");
+  const premint = { jobId: "job_99999999-aaaa", childSessionId: "ses_99999999-bbbb", launchMessageId: "msg_99999999-cccc", completionMessageId: "msg_99999999-dddd" };
+  // the tracker's own limit holds for a continued task too
+  const running = Array.from({ length: TRACKER_MAX_RUNNING }, (_, n) => ({ ...w.job(id), id: `job_busy${n}`, childSessionID: `ses_busy${n}`, status: "running" }));
+  w.jobs.push(...running);
+  const full = await continueJob(id, { prompt: "go on", sessionID: PARENT, premint, messageID: premint.launchMessageId, tracker: { ...tracker, dispatchId: "dsp_2" } }, w.deps);
+  assert.equal(full.error, CAP_ERROR);
+  w.jobs.splice(w.jobs.indexOf(running[0]), running.length);
+  const res = await continueJob(id, { prompt: "go on", sessionID: PARENT, premint, messageID: premint.launchMessageId, tracker: { ...tracker, dispatchId: "dsp_2" } }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.job.id, premint.jobId);
+  assert.equal(res.job.launch.messageId, premint.launchMessageId);
+  assert.equal(res.job.tracker.dispatchId, "dsp_2");
+  assert.equal(res.job.childSessionID, w.job(id).childSessionID);
+  assert.equal(res.job.worktree, w.job(id).worktree);
+});
+
+test("a run the box cut off (opencode stopped, or its turn was interrupted) reads as cut off; a run that failed on its own does not", () => {
+  assert.equal(cutOffEnd({ status: "failed", error: LOST_RUN_MESSAGE }), true);
+  assert.equal(cutOffEnd({ status: "failed", error: "interrupted" }), true);
+  assert.equal(cutOffEnd({ status: "failed", error: "interrupted", stopTried: true }), false);
+  assert.equal(cutOffEnd({ status: "failed", error: "The run failed." }), false);
+  assert.equal(cutOffEnd({ status: "stopped", error: "stopped by user" }), false);
+});
 
 test("continueJob with admit: the check sees the live store and the STORED job; a refusal leaves the old record untouched", async () => {
   const { w, id } = await finishedLeadJob();

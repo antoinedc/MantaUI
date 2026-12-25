@@ -103,6 +103,10 @@ const isNonEmptyString = (v) => typeof v === "string" && v.length > 0;
  * @param {ReturnType<import("./accounts.mjs").createAccountsService>} deps.accounts
  * @param {ReturnType<import("./seatAssignment.mjs").createSeatAssigner>} deps.seatAssigner
  * @param {() => Array<object>} [deps.listSeatSnapshots]
+ * @param {(provider: string) => Promise<object|null>} [deps.readSeatStates]  where the views read each seat's state:
+ *   default is the direct (disk + opencode) `accounts.seatStates`; index.mjs hands it the in-memory seat table (#76)
+ * @param {() => Promise<void>} [deps.refreshSeatStates]  one rebuild of what `readSeatStates` reads; awaited before a
+ *   view that must show a seat change (a seat landed, was removed, was re-signed). Default: nothing to rebuild.
  * @param {() => number} [deps.now]
  * @param {(nowMs: number) => boolean} [deps.routingActive]
  * @param {(provider: string) => ((kind: string) => number|null)} [deps.kFor]
@@ -121,6 +125,8 @@ export function createAccountsManager({
   accounts,
   seatAssigner,
   listSeatSnapshots = () => [],
+  readSeatStates = (provider) => accounts.seatStates(provider),
+  refreshSeatStates = async () => {},
   now = () => Date.now(),
   routingActive = perConversationRoutingActive,
   // `kFor(provider)` → the provider-bound short-windows-per-long-window reader the
@@ -203,8 +209,9 @@ export function createAccountsManager({
     return provider;
   }
 
-  async function providerView(provider) {
-    const states = await accounts.seatStates(provider);
+  async function providerView(provider, { fresh = false } = {}) {
+    if (fresh) await refreshSeatStates();
+    const states = await readSeatStates(provider);
     if (!states || states.seats.length === 0) return null;
     const store = await accounts.getStore();
     return buildProviderView({
@@ -220,8 +227,8 @@ export function createAccountsManager({
   }
 
   /** A provider view that must exist (after a change that left it with seats). */
-  async function requireView(provider) {
-    const view = await providerView(provider);
+  async function requireView(provider, opts) {
+    const view = await providerView(provider, opts);
     if (!view) throw new AccountsError("unknown-provider");
     return view;
   }
@@ -907,7 +914,7 @@ export function createAccountsManager({
     // The store no longer lists it; now its credentials and its conversations.
     if (removed.credentialDir) await dropDir(removed.credentialDir);
     await seatAssigner.forgetSeat(provider, seatId);
-    return requireView(provider);
+    return requireView(provider, { fresh: true });
   }
 
   async function addSeat({ provider, accountId, label, requestId } = {}) {
@@ -1020,7 +1027,7 @@ export function createAccountsManager({
     await resolveFlow(rec);
     if (rec.state === "pending") return rec.processing ? { state: "pending", phase: "finishing" } : { state: "pending" };
     if (rec.state === "ok") {
-      const seat = findSeatView(await providerView(rec.provider), seatId);
+      const seat = findSeatView(await providerView(rec.provider, { fresh: true }), seatId);
       return seat ? { state: "ok", seat } : { state: "failed", error: "login-failed" };
     }
     const error = rec.error ?? "login-failed";
@@ -1049,7 +1056,7 @@ export function createAccountsManager({
       throw new AccountsError("login-failed");
     }
     if (rec.state !== "ok") throw new AccountsError("login-failed");
-    return requireView(rec.provider);
+    return requireView(rec.provider, { fresh: true });
   }
 
   async function cancelSeat({ seatId } = {}) {
@@ -1163,7 +1170,7 @@ export function createAccountsManager({
     await resolveResign(rec);
     if (rec.state === "pending") return { state: "pending" };
     if (rec.state === "ok") {
-      const seat = findSeatView(await providerView(rec.provider), rec.seatId);
+      const seat = findSeatView(await providerView(rec.provider, { fresh: true }), rec.seatId);
       return seat ? { state: "ok", seat } : { state: "failed", error: "login-failed" };
     }
     const error = rec.error ?? "login-failed";
@@ -1207,7 +1214,7 @@ export function createAccountsManager({
     const found = seatAssigner.sessionAssignment(sessionId);
     if (!found) return null;
     const provider = found.provider;
-    const states = await accounts.seatStates(provider);
+    const states = await readSeatStates(provider);
     if (!states) return null;
     const store = await accounts.getStore();
     return buildSessionSeat({

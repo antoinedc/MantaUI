@@ -174,6 +174,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
     abandon: (key) => call("POST", `/runs/${encodeURIComponent(key)}/abandon`),
     /** The run's branch was merged or dropped: → { ok, note? } (a note: its machine is kept all the same). */
     remove: (key) => call("POST", `/runs/${encodeURIComponent(key)}/remove`),
+    /** A new worker beside the server → { workerId, code }, the code it enrols with. */
+    addLocalWorker: () => call("POST", "/workers/local"),
+    /** That worker is switched off for good: its credential ends. */
+    localWorkerGone: (workerId) => call("POST", `/workers/${encodeURIComponent(workerId)}/gone`),
+    /** → { state }: "online", "idle", "unreachable", "revoked"…, null: no such worker. */
+    localWorkerState: (workerId) => call("GET", `/workers/${encodeURIComponent(workerId)}`),
+    /** Takes back a run no worker has yet → { withdrawn }. */
+    withdraw: (key) => call("POST", `/runs/${encodeURIComponent(key)}/withdraw`),
     limits: (key, limits) => call("POST", `/runs/${encodeURIComponent(key)}/limits`, limits),
     settings: (settings) => call("POST", "/settings", settings),
     login: (login) => call("POST", "/login", login),

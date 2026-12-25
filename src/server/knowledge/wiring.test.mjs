@@ -170,6 +170,7 @@ test("the skill-load query runs against the real V2 message schema", async (t) =
   if (!(await sqliteAvailable())) return t.skip("no node:sqlite");
   const { DatabaseSync } = await import("node:sqlite");
   const { TASKS } = await import("../dbTasks.mjs");
+  const { attachArchive } = await import("../historyArchiveFile.mjs");
   const fx = await createFixtureDb({
     sessions: [{ id: "ses_a", timeCreated: 1, timeUpdated: 900 }],
     messages: [
@@ -183,6 +184,7 @@ test("the skill-load query runs against the real V2 message schema", async (t) =
     ],
   });
   const db = new DatabaseSync(fx.dbPath);
+  attachArchive(db, fx.dbPath); // the views every history handle has (the window walk reads one)
   try {
     const runDbTask = async (task, args) => TASKS[task](db, args);
     const out = await createSkillLoadReader({ runDbTask, now: () => 1_000 , windowMs: 1_000 })(["learned-a"]);

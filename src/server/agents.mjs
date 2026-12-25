@@ -1332,6 +1332,8 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
 }
 
 const isPlanName = (name) => name === "plan" || name === "manta-plan";
+/** How far up its parent sessions a subagent's task is looked for. */
+const SUBAGENT_DEPTH = 5;
 /** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 const LEAD_PRINCIPALS = new Set(["build", "plan", "manta-plan"]);
 const TRACKER_NOT_WANTED = "This work isn't wanted any more";
@@ -3438,7 +3440,8 @@ export function createAgentsEngine({
 
   /** The id of the project a stored task belongs to: its record's own, else the project owning the folder it ran in (null: unknown). */
   async function storedProjectId(stored) {
-    if (typeof stored?.project?.slug === "string" && stored.project.slug) return stored.project.slug;
+    const recorded = stored?.projectKey || stored?.project?.slug;
+    if (typeof recorded === "string" && recorded) return recorded;
     try {
       return (await registry?.identify?.(stored?.parentDirectory))?.slug ?? null;
     } catch {
@@ -9672,6 +9675,20 @@ export function createAgentsEngine({
   async function trackerScope(caller, sessionID) {
     return caller.jobId ? recordedScope(caller.project) : projectScope(sessionID);
   }
+  /** The running task a session is a subagent of, up its parent sessions (at most SUBAGENT_DEPTH); null when there is none or a parent can't be read. */
+  async function taskAbove(jobs, sessionID) {
+    let id = sessionID;
+    for (let depth = 0; depth < SUBAGENT_DEPTH; depth += 1) {
+      let read;
+      try { read = await oc.readSession(id); } catch (e) { log.warn?.(`[agents] couldn't read session ${id} to find the task above it: ${e?.message ?? e}`); return null; }
+      id = read?.state === "found" ? read.session.parentID : null;
+      if (!id) return null;
+      const job = jobs.find((j) => j.childSessionID === id);
+      if (job) return job.status === "running" ? job : null; // a task's own parent is the chat that started it: never climb past one
+    }
+    return null;
+  }
+
   async function bindTrackerCaller(op, b) {
     const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
     if (verified.refused) return { refused: verified.refused, check: verified.check ?? "call-not-verified" };
@@ -9681,7 +9698,8 @@ export function createAgentsEngine({
     } catch {
       return { refused: "Couldn't read the task list; try again", check: "task-list-unreadable" };
     }
-    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? null;
+    // a subagent inside a task files as that task (only filing: its other calls stay its own)
+    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? (op === "file" ? await taskAbove(jobs, b.sessionID) : null);
     if (job?.tracker) {
       const root = job.rootJobId ?? job.id;
       return { caller: { kind: "duty", project: job.tracker.project, itemId: job.tracker.itemId, labelId: job.tracker.labelId, round: job.tracker.round, id: slugOfJob(job) ?? "agent", jobId: job.id, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", capKey: root } };
@@ -9720,8 +9738,9 @@ export function createAgentsEngine({
       return { refused: `Your task${late.number != null ? ` for #${late.number}` : ""} has ended; you can still close your step with tracker_label`, check: "task-ended" };
     }
     if (job) {
-      const project = job.project?.slug ?? (await trackerProjectOf(job.executionDirectory ?? job.parentDirectory));
-      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id } };
+      // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
+      const project = await storedProjectId(job);
+      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
     try {
@@ -10250,6 +10269,37 @@ export function createAgentsEngine({
       const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
+    // A launch that follows a failed run of the same step goes on where it stopped: same session, folder (uncommitted files too) and branch.
+    const records = spec.resume ? ((await delegate.loadRecordsStrict()) ?? []) : [];
+    const cut = records.find((j) => j.id === spec.resume) ?? null;
+    const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
+    // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
+    const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") });
+    // asked before the task is admitted: a drop or a closed label meanwhile ends this launch
+    const admit = async () => (typeof trackerStillWanted === "function" && !(await trackerStillWanted(spec)) ? TRACKER_NOT_WANTED : null);
+    if (cut) {
+      if (records.some((j) => j.id === spec.ids.jobId)) return { ok: false, code: "ALREADY_STARTED", error: "a task with these ids already exists" };
+      if (await canGoOn(cut, spec, writer)) {
+        const res = await delegate.continueJob(cut.id, {
+          prompt: `${spec.prompt}\n\nThe last run of this task was cut off before it finished. You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          sessionID: spec.trackerSessionId,
+          premint: spec.ids,
+          messageID: spec.ids.launchMessageId,
+          tracker: spec.tracker,
+          title,
+          name: requestTitle(title, spec.handler),
+          request: title,
+          allowPr: false,
+          admit,
+        });
+        if (!res?.ok && res?.error === TRACKER_NOT_WANTED) return { ok: false, code: "NOT_WANTED", error: TRACKER_NOT_WANTED };
+        if (!res?.ok) return notStarted(res);
+        await countLaunchForProject(spec.handler, project.id);
+        return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+      }
+    }
+    // a new task for a run that left commits still starts from them
+    const base = writer && cut?.branch && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : null;
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
     let targetProject;
     if (!resolveDirectoryOwner((await tmux.listProjects()) ?? [], project.folder)) {
@@ -10266,11 +10316,11 @@ export function createAgentsEngine({
         if (!approvalSessionID) return { ok: false, code: "DECLINED", error: `"${spec.label.name}" on #${spec.number} needs your OK to start, and no chat of this project is open to ask in. Open one` };
       }
     }
-    const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
     const seat = await seatForProject(agent, project.id);
     const learned = await learnedBlockForProject(spec.handler, project.id);
     const job = {
-      prompt: buildDispatchPrompt({ text: spec.prompt, seat, learned }),
+      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\nAn earlier run of this task was cut off. Your branch starts from its commits (branch ${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
+      ...(base ? { base } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: spec.trackerSessionId,
       parentDirectory: project.folder,
@@ -10291,8 +10341,8 @@ export function createAgentsEngine({
       tracker: spec.tracker,
       ...(targetProject ? { targetProject } : {}),
       ...(approvalSessionID ? { approvalSessionID } : {}),
-      // asked after the approval, before the task is admitted: a drop or a closed label during the wait ends this launch
-      admit: async () => (typeof trackerStillWanted === "function" && !(await trackerStillWanted(spec)) ? TRACKER_NOT_WANTED : null),
+      // (asked after the approval)
+      admit,
       ...specialistAutonomy({ writer, handoff: true }),
     };
     const res = await startSpecialistTask(job, writer);
@@ -10300,10 +10350,22 @@ export function createAgentsEngine({
     if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
       return { ok: false, code: "DECLINED", error: `The user declined the task for "${spec.label.name}" on #${spec.number}` };
     }
-    // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
-    if (!res?.ok) return { ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") };
+    if (!res?.ok) return notStarted(res);
     await countLaunchForProject(spec.handler, project.id);
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
+  }
+
+  /**
+   * Can a failed run be continued as it is? It edited its own branch from this tracker conversation, its session is still there (a session
+   * that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started under.
+   */
+  async function canGoOn(cut, spec, writer) {
+    if (!writer || cut.status !== "failed" || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
+    if (cut.parentSessionID !== spec.trackerSessionId || cut.autonomyKey !== autonomy.policyKey(await autonomyPolicy())) return false;
+    if (cut.place?.on === "machine") return true; // its session isn't in this box's OpenCode
+    let rs;
+    try { rs = await oc.readSession(cut.childSessionID); } catch { return true; }
+    return rs?.state !== "missing";
   }
 
   /** The notes waiting for a led chat, for the plugin's per-request ask: `{ text }` (empty when not led, or nothing waits). Never throws into a model request. */

@@ -119,10 +119,11 @@ snapshot just before it dies of that. No setting, no manual step; `--max-old-spa
   (including that no static snapshot flag appears anywhere).
 - **Existing boxes converge through the update**, no extra restart: `restart_server` in self-update.sh calls `ensure_server_heap_snapshots`
   (release.sh) right before the restart it already does. systemd: the `ExecStart` is patched in place (`--diagnostic-dir` inserted before the
-  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry, then
-  bootout+bootstrap (never kickstart: it would restart the STALE definition); that reload already restarts the agent, so it sets
-  `MANTA_SERVER_RESTARTED_BY_PATCH=1` and `restart_server` skips its kickstart. Idempotent, never fatal; self-update re-sources the lib after a
-  payload swap, and the call is guarded on the function existing.
+  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry and
+  nothing else; `restart_server` still kickstarts the definition launchd already holds, so the flag applies the next time launchd loads the service
+  (login or reboot). **An update never `bootout`s the server's own service**: it would kill the updater before the `bootstrap` (#335). For the same
+  reason the server starts `self-update.sh` really detached (`spawn`; `execFile` drops `detached`), so it outlives the restart. Idempotent, never
+  fatal; self-update re-sources the lib after a payload swap, and the call is guarded on the function existing.
 - **The snapshot is the process's memory — it may contain secrets, box tokens and conversation text.** Directory `~/.manta/heap-snapshots`
   (0700, tightened if looser), files are never read, uploaded or sent anywhere by Manta; it is for a person on the box. Do not add a
   diagnostics-upload path for it.
@@ -167,6 +168,7 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. Each file at most 64 MiB (over it: not written, the line still is); after every write
   the oldest files are deleted until the directory's profiles total at most **512 MiB** (the file just written always stays; the count no longer matters). Typical file ≈ 12–56 KB at 2 ms sampling.
   Directory 0700, files 0600. A profile holds function names, script paths and timings, no memory contents.
+- **To profile a live server, use the on-demand capture below, not the debugger port** (`kill -USR1`, `node inspect -p`): it needs no debugger session in a process people depend on.
 - **On-demand capture** (`cpuProfileRoute.mjs`; box-token auth like every `/api` route; no UI, no opencode tool): `curl -sX POST -H "Authorization: Bearer $(jq -r .box_token ~/.manta/auth.json)"
   -d '{"seconds":60}' http://127.0.0.1:8787/api/diagnostics/cpu-profile` waits `seconds` (1–300) and answers `{file, bytes, line}` (`intervalUs` 250–10000, default 1000: the 250–1000 µs captures are the
   "short trace" of who ran, when and for how long). The watchdog worker owns the only inspector session, so the capture is taken there: it answers **409 `busy`** (with what is running) while a freeze

@@ -1,0 +1,2 @@
+each message alone: 20000 messages idle over 14 days, idle share 0.65: raw 197 MB; gzip 92 MB 2.14x; zstd level 3 92 MB 2.15x; zstd level 9 89 MB 2.21x
+grouped by 60: 250 conversations: raw 467 MB; single zstd 225 MB 2.08x; grouped level 9 171 MB 2.73x

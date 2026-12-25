@@ -22,7 +22,7 @@ export function transpile(code) {
   // `./x.ts` → `./x.mjs`; bare `./manta-auth` (V1 style, extensionless) → `./manta-auth.mjs`.
   return out.replace(
     /(from\s+["'])(\.{1,2}\/[^"']+?)(?:\.ts)?(["'])/g,
-    (_m, a, spec, c) => `${a}${spec}.mjs${c}`,
+    (_m, a, spec, c) => `${a}${spec.endsWith(".mjs") ? spec : `${spec}.mjs`}${c}`,
   );
 }
 
@@ -59,7 +59,7 @@ async function probeModuleUrl() {
  */
 export async function transpileTree(srcDir, { rewrite = (c) => c, files } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "manta-ts-"));
-  const sources = files ?? (await walk(srcDir)).filter((f) => f.endsWith(".ts"));
+  const sources = files ?? (await walk(srcDir)).filter((f) => /\.(ts|mjs)$/.test(f) && !/\.test\./.test(f)); // (a plugin may ship plain `.mjs` the server shares)
   for (const f of sources) {
     const rel = relative(srcDir, f).replace(/\.ts$/, ".mjs");
     const dest = join(dir, rel);

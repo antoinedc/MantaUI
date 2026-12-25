@@ -61,4 +61,4 @@ export function joinChunks(pieces) {
 }
 
 /** What the box-wide lists need of a run's row (`runBrief` of the store). */
-export const briefOf = (row) => ({ status: row.run.status, abandoned: Boolean(row.abandoned), parentId: row.params?.session?.parentId ?? null, title: row.params?.session?.title ?? null });
+export const briefOf = (row) => ({ status: row.run.status, abandoned: Boolean(row.abandoned), parentId: row.params?.session?.parentId ?? null, title: row.params?.session?.title ?? null, folder: row.params?.workdir?.source === "local" });

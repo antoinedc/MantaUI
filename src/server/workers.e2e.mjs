@@ -285,7 +285,8 @@ test("workers off: no process, no file, /worker/v1 is as closed as any route", {
 test("turned on while the server runs: refused runs on the box, then a task runs on a machine and its result reaches the lead", { timeout: 300_000 }, async () => {
   const slug = await server("slug", { directory: repo });
   assert.ok(slug, "the project has a slug");
-  writeFileSync(state("workers.json"), JSON.stringify({ enabled: true, agents: ["dev"], maxMachines: 8, dailyUsd: 30, keyFile: "/nonexistent", projects: { [slug]: { setup: "true" } } }));
+  writeFileSync(state("freestyle-key"), "a-key-the-fake-never-reads");
+  writeFileSync(state("workers.json"), JSON.stringify({ enabled: true, agents: ["dev"], maxMachines: 8, dailyUsd: 30, keyFile: state("freestyle-key"), projects: { [slug]: { setup: "true" } } }));
 
   // no snapshot yet: refused, so the box runs it under the same session
   const first = await startTask("plain");

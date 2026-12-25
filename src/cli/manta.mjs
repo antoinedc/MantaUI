@@ -6,6 +6,7 @@
 //   manta worker <sub> [...]     the worker daemon; `run`, `status`, … are handed to
 //                                src/worker/index.mjs (U6) when this release has it
 //   manta migrate [...]          the migration (U12), handed to src/migrate/index.mjs
+//   manta history "<SQL>"        read-only query over past conversations, archived ones included
 //   manta --version              version, commit, protocol major
 //   manta <role> --version       the same, for a role
 //
@@ -26,12 +27,14 @@ export const EXIT_USAGE = 2;
 export const EXIT_NOT_BUILT_IN = 3;
 
 const ROLES = ["coordinator", "worker", "migrate"];
+const HISTORY = "history"; // not a role: a one-off read of past conversations (src/server/historyCli.mjs)
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const USAGE = `usage: manta <command>
   manta coordinator             run the coordinator (the box server)
   manta worker <run|status|…>   run or inspect the worker daemon
   manta migrate [...]           migrate this install to the coordinator/worker layout
+  manta history "<SQL>"         read-only query over past conversations
   manta --version               print the version and protocol major
   manta <command> --version     the same, for one command
 `;
@@ -102,6 +105,7 @@ export async function main(argv, opts = {}) {
     io.stdout(USAGE);
     return 0;
   }
+  if (cmd === HISTORY) return runRole(io, root, HISTORY, rest, join("src", "server", "historyCli.mjs"), "history");
   if (!ROLES.includes(cmd)) {
     io.stderr(cmd ? `manta: unknown command '${cmd}'\n${USAGE}` : USAGE);
     return EXIT_USAGE;

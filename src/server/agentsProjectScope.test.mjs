@@ -539,14 +539,46 @@ test("forge rules: an unreadable chat or one moved out is refused; Manta's own c
 
 // ---- the tracker, from the live tool call to the store -------------------------------------------------------------------------
 
+/** The real tracker over a store in the fixture's folder. */
+function trackerOn(f) {
+  const store = createRequestStore({ path: join(f.base, "tracker.sqlite") });
+  const tracker = createTrackerEngine({
+    requestStore: store, setup: async () => ({ labels: [], rules: [] }), capabilities: async () => [], hasSeat: async () => false, autoKick: false,
+    ensureTrackerSession: async () => "ses_tracker", launch: async () => ({ ok: false }), jobById: async () => null, ask: async () => ({ ok: false }),
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: () => {} }, projectChoices: f.engine.trackerHost.projectChoices,
+  });
+  return { tracker, close: () => (tracker.stop(), store.close()) };
+}
+
+// A task on a machine runs out of a checkout under Manta's own folder, which is no project's: its record says whose task it is.
+for (const [what, recorded] of [["its record's project", true], ["the folder it was started for, when its record names no project", false]]) {
+  test(`a task on a machine files into ${what}, and nowhere else`, () =>
+    withFixture(async (f) => {
+      const checkout = join(f.home, ".manta", "request-checkouts", "job_m");
+      await mkdir(checkout, { recursive: true });
+      f.world.sessions.ses_machine = { id: "ses_machine", parentID: RONDA, directory: checkout };
+      // with a recorded project the folder it was started for says another one: the record wins
+      const where = recorded ? { projectKey: f.RONDA_ID, parentDirectory: f.folders.mantaui } : { parentDirectory: f.folders.ronda };
+      f.world.records.push({ id: "job_m", childSessionID: "ses_machine", status: "running", agent: "agent-dev", place: { on: "machine" }, executionDirectory: checkout, ...where });
+      const caller = async (args) => f.engine.trackerHost.caller("file", call(f, "tracker_file", args, "ses_machine", { parentID: "msg_typed" }));
+      const filer = (await caller({ title: "T", why: "w" })).caller;
+      assert.equal(filer.project, f.RONDA_ID);
+      assert.equal(filer.scope?.project, f.RONDA_ID);
+      const { tracker, close } = trackerOn(f);
+      try {
+        const file = async (args) => tracker.file((await caller(args)).caller, args);
+        const args = { title: "A follow-up", why: "seen while working" };
+        assert.equal((await file(args)).item.project, f.RONDA_ID);
+        await assert.rejects(file({ ...args, project: f.MANTAUI_ID }), { code: "NOT_ALLOWED", message: refusedFor(f, "filed") });
+      } finally {
+        close();
+      }
+    }, { userTurns: ["msg_typed"] }));
+}
+
 test("tracker_file into another project is refused from a chat, a task and a routine run; Manta's own conversation files and moves", () =>
   withFixture(async (f) => {
-    const store = createRequestStore({ path: join(f.base, "tracker.sqlite") });
-    const tracker = createTrackerEngine({
-      requestStore: store, setup: async () => ({ labels: [], rules: [] }), capabilities: async () => [], hasSeat: async () => false, autoKick: false,
-      ensureTrackerSession: async () => "ses_tracker", launch: async () => ({ ok: false }), jobById: async () => null, ask: async () => ({ ok: false }),
-      setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: () => {} }, projectChoices: f.engine.trackerHost.projectChoices,
-    });
+    const { tracker, close } = trackerOn(f);
     try {
       f.world.sessions.ses_task = { id: "ses_task", parentID: RONDA, directory: join(f.base, "gone-worktree") };
       f.world.records.push({ id: "job_t", childSessionID: "ses_task", status: "running", agent: "agent-dev", project: { slug: f.RONDA_ID, name: "ronda" } });
@@ -563,7 +595,6 @@ test("tracker_file into another project is refused from a chat, a task and a rou
       const caller = (await f.engine.trackerHost.caller("set", call(f, "tracker_set", move, LEAD, { parentID: "msg_typed" }))).caller;
       assert.equal((await tracker.set(caller, move)).item.project, f.RONDA_ID, "and moves between projects");
     } finally {
-      tracker.stop();
-      store.close();
+      close();
     }
   }, { userTurns: ["msg_typed"] }));

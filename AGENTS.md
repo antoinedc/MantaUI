@@ -156,6 +156,16 @@ pilot constraint is NOT user approval.
 - Carry this rule into every implementation brief and review. A reviewer treats
   an unapproved control or step as a blocking finding.
 
+## FILE A TRACKER ITEM ONLY WHEN IT IS WORTH BUILDING
+
+The user's rule (24 Dec 2026): weigh the added complexity before adding a task to the backlog.
+
+- File an item only if the problem really happened, or could lose data, break security or privacy, or break something people use; AND the fix is worth the code it adds and its upkeep.
+- Otherwise file nothing and give it one line in your report: rare, visible or recoverable problems, cosmetic details, tidying, extra tests for working code.
+- Look for an existing item first. One item per cause, not per symptom.
+- Always file what the user asked for.
+- Reports still list every finding; only filing changes. This overrides any text telling you to file everything you find.
+
 ## REQUEST TRACKING RECORDS FACTS, NEVER A WORKFLOW
 
 Spec `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md`; code `src/server/requests/` (README there). Only the Manta, Architect and

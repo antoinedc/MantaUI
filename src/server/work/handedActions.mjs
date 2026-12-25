@@ -14,6 +14,7 @@
 // again, live (`resume`, `rerun`), and a refusal is a sentence for the person (`WorkError`).
 import { WorkError } from "./statusRpc.mjs";
 import { BEFORE_RUNNING_AGAIN } from "../../shared/jobEndFacts.mjs";
+import { offBox } from "../../shared/jobPlace.mjs";
 
 /** What a resumed run is told (the agent sees it as the follow-up message of its own session). */
 export function resumePrompt(job) {
@@ -70,7 +71,7 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     // (a folder that is gone is no refusal: the continuation puts it back, or says why it can't)
     const gone = !!job.worktree && !(await pathExists(job.worktree));
     // (a task on a machine has its session there: no folder of this box says anything about it)
-    if (job.place?.on !== "machine" && folder && (typeof session.directory !== "string" || !samePath(session.directory, folder))) return { why: "Its session now works in another folder, so it can't be picked up where it stopped" };
+    if (!offBox(job) && folder && (typeof session.directory !== "string" || !samePath(session.directory, folder))) return { why: "Its session now works in another folder, so it can't be picked up where it stopped" };
     if (job.worktree && job.branch && !gone) {
       const branch = await branchOf(job.worktree);
       if (branch !== job.branch) return { why: `Its working folder is on ${branch ? `the branch ${branch}` : "no branch"}, not the task's ${job.branch}, so it can't be picked up where it stopped` };
@@ -121,7 +122,7 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     /** Picks the failed run up where it stopped. `before` is called right before the launch (it refuses a task that changed meanwhile). `{ queued }`. Refused with a sentence. */
     resume,
     /** The box's own Resume of a run cut off by a restart of OpenCode (`delegate.mjs`): the same, told which commands were killed. */
-    resumeAfterRestart: (jobId, cut, sent) => resume(jobId, { prompt: (job) => restartPrompt(cut, sent, { onMachine: job.place?.on === "machine" }), boxResume: true }),
+    resumeAfterRestart: (jobId, cut, sent) => resume(jobId, { prompt: (job) => restartPrompt(cut, sent, { onMachine: offBox(job) }), boxResume: true }),
     /** Starts the failed run's hand-off again as a new run, for the task `item` (its id); `before` as for `resume`. `{ queued }`. Refused with a sentence. */
     async rerun({ jobId, item, before }) {
       before?.();

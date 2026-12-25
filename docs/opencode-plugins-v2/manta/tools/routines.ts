@@ -177,7 +177,7 @@ export const tools: ToolDef[] = [
       "ONLY inside a routine run: file the run's result. Call it exactly once, as your last action. " +
       "outcome 'findings' when something deserves the user's attention, otherwise 'nothing'. " +
       "`memory` is the COMPLETE updated notes for the next run (baselines, what you are watching, " +
-      "what to ignore; under 60 lines; not a list of open issues: file each actionable finding with tracker_file, and this report links the items you filed); omit it to keep the notes unchanged. " +
+      "what to ignore; under 60 lines; not a list of open issues: file the findings worth an item with tracker_file (its description says which), and this report links the items you filed); omit it to keep the notes unchanged. " +
       "If your prompt lists reports the user hasn't read, your report replaces them: cover what is new, still open and resolved. " +
       "`items` lists the separate problems you found (at most 20): a short stable key per problem (reuse the key your prompt lists for the same problem), a title, an optional detail and a status " +
       "'new', 'still-open' or 'resolved'. Only problems the project chat has not been told about are sent to it. " +

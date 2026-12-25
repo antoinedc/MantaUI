@@ -10,7 +10,7 @@ import { createRequestsEngine } from "./engine.mjs";
 
 const SID = "lead";
 const nothing = (p) => (p.source.userMessageId ? { v: 1, intents: [] } : { v: 1, answers: [], unassignedReceiptIds: [] });
-function world(t, reply = nothing) {
+function world(t, reply = nothing, generate = null) {
   const dir = mkdtempSync(join(tmpdir(), "manta-cap-"));
   let clock = 1_000;
   const store = createRequestStore({ path: join(dir, "state.sqlite"), now: () => clock++ });
@@ -18,7 +18,7 @@ function world(t, reply = nothing) {
   const engine = createRequestsEngine({ store, now: () => clock++, warn: (...args) => warnings.push(args.join(" ")), classifySession: async () => "led",
     oc: { listMessagesSince: async () => ({ messages: [], records: [], hasMore: false }), getMessage: async () => null },
     resolveWriter: async () => ({ providerID: "f", modelID: "m" }),
-    generate: async ({ instruction }) => { const p = JSON.parse(instruction.slice(instruction.indexOf("\nPACKET=") + 8)); packets.push(p); return JSON.stringify(reply(p)); } });
+    generate: generate ?? (async ({ instruction }) => { const p = JSON.parse(instruction.slice(instruction.indexOf("\nPACKET=") + 8)); packets.push(p); return JSON.stringify(reply(p)); }) });
   t.after(async () => { await engine.idle(); engine.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   store.enroll({ sessionId: SID, projectSlug: "pilot-0123456789", enabled: true, sinceAt: 0 });
   const say = (id, text, createdAt) => { store.reserveHuman({ sessionId: SID, messageId: id, text, createdAt }); store.delivered({ sessionId: SID, messageId: id, origin: "user" }); };
@@ -208,4 +208,49 @@ test("other work runs between the answers of a pass, also when there is nothing 
   await w.event();
   running = false;
   assert.ok(turns >= 30, `other work got ${turns} turns during 30 answers`);
+});
+
+// The configured writer can be slow: a question about 20 requests took it 28 s to over 2 minutes, one about a few 11 to 20 s.
+const slowOnLong = (p) => { if (p.candidates?.length > 5) throw new Error("Request attribution timed out"); return nothing(p); };
+const offeredTo = (w, id) => w.packets.filter((p) => p.source.userMessageId === id).map((p) => p.candidates.map((c) => c.objective));
+const newestFive = Array.from({ length: 5 }, (_, i) => `Request ${i + 15}`);
+
+test("a message that failed twice is asked about only the 5 most recently active requests, so it is read and not given up", async (t) => {
+  const w = world(t, slowOnLong);
+  for (let i = 0; i < 20; i++) w.ask(`m${i}`, `Request ${i}`, 10 + i);
+  w.say("new", "One more thing", 100);
+  for (let i = 0; i < 3; i++) { await w.event(); w.wait(400_000); }
+  assert.deepEqual(offeredTo(w, "new").map((o) => o.length), [20, 20, 5]);
+  assert.deepEqual(offeredTo(w, "new")[2].sort(), [...newestFive].sort());
+  assert.equal(w.store.unclassified(SID).length, 0);
+  assert.ok(!w.warnings.some((x) => /gave up/.test(x)));
+});
+
+test("after a restart, a message that had used up its tries is asked again, with the shorter question", async (t) => {
+  const w = world(t, slowOnLong);
+  for (let i = 0; i < 20; i++) w.ask(`m${i}`, `Request ${i}`, 10 + i);
+  w.say("new", "One more thing", 100);
+  await w.event();
+  const key = w.store.extractionForSource({ sessionId: SID, kind: "intent", sourceId: "new" });
+  for (let i = 0; i < 4; i++) w.store.failExtraction(key, 300_000); // five tries used, as left by the previous version
+  w.packets.length = 0;
+  await w.engine.reconnect();
+  await w.engine.idle();
+  assert.deepEqual(offeredTo(w, "new").map((o) => o.length), [5]);
+  assert.equal(w.store.unclassified(SID).length, 0);
+  assert.ok(!w.warnings.some((x) => /gave up/.test(x)));
+});
+
+test("the model is given 60 seconds to answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let asked;
+  const sent = new Promise((resolve) => { asked = resolve; });
+  const w = world(t, nothing, () => new Promise((resolve) => { setTimeout(resolve, 59_000, JSON.stringify({ v: 1, intents: [] })); asked(); }));
+  w.say("m", "Sort the table", 10);
+  const pass = w.event();
+  await sent;
+  t.mock.timers.tick(59_000);
+  await pass;
+  assert.equal(w.store.unclassified(SID).length, 0);
+  assert.deepEqual(w.warnings, []);
 });

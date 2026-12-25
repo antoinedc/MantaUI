@@ -19,7 +19,7 @@ import Foundation
 
 struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     enum State: String, Codable, Sendable {
-        /// Paused by an interruption; the user has not chosen send or discard.
+        /// Paused (by the user or an interruption); not yet sent or discarded.
         case draft
         /// Sent by the user; the box has not confirmed it.
         case waiting

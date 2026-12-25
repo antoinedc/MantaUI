@@ -1,54 +1,17 @@
-// Task machines: acquired from the project's snapshot, paused after their result, deleted, and swept.
-// Every machine carries its own expiry (ttl, max run, auto delete), so nothing stays when this server is down. A machine that
+// Task machines: acquired from the project's image, paused after their result, deleted, and swept.
+// Every machine carries its own expiry (`provider.mjs`), so nothing stays when this server is down. A machine that
 // may hold work saved nowhere else (`workLeftOn`) is kept paused 7 days, whatever happens to its task.
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
-import { checkRules, edgeRules, HOSTS, rotate } from "./edge.mjs";
 import { book, worstCase } from "./spend.mjs";
 
 const HOUR = 3600;
-const TTL_SECONDS = 30 * HOUR;
-const KEEP_SECONDS = { saved: 24 * HOUR, unsaved: 7 * 24 * HOUR };
+const KEEP_SECONDS = { saved: 4 * HOUR, unsaved: 7 * 24 * HOUR }; // every paused machine's disk is billed; a later follow-up gets a new one
 const RUN_MARGIN_SECONDS = 900;
 const UNKNOWN_RUN_GRACE_MS = 300000; // between acquire and the run's submission
-const FREE_FOR_OTHERS = 10; // the account is shared
 export const SWEEP_MS = 600000;
-const PROBE_MS = 30000; // how often Freestyle is asked about a machine whose link is silent
+const PROBE_MS = 30000; // how often the provider is asked about a machine whose link is silent
 const NAMED_FILES = 3;
-export const INTERNET = Object.freeze({ rules: [{ action: "allow", source: {}, destination: { public: true } }] });
-const WORKER_HOME = "/home/manta-worker"; // made by scripts/worker/snapshot/provision.sh
-const PROFILE = `${WORKER_HOME}/.manta-worker/default`;
-/** The enrol code arrives on standard input, never in an argument; the worker starts once it is there. */
-const enrolCommand = (hosts) => [
-  ...modelEnv(hosts),
-  "umask 077",
-  `install -d -m 700 -o manta-worker -g manta-worker ${WORKER_HOME}/.manta-worker ${PROFILE}`,
-  `cat > ${PROFILE}/enroll.tmp`,
-  `chown manta-worker:manta-worker ${PROFILE}/enroll.tmp`,
-  `mv ${PROFILE}/enroll.tmp ${PROFILE}/enroll.json`,
-  // machines cloned from one snapshot must not share an identity
-  "rm -f /etc/machine-id",
-  "systemd-machine-id-setup >/dev/null 2>&1",
-  "systemctl enable -q --now manta-worker",
-].join(" && ");
-/** A provider's variables for the engine, as a drop-in of the worker's service. Never a credential. */
-function modelEnv(hosts) {
-  const vars = hosts.flatMap((h) => Object.entries(h.env ?? {}));
-  if (!vars.length) return [];
-  const dir = "/etc/systemd/system/manta-worker.service.d";
-  return [`mkdir -p ${dir}`, `printf '%s\\n' '[Service]' ${vars.map(([k, v]) => `'Environment=${k}=${v}'`).join(" ")} > ${dir}/model.conf`, "systemctl daemon-reload"];
-}
-
-/** Ours = our slug AND this box's id. A delete that isn't sure does nothing. */
-export const ownsVm = (vm, { prefix, box }) => (vm.slug.startsWith(`${prefix}task-`) || vm.slug.startsWith(`${prefix}build-`)) && vm.metadata.owner === "manta" && vm.metadata.box === box;
-
-export async function destroyOwned(client, ref, scope, log) {
-  const vm = await client.getVm(ref);
-  if (!vm) return;
-  if (!ownsVm(vm, scope)) return void log("error", `machine ${ref} is not this box's: not deleted`);
-  await client.deleteVm(vm.id);
-}
-
 /** `runKey` is `<jobId>:<attempt>`; a task machine is made for one job. */
 const jobOf = (runKey) => {
   const at = runKey.lastIndexOf(":");
@@ -77,17 +40,18 @@ export function assertAffordable(state, run, dailyUsd) {
 }
 
 export function createMachines({
-  client, core, state, box, settings, enrol, lookup, snapshots,
-  prefix = "manta-", hosts = HOSTS, runningLimit = 400, acquireMs = 20000, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
+  provider, core, state, settings, enrol, lookup, images,
+  acquireMs = 20000, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
+  // the account's part (`account.mjs`), and whether any run of a job is live
+  refused = () => {}, stamp = () => null, settle = () => {}, jobLive = () => false,
 }) {
-  if (!box || box.length > 63) throw new Error("machines need this box's id (1 to 63 characters)");
-  const scope = { prefix, box };
   const records = state.data.machines;
   const busy = new Map(); // runKey an operation of this process is working on → resolves when it is done; the sweep leaves those alone
   const logins = new Map(); // runKey → the login waiting its turn: { next, done }
   const hellos = new Map(); // workerId → resolve
-  const probes = new Map(); // workerId → the next question to Freestyle about a silent machine (null while one is out)
+  const probes = new Map(); // workerId → the next question to the provider about a silent machine (null while one is out)
   let timer = null;
+  let sweeping = 0;
 
   async function exclusive(runKey, fn) {
     if (busy.has(runKey)) throw new Error(`run ${runKey}: its machine is being worked on`);
@@ -113,7 +77,7 @@ export function createMachines({
     rec.state = "doomed";
     state.save();
     core.worker(rec.workerId, "revoke"); // nothing on a machine being deleted may speak again
-    await destroyOwned(client, rec.vmId ?? rec.slug, scope, log);
+    await provider.remove(rec.vmId ?? rec.slug);
     forget(rec);
   }
   function forget(rec) {
@@ -147,49 +111,80 @@ export function createMachines({
     }
   }
 
-  function assertRoom(account, size, maxRunSeconds) {
+  /** Deletes the machine that has rested longest and holds nothing unsaved. → false: there is none. */
+  async function freeOne() {
+    const resting = Object.values(records).filter((r) => r.state === "paused" && !r.keep).sort((a, b) => a.billing.since - b.billing.since);
+    for (const rec of resting) {
+      if (jobLive(jobOf(rec.runKey)) || (await lookup(rec.runKey))?.live) continue;
+      if (busy.has(rec.runKey) || records[rec.runKey] !== rec || rec.state !== "paused") continue;
+      await exclusive(rec.runKey, () => discard(rec));
+      return true;
+    }
+    return false;
+  }
+  /** `work`, and the account is told why it was refused, if it was. */
+  const told = (work) => work.catch((e) => {
+    refused(e);
+    throw e;
+  });
+  /** Recorded under a key that isn't the one in use: that it isn't found says nothing, it may be another account's. */
+  const elsewhere = (rec) => {
+    const key = stamp();
+    return Boolean(key && rec.account && rec.account !== key && !(rec.state === "paused" && now() >= rec.deleteAt));
+  };
+
+  function assertRoom(room, size, maxRunSeconds) {
     const { maxMachines, dailyUsd } = settings();
     if (Object.values(records).filter((r) => r.state !== "paused").length >= maxMachines) throw new Error(`refused: the limit of ${maxMachines} task machines is reached`);
-    if (account.busy + 1 > runningLimit - FREE_FOR_OTHERS) throw new Error(`refused: the Freestyle account has ${account.busy} machines running, ${FREE_FOR_OTHERS} of ${runningLimit} are left free`);
+    if (room.more < 1) throw new Error(`refused: ${room.why}`);
     const run = { cpu: size.cpu, memoryGiB: size.memoryGiB, storageGiB: size.storageGiB, since: now(), maxRunSeconds };
     assertAffordable(state, run, dailyUsd);
     return run;
   }
 
   async function acquire({ runKey, projectId, login, limitMs }) {
-    return exclusive(runKey, async () => {
+    return told(exclusive(runKey, async () => {
       const jobId = jobOf(runKey);
       if (!(limitMs > 0)) throw new Error("acquire needs the task's time limit");
       if (records[runKey]?.state === "creating" || records[runKey]?.state === "doomed") await discard(records[runKey]); // left by a crash
       if (records[runKey]) throw new Error(`run ${runKey} already has a machine`);
-      const snapshot = snapshots.ready(projectId);
-      if (!snapshot) throw new Error(`no snapshot of project ${projectId} is ready`);
-      const rules = edgeRules(login, {}, hosts);
+      const image = images.ready(projectId);
+      if (!image) throw new Error(`no snapshot of project ${projectId} is ready`);
+      provider.checkLogin(login);
       const until = Date.now() + acquireMs;
-      const account = await timebox(client.listVms(), acquireMs, tooLate());
+      const room = await timebox(provider.room(), acquireMs, tooLate());
       // no await from here to the record: two acquires can't both take the last place
       const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
-      const billing = assertRoom(account, snapshot, maxRunSeconds);
+      const billing = assertRoom(room, image, maxRunSeconds);
       const workerId = ulid();
-      const size = { memoryGiB: snapshot.memoryGiB, storageGiB: snapshot.storageGiB };
-      const rec = { runKey, workerId, vmId: null, slug: `${prefix}task-${workerId.slice(-12).toLowerCase()}`, projectId, state: "creating", createdAt: now(), limitMs, size, billing };
+      const size = { memoryGiB: image.memoryGiB, storageGiB: image.storageGiB };
+      const rec = { runKey, workerId, vmId: null, slug: provider.machineName("task", workerId), projectId, state: "creating", createdAt: now(), limitMs, size, billing };
+      if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
       try {
         await withinDeadline(workerId, until, async (signal, hello) => {
-          const creating = client.createVm({ slug: rec.slug, snapshotId: snapshot.id, ttlSeconds: TTL_SECONDS, maxRunSeconds, metadata: { owner: "manta", box, run: runKey }, firewall: INTERNET, tls: { rules } });
-          // a machine that arrives after we gave up is deleted the moment it does
-          creating.then((vm) => signal.aborted && records[runKey]?.vmId !== vm.id && destroyOwned(client, vm.id, scope, log)).catch(() => {});
-          const vm = await creating;
+          const made = (id) => {
+            // a machine that arrives after we gave up is deleted the moment it does
+            if (signal.aborted && records[runKey]?.vmId !== id) provider.remove(id).catch(() => {});
+            signal.throwIfAborted();
+            rec.vmId = id;
+            state.save();
+          };
+          const make = () => provider.make({ name: rec.slug, image: image.id, size, limitMs: maxRunSeconds * 1000, tag: runKey, login, made });
+          // a full account may only be full of resting machines: one with nothing unsaved goes, and this one is made once more
+          const { id, kind } = await make().catch(async (e) => {
+            if (rec.vmId || provider.refusal(e) !== "full") throw e;
+            signal.throwIfAborted();
+            if (!(await freeOne())) throw e;
+            signal.throwIfAborted();
+            return make();
+          });
           signal.throwIfAborted();
-          rec.vmId = vm.id;
-          state.save();
-          await checkRules(client, vm.id, hosts);
+          core.addWorker({ id: workerId, kind, jobId, lostAfterMs: limitMs + 1800000 });
+          const { url, code } = await enrol({ workerId, vmId: id });
           signal.throwIfAborted();
-          core.addWorker({ id: workerId, kind: "freestyle-task", jobId, lostAfterMs: limitMs + 1800000 });
-          const { url, code } = await enrol({ workerId, vmId: vm.id });
-          signal.throwIfAborted();
-          await client.exec(vm.id, enrolCommand(hosts), { stdin: JSON.stringify({ url, code, kind: "freestyle-task", vmId: vm.id, workerId }), timeoutMs: acquireMs });
+          await provider.start(id, { url, code, workerId }, { timeoutMs: acquireMs });
           await hello;
         });
       } catch (e) {
@@ -199,27 +194,23 @@ export function createMachines({
       }
       rec.state = "running";
       state.save();
-      snapshots.started(projectId, snapshot.id).catch((e) => log("warn", `old snapshot of ${projectId} not deleted: ${e.message}`));
+      images.started(projectId, image.id).catch((e) => log("warn", `old snapshot of ${projectId} not deleted: ${e.message}`));
       return { workerId, vmId: rec.vmId };
-    });
+    }));
   }
 
   /**
    * `keep`: the machine holds work saved nowhere else. The expiry goes on the machine first: whatever happens to this server after
-   * that, Freestyle deletes it. From then on its disk and saved memory are what is billed.
+   * that, the provider deletes it. From then on its disk and saved memory are what is billed.
    */
   async function pauseRecord(rec, keep, git, until) {
     const seconds = until ? Math.max(60, Math.ceil((until - now()) / 1000)) : keep ? KEEP_SECONDS.unsaved : KEEP_SECONDS.saved;
-    const age = Math.ceil((now() - rec.createdAt) / 1000);
-    await client.updateVm(rec.vmId, { autoDeleteSeconds: seconds, ttlSeconds: age + seconds + 6 * HOUR });
-    core.worker(rec.workerId, "pause");
-    // Freestyle starts a paused machine again on traffic of any connection it holds open: the worker and its connections end first
-    if ((await client.getVm(rec.vmId))?.state === "running") await client.exec(rec.vmId, "systemctl stop manta-worker && ss -K -tn state established >/dev/null").catch((e) => log("warn", `run ${rec.runKey}: its machine may not stay paused: ${e.message}`));
-    try {
-      await client.pauseVm(rec.vmId);
-    } catch (e) {
-      if ((await client.getVm(rec.vmId))?.state !== "paused") throw e; // its own time cap may have paused it first
-    }
+    await provider.rest(rec.vmId, {
+      forMs: seconds * 1000,
+      ageMs: now() - rec.createdAt,
+      expiring: () => core.worker(rec.workerId, "pause"),
+      unsure: (e) => log("warn", `run ${rec.runKey}: its machine may not stay paused: ${e.message}`),
+    });
     core.worker(rec.workerId, "paused");
     stopBilling(rec);
     const billing = { cpu: 0, memoryGiB: 0, storageGiB: rec.size.storageGiB + rec.size.memoryGiB, since: now(), maxRunSeconds: seconds, daily: true };
@@ -242,33 +233,31 @@ export function createMachines({
 
   /** A follow-up round goes back to its paused machine, under the new run's key if it has one. */
   async function resume(previousKey, { runKey = previousKey, login, limitMs }) {
-    return exclusive(previousKey, () => (runKey === previousKey ? wake() : exclusive(runKey, wake)));
+    return told(exclusive(previousKey, () => (runKey === previousKey ? wake() : exclusive(runKey, wake))));
     async function wake() {
       const rec = need(previousKey);
       if (rec.state !== "paused") throw new Error(`run ${previousKey}: its machine is not paused`);
       if (!(limitMs > 0)) throw new Error("resume needs the task's time limit");
       if (jobOf(runKey) !== jobOf(previousKey)) throw new Error(`run ${runKey}: that machine was made for ${jobOf(previousKey)}`);
-      const account = await client.listVms();
-      const vm = account.vms.find((v) => v.id === rec.vmId);
-      if (!vm) throw new Error(`run ${previousKey}: its machine is gone`);
+      const room = await provider.room({ id: rec.vmId });
+      if (!room.machine) throw new Error(`run ${previousKey}: its machine is gone`);
       const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
-      const billing = assertRoom(account, vm, maxRunSeconds);
+      const billing = assertRoom(room, room.machine, maxRunSeconds);
       const { deleteAt } = rec;
       stopBilling(rec); // the storage of its time paused
       delete records[previousKey];
       // (`keep` stays until the next result says what is on the disk)
       Object.assign(rec, { runKey, state: "running", billing, limitMs });
+      if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
       try {
         await withinDeadline(rec.workerId, Date.now() + acquireMs, async (signal, hello) => {
-          const age = Math.ceil((now() - rec.createdAt) / 1000);
-          await client.updateVm(rec.vmId, { autoDeleteSeconds: -1, maxRunSeconds, ttlSeconds: age + TTL_SECONDS, metadata: { run: runKey } });
-          await rotate(client, rec.vmId, login, hosts);
-          signal.throwIfAborted();
-          core.worker(rec.workerId, "wake");
-          await client.startVm(rec.vmId);
-          await client.exec(rec.vmId, "systemctl start manta-worker");
+          const ready = () => {
+            signal.throwIfAborted();
+            core.worker(rec.workerId, "wake");
+          };
+          await provider.wake(rec.vmId, { limitMs: maxRunSeconds * 1000, ageMs: now() - rec.createdAt, tag: runKey, login, ready });
           await hello;
         });
       } catch (e) {
@@ -298,7 +287,7 @@ export function createMachines({
       return exclusive(runKey, async () => {
         const rec = records[runKey];
         if (rec?.state !== "running") return false;
-        await rotate(client, rec.vmId, mine.next, hosts);
+        await provider.login(rec.vmId, mine.next);
         return true;
       });
     })();
@@ -327,18 +316,19 @@ export function createMachines({
 
   async function isGone(runKey) {
     const rec = records[runKey];
-    return !rec || !(await client.getVm(rec.vmId ?? rec.slug));
+    return !rec || !(await provider.get(rec.vmId ?? rec.slug));
   }
 
   async function sweepRecord(rec, listed) {
     if (rec.state === "creating" || rec.state === "doomed") return discard(rec);
-    const vm = listed.get(rec.vmId) ?? (await client.getVm(rec.vmId));
-    if (!vm) return forget(rec);
+    const vm = listed.get(rec.vmId) ?? (await provider.get(rec.vmId));
+    if (!vm) return elsewhere(rec) ? "elsewhere" : forget(rec);
     const run = await lookup(rec.runKey);
     if (run?.live) return;
     if (rec.state === "paused") {
-      if (now() >= rec.deleteAt) return discard(rec);
-      // Freestyle may start a paused machine again, and nobody is billed for that here: it is paused again, its terms unchanged
+      const due = rec.keep ? rec.deleteAt : Math.min(rec.deleteAt, rec.billing.since + KEEP_SECONDS.saved * 1000); // one paused under a longer keep time too
+      if (now() >= due) return discard(rec);
+      // the provider may start a paused machine again, and nobody is billed for that here: it is paused again, its terms unchanged
       return vm.state === "running" ? pauseRecord(rec, rec.keep, null, rec.deleteAt) : undefined;
     }
     if (run) return pauseRecord(rec, workLeftOn(run.git), run.git);
@@ -349,19 +339,41 @@ export function createMachines({
 
   /** No live run and not kept → deleted; a run whose machine is gone is told. */
   async function sweep() {
-    const listed = new Map((await client.listVms()).vms.map((v) => [v.id, v]));
+    await settle();
+    sweeping++;
+    try {
+      await sweepNow();
+    } finally {
+      sweeping--;
+    }
+  }
+  /** One of an earlier key's machines is found: it is the same account, so all that key recorded are its own. */
+  function restamp(listed) {
+    const key = stamp();
+    if (!key) return;
+    const all = Object.values(records);
+    for (const rec of all) rec.account ??= state.data.keyHash ?? key;
+    const same = new Set(all.filter((r) => r.account !== key && listed.has(r.vmId)).map((r) => r.account));
+    for (const rec of all) if (same.has(rec.account)) rec.account = key;
+    state.save();
+  }
+  async function sweepNow() {
+    const listed = new Map((await provider.list()).map((v) => [v.id, v]));
+    restamp(listed);
     const failed = [];
+    let kept = 0;
     for (const runKey of Object.keys(records)) {
       if (busy.has(runKey) || !records[runKey]) continue;
-      await exclusive(runKey, () => sweepRecord(records[runKey], listed)).catch((e) => failed.push(e));
+      await exclusive(runKey, () => sweepRecord(records[runKey], listed)).then((r) => void (r === "elsewhere" && kept++), (e) => failed.push(e));
     }
+    if (kept) log("error", `${kept} recorded machines are not on the account of the key now in use: their records are kept`);
     // machines nobody recorded (the server died between create and record)
     const known = new Set([...Object.values(records), ...Object.values(state.data.builds)].flatMap((r) => [r.vmId, r.slug]));
     for (const vm of listed.values()) {
-      if (!ownsVm(vm, scope) || known.has(vm.id) || known.has(vm.slug)) continue;
-      await destroyOwned(client, vm.id, scope, log).catch((e) => failed.push(e));
+      if (known.has(vm.id) || known.has(vm.name)) continue;
+      await provider.remove(vm.id).catch((e) => failed.push(e));
     }
-    await snapshots.sweep().catch((e) => failed.push(e));
+    await images.sweep().catch((e) => failed.push(e));
     if (failed.length) throw new AggregateError(failed, `sweep: ${failed.map((e) => e.message).join("; ")}`);
   }
 
@@ -370,7 +382,7 @@ export function createMachines({
     clearTimeout(probes.get(workerId));
     probes.delete(workerId);
   }
-  /** A silent link: ask Freestyle now, then every 30 s while it stays silent. A machine that isn't there is gone. */
+  /** A silent link: ask the provider now, then every 30 s while it stays silent. A machine that isn't there is gone. */
   async function ask(workerId) {
     probes.set(workerId, null);
     const rec = recordOf(workerId);
@@ -378,7 +390,7 @@ export function createMachines({
     try {
       if (rec.vmId && !busy.has(rec.runKey)) {
         await exclusive(rec.runKey, async () => {
-          if (!(await client.getVm(rec.vmId))) forget(rec);
+          if (!(await provider.get(rec.vmId)) && !elsewhere(rec)) forget(rec);
         });
       }
     } catch (e) {
@@ -399,6 +411,8 @@ export function createMachines({
     remove,
     isGone,
     sweep,
+    /** No machine of ours is running or being worked on. */
+    idle: () => !sweeping && busy.size === 0 && Object.values(records).every((r) => r.state === "paused"),
     /** Wire the coordinator core's `host.onWorker` here. */
     onWorker(name, workerId) {
       if (name === "online") hellos.get(workerId)?.();

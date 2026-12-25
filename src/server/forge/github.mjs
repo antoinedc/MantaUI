@@ -590,7 +590,7 @@ export function createGithubAdapter(request, requestWrite, requestText = request
      * Check runs can't be read by a fine-grained token (GitHub offers it no "Checks" permission). Then the reported checks are the
      * GitHub Actions runs and commit statuses, and `partial` says that another app's check isn't seen.
      * @returns {Promise<{ data: { pr: object, required: Array<{ name: string, state: "passed"|"pending"|"failed"|"missing" }>,
-     *   reported?: Array<{ name: string, state: "passed"|"pending"|"failed" }>, partial?: boolean, updatedAt: string, blocked: string|null,
+     *   optionalFailed?: string[], reported?: Array<{ name: string, state: "passed"|"pending"|"failed" }>, partial?: boolean, updatedAt: string, blocked: string|null,
      *   otherRule: string|null, approvalOnly: { rule: string, methods: string[]|null }|null }, stale: false }>}
      *   `otherRule`: the forge says "blocked": what the branch asks for besides checks; `approvalOnly`: all that is unmet of it is an
      *   approval (`reviewCause`)
@@ -703,6 +703,25 @@ export function createGithubAdapter(request, requestWrite, requestText = request
       }
 
       const open = pr.state !== "merged" && pr.state !== "closed";
+      // With required checks: the names of the failed checks nobody requires, so a merge past them can say so. Of a check that ran
+      // again only the latest run counts; the Actions runs (read only when something failed) say which runs are the same check.
+      const failedOptional = async (runs, statuses) => {
+        const isRequired = (name, app) => [...wanted.values()].some((w) => w.context === name && (w.app === null || w.app === app));
+        const failed = statuses.filter((s) => !isRequired(s.context, null) && commitStatusState(s) === "failed").map((s) => s.context);
+        const optional = runs.filter((r) => !isRequired(r.name, r.app?.id));
+        if (optional.some((r) => checkRunState(r) === "failed")) {
+          const actions = await allowed(() => pages(`${root}/actions/runs?head_sha=${pr.headSha}`, "workflow_runs"));
+          const workflowOf = new Map((actions ?? []).map((r) => [r.check_suite_id, `${r.workflow_id}\0${r.event}`]));
+          const latest = new Map();
+          for (const r of optional) {
+            const key = `${workflowOf.get(r.check_suite?.id) ?? r.check_suite?.id}\0${r.app?.id}\0${r.name}`;
+            if (!(latest.get(key)?.id > r.id)) latest.set(key, r);
+          }
+          failed.push(...[...latest.values()].filter((r) => checkRunState(r) === "failed").map((r) => r.name));
+        }
+        return [...new Set(failed)].sort();
+      };
+
       // What the required checks say now; with none required, the checks reported on the commit.
       const readChecks = async () => {
         if (wanted.size === 0) return { required: [], ...(open ? await reportedOn(pr) : {}) };
@@ -717,7 +736,7 @@ export function createGithubAdapter(request, requestWrite, requestText = request
           const state = found.length === 0 ? "missing" : found.includes("failed") ? "failed" : found.includes("pending") ? "pending" : "passed";
           return { name: context, state };
         });
-        return { required };
+        return { required, ...(open && { optionalFailed: await failedOptional(runs, statuses) }) };
       };
       let checks = await readChecks();
 

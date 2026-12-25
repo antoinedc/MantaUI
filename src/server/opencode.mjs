@@ -254,6 +254,15 @@ export function setSessionHost(host) {
   remote = host;
 }
 
+// The conversation archive (historyArchive.mjs): a request about an archived conversation is answered from it, or brings it back first.
+/** @type {null | { request: (url: string, init: any, forward: (url: string, init?: any) => Promise<Response>) => Promise<Response> }} */
+let history = null;
+
+/** @param {typeof history} archive */
+export function setHistoryArchive(archive) {
+  history = archive;
+}
+
 /** The session a request is about: `/api/session/{id}…`, or the parent whose children are listed. */
 function sessionOfRequest(url) {
   const { pathname, searchParams } = new URL(url);
@@ -265,6 +274,10 @@ const commandOfRequest = (url) => /^\/api\/shell\/([^/]+)/.exec(new URL(url).pat
 
 async function sendToOpencode(url, init) {
   if (remote && (remote.owns(sessionOfRequest(url)) || remote.ownsCommand(commandOfRequest(url)))) return remote.fetch(url, init);
+  return history ? history.request(url, init, sendToEngine) : sendToEngine(url, init);
+}
+
+async function sendToEngine(url, init) {
   const authed = await withAuth(init);
   // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
   // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
@@ -1084,7 +1097,7 @@ const normVariant = (v) => (typeof v === "string" && v && v !== "default" ? v : 
  * @param {string} sessionId
  * @param {{ model?: { providerID: string, modelID: string, variant?: string }, agent?: string, signal?: AbortSignal }} controls
  */
-async function syncSessionControls(sessionId, { model, agent, signal }) {
+export async function syncSessionControls(sessionId, { model, agent, signal }) {
   let info;
   try {
     info = sessionFromV2(await ocCall("getSession", (c, o) => c.session.get({ sessionID: sessionId }, o), { signal }));
@@ -1219,10 +1232,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * its barrier until a definitive response). V2 reports the stop as its own
  * `session.execution.interrupted` event, surfaced to clients as `aborted`.
  *
+ * Always bounded: a task's Stop waits for this under the box-wide jobs lock, so an OpenCode that accepts
+ * the call and never answers it would hold up every launch. The limit rejects like any other failure.
  * @param {string} sessionId
  * @param {{ signal?: AbortSignal }} [opts]
  */
-export async function abortSession(sessionId, { signal } = {}) {
+export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 

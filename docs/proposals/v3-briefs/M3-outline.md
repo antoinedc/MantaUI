@@ -1,5 +1,7 @@
 # M3: one store, and the box is a worker too (outline; final briefs after M2)
 
+**24 Dec: N's final brief is `M3-N-local-worker.md`. Its last section replaces the order below and cuts parts of O, Q and R.**
+
 Goal: every conversation is in the coordinator's store, and the box's own OpenCode runs under the same daemon, over a loopback link. tmux and the screens stay as they are until M4.
 
 | Unit | What | Owns | Proof |
