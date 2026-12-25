@@ -286,8 +286,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     if (cause === "may-have-sent" || cause === "check-failed") {
       const seen = parse(row.outside_effect, {});
       out.sent = { done: seen.done ?? null, total: seen.total ?? null, kind: seen.kind ?? null };
-      // a routine's session is looked at only when "the rest" could be offered: nothing else of its question depends on it
-      const rest = !row.routine_id || (Number.isInteger(seen.done) && seen.total > seen.done && !out.tried.includes("send-rest"));
+      // a routine's session is looked at only when "the rest" could be offered: nothing else of its question depends on it.
+      // From another computer it can't be: the continue may be a new conversation, which doesn't know who already got it
+      const rest = !offBox(job) && (!row.routine_id || (Number.isInteger(seen.done) && seen.total > seen.done && !out.tried.includes("send-rest")));
       out.sent.canResume = rest && !!(await canResume(row, job, { ownSession: true }));
     }
     return out;

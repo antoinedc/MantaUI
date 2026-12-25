@@ -4,7 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openFixture } from "../artifactFixture.mjs";
 import { createRecoveryLedger } from "./ledger.mjs";
-import { createRecoveryEngine } from "./engine.mjs";
+import { createRecoveryEngine, SQL } from "./engine.mjs";
+import { planOf } from "../queryPlan.mjs";
 import { createRecoveryView } from "./view.mjs";
 import { buildContextHandlers } from "../contextRpc.mjs";
 import { createRepeatGate } from "./repeatGate.mjs";
@@ -1583,12 +1584,12 @@ test("why: a settled or unknown question, or recovery off, answers as not writte
 }));
 
 // ---- "Send the rest" for a routine: its run's own session goes on, the routine is never run again (owner review, failure question context) -----
-/** A routine run that was cut off after 6 of 10 sends, and the question about it. */
-async function cutRoutine(r) {
+/** A routine run (or with `routine: null` a task) that was cut off after 6 of 10 sends, and the question about it. */
+async function cutRoutine(r, { routine = "rtn_1", job = {} } = {}) {
   r.world.mayRepeat = "ask";
   r.world.answers.set("job_1", SIX_OF_TEN);
   const item = r.item();
-  r.run("job_1", item, { at: T0 - 16 * MIN, endReason: "time-limit", routine: "rtn_1" });
+  r.run("job_1", item, { at: T0 - 16 * MIN, endReason: "time-limit", routine, job });
   await r.pass();
   const [wait] = await r.engine.waits();
   return { item, wait };
@@ -1664,6 +1665,34 @@ test("two answers at once to a routine's question: one continue", () => world({}
   const { wait } = await cutRoutine(r);
   const [a, b] = await Promise.all([sendRest(r, wait), sendRest(r, wait)]);
   assert.deepEqual([a.ok, b.ok, r.calls("resume").length, r.calls("runRoutine").length], [true, false, 1, 0]);
+}));
+
+// Going on from another computer can land in a new conversation, and the saved quotes don't say who got one: "only the rest" can't be followed.
+for (const [kind, routine] of [["task", null], ["routine", "rtn_1"]]) {
+  test(`a ${kind} cut off on another computer is not offered the rest; asking for it in words goes to the lead with what went out`, () => world({}, async (r) => {
+    const { wait } = await cutRoutine(r, { routine, job: offBoxJob });
+    assert.match(wait.question, / was cut off while sending\. 6 of 10 went out; the other 4 may have too\. Send those 4\?$/);
+    assert.deepEqual(wait.options, ["Don't send them"]);
+    await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "Send the 4" });
+    await r.pass(MIN);
+    const [[, { text }], ...more] = r.calls("tellLead");
+    assert.match(text, /They answered: “Send the 4”\. Known to have already gone out, don't repeat it: 6 sent\. 6 of 10 are confirmed/);
+    assert.deepEqual([more.length, r.calls("resume").length, r.calls("runRoutine").length], [0, 0, 0]);
+  }));
+
+  test(`a ${kind} cut off on the box's own worker is offered the rest, and continues once`, () => world({}, async (r) => {
+    const { wait } = await cutRoutine(r, { routine, job: { place: { ...offBoxJob.place, local: true } } });
+    assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
+    await sendRest(r, wait);
+    await r.pass(MIN);
+    assert.deepEqual([r.calls("resume").length, r.calls("runRoutine").length], [1, 0]);
+  }));
+}
+
+test("the earlier runs of a task are read through the item's index only", () => world({}, async (r) => {
+  const reads = planOf(r.fx.handle, SQL.taskRuns).filter((step) => /^(SEARCH|SCAN) /.test(step));
+  assert.equal(reads.length, 3, reads.join(" | "));
+  for (const step of reads) assert.match(step, /^SEARCH \S+( EXISTS)? USING (COVERING )?INDEX item_run_item \(item_id=\?/);
 }));
 
 test("why: an earlier try with no confirmed cause only says it failed", inUtc(() => world({}, async (r) => {
