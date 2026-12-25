@@ -144,8 +144,8 @@ final class PageOfflineTests: XCTestCase {
         XCTAssertEqual(counter.count, 0)
     }
 
-    /// WebRTC is outside the CSP and the content rules: the page and the frames it
-    /// makes must not have it at all.
+    /// WebRTC is outside the CSP and the content rules: the page must not have it at
+    /// all, nor get it back from a frame (one it writes never loads).
     func testThePageAndItsFramesHaveNoPeerConnection() async throws {
         let handler = coordinator("""
         <body>
@@ -165,7 +165,8 @@ final class PageOfflineTests: XCTestCase {
         heard.attach(to: webView)
         let window = try show(webView)
         defer { window.isHidden = true }
-        try await until("the three answers") { heard.messages.count >= 3 }
-        XCTAssertEqual(Set(heard.messages), ["page undefined undefined", "srcdoc undefined", "blank unreachable"])
+        try await until("both answers") { heard.messages.count >= 2 }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(Set(heard.messages), ["page undefined undefined", "blank unreachable"])
     }
 }
