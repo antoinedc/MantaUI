@@ -2203,7 +2203,7 @@ export function createTrackerEngine({
   const finished = createFinishedRule({ get, all });
 
   /**
-   * The items with a code version, no label open and no launch under way (read by id when one is being decided). A label only Manta handles
+   * The items with a code version, no label open and no launch or task under way (read by id when one is being decided). A label only Manta handles
    * (the setup says which: "ready to ship" is one) doesn't count as open here: it asks someone to act on the landing, so it can't also keep the
    * landed check from seeing that it happened. An item the box filed for a task is not one of these: the stricter rule of `finished.mjs` is its own.
    */
@@ -2211,7 +2211,8 @@ export function createTrackerEngine({
     const mantaOnly = mantaOnlyLabels();
     const open = mantaOnly.length ? `il.label_id NOT IN (${mantaOnly.map(() => "?").join(",")})` : "1";
     return all(`SELECT i.* FROM item i WHERE (? IS NULL OR i.id=?) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=i.id AND e.kind='code-version' AND COALESCE(json_extract(e.data,'$.commitSha'),'')<>'')
-    AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL AND ${open}) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))`, id, id, ...mantaOnly)
+    AND NOT EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=i.id AND il.removed_at IS NULL AND ${open}) AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=i.id AND d.state IN ('waiting','claimed','launched'))
+    AND NOT EXISTS (SELECT 1 FROM item_run r WHERE r.item_id=i.id AND r.status IN ('queued','running'))`, id, id, ...mantaOnly)
       .filter((i) => !isLaunchItem(i) || finished.isRoutine(i));
   };
   /** The open items the box filed for a launch. */

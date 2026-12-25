@@ -4,7 +4,7 @@
 
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -199,4 +199,27 @@ test("an empty folder a send is just filling stays; left empty for 30 days it go
   assert.equal(existsSync(folder), true);
   await sweepKeptFiles({ now: NOW + 31 * DAY });
   assert.equal(existsSync(folder), false);
+});
+
+test("the uploads folder may itself be a link (moved to another disk): kept files still go", async () => {
+  await fresh();
+  const real = await mkdtemp(join(tmpdir(), "manta-disk-"));
+  await symlink(real, root);
+  const old = await attach(await upload(), "ses_a", daysAgo(31));
+  const original = await upload("b.zip", "1700000000001");
+  const deleted = await attach(original, "ses_b");
+  await sweepKeptFiles({ now: NOW });
+  assert.equal(existsSync(old), false);
+  await forgetKeptFiles("ses_b");
+  assert.equal(existsSync(deleted), false);
+  assert.equal(existsSync(original), false);
+  await rm(root);
+  await rm(real, { recursive: true });
+});
+
+// index.mjs can't be imported by a test, so this reads its event pump (as the other index.mjs wiring tests do).
+test("the server's event pump forgets a deleted conversation's files", () => {
+  const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const pump = index.slice(index.indexOf("function pumpRest("), index.indexOf("\n}\n", index.indexOf("function pumpRest(")));
+  assert.match(pump, /^\s*if \(evt\.type === "session\.deleted"\) forgetKeptFiles\(evt\.properties\?\.sessionID\)\.catch\(/m);
 });

@@ -244,6 +244,7 @@ test("an @agent task's files are kept: the task is given paths the upload cleanu
   await sweepUploads({ root: uploadRoot(), thresholdMs: 3600_000 });
   assert.equal(existsSync(file.remotePath), false, "the upload was swept");
   assert.equal(asked[0].files, undefined);
+  assert.equal(asked[0].boxFiles, true, "the task is told it has files only this box has");
   const [words, path] = asked[0].text.split(" @");
   assert.ok(path.includes("/photos/kept/ses_a/"), "kept with the chat it was attached in");
   assert.equal(words, "look");

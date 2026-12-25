@@ -2590,10 +2590,12 @@ export function buildHandlers({
       if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
       // N2: resolves { jobId } (a Manta-wrapped run) or void (always-background).
       if (input?.background === true) return runBackgroundCommand(input);
+      // What this handler runs, the user typed (Ask, chatCommandRules.mjs): set after the spread, so the client's own value never counts.
+      const typed = input && { ...input, userTyped: true };
       if (input && (await isAlwaysBackground(input.sessionId, String(input.command ?? "").trim()))) {
-        return oc.runCommand({ ...withoutBackground(input), noSync: true });
+        return oc.runCommand({ ...withoutBackground(typed), noSync: true });
       }
-      return oc.runCommand(input && "background" in input ? withoutBackground(input) : input);
+      return oc.runCommand(typed && "background" in typed ? withoutBackground(typed) : typed);
     },
 
     // ---- auto-handoff (spec §11 / §15): the REST routes' twins, one implementation ----
@@ -2951,7 +2953,10 @@ export function buildHandlers({
         // the chat's own folder when the client did not send it
         const directory = input?.directory || (await sessionDirectoryOrUndefined(input?.sessionId)) || "";
         const { files, ...task } = input ?? {};
-        if (files?.length) task.text = await keepNamedFiles(task.text, files, task.sessionId);
+        if (files?.length) {
+          task.text = await keepNamedFiles(task.text, files, task.sessionId);
+          task.boxFiles = true;
+        }
         return a.dispatch({ ...task, directory });
       }),
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),

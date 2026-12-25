@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import { jobEvidenceStart } from "./jobRetention.mjs";
+import { taskScratchDir } from "./scratchRetention.mjs";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   buildJobPrompt,
@@ -2871,4 +2873,36 @@ test("observeEvent: a finished tool of a session no running job owns is decided 
   await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_job", part: done } }, deps);
   assert.equal(loads, 1, "the running job's own session still looks the job up");
   assert.deepEqual(aborts, ["ses_job"], "and a pausing job is still interrupted at its tool boundary");
+});
+
+// A task's own temp folder goes with its worktree (no-trash design 2026-12-22, brief B3).
+test("cleanup and delete remove the task's temp folder with its worktree, and leave it when the worktree stays", async () => {
+  for (const [removed, expected] of [[true, ["/tmp/wt"]], [false, []]]) {
+    const c = cleanupHarness();
+    const gone = [];
+    c.removeTaskScratch = async (w) => gone.push(w);
+    c.gitRemoveWorktree = async () => (removed ? { removed: true } : { removed: false, reason: "dirty" });
+    await cleanupTerminalJob(terminalJob(), c);
+    assert.deepEqual(gone, expected, `cleanup, worktree removed: ${removed}`);
+
+    const h = harness([{ ...runningObserverJob(), id: "d9", status: "done", worktree: "/tmp/wt", finishedAt: 2, tmuxSession: "s", windowIndex: 3 }]);
+    h.deps.killWindow = async () => {};
+    h.deps.gitRemoveWorktree = c.gitRemoveWorktree;
+    h.deps.removeTaskScratch = async (w) => gone.push(w);
+    gone.length = 0;
+    await deleteJob("d9", h.deps);
+    assert.deepEqual(gone, expected, `delete, worktree removed: ${removed}`);
+  }
+});
+
+test("a task with a worktree is told its temp folder; one without keeps the default", () => {
+  const base = { prompt: "p", branch: "b" };
+  const text = buildJobPrompt({ ...base, worktree: "/w/repo-task" });
+  assert.ok(text.includes(`Put scratch files in ${taskScratchDir("/w/repo-task")}, not /tmp/opencode`), text);
+  assert.doesNotMatch(buildJobPrompt({ ...base, worktree: null }), /TMPDIR/);
+});
+
+test("the server hands the engine the scratch removal", () => {
+  const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /heldPaths: scanHeldPaths,[\s\S]{0,200}?\n  removeTaskScratch,\n/);
 });

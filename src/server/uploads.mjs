@@ -145,10 +145,14 @@ export async function markKeptUsed(path, at = Date.now()) {
   await utimes(path, new Date(at - 1000), new Date(at));
 }
 
-/** The folders directly in `dir`; none when `dir` isn't there or is a link (links are never followed). */
-async function foldersIn(dir) {
+/**
+ * The folders directly in `dir`; none when `dir` isn't there or is a link: links
+ * are never followed, except `follow` for the uploads folder itself, which may
+ * have been moved to another disk.
+ */
+async function foldersIn(dir, { follow = false } = {}) {
   try {
-    if (!(await lstat(dir)).isDirectory()) return [];
+    if (!follow && !(await lstat(dir)).isDirectory()) return [];
     return (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
   } catch (e) {
     if (e.code === "ENOENT" || e.code === "ENOTDIR") return [];
@@ -208,7 +212,7 @@ async function readUse(dir, lstatImpl) {
 export async function sweepKeptFiles({ root = defaultUploadRoot(), now = Date.now(), expire = true, lstatImpl = lstat } = {}) {
   const removed = { files: 0, bytes: 0 };
   const warn = (e) => console.warn("[uploads] couldn't check or remove kept files:", e?.message ?? e);
-  for (const project of await foldersIn(root)) {
+  for (const project of await foldersIn(root, { follow: true })) {
     const kept = join(root, project, "kept");
     const folders = [];
     try {
@@ -248,7 +252,7 @@ export async function sweepKeptFiles({ root = defaultUploadRoot(), now = Date.no
 export async function forgetKeptFiles(sessionId, { root = defaultUploadRoot() } = {}) {
   if (typeof sessionId !== "string" || !CONVERSATION_RE.test(sessionId)) return;
   const failures = [];
-  for (const project of await foldersIn(root)) {
+  for (const project of await foldersIn(root, { follow: true })) {
     const kept = join(root, project, "kept");
     const mine = join(kept, sessionId);
     try {

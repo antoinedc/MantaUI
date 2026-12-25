@@ -58,6 +58,7 @@ import {
 import { extractSubagentInfo } from "../shared/streamInterpretation.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { keptFilesPattern } from "./keptFilesAccess.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
@@ -112,6 +113,7 @@ import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
+import { taskScratchDir } from "./scratchRetention.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
@@ -548,7 +550,10 @@ const MACHINE_WHERE =
   "Run tests directly here, not through fs-run: this machine has no key for it.\n" +
   "Add new commits; don't amend or rebase commits already made. " +
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
-const boxWhere = (worktree, branch) => `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n`;
+const boxWhere = (worktree, branch) =>
+  `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n` +
+  `Put scratch files in ${taskScratchDir(worktree)}, not /tmp/opencode: your commands' TMPDIR is its tmp/ folder.\n` +
+  "All of it is deleted when the task ends; commit what must stay.\n";
 
 /**
  * The opening prompt injected into the child session. The git paragraph is
@@ -877,6 +882,8 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
     // the research tools and the shared research library: every agent checks what is already known before outside work
     ...SPECIALIST_TASK_TOOLS.map((t) => allow(t, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   return rules;
@@ -929,6 +936,8 @@ export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(
     allow("progress_report", "*"),
     ...ARCHITECT_PLUGIN_TOOLS.map((p) => allow(p, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   rules.push(...jobRules(policy, { home, agentDir, projectPatterns, sessionID, noSecrets: true }));
@@ -2495,20 +2504,18 @@ async function readEndHead(job, deps) {
 //
 // On terminal status a job's tmux window AND git worktree are removed — the
 // artefact is the branch, and a branch lives in git without a worktree. A
-// DIRTY worktree is the one exception: uncommitted work is NOT disposable, so
-// the worktree removal is attempted with force:false and, on refusal, BOTH
-// the window and the worktree are kept (and the job record is kept too, so
-// the window stays recognisable as a job instead of silently reappearing as
-// an ordinary top-level session). NEVER pass force:true.
+// DIRTY worktree (or one whose commits no branch holds) is not disposable: its
+// state is saved on a git reference first (`deps.keptWork`, keptWork.mjs) and
+// only then removed. When it can't be saved whole, or a person has a window on
+// the task, the folder is kept and so is the job record. `gitRemoveWorktree`
+// is NEVER passed force:true.
 //
 // Order: try the worktree removal FIRST. Only when it succeeds (or there is
 // no worktree) do we kill the window — killing the window first would leave a
 // dirty worktree behind with no window to recognise it as a job (the leak).
 //
-// A worktree whose HEAD no branch or tag holds is kept the same way: removing it would lose those commits.
-//
 // Returns { cleanedUp: true } when the window + worktree were removed, or
-// { cleanedUp: false, reason } when both were kept (the reason goes on the record; worktreeGc.mjs looks again later).
+// { cleanedUp: false, reason } when the worktree was kept (the reason goes on the record; worktreeGc.mjs looks again later).
 // Pure-ish: all I/O is injected; exported for unit tests.
 // ---------------------------------------------------------------------------
 export async function cleanupTerminalJob(job, deps = {}) {
@@ -2527,9 +2534,16 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
   // With a process check (`heldPaths`) the windows are let go BEFORE the removal: the job window's own shell sits in the folder, and a command
   // that left OpenCode's list (OpenCode was killed, the command was not) is only seen as a process there.
   const checksProcesses = !!(job?.worktree && gitRemoveWorktree && typeof deps.heldPaths === "function");
+  let save = false; // the folder can only go after its work is saved
+  let blocker = null; // why it can't be saved
   if (checksProcesses) {
     const refusal = await gitWouldRefuse(job, deps); // a folder that stays keeps its window too
-    if (refusal) return { cleanedUp: false, reason: refusal };
+    if (refusal) {
+      if (!(await savable(job, refusal, deps))) return { cleanedUp: false, reason: refusal };
+      blocker = await deps.keptWork.blocker(job.worktree);
+      if (blocker === "save-failed") return { cleanedUp: false, reason: blocker };
+      save = !blocker;
+    }
     if (!(await releaseHolders(job, deps))) return { cleanedUp: false, reason: "rebase-failed" };
     let held = await folderHeld(job.worktree, deps);
     for (let i = 0; held && i < 5; i++) {
@@ -2537,14 +2551,22 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
       held = await folderHeld(job.worktree, deps);
     }
     if (held) return { cleanedUp: false, reason: "in-use" };
+    if (blocker) return keptUnsaved(job, blocker, deps);
   }
-  if (job?.worktree && gitRemoveWorktree) {
+  if (job?.worktree && gitRemoveWorktree && save) {
+    const failed = await saveAndRemove(job, deps);
+    if (failed) return { cleanedUp: false, reason: failed };
+  } else if (job?.worktree && gitRemoveWorktree) {
     try {
       const res = await gitRemoveWorktree({ path: job.worktree, force: false, keepUnreferenced: true });
       if (res && res.removed === false) {
-        // Keep both the worktree AND the window; the record stays so the
-        // window remains recognisable as a job.
-        return { cleanedUp: false, reason: res.reason };
+        if (!(await savable(job, res.reason, deps))) {
+          // Keep both the worktree AND the window; the record stays so the
+          // window remains recognisable as a job.
+          return { cleanedUp: false, reason: res.reason };
+        }
+        const failed = await saveAndRemove(job, deps);
+        if (failed) return { cleanedUp: false, reason: failed };
       }
     } catch (e) {
       console.warn(`[delegate] cleanup gitRemoveWorktree failed for ${job?.id}:`, e?.message ?? e);
@@ -2553,8 +2575,37 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
       return { cleanedUp: false, reason: "remove-failed" };
     }
   }
+  if (job?.worktree && gitRemoveWorktree) await deps.removeTaskScratch?.(job.worktree);
   if (!checksProcesses && !(await releaseHolders(job, deps))) return { cleanedUp: false, reason: "rebase-failed" };
   return { cleanedUp: true };
+}
+
+/** May this refusal be answered by saving the work and removing the folder? Not for a folder a person has a window on. */
+async function savable(job, refusal, deps) {
+  return !!deps.keptWork && !!job.parentDirectory && (refusal === "dirty" || refusal === "unreferenced-commits") && !(await personsWindow(job, deps));
+}
+
+/** Save the folder's work on the task's reference, then remove the folder. Null when it is gone, else why it stays. */
+async function saveAndRemove(job, deps) {
+  const why = await deps.keptWork.save({ worktree: job.worktree, taskId: rootJobOf(job), savedAt: clockOf(deps) });
+  if (why) return why;
+  try {
+    await deps.keptWork.remove(job.parentDirectory, job.worktree);
+    return null;
+  } catch (e) {
+    console.warn(`[delegate] removing the saved worktree of ${job.id} failed:`, e?.message ?? e);
+    return "remove-failed";
+  }
+}
+
+/** A folder that stays because its work can't be saved whole loses its installed packages all the same. */
+async function keptUnsaved(job, reason, deps) {
+  try {
+    return { cleanedUp: false, reason, ...((await deps.keptWork.removePackages(job.worktree)) ? { packagesRemoved: true } : {}) };
+  } catch (e) {
+    console.warn(`[delegate] removing the installed packages of ${job.id} failed:`, e?.message ?? e);
+    return { cleanedUp: false, reason };
+  }
 }
 
 /** What git would refuse a plain removal for ("dirty", "unreferenced-commits", "remove-failed" when it can't be asked), or null. */
@@ -2618,14 +2669,15 @@ async function releaseHolders(job, deps) {
  * `guard` / `afterClose` answer null to go on, or the reason not to; that reason (or "remove-failed") goes on the record. The branch is never touched.
  * @returns {Promise<{reclaimed: boolean, reason?: string}>}
  */
-export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afterClose, remove } = {}) {
+export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afterClose, remove, needsSave } = {}) {
   const peek = ((await peekJobs(deps)) ?? []).find((j) => j.id === id);
   if (!peek?.childSessionID) return { reclaimed: false, reason: "changed" };
   return withSessionResources(peek.childSessionID, async () => {
     const jobs = (await peekJobs(deps)) ?? [];
     let job = jobs.find((j) => j.id === id);
     if (!job || job.childSessionID !== peek.childSessionID || job.cleanedUp === true || !isStale(jobs, job)) return { reclaimed: false, reason: "changed" };
-    const note = (reason) => patchJob(id, { cleanupReason: reason }, deps, { onlyIf: (j) => j.cleanedUp !== true && j.cleanupReason !== reason });
+    // (plain "dirty" says less than why the work can't be saved, which is already on the record)
+    const note = (reason) => patchJob(id, { cleanupReason: reason }, deps, { onlyIf: (j) => j.cleanedUp !== true && j.cleanupReason !== reason && !(reason === "dirty" && j.cleanupReason?.startsWith("unsaved-")) });
     const keep = async (reason) => {
       await note(reason);
       return { reclaimed: false, reason };
@@ -2641,6 +2693,8 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
       if (blocked) return await keep(blocked);
       still = waited ? null : await working();
       if (still) return await keep(still);
+      // unsaved work under a window a person opened stays where they are looking
+      if (needsSave?.() && (await personsWindow(job, deps))) return await keep("person-window");
       if (typeof deps.listProjects === "function") {
         const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
         if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
@@ -2648,7 +2702,10 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
       await closeJobWindowLocked(job, deps);
       const held = await afterClose(job);
       if (held) return await keep(held);
-      await remove(job);
+      const unsaved = await remove(job);
+      if (unsaved) return await keep(unsaved);
+      // last: only a folder that is gone, its unsaved work on the task's reference, gives up its scratch
+      if (job.worktree) await deps.removeTaskScratch?.(job.worktree);
     } catch (e) {
       await note("remove-failed");
       throw e;
@@ -3062,7 +3119,8 @@ async function queuePass(deps) {
     if (stale) {
       startingQueued.add(stale.id);
       try {
-        await endQueuedJob(stale, stale.notesRetryAt ? pinRefusal(stale).message : "waited 24 h for a slot", deps);
+        const waitedFor = stale.startUnanswered ? `waited 24 h: ${stale.startUnanswered}` : stale.notesRetryAt ? pinRefusal(stale).message : "waited 24 h for a slot";
+        await endQueuedJob(stale, waitedFor, deps);
       } finally {
         startingQueued.delete(stale.id);
       }
@@ -3107,6 +3165,13 @@ async function queuePass(deps) {
     if (res?.ok) {
       if (res.queued) held.add(next.id); // its machine could not take it and no slot is free: back in line, asked again later
       else started++;
+      continue;
+    }
+    if (res?.unanswered) {
+      // the next pass asks again; the reason is kept for the 24 h limit
+      console.warn(`[delegate] queued task ${next.id} stays queued: ${res.error}`);
+      held.add(next.id);
+      await patchJob(next.id, { startUnanswered: res.error }, deps, { onlyIf: isQueued });
       continue;
     }
     if (res?.stillQueued) {
@@ -3219,7 +3284,7 @@ async function endQueuedJob(stub, error, deps) {
     const jobs = (await load()) ?? [];
     const at = jobs.findIndex((j) => j.id === stub.id);
     if (at !== -1 && !isQueued(jobs[at])) return null; // it is running or over: not ours to end
-    const { queued: _input, waitReason: _w, waitDetail: _d, notesRetryAt: _n, ...rest } = at === -1 ? stub : jobs[at];
+    const { queued: _input, waitReason: _w, waitDetail: _d, notesRetryAt: _n, startUnanswered: _u, ...rest } = at === -1 ? stub : jobs[at];
     const next = { ...rest, status: "failed", error, endReason: "never-started", launchState: "never_started", finishedAt: now(), completionDelivery: resultDeliveryFor(rest, true), cleanedUp: true };
     if (at === -1) jobs.push(next);
     else jobs[at] = next;
@@ -3601,6 +3666,7 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
           // Keep the worktree AND keep the job record; report `dirty`.
           return { ok: false, error: "dirty", reason: "dirty" };
         }
+        await deps.removeTaskScratch?.(job.worktree);
       } catch (e) {
         console.warn(`[delegate] gitRemoveWorktree failed for ${id}:`, e?.message ?? e);
         // A failed remove leaves the worktree on disk; still drop the record so
@@ -5216,22 +5282,27 @@ export const isCutRound = (job) => job.status === "failed" && job.autoResumedFro
 
 const MAX_LISTED_CUT_COMMANDS = 20;
 
-/** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
-export async function readCutCommands(job, deps) {
+/**
+ * The commands of a session that opencode's stop killed, redacted and cut to a line exactly as the commands still running at a job's end are.
+ * Throws when the history can't be read. `ran` (optional): only those started in that span.
+ */
+export async function readCutCommands(sessionId, deps, ran) {
   deps = limitReads(deps);
+  const [assistant, synthetic, inbox] = await Promise.all([
+    deps.listRawTimeline(sessionId, { type: "assistant" }),
+    deps.listRawTimeline(sessionId, { type: "synthetic" }),
+    deps.listInbox(sessionId),
+  ]);
+  const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])], ran);
+  const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sessionId }));
+  const lines = runningCommandsOf(await scanCommands(shells, deps), sessionId).map((c) => c.command);
+  return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+}
+
+/** The killed commands of a job's session; null when the history couldn't be read (the resume says so). */
+export async function readJobCutCommands(job, deps) {
   try {
-    const sid = job.childSessionID;
-    const [assistant, synthetic, inbox] = await Promise.all([
-      deps.listRawTimeline(sid, { type: "assistant" }),
-      deps.listRawTimeline(sid, { type: "synthetic" }),
-      deps.listInbox(sid),
-    ]);
-    const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])]);
-    const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sid }));
-    // redacted and cut to a line exactly as the commands still running at a job's end are
-    const listed = await readCommandsAtEnd(job, { ...deps, listRunningShells: async () => shells });
-    const lines = (listed?.running ?? []).map((c) => c.command);
-    return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+    return await readCutCommands(job.childSessionID, deps);
   } catch (e) {
     console.warn(`[delegate] couldn't read which commands of ${job.id} were killed:`, e?.message ?? e);
     return null;
@@ -5267,7 +5338,7 @@ async function settleCutRound(job, deps) {
         }
         await retainRequestEvidence(live, deps);
         const sent = await deps.sentBy?.(live.id, "resume");
-        await deps.autoResume(live, { cut: await readCutCommands(live, deps), ...(sent ? { sent } : {}) });
+        await deps.autoResume(live, { cut: await readJobCutCommands(live, deps), ...(sent ? { sent } : {}) });
       } catch (e) {
         live = await read();
         // continued meanwhile (the chat, or a click): there is nothing left to do for this round
@@ -5423,6 +5494,7 @@ async function finishV2CleanupLocked(job, deps, { retry = false } = {}) {
   } else {
     cleanupRetryAt.set(job.id, clockOf(deps) + CLEANUP_RETRY_MS);
     await keep(outcome.reason);
+    if (outcome.packagesRemoved) await patchJob(job.id, { packagesRemoved: true }, deps);
   }
 }
 
@@ -5455,6 +5527,7 @@ async function forgetRemovedFolder(job, deps) {
   const listed = parseWorktrees((await deps.gitRun(["-C", job.parentDirectory, "worktree", "list", "--porcelain"]))?.stdout ?? "");
   const target = canonicalPath(job.worktree);
   if (listed.some((w) => canonicalPath(w.path) === target) || (await taskStillWorking(job, deps))) return false;
+  await deps.removeTaskScratch?.(job.worktree);
   await closeJobWindowLocked(job, deps);
   await patchJob(job.id, { cleanedUp: true }, deps);
   return true;
@@ -5490,7 +5563,12 @@ async function reclaimEndedTasks(deps) {
             if (live.cleanupReason === "in-use" && typeof deps.heldPaths === "function" && (await folderHeld(live.worktree, deps))) {
               return later(live.id);
             }
-            const refusal = live.cleanupReason === COMMANDS_RUNNING ? null : await gitWouldRefuse(live, deps);
+            let refusal = live.cleanupReason === COMMANDS_RUNNING ? null : await gitWouldRefuse(live, deps);
+            if (refusal && (await savable(live, refusal, deps))) {
+              const blocker = await deps.keptWork.blocker(live.worktree);
+              // (a blocker new to the record goes on once, for the installed packages)
+              refusal = blocker && live.cleanupReason === blocker ? blocker : null;
+            }
             if (refusal) {
               later(live.id);
               if (live.cleanupReason !== refusal) await patchJob(live.id, { cleanedUp: false, cleanupReason: refusal }, deps);
@@ -6461,7 +6539,8 @@ async function restoreRemovedWorktree(job, deps) {
     console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed while it ran; restored from branch ${live.branch}`);
     const from = restored.recreatedAt ? `${live.branch}, remade at ${restored.recreatedAt.slice(0, 9)}` : live.branch;
     // a milestone is cut at 160 characters: the lost work first and the path last, so only the path can be cut
-    const note = `Uncommitted work is gone. Worktree removed mid-run, put back from ${from}: ${live.worktree}`;
+    const lost = restored.kept === "applied" ? "Put back with its saved work." : restored.kept === "moved" ? `Uncommitted work not reapplied, see ${restored.keptRef}.` : "Uncommitted work is gone.";
+    const note = `${lost} Worktree removed mid-run, put back from ${from}: ${live.worktree}`;
     const next = await patchJob(
       live.id,
       (j) => ({ worktreeRestoredAt: [...(Array.isArray(j.worktreeRestoredAt) ? j.worktreeRestoredAt : []), at], jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }),
@@ -6785,6 +6864,8 @@ export async function volumeInDoubt(worktree, deps) {
 // first. Never `git worktree prune` here: it forgets every worktree whose folder is missing, including ones on a volume that is not mounted.
 // `unmounted: true` when the folder may still exist on a disk that is not mounted: nothing is touched.
 // A failure always carries why (`restoreFailure`): callers report that, and say the branch is gone only on `branchGone`.
+// A task whose work was saved (keptWork.mjs) gets it back with the folder: `kept: "applied"`, or "moved" when its branch has new commits
+// since, where the saved state would undo them, so it is left on the reference (`keptRef`) for the task to apply.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
   if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false, error: "its branch or repository is not available" };
@@ -6808,12 +6889,72 @@ async function restoreWorktree(job, deps) {
     } catch {
       /* git refuses when the path isn't registered; if a registration is left in the way, the add below fails and says so */
     }
+    const kept = deps.keptWork ? await deps.keptWork.find(dir, rootJobOf(job)) : null;
+    if (kept) return await restoreKept(job, kept, deps);
     await addRunWorktree(job, deps, [job.worktree, job.branch]);
     return { ok: true };
   } catch (e) {
     const failure = await restoreFailure(job, e, deps);
     return failure.branchGone ? recreateBranch(job, failure, deps) : failure;
   }
+}
+
+// The folder with its saved work. A failure leaves no folder and the reference as it was, so the next try does it all again.
+async function restoreKept(job, kept, deps) {
+  const dir = job.parentDirectory;
+  try {
+    const tip = kept.branch ? String((await deps.gitRun(["-C", dir, "for-each-ref", "--format=%(objectname)", `refs/heads/${kept.branch}`]))?.stdout ?? "").trim() : "";
+    const what = !kept.branch ? ["--detach", job.worktree, kept.head] : tip ? [job.worktree, kept.branch] : ["-b", kept.branch, job.worktree, kept.head];
+    await addRunWorktree(job, deps, what);
+    if (tip && tip !== kept.head) return { ok: true, kept: "moved", keptRef: kept.ref };
+    try {
+      await deps.keptWork.apply(job.worktree, kept);
+    } catch (e) {
+      await deps.keptWork.remove(dir, job.worktree);
+      throw e;
+    }
+    await deps.keptWork.drop(dir, kept);
+    return { ok: true, kept: "applied" };
+  } catch (e) {
+    console.warn(`[delegate] putting the saved work of ${job.id} back failed; it stays on ${kept.ref}:`, e?.message ?? e);
+    return { ok: false, error: String(e?.message ?? e) };
+  }
+}
+
+// The work was saved, then removing the folder stopped part way (ignored files the box's user can't delete): what is left is no checkout of
+// the task's work, so no round runs in it and the saved state stays the one a restore applies. Why the round is refused, or null.
+async function halfRemovedWorktree(job, deps) {
+  if (!job.worktree || !deps.keptWork) return null;
+  let broken = null; // what git says, when it can't say the folder is a checkout of its own
+  try {
+    const top = String((await deps.gitRun(["-C", job.worktree, "rev-parse", "--show-toplevel"]))?.stdout ?? "").trim();
+    if (canonicalPath(top) === canonicalPath(job.worktree)) return null;
+  } catch (e) {
+    broken = String(e?.message ?? e);
+  }
+  try {
+    const kept = await deps.keptWork.find(job.parentDirectory, rootJobOf(job));
+    if (!kept) return null;
+    if (broken) console.warn(`[delegate] ${job.worktree} of ${job.id} is no longer a git checkout:`, broken);
+    return `that job's folder ${job.worktree} is only partly there (removing it stopped part way), so nothing was started. Its unsaved work is saved at ${kept.ref} in ${job.parentDirectory}. Delete the folder (some files in it may need an administrator) and send again to get the work back.`;
+  } catch (e) {
+    console.warn(`[delegate] looking for the saved work of ${job.id} failed:`, e?.message ?? e);
+    return `that job's folder ${job.worktree} may be only partly there and its saved work couldn't be looked up, so nothing was started: ${String(e?.message ?? e)}`;
+  }
+}
+
+/** What a task is told when its folder comes back after its saved work, or lost its installed packages; null for nothing to say. */
+function folderNote(job, restored) {
+  if (restored?.kept === "applied") return "Note: your folder was removed after your last run and has been put back with its uncommitted work. Files git ignores (installed dependencies, build output, local settings) were not saved: install dependencies again.";
+  if (restored?.kept === "moved") return `Note: your folder was put back, but its branch has new commits since your last run, so the uncommitted work you left was not reapplied. It is saved at ${restored.keptRef} (\`git stash apply ${restored.keptRef}\`). Files git ignores were not saved: install dependencies again.`;
+  return !restored && job.packagesRemoved ? "Note: the installed dependencies in your folder were removed to free space: install them again." : null;
+}
+
+/** Put the note in front of the round's message. Answers the record as stored (the one given, when there is nothing to say). */
+async function tellAboutFolder(job, restored, deps) {
+  const note = folderNote(job, restored);
+  if (!note) return job;
+  return (await patchJob(job.id, (j) => ({ launch: { ...j.launch, text: `${note}\n\n${j.launch.text}` }, packagesRemoved: undefined }), deps)) ?? job;
 }
 
 const addRunWorktree = async (job, deps, what) => {
@@ -6881,7 +7022,9 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
   }
   if (worktreeRestored && job.worktree && deps.gitRemoveWorktree) {
     try {
-      await deps.gitRemoveWorktree({ path: job.worktree, force: false });
+      const res = await deps.gitRemoveWorktree({ path: job.worktree, force: false });
+      // the saved work the restore put back in it goes on the reference again
+      if (res?.removed === false && (await savable(job, res.reason, deps))) await saveAndRemove(job, deps);
     } catch (e) {
       console.warn(`[delegate] removing the re-added worktree of ${job.id} failed:`, e?.message ?? e);
     }
@@ -7104,11 +7247,13 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     // Who else is driving the session, and does it still exist? (async reads, so outside the store lock)
     // (a task on a machine: its record decides; the box's session list can't say anything about it)
     const remoteRound = offBox(peeked.job);
+    // No answer from OpenCode says nothing about the task: a queued round keeps its place and is asked again (`unanswered`).
+    const noAnswer = (error) => ({ ok: false, status: 500, error, ...(stub ? { unanswered: true } : {}) });
     let active;
     try {
       active = remoteRound ? [] : await deps.listActiveIds();
     } catch {
-      return { ok: false, status: 500, error: "couldn't check whether the job's session is busy — try again" };
+      return noAnswer("couldn't check whether the job's session is busy — try again");
     }
     if (active.includes(child)) return { ok: false, status: 409, error: "that job's session is busy" };
     let rs;
@@ -7118,7 +7263,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       rs = { state: "unknown" };
     }
     if (rs.state === "missing") return { ok: false, status: 409, error: "that job has no session to continue" };
-    if (rs.state !== "found") return { ok: false, status: 500, error: "couldn't read the job's session — try again" };
+    if (rs.state !== "found") return noAnswer("couldn't read the job's session — try again");
     const sessionDirectory = rs.session?.directory || peeked.job.parentDirectory;
 
     // The round's effort: the one asked for, else the task's own. (A queued round already carries its model and level.)
@@ -7232,7 +7377,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         return { ok: true, queued: true, position: queuePositionOf([...jobs, waiting], waiting.id), job: waiting };
       }
       // (the queue starting a waiting round: it becomes the running record it was built as)
-      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, notesRetryAt: _nr, ...waitingRound } = stub ? jobs.find((j) => j.id === stub.id) : {};
+      const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, notesRetryAt: _nr, startUnanswered: _su, ...waitingRound } = stub ? jobs.find((j) => j.id === stub.id) : {};
       const started = stub ? { ...waitingRound, status: "running", createdAt: t, startedAt: t, launchState: "creating", submittedAt: null } : job;
       // a tracked task's round is tracked too: a new attempt on the same request takes over the session, and its end records what the round committed
       Object.assign(started, roundTrackingOf(old, started, deps));
@@ -7301,13 +7446,25 @@ async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}
         return { ok: false, status: 409, error, ...(restored.unmounted ? {} : { code: "NO_FOLDER" }) };
       }
       undo.worktreeRestored = true;
+      job = await tellAboutFolder(job, restored, deps);
       if (restored.recreatedAt) {
         // the task is told: whatever was committed on the deleted branch after that commit isn't on the new one
         const note = `Note: the branch ${job.branch} had been deleted. It was made again at commit ${restored.recreatedAt}; anything committed on it after that commit is not on it.`;
         await patchJob(job.id, (j) => ({ launch: { ...j.launch, text: `${j.launch.text}\n\n${note}` } }), deps);
       }
     } else {
+      const gutted = await halfRemovedWorktree(job, deps);
+      if (gutted) {
+        await rollbackContinuation(job, deps, undo);
+        return { ok: false, status: 409, error: gutted };
+      }
       await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
+      try {
+        await deps.keptWork?.retire(job.parentDirectory, rootJobOf(job));
+      } catch (e) {
+        console.warn(`[delegate] couldn't set aside the saved work of ${job.id} (its folder is in use):`, e?.message ?? e);
+      }
+      job = await tellAboutFolder(job, null, deps);
     }
     // 2. its window
     let placed;
@@ -7483,8 +7640,9 @@ async function recoverContinuation(job, deps) {
       if (rs.state !== "found") return;
 
       // (b) the worktree
+      let restored = null;
       if (live.worktree && !(await pathExistsVia(deps, live.worktree))) {
-        const restored = await restoreWorktree(live, deps);
+        restored = await restoreWorktree(live, deps);
         if (!restored.ok) {
           let error = restored.error;
           if (restored.branchGone) error = `its branch ${live.branch} no longer exists`;
@@ -7511,6 +7669,7 @@ async function recoverContinuation(job, deps) {
       // (d) the send
       if (current.submittedAt == null) {
         // never sent
+        if (restored) current = await tellAboutFolder(current, restored, deps);
         const claimed = await patchJob(
           current.id,
           () => ({ launchState: "submitting", submittedAt: (deps.now ?? Date.now)() }),
@@ -7892,6 +8051,8 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...initialTitle(input, prompt),
     prompt,
     ...(plainBrief ? { plainBrief } : {}),
+    // the task was given attached files, which only this box has
+    ...(input?.boxFiles ? { boxFiles: true } : {}),
     ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
@@ -8819,6 +8980,12 @@ async function roundToMachine(job, old, input, deps) {
   });
   if (!tip) return null;
   const root = rootJobOf(job);
+  try {
+    if (deps.keptWork && (await deps.keptWork.find(job.parentDirectory, root))) return null; // the machine would start without it
+  } catch (e) {
+    console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
+    return null;
+  }
   const place = { on: "machine", key: `${root}:${job.attempt}`, tried: job.attempt, conv: `job-${root}-${job.attempt}`, boxSession: old.childSessionID, boxWorktree: job.worktree };
   const sessionId = mintSessionId();
   try {
@@ -8826,7 +8993,7 @@ async function roundToMachine(job, old, input, deps) {
     if ((await deps.remote.room({ ...job, plainBrief: `${old.plainBrief ?? old.prompt}\n${job.prompt}` })) !== "yes") return null;
     await pinKnowledgeSession(deps, { ...job, childSessionID: sessionId, executionDirectory: job.parentDirectory });
     // (the cleanup a finished task gets: it keeps a folder something is still using)
-    if ((await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, deps)).cleanedUp) return null;
+    if ((await pathExistsVia(deps, job.worktree)) && !(await cleanupTerminalJobLocked(old, { ...deps, keptWork: undefined })).cleanedUp) return null;
   } catch (e) {
     console.warn(`[delegate] the round ${job.id} stays on the box:`, e?.message ?? e);
     return null;
@@ -8886,7 +9053,7 @@ async function roundToBox(job, why, deps, { reconciled }) {
   }
   const exists = session.state === "found";
   const text = job.launch.boxText ?? job.launch.text;
-  const next = await jobsLock.runExclusive(async () => {
+  let next = await jobsLock.runExclusive(async () => {
     const live = (await (deps.load ?? loadJobs)()) ?? [];
     const at = live.findIndex((j) => j.id === job.id && j.status === "running");
     if (at === -1) return null;
@@ -8921,6 +9088,7 @@ async function roundToBox(job, why, deps, { reconciled }) {
     await finishV2Job(next, "failed", `couldn't send to the job: ${restored.error}`, deps);
     return { ok: false, status: 409, error: `couldn't put that job's worktree back: ${restored.error}` };
   }
+  next = await tellAboutFolder(next, restored, deps);
   if (next.requestTracking) {
     try {
       await deps.requestDelivery.jobPrepared(next);

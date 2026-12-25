@@ -9,6 +9,7 @@
 import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
+import { createDefaultCommandGuard, GUARDED_TOOLS } from "./lib/commandGuard.ts";
 import { createDefaultFileGuard, FILE_TOOLS, refuseFileTool } from "./lib/fileGuard.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
@@ -73,8 +74,12 @@ export default Plugin.define({
     // The Code Mode trial (lib/codemode.ts): decided once, here, so the registration below and the hook agree for the life of this process.
     const codeModeTrial = trialEnabled();
 
+    // Ask and Never in chats (lib/commandGuard.ts): the shell through the hook below, the two guarded tools here.
+    const commandGuard = createDefaultCommandGuard();
+
     const run = async (def: ToolDef, input: unknown, context: ExecuteContextLike) => {
       const toolContext = await resolveToolContext(ctx, context);
+      if (GUARDED_TOOLS.includes(def.name)) await commandGuard.beforeExecute({ tool: def.name, sessionID: toolContext.sessionID });
       return { content: await callSignal.run(context.signal, () => def.execute(input, toolContext)) };
     };
 
@@ -128,6 +133,15 @@ export default Plugin.define({
       }
     } catch (e) {
       console.log(`[manta] merge_guard_error ${String((e as any)?.message ?? e)}: merge commands run unchecked`);
+    }
+
+    // A command the user's settings put on Ask or Never doesn't run unasked in a chat Manta leads (lib/commandGuard.ts).
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        await ctx.tool.hook("execute.before", (event: any) => commandGuard.beforeExecute(event));
+      }
+    } catch (e) {
+      console.log(`[manta] command_guard_error ${String((e as any)?.message ?? e)}: commands run unchecked`);
     }
 
     // System-prompt additions, ONE `context` hook composing both appenders in a fixed order: the lead brief (Agents
