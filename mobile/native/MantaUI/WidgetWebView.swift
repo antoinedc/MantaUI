@@ -7,11 +7,15 @@ import UIKit
 //
 // The app's ONLY other WKWebView (`TerminalWebView`) is a TRUSTED-content
 // webview and is deliberately NOT a template here: a widget is UNTRUSTED,
-// model-authored HTML, so its webview gets its own configuration with no
-// script-message handlers, a navigation policy gate, an assigned UI delegate,
-// a non-persistent data store and no access to the terminal's shared store.
+// model-authored HTML, so its webview gets its own configuration with no bridge
+// for the widget, a navigation policy gate, an assigned UI delegate, a
+// non-persistent data store and no access to the terminal's shared store.
 //
-// The widget loads from `manta-widget://<id>` via a WKURLSchemeHandler — NOT
+// The web view's own page is the app's wrapper (`manta-widget://<id>/card`),
+// which holds the widget in one sandboxed frame, so the box's height script runs
+// and the card can take the content's height (`WidgetWrapper`).
+//
+// The widget loads from `manta-widget://<id>/` via a WKURLSchemeHandler — NOT
 // `loadHTMLString` (which would not carry the response's CSP header) and NOT
 // `loadFileURL` (a file:// origin would grant local read access). The scheme
 // handler fetches the widget's bytes from the box's auth-exempt
@@ -35,7 +39,7 @@ private final class WidgetSchemeTaskBox: @unchecked Sendable {
     init(_ task: WKURLSchemeTask) { self.task = task }
 }
 
-/// Serves `manta-widget://<id>` by fetching `GET <server>/widgets/<id>`
+/// Serves the wrapper page, and `manta-widget://<id>/` by fetching `GET <server>/widgets/<id>`
 /// (auth-exempt by design — an iframe/webview cannot send an Authorization
 /// header, and the id is 256 bits of unguessable entropy) and replaying the
 /// bytes with the box's CSP header preserved.
@@ -43,22 +47,34 @@ private final class WidgetSchemeTaskBox: @unchecked Sendable {
 final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
     let serverURL: URL?
 
-    init(serverURL: URL?) {
+    /// Whether the widget's frame may scroll (the expand sheet only).
+    private let scrolls: Bool
+
+    init(serverURL: URL?, scrolls: Bool) {
         self.serverURL = serverURL
+        self.scrolls = scrolls
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let box = WidgetSchemeTaskBox(urlSchemeTask)
-        guard let server = serverURL,
-              let requestURL = urlSchemeTask.request.url,
-              let id = requestURL.host, !id.isEmpty,
-              let target = Self.widgetURL(server: server, id: id) else {
+        guard let requestURL = urlSchemeTask.request.url,
+              let route = WidgetRoute(url: requestURL) else {
             fail(urlSchemeTask, box: box)
             return
         }
-        Task { @MainActor in
-            let result = await Self.fetch(target)
-            self.deliver(result, url: requestURL, box: box)
+        switch route {
+        case .card(let id):
+            let page = Data(WidgetWrapper.page(id: id, scrolls: scrolls).utf8)
+            deliver(.success((page, 200, WidgetWrapper.csp)), url: requestURL, box: box)
+        case .document(let id):
+            guard let target = Self.widgetURL(server: serverURL, id: id) else {
+                fail(urlSchemeTask, box: box)
+                return
+            }
+            Task { @MainActor in
+                let result = await Self.fetch(target)
+                self.deliver(result, url: requestURL, box: box)
+            }
         }
     }
 
@@ -139,9 +155,10 @@ final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
 
 /// Owns a single widget WKWebView with the hardened, untrusted-content
 /// configuration. Lifecycle: created when the widget goes live, loaded from
-/// `manta-widget://<id>`, and (for the inline card) reports process-termination
-/// back to the live store so the card can fall back to the labelled `stopped`
-/// state instead of a blank white rectangle.
+/// `manta-widget://<id>/card`, and (for the inline card) reports the content's
+/// height and process-termination back to the live store, so the card takes the
+/// content's height and falls back to the labelled `stopped` state instead of a
+/// blank white rectangle.
 @MainActor
 final class WidgetWebViewController: UIViewController {
     let ref: WidgetRef
@@ -169,12 +186,27 @@ final class WidgetWebViewController: UIViewController {
         // Never the default persistent store, never shared with the terminal.
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(
-            WidgetSchemeHandler(serverURL: KeychainCredentialStore.shared.serverURL),
-            forURLScheme: "manta-widget"
+            WidgetSchemeHandler(serverURL: KeychainCredentialStore.shared.serverURL, scrolls: scrollEnabled),
+            forURLScheme: WidgetRoute.scheme
         )
-        // Deliberately NO WKUserContentController: every script-message handler
-        // is a hole in the boundary, and this design needs none (height comes
-        // from the declared dimensions, not from JS).
+        // The widget gets no bridge: the one message handler exists only in the
+        // app's own content world, fed by a listener on the wrapper page that
+        // passes on a height and nothing else. The expand sheet has none: its
+        // size must not set the card's.
+        if !scrollEnabled {
+            let content = config.userContentController
+            content.addUserScript(WKUserScript(
+                source: WidgetWrapper.heightListener,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .defaultClient
+            ))
+            content.add(
+                WidgetHeightHandler(owner: self),
+                contentWorld: .defaultClient,
+                name: WidgetWrapper.handlerName
+            )
+        }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -188,7 +220,7 @@ final class WidgetWebViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if let url = URL(string: "manta-widget://\(ref.id)") {
+        if let url = URL(string: "\(WidgetRoute.scheme)://\(ref.id)/card") {
             webView?.load(URLRequest(url: url))
         }
     }
@@ -206,6 +238,11 @@ final class WidgetWebViewController: UIViewController {
         }
     }
 
+    fileprivate func receiveHeight(body: Any, isMainFrame: Bool) {
+        guard let height = WidgetHeightReport.height(body: body, isMainFrame: isMainFrame) else { return }
+        liveStore?.reportHeight(ref.id, height)
+    }
+
     /// Capture the webview's rendered bitmap (dormancy). Best-effort: if the
     /// capture fails or the process already died, the caller falls back to the
     /// placeholder state (the documented behaviour).
@@ -213,6 +250,21 @@ final class WidgetWebViewController: UIViewController {
         webView?.takeSnapshot(with: nil) { image, _ in
             if let image { completion(image) }
         }
+    }
+}
+
+/// The content controller retains its handlers, so this one only holds the
+/// controller weakly.
+@MainActor
+private final class WidgetHeightHandler: NSObject, WKScriptMessageHandler {
+    private weak var owner: WidgetWebViewController?
+
+    init(owner: WidgetWebViewController) {
+        self.owner = owner
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.receiveHeight(body: message.body, isMainFrame: message.frameInfo.isMainFrame)
     }
 }
 
@@ -224,11 +276,14 @@ extension WidgetWebViewController: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        // Allow only the initial `manta-widget://` load; `.cancel` every
-        // subsequent navigation so the widget can never replace itself (or
-        // navigate the frame) with a page of its choosing.
-        if navigationAction.request.url?.scheme == "manta-widget",
-           navigationAction.navigationType == .other {
+        // Allow only the wrapper in the main frame and this widget's document in
+        // its frame; `.cancel` everything else, so the widget can never replace
+        // itself or navigate to a page of its choosing. A nil target frame is a
+        // new window.
+        if let url = navigationAction.request.url,
+           let target = navigationAction.targetFrame,
+           navigationAction.navigationType == .other,
+           WidgetRoute.allows(url, widgetID: ref.id, isMainFrame: target.isMainFrame) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
