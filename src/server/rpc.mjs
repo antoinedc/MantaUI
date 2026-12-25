@@ -3000,6 +3000,7 @@ export function buildHandlers({
     // Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.2). Every channel takes ONE object; a refusal is an
     // AgentError sentence (HTTP 400), anything unexpected a safe literal — all through agentsCall.
     "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
+    "agents:question-get": (input) => agentsCall("question-get", (a) => a.questionRead(input)),
     "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
     "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
     "agents:needs-you": () => agentsCall("needs-you", (a) => (readNeedsYou ? readNeedsYou() : a.needsYou())),

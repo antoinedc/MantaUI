@@ -161,6 +161,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     questions: rec("questions", []),
     questionAnswer: rec("questionAnswer", { id: "tq_1" }),
     questionDismiss: rec("questionDismiss", { id: "tq_1" }),
+    questionRead: rec("questionRead", { question: null, closed: null }),
     itemWaitAnswer: rec("itemWaitAnswer", { ok: true, route: "sorter" }),
     itemWaitDismiss: rec("itemWaitDismiss", { ok: true, route: "sorter" }),
     trackerItem: rec("trackerItem", { ok: true, item: { id: "itm_1" } }),
@@ -189,6 +190,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   assert.deepEqual(await handlers["agents:questions"]({ sessionID: "s" }), []);
   assert.deepEqual(await handlers["agents:question-answer"]({ id: "tq_1", answers: [["a"]] }), { id: "tq_1" });
   await handlers["agents:question-dismiss"]({ id: "tq_1" });
+  assert.deepEqual(await handlers["agents:question-get"]({ id: "tq_1" }), { question: null, closed: null });
   assert.deepEqual(await handlers["agents:item-wait-answer"]({ waitId: "itm_1", holdSeq: 3, answer: "x" }), { ok: true, route: "sorter" });
   assert.deepEqual(await handlers["agents:item-wait-dismiss"]({ waitId: "itm_1", holdSeq: 3 }), { ok: true, route: "sorter" });
   assert.deepEqual(await handlers["agents:tracker-item"]({ itemId: "itm_1" }), { ok: true, item: { id: "itm_1" } });
@@ -216,6 +218,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     ["questions", { sessionID: "s" }],
     ["questionAnswer", { id: "tq_1", answers: [["a"]] }],
     ["questionDismiss", { id: "tq_1" }],
+    ["questionRead", { id: "tq_1" }],
     ["itemWaitAnswer", { waitId: "itm_1", holdSeq: 3, answer: "x" }],
     ["itemWaitDismiss", { waitId: "itm_1", holdSeq: 3 }],
     ["trackerItem", { itemId: "itm_1" }],

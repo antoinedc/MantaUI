@@ -2424,3 +2424,87 @@ test("a dismissed chat card is recorded as no answer: it opens no turn for an As
   assert.equal(r.sess.sent[1].sourceRef, undefined);
   await r.cleanup();
 });
+
+// ---------------------------------------------------------------------------
+// read: one question by id (`agents:question-get`), so a client can tell what became of its answer
+// ---------------------------------------------------------------------------
+
+const QID = "tq_0123456789abcdef";
+
+/** The read, with proof that it left the store file as it was. */
+async function readUnchanged(r, ...ids) {
+  const id = ids.length ? ids[0] : QID;
+  const before = await readFile(r.file, "utf-8");
+  const out = await r.tq.read(id);
+  assert.equal(await readFile(r.file, "utf-8"), before, "a read writes nothing");
+  return out;
+}
+
+test("read: an open question with a failed delivery comes back with its error, takes an answer still, and carries no server bookkeeping", async () => {
+  const r = await rig();
+  await r.write([stored({ error: "This task is paused; resume it first, then answer." })]);
+  const out = await readUnchanged(r);
+  assert.equal(out.closed, null);
+  assert.equal(out.question.id, QID);
+  assert.equal(out.question.state, "open");
+  assert.equal(out.question.error, "This task is paused; resume it first, then answer.");
+  assert.deepEqual([out.question.formID, out.question.childSessionID, out.question.pendingReply], [undefined, undefined, undefined]);
+  await r.cleanup();
+});
+
+test("read: a question being delivered is there (the list hides it) with delivering set; continue-pending and answered say their delivery", async () => {
+  const r = await rig();
+  const delivering = { messageID: "msg_1", at: T0 };
+  await r.write([stored({ delivering, answer: [["Add"]] })]);
+  assert.deepEqual(await r.tq.listOpen(), []);
+  let out = await readUnchanged(r);
+  assert.deepEqual([out.closed, out.question.state, out.question.delivering, out.question.answer], [null, "open", delivering, [["Add"]]]);
+  for (const delivery of ["continue-pending", "steer"]) {
+    await r.write([stored({ state: "answered", answeredAt: T0, answer: [["Add"]], delivery })]);
+    out = await readUnchanged(r);
+    assert.deepEqual([out.closed, out.question.state, out.question.delivery, out.question.answer], [null, "answered", delivery, [["Add"]]]);
+  }
+  await r.cleanup();
+});
+
+test("read: a question that takes no answer any more says why, in the sentence answering it is refused with", async () => {
+  const r = await rig();
+  const cases = [
+    [{ state: "dismissed" }, "That question was dismissed."],
+    [{ state: "settled", settled: { why: "your settings allow it" } }, "Manta already settled it: your settings allow it"],
+    [{ state: "lapsed", lapsedAt: T0, error: "It was left unanswered for 7 days" }, "It was left unanswered for 7 days"],
+    [{ state: "failed", error: "The box couldn't answer the question's form for 15 minutes" }, "The box couldn't answer the question's form for 15 minutes"],
+    [{ state: "failed" }, "That question can't be answered any more."],
+  ];
+  for (const [over, sentence] of cases) {
+    await r.write([stored(over)]);
+    const out = await readUnchanged(r);
+    assert.deepEqual([out.closed, out.question.state], [sentence, over.state]);
+    assert.equal((await r.tq.answer(QID, [["Add"]])).error, sentence);
+  }
+  // a withdrawn card says why it was taken down, though an answer from a screen still showing it is taken
+  await r.write([stored({ state: "lapsed", lapsedAt: T0, error: "It was withdrawn: it stopped mattering", withdrawn: { by: PARENT, reason: "done", at: T0 } })]);
+  assert.equal((await readUnchanged(r)).closed, "It was withdrawn: it stopped mattering");
+  await r.cleanup();
+});
+
+test("read: an unknown, missing or non-string id is no question; so is any id before the box has ever saved one", async () => {
+  const r = await rig();
+  assert.deepEqual(await r.tq.read(QID), { question: null, closed: null });
+  await assert.rejects(readFile(r.file), { code: "ENOENT" });
+  await r.write([stored()]);
+  for (const id of ["sq_nope", undefined, 7, ""]) assert.deepEqual(await readUnchanged(r, id), { question: null, closed: null });
+  await r.cleanup();
+});
+
+test("read: an unreadable store is an error, never 'no such question' — even after a good read", async () => {
+  const r = await rig();
+  await r.write([stored()]);
+  await r.tq.read(QID);
+  for (const bad of ["{ not json", JSON.stringify({ version: 1, questions: [{}] })]) {
+    await writeFile(r.file, bad);
+    await assert.rejects(r.tq.read(QID), /Couldn't read the saved questions/);
+    assert.equal(await readFile(r.file, "utf-8"), bad);
+  }
+  await r.cleanup();
+});
