@@ -740,6 +740,22 @@ export function createProjectActions(deps = {}) {
     return { entries: kept.map((e) => (verdictOf(e) === "clean" ? e : { ...e, unscreened: true })), promptEntries: [] };
   }
 
+  /** What the project's page lists, as written: no project file is read and no scan starts. Throws when the page can't be read. */
+  async function listed({ directory } = {}) {
+    const k = knowledgeOf();
+    if (!k || !(await flagsOn(k))) return [];
+    let root = directory;
+    try {
+      root = (await deps.gitMainWorktree?.(directory)) || directory;
+    } catch {
+      root = directory;
+    }
+    const id = await k.registry.identify(root);
+    if (!id || id.canonicalId === "box") return [];
+    const text = await k.store.read(pageRel(id.slug));
+    return text === null ? [] : parseActionsPage(text).entries;
+  }
+
   /** Fire-and-forget model scan for one project (one in flight per slug, rate limited); resolves to a status string. */
   function scheduleScan(slug, root, snap) {
     const t = now();
@@ -900,5 +916,5 @@ export function createProjectActions(deps = {}) {
     while (scans.size > 0) await Promise.allSettled([...scans.values()]);
   };
 
-  return { forTask, scheduleScan, idle };
+  return { forTask, listed, scheduleScan, idle };
 }

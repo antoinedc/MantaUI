@@ -48,7 +48,7 @@ test("opencode:prompt forwards a valid delivery on an ordinary session and refus
 test("opencode:run-command forwards delivery on an ordinary session", async () => {
   const { handlers, log } = rig();
   await dispatch(handlers, "opencode:run-command", [{ sessionId: "ses_a", command: "review", arguments: "x", delivery: "steer" }]);
-  assert.deepEqual(log[0], ["runCommand", { sessionId: "ses_a", command: "review", arguments: "x", delivery: "steer" }]);
+  assert.deepEqual(log[0], ["runCommand", { sessionId: "ses_a", command: "review", arguments: "x", delivery: "steer", userTyped: true }]); // (userTyped: Ask counts it as their message)
 });
 
 test("opencode:abort is the user's Stop: it resumes the pending steering input (resume=true)", async () => {
