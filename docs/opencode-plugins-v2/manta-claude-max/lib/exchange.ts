@@ -621,6 +621,8 @@ export function createExchange(deps: ExchangeDeps) {
       event.request = new Request(viaProxy(req.url), { method: req.method, headers, body, signal: req.signal });
     } catch (e) {
       log("http_request_error", { msg: String((e as any)?.message ?? e) });
+      // never directly: an empty call that the proxy refuses, with its own reason
+      if (proxy) event.request = new Request(`${proxy}/v1/messages`, { method: "POST" });
     }
   }
 

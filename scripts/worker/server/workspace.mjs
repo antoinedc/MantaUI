@@ -24,7 +24,7 @@ import { lookup } from "node:dns/promises";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
 import { METADATA, OPEN } from "./probe.mjs";
@@ -57,6 +57,11 @@ const HOME = "/home/manta-worker";
 
 /** Every unit install.mjs installs. */
 export const UNITS = Object.freeze(["manta-ws@.service", "manta-ws@.service.d/walls.conf", "manta-ws@.socket", "mantaworkspaces.slice", "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer", "manta-link.service"]);
+
+const metadata = new BlockList();
+metadata.addAddress(METADATA);
+/** Also in its IPv4-in-IPv6 form. */
+const isMetadata = (address) => metadata.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
 
 export class Refused extends Error {}
 export class Busy extends Error {}
@@ -280,13 +285,14 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
 
   const nameServers = () => [...readFileSync(resolvConf, "utf8").matchAll(/^nameserver\s+(\S+)/gm)].map((m) => m[1]).filter((a) => isIP(a));
   /** The name servers a task may reach. Never the cloud's metadata address: `probe` refuses a server that needs it for names. */
-  const resolvers = () => nameServers().filter((a) => a !== METADATA);
+  const resolvers = () => nameServers().filter((a) => !isMetadata(a));
 
   /** Where the box and the name servers are: the only private addresses a task may reach, besides this server's loopback. */
   async function allowed(url) {
     const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
     const box = isIP(host) ? [host] : (await resolveHost(host)).map((a) => a.address);
     if (!box.length) throw new Error(`the box's address ${host} does not resolve`);
+    if (box.some(isMetadata)) throw new Refused(`the box's address ${host} can't be used safely: it is the cloud's metadata address`);
     return [...new Set([...box, ...resolvers()])];
   }
 
@@ -307,7 +313,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       `Environment=MANTA_OPENCODE_BIN=${rel}/opencode/opencode`,
       `Environment=MANTA_WORKER_LOOPBACK_PORT=${rec.port}`,
       `Environment=MANTA_CLAUDE_LOGIN_PROXY=http://127.0.0.1:${config.proxyPort}`,
-      ...(addresses ? [`IPAddressAllow=${addresses.join(" ")}`] : []),
+      // the last word on what is opened, whoever made the list
+      ...(addresses ? [`IPAddressAllow=${addresses.filter((a) => !isMetadata(a)).join(" ")}`] : []),
       ...more,
     ];
     await mkdir(dropIn(rec.name), { recursive: true });
@@ -513,8 +520,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
 
   async function begin(rec, url, { limitMs, keepMs }) {
     needWalls();
+    const addresses = await allowed(url); // refused before anything is held or written
     await holdPort(rec);
-    await writeDropIn(rec, await allowed(url));
+    await writeDropIn(rec, addresses);
     // recorded before it runs: cut here, it is held to these times and not to the older ones
     Object.assign(rec, { state: "running", url, limitMs, keepMs, expiresAt: now() + limitMs });
     await save(rec);
@@ -671,7 +679,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
         await systemctl("reset-failed", unit(PROBE));
         throw new Refused(Object.hasOwn(OPEN, status) ? `the walls don't work on this server: ${OPEN[status]}` : `the walls could not be checked on this server: ${e.message}`);
       }
-      if (nameServers().includes(METADATA)) throw new Refused(`the walls don't work on this server: ${OPEN[10]}`);
+      if (nameServers().some(isMetadata)) throw new Refused(`the walls don't work on this server: ${OPEN[10]}`);
       await writeFile(wallsFile, "ok", { mode: 0o600 });
       return { walls: true };
     } finally {

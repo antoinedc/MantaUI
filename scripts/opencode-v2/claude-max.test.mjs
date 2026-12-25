@@ -1248,6 +1248,26 @@ describe("exchange (request + response hooks)", () => {
       }
     });
 
+    test("a call that can't be rebuilt is still not sent directly: the proxy gets an empty one and refuses it", async () => {
+      const ex = make(fakeResolver(), undefined, { env });
+      const request = anthropicRequest();
+      await request.text(); // its body is gone, so neither the signing nor the move to the proxy can read it
+      const event = { request, sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request.url, `${PROXY}/v1/messages`);
+      assert.equal(event.request.headers.get("x-api-key"), null);
+      assert.equal(bearerOf(event.request), null);
+    });
+
+    test("without the proxy, a call that can't be rebuilt is left as it was", async () => {
+      const ex = make(fakeResolver());
+      const request = anthropicRequest();
+      await request.text();
+      const event = { request, sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request, request);
+    });
+
     test("off without the variable, and only a port on 127.0.0.1 is accepted", () => {
       assert.equal(exchange.loginProxyOrigin({}), null);
       assert.equal(exchange.matchTarget(`${PROXY}/v1/messages`, "POST"), null);

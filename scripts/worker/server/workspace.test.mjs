@@ -51,7 +51,7 @@ function world(t, { memoryGB = 8 } = {}) {
     now: () => w.clock,
     memory: () => ({ total: memoryGB * 1e9, available: 4e9 }),
     freeDisk: () => 50e9,
-    resolveHost: async () => [{ address: "203.0.113.7" }],
+    resolveHost: async () => (w.boxAddresses ?? ["203.0.113.7"]).map((address) => ({ address })),
     resolvConf: join(root, "resolv.conf"),
     download: async (name, file, sha256) => {
       w.downloads.push([name, sha256]);
@@ -245,6 +245,31 @@ test("a name server at the cloud's metadata address: joining is refused, and nei
   assert.match(prepared, /IPAddressAllow=192\.0\.2\.53\n/);
   await assert.rejects(w.call("probe"), /the walls don't work on this server: the cloud's metadata address can be reached/);
   assert.equal(existsSync(join(w.paths.run, "walls-ok")), false);
+});
+
+test("a box name that resolves to the metadata address is refused at start and wake, and never opened", async (t) => {
+  for (const address of ["169.254.169.254", "::ffff:169.254.169.254"]) {
+    const w = world(t);
+    await w.make("a");
+    w.boxAddresses = ["203.0.113.7", address];
+    await assert.rejects(w.call("start a", ENROL), /can't be used safely/);
+    w.boxAddresses = undefined;
+    await w.call("start a", ENROL);
+    await w.call("rest a --for-ms 9000");
+    w.boxAddresses = [address];
+    await assert.rejects(w.call("wake a --limit-ms 60000 --keep-ms 5000"), /can't be used safely/);
+    assert.doesNotMatch(w.dropIn("a"), /169\.254|a9fe/);
+    assert.ok(!w.calls.slice(w.calls.findLastIndex((c) => c.startsWith("systemctl stop manta-ws@a"))).includes("systemctl start manta-ws@a.service"));
+  }
+});
+
+test("loopback and private name servers and box addresses are opened as before", async (t) => {
+  const w = world(t);
+  w.boxAddresses = ["192.168.1.10"];
+  writeFileSync(join(w.paths.run, "..", "resolv.conf"), "nameserver 127.0.0.53\nnameserver 10.0.0.2\n");
+  await w.make("a");
+  await w.call("start a", ENROL);
+  assert.match(w.dropIn("a"), /IPAddressAllow=192\.168\.1\.10 127\.0\.0\.53 10\.0\.0\.2\n/);
 });
 
 test("after a restart of the server, nothing is started or woken until the walls are proven again", async (t) => {
