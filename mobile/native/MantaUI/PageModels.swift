@@ -63,9 +63,9 @@ enum PageAddress {
 /// refuses. So such a link is re-addressed to the app's own scheme.
 enum PageMarkdown {
     /// A link's destination, bare or `<…>`, with or without a title after it.
-    private static let destination = try! NSRegularExpression(
+    private static let destination = try? NSRegularExpression(
         pattern: #"(?<=\]\()(<[^<>]*>|[^\s()<>]+)(?=(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\))"#)
-    private static let autolink = try! NSRegularExpression(pattern: #"(?<!\]\()<(https?://[^<>\s]*)>"#)
+    private static let autolink = try? NSRegularExpression(pattern: #"(?<!\]\()<(https?://[^<>\s]*)>"#)
 
     /// One line of prose (never a line of fenced code). `server` is the paired one.
     static func rewrite(_ line: String, server: URL?) -> String {
@@ -75,8 +75,9 @@ enum PageMarkdown {
     }
 
     /// Each match whose address (group 1) is a page link, as `replacement` writes it.
-    private static func replace(_ pattern: NSRegularExpression, in text: String, server: URL?,
+    private static func replace(_ pattern: NSRegularExpression?, in text: String, server: URL?,
                                 with replacement: (_ address: String, _ id: String) -> String) -> String {
+        guard let pattern else { return text }
         var out = text
         for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let whole = Range(match.range, in: out), let group = Range(match.range(at: 1), in: out) else { continue }
@@ -149,6 +150,8 @@ struct PageDocument: Equatable, Sendable {
 
     /// The document's own `<title>`, for a page opened from a bare link.
     var title: String? {
+        // Lossy on purpose: the cut can fall inside a character.
+        // swiftlint:disable:next optional_data_string_conversion
         let text = String(decoding: html.prefix(64 * 1024), as: UTF8.self)
         guard let open = text.range(of: "<title[^>]*>", options: [.regularExpression, .caseInsensitive]),
               let close = text.range(of: "</title", options: .caseInsensitive, range: open.upperBound..<text.endIndex)
