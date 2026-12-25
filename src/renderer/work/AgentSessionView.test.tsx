@@ -109,6 +109,24 @@ describe("an agent session view", () => {
     expect(bar().querySelector('li:last-child [aria-current="page"]')!.textContent).toBe("#210 Send duplicate-merge numbers to PostHog");
   });
 
+  describe("a run the box is recovering", () => {
+    const head = async (capabilities: string[]) => {
+      await open(readOf(fleet([], [endedTask({ outcome: "interrupted" })])), {}, [], "job_205");
+      // after the mock api: a fresh one forgets the box's capabilities
+      act(() => void useStore.setState({ boxCapabilities: { state: "loaded", ids: capabilities, loadedOnce: true }, jobRecovery: { job_205: "recovering" } }));
+      const logo = q(".wm-sesshead .wm-logo")!;
+      return [q(".wm-sesshead b")!.textContent, logo.getAttribute("data-state"), logo.getAttribute("aria-label")];
+    };
+
+    it("says Recovering on its page, with the blue logo", async () => {
+      expect(await head(["failure-recovery-1"])).toEqual(["Recovering", "run", "Recovering"]);
+    });
+
+    it("is unchanged with recovery off", async () => {
+      expect(await head([])).toEqual(["Interrupted", "bad", "Failed"]);
+    });
+  });
+
   describe("A5.2 the single input", () => {
     it("there is no composer bound to the agent's session: one input, 'Tell Manta about #210…', and no textarea, attach or model control", async () => {
       await open();

@@ -18,6 +18,7 @@ import { useContextMenu, type MenuAction, type MenuTriggers } from "./ContextMen
 import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
+import { useRunRecoveries } from "./recoveryState";
 import { newChat } from "./sessionsActions";
 import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
@@ -33,10 +34,10 @@ export type SessionsActions = {
   back: () => void;
 };
 
-function Row({ logo, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
+function Row({ logo, logoLabel, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; logoLabel?: string; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
   const body = (
     <>
-      <StatusLogo state={logo ?? "idle"} />
+      <StatusLogo state={logo ?? "idle"} label={logoLabel} />
       <span className="wm-sr-t">
         {title}
         {sub ? <small>{sub}</small> : null}
@@ -59,6 +60,7 @@ function AgentRow({ r, onOpen }: { r: AgentSessionRow; onOpen: (key: string) => 
   return (
     <Row
       logo={r.logo}
+      logoLabel={r.logoLabel}
       name={r.title}
       title={
         <b>
@@ -100,7 +102,8 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const lastActive = (at: number | null) => (at != null ? `last active ${activeText(at, now)}` : null);
   // finished since the person's last look (the Overview's Earlier keeps it for the visit); none known: today
   const since = visitOf(slug).earlier?.since ?? null;
-  const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since);
+  const recoveries = useRunRecoveries();
+  const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since, recoveries);
 
   // a window's menu: Rename, Pin / Unpin, Close; a pinned row is first in its group and tagged
   const tmux = ws.workspace?.tmuxSession ?? null;

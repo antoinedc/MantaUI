@@ -155,6 +155,9 @@ export function answeredRow(d: Decision, shown: string): Settled {
     const option = d.options.find((o) => o.label === shown);
     const n = failure.taskCount;
     const paused = option?.value === "pause" ? `The ${n === 1 ? "routine is" : `${n} routines are`} paused. Turn ${n === 1 ? "it" : "them"} on again in Routines.` : null;
+    // a risky answer ("Send the 4", "Run it again"): its sentence warns of the risk, which is no news once chosen
+    const risky = option?.value === "send-rest" || (option?.value === "retry" && (failure.cause === "may-have-sent" || failure.cause === "check-failed"));
+    if (risky) return { lead, rest: "Manta is acting on your answer." };
     return { lead, rest: paused ?? option?.description ?? "Manta picks the next step with your answer." };
   }
   if (d.source.kind === "wait") return { lead, rest: itemWaitNext(d.source.wait).answer };

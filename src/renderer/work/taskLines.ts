@@ -3,6 +3,8 @@
 
 import { NEEDS_DECISION_LABEL } from "../backgroundRun";
 import type { LogoState } from "./StatusLogo";
+import { RUN_RECOVERY } from "./recoveryState";
+import type { RunRecovery } from "../jobProgress";
 
 export type LinePhase = "starting" | "running" | "paused" | "settling" | "uncertain" | "not-started" | "ended";
 
@@ -18,7 +20,8 @@ export type LineState = {
 
 export type LineWords = { tone: LogoState; words: string };
 
-export function lineWords(s: LineState): LineWords {
+export function lineWords(s: LineState, recovery?: RunRecovery): LineWords {
+  if (recovery) return { tone: RUN_RECOVERY[recovery].logo, words: RUN_RECOVERY[recovery].words.toLowerCase() };
   const questions = s.questions ?? 0;
   const asking = questions > 0 ? ` · ${questions} ${questions === 1 ? "question" : "questions"} waiting` : "";
   switch (s.phase) {

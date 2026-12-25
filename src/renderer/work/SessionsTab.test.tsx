@@ -122,6 +122,24 @@ describe("the Sessions tab", () => {
     });
   });
 
+  describe("a run the box is recovering", () => {
+    const rows = async (capabilities: string[]) => {
+      await open(readOf(fleet([], [endedTask({ outcome: "didnt-finish" })])));
+      // after the mock api: a fresh one forgets the box's capabilities
+      act(() => void useStore.setState({ boxCapabilities: { state: "loaded", ids: capabilities, loadedOnce: true }, jobRecovery: { job_205: "asking" } }));
+      const row = qa("details [data-testid=\"wm-session-row\"]")[0];
+      return [row.querySelector("small")!.textContent, row.querySelector(".wm-logo")!.getAttribute("data-state")];
+    };
+
+    it("says so on its row, with the needs-you logo while asking", async () => {
+      expect(await rows(["failure-recovery-1"])).toEqual([expect.stringMatching(/ · Waiting for your answer$/), "you"]);
+    });
+
+    it("is unchanged with recovery off", async () => {
+      expect(await rows([])).toEqual([expect.stringMatching(/ · didn’t finish at /), "bad"]);
+    });
+  });
+
   describe("what a row opens", () => {
     it("Main opens the project's conversation, a chat opens by its session, an agent session by its key", async () => {
       await open(readOf(fleet([runTask()], [endedTask()])));

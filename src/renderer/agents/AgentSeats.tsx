@@ -14,6 +14,8 @@ import type { AgentFleet, AgentProfile, AgentSeat } from "../../shared/types";
 import { Button } from "../Button";
 import { ConfirmInline } from "../ConfirmInline";
 import { StatusDot } from "../StatusDot";
+import { StatusLogo } from "../work/StatusLogo";
+import { useRunRecoveries } from "../work/recoveryState";
 import { BlockTitle, LinkButton, PaneTitle, QuietLink } from "./AgentsParts";
 import { Pane, PaneGroup, TwoColumn } from "./ProfileLayout";
 import { SEAT_BRIEF_MAX, cellView, errText, memoryLabel, seatNotesLabel } from "./agentsView";
@@ -63,7 +65,7 @@ function SeatRow({
 }: {
   slug: string;
   seat: AgentSeat;
-  task: { jobId: string; title: string; line: string; tone: "running" | "warn" | "ok" | "error" | "idle" } | null;
+  task: { jobId: string; title: string; line: string; tone: "running" | "warn" | "ok" | "error" | "idle"; logo?: Parameters<typeof StatusLogo>[0] } | null;
   onChanged: () => void;
 }) {
   const [mode, setMode] = useState<"view" | "edit" | "confirm">("view");
@@ -99,7 +101,7 @@ function SeatRow({
       <div className="ml-8 mt-1 flex flex-col gap-2">
         {task && (
           <div className="flex items-center gap-2 text-meta text-text-faint">
-            {task.tone !== "idle" && <StatusDot tone={task.tone} />}
+            {task.logo ? <StatusLogo {...task.logo} /> : task.tone !== "idle" && <StatusDot tone={task.tone} />}
             {task.jobId ? (
               <button
                 type="button"
@@ -269,6 +271,7 @@ export function AgentSeats({
   const { info, seats } = profile;
   const everywhere = info.role === "lead" || info.role === "architect";
   const row = fleet?.rows.find((r) => r.slug === info.slug);
+  const recoveries = useRunRecoveries();
   const whatIsASeat = (
     <PaneGroup title="What a seat is" testId="seats-about">
       <p className="m-0 text-label text-text">A seat lets the agent work in one project. Its brief is read at the start of every task there; its notes are that project's memory.</p>
@@ -288,14 +291,14 @@ export function AgentSeats({
           ) : (
             <ul className="m-0 list-none border-t border-border-subtle p-0" data-testid="seat-list">
               {seats.map((s) => {
-                const view = row ? cellView(row.cells[s.project]) : { kind: "none" as const };
                 const cell = row?.cells[s.project];
+                const view = row ? cellView(cell, cell ? recoveries[cell.jobId] : undefined) : { kind: "none" as const };
                 return (
                   <SeatRow
                     key={s.project}
                     slug={info.slug}
                     seat={s}
-                    task={view.kind === "cell" && cell ? { jobId: view.openable ? cell.jobId : "", title: view.title, line: view.line, tone: view.tone } : null}
+                    task={view.kind === "cell" && cell ? { jobId: view.openable ? cell.jobId : "", title: view.title, line: view.line, tone: view.tone, logo: view.logo } : null}
                     onChanged={onChanged}
                   />
                 );
