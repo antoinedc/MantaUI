@@ -2,10 +2,11 @@
 
 Notes for `src/server/handoff/`, moved out of the root AGENTS.md with the text unchanged. OpenCode loads this file when you read a file under `src/server/handoff/`.
 
-**A sender's message is never stored during a switch (fence + commit).** `admitPrompt` / `admitSynthetic` wait for the switch,
-or throw the retryable "try again in a moment" (`handoffSwitching`). Answering "accepted" and keeping it lost the text when the
-drain was refused. The journal (`state.held`) is only for the background-result relay (the commit itself relays, so it cannot
-wait), results held while the text is written, and entries an earlier version left (tests: `engine.switch.test.mjs`).
+**During a switch (`isSwitching`), who keeps the message decides.** A sender that still has it (`admitPrompt` / `admitSynthetic`,
+and `deliver` with `mayRefuse`) is refused before anything is posted or stored: answering "accepted" lost text. Work whose
+producer can't try again, or already accepted into the delivery queue, goes through `admitOwned*` into the journal
+(`state.held`). Known gap: a journal entry OpenCode definitely refuses is still only reported and dropped
+(tests: `engine.switch.test.mjs`).
 
 <!-- from "## OpenCode V2 cutover / upgrade (`src/server/upgradeV2*.mjs`)" -->
 
