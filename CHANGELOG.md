@@ -10,6 +10,9 @@ Desktop and Server share one version number (`package.json`); iOS has its own
 
 ## Unreleased
 
+### Server + Desktop + iOS
+- Terminals and AI CLI modes (Claude Code in a terminal, and the like) are gone from Manta. Terminals that were already running were left alone: connect to your server over SSH and run `tmux attach` to reach them. Closing a project now says when it includes such terminals.
+
 ### Server
 - With `NoNewPrivileges=yes`, the opencode service blocks direct `sudo` by agents. Agents may still gain root through other services.
 

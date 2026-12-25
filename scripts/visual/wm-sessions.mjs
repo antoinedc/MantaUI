@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/visual/wm-sessions.mjs — the work-modes decision Context panel (P4) and the Sessions tab, an agent's session view and the terminal's bar (P5) beside the round-9 mockup, light and dark
+ * scripts/visual/wm-sessions.mjs — the work-modes decision Context panel (P4) and the Sessions tab and an agent's session view (P5) beside the round-9 mockup, light and dark
  * (layer 3, judgement; not a gate), and what only a real browser can say.
  *
  *   npm run visual:wm-sessions       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
@@ -12,12 +12,11 @@
  *   sessions         Envie's Sessions tab
  *   sessions-open    the same with the finished sessions' fold open
  *   session          the agent session view of #210
- *   term             the terminal view (the demo has no terminal output: the bar, the full-height pane)
  *   sessions-narrow, session-narrow   390 px
  *
  * It also records, per scheme: Esc and a click outside close the Context panel and focus returns to the question; the fold opens with the keyboard; Stop opens the native dialog and Esc leaves the
- * task alone; the instruct box stays pinned to the bottom of the session view; the terminal fills the page under its bar; nothing overflows sideways at 390 px, and there the way back in the session
- * and terminal bars still reads "Envie · Sessions" in full.
+ * task alone; the instruct box stays pinned to the bottom of the session view; no terminal is listed (spec 2026-12-23); nothing overflows sideways at 390 px, and there the way back in the session
+ * bar still reads "Envie · Sessions" in full.
  */
 
 import { MOCKUP_R9, NARROW, checksPage, main, narrowChecks, reporter, runSpecPairs } from "./wmPairs.mjs";
@@ -43,13 +42,6 @@ const openAgent = async (page) => {
   await openSessions(page);
   await row(page, "Send duplicate-merge numbers").click();
   await page.waitForSelector('[data-screen="wm-agent-session"] .wm-bub', { state: "visible" });
-  await page.mouse.move(0, 0);
-};
-const openTerm = async (page) => {
-  await openSessions(page);
-  await row(page, "zsh").click();
-  await page.waitForSelector('[data-testid="wm-session-bar"]', { state: "visible" });
-  await page.waitForSelector(".xterm", { state: "attached" });
   await page.mouse.move(0, 0);
 };
 const openContext = async (page) => {
@@ -78,7 +70,6 @@ const SPECS = [
     mock: mockSessions({ actions: (p) => p.click("#sessions details > summary") }),
   },
   { id: "session", viewport: SHORT, app: { actions: openAgent, region: '[data-screen="wm-agent-session"]' }, mock: { hash: "#session", ready: "main#session:not([hidden]) .sesshead", region: "#session" } },
-  { id: "term", viewport: SHORT, app: { actions: openTerm, region: { union: ['[data-testid="wm-session-bar"]', ".xterm"] } }, mock: { hash: "#term", ready: "main#term:not([hidden]) .termpane", region: "#term" } },
   { id: "sessions-narrow", viewport: NARROW, app: { actions: openSessions, region: "body" }, mock: mockSessions({ region: "body" }) },
   { id: "session-narrow", viewport: NARROW, app: { actions: openAgent, region: "body" }, mock: { hash: "#session", ready: "main#session:not([hidden]) .sesshead", region: "body" } },
 ].map((spec) => ({ ...spec, extra: DEMO }));
@@ -114,7 +105,8 @@ async function browserChecks(browser, baseURL, scheme) {
   check("the fold opens with the keyboard", await fold.evaluate((d) => d.open));
   await sp.keyboard.press("Enter");
   check("…and closes again", (await fold.evaluate((d) => d.open)) === false);
-  const states = await sp.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-row"]')].map((r) => [r.closest("details") ? "finished" : "live", r.querySelector(".wm-logo")?.getAttribute("data-state") ?? "term"]));
+  check("no terminal is listed, although the demo workspace has one", (await sp.locator('[data-testid="wm-session-row"]', { hasText: "zsh" }).count()) === 0);
+  const states = await sp.evaluate(() => [...document.querySelectorAll('[data-testid="wm-session-row"]')].map((r) => [r.closest("details") ? "finished" : "live", r.querySelector(".wm-logo")?.getAttribute("data-state") ?? ""]));
   check("running sessions come first in the list, before the fold", states.findIndex((s) => s[1] === "run") < states.findIndex((s) => s[0] === "finished" || s[1] === "ok"), JSON.stringify(states.slice(0, 5)));
 
   // the row's context menu is a native popover: right-click and the menu key open it in the top layer, Esc closes it and focus returns to the row
@@ -155,17 +147,7 @@ async function browserChecks(browser, baseURL, scheme) {
   check("no page errors (Sessions)", serrors.length === 0, serrors.join(" | "));
   await sctx.close();
 
-  // the terminal fills the page under its bar
-  const { ctx: tctx, page: tp } = await checksPage(browser, baseURL, { viewport: SHORT, scheme, extra: DEMO, open: openTerm });
-  const fit = await tp.evaluate(() => {
-    const bar = document.querySelector('[data-testid="wm-session-bar"]').getBoundingClientRect();
-    const term = document.querySelector(".xterm").getBoundingClientRect();
-    return { gap: Math.round(term.top - bar.bottom), bottom: Math.round(innerHeight - term.bottom) };
-  });
-  check("the terminal starts under its bar and runs to the bottom of the window", Math.abs(fit.gap) <= 12 && fit.bottom <= 12, JSON.stringify(fit));
-  await tctx.close();
-
-  await narrowChecks(browser, baseURL, scheme, check, [["sessions", openSessions], ["session", openAgent], ["term", openTerm]], async (np, name) => {
+  await narrowChecks(browser, baseURL, scheme, check, [["sessions", openSessions], ["session", openAgent]], async (np, name) => {
     if (name === "sessions") return;
     // the way back keeps its whole name: not shrunk to a letter, not cut
     const back = await np.locator(".wm-crumb-btn").evaluate((b) => ({ text: b.textContent, w: Math.round(b.getBoundingClientRect().width), cut: b.scrollWidth > b.clientWidth }));

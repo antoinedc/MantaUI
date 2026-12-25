@@ -188,7 +188,6 @@ test("a Stop that failed in an earlier round doesn't keep a later round from bei
 
 for (const [name, over] of [
   ["a tracker task", { tracker: { itemId: "itm_1", labelId: "l", label: "needs build", round: 1, dispatchId: "d", project: "p" } }],
-  ["a routine run", { routine: { routineId: "r1", runId: "run1" } }],
   ["a scheduled refresh", { deliverResult: false }],
   ["the Architect", { architect: { rootJobId: "fail0001", attempt: 1, mode: "unknown" } }],
   ["a background command", { origin: "command" }],
@@ -360,4 +359,33 @@ test("when the gate says ask, nothing is resumed and the chat is told as for any
   assert.equal(w.rounds().length, 0);
   assert.equal(w.calls.send.length, 0);
   assert.equal(w.posted.length, 1);
+});
+
+const ROUTINE = { routineId: "r1", runId: "run1" };
+
+test("a cut-off routine run's task is resumed once: the round is still the run's, with a new 30 minutes", async () => {
+  const w = cutWorld({ routine: ROUTINE, baseCeilingMs: 30 * 60_000, ceilingMs: 30 * 60_000 });
+  w.deps.routineResumes = async () => true;
+  await cutOff(w);
+  const [round] = w.rounds();
+  assert.deepEqual([round.routine, round.childSessionID, round.ceilingMs, round.startedAt], [ROUTINE, CHILD, 30 * 60_000, w.clock]);
+  assert.equal(w.posted.length, 0);
+  await cutOff(w, round.id);
+  assert.equal(w.rounds().length, 1, "a second cut is not resumed");
+});
+
+test("a routine run another run stands for is not resumed", async () => {
+  const w = cutWorld({ routine: ROUTINE });
+  w.deps.routineResumes = async () => false;
+  await cutOff(w);
+  assert.equal(w.rounds().length, 0);
+  assert.equal(w.calls.send.length, 0);
+  assert.notEqual(w.job("fail0001").completionDelivery, "deferred");
+});
+
+test("a process the task started may still be sending: the resume says to read its log first", async () => {
+  const w = cutWorld();
+  w.history = [step(1, [shell("t1", { command: "nohup python3 campaign.py run > send.log 2>&1 &" }, DONE)])];
+  await cutOff(w);
+  assert.match(w.calls.send[0].text, /process you started may still be running: read its log before you send, publish or deploy/);
 });
