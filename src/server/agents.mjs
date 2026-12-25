@@ -10269,6 +10269,37 @@ export function createAgentsEngine({
       const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
+    // A launch that follows a failed run of the same step goes on where it stopped: same session, folder (uncommitted files too) and branch.
+    const records = spec.resume ? ((await delegate.loadRecordsStrict()) ?? []) : [];
+    const cut = records.find((j) => j.id === spec.resume) ?? null;
+    const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
+    // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
+    const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") });
+    // asked before the task is admitted: a drop or a closed label meanwhile ends this launch
+    const admit = async () => (typeof trackerStillWanted === "function" && !(await trackerStillWanted(spec)) ? TRACKER_NOT_WANTED : null);
+    if (cut) {
+      if (records.some((j) => j.id === spec.ids.jobId)) return { ok: false, code: "ALREADY_STARTED", error: "a task with these ids already exists" };
+      if (await canGoOn(cut, spec, writer)) {
+        const res = await delegate.continueJob(cut.id, {
+          prompt: `${spec.prompt}\n\nThe last run of this task was cut off before it finished. You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          sessionID: spec.trackerSessionId,
+          premint: spec.ids,
+          messageID: spec.ids.launchMessageId,
+          tracker: spec.tracker,
+          title,
+          name: requestTitle(title, spec.handler),
+          request: title,
+          allowPr: false,
+          admit,
+        });
+        if (!res?.ok && res?.error === TRACKER_NOT_WANTED) return { ok: false, code: "NOT_WANTED", error: TRACKER_NOT_WANTED };
+        if (!res?.ok) return notStarted(res);
+        await countLaunchForProject(spec.handler, project.id);
+        return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+      }
+    }
+    // a new task for a run that left commits still starts from them
+    const base = writer && cut?.branch && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : null;
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
     let targetProject;
     if (!resolveDirectoryOwner((await tmux.listProjects()) ?? [], project.folder)) {
@@ -10285,11 +10316,11 @@ export function createAgentsEngine({
         if (!approvalSessionID) return { ok: false, code: "DECLINED", error: `"${spec.label.name}" on #${spec.number} needs your OK to start, and no chat of this project is open to ask in. Open one` };
       }
     }
-    const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
     const seat = await seatForProject(agent, project.id);
     const learned = await learnedBlockForProject(spec.handler, project.id);
     const job = {
-      prompt: buildDispatchPrompt({ text: spec.prompt, seat, learned }),
+      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\nAn earlier run of this task was cut off. Your branch starts from its commits (branch ${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
+      ...(base ? { base } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: spec.trackerSessionId,
       parentDirectory: project.folder,
@@ -10310,8 +10341,8 @@ export function createAgentsEngine({
       tracker: spec.tracker,
       ...(targetProject ? { targetProject } : {}),
       ...(approvalSessionID ? { approvalSessionID } : {}),
-      // asked after the approval, before the task is admitted: a drop or a closed label during the wait ends this launch
-      admit: async () => (typeof trackerStillWanted === "function" && !(await trackerStillWanted(spec)) ? TRACKER_NOT_WANTED : null),
+      // (asked after the approval)
+      admit,
       ...specialistAutonomy({ writer, handoff: true }),
     };
     const res = await startSpecialistTask(job, writer);
@@ -10319,10 +10350,22 @@ export function createAgentsEngine({
     if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
       return { ok: false, code: "DECLINED", error: `The user declined the task for "${spec.label.name}" on #${spec.number}` };
     }
-    // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
-    if (!res?.ok) return { ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") };
+    if (!res?.ok) return notStarted(res);
     await countLaunchForProject(spec.handler, project.id);
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
+  }
+
+  /**
+   * Can a failed run be continued as it is? It edited its own branch from this tracker conversation, its session is still there (a session
+   * that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started under.
+   */
+  async function canGoOn(cut, spec, writer) {
+    if (!writer || cut.status !== "failed" || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
+    if (cut.parentSessionID !== spec.trackerSessionId || cut.autonomyKey !== autonomy.policyKey(await autonomyPolicy())) return false;
+    if (cut.place?.on === "machine") return true; // its session isn't in this box's OpenCode
+    let rs;
+    try { rs = await oc.readSession(cut.childSessionID); } catch { return true; }
+    return rs?.state !== "missing";
   }
 
   /** The notes waiting for a led chat, for the plugin's per-request ask: `{ text }` (empty when not led, or nothing waits). Never throws into a model request. */

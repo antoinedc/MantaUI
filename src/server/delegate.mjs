@@ -5764,6 +5764,8 @@ async function descendantEvidence(job, active, deps) {
 export const LOST_RUN_GRACE_MS = 90_000;
 export const LOST_RUN_MESSAGE = "the run was cut off — opencode stopped before it finished";
 const LOST_RUN_MAX_RECORDS = 500;
+/** Did the box cut this run off (opencode stopped before it finished, or its turn was interrupted by something that wasn't a stop or a pause)? A stop that opencode answered late (`stopTried`) is still the user's stop. */
+export const cutOffEnd = (job) => job?.status === "failed" && !job.stopTried && (job.error === LOST_RUN_MESSAGE || job.error === "interrupted");
 const LOST_RUN_RECORD_TTL_MS = 60 * 60_000;
 const lostRuns = new Map(); // job id -> { firstSeenAt, checks, sessionUpdatedAt, updatedAt }
 
@@ -7143,7 +7145,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const recheck = stub ? queuedRoundRefusal(jobs, stub) : continueRefusal(jobs, id, args, deps);
       if (!recheck.ok) return recheck;
       // a chat's round that finds the box full (or older queued work waiting) is kept as a queued round, like a new launch
-      const full = !offBox(recheck.job) && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
+      const full = !offBox(recheck.job) && (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS || (!!trackerRefOf(input) && trackerLaneFull(jobs, now())));
       if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
       const queueIt = !stub && input?.queueIfFull === true && !offBox(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
       if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };
@@ -7173,7 +7175,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
-        id: jobId ?? genId(),
+        id: jobId ?? premintOf(input)?.jobId ?? genId(),
         attempt: nextAttempt(old),
         continues: old.id,
         rootJobId: rootJobOf(old),
@@ -7188,6 +7190,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...topicStampOf(input),
         // the item this round names, when it names one (else the box takes the item of the run it continues)
         ...itemRefOf(input),
+        // the tracker's relaunch of its own task: the ref of this launch, not the earlier one's
+        ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
         ...(offBox(old) ? { place: roundPlace(old) } : {}),
         status: "running",
         createdAt: t,

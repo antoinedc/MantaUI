@@ -12,6 +12,7 @@ import { createAgentsEngine, defaultBranchTips, checkDraft, parseAgentMd, parseT
 import { CAP_ERROR } from "./delegate.mjs";
 import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { policyKey } from "./autonomy.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createSqliteStore } from "../coordinator/store/sqliteStore.mjs";
@@ -334,6 +335,49 @@ test("the tracker launch starts the handler under the project's tracker conversa
   assert.equal(started.knowledgeProject, RONDA);
   assert.equal(started.isolation, "worktree");
   assert.match(started.prompt, /You are handling L1 on #7/);
+}));
+
+const CUT_SPEC = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "t", prompt: "You are handling L1 on #7", ids: PREMINT, resume: "job_cut", trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
+/** The record of a run of the same step that was cut off half way, its session still there. */
+function cutRun(f, patch = {}) {
+  const job = { id: "job_cut", status: "failed", childSessionID: "ses_cut", parentSessionID: "ses_tracker", submittedAt: 1, worktree: "/wt/cut", branch: "agent/dev/cut", baseSha: "a".repeat(40), endHead: "b".repeat(40), autonomyKey: policyKey(f.world.policy), ...patch };
+  f.world.records.push(job);
+  f.world.sessions.ses_cut = { id: "ses_cut", directory: "/wt/cut" };
+  f.world.continued = [];
+  return job;
+}
+
+test("a launch that follows a cut-off run goes on in that run's session and branch, under the new ids", () => run(async (f) => {
+  cutRun(f);
+  const out = await f.host.launch(CUT_SPEC);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(f.world.started.length, 0, "no second branch");
+  const [c] = f.world.continued;
+  assert.equal(c.id, "job_cut");
+  assert.equal(c.sessionID, "ses_tracker");
+  assert.deepEqual(c.premint, PREMINT);
+  assert.equal(c.messageID, PREMINT.launchMessageId);
+  assert.deepEqual(c.tracker, CUT_SPEC.tracker);
+  assert.match(c.prompt, /You are handling L1 on #7/);
+  assert.match(c.prompt, /cut off/);
+}));
+
+test("when the cut-off run's session can't be used again, the new task starts from its branch; a run that left no commit starts afresh", () => run(async (f) => {
+  cutRun(f, { autonomyKey: "older settings" });
+  assert.equal((await f.host.launch(CUT_SPEC)).ok, true);
+  assert.equal(f.world.continued.length, 0);
+  assert.equal(f.world.started[0].base, "agent/dev/cut");
+  assert.match(f.world.started[0].prompt, /agent\/dev\/cut|earlier run/);
+  Object.assign(f.world.records.at(-1), { endHead: "a".repeat(40) });
+  assert.equal((await f.host.launch({ ...CUT_SPEC, ids: { ...PREMINT, jobId: "job_55555555-eeee" } })).ok, true);
+  assert.equal(f.world.started[1].base, undefined);
+}));
+
+test("a launch that follows a cut-off run and was already made is not made twice", () => run(async (f) => {
+  cutRun(f);
+  f.world.records.push({ id: PREMINT.jobId, status: "running" });
+  assert.equal((await f.host.launch(CUT_SPEC)).code, "ALREADY_STARTED");
+  assert.equal(f.world.continued.length + f.world.started.length, 0);
 }));
 
 test("a launch the user declined says so; a launch that names an existing task keeps its code; a handler that isn't an agent is refused", () => run(async (f) => {

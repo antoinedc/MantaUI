@@ -1426,16 +1426,45 @@ test("a code version from a handler's task closes the label the rule names and a
 });
 
 for (const status of ["stopped", "failed"]) {
-  test(`a ${status} task that left a commit ${status === "stopped" ? "leaves no code version: its label stays and nothing launches" : "leaves its code version, as a finished one does"}`, async (t) => {
+  test(`a ${status} task that left a commit hasn't finished its step: its label stays and no rule moves the item on${status === "failed" ? "; the commit is still a fact of the item" : ""}`, async (t) => {
     const { w, id } = await itemBuilding(t);
     await w.engine.jobEnded(endJob(w, w.launches[0], { status, worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
     await w.engine.dispatchDue();
-    const stopped = status === "stopped";
-    assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), [stopped ? "L3" : "L4"]);
-    assert.equal(events(w, id, "code-version").length, stopped ? 0 : 1);
-    assert.equal(w.launches.length, stopped ? 1 : 2);
+    assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+    assert.equal(events(w, id, "code-version").length, status === "stopped" ? 0 : 1);
+    assert.equal(w.launches.length, 1);
   });
 }
+
+test("a failed task whose label the handler had already closed still gets the code version's next step", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.label(you, { item: id, remove: ["L3"], note: "done" });
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L4"]);
+});
+
+test("a build cut off with a commit stays in its step and is launched again to go on from the run that was cut off", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  w.launchResult = () => ({ ok: true, sessionId: "ses_first" });
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "failed", endReason: "stalled", worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+  assert.equal(w.launches[0].resume, null, "a first launch goes on from nothing");
+  w.now += HOUR;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+  assert.equal(w.launches[1].resume, w.launches[0].ids.jobId);
+  assert.equal(w.engine.roundOfSession("ses_first").jobId, w.launches[1].ids.jobId, "the row follows the session the launch really runs in");
+});
+
+test("after a restart, a launch found running keeps the session its task really runs in", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+  w.launchResult = (spec) => { w.jobs.set(spec.ids.jobId, { id: spec.ids.jobId, status: "running", tracker: spec.tracker, childSessionID: "ses_continued" }); throw new Error("cut"); };
+  await w.engine.dispatchDue();
+  await w.engine.recover();
+  assert.equal(w.engine.roundOfSession("ses_continued").jobId, w.launches[0].ids.jobId);
+});
 
 test("a stopped task whose label was closed just before the stop adds and launches nothing", async (t) => {
   const { w, id } = await itemBuilding(t);
