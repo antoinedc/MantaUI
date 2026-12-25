@@ -135,20 +135,28 @@ describe("ChatPanel — a recording transcribed late", () => {
     expect(prompts()).toEqual([]);
   });
 
-  it("Retry of a failed transcription doesn't send or clear what is typed while it runs", async () => {
-    let retried!: () => void;
-    await open({
-      voiceUploadNote: () => Promise.resolve({ ok: false, status: 409, id: "vn1", error: "no transcript" }),
-      voiceRetryNote: () => new Promise((resolve) => (retried = () => resolve({ ok: true, transcript: "Recorded words" }))),
-    });
-    await record();
-    await sendTake();
-    const retry = [...h!.container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry");
-    await act(async () => retry!.click());
-    await type("typed while transcribing");
-    await act(async () => retried());
-    await settle();
-    expect(prompts()).toEqual([["ses_a", "Recorded words"]]);
-    expect(textarea().value).toBe("typed while transcribing");
+  it.each([
+    ["typed before pressing it, after a handoff", true, false],
+    ["typed before pressing it, in the same session", false, false],
+    ["typed before and after pressing it", true, true],
+  ])("Retry of a failed transcription sends only the recorded words and leaves the composer alone: %s", async (_, handoff, typesAfter) => {
+      let retried!: () => void;
+      await open({
+        voiceUploadNote: () => Promise.resolve({ ok: false, status: 409, id: "vn1", error: "no transcript" }),
+        voiceRetryNote: () => new Promise((resolve) => (retried = () => resolve({ ok: true, transcript: "Recorded words" }))),
+      });
+      await record();
+      await sendTake();
+      if (handoff) await switchToB();
+      await type("typed before retry");
+      const retry = [...h!.container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry");
+      await act(async () => retry!.click());
+      const draft = typesAfter ? "typed before retry, and after" : "typed before retry";
+      await type(draft);
+      await act(async () => retried());
+      await settle();
+      expect(prompts()).toEqual([[handoff ? "ses_b" : "ses_a", "Recorded words"]]);
+      expect(textarea().value).toBe(draft);
   });
+
 });

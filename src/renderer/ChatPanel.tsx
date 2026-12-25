@@ -1665,6 +1665,7 @@ export function ChatPanel({
     resetCatchUp,
     sendRef: catchUpSendRef,
     hasDraftRef: catchUpHasDraftRef,
+    setInput,
     setSendError,
   });
   voiceSubmitRef.current = catchUpCtl.submit;
@@ -3119,7 +3120,6 @@ export function ChatPanel({
   const retryVoiceNote = useCallback(
     async (noteId: string) => {
       if (!pendingVoiceNote) return;
-      const draftAtPress = inputRef.current?.value ?? "";
       const prev = pendingVoiceNote;
       setPendingVoiceNote({ ...prev, error: undefined });
       try {
@@ -3146,12 +3146,8 @@ export function ChatPanel({
           setPendingVoiceNote(null);
           const text = res.transcript.trim();
           if (!text) return;
-          if ((inputRef.current?.value ?? "") !== draftAtPress) {
-            voiceSendAloneRef.current(text);
-            return;
-          }
-          setInput((prev) => (prev ? `${prev}\n${text}` : text));
-          setTimeout(() => voiceSubmitRef.current?.(), 0);
+          // A retried take is its own message: the composer is not its business.
+          voiceSendAloneRef.current(text);
           return;
         }
         setPendingVoiceNote({ ...prev, noteId, error: res.ok ? "Transcription failed" : res.error });
