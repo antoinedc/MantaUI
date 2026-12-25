@@ -13,7 +13,7 @@ export const cases = [
     title: "the sidebar's reads: project list, sync snapshot, window status, config",
     surfaces: [
       "rpc:tmux:list", "rpc:sync:snapshot", "rpc:sessions:window-status", "rpc:config:get", "rpc:sessions:propose-name", "rpc:sessions:close-preview", "rpc:tmux:restore-preview",
-      "rpc:tmux:config-status", "event:status",
+      "rpc:tmux:config-status", "rpc:projects:start-target", "event:status",
     ],
     async run(ctx) {
       await fixture(ctx);
@@ -29,6 +29,7 @@ export const cases = [
       await ctx.rpc("config:get", [], { name: "the box config", mode: "schema" });
       await ctx.rpc("sessions:propose-name", [{ kind: "project", hint: "gamma" }], { name: "propose a project name" });
       await ctx.rpc("sessions:propose-name", [{ kind: "project", hint: "alpha" }], { name: "propose a name that is taken" });
+      await ctx.rpc("projects:start-target", [{ directory: ctx.fixture.projects.beta }], { name: "which project a folder is, and its workspace", mode: "schema" });
       await ctx.rpc("sessions:close-preview", [{ project: "alpha", windowIndex: 0 }], { name: "preview closing a chat", mode: "schema" });
       await ctx.rpc("tmux:restore-preview", [], { name: "preview restoring the topology", mode: "schema" });
       await ctx.rpc("tmux:config-status", [], { name: "tmux config status", mode: "schema" });

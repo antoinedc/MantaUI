@@ -1,6 +1,8 @@
 // What a failure asks the person (failed-tasks design "Exact texts", spec §7 and §17). Pure: facts in, a question out.
 // An option has a stable `key` (what is stored as tried, and what an answer sends back), the words on the button and what choosing it does.
 
+import { failureKey } from "../contextKeys.mjs";
+
 const PROVIDER_NAMES = Object.freeze({ anthropic: "Claude", openai: "OpenAI", google: "Google", "opencode-go": "OpenCode Go", kimi: "Kimi" });
 export const providerName = (id) => PROVIDER_NAMES[id] ?? id ?? "The provider";
 
@@ -15,7 +17,7 @@ const CAUSE_WORDS = Object.freeze({
 });
 
 const WENT = Object.freeze({ send: "sending", deploy: "deploying", publish: "publishing", delete: "deleting", spend: "spending" });
-const DONE_WORD = Object.freeze({ send: ["went out", "Send", "send"], deploy: ["were deployed", "Deploy", "deploy"], publish: ["were published", "Publish", "publish"], delete: ["were deleted", "Delete", "delete"], spend: ["were paid", "Pay", "pay"] });
+export const DONE_WORD = Object.freeze({ send: ["went out", "Send", "send"], deploy: ["were deployed", "Deploy", "deploy"], publish: ["were published", "Publish", "publish"], delete: ["were deleted", "Delete", "delete"], spend: ["were paid", "Pay", "pay"] });
 
 const retryOption = { key: "retry", label: "Try again", effect: "It starts again now." };
 const dropOption = (tasks) => ({ key: "drop", label: tasks.length > 1 ? "Drop them" : "Drop it", effect: tasks.length === 1 && tasks[0].number != null ? `#${tasks[0].number} closes without a result.` : "They close without a result." });
@@ -90,6 +92,7 @@ export function wireOf(question, members, since) {
     text: "",
     since,
     waitId: question.id,
+    contextKey: failureKey(question.id),
     holdSeq: question.seq,
     question: question.text,
     options: question.options.map((o) => o.label),

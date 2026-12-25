@@ -22,7 +22,7 @@ import { refreshModelCatalog } from "./modelCatalog";
 import { singleFlight } from "./singleFlight";
 import { canOpenWindow, defaultWindowIndex, windowsInRailOrder } from "./sessionTree";
 import type { ToastItem } from "./Toast";
-import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews } from "./jobProgress";
+import { mergeJobList, patchJobFromEvent, type DelegateUpdatedPayload, type JobSkews, runRecoveries, type RunRecoveries } from "./jobProgress";
 import {
   type Attachment,
   type ModelSelection,
@@ -280,6 +280,9 @@ export type NewSessionDraft = {
   // Held in-memory (File refs) and uploaded lazily when the draft commits —
   // same lifetime as the draft (lost on reload like everything else here).
   attachments: DraftAttachment[];
+  // The "+" screen: which of your projects the composer's folder belongs to, as the box said it; null or absent: a new project.
+  // `picked`: the folder was picked (browsed, or a repository), not taken from the project itself.
+  startProject?: { slug: string; name: string; picked?: boolean } | null;
 };
 
 // A file staged in a new-session draft before the session exists. `file` holds
@@ -501,6 +504,8 @@ type State = {
   // Per job id: `view.asOf - localNow`, taken when that job's progress `view`
   // was accepted (spec 2026-11-14 §5.3 client clock). Client-only.
   jobSkew: JobSkews;
+  // What the box says of each failed run it recovers, by job id, from the same job list (work/recoveryState.ts).
+  jobRecovery: RunRecoveries;
   // Every opencode session currently running a turn, keyed by session id —
   // INCLUDING sessions with no sidebar window of their own (an inline or
   // backgrounded `task` subagent). `status[...]` can only hold sessions that
@@ -919,6 +924,7 @@ export const useStore = create<State>((set, get) => ({
   status: {},
   jobs: {},
   jobSkew: {},
+  jobRecovery: {},
   liveRunning: {},
   windowStatusBySession: {},
   usage: [],
@@ -1347,7 +1353,7 @@ export const useStore = create<State>((set, get) => ({
   setJobs: (jobs) =>
     set((prev) => {
       const merged = mergeJobList({ jobs: prev.jobs, skews: prev.jobSkew }, jobs, prev.videoRenderNow ?? Date.now());
-      return { jobs: merged.jobs, jobSkew: merged.skews };
+      return { jobs: merged.jobs, jobSkew: merged.skews, jobRecovery: runRecoveries(jobs, prev.jobRecovery) };
     }),
 
   applyJobUpdate: (payload) => {

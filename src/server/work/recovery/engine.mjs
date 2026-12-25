@@ -17,6 +17,7 @@ import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS, SQL as LEDGER } from "./ledger.mjs
 import { sentNote } from "./repeatGate.mjs";
 import { CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 import { buildQuestion, wireOf } from "./questions.mjs";
+import { contextOf } from "./context.mjs";
 
 export const LEAD_MS = 60 * 60_000; // how long the project's lead has before the person is asked
 export const PLUGIN_CACHE_MS = 30_000; // the account plugin keeps an answer this long: a same-session run waits it out
@@ -61,6 +62,8 @@ export const SQL = Object.freeze({
   questionById: "SELECT * FROM recovery_question WHERE id=?",
   openQuestion: "SELECT * FROM recovery_question WHERE group_key=? AND state='open'",
   openQuestions: "SELECT * FROM recovery_question WHERE state='open' ORDER BY rowid",
+  // the failed runs of a task since its failure began, and earlier ones are found by what the check saved of them
+  runsOfItem: "SELECT * FROM item_run WHERE item_id=? ORDER BY created_at, rowid",
   addQuestion: "INSERT INTO recovery_question(id,group_key,seq,options,tried_options,state) VALUES (?,?,1,?,?,'open')",
   editQuestion: "UPDATE recovery_question SET seq=?, options=?, tried_options=? WHERE id=?",
   closeQuestion: "UPDATE recovery_question SET state=?, answer=? WHERE id=? AND state='open'",
@@ -369,6 +372,36 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       const stored = storedOptions(q);
       return [wireOf({ id: q.id, seq: q.seq, ...stored }, members.map((r) => memberOf(r, jobs)), stored.since)];
     });
+  }
+
+  /** The runs that led to a question about `row`: the failed ones since its failure began, and any earlier one found to have sent something. */
+  function historyOf(row, jobs) {
+    const saved = (row.item_id ? all(SQL.rowsOfItem, row.item_id) : [row]).map((r) => parse(r.outside_effect, {}).runs ?? {});
+    let runs;
+    if (row.item_id) runs = all(SQL.runsOfItem, row.item_id);
+    else {
+      const ids = new Set([row.root_job_id, row.latest_job_id, ...jobs.filter((j) => rootJobOf(j) === row.root_job_id).map((j) => j.id)]);
+      for (const id of ids) { const before = get(SQL.ofRun, id)?.continues; if (before) ids.add(before); } // (a Set visits what is added to it)
+      runs = [...ids].map((id) => get(SQL.ofRun, id)).filter(Boolean).sort((a, b) => a.created_at - b.created_at);
+    }
+    return runs.filter((r) => ["failed", "stopped", "lost"].includes(r.status)).flatMap((r) => {
+      const findings = saved.flatMap((s) => s[r.job_id] ?? []);
+      const since = (r.ended_at ?? r.created_at) >= row.first_failed_at;
+      return since || findings.some((f) => f.effect !== "none") ? [{ run: r, since, job: jobs.find((j) => j.id === r.job_id) ?? null, findings }] : [];
+    });
+  }
+
+  /** Why an open question is asked, as `needs:context` answers it; null once it is settled, or when there is no such question. A read. */
+  async function context(waitId) {
+    const jobs = await loadJobs();
+    const q = get(SQL.questionById, waitId);
+    const rows = q?.state === "open" ? all(SQL.members, q.id) : [];
+    if (!rows.length) return null;
+    const members = [];
+    for (const row of rows) {
+      members.push({ ...memberOf(row, jobs), row, history: historyOf(row, jobs), schedule: row.routine_id ? await facts.routineSchedule(row.routine_id) : null });
+    }
+    return contextOf(storedOptions(q), members, now());
   }
 
   const refusal = (code, error) => ({ ok: false, code, error });
@@ -808,6 +841,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     mayStart,
     mayRepeat,
     waits,
+    context,
     answer: (input) => answer(input),
     dismiss: (input) => answer(input, { dismiss: true }),
   };

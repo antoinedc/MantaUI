@@ -6,17 +6,19 @@
 // Reads: the workspace (`sessionsWorkspace.ts`), the windows (the store), the box's `agents:tasks` (App's one read, fresh by the box's hints). No polling: "running for 28 min" moves on the
 // clock tick, which is a render and never a read.
 
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { FleetTasks } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { errText } from "../agents/agentsView";
 import { Button } from "../Button";
 import { windowPinId } from "../chatUtils";
+import { useBoxCapability } from "../hooks/useBoxCapabilities";
 import { useStore } from "../store";
 import { useContextMenu, type MenuAction, type MenuTriggers } from "./ContextMenu";
 import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
+import { useRunRecoveries } from "./recoveryState";
 import { newChat } from "./sessionsActions";
 import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
@@ -32,10 +34,10 @@ export type SessionsActions = {
   back: () => void;
 };
 
-function Row({ logo, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
+function Row({ logo, logoLabel, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; logoLabel?: string; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
   const body = (
     <>
-      <StatusLogo state={logo ?? "idle"} />
+      <StatusLogo state={logo ?? "idle"} label={logoLabel} />
       <span className="wm-sr-t">
         {title}
         {sub ? <small>{sub}</small> : null}
@@ -58,6 +60,7 @@ function AgentRow({ r, onOpen }: { r: AgentSessionRow; onOpen: (key: string) => 
   return (
     <Row
       logo={r.logo}
+      logoLabel={r.logoLabel}
       name={r.title}
       title={
         <b>
@@ -80,13 +83,27 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const pinned = useStore((s) => s.pinnedWindows);
   const togglePin = useStore((s) => s.togglePin);
   const pushAppToast = useStore((s) => s.pushAppToast);
+  // New chat starts in the project's own folder, which only the box knows (a box without `project-start-1` can't say: as before)
+  const asksFolder = useBoxCapability("project-start-1") === true;
+  const [starting, setStarting] = useState(false);
+  const startChat = async (tmuxSession: string) => {
+    setStarting(true);
+    try {
+      await newChat(tmuxSession, asksFolder ? slug : null);
+    } catch (e) {
+      pushAppToast({ tone: "error", message: `Couldn’t start a chat in ${name}: ${errText(e)}` });
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const statuses = useStore((s) => (ws.workspace ? s.status[ws.workspace.tmuxSession] : undefined));
   const wins = useMemo(() => windowRows(project, ws.workspace?.mainIndex ?? null, statuses), [project, ws.workspace?.mainIndex, statuses]);
   const lastActive = (at: number | null) => (at != null ? `last active ${activeText(at, now)}` : null);
   // finished since the person's last look (the Overview's Earlier keeps it for the visit); none known: today
   const since = visitOf(slug).earlier?.since ?? null;
-  const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since);
+  const recoveries = useRunRecoveries();
+  const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since, recoveries);
 
   // a window's menu: Rename, Pin / Unpin, Close; a pinned row is first in its group and tagged
   const tmux = ws.workspace?.tmuxSession ?? null;
@@ -115,7 +132,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
             <h1>Sessions</h1>
             <span className="wm-sp" />
             {ws.workspace && (
-              <Button tone="default" onClick={() => newChat(ws.workspace!.tmuxSession)}>
+              <Button tone="default" disabled={starting} onClick={() => void startChat(ws.workspace!.tmuxSession)}>
                 New chat
               </Button>
             )}

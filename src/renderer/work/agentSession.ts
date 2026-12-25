@@ -8,6 +8,8 @@ import { layoutTranscript } from "../toolActivity";
 import { computeSteps, type StepRow } from "./stepSummary";
 import { elapsedText, modelText, timeText } from "./projectView";
 import type { LogoState } from "./StatusLogo";
+import { beingRecovered } from "./recoveryState";
+import type { RunRecovery } from "../jobProgress";
 
 export type Brief = { text: string; at: number | null };
 
@@ -23,6 +25,8 @@ export function briefAndSteps(messages: readonly OpencodeMessage[]): { brief: Br
 
 export type SessionHead = {
   logo: LogoState;
+  /** The logo's name, where its state's own would be wrong ("Recovering"). */
+  logoLabel?: string;
   /** "Running", "Done", … */
   state: string;
   /** "dev with Sonnet 5.5 · 28 min · branch build-duplicate-merge" */
@@ -49,7 +53,7 @@ const ENDED: Record<FleetEnded["outcome"], { logo: LogoState; state: string }> =
 };
 
 /** The header of the session view from the box's row for it (a running one or one that ended today). */
-export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: "ended"; task: FleetEnded }, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string): SessionHead {
+export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: "ended"; task: FleetEnded }, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string, recovery?: RunRecovery): SessionHead {
   const t = row.task;
   const agent = agentName(t.agentSlug);
   // Auto is a way of choosing, not a model: with no model known the "with …" part is left out
@@ -57,7 +61,8 @@ export function sessionHead(row: { kind: "running"; task: FleetTask } | { kind: 
   const by = model ? `${agent} with ${model}` : agent;
   const base = { agent, number: t.item?.number ?? null, title: t.item?.title ?? t.title, jobId: t.jobId, isTask: t.kind !== "chat" && !!t.jobId };
   if (row.kind === "ended") {
-    const end = ENDED[row.task.outcome];
+    const recovering = beingRecovered(recovery);
+    const end = recovering ? { logo: recovering.logo, logoLabel: recovering.label, state: recovering.words } : ENDED[row.task.outcome];
     return { ...base, ...end, line: [by, `ended at ${timeText(row.task.endedAt, now)}`, row.task.branch ? `branch ${row.task.branch}` : null].filter(Boolean).join(" · "), now: null, running: false, paused: false };
   }
   const paused = row.task.status === "paused-by-you";

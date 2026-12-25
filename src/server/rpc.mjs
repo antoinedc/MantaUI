@@ -589,6 +589,7 @@ const RETIRED_CONFIG_KEYS = [
 const isRetiredConfigKey = (k) => RETIRED_CONFIG_KEYS.includes(k) || k.startsWith("cto.");
 
 export function buildHandlers({
+  projectStart,
   tmux,
   oc,
   pty,
@@ -657,6 +658,7 @@ export function buildHandlers({
   projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
+  failureContext = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
   workFeed = null,
   // What the person can do about a failed task (src/server/work/failedActions.mjs): `work:run-again`, `work:drop`. `{ engine, handle }`; null when not wired (tests): they answer 503.
@@ -1303,7 +1305,12 @@ export function buildHandlers({
     // Server-side only; no renderer-supplied depth/caps (a renderer-supplied
     // depth would be a DoS on the user's own box).
     // preload: ipcRenderer.invoke(IPC.forgeProbe)  → no args
-    "forge:probe": () => local.forgeProbe(),
+    // `project` (which of your projects a repository already is) is added per call: the scan itself is kept 60 s.
+    "forge:probe": async () => (projectStart ? projectStart.withProjects(await local.forgeProbe()) : local.forgeProbe()),
+    "projects:start-target": (input) => {
+      if (!projectStart) throw Object.assign(new Error("This box can't check projects yet."), { rpcStatus: 503 });
+      return projectStart.startTarget(input);
+    },
 
     // BET-788: forge read path. Both box-side only — the renderer stays
     // ignorant of forge identity. forge:status reports connected/login without
@@ -2936,7 +2943,7 @@ export function buildHandlers({
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
     ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, projectNames: artifactProjectNames, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
-    ...buildContextHandlers(contextText),
+    ...buildContextHandlers(contextText, { failures: failureContext }),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
     ...buildFeedHandlers(workFeed),
     // ---- a failed task's actions (work modes): Run again, Drop ----

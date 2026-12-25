@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, createRealProjects, folderOf, inspectFolder, REAL_WINDOW_DAYS, SQL, workspaceFoldersOf } from "./realProjects.mjs";
 import { planOf } from "./queryPlan.mjs";
+import { createStatusReads } from "./statusReads.mjs";
 import { BOX_ID, slugFor } from "../knowledge/identity.mjs";
 import { P, Q, T0, statusWorld } from "./statusWorld.mjs";
 
@@ -184,4 +185,17 @@ test("A9.1 the evidence read is one covering seek per project: item_project, the
   const scans = planOf(w.store.trackerHandle(), SQL.evidence).filter((s) => /^SCAN /.test(s));
   assert.deepEqual(scans.map((s) => s.split(" ")[1]), ["p"]);
   assert.ok(T0 > 0);
+});
+
+test("a project whose workspace just opened is listed at once, not when the kept answers run out", async (t) => {
+  let folders = [];
+  const w = realWorld(t, { workspaceFolders: async () => folders, slugOfFolder: async (f) => (f === "/p/one" ? P : null) });
+  const reads = createStatusReads({
+    handle: w.store.trackerHandle(), versions: { box: () => 0 }, needs: { get: async () => ({ stamp: 0, counts: { byProject: {}, total: 0 } }) },
+    readyCounts: () => ({ byProject: {}, total: 0 }), projects: w.real, now: () => w.now,
+  });
+  const listed = async () => (await reads.home()).projects.map((p) => p.slug);
+  assert.deepEqual(await listed(), []);
+  folders = ["/p/one"]; // no write, no hint and no time passes
+  assert.deepEqual(await listed(), [P]);
 });

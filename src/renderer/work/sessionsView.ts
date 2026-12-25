@@ -11,6 +11,8 @@ import { canOpenWindow, flattenDescendants, projectTreeRoots } from "../sessionT
 import type { LogoState } from "./StatusLogo";
 import { elapsedText, modelText, timeText } from "./projectView";
 import { whenText } from "./readyView";
+import { beingRecovered } from "./recoveryState";
+import type { RunRecoveries, RunRecovery } from "../jobProgress";
 
 // ---- the workspace's windows --------------------------------------------------------------------------------------------------------------------------
 
@@ -68,6 +70,8 @@ export const activeText = (at: number, now: number): string => (new Date(at).toD
 export type AgentSessionRow = {
   key: string;
   logo: LogoState;
+  /** The logo's name, where its state's own would be wrong ("Recovering"). */
+  logoLabel?: string;
   /** The task's number, when the session is for one. */
   number: number | null;
   title: string;
@@ -104,11 +108,12 @@ export function runningRow(t: FleetTask, now: number, catalogue: Map<string, str
   };
 }
 
-export function endedRow(t: FleetEnded, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string): AgentSessionRow {
+export function endedRow(t: FleetEnded, now: number, catalogue: Map<string, string>, agentName: (slug: string) => string, recovery?: RunRecovery): AgentSessionRow {
   const end = END_WORDS[t.outcome];
+  const recovering = beingRecovered(recovery);
   return {
-    key: rowKey(t), logo: end.logo, number: t.item?.number ?? null, title: t.item?.title ?? t.title,
-    sub: `${who(agentName(t.agentSlug), t.model, catalogue)} · ${end.text} at ${timeText(t.endedAt, now)}`,
+    key: rowKey(t), logo: recovering?.logo ?? end.logo, logoLabel: recovering?.label, number: t.item?.number ?? null, title: t.item?.title ?? t.title,
+    sub: `${who(agentName(t.agentSlug), t.model, catalogue)} · ${recovering?.words ?? `${end.text} at ${timeText(t.endedAt, now)}`}`,
     endedAt: t.endedAt, sessionId: t.sessionId ?? null, running: false,
   };
 }
@@ -128,13 +133,14 @@ export function agentSessions(
   catalogue: Map<string, string>,
   agentName: (slug: string) => string,
   since: number | null,
+  recoveries: RunRecoveries = {},
 ): { running: AgentSessionRow[]; finished: AgentSessionRow[]; sinceLabel: string } {
   const bound = since != null && since >= midnight(now) ? since : null;
   const running = (tasks?.running ?? []).filter((t) => t.project === slug).map((t) => runningRow(t, now, catalogue, agentName));
   const finished = (tasks?.ended ?? [])
     .filter((t) => t.project === slug && (bound == null || t.endedAt >= bound))
     .sort((a, b) => b.endedAt - a.endedAt)
-    .map((t) => endedRow(t, now, catalogue, agentName));
+    .map((t) => endedRow(t, now, catalogue, agentName, recoveries[t.jobId]));
   return { running, finished, sinceLabel: bound != null ? `since ${timeText(bound, now)}` : "today" };
 }
 

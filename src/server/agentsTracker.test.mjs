@@ -1631,3 +1631,14 @@ test("what a task worked in decides over what it only read; two projects worked 
   f.world.messages.ses_boxjob = [];
   assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["write", { path: `${other}/a.md` }]]), "box");
 }));
+
+test("projects:start-target's workspace: the project's latest chat outside the agents' space, and asking registers nothing", () => run(async (f) => {
+  const at = (sid, updated) => { f.world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated } }; };
+  at("ses_old", 1_000);
+  at("ses_shared", 9_000);
+  const win = (sid) => [{ index: 1, opencodeSessionId: sid, paneCurrentPath: f.folders[RONDA] }];
+  f.world.tmuxProjects.push({ tmuxSession: "manta-agents", defaultCwd: f.folders[RONDA], windows: win("ses_shared") });
+  assert.equal(await f.engine.projectChatWorkspace(RONDA), null);
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: win("ses_old") });
+  assert.equal(await f.engine.projectChatWorkspace(RONDA), "ws");
+}));
