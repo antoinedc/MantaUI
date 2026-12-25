@@ -17,14 +17,16 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | A paused task machine missed four wakes in a row | A failed step leaves a dead end | changes requested, round 1 | `2026-12-25-owner-review-machine-wake.md` (design: `2026-12-25-fix-design-machine-wake.md`); read at 234927f2 | @dev: a machine whose delete failed is never paused again; on return @tech-lead |
 | 2026-12-25 | #486 pilot: the first real task, then the 10 | the test switch applies to the whole box | runbook and brief ready; the four machine checks passed (736a2d0e) | `2026-12-25-runbook-own-server-pilot.md`, `2026-12-25-dev-brief-own-servers-pilot-gate.md` | @dev builds the gate; on return @tech-lead; then the lead runs the pilot. PR 3 also: a server whose walls fail gets no task, and that is the cause named |
 | 2026-12-25 | #486 pilot gate: only marked tasks go to the server | the test switch applies to the whole box (fixed for the pilot, removed by PR 3) | signed off | `2026-12-25-owner-review-own-servers-pilot-gate.md`; af897cc4 | lead merges, updates the box, then runs the pilot from the runbook. PR 3 also: a queued Claude task is offered to the server at once; a cut round keeps its branch name |
+| 2026-12-25 | #486 pilot: the project's packages did not install | the install is chosen without asking which lock file is in use or whether its tool exists | specced, brief ready | `2026-12-25-fix-design-own-servers-install.md`; pilot sections 1 to 5 passed | lead launches @dev; on return @tech-lead; merges after 1.6.0, then the five pilot steps, then the ten tasks |
 
 ## Cause groups
 
 | Cause | Count | Cases |
 |---|---|---|
 | A step that fails or is cut leaves the two sides disagreeing | 10 | cleanup dropped before Node starts; cleanup that fails when a download fails; uninstall during an update; credential replaced before the repair ends (box side, fixed); new credential saved before the repair ends (server side); a removed server added again taken for a repair; **open:** row before the first call; row for a cut join; silence after a box restart taken for a lost server; old credential ended by the repair's download |
-| A failure hidden from the person or the box | 2 | reason read from the wrong output; poll blocked by the update's preparation |
-| Proven only on the prepared machine | 1 | libatomic missing on stock servers |
+| A failure hidden from the person or the box | 4 | reason read from the wrong output; poll blocked by the update's preparation; **open:** a failed install told to nobody (brief ready); an install that fails at a task's start (PR 3) |
+| Proven only on the prepared machine | 2 | libatomic missing on stock servers; **open:** no compiler for native packages |
+| The install is chosen by file name only | 1 | an old `bun.lock` beside the npm one in use (brief ready) |
 | Root trusts what it unpacked | 1 | archive owners kept |
 | A safety check run under other conditions than the real thing | 1 | walls proven without the name-server exceptions a task gets |
 | A rule made for the box applied to a user's server | 2 | a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |
