@@ -48,9 +48,9 @@ This is a two-way door: no stored transcript changes. The only new stored fact i
   handoff: null | { id, state: "suggested"|"waiting"|"running"|"failed", paused, reason? } }
 ```
 
-- `threadId` is the oldest session of the chain. It doesn't change when the conversation continues.
+- `threadId` is the oldest session of the chain. It doesn't change when the conversation continues, nor when its oldest parts are deleted: startup cleanup keeps or drops a chain's replacement links together.
 - **Every window in the session list also carries `threadId`.** The window is moved to the new session before the replacement link is written (`attachWindow`, then `writeLinks`), so for a start in progress the thread is that of the session being replaced. Without this the panel is rebuilt in the gap.
-- **`view.handoff` on a message** (transcript read and single-message read, `view: true`) marks the message holding the handoff text. The box decides it in this order: the id stored on the link; else, for a session that has a `replaces` or `branchedFrom` link, its first message when the read reached the start of the session and the text has all the template headings (`missingHeadings`). No extra read.
+- **`view.handoff` on a message** (transcript read and single-message read, `view: true`) marks the message holding the handoff text. Only the id stored on the link marks a message. Without one nothing in the text proves where the handoff ends and the user's own words begin, so no message is marked and it shows in full. No extra read.
 
 ### What an app does
 
@@ -65,9 +65,9 @@ This is a two-way door: no stored transcript changes. The only new stored fact i
 | Search | With `thread: true`, the box adds the earlier parts of each window's conversation to the scope and groups them under that conversation. A hit keeps its own `sessionId` and adds `openSessionId` (the live one). Same 8 s budget |
 | Jump or link to an earlier message | If the id is in no window, ask `thread:get`, open the live session, then load parts one at a time until the message is there. A hit inside the handoff text opens the row (on the iPhone, the sheet). Not found: say so |
 | Rename | The window name already stays. The new session is created with the old one's title. Automatic naming counts per thread, so a handoff doesn't rename the chat |
-| Unread, needs you | Keyed by the live session, as today. The old session's marks are cleared at the switch |
+| Unread, needs you | Keyed by the live session, as today. The old session's marks are cleared at the switch (B2) |
 | Notifications | The address is a session id, which may since have been replaced: same rule as links |
-| Delete | One conversation is one delete: all parts, oldest first, live last. Only when the app sends `wholeThread: true`; an older app still deletes just the live part, because its user can't see that there is more. A part that can't be deleted gives the existing warning. Branches keep their own session. Agents' own chats keep their existing whole-chain delete |
+| Delete | One conversation is one delete: all parts, oldest first, live last. Only when the app sends `wholeThread: true`; an older app still deletes just the live part, because its user can't see that there is more. A part that can't be deleted gives the existing warning. Branches keep their own session. Refused, with nothing changed (`{ok:false, error}`, the sentence to show): from a window that doesn't show the live part; while a handoff or another operation runs on it; on an agent's chat (it keeps its own delete); when an earlier part holds a chat kept on its own (a background task, a window, a handoff link), because OpenCode deletes children with their parent; when that can't be checked. A part's own subagents go with it |
 | Archived earlier part | Served by the archive as today. Reading doesn't bring it back |
 | Deleted earlier part | The read says it is gone: show today's "This session was deleted." line in its place. Load earlier continues with the part before it. Any other failure keeps the button and says so |
 
@@ -108,7 +108,7 @@ When it changes within the same thread:
 - Apps never work this out and never use a timer. They read it on open, on reconnect and on each `handoff` event.
 - `/handoff` and Hand off start at once when the app sends `start: true`. Older apps still get a card to review.
 - Hand off on a suggestion uses the text already written.
-- **`waiting` isn't drawn.** Pressed mid-turn, nothing would seem to happen, sometimes for a long time. It uses the running row with the words "Handing off when this turn ends…"; no new control. If a queued message starts another turn, it waits for that one too. If the turn is stopped or fails, it becomes a suggestion, as today.
+- **`waiting`, approved by the user on 25 December 2026.** Pressed mid-turn, nothing would seem to happen, sometimes for a long time. It uses the running row with the words "Handing off when this turn ends…"; no new control. If a queued message starts another turn, it waits for that one too. If the turn is stopped or fails, it becomes a suggestion, as today.
 - Sending a message with a suggestion on screen dismisses it through the existing call, as approved. A failed row uses the same call with `silence: false`, so a failure doesn't turn off later suggestions.
 - An agent's `handoff` tool call draws nothing by itself; the row at the end of the thread speaks for it. A tool call that errors stays an ordinary failed tool line.
 
@@ -128,16 +128,17 @@ Five minutes = 2 × 120 s of writing + 60 s to start. It covers the whole handof
 
 - **From the message itself**: the new session's first user message, for as long as the conversation exists. The record isn't needed.
 - At commit the box stores that message's id on the replacement link. Links live as long as either session does; records go after 30 days or beyond 500.
-- At boot, links whose record still exists get their id filled in. For older ones the headings rule in section 2 applies.
+- At boot, links whose record still exists get their id filled in. Older ones have none: their text shows in full.
 - The message also holds the open questions that were passed on. They are shown: it is what the agent received.
 
 ## 6. Existing conversations
 
 | Conversation | Gets |
 |---|---|
-| Continued, any age | The new look, nothing to migrate |
+| Continued, its handoff record still there | The new look, nothing to migrate |
+| Continued, the record already pruned | One thread. A plain row without "Show message" and the text as an ordinary message |
 | Continued with the old "carried-over context" or "Edit first" | One thread. The text is mixed into the user's own message, so a plain row without "Show message" and the message as it is |
-| Branched ("Start in new session") | Its handoff text behind the row. Not joined: the original went on separately. "Previous sessions" and the read-only view stay for these |
+| Branched ("Start in new session") | Its handoff text behind the row while the record or stored id exists, else shown in full. Not joined: the original went on separately. "Previous sessions" and the read-only view stay for these |
 | A card waiting during the update | Becomes a suggestion or failed row |
 
 How many chains exist and how long they are isn't measured: this machine has no copy of the live state.
@@ -232,9 +233,9 @@ Rules for every brief: work on your own branch; publish it as a draft. No contro
 >
 > **Owned:** `src/server/handoff/{engine,state,policy,thread}.mjs`, `handoffRoute.mjs`, handoff lines of `rpc.mjs` and `src/shared/api.ts`, `boxCapabilities.mjs` (`handoff-run-1`).
 >
-> **Do:** hold prompts as well as results while a self-starting handoff is written, and refuse commands then (today `guardCommand` lets them through while only results are held); reset the baseline when writing starts; `start: true` on create, idle or mid-turn; `waiting` goes back to waiting when another turn has begun; `paused` and its five-minute end, saved on the record and announced by an event; resume writing once after a restart, setting the hold **before** held messages are drained at boot; `silence: false` on dismiss.
+> **Do:** retire the old session's stale indicators (unread, needs you) at the durable switch without marking real questions answered; hold prompts as well as results while a self-starting handoff is written, and refuse commands then (today `guardCommand` lets them through while only results are held); reset the baseline when writing starts; `start: true` on create, idle or mid-turn; `waiting` goes back to waiting when another turn has begun; `paused` and its five-minute end, saved on the record and announced by an event; resume writing once after a restart, setting the hold **before** held messages are drained at boot; `silence: false` on dismiss.
 >
-> **Tests:** two prompts and one background result arriving while writing: success puts all three in the new session after the handoff text, in order, once each; failure puts them in the old one. The same with a crash injected at each saved step. Restart once: resumes; twice: fails and delivers. OpenCode silent after the first message: the pause ends at five minutes, also when the server restarts at minute four, and later prompts still arrive once. Without `start`, create gives a card. Stopping a background task that is being handed off works as before, including held prompts. **Independent case:** a scheduled message and a webhook during writing behave like a typed one.
+> **Tests:** two prompts and one background result arriving while writing: success puts all three in the new session after the handoff text, in order, once each; failure puts them in the old one. The same with a crash injected at each saved step. Restart once: resumes; twice: fails and delivers. OpenCode silent after the first message: the pause ends at five minutes, also when the server restarts at minute four, and later prompts still arrive once. Without `start`, create gives a card. Stopping a background task that is being handed off works as before, including held prompts. A reconnect after the switch shows no stale mark on the old session, and its open questions are still open. **Independent case:** a scheduled message and a webhook during writing behave like a typed one.
 >
 > **Must not change:** suggestions in preparation never hold or pause anything. No full-store write per event (`src/server/handoff/AGENTS.md`).
 

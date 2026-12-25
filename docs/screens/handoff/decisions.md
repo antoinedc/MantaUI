@@ -11,6 +11,7 @@ Every handoff state is the same thin row at the end of the thread. Only its cont
 | State | Row in the thread | Composer |
 |---|---|---|
 | Suggested | "This conversation is getting long" + Hand off | Works. Sending a message instead removes the suggestion |
+| Waiting (Hand off pressed while the agent works) | "Handing off when this turn ends…" (approved by the user on 25 December 2026) | Works, you can keep typing until the handoff starts. No new button |
 | Running | Breathing logo, "Handing off…" | Paused. Same size, draft visible, "Your draft is kept. You can write again in a moment." |
 | Done | "Handoff · Show message", closed | Works, draft and cursor where they were. The agent carries on below |
 | Message opened | "Handoff · Hide message", the text below | Works |
