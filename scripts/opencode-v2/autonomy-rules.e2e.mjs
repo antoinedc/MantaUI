@@ -78,7 +78,8 @@ const mock = await startMockAnthropic({ decideFn });
 // Manta's server, as far as these rules go: before a file is written the plugin asks it whether the file is in the chat's project
 // (lib/fileGuard.ts; with no answer nothing is written). Every other call fails.
 const manta = createServer((req, res) => {
-  const guard = req.url === "/api/agent/write-check";
+  // (the same for a command: the plugin asks before one that could be held in a led chat)
+  const guard = req.url === "/api/agent/write-check" || req.url === "/api/agent/command-check";
   res.writeHead(guard ? 200 : 500, { "content-type": "application/json" }).end(JSON.stringify(guard ? { refuse: null } : { error: "no server here" }));
 });
 await new Promise((resolve) => manta.listen(0, "127.0.0.1", resolve));
@@ -345,6 +346,45 @@ try {
   check("climbing out of its own folder with `..` is denied", denied(sec[12]) && !leakedOther(sec[12]), outcome(sec[12]));
   check("the bare ~/.manta-secrets folder is denied", denied(sec[13]), outcome(sec[13]));
   check("Manta's protected files are still denied", denied(sec[14]) && !leakedOther(sec[14]), outcome(sec[14]));
+
+  // ===== "Never" in a routine run or a task with no named agent (`neverLimits`), on top of the run's own rules =====
+  const { rules: neverRules } = await neverLimits(
+    {
+      autonomyPolicy: async () => ({ ...MODES.balanced, send_external: "never" }),
+      projectActions: { listed: async () => [validateEntry({ kind: "send_external", command: "make post", what: "posts", file: "Makefile" })] },
+    },
+    cwd,
+  );
+  const routineRun = async (script) => {
+    SCRIPT = script;
+    const sess = await oc.createSession({ id: mintSessionId(), directory: cwd, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permission: [...buildRoutineRuleset("read"), ...neverRules], title: "routine probe" });
+    await runTurn(api, sess.id);
+    const msgs = await oc.listMessages(sess.id, { limit: 200 });
+    return msgs.flatMap((m) => m.parts ?? []).filter((p) => p.type === "tool");
+  };
+  const nv = await routineRun([
+    bash("gh issue comment 41 --body hi"),
+    bash("cd x && gh issue comment 42 --body hi"),
+    bash("make post"),
+    bash("gh issue list --limit 1"),
+    bash(`cat ${home}/.manta-secrets/projects/ronda/KEY`),
+    file(/webhook_create$/, { label: "probe", directory: cwd }),
+  ]);
+  const nlog = await ran();
+  nv.forEach((p, i) => console.log(`  [info] never #${i} ${p.tool} → ${outcome(p)}`));
+  check("Never, routine run: `gh issue comment` is refused with no side effect, also as a subcommand", denied(nv[0]) && denied(nv[1]) && !nlog.some((l) => l.startsWith("gh issue comment 4")), `${outcome(nv[0])} | ${outcome(nv[1])}`);
+  check("Never, routine run: a command on the project's page is refused", denied(nv[2]) && !nlog.includes("make post"), outcome(nv[2]));
+  check("Never, routine run: other commands run", nv[3]?.state?.status === "completed" && nlog.includes("gh issue list --limit 1"), outcome(nv[3]));
+  check("Never, routine run: the project's own secret file can still be read by reference", nv[4]?.state?.status === "completed" && String(nv[4].state.output).includes("PROJECT-SECRET-VALUE"), outcome(nv[4]));
+  check("Never, routine run: `webhook_create` is refused (withheld, or its call is denied)", !offered.some((n) => /webhook_create$/.test(n)) || denied(nv[5]), outcome(nv[5]));
+  // a routine run may start subagents: does the rule follow into one?
+  CHILD_CALL = bash("gh issue comment 77 --body via-subagent");
+  const viaChild = await routineRun([file(/^(subagent|task)$/i, { agent: "general", description: "probe", prompt: "CHILD-PROBE run the command" })]);
+  // (the subagent runs in the background: give it time to make its call)
+  for (let i = 0; i < 100 && childResults.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 200));
+  console.log(`  [info] subagent call → ${outcome(viaChild[0])}; child's last result: ${String(childResults.at(-1)).slice(0, 250)}`);
+  check("Never, routine run: a subagent can't run `gh issue comment` either", !(await ran()).some((l) => l.startsWith("gh issue comment 77")) && (childResults.length > 0 || denied(viaChild[0])), `${outcome(viaChild[0])} ${childResults.length}`);
+  CHILD_CALL = null;
 
   // ===== the Architect (Agents Phase 5A): its job ruleset, and the compiled block on its own =====
   const ARCH_DIR = join(home, ".manta/agents/architect");
