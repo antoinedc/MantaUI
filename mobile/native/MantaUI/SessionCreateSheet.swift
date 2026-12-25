@@ -6,12 +6,12 @@ import SwiftUI
 // The `+` on the session list opens THIS. The project is a choice inside the
 // sheet — any existing project, or a new one — and the session name is optional.
 //
-// Existing project: Session (name · folder · open as) and, when the folder is a
-// git repository, "Create in a fresh git worktree" + an editable branch name.
+// Existing project: Session (name · folder · open as). Whether a git repository
+// gets a separate worktree follows the box's setting; there is no choice here.
 //
 // New project: first the repository scan (check what to set up, or Browse /
 // Clone from GitHub / Start from scratch); once a source is picked, the same
-// session + worktree sections, or the scratch name + location.
+// session section, or the scratch name + location.
 //
 // A "new session from this" draft (D2) prefills the folder, the worktree and the
 // carried-over text; nothing is created until the user taps Create.
