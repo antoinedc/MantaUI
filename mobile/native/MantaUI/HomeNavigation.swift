@@ -8,8 +8,8 @@ import Foundation
 /// The screens reached from Home, pushed on the app's one stack.
 enum HomeRoute: Hashable, Sendable {
     case project(slug: String, name: String)
-    /// The project's session list; `mainIndex` is its own conversation's window.
-    case sessions(slug: String, name: String, tmuxSession: String, mainIndex: Int)
+    /// The project's session list; `folder` is its own conversation's.
+    case sessions(slug: String, name: String, tmuxSession: String, folder: String)
     /// nil: every project.
     case artifacts(slug: String?)
 }
@@ -23,12 +23,18 @@ enum ProjectSessions {
         tmuxSession != MantaOwnChat.tmuxSession
     }
 
+    /// The folder of the conversation in that window now. Read once, as the box names it: a window number
+    /// is given to another chat once its window closes.
+    static func folder(projects: [MantaProject], tmuxSession: String, windowIndex: Int) -> String? {
+        let window = projects.first { $0.tmuxSession == tmuxSession }?.windows.first { $0.index == windowIndex }
+        return window.flatMap { $0.paneCurrentPath.isEmpty ? nil : $0.paneCurrentPath }
+    }
+
     static func rows(_ rows: [SessionProjectRows], projects: [MantaProject],
-                     tmuxSession: String, mainIndex: Int) -> [SessionProjectRows] {
+                     tmuxSession: String, folder: String) -> [SessionProjectRows] {
         let mine = rows.filter { $0.name == tmuxSession }
         guard !ownsWorkspace(tmuxSession) else { return mine }
         guard let project = projects.first(where: { $0.tmuxSession == tmuxSession }),
-              let folder = project.windows.first(where: { $0.index == mainIndex })?.paneCurrentPath,
               !folder.isEmpty else { return [] }
         var trimmed = folder
         while trimmed.hasSuffix("/") { trimmed.removeLast() }

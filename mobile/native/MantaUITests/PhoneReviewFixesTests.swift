@@ -83,14 +83,15 @@ final class PhoneReviewFixesTests: XCTestCase {
         let rows = [SessionProjectRows(name: "manta-agents", rows: windows.map { .window($0) }
                         + [.virtual(SessionVirtualRow(key: "v", sessionId: "s", title: "", outside: false))]),
                     SessionProjectRows(name: "other", rows: [.window(window(0, "/code/atlas"))])]
-        let shown = ProjectSessions.rows(rows, projects: [project], tmuxSession: "manta-agents", mainIndex: 0)
+        let shown = ProjectSessions.rows(rows, projects: [project], tmuxSession: "manta-agents", folder: "/code/atlas")
         XCTAssertEqual(shown.map(\.name), ["manta-agents"])
         XCTAssertEqual(shown.first?.rows.map(\.id), ["w0", "w1"])
         XCTAssertFalse(ProjectSessions.ownsWorkspace("manta-agents"))
         // No conversation of its own to take the folder from: nothing is listed.
-        XCTAssertEqual(ProjectSessions.rows(rows, projects: [project], tmuxSession: "manta-agents", mainIndex: 9), [])
+        XCTAssertNil(ProjectSessions.folder(projects: [project], tmuxSession: "manta-agents", windowIndex: 9))
+        XCTAssertEqual(ProjectSessions.rows(rows, projects: [project], tmuxSession: "manta-agents", folder: ""), [])
         XCTAssertTrue(ProjectSessions.ownsWorkspace("other"))
-        XCTAssertEqual(ProjectSessions.rows(rows, projects: [], tmuxSession: "other", mainIndex: 0).first?.rows.count, 1)
+        XCTAssertEqual(ProjectSessions.rows(rows, projects: [], tmuxSession: "other", folder: "/code/atlas").first?.rows.count, 1)
     }
 
     // MARK: - Box binding

@@ -147,9 +147,12 @@ struct ProjectPageScreen: View {
         error = nil
         Task {
             do {
-                let found = try await MantaAPIClient.live().openProjectChat(slug)
-                actions.open(.sessions(slug: slug, name: name, tmuxSession: found.tmuxSession,
-                                       mainIndex: found.windowIndex))
+                let api = MantaAPIClient.live()
+                let found = try await api.openProjectChat(slug)
+                guard let folder = try await ProjectSessions.folder(
+                    projects: api.projects(), tmuxSession: found.tmuxSession, windowIndex: found.windowIndex)
+                else { throw MantaError.server("That conversation couldn’t be opened") }
+                actions.open(.sessions(slug: slug, name: name, tmuxSession: found.tmuxSession, folder: folder))
             } catch {
                 self.error = "Couldn’t open the sessions: \(HomeErrors.words(error))"
             }

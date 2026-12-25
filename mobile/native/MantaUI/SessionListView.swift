@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// A project's Sessions: the workspace the box holds them in, and its own conversation's window.
+/// A project's Sessions: the workspace the box holds them in, and its own conversation's folder.
 private struct SessionScope {
     var tmuxSession: String
-    var mainIndex: Int
+    var folder: String
 }
 
 // ===========================================================================
@@ -333,8 +333,8 @@ struct SessionListView: View {
         switch route {
         case .project(let slug, let name):
             ProjectPageScreen(slug: slug, name: name, eventStore: eventStore, actions: homeActions)
-        case .sessions(let slug, let name, let tmuxSession, let mainIndex):
-            sessionList(only: SessionScope(tmuxSession: tmuxSession, mainIndex: mainIndex))
+        case .sessions(let slug, let name, let tmuxSession, let folder):
+            sessionList(only: SessionScope(tmuxSession: tmuxSession, folder: folder))
                 .safeAreaInset(edge: .bottom) { dock(TalkTarget(slug: slug, projectName: name)) }
                 .onAppear {
                     sessionsShown = true
@@ -767,7 +767,7 @@ struct SessionListView: View {
     private func visibleRows(_ only: SessionScope?) -> [SessionProjectRows] {
         guard let only else { return store.visibleProjectRows }
         return ProjectSessions.rows(store.visibleProjectRows, projects: store.projects,
-                                    tmuxSession: only.tmuxSession, mainIndex: only.mainIndex)
+                                    tmuxSession: only.tmuxSession, folder: only.folder)
     }
 
     private func filteredProjects(_ only: SessionScope?) -> [SessionProjectRows] {

@@ -479,11 +479,17 @@ final class AnswerRecordTests: XCTestCase {
         func window(_ index: Int, _ path: String) -> MantaWindow {
             MantaWindow(index: index, name: "w\(index)", active: false, paneCurrentPath: path, opencodeSessionId: "ses_\(index)")
         }
-        // The list was opened when window 0 was atlas's conversation; it closed and another project took the number.
+        func project(_ windows: [MantaWindow]) -> MantaProject {
+            MantaProject(tmuxSession: "manta-agents", defaultCwd: "/home", windows: windows, attached: false)
+        }
+        let opened = [window(0, "/code/atlas"), window(1, "/code/atlas")]
+        let folder = ProjectSessions.folder(projects: [project(opened)], tmuxSession: "manta-agents", windowIndex: 0)
+        XCTAssertEqual(folder, "/code/atlas")
+        XCTAssertNil(ProjectSessions.folder(projects: [project(opened)], tmuxSession: "manta-agents", windowIndex: 9))
+        // Window 0 closed and another project's chat took its number.
         let windows = [window(0, "/code/beacon"), window(1, "/code/atlas")]
-        let project = MantaProject(tmuxSession: "manta-agents", defaultCwd: "/home", windows: windows, attached: false)
         let rows = [SessionProjectRows(name: "manta-agents", rows: windows.map { .window($0) })]
-        let shown = ProjectSessions.rows(rows, projects: [project], tmuxSession: "manta-agents", mainIndex: 0)
+        let shown = ProjectSessions.rows(rows, projects: [project(windows)], tmuxSession: "manta-agents", folder: folder!)
         XCTAssertEqual(shown.first?.rows.map(\.id), ["w1"])
     }
 
