@@ -304,7 +304,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
         build: (await describeBuild()).version,
         workerId,
         kind: cred.kind,
-        credMode: cred.kind.startsWith("freestyle") ? "edge" : "local",
+        credMode: cred.kind === "local" ? "local" : "edge",
         os: process.platform,
         arch: process.arch,
         ...(cred.vmId ? { vmId: cred.vmId } : {}),

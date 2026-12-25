@@ -28,6 +28,8 @@ describe("uploadBuffer with a large file", () => {
       [UPLOAD_CHUNK_BYTES, String(UPLOAD_CHUNK_BYTES)],
       [5, String(UPLOAD_CHUNK_BYTES * 2)],
     ]);
+    // Only the first says the whole size, so the box can refuse before anything is sent for nothing.
+    expect(sent.map((s) => s.headers["x-upload-size"])).toEqual([String(UPLOAD_CHUNK_BYTES * 2 + 5), undefined, undefined]);
     expect(sent[1].headers["x-filename"]).toBe(encodeURIComponent("big (2).zip"));
     expect(new Set(sent.map((s) => s.headers["x-batch-id"])).size).toBe(1);
   });

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createOwnServers } from "../../../src/server/ownServers.mjs";
 import { createLink } from "./link.mjs";
 
-async function world(t, { release = "r1", answers = {} } = {}) {
+async function world(t, { release = "r1", answers = {}, now } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-link-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {} });
@@ -30,7 +30,7 @@ async function world(t, { release = "r1", answers = {} } = {}) {
     if (uninstalled) throw Object.assign(new Error("no link.json"), { code: "ENOENT" });
     return { ...saved };
   };
-  const link = createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
+  const link = createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)), ...(now ? { now } : {}) });
   const until = async (fn) => {
     for (let i = 0; i < 500 && !fn(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(fn(), "timed out");
@@ -42,7 +42,9 @@ async function world(t, { release = "r1", answers = {} } = {}) {
     saved.credential = again.credential;
     return { old: joined.credential };
   };
-  return { box, link, calls, id: joined.serverId, until, rejoin, url };
+  // as systemd starts the link again
+  const restart = () => createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
+  return { box, link, restart, calls, id: joined.serverId, until, rejoin, url };
 }
 
 const verbs = (calls) => calls.map(([argv]) => argv).filter((v) => v !== "readings");
@@ -113,6 +115,47 @@ test("the running link takes up a repair's new credential, so it isn't locked ou
   await until(() => !box.adding().length);
   assert.deepEqual(await box.send(id, ["readings"], undefined, { timeoutMs: 3000 }), { ok: true });
   assert.equal((await poll()).status, 401);
+  await box.remove(id);
+  assert.equal(await exit, 0);
+});
+
+test("a program that can't be run just after an update is not a failed command: the link starts again and the box sends it anew", async (t) => {
+  const answers = { room: { ok: false, unrun: true, error: "manta-workspace could not be run (ENOENT)" } };
+  const { box, link, restart, id, until } = await world(t, { answers });
+  const exit = link.run();
+  await until(() => box.list()[0]?.heardAt);
+  let answered = false;
+  box.send(id, ["room"]).then(() => (answered = true), () => {});
+  assert.equal(await exit, 75);
+  assert.equal(answered, false);
+  delete answers.room;
+  const again = box.send(id, ["room"]);
+  const second = restart().run();
+  assert.deepEqual(await again, { ok: true });
+  await box.remove(id); // ends the second link
+  assert.equal(await second, 0);
+});
+
+test("a failed wall check is run again every 10 minutes, and no sooner", async (t) => {
+  const answers = { probe: { ok: false, error: "no network yet" }, readings: { ok: true, walls: false }, list: { ok: true, workspaces: [] } };
+  let time = 1_000_000;
+  const { box, link, calls, id, until } = await world(t, { answers, now: () => time });
+  const exit = link.run();
+  const probes = () => calls.filter(([c]) => c === "probe").length;
+  const polls = () => calls.filter(([c]) => c === "readings").length;
+  const after = async (ms) => {
+    time += ms;
+    const seen = polls();
+    await until(() => polls() >= seen + 2);
+  };
+  await after(9 * 60_000);
+  assert.equal(probes(), 1);
+  answers.probe = { ok: true, walls: true };
+  await after(60_000);
+  assert.equal(probes(), 2);
+  answers.readings = { ok: true, walls: true }; // proven now
+  await after(20 * 60_000);
+  assert.equal(probes(), 2);
   await box.remove(id);
   assert.equal(await exit, 0);
 });

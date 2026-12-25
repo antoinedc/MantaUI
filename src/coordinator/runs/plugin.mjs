@@ -38,12 +38,13 @@ async function whenFree(work) {
   }
 }
 
-export function createPlugin({ core, store, gateway, events, config, client, clientFor, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
+export function createPlugin({ core, store, gateway, events, config, client, clientFor, provider: given, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
   /** `key` → the key to call with; without it `m.keyFile` is read at each call. */
   const clientOf = client ? () => client : (clientFor ?? ((key) => createFreestyleClient({ keyFile: () => m.keyFile, key })));
   // with Manta's own copy of the key, the calls go with the one in use, not with whatever the file says now
-  const provider = freestyleFromConfig(m, { client: clientOf(m.usedKeyFile ? () => base.account.key() : undefined), log });
+  // a server of the user's own comes with its provider (`ownPlugin.mjs`); everything else is a Freestyle account's
+  const provider = given ?? freestyleFromConfig(m, { client: clientOf(m.usedKeyFile ? () => base.account.key() : undefined), log });
   const listWith = (key) => freestyleFromConfig(m, { client: clientOf(() => key), log }).list();
   /**
    * What is on the job's machine after this run, as a result's `git`. A run that never started added nothing: it is what the last round
@@ -168,7 +169,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
   /** The kept machine of the job is woken; without one a new one is made. */
   async function giveMachine(key, { params }, login) {
     const limitMs = params.limits.ceilingMs;
-    const mine = Object.values(records()).filter((r) => jobOf(r.runKey) === jobOf(key) && (r.state === "running" || r.state === "paused"));
+    // (a revoked worker never speaks again: its machine is not woken, and is left to the sweep)
+    const mine = Object.values(records()).filter((r) => jobOf(r.runKey) === jobOf(key) && (r.state === "running" || r.state === "paused") && core.linkState(r.workerId) !== "revoked");
     let kept = mine.find((r) => r.runKey === key) ?? mine[0];
     // this run's machine is up and its worker connected: the same submission again
     if (kept?.runKey === key && kept.state === "running" && LIVE_LINK.includes(core.linkState(kept.workerId))) return;
@@ -192,6 +194,10 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
 
   return {
     ...base,
+    records,
+    /** A machine of this set was made for the job and is still recorded. */
+    holds: (job) => Object.values(records()).some((r) => jobOf(r.runKey) === job),
+    image: (projectId) => state().data.snapshots[projectId]?.current?.id,
     stop() {
       clearImmediate(unfinished);
       base.stop();

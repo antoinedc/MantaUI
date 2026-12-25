@@ -535,3 +535,37 @@ test("more time the daily limit can't pay for is refused, and the task keeps its
   assert.deepEqual(worker.limits, []);
   await assert.rejects(s.remote.limits({ place: { key: "gone:1" } }, { ceilingMs: HOUR_MS }), /run is over/);
 });
+
+test("a given-up worker's machine is not woken again: the next round gets a new one", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  // as `giveUp` leaves it: the worker's credential revoked, its machine still recorded
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const db = new DatabaseSync(join(box.dir, "c.sqlite"));
+  db.exec("PRAGMA busy_timeout = 10000");
+  const changed = db.prepare("UPDATE worker SET data = json_set(data, '$.link.status', 'revoked')").run().changes;
+  db.close();
+  assert.equal(changed, 1);
+  await box.kill(); // the process reads the store again
+  assert.equal((await box.submit("j1", 2)).fresh, true);
+  assert.ok(box.vms().some((v) => v.id !== vm.id && v.state === "running"));
+});
+
+test("a failed wake whose delete fails too: giving the round up doesn't bring the machine back, and the next round gets a new one", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  await until(() => box.vms()[0].state === "paused");
+  box.control({ fail: { startVm: "no start", deleteVm: "no delete" } });
+  await assert.rejects(box.submit("j1", 2));
+  await box.link.abandon("j1:2");
+  await until(() => box.sql("SELECT status FROM run WHERE key = 'j1:2'")[0].status === "terminal");
+  await sleep(500);
+  assert.equal((await box.link.capacity()).machines, 1, "still counted as a machine to delete");
+  box.control({});
+  await box.sweep();
+  assert.equal(box.vms().length, 0);
+  assert.deepEqual(await box.submit("j1", 3), { ok: true, key: "j1:3", fresh: true });
+  assert.notEqual(box.vms()[0].id, vm.id);
+});

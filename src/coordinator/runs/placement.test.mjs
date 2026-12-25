@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { boxOnlyPath, placeRun } from "./placement.mjs";
+import { boxOnlyPath, placeOnServer, placeRun } from "./placement.mjs";
 import { createWorkerSettings } from "./settings.mjs";
 
 const settings = { enabled: true, projects: { app: { setup: "npm ci" } }, agents: ["dev"], maxMachines: 3, dailyUsd: 30 };
@@ -148,4 +148,16 @@ test("boxOnlyPath with the real disk: an unreadable place counts, a missing one 
   assert.equal(look(`cat ${dir}/secret`), `${dir}/secret`);
   assert.equal(look(`cat ${dir}/nothing and ${dir}/secret/under-a-file`), null);
   assert.equal(look(`cd ${dir}/linked`), null);
+});
+
+test("a server of the user's own: what the task is first, then whether the server can take it", () => {
+  const job = { isolation: "worktree", launch: { model: { providerID: "anthropic" } }, agent: "agent-anything" };
+  const facts = { reachable: true, snapshotReady: true, room: 1, baseExists: true, boxOnly: null };
+  assert.equal(placeOnServer(job, facts).on, "machine");
+  for (const [change, why] of [[{ reachable: false }, /reached/], [{ snapshotReady: false }, /prepared/], [{ room: 0 }, /full/], [{ baseExists: false }, /base commit/], [{ boxOnly: "/x" }, /only on the box/]]) {
+    const placed = placeOnServer(job, { ...facts, ...change });
+    assert.equal(placed.on, "box");
+    assert.match(placed.why, why);
+  }
+  assert.match(placeOnServer({ ...job, routine: true }, facts).why, /routine/);
 });

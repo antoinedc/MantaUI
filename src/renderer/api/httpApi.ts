@@ -978,7 +978,7 @@ export const httpApi: Api = {
     // A large file goes in pieces, read from disk as they are sent: a tunnel caps one request at 100 MB.
     if (!(buffer instanceof Blob) || buffer.size <= UPLOAD_CHUNK_BYTES) return (await send(buffer, filename)).path ?? "";
     const batch = { "x-batch-id": `${Date.now()}${Math.floor(Math.random() * 1e6)}` };
-    const first = await send(buffer.slice(0, UPLOAD_CHUNK_BYTES), filename, batch);
+    const first = await send(buffer.slice(0, UPLOAD_CHUNK_BYTES), filename, { ...batch, "x-upload-size": String(buffer.size) });
     // A box that doesn't say the size can't take pieces: send the file in one request, as before.
     if (first.size !== UPLOAD_CHUNK_BYTES || !first.path) return (await send(buffer, filename)).path ?? "";
     const saved = first.path.slice(first.path.lastIndexOf("/") + 1);

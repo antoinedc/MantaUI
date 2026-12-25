@@ -31,6 +31,22 @@ empty session dirs. Threshold is `uploadCleanupHours` in config (default 1,
 `0` disables). Sweep runs once at app load + every hour after; worst-case
 staleness ≈ `uploadCleanupHours + 1h`.
 
+**Kept files** (`<session>/kept/[<ses_…>/]<batch>-<inode>/`, `uploads.mjs`): the
+same hourly tick removes an attachment's folder when nothing in it was attached
+or opened for 30 days (not under `0` = Never), and `session.deleted` removes the
+conversation's folder, with the original upload when no other chat keeps it.
+Not while a fork of it exists (a fork names the same files): they are then left
+to the 30-day rule, as when the history can't be read. OpenCode 2 records a fork
+in `session_v2.fork_session_id` (`fork.sessionID`), not `parent_id`; it stays
+when the source is deleted, and deleting the source doesn't delete the fork.
+"Last used" is the later of the file's atime and mtime. A Mac records a read only
+when atime < mtime, so attaching and each sweep re-date opened files. A folder
+directly under `kept/` that isn't a conversation's follows the age rule only.
+
+**Full disk**: `/api/upload` refuses (507, a sentence the apps show) a file over
+16 MB that would leave under 2 GB free, checked on the first request
+(`X-Upload-Size`) and on each later piece.
+
 **Agent → laptop push (outbox / download).** The reverse of drag-in: the remote
 AI sends a file via the `send_file` tool, which manta-server copies into
 `~/.manta-outbox/<sessionID>/` (the workspace-linked artifact mailbox; the AI
