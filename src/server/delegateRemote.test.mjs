@@ -90,7 +90,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
     resolveJobBase: async () => ({ ref: "origin/main", sha: BASE, source: "remote" }),
     gitRun: async (args) => {
       calls.git.push(args.join(" "));
-      if (args.includes("--show-toplevel")) return { stdout: `${REPO}\n` };
+      if (args.includes("--show-toplevel")) return { stdout: `${args[args.indexOf("-C") + 1]}\n` }; // (a checkout is its own top folder)
       if (args.includes("rev-parse")) return { stdout: `${BASE}\n` };
       if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
       return { stdout: "" };
@@ -1796,6 +1796,17 @@ test("box round, then a machine round: from the committed branch, on a new sessi
   await report(w, round);
   const stale = await w.engine.continueJob(job.id, { prompt: "once more", sessionID: PARENT });
   assert.equal(stale.error, `that job has a newer run — use ${round.id}`);
+});
+
+test("work saved on the box keeps the follow-up on the box: a machine would start without it", async () => {
+  const w = world();
+  const job = await ranOnTheBox(w);
+  cleanWorktree(w, job);
+  w.deps.keptWork = { find: async (dir, taskId) => (taskId === job.id ? { ref: `refs/manta/kept/${taskId}` } : null), retire: async () => {} };
+  w.engine = w.newEngine();
+  const round = await follow(w, job.id);
+  assert.notEqual(round.place?.on, "machine");
+  assert.equal(w.remote.named("nextRound").length, 0);
 });
 
 test("uncommitted work on the box keeps the follow-up on the box, and so do workers off", async () => {

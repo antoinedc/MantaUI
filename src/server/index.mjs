@@ -132,6 +132,7 @@ import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, scanHeldPaths, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
+import { createKeptWork } from "./keptWork.mjs";
 import { startSnapshotGc } from "./snapshotGc.mjs";
 import {
   uploadVoiceNote,
@@ -1686,6 +1687,7 @@ const delegateEngine = createDelegateEngine({
   gitRun: (args, opts) => gitRun(args, opts),
   // a process still in a task's folder keeps it (the same /proc read the worktree sweep uses)
   heldPaths: scanHeldPaths,
+  keptWork: createKeptWork({ git: (args, opts) => gitRun(args, opts) }),
   // a task's own temp folder goes with its worktree
   removeTaskScratch,
   // (`opts.signal`: the delegate engine's read limit aborts the request, so a timed-out transcript read does not keep its socket)
@@ -2012,7 +2014,7 @@ function resumeHandoffMaintenance() {
 const { stop: stopDelegateSweeper } = delegateEngine.startSweeper();
 
 // Worktree GC (tracker #69, src/server/worktreeGc.mjs): the worktree of a finished background job that is not cleaned up yet is removed (its
-// branch never): a clean one 24 hours after the job ended, one with uncommitted changes after 14 days. One bounded sweep two minutes after boot
+// branch never): a clean one 24 hours after the job ended, one with uncommitted changes after 14 days, its work saved on a git reference first. One bounded sweep two minutes after boot
 // and then hourly; `git worktree prune` weekly. Never one a running task, a busy session or a live process is in, one that is not a linked
 // sibling worktree of its repository, one holding commits no branch or tag does, or one with no job record. One `[worktree-gc]` journal line per
 // run; no setting.
