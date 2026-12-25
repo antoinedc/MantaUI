@@ -16,28 +16,35 @@ let handledSeq = 0;
 
 export type JumpToMessage = (messageId: string) => { rowId: string; revealed: boolean } | null;
 
-export function useShowWhereScroll({ sessionId, loaded, active, jump, onMissing }: {
-  sessionId: string;
+export function useShowWhereScroll({ sessionIds, loaded, active, jump, load, onMissing }: {
+  /** Every session of the conversation on screen, comma-separated: after a handoff a task may have started in an earlier one. */
+  sessionIds: string;
   /** The transcript has been read (a list, however short). */
   loaded: boolean;
   /** This panel is the one on screen. */
   active: boolean;
   /** Scrolls the transcript to the message and answers the row that draws it; null when the loaded part does not hold it. */
   jump: JumpToMessage;
+  /** Reads earlier parts of the conversation until the message is loaded; false when it can't be. */
+  load: (messageId: string) => Promise<boolean>;
   /** The message is not in the loaded part of the conversation. */
   onMissing: () => void;
 }): void {
-  const target = useShowWhere(sessionId);
+  const target = useShowWhere(sessionIds);
   const cancelFlash = useRef<(() => void) | null>(null);
   // the latest callbacks without restarting the wait on every render of the panel
-  const latest = useRef({ jump, onMissing });
-  latest.current = { jump, onMissing };
+  const latest = useRef({ jump, load, onMissing });
+  latest.current = { jump, load, onMissing };
 
   useEffect(() => {
     if (!target || target.seq <= handledSeq || !loaded || !active) return;
-    const t = setTimeout(() => {
+    const t = setTimeout(async () => {
       handledSeq = target.seq;
-      const jumped = latest.current.jump(target.messageId);
+      let jumped = latest.current.jump(target.messageId);
+      if (!jumped && (await latest.current.load(target.messageId))) {
+        await new Promise((r) => setTimeout(r, SETTLE_MS)); // the added rows have to be drawn first
+        jumped = latest.current.jump(target.messageId);
+      }
       if (!jumped) {
         latest.current.onMissing();
         return;

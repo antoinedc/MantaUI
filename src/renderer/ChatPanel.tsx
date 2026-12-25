@@ -543,7 +543,11 @@ export function ChatPanel({
   const partIds = [...thread.earlier.filter((p) => !p.gone).map((p) => p.sessionId), sessionId].join(",");
   const partIdsRef = useRef(partIds);
   partIdsRef.current = partIds;
-  const inConversation = useCallback((sid: string | null | undefined) => !!sid && partIdsRef.current.split(",").includes(sid), []);
+  // Loaded or not: what a link may name.
+  const conversationIds = [...thread.ids, sessionId].join(",");
+  const conversationIdsRef = useRef(conversationIds);
+  conversationIdsRef.current = conversationIds;
+  const inConversation = useCallback((sid: string | null | undefined) => !!sid && conversationIdsRef.current.split(",").includes(sid), []);
   // A new live part has nothing yet for a moment; the panel only shows its loading screen before it ever had anything.
   const everLoadedRef = useRef(false);
   everLoadedRef.current ||= !!messages;
@@ -1437,7 +1441,8 @@ export function ChatPanel({
 
   // Work modes: the task panel's "Show where it started" (A6.3): scroll to the message the task began from and ring it for 2.4 s. A message older than what is loaded is said, not skipped.
   useShowWhereScroll({
-    sessionId,
+    sessionIds: conversationIds,
+    load: thread.loadUntil,
     loaded: messages != null,
     active: isActive,
     jump: (messageId) => jumpToMessage(messageId, "smooth", true),
@@ -2284,15 +2289,23 @@ export function ChatPanel({
   }, [seedPrompt, setInput]);
 
   // The routines' status line opens this chat AT a message: once the transcript holds it, scroll there (one-shot, cleared either way).
-  const jumpTarget = useStore((s) => (s.jumpTarget && partIds.split(",").includes(s.jumpTarget.sid) ? s.jumpTarget.messageId : null));
+  const jumpTarget = useStore((s) => (s.jumpTarget && conversationIds.split(",").includes(s.jumpTarget.sid) ? s.jumpTarget.messageId : null));
   useEffect(() => {
-    if (!jumpTarget || !isActive || !joined?.some((m) => m.info.id === jumpTarget)) return;
+    if (!jumpTarget || !isActive || !joined) return;
+    if (!joined.some((m) => m.info.id === jumpTarget)) {
+      // In an earlier part that isn't loaded: read up to it (one in the live part is still on its way).
+      if (useStore.getState().jumpTarget?.sid !== sessionId) {
+        useStore.getState().setJumpTarget(null);
+        jumpToLoaded.current(jumpTarget);
+      }
+      return;
+    }
     const t = setTimeout(() => {
       scrollToMessage(jumpTarget, "auto");
       useStore.getState().setJumpTarget(null);
     }, 150);
     return () => clearTimeout(t);
-  }, [jumpTarget, isActive, joined, scrollToMessage]);
+  }, [jumpTarget, isActive, joined, sessionId, scrollToMessage]);
 
   const abort = useCallback(async () => {
     try {
@@ -2677,7 +2690,7 @@ export function ChatPanel({
     // runs before any auto-rename this session; once lastAutoRenamedTurnRef
     // is set, the every-Nth-turn path below takes over for drift tracking.
     // A continued conversation already has its name.
-    if (lastAutoRenamedTurnRef.current === 0 && carriedTurnsRef.current === 0 && !threadRef.current.continued) {
+    if (lastAutoRenamedTurnRef.current === 0 && carriedTurnsRef.current === 0 && threadRef.current.ids.length === 0) {
       autoRenameInFlightRef.current = true;
       void (async () => {
         try {

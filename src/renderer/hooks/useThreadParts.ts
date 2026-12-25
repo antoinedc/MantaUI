@@ -33,8 +33,8 @@ export type ThreadHistory = {
 };
 
 export type ThreadParts = ThreadHistory & {
-  /** The conversation has parts before the live one (loaded or not). */
-  continued: boolean;
+  /** The sessions before the live one, oldest first, loaded or not. */
+  ids: string[];
   /** Read, one part at a time, until `messageId` is loaded. false: it isn't in the conversation, or a read failed. */
   loadUntil: (messageId: string) => Promise<boolean>;
 };
@@ -320,7 +320,7 @@ export function useThreadParts(params: {
     loading,
     error: error ?? (threadFailed ? LOAD_EARLIER_FAILED : null),
     onLoad,
-    continued: state.ids.length > 0,
+    ids: state.ids,
     loadUntil,
   };
 }

@@ -9,6 +9,7 @@ import { act, forwardRef, Fragment, useImperativeHandle } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { readPlanSaved, writePlanSaved } from "./chatShared";
 import { resetHandoffStore } from "./handoffStore";
+import { requestShowWhere } from "./work/showWhere";
 import { installMockApi, mount, resetStore, type Harness, type MockApi, type MockEventBus } from "./testHarness";
 
 // jsdom has no layout, so Virtuoso draws no row added above the ones it first drew. This one draws them all and says
@@ -251,6 +252,20 @@ describe("ChatPanel — one conversation across a handoff", () => {
     await open("ses_c");
     await settle();
     expect(text()).toContain("first request");
+  });
+
+  it("shows where a task started when that is in an earlier part, though the panel is on the live one", async () => {
+    chain = ["ses_a", "ses_b", "ses_c"];
+    transcripts.ses_c = [user("ses_c", "c1", "newest words")];
+    await open("ses_c");
+    expect(text()).not.toContain("first request");
+    await act(async () => requestShowWhere({ sessionId: "ses_a", messageId: "a1" }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 600));
+    });
+    await settle();
+    expect(text()).toContain("first request");
+    expect(api.calls.opencodeMessages!.filter((c) => c[0] === "ses_a")).toHaveLength(1);
   });
 
   it("an older box is never asked for parts: the old messages go once the new session has its own", async () => {
