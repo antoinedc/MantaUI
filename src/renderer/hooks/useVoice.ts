@@ -61,6 +61,8 @@ export function useVoice(params: {
   setInput: (v: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement>;
   submitRef: React.RefObject<() => void>;
+  /** Sends a take's words as their own message, leaving the composer as it is: used when the composer changed while the take was transcribed. */
+  sendAloneRef?: React.RefObject<(text: string) => void>;
   setSendError: (e: string | null) => void;
   setSystemNotice: (n: string | null) => void;
   groqApiKey: string;
@@ -79,6 +81,7 @@ export function useVoice(params: {
     setInput,
     inputRef,
     submitRef,
+    sendAloneRef,
     setSendError,
     setSystemNotice,
     groqApiKey,
@@ -112,8 +115,13 @@ export function useVoice(params: {
     setDiscardArmed(false);
   }, []);
 
+  // A transcript returns after renders this callback never saw: always read the composer as it is now.
+  const latestInputRef = useRef(input);
+  latestInputRef.current = input;
+
   // Insert text at the caret, mirroring the composer's append behaviour.
   const insertAtCaret = (text: string) => {
+    const input = latestInputRef.current;
     const el = inputRef.current;
     if (el) {
       const start = el.selectionStart ?? input.length;
@@ -154,6 +162,10 @@ export function useVoice(params: {
       // the network block the pending row exists to eliminate. The pending row
       // is the wait signal; the composer stays fully idle from the moment the
       // take ends.
+      // Whether THIS take is to be sent, and the composer as it was when the take ended.
+      const sendIt = submitAfterTranscribeRef.current;
+      submitAfterTranscribeRef.current = false;
+      const draftAtEnd = latestInputRef.current;
       const peaks = artifact.peaks;
       const durationMs = artifact.durationMs;
       setPendingVoiceNote({ peaks, durationMs });
@@ -176,7 +188,6 @@ export function useVoice(params: {
             // Non-409 failure — drop the pending row and surface the error.
             setPendingVoiceNote(null);
             setSendError(res.error || `Voice upload failed (${res.status})`);
-            submitAfterTranscribeRef.current = false;
           }
           return;
         }
@@ -186,20 +197,19 @@ export function useVoice(params: {
         if (!text) {
           // Pipeline worked but Groq heard no speech (silence / too quiet).
           // Surface it so the release isn't a silent no-op.
-          submitAfterTranscribeRef.current = false;
           setSystemNotice(
             "Didn't catch any speech. Try again, a little louder or closer to the mic.",
           );
           return;
         }
-        insertAtCaret(text);
-        if (submitAfterTranscribeRef.current) {
-          submitAfterTranscribeRef.current = false;
-          setTimeout(() => submitRef.current?.(), 0);
+        if (sendIt && sendAloneRef && latestInputRef.current !== draftAtEnd) {
+          sendAloneRef.current?.(text);
+          return;
         }
+        insertAtCaret(text);
+        if (sendIt) setTimeout(() => submitRef.current?.(), 0);
       } catch (e) {
         setPendingVoiceNote(null);
-        submitAfterTranscribeRef.current = false;
         setSendError(e instanceof Error ? e.message : String(e));
       }
     },

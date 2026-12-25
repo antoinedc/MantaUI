@@ -17,13 +17,30 @@ function hidingClip(target: Range | Element): Element | null {
   return clip;
 }
 
+/** Where `target` sits inside a handoff row's message and can't be seen there: the row is closed, or the message is scrolled past it. */
+function hidingHandoff(target: Range): { row: HTMLDetailsElement; box: HTMLElement } | null {
+  const box = target.startContainer.parentElement?.closest<HTMLElement>("[data-handoff-message]");
+  const row = box?.closest("details");
+  if (!box || !row) return null;
+  if (row.open) {
+    const at = target.getBoundingClientRect?.();
+    const view = box.getBoundingClientRect();
+    if (!at || (at.top >= view.top && at.bottom <= view.bottom)) return null;
+  }
+  return { row, box };
+}
+
 export const isBelowCut = (target: Element): boolean => hidingClip(target) !== null;
 
 /** A search match below the cut of a folded message: ask that message to open and bring the match into view. Nothing happens once `signal` is aborted. */
 export function revealIfFolded(target: Range, signal: AbortSignal): void {
-  const clip = hidingClip(target);
+  const handoff = hidingHandoff(target);
+  const clip = handoff?.row ?? hidingClip(target);
   if (!clip || signal.aborted) return;
-  const open = () => clip.dispatchEvent(new CustomEvent(FOLD_REVEAL_EVENT));
+  const open = () => {
+    if (!handoff) clip.dispatchEvent(new CustomEvent(FOLD_REVEAL_EVENT));
+    else handoff.row.open = true; // the row's own toggle handler records it
+  };
   const scroller = clip.closest(".manta-transcript");
   if (!scroller) {
     open();
@@ -51,6 +68,8 @@ export function revealIfFolded(target: Range, signal: AbortSignal): void {
     open();
     frame(() =>
       frame(() => {
+        // the handoff message scrolls on its own: bring the match to its middle first
+        if (handoff) handoff.box.scrollTop += target.getBoundingClientRect().top - handoff.box.getBoundingClientRect().top - handoff.box.clientHeight / 2;
         const now = scroller.getBoundingClientRect();
         const at = target.getBoundingClientRect();
         if (at.top < now.top || at.bottom > now.bottom) scroller.scrollTop += at.top - now.top - now.height / 2;

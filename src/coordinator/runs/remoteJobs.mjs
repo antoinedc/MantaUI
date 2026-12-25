@@ -1,5 +1,6 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
+import { slugifyProjectName } from "../../shared/projectName.mjs";
 import { boxOnlyPath, placeOnServer, placeRun } from "./placement.mjs";
 import { recipeOf } from "./settings.mjs";
 
@@ -54,13 +55,17 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
  * realpath(path) → where it really is, or null (only for tests; the disk by default), server() → the user's own server
- * { id, address, reachable }, or null when none takes tasks.
+ * { id, address, reachable }, or null when none takes tasks, ownPrefix (the pilot's: only a task marked with it goes to that server;
+ * PR 3 removes it).
  */
-export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, server = () => null, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, server = () => null, ownPrefix = null, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
   /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
    *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
   const boxOnly = (job) => (job.boxFiles ? "attached files" : boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath }));
+  /** May this task go to the user's own server? With the pilot's prefix, only one whose branch or name starts with it (PR 3 removes this).
+   *  The branch survives a follow-up, the name does not; a queued task's name is still its title as written, hence the slug. */
+  const marked = (job) => !ownPrefix || slugifyProjectName(job.branch ?? job.name ?? "").startsWith(ownPrefix);
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
 
   /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
@@ -246,6 +251,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   async function onServer(job, slug, baseExists) {
     const own = server();
     if (!own) return null;
+    if (!marked(job)) return { on: "box", why: "not one of the pilot's tasks" };
     const facts = { reachable: own.reachable, snapshotReady: true, room: 1, baseExists, boxOnly: boxOnly(job) };
     const could = placeOnServer(job, facts);
     if (could.on !== "machine") return could;
@@ -308,7 +314,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   return {
     /** Is any machine open to a task now (under the machine and daily limits)? Which task is `room`'s question. */
     async free() {
-      const own = server();
+      // (which task isn't known here: with the pilot's prefix the server's room is free for nobody)
+      const own = ownPrefix ? null : server();
       if (own?.reachable) {
         try {
           if ((await within(link.capacity(undefined, { id: own.id, address: own.address }), askMs)).room > 0) return true;
@@ -378,7 +385,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
         // (the coordinator keeps a follow-up where the task's workspace is)
-        const own = server()?.reachable ? server() : null;
+        const own = marked(job) && server()?.reachable ? server() : null;
         if (!own && !recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here

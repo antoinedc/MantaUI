@@ -19,6 +19,10 @@ import { ARTIFACT_WINDOW_MS, artifactPingOf, createPings } from "./work/pings.mj
 import { createFailureScan } from "./work/pingReads.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { createRunLookup } from "./work/runLookup.mjs";
+import { decisionEntries } from "./work/pingReads.mjs";
+import { statusWorld, P as SLUG } from "./work/statusWorld.mjs";
+import { createRecoveryEngine } from "./work/recovery/engine.mjs";
+import { createRecoveryLedger, recordRunNow } from "./work/recovery/ledger.mjs";
 import {
   createRoutinesEngine,
   startRoutinesPoller,
@@ -4591,4 +4595,131 @@ test("Never can't be checked: the run fails and says why, with no session", asyn
   const run = w.store.runs[0];
   assert.equal(run.status, "failed");
   assert.match(run.error, /Couldn't read your autonomy settings/);
+});
+
+// ---- failure recovery: one notification, for the question ---------------------------------------------------------------------------------------
+
+/**
+ * A routine in a project on the real run binder and recovery ledger, its run `running`. As on the box, nothing has told the store the run
+ * ended when the engine finishes it: the box's job-ended hooks run after. `on`: failure recovery is on.
+ */
+async function recoveredRoutine(t, { on = true, bind = true, usable = null, extra = {} } = {}) {
+  const sw = statusWorld(t);
+  const broken = { ledger: false };
+  let w;
+  const loadJobs = async () => {
+    if (broken.ledger) throw new Error("the job store couldn't be read");
+    return [...w.jobsDb.values()];
+  };
+  const handle = sw.store.trackerHandle();
+  const ledger = createRecoveryLedger({
+    handle, loadJobs, folderState: async () => ({ exists: true, mounted: true }), usableAccounts: async () => usable, planLimit: () => null,
+    processStartedAt: async () => null, now: () => w.t, log: { warn: () => {} },
+  });
+  w = makeWorld({ jobMode: true, extra: { recovery: { holdsRun: (id) => ledger.holdsRun(id), closeRun: (id) => ledger.closeRun(id) }, ...(on ? { recordFailure: recordRunNow({ loadJobs, runBinder: () => sw.binder, ledger }) } : {}) } });
+  const engine = createRecoveryEngine({
+    handle, ledger, loadJobs, gate: { mayRepeat: async () => "yes", resultOf: () => null }, refusals: { remediesFor: async () => null }, now: () => w.t, log: { warn: () => {} },
+    facts: {
+      usableAccounts: async () => usable, limitResetsAt: async () => null, projectFolderExists: async () => true, folderExists: async () => true, hasAccounts: async () => true,
+      sessionExists: async () => true, routineSchedule: (id) => w.engine.scheduleOf(id),
+    },
+    actions: { sayFailed: (runId) => w.engine.notifyGivenUp(runId), routineRanSince: async () => false },
+  });
+  const r = await w.make(extra);
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  const job = w.jobsDb.get(run.jobId);
+  Object.assign(job, { origin: "delegate", completionOwner: "manta", engine: "v2", projectKey: SLUG, parentDirectory: "/proj", startedAt: w.t, submittedAt: w.t });
+  if (bind) await sw.bind(job);
+  sw.now = w.t;
+  return { sw, job, w, r, run, engine, ledger, broken, timeOut: () => w.endJob(run.id, { status: "failed", error: "reached its time limit of 30 min", endReason: "time-limit", finishedAt: w.t }) };
+}
+const pushed = (w) => w.notes.map((n) => [n.title, n.message]);
+const TIMED_OUT = [["Digest · failed", "timed out after 30 minutes"]];
+
+test("recovery on: a held failure sends no notification; its question sends one", async (t) => {
+  const { w, run, engine, ledger } = await recoveredRoutine(t, { usable: 0 });
+  await engine.tick(); // the first pass of a box quietens what it finds: this failure comes after it
+  await w.endJob(run.id, { status: "failed", error: "401 token revoked", model: "acme/large", finishedAt: w.t });
+  assert.equal(w.run(run.id).status, "failed");
+  assert.equal(ledger.holdsRun(run.id), true);
+  assert.deepEqual(pushed(w), []);
+  await engine.tick();
+  await engine.tick();
+  assert.equal(decisionEntries({ itemWaits: await engine.waits() }).length, 1);
+  assert.deepEqual(pushed(w), []);
+});
+
+test("recovery on: a routine already failing at the switch-on notifies at its next run's failure, once, and the question adds none", async (t) => {
+  // signed out, so the question is asked at once; the first pass of the box finds the failure and keeps quiet about it
+  const { sw, w, r, run, engine, ledger } = await recoveredRoutine(t, { usable: 0 });
+  const signedOut = (runId) => w.endJob(runId, { status: "failed", error: "401 token revoked", model: "acme/large", finishedAt: w.t });
+  sw.binder.runEnded({ ...w.jobsDb.get(run.jobId), status: "failed", error: "401 token revoked", model: "acme/large", finishedAt: w.t });
+  await engine.tick();
+  assert.equal(ledger.holdsRun(run.id), true);
+  assert.deepEqual(pushed(w), []);
+
+  w.t = at(9, 0, 10) + 24 * HOUR; // the next scheduled run
+  await w.tickAt(w.t);
+  const next = w.runs(r.id).find((x) => x.id !== run.id);
+  const job = w.jobsDb.get(next.jobId);
+  Object.assign(job, { origin: "delegate", completionOwner: "manta", engine: "v2", projectKey: SLUG, parentDirectory: "/proj", startedAt: w.t, submittedAt: w.t });
+  await sw.bind(job);
+  sw.now = w.t;
+  await signedOut(next.id);
+  assert.equal(ledger.holdsRun(next.id), true);
+  const failed = w.notes.filter((n) => n.title === "Digest · failed");
+  assert.equal(failed.length, 1);
+  await engine.tick();
+  await engine.tick();
+  assert.equal((await engine.waits()).length, 1);
+  await w.engine.notifyGivenUp(next.id);
+  assert.equal(w.notes.length, 1);
+});
+
+test("recovery on: a failure recovery doesn't hold still notifies", async (t) => {
+  const { w, timeOut } = await recoveredRoutine(t, { bind: false });
+  await timeOut();
+  assert.deepEqual(pushed(w), TIMED_OUT);
+});
+
+test("recovery on: an unreadable ledger still notifies", async (t) => {
+  const { w, broken, timeOut } = await recoveredRoutine(t);
+  broken.ledger = true;
+  await timeOut();
+  assert.deepEqual(pushed(w), TIMED_OUT);
+});
+
+test("recovery off: a failure notifies at once, although the ledger already holds it", async (t) => {
+  const { sw, job, w, run, ledger, timeOut } = await recoveredRoutine(t, { on: false });
+  sw.binder.runEnded({ ...job, status: "failed", endReason: "time-limit", finishedAt: w.t });
+  await ledger.sweep(); // the ledger records with recovery off too, and its sweep can come first
+  assert.equal(ledger.holdsRun(run.id), true);
+  await timeOut();
+  assert.deepEqual(pushed(w), TIMED_OUT);
+  assert.ok(w.run(run.id).terminalNotified);
+});
+
+test("recovery on: when the next run is due, recovery gives up without asking and the failed notification goes out then, once", async (t) => {
+  const { w, run, engine, timeOut } = await recoveredRoutine(t, { extra: { cron: "*/15 * * * *" } });
+  await timeOut();
+  assert.deepEqual(pushed(w), []);
+  w.t += 16 * MIN; // past the first of the tries
+  await engine.tick();
+  await engine.tick();
+  assert.deepEqual(await engine.waits(), []);
+  assert.deepEqual(pushed(w), TIMED_OUT);
+  await w.engine.notifyGivenUp(run.id);
+  assert.equal(w.notes.length, 1);
+});
+
+test("recovery on: a held run that files its report late gets the normal notification for that result", async (t) => {
+  for (const [notify, expected] of [["always", [["Digest", "Signups up 18%"]]], ["failures", []]]) {
+    const { w, run, ledger, timeOut } = await recoveredRoutine(t, { extra: { notify } });
+    await timeOut();
+    await w.report(run.sessionID);
+    assert.equal(w.run(run.id).status, "done");
+    assert.equal(ledger.holdsRun(run.id), false);
+    assert.deepEqual(pushed(w), expected, notify);
+  }
 });

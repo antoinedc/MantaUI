@@ -1,0 +1,48 @@
+2026-12-25T13:32:43
+== north
+file: line 1,line 2,line 3,line 4,line 5,line 6,line 7,line 8,line 9,line 10  (10 lines, 10 different)
+routine runs: 1 49704ac5cb done report="All ten lines are written" recovery=null
+task job_2c7ca804 failed time-limit reached its time limit of 10 minutes session 610a57859e continues - supersededBy 17e44165
+task 17e44165 done   session 610a57859e continues job_2c7ca804 supersededBy -
+chat messages about it: 1
+  - synthetic [background job "routine-ten-lines-north" ended] Its own line: All ten lines are written. Branch: routine-ten-lines-north (0 files changed) Worktree: /root/run/wt/north-routine-ten-lines-north All ten lines are written.
+all non-assistant chat messages: synthetic
+messages to the run's session: Your run was cut off. This part had already gone out, don't repeat it: 6 of 10 sent. The user approved sending the rest, although some of it may have gone out too. Do only the rest. This step had already taken effect: 6 of 10 sent. Don't repeat it. Check what is left and finish it. Note: the branch routine-ten-lines-north had been deleted. It was made again at commit 5b9baae0efb01f1d127ece9a2def0645e0f072ad; anything
+    <background-result kind="shell" id="sh_2ad3e8c91001WjLaXGvt5ekqIt" state="error" command="sleep 3600"> Shell.NotFoundError </background-result>
+    Based on local main @ 5b9baae0. Note: this repository has no remote, so the job starts from the checkout's current commit. You are running the scheduled routine "Ten lines north" (run #1, manual run, Fri 25 Dec 12:48 box time). This is a fresh session. You have no memory of earlier runs except the notes below. ## Instructions ROUTINE-WORKER TENLINES file=/root/run/files/north.txt progress=yes. Append the lines 1 to 1
+== south
+file: line 1,line 2,line 3,line 4,line 5,line 6  (6 lines, 6 different)
+routine runs: 1 d92b7620b7 timed_out report=null recovery=null
+task job_e1249ec9 failed time-limit reached its time limit of 10 minutes session 6ffd353514 continues - supersededBy -
+chat messages about it: 0
+all non-assistant chat messages: 
+messages to the run's session: <background-result kind="shell" id="sh_2ad3e8ecb003U3yhtvOXRX4etL" state="error" command="sleep 3600"> Shell.NotFoundError </background-result>
+    Based on local main @ 4d70e461. Note: this repository has no remote, so the job starts from the checkout's current commit. You are running the scheduled routine "Ten lines south" (run #1, manual run, Fri 25 Dec 12:48 box time). This is a fresh session. You have no memory of earlier runs except the notes below. ## Instructions ROUTINE-WORKER TENLINES file=/root/run/files/south.txt progress=yes. Append the lines 1 to 1
+== east
+file: line 1,line 2,line 3,line 4,line 5,line 6,line 7,line 8,line 9,line 10  (10 lines, 10 different)
+routine runs: 1 5f42f70b92 done report="All ten lines are written" recovery=null
+task job_9b2f8f08 failed time-limit reached its time limit of 10 minutes session 2565fe7a06 continues - supersededBy 50bfd660
+task 50bfd660 done   session 2565fe7a06 continues job_9b2f8f08 supersededBy -
+chat messages about it: 1
+  - synthetic [background job "routine-ten-lines-east" ended] Its own line: All ten lines are written. Branch: routine-ten-lines-east (0 files changed) Worktree: /root/run/wt/east-routine-ten-lines-east All ten lines are written.
+all non-assistant chat messages: synthetic
+messages to the run's session: Your run was cut off. This part had already gone out, don't repeat it: 6 of 10 sent. The user approved sending the rest, although some of it may have gone out too. Do only the rest. This step had already taken effect: 6 of 10 sent. Don't repeat it. Check what is left and finish it. Note: the branch routine-ten-lines-east had been deleted. It was made again at commit 954faf26cd61400c5d5c802c1bf735fce2263ff2; anything 
+    <background-result kind="shell" id="sh_2ad3e8f0f00319bsAl3FJnpBoc" state="error" command="sleep 3600"> Shell.NotFoundError </background-result>
+    Based on local main @ 954faf26. Note: this repository has no remote, so the job starts from the checkout's current commit. You are running the scheduled routine "Ten lines east" (run #1, manual run, Fri 25 Dec 12:48 box time). This is a fresh session. You have no memory of earlier runs except the notes below. ## Instructions ROUTINE-WORKER TENLINES file=/root/run/files/east.txt progress=yes. Append the lines 1 to 10 
+== west
+file: line 1,line 2,line 3,line 4,line 5,line 6  (6 lines, 6 different)
+routine runs: 1 163d405216 timed_out report=null recovery=null
+task job_2ae1434b failed time-limit reached its time limit of 10 minutes session a69fd69056 continues - supersededBy -
+chat messages about it: 0
+all non-assistant chat messages: 
+messages to the run's session: <background-result kind="shell" id="sh_2ad3e8f33001RKEISmRGjwJH6j" state="error" command="sleep 3600"> Shell.NotFoundError </background-result>
+    Based on local main @ 0f46ffb2. Note: this repository has no remote, so the job starts from the checkout's current commit. You are running the scheduled routine "Ten lines west" (run #1, manual run, Fri 25 Dec 12:48 box time). This is a fresh session. You have no memory of earlier runs except the notes below. ## Instructions ROUTINE-WORKER TENLINES file=/root/run/files/west.txt progress=no. Append the lines 1 to 10 t
+open questions: 0
+== file times
+2026-12-25 13:20:01.079942921 +0000 /root/run/files/bravo2.txt
+2026-12-25 13:15:59.104094298 +0000 /root/run/files/east.txt
+2026-12-25 13:14:56.191720050 +0000 /root/run/files/north.txt
+2026-12-25 12:48:07.780062700 +0000 /root/run/files/south.txt
+2026-12-25 13:02:05.550699902 +0000 /root/run/files/task.txt
+2026-12-25 13:20:34.953968374 +0000 /root/run/files/task3.txt
+2026-12-25 12:48:07.944062700 +0000 /root/run/files/west.txt

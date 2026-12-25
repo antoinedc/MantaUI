@@ -18,7 +18,7 @@
 // provider VALUE is memoized by ChatPanel (`taskContextValue`) for keystroke
 // stability, so passing it through as a prop keeps that identity intact.
 
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Virtuoso, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared";
@@ -35,7 +35,11 @@ import { MOTION_FAST } from "./chatMotion";
 import { CardMount } from "./components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
 import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
-import { getRunMap, opencodeMessagesTracked, useRunMap } from "./runEpoch";
+import { opencodeMessagesTracked, useRunMaps } from "./runEpoch";
+import { HandoffRow } from "./HandoffParts";
+import { holdPlace, type HeldPlace } from "./holdPlace";
+import type { ThreadHistory } from "./hooks/useThreadParts";
+import { prependedCount, threadMarks, type ThreadMark, type ThreadPart } from "./threadParts";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import {
   isRenderableRow,
@@ -58,7 +62,7 @@ import { planBackground, revealFor, stabilizePlan, type BackgroundPlan, type Sou
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
 import {
-  turnInfoFromView,
+  concatUserMessageText,
   createEntryMotionState,
   updateEntryMotion,
   formatDuration,
@@ -109,8 +113,12 @@ export type TranscriptContext = {
   // tail right after the todo checklist. Built by ChatPanel over the session's
   // pinned handoff records.
   handoffCards?: React.ReactNode;
-  // A continued agent conversation's "Earlier part" fold, rendered at the very top of the transcript (above "Load earlier messages").
+  // On a box without the thread read: a continued agent conversation's "Earlier part" fold, at the very top.
   earlierPart?: React.ReactNode;
+  /** Why the last "Load earlier" failed, shown with the button. */
+  loadEarlierError?: string | null;
+  /** Thread lines with no row to sit above yet (a part whose successor has nothing loaded). */
+  threadTail?: ThreadMark[];
   // BET-837: the pending voice-note row (upload/transcribe in flight) renders
   // here — after the message list, before the working indicator. When it
   // resolves into a real note it lands as a VoicePlayer on its message row.
@@ -136,6 +144,8 @@ export type TranscriptContext = {
 // nothing, and a stable reference keeps its memo'd MessageRow still.
 const NO_BLOCKS: Block[] = [];
 const NO_NAMES: SourceNames = new Map();
+const NO_PARTS: ThreadPart[] = [];
+const NO_MARKS: ReturnType<typeof threadMarks> = { before: new Map(), tail: [] };
 
 // The inputs `isRenderableRow` needs for one message. Pure, so both the live
 // `visibleMessages` memo and the load-earlier prediction (which runs it over a
@@ -237,7 +247,8 @@ export function LoadEarlierHeader({
         type="button"
         tone="default"
         onClick={onLoadEarlier}
-        disabled={loadingEarlier}
+        // Not `disabled`: that drops the keyboard focus, and there is usually more to load.
+        ariaDisabled={loadingEarlier}
       >
         {loadingEarlier ? "Loading…" : "Load earlier messages"}
       </Button>
@@ -254,6 +265,11 @@ export function LoadEarlierHeader({
 const LoadEarlier = ({ context }: { context: TranscriptContext }) => (
   <div style={{ ...TRANSCRIPT_INSET, paddingTop: "var(--sp-6)" }}>
     {context.earlierPart && <ErrorBoundary><div className="pb-3">{context.earlierPart}</div></ErrorBoundary>}
+    {context.loadEarlierError && (
+      <div className="text-center text-meta text-danger" role="alert">
+        {context.loadEarlierError}
+      </div>
+    )}
     <LoadEarlierHeader
       showLoadEarlier={context.showLoadEarlier}
       loadingEarlier={context.loadingEarlier}
@@ -261,6 +277,17 @@ const LoadEarlier = ({ context }: { context: TranscriptContext }) => (
     />
   </div>
 );
+
+/** A line between two parts of a conversation: the plain handoff row, or a deleted part's place. */
+function ThreadLine({ mark }: { mark: ThreadMark }) {
+  return mark === "handoff" ? (
+    <HandoffRow />
+  ) : (
+    <div className="text-center text-meta text-text-faint" data-testid="handoff-deleted-part">
+      This session was deleted.
+    </div>
+  );
+}
 
 // The live "working" indicator (BET-677). A real status line at the tail of
 // the transcript, rendered only while a turn is in flight: the loader, a
@@ -449,6 +476,7 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
       {context.activeTodos && context.activeTodos.length > 0 && (
         <ActiveTodos todos={context.activeTodos} onDismiss={context.onDismissTodos} />
       )}
+      {context.threadTail?.map((mark, i) => <ThreadLine key={i} mark={mark} />)}
       {context.handoffCards && (
         <ErrorBoundary>
           {context.handoffCards}
@@ -534,8 +562,10 @@ export type TranscriptProps = {
   backgroundCards?: ReadonlyArray<BackgroundCard>;
   // Handoff cards, mounted in the tail after the todo checklist (see TranscriptContext.handoffCards).
   handoffCards?: React.ReactNode;
-  // The continued conversation's "Earlier part" fold (see TranscriptContext.earlierPart).
+  // See TranscriptContext.earlierPart.
   earlierPart?: React.ReactNode;
+  /** The earlier parts of this conversation, drawn above `messages` (the live part), and how to load more of them. */
+  history?: ThreadHistory;
   // What the chat already knows about the senders of its background messages (schedule / routine / hook names, cadences), keyed by
   // `nameKey(kind, ref)`. One memoized Map from ChatPanel; absent = the row names its kind only.
   backgroundNames?: SourceNames;
@@ -596,6 +626,7 @@ function TranscriptBody({
   backgroundCards,
   handoffCards,
   earlierPart,
+  history,
   backgroundNames = NO_NAMES,
   scrollerElRef,
   followingRef,
@@ -632,24 +663,43 @@ function TranscriptBody({
   // widget, or a turn footer / truncation badge. A message a run spilled into
   // owns nothing and must not occupy a slot.
   const layoutRef = useRef<TranscriptLayout | null>(null);
-  // The box's run values (rev-merged by runEpoch.ts) and whether this box has them at all.
-  const runMap = useRunMap(sessionId);
+  // Everything drawn: the loaded earlier parts, then the live one. Only drawing and jumping read the joined list.
+  const earlier = history?.earlier ?? NO_PARTS;
+  const liveMessages = messages;
+  const parts = useMemo(
+    () => [...earlier.filter((p) => !p.gone), { sessionId, messages: liveMessages }],
+    [earlier, liveMessages, sessionId],
+  );
+  const joined = useMemo(
+    () => (earlier.length === 0 ? liveMessages : parts.flatMap((p) => p.messages)),
+    [earlier, parts, liveMessages],
+  );
+  // The box's run values (rev-merged by runEpoch.ts) and whether this box has them at all. Stored per session, so each
+  // part is laid out with its own.
+  const partIds = useMemo(() => parts.map((p) => p.sessionId), [parts]);
+  const runMaps = useRunMaps(partIds);
   const runsCapability = useBoxCapability("transcript-runs-1");
   const runsAvailable = runsCapability === false ? false : null;
   const layout = useMemo(() => {
-    const next = layoutTranscript(messages, {
-      running,
-      showThinking,
-      runs: runMap.runs,
-      minGen: runMap.minGen,
-      runsAvailable,
-    });
+    const layouts = parts.map((part, i) =>
+      layoutTranscript(part.messages, {
+        running: running && i === parts.length - 1,
+        showThinking,
+        runs: runMaps[i]?.runs,
+        minGen: runMaps[i]?.minGen,
+        runsAvailable,
+      }),
+    );
+    const next: TranscriptLayout =
+      layouts.length === 1
+        ? layouts[0]
+        : { blocksByMessage: new Map(layouts.flatMap((l) => [...l.blocksByMessage])), trailing: layouts[layouts.length - 1].trailing };
     // Stabilized so unchanged messages keep the SAME block arrays: MessageRow
     // is React.memo'd and fresh arrays per streaming delta would re-render
     // every row (AGENTS.md "Transcript row memoization").
     layoutRef.current = stabilizeLayout(layoutRef.current, next);
     return layoutRef.current;
-  }, [messages, running, showThinking, runMap, runsAvailable]);
+  }, [parts, running, showThinking, runMaps, runsAvailable]);
 
   // A finished reply is bare text and its tool runs are told by ONE "N steps" line (work/stepSummary.ts). The layout
   // above stays whole (the working line, jump-to-message and the run map read it); `drawBlocks` is what rows draw and what the row predicate sees. Both
@@ -658,20 +708,27 @@ function TranscriptBody({
   const drawBlocks = useMemo(() => withoutToolBlocks(layout.blocksByMessage, stripCache.current), [layout]);
   const stepsRef = useRef<StepsByMessage | null>(null);
   const stepsByMessage = useMemo<StepsByMessage>(() => {
-    stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(messages, layout.blocksByMessage, { running }));
+    stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(joined, layout.blocksByMessage, { running }));
     return stepsRef.current;
-  }, [messages, layout, running]);
+  }, [joined, layout, running]);
 
   // The compact artifact card under the reply that delivers it (work/artifactMatch.ts). Stable by content, and drawn beside the memoized row (like a background card), never as one of its props.
   const projectArtifacts = useProjectArtifacts();
   const artifactsRef = useRef<ArtifactsByMessage | null>(null);
   // the jobs of this conversation in the job store, as one primitive (a poll that changes nothing here changes nothing)
-  const storedJobIds = useStore((s) => Object.values(s.jobs).filter((j) => j.parentSessionID === sessionId).map((j) => j.id).sort().join(","));
+  // ("session job" pairs of every part, as one primitive)
+  const storedJobIds = useStore((s) => Object.values(s.jobs).filter((j) => j.parentSessionID != null && partIds.includes(j.parentSessionID)).map((j) => `${j.parentSessionID} ${j.id}`).sort().join(","));
   const artifactsByMessage = useMemo<ArtifactsByMessage>(() => {
-    const jobIds = conversationJobIds(messages, storedJobIds ? storedJobIds.split(",") : []);
-    artifactsRef.current = stabilizeArtifacts(artifactsRef.current, matchArtifacts(messages, projectArtifacts, { sessionId, jobIds }));
+    const jobs = storedJobIds ? storedJobIds.split(",").map((pair) => pair.split(" ")) : [];
+    const found: ArtifactsByMessage = new Map(
+      parts.flatMap((part) => {
+        const jobIds = conversationJobIds(part.messages, jobs.filter(([sid]) => sid === part.sessionId).map(([, id]) => id));
+        return [...matchArtifacts(part.messages, projectArtifacts, { sessionId: part.sessionId, jobIds })];
+      }),
+    );
+    artifactsRef.current = stabilizeArtifacts(artifactsRef.current, found);
     return artifactsRef.current;
-  }, [messages, projectArtifacts, sessionId, storedJobIds]);
+  }, [parts, projectArtifacts, storedJobIds]);
 
   // Every live media handle in the session: a canonical card for the same handle is not drawn a second time.
   const liveMediaHandles = useMemo(() => {
@@ -682,7 +739,7 @@ function TranscriptBody({
 
   const drawnMessages = useMemo(
     () =>
-      messages.filter((m) =>
+      joined.filter((m) =>
         isRenderableRow(
           m,
           rowContext(
@@ -697,7 +754,7 @@ function TranscriptBody({
           ),
         ),
       ),
-    [messages, drawBlocks, stepsByMessage, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
+    [joined, drawBlocks, stepsByMessage, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
   );
   const visibleMessages = drawnMessages;
 
@@ -742,7 +799,7 @@ function TranscriptBody({
   // A message folded into a background row is drawn by that row: the row id and index the rest of this component addresses it by.
   const locateRow = useCallback(
     (messageId: string): RowLocation | null => {
-      const at = locateVisibleRow(messageId, messages, visibleMessages, layout);
+      const at = locateVisibleRow(messageId, joined, visibleMessages, layout);
       if (!at) return null;
       const rowId = bgPlan.anchorOf.get(at.rowId) ?? at.rowId;
       let found: RowLocation | null = at;
@@ -761,7 +818,7 @@ function TranscriptBody({
         },
       };
     },
-    [messages, visibleMessages, layout, bgPlan, rows],
+    [joined, visibleMessages, layout, bgPlan, rows],
   );
 
   // Hand ChatPanel a way to turn a message id into the row that draws it. The
@@ -773,78 +830,49 @@ function TranscriptBody({
     rowLocatorRef.current = locateRow;
   }
 
-  // Load earlier (tail → full history) via Virtuoso's firstItemIndex. Prepending
-  // is Virtual's anchor-preservation mechanism: lowering firstItemIndex by the
-  // number of prepended rows keeps the user's scroll position without any
-  // scrollHeight/scrollTop math (the old applyFullHistory restore is deleted).
-  const [firstItemIndex, setFirstItemIndex] = useState(1_000_000);
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const onLoadEarlier = () => {
-    if (loadingEarlier) return;
-    setLoadingEarlier(true);
+  // Thread lines between parts, each above the first row of the part that follows it.
+  const marks = useMemo(() => {
+    if (!history?.marked || earlier.length === 0) return NO_MARKS;
+    const drawn = new Set(rows.map((m) => m.info.id));
+    return threadMarks([...earlier, { messages: liveMessages }], (m) => drawn.has(m.info.id));
+  }, [history?.marked, earlier, liveMessages, rows]);
+
+  // Older rows are added above without moving the reader: lowering Virtuoso's firstItemIndex by the number of rows
+  // prepended keeps the scroll position. It has to change in the same render as the rows, so it is derived here.
+  const anchorRef = useRef<{ first: number; rows: readonly OpencodeMessage[] }>({ first: 1_000_000, rows: [] });
+  if (anchorRef.current.rows !== rows) {
+    const shift = prependedCount(anchorRef.current.rows.map((m) => m.info.id), rows.map((m) => m.info.id));
+    anchorRef.current = { first: anchorRef.current.first - shift, rows };
+  }
+  const firstItemIndex = anchorRef.current.first;
+  const heldRef = useRef<HeldPlace | null>(null);
+  useLayoutEffect(() => {
+    heldRef.current?.keep();
+  }, [firstItemIndex]);
+  useEffect(() => () => heldRef.current?.release(), []);
+  const followRef = useRef(onFollowingChange);
+  followRef.current = onFollowingChange;
+  const detach = useCallback(() => followRef.current(false), []);
+  const loadFromHistory = () => {
+    heldRef.current?.release();
+    heldRef.current = holdPlace(scrollerElRef.current);
+    history?.onLoad();
+  };
+
+  // Without a `history` (a surface with one session): the whole session on one press.
+  const [loadingLive, setLoadingLive] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const loadWholeLive = () => {
+    if (loadingLive) return;
+    setLoadingLive(true);
+    setLiveError(null);
     opencodeMessagesTracked(sessionId, { view: true })
-      .then((newMessages: OpencodeMessage[]) => {
+      .then((all: OpencodeMessage[]) => {
         loadedAllRef.current = true;
-        // Anchor the scroll shift on VISIBLE rows: prepended rows that render
-        // nothing must not count toward the firstItemIndex shift, or the
-        // anchor is off by the number of hidden prepended rows (BET-874).
-        // "Visible" means the same row predicate as above, applied to a fresh
-        // layout of the full history (a tool run can now start in a prepended
-        // message and absorb rows that were visible before).
-        const fresh = getRunMap(sessionId);
-        const nextLayout = layoutTranscript(newMessages, {
-          running,
-          showThinking,
-          runs: fresh.runs,
-          minGen: fresh.minGen,
-          runsAvailable,
-        });
-        const nextTurns = turnInfoFromView(newMessages);
-        // With the steps line the rows are the ones it leaves: predict with the same derived blocks and lines (a prepended tool-only row is not a row).
-        const nextBlocks = withoutToolBlocks(nextLayout.blocksByMessage, stripCache.current);
-        const nextSteps = computeSteps(newMessages, nextLayout.blocksByMessage, { running });
-        // NOTE: the media / widget / finish maps used below only cover the
-        // messages loaded SO FAR, so a prepended message's media or widget row
-        // can't be predicted here. That is why the shift is anchored on the id
-        // of the row that was first on screen (its index in the new visible
-        // list) and NOT on a count difference between the two visible lists:
-        // a run starting in a prepended message can absorb rows that were
-        // visible before, so the two lists differ in more than the prepended
-        // rows. Do not "simplify" this back to `next.length - current.length`.
-        const nextVisible = newMessages.filter((m) =>
-          isRenderableRow(
-            m,
-            rowContext(
-              m,
-              nextBlocks,
-              nextTurns,
-              finishByMessageId,
-              mediaByMessageId,
-              widgetsByMessageId,
-              liveMediaHandles,
-              nextSteps,
-            ),
-          ),
-        );
-        // Rows prepended = how many now sit before the row that was first on
-        // screen. Falls back to the count difference if that row got absorbed
-        // into a run that now starts earlier.
-        // The list Virtuoso holds is the planned rows (background messages folded), so the anchor is measured in those.
-        const nextRows = planBackground(nextVisible, { askingMessageIds }).rows;
-        const anchorId = rows[0]?.info.id;
-        const anchorIdx = anchorId
-          ? nextRows.findIndex((m) => m.info.id === anchorId)
-          : -1;
-        const prepended =
-          anchorIdx >= 0 ? anchorIdx : nextRows.length - rows.length;
-        // Same state-update batch (React 18 auto-batches in promise callbacks):
-        // the data and the firstItemIndex shift must land together so Virtuoso
-        // treats the new rows as pre-pended, not appended.
-        setMessages(newMessages);
-        setFirstItemIndex((f) => f - prepended);
+        setMessages(all);
       })
-      .catch(() => { /* non-fatal — keep the tail; the button can be retried */ })
-      .finally(() => setLoadingEarlier(false));
+      .catch(() => setLiveError("Couldn't load earlier messages."))
+      .finally(() => setLoadingLive(false));
   };
 
   // What a folded message needs to keep its place when it opens or closes (FoldedMessage).
@@ -856,10 +884,11 @@ function TranscriptBody({
     progress,
     toolGroup: layout.trailing,
     showThinking,
-    showLoadEarlier:
-      !loadedAllRef.current && messages.length >= TRANSCRIPT_TAIL_LIMIT,
-    loadingEarlier,
-    onLoadEarlier,
+    showLoadEarlier: history ? history.hasMore : !loadedAllRef.current && messages.length >= TRANSCRIPT_TAIL_LIMIT,
+    loadingEarlier: history ? history.loading : loadingLive,
+    onLoadEarlier: history ? loadFromHistory : loadWholeLive,
+    loadEarlierError: history ? history.error : liveError,
+    threadTail: marks.tail,
     activeTodos,
     onDismissTodos,
     questions,
@@ -1072,7 +1101,9 @@ function TranscriptBody({
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
-                const row = block ? (
+                const row = m.info.role === "user" && m.view?.handoff ? (
+                  <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />
+                ) : block ? (
                   <BackgroundBlockRow block={block} names={backgroundNames} drawing={replyDrawing} />
                 ) : (
                   <MessageRow
@@ -1107,6 +1138,11 @@ function TranscriptBody({
                 const delivered = artifactsByMessage.get(m.info.id);
                 return (
                   <div style={turnStartIds.has(m.info.id) ? TURN_START_PAD : undefined}>
+                    {marks.before.get(m.info.id)?.map((mark, i) => (
+                      <div key={i} style={{ marginBottom: "var(--block-gap)" }}>
+                        <ThreadLine mark={mark} />
+                      </div>
+                    ))}
                     {row}
                     {bg && (
                       <div style={{ marginTop: "var(--block-gap)" }}>

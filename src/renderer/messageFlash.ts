@@ -32,6 +32,8 @@ function abortOnReaderScroll(controller: AbortController): void {
 export function highlightMatchesIn(el: Element, query: string, signal = new AbortController().signal): () => void {
   const noop = () => {};
   if (!query || query.trim().length === 0) return noop;
+  // A handoff row's line ("Show message") is not the message: a hit is looked for in the message it opens.
+  el = el.querySelector("[data-handoff-message]") ?? el;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   const lengths: number[] = [];

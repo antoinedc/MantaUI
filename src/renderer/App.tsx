@@ -7,6 +7,9 @@ import { ChatPanel } from "./ChatPanel";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { useTitleBarOverlaySync } from "./titleBarOverlay";
 import { IS_MAC } from "./platform";
+import { conversationKeys, type ConversationMemory } from "./threadParts";
+import { successorAliases } from "./handoffStore";
+import { findConversationOwner } from "./threadOwner";
 import { ExplorerSplit } from "./explorer/ExplorerPanel";
 import {
   openFileFromTranscript,
@@ -444,8 +447,15 @@ function Shell() {
 
   // Same pattern for chat-mode windows: mount a ChatPanel for each opencode
   // session we've ever opened, keep it mounted so scroll position + in-flight
-  // streaming state are preserved when switching back.
+  // streaming state are preserved when switching back. A panel is keyed by its
+  // CONVERSATION: a handoff moves a window to a new session inside the same one,
+  // and the panel (draft, uploads, a recording) must not be rebuilt.
   const visitedChats = useRef<Set<string>>(new Set());
+  const conversationMemory = useRef<ConversationMemory>(new Map());
+  const keyBySession = useMemo(() => conversationKeys(projects, successorAliases, conversationMemory.current), [projects]);
+  // The session each panel shows now; a panel whose window just went keeps its last one.
+  const sessionByKey = useRef(new Map<string, string>());
+  for (const [sid, key] of keyBySession) sessionByKey.current.set(key, sid);
   // Active window. Only a conversation's window carries opencodeSessionId; one without (a terminal) shows the notice.
   const activeWin = activeProjectName
     ? projects
@@ -453,6 +463,7 @@ function Shell() {
         ?.windows.find((w) => w.index === activeWindowByProject[activeProjectName])
     : null;
   const activeChatSessionId = activeWin?.opencodeSessionId ?? null;
+  const activeChatKey = activeChatSessionId ? (keyBySession.get(activeChatSessionId) ?? activeChatSessionId) : null;
 
   // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
   const wmProject = useWmProject({ wmView, setWmView, activeChatSessionId });
@@ -498,11 +509,11 @@ function Shell() {
   // time ref mutation is a StrictMode hazard). A re-render that just touches
   // unrelated fields must never mutate the visited set.
   useEffect(() => {
-    if (!activeChatSessionId) return;
-    if (visitedChats.current.has(activeChatSessionId)) return;
-    visitedChats.current.add(activeChatSessionId);
+    if (!activeChatKey) return;
+    if (visitedChats.current.has(activeChatKey)) return;
+    visitedChats.current.add(activeChatKey);
     setVisitEpoch((e) => e + 1);
-  }, [activeChatSessionId]);
+  }, [activeChatKey]);
 
   // M6/BET-730: a visited chat whose session no longer exists in any project
   // window is a zombie — unmount its panel (frees its transcript, SSE filters
@@ -510,20 +521,16 @@ function Shell() {
   // stay mounted forever.
   const [visitEpoch, setVisitEpoch] = useState(0);
   useEffect(() => {
-    const live = new Set<string>();
-    for (const p of projects) for (const w of p.windows) {
-      if (w.opencodeSessionId) live.add(w.opencodeSessionId);
-    }
     const toRemove = pruneVisitedSessions(
       visitedChats.current,
-      live,
-      activeChatSessionId,
+      new Set(keyBySession.values()),
+      activeChatKey,
     );
     if (toRemove.length > 0) {
       for (const sid of toRemove) visitedChats.current.delete(sid);
       setVisitEpoch((e) => e + 1);
     }
-  }, [projects, activeChatSessionId]);
+  }, [keyBySession, activeChatKey]);
 
   // Render the visited-chat loop from a snapshot keyed on visitEpoch so the
   // panel list re-runs (and the zombie panel unmounts) right after a prune.
@@ -1406,13 +1413,12 @@ function Shell() {
               return;
             }
             if (!sid) return;
-            for (const p of projectsRef.current) {
-              const w = p.windows.find((win) => win.opencodeSessionId === sid);
-              if (w) {
-                setActive(p.tmuxSession, w.index);
-                break;
-              }
-            }
+            findConversationOwner(sid).then(
+              (owner) => {
+                if (owner) setActive(owner.tmuxSession, owner.windowIndex);
+              },
+              (e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open that conversation: ${String((e as Error)?.message ?? e)}` }),
+            );
           };
         } catch {
           /* Notification construction can throw if permission was revoked */
@@ -2320,7 +2326,8 @@ function Shell() {
               )}
               {/* Chat panels (opencode chat-mode windows): one per visited */}
               {/* session id, visible only when it's the active session. */}
-              {visitedChatIds.map((sid) => {
+              {visitedChatIds.map((key) => {
+                const sid = sessionByKey.current.get(key) ?? key;
                 // owner is null if the window was killed remotely but manta
                 // still has the panel mounted — fork/delete buttons
                 // gracefully no-op then.
@@ -2332,7 +2339,7 @@ function Shell() {
                       ?.windows.find((w) => w.index === owner.windowIndex)?.name ?? null)
                   : null;
                 return (
-                  <PanelShell key={`chat:${sid}`} active={isActiveChat}>
+                  <PanelShell key={`chat:${key}`} active={isActiveChat}>
                     <WmBarProvider value={isActiveChat ? barHost : null}>
                     <WmMenuProvider value={isActiveChat && !barHost ? menuHost : null}>
                     <ExplorerSplit sessionId={sid} cwd={owner?.cwd ?? ""} active={isActiveChat && owner != null}>

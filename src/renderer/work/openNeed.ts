@@ -6,7 +6,8 @@ import { useCallback } from "react";
 import { openChatWindow } from "../agents/useOpenTask";
 import { openJobSession, backgroundApi } from "../backgroundRun";
 import { errText } from "../agents/agentsView";
-import { resolveSessionOwner, useStore } from "../store";
+import { useStore } from "../store";
+import { findConversationOwner } from "../threadOwner";
 import type { OtherAction, OtherNeed } from "./needsCards";
 
 /** Run the action of one row. Throws a sentence when it can't be done. */
@@ -23,7 +24,7 @@ export async function openNeedAction(action: OtherAction, openTeam: () => void):
     case "session": {
       const st = useStore.getState();
       await st.refresh();
-      const owner = resolveSessionOwner(useStore.getState().projects, action.sessionId);
+      const owner = await findConversationOwner(action.sessionId);
       if (!owner) {
         // a closed chat is opened again where it was: its own session in a window of its project's workspace (the box says so in a sentence when it is gone)
         const r = action.fallbackSlug ? await window.api.agentsOpenChat({ slug: action.fallbackSlug }) : await window.api.agentsOpenSessionChat({ sessionId: action.sessionId });
