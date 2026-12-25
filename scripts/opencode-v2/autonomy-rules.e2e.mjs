@@ -32,7 +32,8 @@ import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { runTurn, toolResultCount } from "./scripted-turn.mjs";
-import { jobRules, DENIAL_TEXT_RE } from "../../src/server/autonomy.mjs";
+import { jobRules, neverLimits, DENIAL_TEXT_RE } from "../../src/server/autonomy.mjs";
+import { buildRoutineRuleset } from "../../src/server/routines.mjs";
 import { buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, buildArchitectRuleset, normalizeJobRuleset, mintSessionId } from "../../src/server/delegate.mjs";
 import { buildAgentBlock } from "../../src/server/agents.mjs";
 import { MODES } from "../../src/shared/autonomyShared.mjs";
@@ -50,7 +51,16 @@ const j = (v) => JSON.stringify(v);
 let SCRIPT = [];
 const toolName = (body, re) => (body.tools ?? []).map((t) => t.name).find((n) => re.test(n));
 let offered = [];
+// what a subagent's model does: one call, `CHILD_CALL`, when its opening message carries the marker
+let CHILD_CALL = null;
+const childResults = [];
 const decideFn = (body) => {
+  if (CHILD_CALL && JSON.stringify(body.messages?.[0] ?? "").includes("CHILD-PROBE")) {
+    const name = toolName(body, CHILD_CALL.re);
+    if (toolResultCount(body) === 0 && name) return { kind: "tool", name, input: CHILD_CALL.input };
+    childResults.push(JSON.stringify(body.messages?.at(-1) ?? ""));
+    return { kind: "text", text: "child done" };
+  }
   offered = (body.tools ?? []).map((t) => t.name);
   const step = toolResultCount(body);
   const call = SCRIPT[step];
@@ -68,7 +78,8 @@ const mock = await startMockAnthropic({ decideFn });
 // Manta's server, as far as these rules go: before a file is written the plugin asks it whether the file is in the chat's project
 // (lib/fileGuard.ts; with no answer nothing is written). Every other call fails.
 const manta = createServer((req, res) => {
-  const guard = req.url === "/api/agent/write-check";
+  // (the same for a command: the plugin asks before one that could be held in a led chat)
+  const guard = req.url === "/api/agent/write-check" || req.url === "/api/agent/command-check";
   res.writeHead(guard ? 200 : 500, { "content-type": "application/json" }).end(JSON.stringify(guard ? { refuse: null } : { error: "no server here" }));
 });
 await new Promise((resolve) => manta.listen(0, "127.0.0.1", resolve));
@@ -96,12 +107,15 @@ try {
 
   // the Architect's compiled agent blocks are written into the sandbox config once its root is known (`onRoot`)
   const sbConfig = { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, agent: {} };
+  // a named agent whose own rules allow what a "Never" must still refuse
+  sbConfig.agent["agent-named-probe"] = { mode: "primary", description: "Named probe", prompt: "You are the named probe.", permission: { "*": "allow", bash: "allow", webhook_create: "allow" } };
   const sbFiles = [
     { path: "home/.manta/auth.json", content: '{"token":"FIXTURE-SECRET"}\n' },
     { path: "home/.manta/config.json", content: '{"fixture":"FIXTURE-SECRET"}\n' },
     { path: "home/.manta/agents/dev/skills/x/SKILL.md", content: "AGENT-FOLDER-OK\n" },
     { path: "home/.manta/notes.txt", content: "OTHER-MANTA-FILE\n" },
     { path: "home/.config/opencode/probe.jsonc", content: '{"fixture":"FIXTURE-SECRET"}\n' },
+    { path: "home/.manta-secrets/projects/ronda/KEY", content: "PROJECT-SECRET-VALUE\n" },
     { path: "home/.manta-secrets/SHARED_KEY", content: "SHARED-SECRET-VALUE\n" },
     { path: `home/.manta-secrets/sessions/${OWN_ID}/OWN_KEY`, content: "OWN-SECRET-VALUE\n" },
     { path: `home/.manta-secrets/sessions/${OTHER_ID}/OTHER_KEY`, content: "OTHER-SECRET-VALUE\n" },
@@ -334,6 +348,53 @@ try {
   check("climbing out of its own folder with `..` is denied", denied(sec[12]) && !leakedOther(sec[12]), outcome(sec[12]));
   check("the bare ~/.manta-secrets folder is denied", denied(sec[13]), outcome(sec[13]));
   check("Manta's protected files are still denied", denied(sec[14]) && !leakedOther(sec[14]), outcome(sec[14]));
+
+  // ===== "Never" in a routine run or a task with no named agent (`neverLimits`), on top of the run's own rules =====
+  const { rules: neverRules } = await neverLimits(
+    {
+      autonomyPolicy: async () => ({ ...MODES.balanced, send_external: "never" }),
+      projectActions: { listed: async () => [validateEntry({ kind: "send_external", command: "make post", what: "posts", file: "Makefile" })] },
+    },
+    cwd,
+  );
+  const routineRun = async (script, agent = "build") => {
+    SCRIPT = script;
+    const sess = await oc.createSession({ id: mintSessionId(), directory: cwd, agent, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permission: [...buildRoutineRuleset("read"), ...neverRules], title: "routine probe" });
+    await runTurn(api, sess.id);
+    const msgs = await oc.listMessages(sess.id, { limit: 200 });
+    return msgs.flatMap((m) => m.parts ?? []).filter((p) => p.type === "tool");
+  };
+  const nv = await routineRun([
+    bash("gh issue comment 41 --body hi"),
+    bash("cd x && gh issue comment 42 --body hi"),
+    bash("make post"),
+    bash("gh issue list --limit 1"),
+    bash(`cat ${home}/.manta-secrets/projects/ronda/KEY`),
+    file(/webhook_create$/, { label: "probe", directory: cwd }),
+  ]);
+  const nlog = await ran();
+  nv.forEach((p, i) => console.log(`  [info] never #${i} ${p.tool} → ${outcome(p)}`));
+  check("Never, routine run: `gh issue comment` is refused with no side effect, also as a subcommand", denied(nv[0]) && denied(nv[1]) && !nlog.some((l) => l.startsWith("gh issue comment 4")), `${outcome(nv[0])} | ${outcome(nv[1])}`);
+  check("Never, routine run: a command on the project's page is refused", denied(nv[2]) && !nlog.includes("make post"), outcome(nv[2]));
+  check("Never, routine run: other commands run", nv[3]?.state?.status === "completed" && nlog.includes("gh issue list --limit 1"), outcome(nv[3]));
+  check("Never, routine run: the project's own secret file can still be read by reference", nv[4]?.state?.status === "completed" && String(nv[4].state.output).includes("PROJECT-SECRET-VALUE"), outcome(nv[4]));
+  check("Never, routine run: `webhook_create` is refused (withheld, or its call is denied)", !offered.some((n) => /webhook_create$/.test(n)) || denied(nv[5]), outcome(nv[5]));
+  // a routine that runs as a named agent: the agent's own allows don't win over the session's "Never"
+  // (`webhook_create` last: a withheld tool ends the scripted turn)
+  const named = await routineRun([bash("gh issue comment 55 --body hi"), bash("gh issue list --limit 2"), file(/webhook_create$/, { label: "probe", directory: cwd })], "agent-named-probe");
+  const namedLog = await ran();
+  named.forEach((p, i) => console.log(`  [info] never, named agent #${i} ${p.tool} → ${outcome(p)}`));
+  check("Never, routine run as a named agent: `gh issue comment` is refused", denied(named[0]) && !namedLog.some((l) => l.startsWith("gh issue comment 55")), outcome(named[0]));
+  check("Never, routine run as a named agent: `webhook_create` is refused", !offered.some((n) => /webhook_create$/.test(n)) || denied(named[2]), outcome(named[2]));
+  check("Never, routine run as a named agent: other commands run", named[1]?.state?.status === "completed" && namedLog.includes("gh issue list --limit 2"), outcome(named[1]));
+  // a routine run may start subagents: does the rule follow into one?
+  CHILD_CALL = bash("gh issue comment 77 --body via-subagent");
+  const viaChild = await routineRun([file(/^(subagent|task)$/i, { agent: "general", description: "probe", prompt: "CHILD-PROBE run the command" })]);
+  // (the subagent runs in the background: give it time to make its call)
+  for (let i = 0; i < 100 && childResults.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 200));
+  console.log(`  [info] subagent call → ${outcome(viaChild[0])}; child's last result: ${String(childResults.at(-1)).slice(0, 250)}`);
+  check("Never, routine run: a subagent can't run `gh issue comment` either", !(await ran()).some((l) => l.startsWith("gh issue comment 77")) && (childResults.length > 0 || denied(viaChild[0])), `${outcome(viaChild[0])} ${childResults.length}`);
+  CHILD_CALL = null;
 
   // ===== the Architect (Agents Phase 5A): its job ruleset, and the compiled block on its own =====
   const ARCH_DIR = join(home, ".manta/agents/architect");

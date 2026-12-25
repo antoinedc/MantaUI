@@ -89,6 +89,7 @@ import {
   decide as decideAutonomy,
   taskPromptSection,
   taskFooter,
+  neverLimits,
   extractActions,
   actionLines,
   isInsideMantaFolders,
@@ -1048,13 +1049,13 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
   const restore = rest.launch?.restore;
   if (restore && typeof restore === "object") {
-    const { projectPatterns: _rp, selfReport: _rs, ...kept } = restore;
+    const { projectPatterns: _rp, selfReport: _rs, neverRules: _rn, ...kept } = restore;
     return { ...rest, launch: { ...rest.launch, restore: kept }, modelUsed };
   }
   return { ...rest, modelUsed };
@@ -3835,7 +3836,19 @@ export async function resumeJob(id, deps = {}) {
       // the final ruleset is recomputed from the base it started with. A task from before the settings existed has no
       // base to recompute from.
       let autonomy = null;
+      // a plain task's fresh session gets the "Never" rules of now
+      let never = null;
+      let neverLine = "";
       if (isLegacySpecialist(peek)) return { ok: false, error: LEGACY_TASK };
+      if (peek.specialist !== true) {
+        const current = await plainLimits(deps, peek.parentDirectory);
+        if (!current.ok) return { ok: false, error: current.error };
+        neverLine = current.line;
+        if (current.rules.length > 0 || peek.neverRules) {
+          const permission = [...(permissionBeforeNever(peek) ?? []), ...current.rules];
+          never = { permission: permission.length > 0 ? permission : null, neverRules: current.rules.length > 0 ? current.rules : undefined };
+        }
+      }
       if (peek.specialist === true) {
         const current = await currentAutonomyPolicy(deps);
         if (!current.ok) return { ok: false, error: current.error };
@@ -3861,12 +3874,13 @@ export async function resumeJob(id, deps = {}) {
         childId: peek.childSessionID,
         nextChildId,
         autonomy,
+        never,
         text: buildJobPrompt({
           prompt: await buildResumePrompt(peek, deps, peek.childSessionID),
           worktree: peek.worktree,
           branch: peek.branch,
           allowPr: peek.allowPr !== false,
-          autonomy: autonomy?.text ?? "",
+          autonomy: autonomy?.text ?? neverLine,
           specialist: peek.specialist === true,
           machine: offBox(peek),
         }),
@@ -7158,7 +7172,7 @@ function namesOtherWork(old, ticket) {
 function startAfresh(old, input, deps) {
   const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
   return startJob({ ...old, ...input, itemRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
-    prompt: input.prompt, plainBrief: input.plainBrief, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
+    prompt: input.prompt, plainBrief: input.plainBrief, permission: old.basePermission ?? permissionBeforeNever(old), model: input.model ?? old.launch?.model,
     effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
     isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
@@ -7243,6 +7257,11 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       if (!current.ok) return { ok: false, status: 500, error: current.error };
       if (policyKey(current.policy) !== peeked.job.autonomyKey) return { ok: false, status: 409, error: POLICY_CHANGED };
       if (isWriterJob(peeked.job) && decideAutonomy("edit_code", current.policy) === "never") return { ok: false, status: 409, error: CODE_OFF };
+    } else {
+      // the same for a task that isn't handed off: its session can't take a "Never" the user added since
+      const current = await plainLimits(deps, peeked.job.parentDirectory);
+      if (!current.ok) return { ok: false, status: 500, error: current.error };
+      if (current.rules.some((n) => !(peeked.job.permission ?? []).some((r) => sameRule(r, n)))) return { ok: false, status: 409, error: POLICY_CHANGED };
     }
     // Who else is driving the session, and does it still exist? (async reads, so outside the store lock)
     // (a task on a machine: its record decides; the box's session list can't say anything about it)
@@ -7919,6 +7938,22 @@ const V2_JOB_AGENT = "build";
 
 // ---- a specialist's task: autonomy settings (Agents Phase 3) ----------------
 
+// An action the user set to "Never" also holds in every task that isn't a handed-off one (`specialist`, which has `jobRules`): a plain
+// task, and a routine run whether or not it names an agent (autonomy.mjs `neverLimits`). Appended last, so an agent's own allows don't win.
+const sameRule = (a, b) => a.permission === b.permission && a.pattern === b.pattern && a.action === b.action;
+async function plainLimits(deps, directory) {
+  try {
+    return { ok: true, ...(await neverLimits(deps, directory)) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+// A plain task's ruleset without the "Never" rules appended to it (`neverRules`), to append the current ones; null when that leaves none.
+function permissionBeforeNever(job) {
+  if (!job.neverRules) return job.permission;
+  const rest = (job.permission ?? []).filter((r) => !job.neverRules.some((n) => sameRule(r, n)));
+  return rest.length > 0 ? rest : null;
+}
 const isWriterJob = (job) => (job?.isolation ?? (job?.worktree ? "worktree" : "none")) === "worktree";
 // a Phase 1/2 specialist job: no autonomy snapshot, but it carries an agent's name and runs an `agent-<slug>` opencode agent
 const isLegacySpecialist = (job) => job?.specialist !== true && !!job?.agentName && typeof job?.agent === "string" && job.agent.startsWith("agent-");
@@ -8131,6 +8166,11 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     projectPatternsNow = buildProjectPatterns(project.entries);
     if (projectPatternsNow.error) return { ok: false, error: projectPatternsNow.error };
   }
+  let limits = { rules: [], line: "" };
+  if (!specialist) {
+    limits = await plainLimits(deps, parentDirectory);
+    if (!limits.ok) return { ok: false, error: limits.error };
+  }
 
   // `reserved.id` is set once a request-bound launch wrote its reservation record. Everything from there to the job's own record
   // (the worktree, the prompt, the request preparation) runs before any child session exists, so a failure in it leaves nothing
@@ -8297,6 +8337,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       : placing && tracked ? evidenceDirectory(jobId)
         : worktree ?? parentDirectory;
     if (readOnly && tracked?.checkout) jobPermission.push({ permission: "external_directory", pattern: `${executionDirectory}/**`, action: "allow" });
+    // last, so no grant above wins over a "Never"
+    if (limits.rules.length > 0) jobPermission = [...(jobPermission ?? []), ...limits.rules];
 
     const t = now();
     let launchModel = toDeliverModel(effectiveModel);
@@ -8319,7 +8361,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       readOnly,
       canRun: !!routineRefOf(input),
       allowPr: input?.allowPr !== false,
-      autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
+      autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : limits.line,
       specialist,
       machine: !!placing,
     }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
@@ -8345,6 +8387,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
+      ...(limits.rules.length > 0 ? { neverRules: limits.rules } : {}),
       ...(specialist
         ? {
             specialist: true,
@@ -9545,6 +9588,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     ending: undefined,
     continueAfter: undefined,
     gateFailed: undefined,
+    ...prepared.never,
     // a specialist's task resumes under the CURRENT settings (recomputed in resumeJob); its previous attempt's told /
     // blocked actions are cleared with the new attempt
     ...(prepared.autonomy
@@ -9598,6 +9642,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
         endReason: prior.endReason,
         jobProgress: prior.jobProgress,
         launch: job.launch ? { ...job.launch, restore: undefined } : null,
+        ...(prepared.never ? { permission: job.permission, neverRules: job.neverRules } : {}),
         ...(prepared.autonomy
           ? {
               permission: job.permission,

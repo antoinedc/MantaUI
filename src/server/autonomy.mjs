@@ -20,7 +20,7 @@ import {
   KIND_WORDS,
   SELF_REPORT_HEADING,
 } from "../shared/autonomyShared.mjs";
-import { TASK_KINDS, projectSection } from "./projectActions.mjs";
+import { TASK_KINDS, projectSection, projectPatterns } from "./projectActions.mjs";
 import { mergeCommands } from "./mergeCommand.mjs";
 
 export { LEVELS, ACTION_KINDS, SERVER_KINDS, BINARY_KINDS, MODES, MODE_NAMES, DEFAULT_MODE, KIND_LABELS, KIND_TITLES, LEVEL_TITLES, MODE_TITLES };
@@ -335,20 +335,7 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   for (const [pattern] of MERGE_PATTERNS) deny("bash", pattern);
 
   // per kind, when the policy keeps the action from a task
-  for (const kind of ACTION_KINDS) {
-    const entry = KIND_PATTERNS[kind];
-    if (!entry) continue;
-    const level = decide(kind, policy);
-    if (level !== "ask" && level !== "never") continue;
-    for (const [pattern] of entry.bash) deny("bash", pattern);
-    for (const tool of entry.tools) deny(tool, "*");
-  }
-  // commands the project's own "Actions in this project" page lists: only ever more denies, only for ask / never
-  for (const p of Array.isArray(projectPatterns) ? projectPatterns : []) {
-    if (typeof p?.pattern !== "string" || !p.pattern || !ACTION_KINDS.includes(p.kind)) continue;
-    const level = decide(p.kind, policy);
-    if (level === "ask" || level === "never") deny("bash", p.pattern);
-  }
+  rules.push(...kindRules(policy, ["ask", "never"], projectPatterns));
   if (keepAgentFolder) {
     // the agent's own home folder: its workspace, where it may read, write and edit (a mockup, notes, drafts). Its
     // agent.md, compiled prompt, skills and learned store stay denied above: they change only through proposals.
@@ -362,6 +349,59 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
     rules.push({ permission: "external_directory", pattern: `${agentFolder}/**`, action: "allow" });
   }
   return rules;
+}
+
+/** The deny rules for every kind whose level is one of `levels`: the built-in commands and tools, then the project page's commands. */
+function kindRules(policy, levels, projectPatterns) {
+  const held = (kind) => levels.includes(decide(kind, policy));
+  const rules = [];
+  const deny = (permission, pattern) => rules.push({ permission, pattern, action: "deny" });
+  for (const kind of ACTION_KINDS) {
+    const entry = KIND_PATTERNS[kind];
+    if (!entry || !held(kind)) continue;
+    for (const [pattern] of entry.bash) deny("bash", pattern);
+    for (const tool of entry.tools) deny(tool, "*");
+  }
+  // commands the project's own "Actions in this project" page lists: only ever more denies
+  for (const p of Array.isArray(projectPatterns) ? projectPatterns : []) {
+    if (typeof p?.pattern === "string" && p.pattern && ACTION_KINDS.includes(p.kind) && held(p.kind)) deny("bash", p.pattern);
+  }
+  return rules;
+}
+
+export const PAGE_UNREADABLE = 'Couldn\'t read the project\'s "Actions in this project" page; try again';
+
+/**
+ * What holds in a routine run (with or without a named agent) and in a plain task: only the actions the user set to "Never" (no other rule of `jobRules`).
+ * `{ rules, line }` — deny rules to append to the session's own, and the one line its opening text carries; both empty when nothing is
+ * on Never. Throws an AutonomyError when the settings or the project's page can't be read: nothing runs unchecked.
+ *
+ * @param {object} deps `autonomyPolicy()` and `projectActions.listed({ directory })`; with no `autonomyPolicy` there are no settings to hold
+ */
+export async function neverLimits({ autonomyPolicy, projectActions } = {}, directory) {
+  const none = { rules: [], line: "" };
+  if (typeof autonomyPolicy !== "function") return none;
+  let policy;
+  try {
+    policy = await autonomyPolicy();
+  } catch {
+    throw new AutonomyError(SETTINGS_UNREADABLE);
+  }
+  const kinds = TASK_KINDS.filter((k) => decide(k, policy) === "never");
+  if (kinds.length === 0) return none;
+  let listed;
+  try {
+    listed = (await projectActions?.listed?.({ directory })) ?? [];
+  } catch (e) {
+    console.warn("[autonomy] reading the project's listed commands failed:", e?.message ?? e);
+    throw new AutonomyError(PAGE_UNREADABLE);
+  }
+  const patterns = projectPatterns(listed);
+  if (patterns.error) throw new AutonomyError(patterns.error);
+  return {
+    rules: kindRules(policy, ["never"], patterns),
+    line: `Not allowed in this run (the user's settings): ${kinds.map((k) => KIND_LABELS[k]).join("; ")}. Don't work around it; report it instead.`,
+  };
 }
 
 // The agent's own workspace folder, `~/.manta/agents/<slug>/home` (agents.mjs creates it).

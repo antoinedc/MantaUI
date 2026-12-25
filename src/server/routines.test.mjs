@@ -4539,3 +4539,56 @@ test("a headless resume lists the commands the restart killed", async () => {
   await judge(w);
   assert.match(w.prompts[1].text, /- npm run export/);
 });
+
+// ---- Never holds in a run with no named agent -------------------------------
+
+const neverDeps = (level) => ({
+  autonomyPolicy: async () => ({ send_external: level }),
+  projectActions: { listed: async () => [] },
+});
+const denies = (rules, permission, pattern) => rules.some((r) => r.permission === permission && r.pattern === pattern && r.action === "deny");
+const headlessRun = async (extra, routine = {}) => {
+  const w = makeWorld({ extra });
+  w.agentsDb.set("dev", { key: "agent-dev", seat: "" });
+  await w.make(routine);
+  await w.tickAt(at(9, 0, 5));
+  return w;
+};
+
+test("Never: a run in no project refuses the commands and tools, and its opening text says so", async () => {
+  const w = await headlessRun(neverDeps("never"));
+  const rules = w.created[0].permission;
+  assert.deepEqual(rules.slice(0, buildRoutineRuleset("read").length), buildRoutineRuleset("read"));
+  assert.ok(denies(rules, "bash", "gh issue comment*"));
+  assert.ok(denies(rules, "webhook_create", "*"));
+  assert.match(w.prompts[0].text, /Not allowed in this run \(the user's settings\): send messages or data[^\n]*report it instead\./);
+});
+
+test("Never: a run in no project that names an agent is refused too", async () => {
+  const w = await headlessRun(neverDeps("never"), { agent: "dev" });
+  assert.equal(w.created[0].agent, "agent-dev");
+  assert.ok(denies(w.created[0].permission, "bash", "gh issue comment*"));
+  assert.ok(denies(w.created[0].permission, "webhook_create", "*"));
+  assert.match(w.prompts[0].text, /Not allowed in this run \(the user's settings\): send messages or data/);
+});
+
+test("Never: with nothing on Never a run, named agent or not, is exactly as before", async () => {
+  for (const [extra, routine] of [[neverDeps("ask"), {}], [neverDeps("ask"), { agent: "dev" }]]) {
+    const before = await headlessRun({}, routine);
+    const w = await headlessRun(extra, routine);
+    assert.deepEqual(w.created[0].permission, buildRoutineRuleset("read"));
+    assert.equal(w.prompts[0].text, before.prompts[0].text);
+  }
+});
+
+test("Never can't be checked: the run fails and says why, with no session", async () => {
+  const w = await headlessRun({
+    autonomyPolicy: async () => {
+      throw new Error("unreadable");
+    },
+  });
+  assert.equal(w.created.length, 0);
+  const run = w.store.runs[0];
+  assert.equal(run.status, "failed");
+  assert.match(run.error, /Couldn't read your autonomy settings/);
+});
