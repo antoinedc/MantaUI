@@ -18,6 +18,7 @@
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
+import { aroundAnswer } from "./boxReadAnswer.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
 import { statusLineOf } from "./sessionLine.mjs";
@@ -116,7 +117,7 @@ function historySessions(db, { sql, params = [], limit }) {
  * The rows around one message, for contextAround: its session, the message, the asked part, and the neighbours with their parts, oldest
  * first. A message's parts are cut at `partsPerMessage`; around an asked part they are centred on it. `capped`: some were left out.
  */
-function messagesAround(db, { columns, sessionId, messageId, partId, before, after, maxNeighbors, partsPerMessage }) {
+function aroundRows(db, { columns, sessionId, messageId, partId, before, after, maxNeighbors, partsPerMessage }) {
   const found = { session: db.prepare(`SELECT ${columns} FROM session_v2 WHERE id = ?`).get(sessionId) ?? null, anchor: null, anchorPart: null, messages: [] };
   if (!found.session) return found;
   const messageSql = `SELECT id, time_created, time_updated, role FROM ${MESSAGE_SQL}`;
@@ -153,6 +154,11 @@ function messagesAround(db, { columns, sessionId, messageId, partId, before, aft
   };
   found.messages = [...older.reverse(), anchor, ...newer].map(partsOf);
   return found;
+}
+
+/** contextAround whole: the rows above and the answer built from them, so only that crosses back to the main thread. */
+function messagesAround(db, args) {
+  return { answer: aroundAnswer(aroundRows(db, args), args) };
 }
 
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
@@ -699,6 +705,9 @@ const MERGES = {
   },
 };
 
+// A task answered from the MERGED rows of both histories: what is read from each side, then what is built from the merge.
+const SPLIT = { messagesAround: { read: aroundRows, answer: aroundAnswer } };
+
 /**
  * `task` on the coordinator's store first, on at most half of `budgetMs`, then on OpenCode's database with the time left, merged: OpenCode
  * gets at least half even when the store runs past its share. `engine` and `store` open the two handles. One that can't be read is named
@@ -724,11 +733,13 @@ export function runOverFiles(task, args, { engine, store }) {
     if (storeDb && engineDb) attempt("opencode", () => mapProjects(storeDb, engineDb));
     const half = args.budgetMs === undefined ? undefined : Math.ceil(args.budgetMs / 2);
     const share = half === undefined || !engineDb ? args : { ...args, budgetMs: half };
-    const fromStore = storeDb && attempt("coordinator", () => TASKS[task](storeDb, share));
+    const read = SPLIT[task]?.read ?? TASKS[task];
+    const fromStore = storeDb && attempt("coordinator", () => read(storeDb, share));
     const left = half === undefined ? args : { ...args, budgetMs: Math.max(MIN_SIDE_MS, half, args.budgetMs - (Date.now() - startedAt)) };
-    const fromEngine = engineDb && attempt("opencode", () => TASKS[task](engineDb, left));
+    const fromEngine = engineDb && attempt("opencode", () => read(engineDb, left));
     if (!fromStore && !fromEngine) throw failure;
-    return { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };
+    const merged = { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };
+    return SPLIT[task] ? { answer: SPLIT[task].answer(merged, args), unreadable: merged.unreadable } : merged;
   } finally {
     storeDb?.close();
   }
