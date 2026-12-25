@@ -590,6 +590,7 @@ final class ChatInboxStoreTests: XCTestCase {
         let h = makeHarness()
         await h.store.send(text: "deploy it", attachments: [], model: nil)
         h.store.move(to: "ses2", from: "ses")
+        h.store.applyMutationPolicy(.allowed)
 
         h.store.retry(promptID: h.store.pendingPrompts.first?.id ?? "")
         await waitUntil { h.store.pendingPrompts.isEmpty }
@@ -622,6 +623,7 @@ final class ChatInboxStoreTests: XCTestCase {
         let first = Task { await h.store.send(text: "first", attachments: [], model: nil) }
         await waitUntil { !self.promptCalls().isEmpty }
         h.store.move(to: "ses2", from: "ses")
+        h.store.applyMutationPolicy(.allowed)
         await h.store.send(text: "second", attachments: [], model: nil)
         await first.value
 
