@@ -572,3 +572,87 @@ test("a task given attached files stays on the box, whatever the brief's path lo
     assert.equal(calls.some(([n]) => n === "submit"), false, name);
   }
 });
+
+// ---- the pilot: only marked tasks go to the user's own server (MANTA_OWN_SERVER_TASKS=os486-, #486) ----
+
+/** A server that takes tasks, and every `prepare`, `capacity` and `submit` the link gets. No Freestyle unless `settings` says so. */
+function pilot(extra = {}) {
+  const asked = [];
+  const made = setup(
+    {
+      prepare: async (p) => (asked.push(["prepare", p.server?.id]), { ready: true }),
+      capacity: async (_slug, server) => (asked.push(["capacity", server?.id]), { room: 1, machines: 0, spentUsd: 0 }),
+      submit: async (s) => (asked.push(["submit", s.server?.id]), { ok: true, fresh: true }),
+    },
+    { settings: () => null, ownPrefix: "os486-", server: () => ({ id: "srv1", address: "https://box.example", reachable: true }), ...extra },
+  );
+  return { ...made, asked, ofServer: () => asked.filter(([, id]) => id === "srv1").map(([name]) => name) };
+}
+// (with its model: `room` offers the server only a task whose record names a Claude one)
+const task = { ...job, launch: { model: opts.model } };
+const roundTwo = { ...task, permission: [], place: { on: "machine", key: "j1:2" } };
+const marked = { ...task, name: "os486-first-task" };
+
+test("pilot: an unmarked task's launch, room and follow-up never ask the link about the server", async () => {
+  // (`os4860-x` and `fix-os486-` hold the letters, but do not start with the prefix)
+  for (const name of ["fix", "os4860-x", "fix-os486-thing", "os486"]) {
+    const { remote, ofServer } = pilot();
+    assert.equal(await remote.room({ ...task, name }), "no", name);
+    assert.deepEqual(await remote.launch({ ...task, name }, opts), { accepted: false, why: "not one of the pilot's tasks" }, name);
+    assert.equal((await remote.nextRound({ ...roundTwo, name }, { text: "again" })).accepted, false, name);
+    assert.deepEqual(ofServer(), [], name);
+  }
+});
+
+test("pilot: a marked task's launch, room and follow-up reach the server", async () => {
+  const { remote, ofServer } = pilot();
+  assert.equal(await remote.room(marked), "yes");
+  assert.equal((await remote.launch(marked, opts)).accepted, true);
+  assert.equal((await remote.nextRound({ ...roundTwo, name: marked.name }, { text: "again" })).accepted, true);
+  assert.deepEqual(ofServer(), ["prepare", "capacity", "prepare", "capacity", "submit", "submit"]);
+});
+
+test("pilot: a follow-up is known by its branch, whatever it is now named", async () => {
+  const { remote, ofServer } = pilot();
+  assert.equal((await remote.nextRound({ ...roundTwo, name: "tidy-up", branch: "os486-first-task" }, { text: "again" })).accepted, true);
+  assert.deepEqual(ofServer(), ["submit"]);
+  // and a marked title does not move a task whose branch is not marked
+  assert.equal((await remote.nextRound({ ...roundTwo, name: "os486-again", branch: "fix" }, { text: "again" })).accepted, false);
+  assert.deepEqual(ofServer(), ["submit"]);
+});
+
+test("pilot: a queued task still carries its title as written, and is marked by it", async () => {
+  const { remote } = pilot();
+  assert.equal(await remote.room({ ...task, name: "os486 first task" }), "yes");
+});
+
+test("pilot: a task without a name stays off the server, without a throw", async () => {
+  const { remote, ofServer } = pilot();
+  const { name: _, ...nameless } = task;
+  assert.equal(await remote.room(nameless), "no");
+  assert.deepEqual(await remote.launch(nameless, opts), { accepted: false, why: "not one of the pilot's tasks" });
+  assert.deepEqual(ofServer(), []);
+});
+
+test("pilot: the server's room is not counted as a free machine", async () => {
+  const { remote, asked } = pilot();
+  assert.equal(await remote.free(), false);
+  assert.deepEqual(asked, []);
+});
+
+test("pilot: with Freestyle on, an unmarked task makes the same calls as with no server", async () => {
+  const settings = () => ({ enabled: true, projects: { p: { setup: "npm ci" } }, agents: ["dev"], maxMachines: 3, dailyUsd: 30 });
+  const run = async (server) => {
+    const { remote, asked } = pilot({ settings, ...(server ? {} : { server: () => null }) });
+    const answers = [await remote.free(), await remote.room(task), await remote.launch(task, opts), await remote.nextRound(roundTwo, { text: "again" })];
+    return { answers, asked };
+  };
+  assert.deepEqual(await run(true), await run(false));
+});
+
+test("pilot: a Freestyle task's follow-up with workers off is not sent to the server", async () => {
+  const off = () => ({ enabled: false, projects: { p: { setup: "npm ci" } } });
+  const { remote, asked } = pilot({ settings: off });
+  await remote.nextRound({ ...roundTwo, branch: "fix-j1" }, { text: "again" });
+  assert.deepEqual(asked, [["submit", undefined]]);
+});
