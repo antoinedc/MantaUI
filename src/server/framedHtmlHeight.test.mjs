@@ -22,7 +22,7 @@ function style(declared) {
 }
 const read = (s, p) => `${s.getPropertyValue(p)}${s.getPropertyPriority(p) ? " !important" : ""}`;
 
-function boot(body, { innerHeight = 240, name = "", rules = [], typedOm = true } = {}) {
+async function boot(body, { innerHeight = 240, name = "", rules = [], typedOm = true } = {}) {
   const { window } = new JSDOM(`<!doctype html><html><head></head><body style="margin:0">${body}</body></html>`, { runScripts: "outside-only", pretendToBeVisual: true });
   const doc = window.document;
   const env = { innerHeight, innerWidth: 600, content: null };
@@ -57,6 +57,9 @@ function boot(body, { innerHeight = 240, name = "", rules = [], typedOm = true }
     window, doc, { postMessage: (m) => told.push(m.height) }, undefined, window.MutationObserver, (f) => frames.push(f), () => {}, window.getComputedStyle.bind(window), Date,
   );
   const frame = () => frames.splice(0).forEach((f) => f());
+  // past the document's own `load`, which counts as a change to the page
+  if (doc.readyState !== "complete") await new Promise((r) => window.addEventListener("load", r));
+  frame();
   return {
     window, doc, env, told, frame,
     /** The app resized the frame (the window's own `resize` event), and the next animation frame. */
@@ -82,9 +85,9 @@ const page = () => [
 ];
 const HELD = "body > * { --manta-vh: 2.4px }";
 
-test("when the frame takes the height it was told, min-height and min-block-size in viewport units are held at the card's starting size", () => {
+test("when the frame takes the height it was told, min-height and min-block-size in viewport units are held at the card's starting size", async () => {
   const rules = page();
-  const f = boot('<div data-bottom="550">x</div>', { rules });
+  const f = await boot('<div data-bottom="550">x</div>', { rules });
   const inline = style({ "min-height": "90vh" });
   Object.defineProperty(f.doc.body.firstChild, "style", { value: inline });
   f.doc.body.firstChild.setAttribute("style", "min-height: 90vh");
@@ -103,9 +106,9 @@ test("when the frame takes the height it was told, min-height and min-block-size
   assert.deepEqual(f.variable(), [HELD]);
 });
 
-test("a second hold does nothing", () => {
+test("a second hold does nothing", async () => {
   const rules = page();
-  const f = boot('<div data-bottom="550">x</div>', { rules });
+  const f = await boot('<div data-bottom="550">x</div>', { rules });
   f.resize(550);
   const once = read(rules[0].style, "min-height");
   f.env.content = 600;
@@ -115,9 +118,9 @@ test("a second hold does nothing", () => {
   assert.deepEqual(f.variable(), [HELD]);
 });
 
-test("the full view is untouched: a frame that does not follow the height it was told, or already had it (a 100vh page dragged by a pixel), keeps the page's styles", () => {
+test("the full view is untouched: a frame that does not follow the height it was told, or already had it (a 100vh page dragged by a pixel), keeps the page's styles", async () => {
   const rules = page();
-  const f = boot('<div data-bottom="500">x</div>', { rules, innerHeight: 500 });
+  const f = await boot('<div data-bottom="500">x</div>', { rules, innerHeight: 500 });
   assert.deepEqual(f.told, [500]);
   f.resize(501);
   f.resize(720);
@@ -126,18 +129,18 @@ test("the full view is untouched: a frame that does not follow the height it was
   assert.deepEqual(f.variable(), []);
 });
 
-test("a card that comes back is named with its starting size and holds from the start", () => {
+test("a card that comes back is named with its starting size and holds from the start", async () => {
   const rules = page();
-  const f = boot('<div data-bottom="550">x</div>', { rules, innerHeight: 550, name: "manta-start:240" });
+  const f = await boot('<div data-bottom="550">x</div>', { rules, innerHeight: 550, name: "manta-start:240" });
   assert.equal(read(rules[0].style, "min-height"), "calc(100 * var(--manta-vh, 1vh))");
   assert.deepEqual(f.variable(), [HELD]);
 });
 
 test("a style the page adds later is held too, and the script's own edits are not a change to the page", async () => {
   const rules = page();
-  const f = boot('<div data-bottom="550">x</div>', { rules });
+  const f = await boot('<div data-bottom="550">x</div>', { rules });
   f.resize(550);
-  await f.settle();
+  await tick();
   // growth that only the frame made: still not told, so the script's own <style> did not count as the page changing
   f.env.content = 600;
   f.resize(560);
@@ -152,7 +155,7 @@ test("a style the page adds later is held too, and the script's own edits are no
 });
 
 test("a page change still waiting when the hold starts is still handled", async () => {
-  const f = boot('<div data-bottom="550">x</div>', { rules: page() });
+  const f = await boot('<div data-bottom="550">x</div>', { rules: page() });
   f.doc.body.appendChild(f.doc.createElement("i"));
   f.env.content = 700;
   f.resize(550); // the same task: the observer has not delivered the change yet
@@ -160,32 +163,32 @@ test("a page change still waiting when the hold starts is still handled", async 
   assert.deepEqual(f.told, [550, 700]);
 });
 
-const measured = (body, options) => boot(body, options).told[0];
+const measured = async (body, options) => (await boot(body, options)).told[0];
 
-test("the content of a closed details is not measured; an open one is", () => {
+test("the content of a closed details is not measured; an open one is", async () => {
   const inside = '<summary>Q</summary><p data-bottom="374">answer</p>';
-  assert.equal(measured(`<div><details data-bottom="72">${inside}</details></div>`), 72);
-  assert.equal(measured(`<details open data-bottom="374">${inside}</details>`), 374);
+  assert.equal(await measured(`<div><details data-bottom="72">${inside}</details></div>`), 72);
+  assert.equal(await measured(`<details open data-bottom="374">${inside}</details>`), 374);
 });
 
-test("what follows a hidden part, beside it or above it in the tree, is still measured", () => {
+test("what follows a hidden part, beside it or above it in the tree, is still measured", async () => {
   const closed = '<details data-bottom="40"><p data-bottom="900">a</p></details>';
-  assert.equal(measured(`<p data-bottom="20">a</p><div data-bottom="150">${closed}<p data-bottom="130">b</p></div><p data-bottom="180">c</p>`), 180);
-  assert.equal(measured(`<div data-bottom="50">${closed}<p data-bottom="90">overflows its parent</p></div>`), 90);
+  assert.equal(await measured(`<p data-bottom="20">a</p><div data-bottom="150">${closed}<p data-bottom="130">b</p></div><p data-bottom="180">c</p>`), 180);
+  assert.equal(await measured(`<div data-bottom="50">${closed}<p data-bottom="90">overflows its parent</p></div>`), 90);
 });
 
-test("the content of a clipped box of height 0 (a collapsed panel) is not measured", () => {
-  assert.equal(measured('<div style="overflow-y:hidden" data-bottom="118" data-scroll="392" data-client="0"><p data-bottom="510">t</p></div>'), 118);
-  assert.equal(measured('<div style="overflow-y:visible" data-bottom="118" data-scroll="392" data-client="0"><p data-bottom="510">t</p></div>'), 510, "visible overflow is seen");
-  assert.equal(measured('<div style="overflow-y:hidden" data-bottom="118" data-scroll="392" data-client="100"><p data-bottom="510">t</p></div>'), 510, "a fixed-height clipped box still counts its text");
+test("the content of a clipped box of height 0 (a collapsed panel) is not measured", async () => {
+  assert.equal(await measured('<div style="overflow-y:hidden" data-bottom="118" data-scroll="392" data-client="0"><p data-bottom="510">t</p></div>'), 118);
+  assert.equal(await measured('<div style="overflow-y:visible" data-bottom="118" data-scroll="392" data-client="0"><p data-bottom="510">t</p></div>'), 510, "visible overflow is seen");
+  assert.equal(await measured('<div style="overflow-y:hidden" data-bottom="118" data-scroll="392" data-client="100"><p data-bottom="510">t</p></div>'), 510, "a fixed-height clipped box still counts its text");
 });
 
-test("the rows past the edge of a scrolling box with a height or max-height of its own are not measured", () => {
+test("the rows past the edge of a scrolling box with a height or max-height of its own are not measured", async () => {
   const box = (attrs) => `<div style="overflow-y:auto" data-bottom="136" data-scroll="1000" data-client="120" ${attrs}><p data-bottom="1214">t</p></div>`;
-  assert.equal(measured(box('data-px-height="120"')), 136);
-  assert.equal(measured(box('data-px-max-height="120"')), 136);
-  assert.equal(measured(box("")), 1214, "no height of its own");
-  assert.equal(measured(box('data-px-height="240"')), 1214, "a height:100vh app shell grows to show everything, as before");
-  assert.equal(measured(box('data-px-height="120"'), { typedOm: false }), 1214, "no computedStyleMap: the rule is skipped");
-  assert.equal(measured('<details data-bottom="40"><p data-bottom="900">a</p></details>', { typedOm: false }), 40);
+  assert.equal(await measured(box('data-px-height="120"')), 136);
+  assert.equal(await measured(box('data-px-max-height="120"')), 136);
+  assert.equal(await measured(box("")), 1214, "no height of its own");
+  assert.equal(await measured(box('data-px-height="240"')), 1214, "a height:100vh app shell grows to show everything, as before");
+  assert.equal(await measured(box('data-px-height="120"'), { typedOm: false }), 1214, "no computedStyleMap: the rule is skipped");
+  assert.equal(await measured('<details data-bottom="40"><p data-bottom="900">a</p></details>', { typedOm: false }), 40);
 });
