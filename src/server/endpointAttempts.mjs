@@ -207,7 +207,7 @@ export function createEndpointAttemptRecorder({
 
   // First-writer-wins on attemptId (§4.3 idempotency): a duplicate delivery or
   // a racing sweep is dropped, not merged.
-  async function terminalizeOperation({ attemptId, attribution, terminal, cleanupCode }) {
+  async function terminalizeOperation({ attemptId, attribution, terminal, cleanupCode, createMs }) {
     try {
       await patchStore(store, (fresh) => {
         const ops = Array.isArray(fresh?.operations) ? fresh.operations : [];
@@ -220,6 +220,8 @@ export function createEndpointAttemptRecorder({
           terminal: { at: terminal?.at ?? now(), code: terminal?.code ?? "unknown-error",
             ...(terminal?.stage && STAGES.has(terminal.stage) ? { stage: terminal.stage } : {}) },
           ...(cleanupCode ? { cleanupCode } : {}),
+          // How long creating the session took (ms), failed or not — what #62's "did the 10 s wait run out" is read from.
+          ...(Number.isFinite(createMs) && createMs >= 0 ? { createMs } : {}),
         };
         const next = [...ops];
         next[i] = settled;

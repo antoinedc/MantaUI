@@ -669,7 +669,7 @@ export function createLifecycleAdapter() {
         const failed = evt.type === "session.execution.failed";
         const error = failed
           ? errorFromV2(d.error)
-          : { name: "MessageAbortedError", data: { message: "The operation was aborted." } };
+          : { name: "MessageAbortedError", data: { message: "The operation was aborted.", ...(typeof d.reason === "string" ? { reason: d.reason } : {}) } };
         const out = [{ type: "session.error", properties: { sessionID: sid, error } }];
         const m = failed ? models.get(sid) : null;
         if (m) {

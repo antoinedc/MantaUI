@@ -3904,7 +3904,7 @@ test("deliverToTask: a round that is ending is never steered into — continue-p
   const { w, id } = await askerWorld();
   w.jobs.find((j) => j.id === id).ending = true;
   const before = w.calls.send.length;
-  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps), { delivery: "continue-pending" });
+  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.equal(w.calls.send.length, before, "nothing sent");
   assert.equal(w.job(id).continueAfter, true);
   assert.equal(w.job(id).askedUser, true);
@@ -3919,7 +3919,7 @@ test("deliverToTask: a running task whose child is not busy is re-read once afte
   assert.deepEqual(slept, [2000]);
   w.active.delete(child);
   w.deps.sleep = async (ms) => { slept.push(ms); };
-  assert.deepEqual(await deliverToTask(id, "T2", { messageID: "msg_b" }, w.deps), { delivery: "continue-pending" });
+  assert.deepEqual(await deliverToTask(id, "T2", { messageID: "msg_b", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.deepEqual(slept, [2000, 2000]);
   assert.equal(w.job(id).continueAfter, true);
   // …and when the round finished during that wait, it is a plain continuation
@@ -3963,6 +3963,28 @@ test("deliverToTask: refusals come back as sentences — a result still being de
   const pid = await pausedJob(paused, autonomyInput(paused, { isolation: "none" }));
   assert.deepEqual(await deliverToTask(pid, "T", { messageID: "msg_a" }, paused.deps), { error: TASK_PAUSED });
   assert.deepEqual(await deliverToTask("nope", "T", { messageID: "msg_a" }, w.deps), { error: TASK_GONE });
+});
+
+test("deliverToTask: a round that can't take the text now refuses it unless the caller keeps it — ending, idle, or being handed off; nothing is marked to send later", async () => {
+  const cases = {
+    ending: ({ w, id }) => void (w.jobs.find((j) => j.id === id).ending = true),
+    idle: ({ w, child }) => {
+      w.active.delete(child);
+      w.deps.sleep = async () => {};
+    },
+    "handed off": ({ w, child }) => void (w.deps.deferSettlement = (sid) => sid === child),
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    const world = await askerWorld();
+    arrange(world);
+    const { w, id } = world;
+    const before = w.calls.send.length;
+    const res = await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps);
+    assert.match(res.error ?? "", /finishing a round.*try again/, name);
+    assert.equal(res.delivery, undefined, name);
+    assert.equal(w.job(id).continueAfter, undefined, name);
+    assert.equal(w.calls.send.length, before, name);
+  }
 });
 
 test("deliverToTask: a failed steer is a sentence, not a throw", async () => {
@@ -4596,7 +4618,7 @@ test("deliverToTask: a child with a handoff pending is never steered into — th
   const { w, id, child } = await askerWorld();
   w.deps.deferSettlement = (sid) => sid === child;
   const before = w.calls.send.length;
-  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a" }, w.deps), { delivery: "continue-pending" });
+  assert.deepEqual(await deliverToTask(id, "T", { messageID: "msg_a", kept: true }, w.deps), { delivery: "continue-pending" });
   assert.equal(w.calls.send.length, before, "nothing steered into the child being replaced");
   assert.equal(w.job(id).continueAfter, true);
   assert.deepEqual(await deliverToTask(id, "x", { steerOnly: true }, w.deps), { delivery: "none" });
@@ -6690,11 +6712,12 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
     if (w.down.list) throw new Error("opencode shell list 500");
     return w.shells.map((s) => ({ ...s }));
   };
-  w.deps.removeShell = async ({ id }) => {
+  w.deps.removeShell = async ({ id, sessionId }) => {
     const i = w.shells.findIndex((s) => s.id === id);
     if (i === -1) return;
     const [gone] = w.shells.splice(i, 1);
     w.removed.push(id);
+    assert.equal(sessionId, gone.sessionID, "a stop says whose command it is");
     w.active.add(gone.sessionID);
   };
   w.deps.abortSession = async (sid) => {
@@ -7023,65 +7046,106 @@ test("wait: an OpenCode restart just before the hour: the task is told and goes 
   assert.equal(t.job().result, "Ran it again: green.");
 });
 
-// what OpenCode 2.6.7 leaves behind when it is stopped: read from the inbox of a real task (23 Dec)
-const killedNotice = (command) => ({
+// what OpenCode 2.6.7 leaves behind when it is stopped, read from the inboxes of real tasks: `killed` (23 Dec), or the signal and no `killed` (24 Dec)
+const KILLED_FORMS = { killed: { killed: true }, SIGTERM: { signal: "SIGTERM" } };
+const killedNotice = (command, how = KILLED_FORMS.killed) => ({
   id: "msg_killed", type: "synthetic", delivery: "steer",
-  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", killed: true } },
+  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", ...how } },
 });
 
-for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
-  test(`wait: a restart ${name} leaves an unread 'killed' notice: the task is told and goes on`, async () => {
+for (const [form, how] of Object.entries(KILLED_FORMS)) {
+  for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
+    test(`wait: a restart ${name} leaves an unread ${form} notice: the task is told and goes on`, async () => {
+      const t = await waitingWorld();
+      await t.pass();
+      t.w.shells.length = 0;
+      t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", how)]);
+      t.at(minute * MINUTE);
+      await t.pass();
+      assert.equal(t.w.calls.send.length, opening, "not at the first look");
+      t.at((minute + 2) * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running");
+      assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+      t.w.inboxes.set(t.child, []);
+      t.w.say(t.child, "Ran it again: green.");
+      t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
+      t.at((minute + 3) * MINUTE + 1);
+      await t.pass();
+      assert.equal(t.job().status, "done");
+      assert.equal(t.job().result, "Ran it again: green.");
+    });
+  }
+
+  test(`wait: a restart before any look saw the command (${form}): the notice says what the task was waiting for`, async () => {
     const t = await waitingWorld();
-    await t.pass();
     t.w.shells.length = 0;
-    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
-    t.at(minute * MINUTE);
-    await t.pass();
-    assert.equal(t.w.calls.send.length, opening, "not at the first look");
-    t.at((minute + 2) * MINUTE);
+    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", how)]);
     await t.pass();
     assert.equal(t.job().status, "running");
-    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
-    t.w.inboxes.set(t.child, []);
-    t.w.say(t.child, "Ran it again: green.");
-    t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
-    t.at((minute + 3) * MINUTE + 1);
+    t.at(MINUTE);
     await t.pass();
-    assert.equal(t.job().status, "done");
-    assert.equal(t.job().result, "Ran it again: green.");
+    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
   });
+
+  test(`wait: a ${form} notice in a subagent's inbox tells the task nothing after its answer: it is told once`, async () => {
+    const t = await waitingWorld();
+    addSubagent(t);
+    await t.pass();
+    t.w.shells.length = 0;
+    t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate", how)]);
+    t.at(10 * MINUTE);
+    await t.pass();
+    t.at(12 * MINUTE);
+    await t.pass();
+    assert.equal(t.w.calls.send.length, opening + 1);
+    t.w.say(t.child, "Ran it again: green.");
+    t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
+    for (const m of [14, 16, 18]) {
+      t.at(m * MINUTE);
+      await t.pass();
+    }
+    assert.equal(t.w.calls.send.length, opening + 1, "once");
+    assert.equal(t.job().status, "done");
+  });
+
+  // a session with a subagent is asked for its inbox before the task's end is looked at: the notice must not read as "a subagent still working"
+  for (const [name, noticed] of [["its own inbox", "task"], ["the inbox of a subagent that had a subagent", "kid"]]) {
+    test(`wait: a task that used a subagent, a ${form} notice in ${name}: the task is told its commands are gone`, async () => {
+      const t = await waitingWorld();
+      addSubagent(t);
+      if (noticed === "kid") {
+        t.w.sessions.set("ses_grandkid", { id: "ses_grandkid", parentID: "ses_kid" });
+        t.w.timelines.set("ses_kid", [{ type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_grandkid" } } }] }]);
+      }
+      await t.pass();
+      t.w.shells.length = 0;
+      t.w.inboxes.set(noticed === "kid" ? "ses_kid" : t.child, [killedNotice("sleep 360; echo gate", how)]);
+      t.at(10 * MINUTE);
+      await t.pass();
+      t.at(12 * MINUTE);
+      await t.pass();
+      assert.equal(t.job().status, "running");
+      assert.equal(t.w.calls.send.length, opening + 1);
+      assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+    });
+  }
 }
 
-test("wait: a restart before any look saw the command: the notice says what the task was waiting for", async () => {
+// outside a restart OpenCode does wake the session for such a notice: the turn starts before the box would say anything
+test("wait: a command ended by SIGTERM whose turn starts is not reported as gone", async () => {
   const t = await waitingWorld();
-  t.w.shells.length = 0;
-  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
-  await t.pass();
-  assert.equal(t.job().status, "running");
-  t.at(MINUTE);
-  await t.pass();
-  assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
-});
-
-test("wait: a killed notice in a subagent's inbox tells the task nothing after its answer: it is told once", async () => {
-  const t = await waitingWorld();
-  addSubagent(t);
   await t.pass();
   t.w.shells.length = 0;
-  t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate")]);
+  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate", KILLED_FORMS.SIGTERM)]);
   t.at(10 * MINUTE);
   await t.pass();
+  t.w.inboxes.set(t.child, []);
+  t.w.active.add(t.child);
   t.at(12 * MINUTE);
   await t.pass();
-  assert.equal(t.w.calls.send.length, opening + 1);
-  t.w.say(t.child, "Ran it again: green.");
-  t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
-  for (const m of [14, 16, 18]) {
-    t.at(m * MINUTE);
-    await t.pass();
-  }
-  assert.equal(t.w.calls.send.length, opening + 1, "once");
-  assert.equal(t.job().status, "done");
+  assert.equal(t.w.calls.send.length, opening);
+  assert.equal(t.job().status, "running");
 });
 
 test("wait: a killed notice the task never reads ends it after the hour, it is not held for ever", async () => {

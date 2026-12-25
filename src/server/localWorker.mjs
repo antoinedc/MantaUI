@@ -214,6 +214,11 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
       if (status === "assigned" || status === "running") assigned.get(key)?.();
     },
     stop: async (job) => void (await within(link().stop(job.place.key), ASK_MS)),
+    /** Throws unless the worker's run has the new limits. */
+    async limits(job, limits) {
+      const res = await within(link().limits(job.place.key, limits), ASK_MS);
+      if (!res.ok) throw new Error(res.error);
+    },
     pause: async (job) => void (await within(link().pause(job.place.key), ASK_MS)),
   };
 }

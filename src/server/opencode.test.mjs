@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -33,6 +34,7 @@ import {
   forkSession,
   compactSession,
   abortSession,
+  boxAbortedAt,
   deleteSessionRaw,
   getSessionStatus,
   listSessionStatuses,
@@ -526,6 +528,16 @@ test("compactSession / deleteSessionRaw / abortSession hit the V2 routes", async
   );
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session/ses_a/compact", "POST /api/session/ses_a/interrupt", "DELETE /api/session/ses_a"]);
   assert.equal(calls[1].query.resume, "false");
+});
+
+test("boxAbortedAt: the box's own aborts are remembered (opencode reports them as asked for, like a Stop); the user's Stop is not one", async () => {
+  await withV2({ "POST /api/session/ses_own/interrupt": { interrupted: true }, "POST /api/session/ses_stop/interrupt": { interrupted: true } }, async () => {
+    const before = Date.now();
+    await abortSession("ses_own");
+    await interruptSession("ses_stop", { resume: true });
+    assert.ok(boxAbortedAt("ses_own") >= before);
+    assert.equal(boxAbortedAt("ses_stop"), undefined);
+  });
 });
 
 test("abortSession carries a caller's bounded signal and throws on non-2xx", async () => {
@@ -3770,4 +3782,46 @@ test("a message to a task OpenCode closed marks it quiet again and is sent; anot
   const sent = calls.filter((c) => c.method === "POST" && c.path.endsWith("ses_task/prompt"));
   assert.equal(sent.length, 2);
   assert.equal(sent[1].body.id, sent[0].body.id);
+});
+
+// #422: a catalogue request opencode never answers. Over the real pooled transport, so the limit is proven to end the request itself.
+test("getProviders: a catalogue read opencode never answers ends at its limit with the last good answer, and the next caller starts a new one", async () => {
+  const answers = {
+    "/api/provider": { data: [{ id: "acme", name: "Acme", activation: "enabled" }] },
+    "/api/integration": { data: [] },
+    "/api/model": { data: [] },
+    "/api/model/default": { data: null },
+  };
+  let silent = false;
+  let asked = 0;
+  const server = createServer((req, res) => {
+    asked += 1;
+    if (silent) return;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(answers[new URL(req.url, "http://x").pathname]));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    _setOcTransport(null);
+    _setApiBase(`http://127.0.0.1:${server.address().port}`);
+    _resetProvidersCacheForTests({ readTimeoutMs: 100 });
+    assert.deepEqual((await getProviders()).connected, ["acme"]);
+    silent = true;
+    invalidateProvidersCache();
+    for (let read = 1; read <= 2; read++) {
+      asked = 0;
+      let timer;
+      const got = await Promise.race([getProviders(), new Promise((r) => { timer = setTimeout(r, 2000, "held"); })]);
+      clearTimeout(timer);
+      assert.deepEqual(got.connected, ["acme"], `read ${read}`);
+      assert.equal(asked, 4, `read ${read} asked opencode again`);
+    }
+  } finally {
+    console.warn = warn;
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    _resetProvidersCacheForTests();
+  }
 });

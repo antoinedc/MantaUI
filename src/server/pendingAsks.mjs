@@ -42,17 +42,23 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
     for (const map of [questions, permissions]) for (const [id, v] of map) if (v.sessionID === sessionID) map.delete(id);
   }
 
+  /** An answer takes out only its own session's ask: a task machine writes the ids in its events. */
+  function answered(map, id, sessionID) {
+    if (sessionID && map.get(id)?.sessionID !== sessionID) return;
+    map.delete(id);
+  }
+
   function apply(raw) {
     const d = raw.data;
     if (raw.type === "form.created") {
       if (isQuestionForm(d?.form) && d.form.id) questions.set(d.form.id, questionFromForm(d.form));
     } else if (raw.type === "form.replied" || raw.type === "form.cancelled") {
-      questions.delete(d?.id);
+      answered(questions, d?.id, d?.sessionID);
     } else if (raw.type === "permission.asked") {
       const p = permissionFromV2(d);
       if (p?.id) permissions.set(p.id, p);
     } else if (raw.type === "permission.replied") {
-      permissions.delete(d?.requestID);
+      answered(permissions, d?.requestID, d?.sessionID);
     } else if (SESSION_ENDS.has(raw.type) && typeof d?.sessionID === "string" && d.sessionID) {
       dropSession(d.sessionID);
     }

@@ -21,7 +21,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
-import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, Loader2, History, ArrowRightLeft } from "lucide-react";
+import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Clock, Loader2, History, ArrowRightLeft } from "lucide-react";
 import {
   ctxStageColor,
   cssVar,
@@ -33,8 +33,7 @@ import {
   type StaleCacheResult,
   type StatusItem,
 } from "./chatUtils";
-import type { SessionMode } from "./chatShared";
-import type { AvailableLauncher, ForgeCheckRun, ForgePullRequestView, ForgeSecretCheck, PullRequest } from "../shared/types";
+import type { ForgeCheckRun, ForgePullRequestView, ForgeSecretCheck, PullRequest } from "../shared/types";
 import { ConfirmDialog } from "./work/ConfirmDialog";
 
 type ChecksChipTone = "ok" | "warn" | "danger";
@@ -97,9 +96,6 @@ export function SessionHeader({
   onClear,
   onDelete,
   breadcrumb,
-  mode,
-  onModeChange,
-  availableLaunchers,
   hiddenStatusItems,
   pr,
   checks,
@@ -152,18 +148,9 @@ export function SessionHeader({
   onClear: () => void;
   onDelete: () => void;
   // BET-459: the session header is the single top-of-pane row. It inherits the
-  // breadcrumb (project / window — the cwd path was dropped) and the
-  // Chat↔Terminal mode toggle from the app chrome so nothing renders up there
-  // twice. `onModeChange` is optional: when the caller owns mode elsewhere
-  // (mobile SessionScreen) the toggle is omitted rather than duplicated.
+  // breadcrumb (project / window — the cwd path was dropped) from the app
+  // chrome so nothing renders up there twice.
   breadcrumb: { project: string; window: string | null } | null;
-  mode?: SessionMode;
-  onModeChange?: (m: SessionMode) => void;
-  // BET-467: the box's AI-CLI launchers surfaced as switchable modes in the
-  // session menu (the header glyph only toggles Chat ↔ Terminal). Empty /
-  // omitted → no launcher entries (desktop callers supply it; mobile owns
-  // mode via its own <select> and passes neither this nor onModeChange).
-  availableLaunchers?: AvailableLauncher[];
   // The project chat's "All topics" button (consolidated work, phase 3): present only when something is not shown by the chips.
   // BET-782: ids of registry items the user has permanently hidden (see
   // AppConfig.hiddenStatusItems). An id in this list is never rendered, in the
@@ -414,9 +401,6 @@ export function SessionHeader({
         <SessionMenu
           agentConversation={!!agentConversation || !!leadWindow}
           leadConversation={!!leadWindow || !!agentConversation?.onNew}
-          mode={mode}
-          onModeChange={onModeChange}
-          availableLaunchers={availableLaunchers}
           onFork={onFork}
           onCompact={onCompact}
           onRequestClear={() => setConfirm("clear")}
@@ -1001,11 +985,7 @@ function LegendRow({
 
 // ===== Session menu (MoreHorizontal) =====
 //
-// Mode switching (Chat / Terminal / one entry per AI-CLI launcher) + the
-// session destruction/compact actions. The mode section is the menu's
-// functional replacement for the header `<select>` BET-459 removed (BET-467):
-// the header glyph only toggles Chat ↔ Terminal, so this is the entry point
-// for entering a launcher (`tui:<id>`) mode from the running UI.
+// The session destruction/compact actions.
 
 // The group label above a run of menu rows. Same chrome as the model menu's
 // provider headings (`ModelMenu`'s `providerID` line) so the two dropdowns
@@ -1017,9 +997,6 @@ const GROUP_LABEL =
 function SessionMenu({
   agentConversation = false,
   leadConversation = false,
-  mode,
-  onModeChange,
-  availableLaunchers,
   onFork,
   onCompact,
   onRequestClear,
@@ -1031,9 +1008,6 @@ function SessionMenu({
   agentConversation?: boolean;
   /** The lead's own conversation (Manta's): the menu holds only Summarize. It has no Delete session. */
   leadConversation?: boolean;
-  mode?: SessionMode;
-  onModeChange?: (m: SessionMode) => void;
-  availableLaunchers?: AvailableLauncher[];
   onFork: () => void;
   onCompact: () => void;
   onRequestClear: () => void;
@@ -1087,16 +1061,6 @@ function SessionMenu({
     }
   }, [open]);
 
-  const hasMode = !!onModeChange;
-  const isActive = (m: SessionMode) => mode === m;
-
-  // The menu closes after any action; a mode change just re-points mode
-  // (a no-op when already in that mode, so re-clicking the current row is a
-  // harmless close).
-  const switchMode = (m: SessionMode) => {
-    if (onModeChange) onModeChange(m);
-  };
-
   const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!open) return;
     const rows = menuRows();
@@ -1147,33 +1111,6 @@ function SessionMenu({
     </MenuItem>
   );
 
-  const modeItem = (
-    icon: React.ReactElement,
-    label: string,
-    m: SessionMode,
-  ) => {
-    const active = isActive(m);
-    return (
-      <MenuItem
-        icon={icon}
-        variant={active ? "active" : "normal"}
-        trailing={
-          active ? (
-            <span className="text-text-faint" aria-hidden="true">
-              ✓
-            </span>
-          ) : undefined
-        }
-        onSelect={() => {
-          setOpen(false);
-          switchMode(m);
-        }}
-      >
-        {label}
-      </MenuItem>
-    );
-  };
-
   return (
     <>
       <IconButton
@@ -1205,31 +1142,6 @@ function SessionMenu({
           </>
         ) : (
         <>
-        {hasMode && (
-          <>
-            <div className={`${GROUP_LABEL} pt-1`} role="presentation">
-              Mode
-            </div>
-            {modeItem(<MessageSquare size={14} aria-hidden="true" />, "Chat", "chat")}
-            {modeItem(<Terminal size={14} aria-hidden="true" />, "Terminal", "terminal")}
-            {availableLaunchers && availableLaunchers.length > 0 && (
-              <>
-                <div className={`${GROUP_LABEL} pt-3`} role="presentation">
-                  AI-CLI
-                </div>
-                {availableLaunchers.map((l) =>
-                  modeItem(
-                    <Bot size={14} aria-hidden="true" />,
-                    l.label,
-                    `tui:${l.id}` as SessionMode,
-                  ),
-                )}
-              </>
-            )}
-            <div className="my-1 border-t border-border-subtle" role="separator" />
-          </>
-        )}
-
         {item(
           <GitFork size={14} aria-hidden="true" />,
           "Fork session",

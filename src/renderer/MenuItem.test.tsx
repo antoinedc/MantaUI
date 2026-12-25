@@ -300,13 +300,6 @@ describe("MenuItem migration — SessionMenu call sites (BET-535)", () => {
     expect(row.className).toContain("hover:bg-danger-bg");
   });
 
-  it("renders the active mode row with the --accent chrome and the ✓ mark", () => {
-    openMenu();
-    const row = itemByText("Chat");
-    expect(row.className).toContain("text-accent");
-    expect(row.textContent).toContain("✓");
-  });
-
   it("migrated rows do not accept arbitrary injected classes", () => {
     openMenu();
     const row = itemByText("Fork session");
@@ -460,14 +453,14 @@ describe("SessionMenu — keyboard roving focus (BET-741)", () => {
   }
 
   it("ArrowDown focuses the first row (tabIndex=0) and Enter activates it", () => {
-    let changed: unknown = null;
-    openMenu({ onModeChange: (m) => { changed = m; } });
+    let forked = 0;
+    openMenu({ onFork: () => forked++ });
     press(menuEl(), "ArrowDown");
-    const chatRow = rowByText("Chat");
-    expect(document.activeElement).toBe(chatRow);
-    expect(chatRow.tabIndex).toBe(0);
+    const forkRow = rowByText("Fork session");
+    expect(document.activeElement).toBe(forkRow);
+    expect(forkRow.tabIndex).toBe(0);
     press(menuEl(), "Enter");
-    expect(changed).toBe("chat");
+    expect(forked).toBe(1);
   });
 
   it("ArrowUp before any ArrowDown wraps focus to the LAST row", () => {
@@ -490,9 +483,9 @@ describe("SessionMenu — keyboard roving focus (BET-741)", () => {
     expect(document.activeElement).toBe(deleteRow);
     expect(deleteRow.tabIndex).toBe(0);
     press(menuEl(), "Home");
-    const chatRow = rowByText("Chat");
-    expect(document.activeElement).toBe(chatRow);
-    expect(chatRow.tabIndex).toBe(0);
+    const forkRow = rowByText("Fork session");
+    expect(document.activeElement).toBe(forkRow);
+    expect(forkRow.tabIndex).toBe(0);
     // The previously focused row is no longer tabbable (roving tabIndex).
     expect(deleteRow.tabIndex).toBe(-1);
   });
@@ -500,7 +493,7 @@ describe("SessionMenu — keyboard roving focus (BET-741)", () => {
   it("re-opening the menu resets focus: no stale row is focused or tabbable", () => {
     const trigger = openMenu();
     press(menuEl(), "ArrowDown");
-    expect(rowByText("Chat").tabIndex).toBe(0);
+    expect(rowByText("Fork session").tabIndex).toBe(0);
     // Escape closes (and returns focus to the trigger — Popover's document
     // handler); reopen.
     press(trigger, "Escape");

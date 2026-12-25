@@ -31,7 +31,6 @@
 		12070C130BD9D1CD9EA0603F /* WaveformTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEF7554D798247FECA6BFF84 /* WaveformTests.swift */; };
 		127BEC56F08B48B92CC9F9A4 /* AccountsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D03D9800E02A296309BB63C /* AccountsScreen.swift */; };
 		12C1D08D7311357D1872FA18 /* ChatJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = E246039C1A3AA38065BE89B0 /* ChatJSON.swift */; };
-		1302CAE195011907B1602971 /* ChatOverflowGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DA67DF2A44677E6424A5E85 /* ChatOverflowGateTests.swift */; };
 		144FF8B0F2715519986DB468 /* ArtifactAgentFileModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5AEBE98F8CA63874C25818 /* ArtifactAgentFileModel.swift */; };
 		1535F62603374DA8020A4C27 /* OptimizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5490C632F4F27088857E6FF3 /* OptimizerTests.swift */; };
 		15E16C50758827F1E1D11AD5 /* CloneFromGitHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A99A04B06BFE0AE1C31CF092 /* CloneFromGitHubView.swift */; };
@@ -392,7 +391,6 @@
 		0C440016971186430E8C464B /* Scrim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scrim.swift; sourceTree = "<group>"; };
 		0CF4F4328934107449DCF229 /* ExtensionsForgeScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionsForgeScreen.swift; sourceTree = "<group>"; };
 		0D629F424D90AAA5B092C12A /* GitForgeModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitForgeModels.swift; sourceTree = "<group>"; };
-		0DA67DF2A44677E6424A5E85 /* ChatOverflowGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatOverflowGateTests.swift; sourceTree = "<group>"; };
 		0EF46343FD307B6F15BE4DB0 /* MantaAPIClient+Accounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MantaAPIClient+Accounts.swift"; sourceTree = "<group>"; };
 		0F196F73337E84EAFEF7D59F /* BoxRESTClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoxRESTClient.swift; sourceTree = "<group>"; };
 		0FCC705A51D162CE3E7E3B00 /* MantaDynamicType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MantaDynamicType.swift; sourceTree = "<group>"; };
@@ -815,7 +813,6 @@
 				F034D5993CB5D397F335EA90 /* ChatCardsStoreTests.swift */,
 				4F59BB65A67896283455F952 /* ChatCardsTests.swift */,
 				EC68D8DD0072118BE4F52668 /* ChatInboxStoreTests.swift */,
-				0DA67DF2A44677E6424A5E85 /* ChatOverflowGateTests.swift */,
 				EE0504A23AC9360042B3D51B /* ChatStreamMergeTests.swift */,
 				C25DFE9E1AD1E939DBF7101D /* ChatTranscriptTests.swift */,
 				DE7129008BBE1EF1947EAE1A /* CloneFromGitHubTests.swift */,
@@ -1406,7 +1403,6 @@
 				9B65D55D4B002D693E8355AE /* ChatCardsStoreTests.swift in Sources */,
 				7E2628C0DB89F2A1D819FF54 /* ChatCardsTests.swift in Sources */,
 				775FEF9270221BA9697D68B1 /* ChatInboxStoreTests.swift in Sources */,
-				1302CAE195011907B1602971 /* ChatOverflowGateTests.swift in Sources */,
 				3CE79341ACF08E7F836522FD /* ChatStreamMergeTests.swift in Sources */,
 				650862947C7F0D6C393C94BB /* ChatTranscriptTests.swift in Sources */,
 				49886EA8E56D23B28A55E382 /* CloneFromGitHubTests.swift in Sources */,

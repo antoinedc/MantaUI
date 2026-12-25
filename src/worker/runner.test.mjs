@@ -273,6 +273,17 @@ describe("limits on the machine", () => {
     expect((await stack.result("long", 10_000)).endCode).toBe("stalled");
   });
 
+  it("given more time while it runs, is not ended at its first limit", async () => {
+    await running("longer", { limits: { ceilingMs: HOUR, stallMs: 8 * HOUR } });
+    expect(stack.coordinator.limits("longer:1", { ceilingMs: 2 * HOUR })).toBe(true);
+    await settleTime();
+    stack.advance(HOUR + MIN);
+    await settleTime();
+    expect(stack.jobState("longer")).toBe("running");
+    stack.advance(HOUR);
+    expect((await stack.result("longer", 10_000)).endCode).toBe("time-limit");
+  });
+
   it("ends a working task at its time limit, with its commands, named", async () => {
     const s = await running("slow", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
     s.commands = [command("sh_1", "sleep 9999")];

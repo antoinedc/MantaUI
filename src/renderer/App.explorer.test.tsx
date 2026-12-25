@@ -178,7 +178,7 @@ describe("⌘B sidebar + the pinned toggle", () => {
     expect(q("aside")!.hasAttribute("inert")).toBe(true);
   });
 
-  it("a restore control exists exactly once on a chat pane and a terminal pane (the App titlebar) — outside the inert sidebar", async () => {
+  it("a restore control exists exactly once on a chat pane and a pane with no conversation (the App titlebar) — outside the inert sidebar", async () => {
     act(() => store.setSidebarHidden(true)); // hidden is the case that needs a restore control
     await mountApp();
     const check = (where: string) => {
@@ -189,14 +189,14 @@ describe("⌘B sidebar + the pinned toggle", () => {
     };
     check("chat");
 
-    // Terminal pane: an adopted window without a chat session.
+    // A window with no conversation, reached anyway: the App titlebar is the bar.
     act(() => store.setSidebarHidden(true));
     await act(async () => {
       await useStore.getState().setActive("p", 2);
     });
     await h!.flush();
-    expect(q('[data-testid="terminal"]')).not.toBeNull();
-    check("terminal");
+    expect(q('[data-testid="terminal"]')).toBeNull();
+    check("no conversation");
   });
 
   it("⌘B works on every pane: not swallowed while a modal Settings is open", async () => {
@@ -260,7 +260,7 @@ describe("right slot: the side Explorer", () => {
     expect(q(".manta-explorer")).not.toBeNull();
   });
 
-  it("⌘E does nothing on a terminal pane (no Explorer outside chat sessions)", async () => {
+  it("⌘E does nothing on a pane with no conversation (no Explorer outside chat sessions)", async () => {
     await mountApp({ name: "p", windowIndex: 2 });
     key({ key: "e", ...mod });
     expect(q(".manta-explorer")).toBeNull();

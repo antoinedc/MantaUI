@@ -584,6 +584,20 @@ test("listOpen: follows the task's chat when the chat was replaced (a handoff re
   await r.cleanup();
 });
 
+test("openCardRefs: each unresolved card names its task's jobs, or the items a chat's card mentions; an unreadable store throws", async () => {
+  const r = await rig();
+  await r.write([
+    stored({ id: "tq_1111111111111111", item: { id: "itm_1" } }),
+    stored({ id: "tq_2222222222222222", rootJobId: "", jobId: "", project: "proj-1", questions: [{ question: "Ship #12 now?" }] }),
+    stored({ id: "tq_3333333333333333", rootJobId: "r3", state: "dismissed" }),
+  ]);
+  const refs = await r.tq.openCardRefs();
+  assert.deepEqual(refs.map((c) => [c.itemId, c.rootJobId, c.numbers]), [["itm_1", "job1", []], [null, null, [12]]]);
+  await writeFile(join(r.root, QUESTIONS_FILE), "{not json");
+  const broken = createTaskQuestions({ root: r.root, now: () => T0, publish() {}, delegate: {}, oc: {}, log: { warn() {} } });
+  await assert.rejects(broken.openCardRefs());
+});
+
 test("hasOpen: open, delivering and continue-pending count; answered, dismissed and failed don't. openCountFor (the badge) counts only what still waits for the user: an answer being sent is not one. Keyed by the task's root", async () => {
   const r = await rig();
   await r.write([
@@ -773,12 +787,17 @@ test("sweep: a continue-pending answer whose task is finished (and not being def
   await r.cleanup();
 });
 
+/** The rig's answers go through the real `deliverToTask`, over the rig's records. */
+function deliverForReal(r) {
+  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
+  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+}
+
 /** A finished round whose result is still being delivered, with one open question, behind the real `deliverToTask`. */
 async function whileDelivering() {
   const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
   const { id } = await r.capture();
-  const jobs = { load: async () => structuredClone(r.records), save: async (next) => void r.records.splice(0, r.records.length, ...next) };
-  r.out.deliverResult = ({ root, text, ...opts }) => deliverToTask(root, text, opts, jobs);
+  deliverForReal(r);
   return { r, id };
 }
 
@@ -804,6 +823,27 @@ test("settle while the round's result is still being delivered is refused and th
   assert.equal(res.ok, false);
   assert.match(res.error, /still being delivered/);
   assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("settle just as the task's round ends is refused and the question stays open: nothing would send it later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "running", ending: true })] });
+  const { id } = await r.capture();
+  deliverForReal(r);
+  const res = await r.tq.settle(id, { option: "a", kind: "close-item", level: "tracker", why: "the work shipped" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /finishing a round/);
+  assert.equal((await r.stored())[0].state, "open");
+  await r.cleanup();
+});
+
+test("dismissing an ended subagent's question while the task's result is being delivered warns: a dismissal is not kept to be sent later", async () => {
+  const r = await rig({ jobs: [JOB({ status: "done", completionDelivery: "pending" })] });
+  await r.write([stored({ sessionID: "ses_kid", owner: { kind: "subagent", title: "Check the roster", parentSessionID: CHILD } })]);
+  deliverForReal(r);
+  const res = await r.tq.dismiss("tq_0123456789abcdef");
+  assert.equal(res.ok, true);
+  assert.match(res.warning ?? "", /still being delivered/);
   await r.cleanup();
 });
 

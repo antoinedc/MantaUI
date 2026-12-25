@@ -4,7 +4,6 @@
 import { LINK_HEADER } from "./common.mjs";
 
 const READ_TIMEOUT_MS = 8000;
-const COMMANDS_KEPT = 2000;
 const LIST_AGAIN_MS = [250, 1000, 2000, 5000, 15000, 30000]; // then every 30 s
 
 /**
@@ -13,7 +12,6 @@ const LIST_AGAIN_MS = [250, 1000, 2000, 5000, 15000, 30000]; // then every 30 s
  */
 export function createSessionHost({ engine, onEvent, onResync, log = console }) {
   const ids = new Set();
-  const commands = new Set(); // ids of commands that run on a machine, the newest COMMANDS_KEPT
   let running = new Set();
   let during = null; // statuses that arrive while the list is being read: they are newer than it
   let pendingRead = null; // the last answer of /_remote/pending
@@ -38,16 +36,8 @@ export function createSessionHost({ engine, onEvent, onResync, log = console }) 
     isRunning ? running.add(id) : running.delete(id);
   }
 
-  function noteCommand(id) {
-    commands.add(id);
-    if (commands.size > COMMANDS_KEPT) commands.delete(commands.values().next().value);
-  }
-
   return {
     owns: (id) => ids.has(id),
-    /** Is the command of this id one that runs on a machine? Known from the pending list and from `noteCommand`. */
-    ownsCommand: (id) => commands.has(id),
-    noteCommand,
 
     /** The engine request `url` + `init`, answered by the coordinator. */
     fetch(url, init) {
@@ -68,7 +58,6 @@ export function createSessionHost({ engine, onEvent, onResync, log = console }) 
         const body = await get("/_remote/pending", signal);
         if (![body.questions, body.permissions, body.commands].every(Array.isArray)) throw new Error("coordinator /_remote/pending: unexpected answer");
         failing = false;
-        for (const c of body.commands) noteCommand(c.id);
         return (pendingRead = body);
       } catch (e) {
         if (!failing) log.warn(`[session-host] couldn't read what remote sessions wait on: ${e?.message ?? e}`);

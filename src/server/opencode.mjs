@@ -11,6 +11,7 @@
 // Export names are kept exactly as the rpc-wiring task expects them (see
 // task comments on each function).
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn as cpSpawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { readFileSync, existsSync } from "node:fs";
@@ -245,7 +246,7 @@ async function ocFetch(url, init) {
 }
 
 // Sessions that run on a machine (src/coordinator/link/sessionHost.mjs). None set: every session is this box's opencode's.
-/** @type {null | { owns: (id: any) => boolean, ownsCommand: (id: any) => boolean, noteCommand: (id: string) => void, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
+/** @type {null | { owns: (id: any) => boolean, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
 let remote = null;
 
 /** Send the requests of the host's sessions to it, and add what runs or waits there to the box-wide lists. Pass null to stop.
@@ -269,11 +270,12 @@ function sessionOfRequest(url) {
   return /^\/api\/session\/([^/]+)/.exec(pathname)?.[1] ?? (/^\/api\/session$/.test(pathname) ? searchParams.get("parentID") : null);
 }
 
-/** The command a request reads: `/api/shell/{id}/…`. */
-const commandOfRequest = (url) => /^\/api\/shell\/([^/]+)/.exec(new URL(url).pathname)?.[1];
+/** Set while the output of a remote session's command is read: that URL names no session. Never routed by the command's id, which a
+ *  machine writes itself and could copy from another command. */
+const onMachineOfSession = new AsyncLocalStorage();
 
 async function sendToOpencode(url, init) {
-  if (remote && (remote.owns(sessionOfRequest(url)) || remote.ownsCommand(commandOfRequest(url)))) return remote.fetch(url, init);
+  if (remote && (onMachineOfSession.getStore() || remote.owns(sessionOfRequest(url)))) return remote.fetch(url, init);
   return history ? history.request(url, init, sendToEngine) : sendToEngine(url, init);
 }
 
@@ -1224,6 +1226,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
 }
 
+const MAX_BOX_ABORTS = 500;
+const boxAborts = new Map(); // sessionId → when this box last interrupted it on its own
+
+/** When the box itself (never the user's Stop) last interrupted this session, since manta-server started. opencode reports both as asked for. */
+export const boxAbortedAt = (sessionId) => boxAborts.get(sessionId);
+
 /**
  * Abort the running generation for a session (idempotent — interrupting an
  * idle session answers `{interrupted:false}`). P3a2 blocker 2: an optional
@@ -1238,6 +1246,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * @param {{ signal?: AbortSignal }} [opts]
  */
 export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
+  boxAborts.delete(sessionId); // re-inserted last, so the cap drops the oldest
+  boxAborts.set(sessionId, Date.now());
+  if (boxAborts.size > MAX_BOX_ABORTS) boxAborts.delete(boxAborts.keys().next().value);
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 
@@ -1315,9 +1326,8 @@ export async function listActiveSessionIds({ timeoutMs, strict } = {}) {
  * @returns {Promise<{ output: string, cursor: number, truncated: boolean }|null>} null once the shell is gone
  */
 export async function readShellOutput({ shellID, cursor = 0, directory, sessionId }) {
-  if (remote?.owns(sessionId)) remote.noteCommand(shellID);
-  const elsewhere = remote?.ownsCommand(shellID) === true;
-  const body = await ocCall(
+  const elsewhere = remote?.owns(sessionId) === true;
+  const read = () => ocCall(
     "readShellOutput",
     (c, o) => c.shell.output({ id: shellID, cursor: Math.max(0, cursor | 0), ...(directory ? { location: { directory } } : {}) }, o),
     {
@@ -1328,6 +1338,7 @@ export async function readShellOutput({ shellID, cursor = 0, directory, sessionI
       },
     },
   );
+  const body = await (elsewhere ? onMachineOfSession.run(true, read) : read());
   if (body === null) return null;
   const data = body?.data;
   if (elsewhere && typeof data?.output !== "string") throw new Error("opencode readShellOutput: the task machine sent no output");
@@ -1356,7 +1367,9 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
   const elsewhere = remote ? (await remote.pending({ strict: true, signal: AbortSignal.timeout(timeoutMs) })).commands : [];
   // Only those of a session known to be in this folder: one whose folder is unknown would show under every folder asked.
-  const here = elsewhere.filter((s) => sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
+  // An id this box's own list has is not a machine's to name.
+  const own = new Set(body.data.map((s) => s?.id));
+  const here = elsewhere.filter((s) => !own.has(s?.id) && sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
   return [...body.data, ...here].map((s) => ({
     id: typeof s?.id === "string" ? s.id : null,
     status: typeof s?.status === "string" ? s.status : null,
@@ -1366,10 +1379,11 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   }));
 }
 
-/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone. */
-export async function removeShell({ id, directory, timeoutMs = 8000 }) {
+/** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone.
+ *  `sessionId`: the session that runs it. */
+export async function removeShell({ id, directory, sessionId, timeoutMs = 8000 }) {
   // This box's opencode doesn't have it and would answer "gone", which reads as stopped.
-  if (remote?.ownsCommand(id)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
+  if (remote?.owns(sessionId)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
   await ocCall("removeShell", (c, o) => c.shell.remove({ id, location: { directory } }, o), {
     signal: AbortSignal.timeout(timeoutMs),
     ignoreBody: true,
@@ -2025,6 +2039,10 @@ export async function runThrowawayAgent({ instruction, model }) {
 // The session ruleset of a tool-less one-shot (V2 spelling; the last matching rule wins, so this beats the agent's own allows).
 const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*", effect: "deny" })]);
 
+// How long a one-shot waits for opencode to create its session. 10 s was too short on a loaded box: 12 of the 14 background
+// transport errors in 1.5 days were this wait running out (#62).
+export const SESSION_CREATE_TIMEOUT_MS = 30_000;
+
 /**
  * The THROWAWAY-SESSION synchronous mechanism: create a hidden session in
  * `directory`, prompt it (optionally on a given agent with a routed model)
@@ -2089,8 +2107,9 @@ export async function runSynchronousSession({
   const attemptId = newAttemptId();
   const startedAt = Date.now();
   const pinned = !!(model && model.providerID && model.modelID);
-  const deadlineAt = startedAt + 10_000 + (maxAttempts + 1) * pollIntervalMs + 15_000;
+  const deadlineAt = startedAt + SESSION_CREATE_TIMEOUT_MS + (maxAttempts + 1) * pollIntervalMs + 15_000;
   let dispatched = false;
+  let createMs = null; // how long the create call took, failed or not (#62: the 10 s wait was hit 12 times in 1.5 days)
   let stage = "create";
   let providerAttempt = null; // §4.3 step 1: captured BEFORE deletion, persisted in the finally
   let promptRefusal = null;   // §4.1a: preserved status + Retry-After
@@ -2141,12 +2160,18 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
-      signal: AbortSignal.timeout(10_000),
-      onHttpError: () => {
-        createRefused = true;
-      },
-    });
+    const createStartedAt = Date.now();
+    let created;
+    try {
+      created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
+        signal: AbortSignal.timeout(SESSION_CREATE_TIMEOUT_MS),
+        onHttpError: () => {
+          createRefused = true;
+        },
+      });
+    } finally {
+      createMs = Date.now() - createStartedAt;
+    }
     if (createRefused) return finish({ text: "", sid: null, ok: false, code: "create-http" });
     sid = created?.id;
     try { await finishCreation(sid); } catch {
@@ -2234,7 +2259,8 @@ export async function runSynchronousSession({
     }
     return finish({ text: "", sid, ok: false, code: readFailed ? "read-http" : "timeout" });
   } catch {
-    return finish({ text: "", sid, ok: false, code: "transport-error" });
+    // Died while creating the session: nothing was sent to a model, so the caller may safely make the call again (#62).
+    return finish({ text: "", sid, ok: false, code: "transport-error", ...(stage === "create" && !sid ? { createFailed: true } : {}) });
   } finally {
     // §4.3 finalization order — capture was pure (above); now:
     // 1. persist the provider attempt (guarded; never skips cleanup),
@@ -2271,6 +2297,7 @@ export async function runSynchronousSession({
         attemptId, attribution,
         terminal: { at: Date.now(), code: outcomeCode, stage },
         cleanupCode: result?.cleanupCode,
+        createMs,
       });
     } catch { /* guarded */ }
   }
@@ -2552,10 +2579,10 @@ export function _modelFromV2(m) {
   };
 }
 
-/** One client read that never throws: a non-2xx or a transport failure is `null`. */
-async function readSoft(read) {
+/** One client read that never throws: a non-2xx, a transport failure or an abort of `signal` is `null`. */
+async function readSoft(read, signal) {
   try {
-    return (await ocCall("readSoft", read, { onHttpError: () => null })) ?? null;
+    return (await ocCall("readSoft", read, { onHttpError: () => null, signal })) ?? null;
   } catch {
     return null;
   }
@@ -2625,6 +2652,9 @@ let providersNow = () => Date.now();
 let providersRestartAt = -Infinity;
 /** Whether the current grace window has already logged a refused read. */
 let providersRestartWarned = false;
+/** The longest one catalogue read waits for opencode: every caller shares it, so a silent request would hold them all (#422). */
+const PROVIDERS_READ_TIMEOUT_MS = 20_000;
+let providersReadTimeoutMs = PROVIDERS_READ_TIMEOUT_MS;
 
 /**
  * Mark the cached catalogue stale WITHOUT discarding it: the next `getProviders()` re-reads
@@ -2647,9 +2677,10 @@ export function invalidateProvidersCache({ restarted = false, removed = false } 
   if (removed) providersRestartAt = -Infinity;
 }
 
-/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock. */
-/** @param {{ now?: () => number }} [opts] */
-export function _resetProvidersCacheForTests({ now } = {}) {
+/** Test-only: drop the snapshot and any in-flight read; optionally inject the clock and the read limit. */
+/** @param {{ now?: () => number, readTimeoutMs?: number }} [opts] */
+export function _resetProvidersCacheForTests({ now, readTimeoutMs = PROVIDERS_READ_TIMEOUT_MS } = {}) {
+  providersReadTimeoutMs = readTimeoutMs;
   providersSnapshot = null;
   providersInFlight = null;
   providersGen += 1;
@@ -2696,16 +2727,17 @@ async function refreshProviders(gen) {
   return { connected: [], unavailable: /** @type {const} */ (true) };
 }
 
-/** One full read, or `null` when any of provider/model/integration did not answer with data.
+/** One full read, or `null` when any of provider/model/integration did not answer with data within the read limit.
  *  @param {ProvidersResult} [previous]
  *  @returns {Promise<ProvidersResult|null>} */
 async function fetchProviders(previous) {
   try {
+    const signal = AbortSignal.timeout(providersReadTimeoutMs);
     const [prov, integ, models, def] = await Promise.all([
-      readSoft((c, o) => c.provider.list(undefined, o)),
-      readSoft((c, o) => c.integration.list(undefined, o)),
-      readSoft((c, o) => c.model.list(undefined, o)),
-      readSoft((c, o) => c.model.default(undefined, o)),
+      readSoft((c, o) => c.provider.list(undefined, o), signal),
+      readSoft((c, o) => c.integration.list(undefined, o), signal),
+      readSoft((c, o) => c.model.list(undefined, o), signal),
+      readSoft((c, o) => c.model.default(undefined, o), signal),
     ]);
     if (!Array.isArray(prov?.data) || !Array.isArray(integ?.data) || !Array.isArray(models?.data)) return null;
     const hasConnection = new Map();

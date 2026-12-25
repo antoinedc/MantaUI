@@ -18,8 +18,11 @@
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
+import { aroundAnswer } from "./boxReadAnswer.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
 import { ARCHIVE_TASKS } from "./historyArchiveTasks.mjs";
+import { statusLineOf } from "./sessionLine.mjs";
+import { mapTimeline } from "../shared/opencodeV2.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -114,7 +117,7 @@ function historySessions(db, { sql, params = [], limit }) {
  * The rows around one message, for contextAround: its session, the message, the asked part, and the neighbours with their parts, oldest
  * first. A message's parts are cut at `partsPerMessage`; around an asked part they are centred on it. `capped`: some were left out.
  */
-function messagesAround(db, { columns, sessionId, messageId, partId, before, after, maxNeighbors, partsPerMessage }) {
+function aroundRows(db, { columns, sessionId, messageId, partId, before, after, maxNeighbors, partsPerMessage }) {
   const found = { session: db.prepare(`SELECT ${columns} FROM session_v2 WHERE id = ?`).get(sessionId) ?? null, anchor: null, anchorPart: null, messages: [] };
   if (!found.session) return found;
   const messageSql = `SELECT id, time_created, time_updated, role FROM ${MESSAGE_SQL}`;
@@ -151,6 +154,11 @@ function messagesAround(db, { columns, sessionId, messageId, partId, before, aft
   };
   found.messages = [...older.reverse(), anchor, ...newer].map(partsOf);
   return found;
+}
+
+/** contextAround whole: the rows above and the answer built from them, so only that crosses back to the main thread. */
+function messagesAround(db, args) {
+  return { answer: aroundAnswer(aroundRows(db, args), args) };
 }
 
 /** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
@@ -697,6 +705,9 @@ const MERGES = {
   },
 };
 
+// A task answered from the MERGED rows of both histories: what is read from each side, then what is built from the merge.
+const SPLIT = { messagesAround: { read: aroundRows, answer: aroundAnswer } };
+
 /**
  * `task` on the coordinator's store first, on at most half of `budgetMs`, then on OpenCode's database with the time left, merged: OpenCode
  * gets at least half even when the store runs past its share. `engine` and `store` open the two handles. One that can't be read is named
@@ -722,14 +733,56 @@ export function runOverFiles(task, args, { engine, store }) {
     if (storeDb && engineDb) attempt("opencode", () => mapProjects(storeDb, engineDb));
     const half = args.budgetMs === undefined ? undefined : Math.ceil(args.budgetMs / 2);
     const share = half === undefined || !engineDb ? args : { ...args, budgetMs: half };
-    const fromStore = storeDb && attempt("coordinator", () => TASKS[task](storeDb, share));
+    const read = SPLIT[task]?.read ?? TASKS[task];
+    const fromStore = storeDb && attempt("coordinator", () => read(storeDb, share));
     const left = half === undefined ? args : { ...args, budgetMs: Math.max(MIN_SIDE_MS, half, args.budgetMs - (Date.now() - startedAt)) };
-    const fromEngine = engineDb && attempt("opencode", () => TASKS[task](engineDb, left));
+    const fromEngine = engineDb && attempt("opencode", () => read(engineDb, left));
     if (!fromStore && !fromEngine) throw failure;
-    return { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };
+    const merged = { ...MERGES[task](fromStore, fromEngine, args, fromEngine ? engineDb : null), unreadable: [...unreadable] };
+    return SPLIT[task] ? { answer: SPLIT[task].answer(merged, args), unreadable: merged.unreadable } : merged;
   } finally {
     storeDb?.close();
   }
 }
 
-export const TASKS = { ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+/** How many of a session's newest messages can give its line (what the transcript read it replaces asked for). */
+const LINE_MESSAGES = 6;
+
+/**
+ * The line each session's last words give, for many sessions in one job (sessionLine.mjs): the newest assistant message with text
+ * among the session's newest 6 messages, as a transcript read maps them (all its text parts joined), cut from its END to the one
+ * line `statusLineOf` shows. Rows are walked newest first and only as far as needed. A session this database doesn't have is
+ * ABSENT from the answer (it may run on a task machine); one it has with nothing to say is "".
+ * @returns {{ lines: Record<string, string> }}
+ */
+function sessionLastLines(db, { ids = [] }) {
+  const known = db.prepare("SELECT 1 AS x FROM session_v2 WHERE id = ?");
+  const newest = db.prepare("SELECT id, type, seq FROM session_message WHERE session_id = ? AND type IN ('user', 'assistant', 'synthetic', 'compaction') ORDER BY seq DESC");
+  const body = db.prepare("SELECT data FROM session_message WHERE id = ?");
+  const lineOf = (sid) => {
+    let seen = 0;
+    for (const r of newest.iterate(sid)) {
+      // a human message counts as one of the 6 and can't give the line: its text is not read
+      if (r.type !== "user") {
+        const [message] = mapTimeline([{ ...JSON.parse(body.get(r.id).data), id: r.id, type: r.type }], { sessionID: sid });
+        if (!message) continue;
+        const text = message.info.role === "assistant" ? message.parts.map((p) => (p.type === "text" ? p.text : "")).join("").trim() : "";
+        if (text) return (text.split(/\r?\n/).findLast((l) => statusLineOf(l)) ?? "").trim();
+      }
+      if (++seen >= LINE_MESSAGES) break;
+    }
+    return "";
+  };
+  const lines = {};
+  for (const id of ids) {
+    if (!known.get(id)) continue;
+    try {
+      lines[id] = lineOf(id);
+    } catch (e) {
+      console.warn(`[dbTasks] sessionLastLines: ${id} can't be read:`, e?.message ?? e);
+    }
+  }
+  return { lines };
+}
+
+export const TASKS = { sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

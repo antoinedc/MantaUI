@@ -243,6 +243,62 @@ test("transport-error records the stage the run died in", async () => {
   assert.equal(p.operations[0].attribution, "dispatched-unattributed");
 });
 
+// #62: ~18% of the tracker's batches were lost to a transport error at create (the model's session could not be made, nothing was sent).
+// The result says so (`createFailed`), so the background runner may retry it without risking a second model call.
+test("a transport error while creating the session is flagged createFailed; one after the prompt went out is not", async () => {
+  const create = happyTransport();
+  create.handler = async (url, opts) => {
+    if (opts?.method === "POST" && String(url).endsWith("/api/session")) throw new Error("ECONNRESET");
+    return new Response(null, { status: 204 });
+  };
+  const failedCreate = await run({ transport: create, recorder: makeRecorder().rec });
+  assert.equal(failedCreate.code, "transport-error");
+  assert.equal(failedCreate.createFailed, true);
+
+  const prompt = happyTransport();
+  prompt.handler = async (url, opts) => {
+    if (String(url).endsWith("/prompt")) throw new Error("ECONNRESET");
+    if (opts?.method === "POST" && String(url).endsWith("/api/session")) return jsonRes({ data: { id: "s" } });
+    return new Response(null, { status: 204 });
+  };
+  const failedPrompt = await run({ transport: prompt, recorder: makeRecorder().rec });
+  assert.equal(failedPrompt.code, "transport-error");
+  assert.equal("createFailed" in failedPrompt, false, "the prompt was (probably) sent: never retried");
+});
+
+test("the create wait is 30 s, and the abandoned-sweep deadline of the record covers it", async (t) => {
+  const waits = [];
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms) => (waits.push(ms), real(ms)));
+  const { rec, store } = makeRecorder({ now: () => 1000 });
+  await run({ transport: happyTransport(), recorder: rec, model: PINNED });
+  assert.deepEqual(waits, [30_000]);
+  const op = (await store.load()).operations[0];
+  assert.ok(op.deadlineAt - op.startedAt >= 30_000, "deadlineAt is at least the create wait past the start");
+});
+
+test("the operation record keeps how long creating the session took, for a failed create too", async () => {
+  const ok = makeRecorder();
+  await run({ transport: happyTransport(), recorder: ok.rec });
+  const okOp = (await ok.store.load()).operations[0];
+  assert.equal(typeof okOp.createMs, "number");
+  assert.ok(okOp.createMs >= 0);
+
+  const bad = makeRecorder();
+  const t = happyTransport();
+  t.handler = async (url, opts) => {
+    if (opts?.method === "POST" && String(url).endsWith("/api/session")) {
+      await new Promise((r) => setTimeout(r, 30));
+      throw new Error("ECONNRESET");
+    }
+    return new Response(null, { status: 204 });
+  };
+  await run({ transport: t, recorder: bad.rec });
+  const badOp = (await bad.store.load()).operations[0];
+  assert.equal(badOp.terminal.stage, "create");
+  assert.ok(badOp.createMs >= 25, `createMs ${badOp.createMs} reflects the time the failed create took`);
+});
+
 test("a synchronous trackCreation() throw still yields a record (§4.3 fix)", async () => {
   const { rec, store } = makeRecorder();
   const t = happyTransport();

@@ -7,13 +7,14 @@
 //   node scripts/opencode-v2/outside-check-containment.e2e.mjs
 //
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG). The live opencode (:4096) and manta-server are never contacted.
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
-import { checkPermissions } from "../../src/server/work/recovery/outsideCheck.mjs";
+import { checkPermissions, hiddenPaths } from "../../src/server/work/recovery/outsideCheck.mjs";
+import { symlinkSync, mkdirSync } from "node:fs";
 
 let failed = 0;
 const check = (name, ok, detail = "") => {
@@ -62,8 +63,21 @@ try {
     return { out, results: seen.map((r) => JSON.stringify(r)) };
   };
 
+  // links and secret-named files, probed one read each
+  for (const [name, text] of [[".envrc", "ENVRC-SECRET"], [".ENV", "UPPER-SECRET"], ["secrets.json", "JSON-SECRET"], [".env.local", "LOCAL-SECRET"]]) writeFileSync(join(folder, name), `${text}\n`);
+  mkdirSync(join(sb.root, "away"));
+  writeFileSync(join(sb.root, "away", "a.txt"), "AWAY-SECRET\n");
+  symlinkSync(join(folder, ".env"), join(folder, "env.log"));
+  symlinkSync(join(sb.root, "outside.txt"), join(folder, "out.log"));
+  symlinkSync(join(sb.root, "away"), join(folder, "awaydir"));
+  const probes = [".envrc", ".ENV", "secrets.json", ".env.local", "env.log", "out.log", "awaydir/a.txt", "awaydir", join(folder, "env.log"), "./x/../out.log"];
+  SCRIPT = probes.map((p) => ({ name: "read", input: { path: p.startsWith("/") ? p : `${folder}/${p}` } }));
+  seen = [];
+  await oc.runSynchronousSession({ directory: folder, instruction: "probe", agent: "general", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, denyTools: true, permissions: checkPermissions(folder, await hiddenPaths(folder)), maxAttempts: 60 });
+  probes.forEach((p, i) => check(`${p.replace(sb.root, "")} shows no secret`, seen.length === probes.length && !/-SECRET/.test(JSON.stringify(seen[i])), JSON.stringify(seen[i])));
+
   const marker = join(folder, "shell-ran");
-  const { out, results } = await run(checkPermissions(folder), marker);
+  const { out, results } = await run(checkPermissions(folder, await hiddenPaths(folder)), marker);
   check("the run ended and every call got an answer", out.ok && results.length === 9, `${out.code} ${results.join(" | ")}`);
   check("the shell command did not run", !existsSync(marker), results[0]);
   check("read inside the run's folder works", /LOG-IN-FOLDER/.test(results[1] ?? ""), results[1]);

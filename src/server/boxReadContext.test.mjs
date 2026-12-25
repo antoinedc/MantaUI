@@ -28,7 +28,7 @@
 // other server test; the fixture DB is always armed via MANTA_OPENCODE_DB
 // (withFixture → the P0 withFixtureDb wrapper, never a bare env toggle).
 
-import { partCandidates } from "./boxReadContext.mjs";
+import { partCandidates } from "./boxReadAnswer.mjs";
 import { withAttachedFiles } from "../shared/attachedFiles.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
