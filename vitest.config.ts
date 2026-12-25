@@ -6,6 +6,9 @@ const sandboxHome: string = sandboxStateHome();
 
 export default defineConfig({
   test: {
+    // A shared CI machine can freeze for 15+ s: with the default 5 s one freeze fails a one-second test, and the timed-out
+    // test then breaks every later one in its file.
+    testTimeout: 60_000,
     // Point every worker's box-state directory at a throwaway dir. Renderer
     // tests don't touch ~/.manta today, but src/shared/** is imported by both
     // sides and nothing stops a future vitest test from pulling in a server
