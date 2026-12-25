@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     # Set here so the app and its extension can't differ (Apple requires them equal).
-    MARKETING_VERSION: "1.4.0"
+    MARKETING_VERSION: "1.5.0"
     CURRENT_PROJECT_VERSION: "1"
 # Crash capture is Firebase Crashlytics. It replaced PLCrashReporter (which
 # wrote a report locally and uploaded it to the box on the next launch) because
