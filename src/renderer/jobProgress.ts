@@ -121,6 +121,23 @@ function withoutView(job: DelegateJob): DelegateJob {
   return rest as DelegateJob;
 }
 
+// ===== Failure recovery =====
+
+/** What the box says of a failed run while recovery is on. `replaced`: a newer round has taken it over. */
+export type RunRecovery = "recovering" | "asking" | "replaced";
+export type RunRecoveries = Readonly<Record<string, RunRecovery>>;
+
+/** By job id, from the whole job list (superseded and never-started runs too, which `jobs` leaves out). Returns `prev` when nothing changed, so readers don't re-render. */
+export function runRecoveries(list: ReadonlyArray<DelegateJob>, prev: RunRecoveries): RunRecoveries {
+  const next: Record<string, RunRecovery> = {};
+  for (const j of list) {
+    if (j.recovery) next[j.id] = j.recovery.state === "asking" ? "asking" : "recovering";
+    else if (j.status === "failed" && j.supersededBy) next[j.id] = "replaced";
+  }
+  const ids = Object.keys(next);
+  return ids.length === Object.keys(prev).length && ids.every((id) => prev[id] === next[id]) ? prev : next;
+}
+
 // ===== Client clock (§5.3) =====
 
 export function boxNow(localNow: number, skew: number | undefined): number {

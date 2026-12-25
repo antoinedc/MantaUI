@@ -188,7 +188,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     }
     const total = SOURCES.reduce((sum, s) => sum + n(countSql(s), ...s.params(slug, since, t)), 0) + (capabilityJobs ? capabilityJobs({ project: slug, from: since, until: t }).length : 0);
     if (total === 0) return null; // nothing since the last look: the row isn't drawn
-    const largest = KIND_ORDER.filter((k) => raw[k] > 0).sort((a, b) => raw[b] - raw[a])[0] ?? null;
+    // with recovery on no screen names failures: the line names the largest other group
+    const largest = KIND_ORDER.filter((k) => raw[k] > 0 && !(recovery && k === "failed")).sort((a, b) => raw[b] - raw[a])[0] ?? null;
     let names = null;
     if (largest) {
       const [namesSql, itemsSql] = largest === "shipped" ? [SQL.shippedNames, SQL.shippedItems] : largest === "decisions" ? [SQL.decisionsNames, SQL.decisionsItems] : largest === "checks" ? [SQL.checksNames, SQL.checksItems] : [SQL.failedNames, SQL.failedItems];

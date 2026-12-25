@@ -21,6 +21,7 @@ import { StatusLogo } from "./StatusLogo";
 import { StepItem } from "./StepsLine";
 import { aboutSession, briefAndSteps, sessionHead } from "./agentSession";
 import { useSessionWords } from "./sessionsWorkspace";
+import { useRunRecovery } from "./recoveryState";
 import { openWorkItem } from "./taskPanelStore";
 
 /** The stream frames that mean the session's messages changed (not the text deltas: the view draws no text). */
@@ -47,7 +48,8 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
   const run = tasks.data?.running.find((t) => rowKey(t) === sessionKey);
   const end = run ? undefined : tasks.data?.ended.find((t) => rowKey(t) === sessionKey);
   const row = run ? ({ kind: "running", task: run } as const) : end ? ({ kind: "ended", task: end } as const) : null;
-  const head = row ? sessionHead(row, now, catalogue, agentName) : null;
+  const recovery = useRunRecovery(row?.task.jobId);
+  const head = row ? sessionHead(row, now, catalogue, agentName, recovery) : null;
   const sessionId = row?.task.sessionId ?? fromRun?.sessionId ?? null;
 
   const read = useAgentsRead(sessionId ? () => opencodeMessagesTracked(sessionId, { view: true }) : null, sessionId, {
@@ -133,7 +135,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
             <>
               {head && (
                 <div className="wm-sesshead">
-                  <StatusLogo state={head.logo} />
+                  <StatusLogo state={head.logo} label={head.logoLabel} />
                   <span>
                     <b>{head.state}</b> · {head.line}
                   </span>
