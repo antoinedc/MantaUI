@@ -287,7 +287,10 @@ enum ChatTranscriptMapper {
                     let files = TranscriptUserFiles(messageID: msg.info.id, refs: refs)
                     own.append(.file(TranscriptAttachment(kind: .userFiles(files))))
                 }
-                if !text.isEmpty {
+                if msg.view?.handoff == true {
+                    // The handoff text the box sent to open this part: a thin row, the text behind it.
+                    own.append(.handoffRow(TranscriptHandoffRow(sessionId: msg.info.sessionID, text: text)))
+                } else if !text.isEmpty {
                     // A prompt is timestamped when it was WRITTEN; a reply when
                     // it finished. Both are what the reader means by "when did
                     // this happen".
@@ -731,7 +734,7 @@ enum ChatTranscriptMapper {
     /// duplicated part-filtering logic anywhere else.
     static func userTurnTexts(from messages: [OpencodeMessage]) -> [String] {
         messages
-            .filter { $0.info.role.rawValue == "user" }
+            .filter { $0.info.role.rawValue == "user" && $0.view?.handoff != true }
             .map { concatUserMessageText($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

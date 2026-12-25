@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import UserNotifications
 import MessagingUI
@@ -137,6 +138,9 @@ private enum PendingPush {
 /// rebuilds the content view (and its stores) in place. Popping back to the
 /// list instead, which is what this did before, both lost the user's place and
 /// left them reopening the OLD session id from a stale list.
+///
+/// A handoff does NOT change this identity: the conversation is one, and the
+/// content view's store moves to the new session in place.
 struct ChatScreen: View {
     let sessionId: String
     let title: String
@@ -144,10 +148,11 @@ struct ChatScreen: View {
     @ObservedObject var eventStore: MantaEventStore
     @Binding var path: NavigationPath
     @State private var currentSessionId: String?
-    /// What a handoff replacement moves from the predecessor's composer onto the
-    /// successor's (auto-handoff §8). Read once by the content screen it is
-    /// handed to; nil for every other way the id changes.
-    @State private var carryOver: HandoffCarryOver?
+    /// The session this screen was opened on, and the conversation it belongs to: a window list that moves on to
+    /// the conversation's next session must not rebuild the screen.
+    @State private var openedSessionId: String?
+    @State private var threadId: String?
+    @EnvironmentObject private var sessionStore: SessionListStore
     /// "Quote in new session" composer seed, forwarded to the content screen
     /// (BET-1353). Empty for every normal open.
     let seed: String?
@@ -161,7 +166,7 @@ struct ChatScreen: View {
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
 
     var body: some View {
-        let sid = currentSessionId ?? sessionId
+        let sid = currentSessionId ?? openedSessionId ?? sessionId
         ChatScreenContent(
             sessionId: sid,
             title: title,
@@ -171,24 +176,129 @@ struct ChatScreen: View {
             path: $path,
             // The old session is no longer on screen: drop its heavy-frame focus (the content's own release only
             // runs when the screen is popped, and an id swap is not a pop).
-            onCleared: { newId in
-                VoiceOutbox.shared.reassign(from: sid, to: newId)
+            onCleared: { oldId, newId in
+                VoiceOutbox.shared.reassign(from: oldId, to: newId)
                 eventStore.clearFocus(owner: sid)
-                carryOver = nil
-                currentSessionId = newId
-            },
-            onHandedOff: { newId, carry in
-                VoiceOutbox.shared.reassign(from: sid, to: newId)
-                eventStore.clearFocus(owner: sid)
-                carryOver = carry
+                threadId = nil
                 currentSessionId = newId
             },
             seed: seed ?? "",
-            carryOver: carryOver,
             draft: currentSessionId == nil ? draft : nil,
             focusComposer: currentSessionId == nil && focusComposer
         )
         .id(sid)
+        .onAppear {
+            guard openedSessionId == nil else { return }
+            openedSessionId = sessionId
+            threadId = sessionStore.window(forSessionID: sessionId)?.window.threadId
+        }
+        .onChange(of: sessionId) { _, newId in
+            let next = sessionStore.window(forSessionID: newId)?.window.threadId
+            if let next, next == (threadId ?? sid) { return }
+            threadId = next
+            currentSessionId = newId
+        }
+    }
+}
+
+/// What the screen does as the conversation's parts are learned and as it continues in a new session.
+private struct ThreadFollowing: ViewModifier {
+    @ObservedObject var store: ChatSessionStore
+    let tokens: Tokens
+    /// A route naming an earlier part is this chat's once its parts are known.
+    let onParts: () -> Void
+    let onMoved: (String, String) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: store.threadSessionIDs) { _, _ in onParts() }
+            .onChange(of: store.sessionId) { old, new in onMoved(old, new) }
+            // A jump that landed inside a handoff message opens it.
+            .sheet(item: $store.handoffToOpen) { row in
+                HandoffMessageSheet(text: row.text ?? "", tokens: tokens)
+            }
+    }
+}
+
+/// The stores that describe ONE session of the conversation on screen. They are replaced when the conversation
+/// continues in a new session; the transcript store and the composer stay.
+@MainActor
+struct ChatSessionStores {
+    let model: ChatModelStore
+    /// The multi-account seat list + THIS conversation's seat (spec §7a).
+    let accounts: AccountsStore
+    /// Background jobs: the overflow sheet's entry and the task rows' status (spec §5).
+    let jobs: BackgroundJobsStore
+    /// Handoff records, cards, mode and reconciliation (auto-handoff).
+    let handoff: HandoffStore
+    /// The background-job approval card (WS02 F5).
+    let approval: ChatCardApprovalStore
+    /// Is this session a read-only background job? The BOX decides (WS02 F6).
+    let jobOwnership: ChatCardJobOwnershipStore
+
+    init(sessionId: String, api: MantaAPIClient, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore) {
+        model = ChatModelStore(sessionId: sessionId, api: api)
+        accounts = AccountsStore(api: api, sessionId: sessionId, eventStore: eventStore)
+        jobs = BackgroundJobsStore(api: api, sessionId: sessionId, eventStore: eventStore)
+        handoff = HandoffStore(sessionId: sessionId, api: api, eventStore: eventStore)
+        approval = ChatCardApprovalStore(
+            sessionId: sessionId,
+            api: api,
+            requests: eventStore.delegateApprovalRequests.eraseToAnyPublisher()
+        )
+        jobOwnership = ChatCardJobOwnershipStore(sessionId: sessionId, api: api, capabilities: capabilities)
+    }
+
+    /// Stop polling and drop the screen callbacks: a late answer about this session must not show on the next.
+    func retire() {
+        accounts.stop()
+        jobs.stopAutoRefresh()
+        approval.stop()
+        approval.onHint = nil
+        jobOwnership.onHint = nil
+        jobOwnership.onPolicy = nil
+        handoff.onHint = nil
+        handoff.onDraft = nil
+        handoff.onOpenBranch = nil
+        handoff.onSwitchToSuccessor = nil
+    }
+}
+
+@MainActor
+final class ChatSessionScope: ObservableObject {
+    private(set) var stores: ChatSessionStores
+    private let make: @MainActor (String) -> ChatSessionStores
+    private var forwarding: Set<AnyCancellable> = []
+
+    init(sessionId: String, make: @escaping @MainActor (String) -> ChatSessionStores) {
+        self.make = make
+        self.stores = make(sessionId)
+        forward()
+    }
+
+    /// The conversation continues in `sessionId`; the model and plan choice go with it.
+    func move(to sessionId: String) {
+        stores.retire()
+        stores.model.rebind(to: sessionId)
+        objectWillChange.send()
+        stores = make(sessionId)
+        forward()
+    }
+
+    /// The screen observes this one object for all of them.
+    private func forward() {
+        forwarding = []
+        let changes = [
+            stores.model.objectWillChange.eraseToAnyPublisher(),
+            stores.accounts.objectWillChange.eraseToAnyPublisher(),
+            stores.jobs.objectWillChange.eraseToAnyPublisher(),
+            stores.handoff.objectWillChange.eraseToAnyPublisher(),
+            stores.approval.objectWillChange.eraseToAnyPublisher(),
+            stores.jobOwnership.objectWillChange.eraseToAnyPublisher(),
+        ]
+        for change in changes {
+            change.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &forwarding)
+        }
     }
 }
 
@@ -217,7 +327,13 @@ private struct ChatScreenContent: View {
     @StateObject private var store: ChatSessionStore
     /// The one box client of this screen (see `ChatAPIHolder`).
     @StateObject private var apiHolder: ChatAPIHolder
-    @StateObject private var modelStore: ChatModelStore
+    @StateObject private var scope: ChatSessionScope
+    private var modelStore: ChatModelStore { scope.stores.model }
+    private var accountsStore: AccountsStore { scope.stores.accounts }
+    private var jobsStore: BackgroundJobsStore { scope.stores.jobs }
+    private var handoffStore: HandoffStore { scope.stores.handoff }
+    private var approvalStore: ChatCardApprovalStore { scope.stores.approval }
+    private var jobOwnership: ChatCardJobOwnershipStore { scope.stores.jobOwnership }
     /// Loads `chatAutoAllow` (trust mode) from the box via `config:get` and
     /// persists it over the store's own `config:update` path (BET-748). This is
     /// the chat surface's window into the same settings the Settings screen
@@ -226,26 +342,11 @@ private struct ChatScreenContent: View {
     /// The plan-usage snapshot set (BET-824), polled every 60s while the chat
     /// is open. Feeds the composer dot, the usage sheet and the weekly banner.
     @StateObject private var usageStore: UsageStore
-    /// The multi-account seat list + THIS conversation's seat (spec §7a). Feeds
-    /// the usage sheet's seat layout and, when the conversation's seat is known,
-    /// the composer dot (which then reads that seat's 5h window instead of the
-    /// provider-wide snapshot).
-    @StateObject private var accountsStore: AccountsStore
     /// The conversation-scoped voice-note playback engine (BET-1029). Owned
     /// ABOVE the transcript list — a player owned by a recycled cell would be
     /// destroyed by scrolling; this one survives it and plays one note at a
     /// time. Injected into the transcript via `Environment`.
     @StateObject private var voicePlayer: VoicePlaybackEngine
-    /// This session's background jobs: feeds the overflow sheet's "Background
-    /// jobs" entry + sheet, and the task rows' status (a job record that says
-    /// running keeps its task row running — spec §5).
-    @StateObject private var jobsStore: BackgroundJobsStore
-    /// This chat's handoff records, cards, mode and reconciliation (auto-handoff).
-    @StateObject private var handoffStore: HandoffStore
-    /// The background-job approval card (WS02 F5).
-    @StateObject private var approvalStore: ChatCardApprovalStore
-    /// Is this session a read-only background job? The BOX decides (WS02 F6).
-    @StateObject private var jobOwnership: ChatCardJobOwnershipStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -330,18 +431,9 @@ private struct ChatScreenContent: View {
     /// The composer draft + attachment chips, owned HERE so features outside
     /// ComposerView (quote, handoff, a new-session draft, …) can put things into
     /// it through one API (C3), and passed down to ComposerView as bindings
-    /// (BET-1353). Seeded from `seed` ("quote in new session" fork), the handoff
-    /// carry-over and the new-session `draft`; a handoff replacement moves the
-    /// text and chips to the successor (auto-handoff §8).
+    /// (BET-1353). Seeded from `seed` ("quote in new session" fork) and the
+    /// new-session `draft`; it stays through a handoff with everything in it.
     @StateObject private var composer: ComposerTextController
-
-    /// Uploads that were still running when a handoff carried the composer over;
-    /// they are bound to the old composer and cannot follow, so the new screen
-    /// says so once instead of dropping them silently.
-    private let skippedUploads: Int
-    /// The skipped-uploads hint is shown once, not on every re-appear (returning
-    /// from a pushed screen re-runs `onAppear`).
-    @State private var carryHintShown = false
 
     /// Focus for the composer field. Lifter to this level (from ComposerView's
     /// internal `@FocusState`) so a quote action can focus the composer after
@@ -353,11 +445,8 @@ private struct ChatScreenContent: View {
     /// scrolling into the home-indicator strip stays dimmed too.
     private static let scrimOverhang: CGFloat = 44
 
-    /// Called with the NEW session id after a clear, so the wrapper can swap it.
-    let onCleared: (String) -> Void
-    /// Called with the successor's id and the composer carry-over when a handoff
-    /// REPLACES this chat, so the wrapper can swap the id (auto-handoff §6.4).
-    let onHandedOff: (String, HandoffCarryOver) -> Void
+    /// Called with the old and NEW session id after a clear, so the wrapper can swap it.
+    let onCleared: (String, String) -> Void
     /// The box client bound to this session's paired server. Shared by the stores and used by the plan card to
     /// build the deterministic plan-page URL. Created once per screen, not per rebuild.
     private var api: MantaAPIClient { apiHolder.client }
@@ -365,7 +454,7 @@ private struct ChatScreenContent: View {
     /// pushed subagent screen, when the path is shallower than this.
     @State private var appearDepth = 0
 
-    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String) -> Void, onHandedOff: @escaping (String, HandoffCarryOver) -> Void, seed: String = "", carryOver: HandoffCarryOver? = nil, draft: NewSessionDraft? = nil, focusComposer: Bool = false) {
+    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil, focusComposer: Bool = false) {
         self.focusComposer = focusComposer
         self.title = title
         self.projectName = projectName
@@ -373,18 +462,15 @@ private struct ChatScreenContent: View {
         self.capabilities = capabilities
         self._path = path
         self.onCleared = onCleared
-        self.onHandedOff = onHandedOff
         // Seed the composer draft for a "quote in new session" fork (BET-1353);
-        // empty for every normal open, which leaves the draft empty. A handoff
-        // replacement appends the predecessor's unsent text below it (§8).
+        // empty for every normal open, which leaves the draft empty.
         // The StateObject autoclosure runs once per screen identity, so a
         // re-render of this struct never re-seeds the draft.
         _composer = StateObject(wrappedValue: ComposerTextController(
-            text: HandoffComposerCarry.appendBelow(seed, carryOver?.text ?? ""),
-            attachments: carryOver?.attachments ?? [],
+            text: seed,
+            attachments: [],
             draft: draft
         ))
-        self.skippedUploads = carryOver?.skippedUploads ?? 0
         // Lazy: nothing is read from the Keychain here. The `StateObject` autoclosures below run once per screen
         // identity and are the only callers of `holder.client`.
         let holder = ChatAPIHolder()
@@ -397,23 +483,12 @@ private struct ChatScreenContent: View {
             widgetLiveStore: WidgetLiveStore.shared,
             capabilities: capabilities
         ))
-        _approvalStore = StateObject(wrappedValue: ChatCardApprovalStore(
-            sessionId: sessionId,
-            api: holder.client,
-            requests: eventStore.delegateApprovalRequests.eraseToAnyPublisher()
-        ))
-        _jobOwnership = StateObject(wrappedValue: ChatCardJobOwnershipStore(
-            sessionId: sessionId,
-            api: holder.client,
-            capabilities: capabilities
-        ))
-        _modelStore = StateObject(wrappedValue: ChatModelStore(sessionId: sessionId, api: holder.client))
+        _scope = StateObject(wrappedValue: ChatSessionScope(sessionId: sessionId) { id in
+            ChatSessionStores(sessionId: id, api: holder.client, eventStore: eventStore, capabilities: capabilities)
+        })
         _settingsStore = StateObject(wrappedValue: MantaSettingsStore())
         _usageStore = StateObject(wrappedValue: UsageStore(api: holder.client))
-        _accountsStore = StateObject(wrappedValue: AccountsStore(api: holder.client, sessionId: sessionId, eventStore: eventStore))
         _voicePlayer = StateObject(wrappedValue: VoicePlaybackEngine(api: holder.client))
-        _jobsStore = StateObject(wrappedValue: BackgroundJobsStore(api: holder.client, sessionId: sessionId, eventStore: eventStore))
-        _handoffStore = StateObject(wrappedValue: HandoffStore(sessionId: sessionId, api: holder.client, eventStore: eventStore))
     }
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
@@ -541,6 +616,7 @@ private struct ChatScreenContent: View {
             .onChange(of: navigator.pending) { _, _ in
                 consumeMessageRoute()
             }
+            .modifier(ThreadFollowing(store: store, tokens: tokens, onParts: consumeMessageRoute, onMoved: sessionMoved))
             // F10: the transcript must NOT follow the tail while a message is focused.
             .onChange(of: store.focusPhase) { _, phase in
                 handleFocusPhase(phase)
@@ -941,28 +1017,32 @@ private struct ChatScreenContent: View {
     /// what a committed replacement / branch / loaded draft does here.
     private func wireHandoff() {
         handoffStore.onHint = { store.actionHint = $0 }
-        handoffStore.onSwitchToSuccessor = { handedOff(to: $0) }
+        handoffStore.onSwitchToSuccessor = { store.move(to: $0) }
         handoffStore.onOpenBranch = { openHandoffBranch($0) }
         handoffStore.onDraft = { loadHandoffDraft($0) }
-        if skippedUploads > 0, !carryHintShown {
-            carryHintShown = true
-            store.actionHint = skippedUploads == 1
-                ? "1 attachment was still uploading and wasn't carried over — add it again"
-                : "\(skippedUploads) attachments were still uploading and weren't carried over — add them again"
-        }
     }
 
-    /// A handoff REPLACED this chat (§6.4, §8): carry the model choice and the
-    /// composer (unsent text + uploaded attachments) over, then show the
-    /// successor — the same swap a clear does, plus the carry-over.
-    private func handedOff(to successorId: String) {
-        let carry = HandoffCarryOver(
-            text: composer.text,
-            attachments: composer.attachments.filter { !$0.isUploading },
-            skippedUploads: composer.attachments.filter { $0.isUploading }.count
-        )
-        modelStore.rebind(to: successorId)
-        onHandedOff(successorId, carry)
+    /// The conversation continued in a new session (§6.4): the screen, the composer and a recording stay; what
+    /// describes the current session starts again.
+    private func sessionMoved(from old: String, to new: String) {
+        VoiceOutbox.shared.reassign(from: old, to: new)
+        scope.move(to: new)
+        wireHandoff()
+        handoffStore.start()
+        restoreHandoffDraft()
+        modelStore.load()
+        modelStore.loadAgentsIfNeeded()
+        accountsStore.start()
+        jobsStore.startAutoRefresh()
+        Task { await jobsStore.refresh() }
+        wireChatCards()
+        if scenePhase == .active {
+            MantaPushRouter.shared.visibleSessionID = new
+            UsageAlertsStore.shared.activeSessionId = new
+            Task { try? await api.reportFocus(sessionId: new, visible: true) }
+            clearDeliveredNotifications(for: new)
+        }
+        Task { await resolveWindowAndBranch() }
     }
 
     /// A branch this device started: copy the model choice, then open it. (Only
@@ -1189,7 +1269,8 @@ private struct ChatScreenContent: View {
         // which copies the override into the new session's key). The catalog
         // already holds the box-wide model list, so nothing reloads.
         modelStore.rebind(to: newId)
-        await MainActor.run { onCleared(newId) }
+        let oldId = store.sessionId
+        await MainActor.run { onCleared(oldId, newId) }
     }
 
     /// Fork this session into a fresh window and open the fork. `seed`, when
@@ -1628,7 +1709,7 @@ private struct ChatScreenContent: View {
             // Handoff cards for this chat (preparing / ready / starting / failed)
             // and the armed successor's carried-over context. Only drawn when
             // there is something to show, so an empty stack adds no spacing.
-            if !handoffStore.pinned.isEmpty || handoffStore.armedPreamble != nil {
+            if !handoffStore.pinned.isEmpty || handoffStore.carriedContext != nil {
                 HandoffPinnedCards(store: handoffStore, tokens: tokens)
             }
             if !store.isBackgroundJobReadOnly {
@@ -1788,7 +1869,7 @@ private struct ChatScreenContent: View {
     /// sessions' routes are left for their own screens.
     private func consumeMessageRoute() {
         guard case .message(let sessionID, let messageID)? = navigator.pending,
-              sessionID == store.sessionId else { return }
+              store.threadSessionIDs.contains(sessionID) else { return }
         navigator.pending = nil
         store.focus(messageID: messageID)
     }

@@ -311,8 +311,35 @@ final class ChatSessionStore: ObservableObject {
     /// simple in practice — and it only happens when the user asks for it.
     static let earlierMessageStep = 50
 
-    let sessionId: String
+    /// The live session. It changes when the conversation continues in a new one (`move(to:)`); the store stays.
+    @Published private(set) var sessionId: String
     let isReadOnly: Bool
+    /// Stable across moves: the key this screen holds its stream focus under.
+    private let focusOwner: String
+    private var onScreen = false
+
+    // MARK: - One conversation, several sessions (`handoff-thread-1`)
+
+    /// nil on a read-only surface, on an older box, and until the box has been asked.
+    @Published private var thread: ChatThread?
+    /// The earlier parts' rows, drawn above the live part's.
+    private var earlierBlocks: [TranscriptBlock] = []
+    private var earlierNotes: [String: [VoiceNote]] = [:]
+    private var earlierChildIDs: Set<String> = []
+    /// The earlier rows are cut down to a focused message.
+    private var earlierSliced = false
+    private var earlierRefetch: [String: Task<Void, Never>] = [:]
+    /// A successful read of the live part since it became live.
+    private var liveFetched = false
+    private var readingThread = false
+    private var walkingFocus = false
+    /// The automatic read of an earlier part failed: "Load earlier" is the retry, not every refresh.
+    private var openReadFailed = false
+    /// A jump that landed on a handoff message: the screen shows it and clears this.
+    @Published var handoffToOpen: TranscriptHandoffRow?
+    /// Every session of the conversation on screen.
+    var threadSessionIDs: Set<String> { Set(thread?.chain ?? [sessionId]) }
+    private var liveComplete: Bool { liveFetched && !windowHasEarlier }
 
     private let api: MantaAPIClient
     private let eventStore: MantaEventStore
@@ -449,6 +476,7 @@ final class ChatSessionStore: ObservableObject {
         capabilities: BoxCapabilitiesStore? = nil
     ) {
         self.sessionId = sessionId
+        self.focusOwner = sessionId
         self.eventStore = eventStore
         self.api = api
         self.widgetLiveStore = widgetLiveStore
@@ -479,6 +507,14 @@ final class ChatSessionStore: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.scheduleRefetch() }
             .store(in: &cancellables)
+        // Same for the conversation's earlier parts.
+        self.capabilities.$state
+            .map { $0.known?.has(.handoffThread) == true }
+            .removeDuplicates()
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshThread() }
+            .store(in: &cancellables)
 
         // Per-session subscription (BET-672): the event store announces a change per SESSION, and only when
         // that session's state really changed, so a chunk for another session never reaches `applyStreamState`
@@ -501,6 +537,8 @@ final class ChatSessionStore: ObservableObject {
                     self.applyStreamState()
                 } else if change.touchesRunning, change.isGlobal || self.tracksChild(change.sessionId) {
                     self.refreshChildRunning(self.eventStore.sessionStates)
+                } else if change.sub != nil, change.sub != "runningSet" {
+                    self.refetchEarlierPartSoon(change.sessionId)
                 }
             }
             .store(in: &cancellables)
@@ -518,7 +556,7 @@ final class ChatSessionStore: ObservableObject {
         // child session has no composer and so no pending messages.
         if !isReadOnly {
             eventStore.inboxFrames
-                .filter { $0.sessionId == sessionId }
+                .filter { [weak self] in $0.sessionId == self?.sessionId }
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] frame in self?.handleInboxFrame(frame) }
                 .store(in: &cancellables)
@@ -547,7 +585,7 @@ final class ChatSessionStore: ObservableObject {
         // so does flipping "show reasoning & full output" — which also REFETCHES,
         // because the slim fetch drops reasoning parts (M-01-7 / D22).
         TranscriptMediaStore.shared.$sessions
-            .map { $0[sessionId] }
+            .map { [weak self] sessions in self.flatMap { sessions[$0.sessionId] } }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.remap() }
@@ -556,6 +594,7 @@ final class ChatSessionStore: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.scheduleRefetch()
+                self?.remapEarlier()
                 self?.remap()
             }
             .store(in: &cancellables)
@@ -564,7 +603,7 @@ final class ChatSessionStore: ObservableObject {
         // child stores never show it.
         if !isReadOnly {
             eventStore.progressUpdates
-                .filter { $0 == sessionId }
+                .filter { [weak self] in $0 == self?.sessionId }
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.refreshProgress() }
                 .store(in: &cancellables)
@@ -580,13 +619,15 @@ final class ChatSessionStore: ObservableObject {
         // FIRST: ask the box for this session's heavy stream frames, before anything fetches its transcript, so no
         // chunk can fall between the fetch and the focus taking effect (C1 ordering rule). The focus stays until
         // the screen is really left (`releaseFocus`) — a push to a subagent screen is not leaving.
-        eventStore.setFocus(owner: sessionId, sessions: [sessionId])
+        onScreen = true
+        eventStore.setFocus(owner: focusOwner, sessions: [sessionId])
         if !didRunOnce {
             didRunOnce = true
             load()
             refreshContextFromTranscript()
             refreshInbox()
             refreshProgress()
+            refreshThread()
             Task { await capabilities.refresh() }
         }
         // Register as an observer so the event store knows a consumer is
@@ -597,7 +638,7 @@ final class ChatSessionStore: ObservableObject {
 
     /// The screen is really gone (popped, not covered): this session no longer needs its heavy frames.
     func releaseFocus() {
-        eventStore.clearFocus(owner: sessionId)
+        eventStore.clearFocus(owner: focusOwner)
     }
 
     func stop() {
@@ -605,7 +646,10 @@ final class ChatSessionStore: ObservableObject {
         // this session's stream chunks. A push is not a dismissal — the child
         // subagent screen owns ITS OWN store (BET-1024), so nothing here
         // touches any child; this releases the parent's own resources only.
+        onScreen = false
         eventStore.unregisterSession(sessionId)
+        earlierRefetch.values.forEach { $0.cancel() }
+        earlierRefetch = [:]
         compactionExpiry?.cancel()
         noticeExpiry?.cancel()
         compactionExpiry = nil
@@ -651,10 +695,12 @@ final class ChatSessionStore: ObservableObject {
     /// live `stream/context` frame wins when present; the RPC value is the
     /// idle/open fallback.
     private func refreshContextFromTranscript() {
+        let sid = sessionId
         Task {
-            let payload = try? await api.context(sessionId: sessionId)
-            let cachePayload = try? await api.opencodeCache(sessionId: sessionId)
+            let payload = try? await api.context(sessionId: sid)
+            let cachePayload = try? await api.opencodeCache(sessionId: sid)
             await MainActor.run {
+                guard sid == sessionId else { return }
                 transcriptCache = cachePayload
                 if eventStore.sessionStates[sessionId]?.cache == nil { cache = cachePayload }
                 transcriptContext = payload
@@ -678,6 +724,14 @@ final class ChatSessionStore: ObservableObject {
         }
         guard hasEarlier, !loadingEarlier else { return }
         loadingEarlier = true
+        if case .read(let part, let limit)? = thread?.earlierStep(
+            liveComplete: !windowHasEarlier, initial: Self.initialMessageLimit, step: Self.earlierMessageStep) {
+            Task {
+                await readPart(part, limit: limit)
+                loadingEarlier = false
+            }
+            return
+        }
         messageLimit += ChatSessionStore.earlierMessageStep
         Task {
             await fetchTranscript(isFirstLoad: false)
@@ -856,6 +910,8 @@ final class ChatSessionStore: ObservableObject {
         if !firstSnapshot {
             if runningChanged && running { scheduleRefetch() }
             if completeChanged && turnComplete { scheduleRefetch() }
+            // The conversation's parts were never read (the read failed): ask again.
+            if completeChanged && turnComplete && thread == nil { refreshThread() }
         }
         let wentIdle = runningChanged && !running
 
@@ -909,6 +965,7 @@ final class ChatSessionStore: ObservableObject {
             inboxTracker.markResync()
             refreshInbox()
             refreshProgress()
+            refreshThread()
             Task { await capabilities.refresh() }
         }
     }
@@ -951,7 +1008,7 @@ final class ChatSessionStore: ObservableObject {
     /// whether the map changed (the caller rebuilds if it has not already).
     @discardableResult
     private func updateChildRunning(_ states: [String: MantaSessionStreamState]) -> Bool {
-        let known = transcriptChildIDs.union(liveChildIDs)
+        let known = transcriptChildIDs.union(liveChildIDs).union(earlierChildIDs)
         guard !known.isEmpty || !childRunning.isEmpty else { return false }
         let next = Self.childRunningSnapshot(
             known: known,
@@ -970,7 +1027,7 @@ final class ChatSessionStore: ObservableObject {
 
     /// Whether `id` is a child session this transcript names (a task row's status depends on it).
     private func tracksChild(_ id: String) -> Bool {
-        transcriptChildIDs.contains(id) || liveChildIDs.contains(id)
+        transcriptChildIDs.contains(id) || liveChildIDs.contains(id) || earlierChildIDs.contains(id)
     }
 
     private func refreshChildRunning(_ states: [String: MantaSessionStreamState]) {
@@ -1064,7 +1121,14 @@ final class ChatSessionStore: ObservableObject {
             live: TranscriptMediaStore.shared.entries(for: sessionId),
             isLiveWindow: presentedMessages.last?.info.id == messages.last?.info.id
         )
-        let liveTranscript = tail.canonical + mediaTail + tail.blocks
+        // The "Handoff" row of a live part that starts without a marked message, under the earlier parts.
+        var opening: [TranscriptBlock] = []
+        if thread?.needsPlainRow(sessionId: sessionId, messages: messages,
+                                 complete: liveComplete && presentedMessages.count == messages.count) == true {
+            opening = [.handoffRow(TranscriptHandoffRow(sessionId: sessionId, text: nil))]
+        }
+        let earlier = ChatTranscriptMapper.resolvingTaskStatuses(earlierBlocks, context: taskContext)
+        let liveTranscript = earlier + opening + tail.canonical + mediaTail + tail.blocks
         // @Published fires on EVERY assignment, and this runs on every stream
         // frame: only publish a real change so the working line is not re-drawn
         // for nothing.
@@ -1185,10 +1249,12 @@ final class ChatSessionStore: ObservableObject {
         }
         fetchInFlight = true
         defer { fetchInFlight = false }
+        let openedAs = sessionId
 
         repeat {
             fetchPending = false
             refreshing = true
+            let sid = sessionId
             let limit = messageLimit
             var failed = false
             var messages: [OpencodeMessage] = []
@@ -1205,7 +1271,7 @@ final class ChatSessionStore: ObservableObject {
                 // become run state (the box may have restarted with a new epoch).
                 issuedConnGen = eventStore.connGen
                 messages = try await Self.withTimeout(seconds: 12) {
-                    try await self.api.messages(sessionId: self.sessionId, limit: limit, slim: slim, view: wantsView)
+                    try await self.api.messages(sessionId: sid, limit: limit, slim: slim, view: wantsView)
                 }
             } catch {
                 failed = true
@@ -1213,7 +1279,13 @@ final class ChatSessionStore: ObservableObject {
             let loaded = messages
             let didFail = failed
             let issued = issuedConnGen
+            // The conversation moved on while this was in flight: the answer is about the earlier session.
+            if sid != sessionId {
+                fetchPending = true
+                continue
+            }
             await MainActor.run {
+                let isFirstLoad = isFirstLoad && sid == openedAs
                 if isFirstLoad { loadFailed = didFail }
                 refreshing = false
                 // A jump to a message that could not even be fetched.
@@ -1223,7 +1295,13 @@ final class ChatSessionStore: ObservableObject {
                 // A full page back means the window is a view onto more
                 // history. A short page means we are looking at all of it. A
                 // failed fetch says nothing either way — leave it alone.
-                if !didFail { windowHasEarlier = loaded.count >= limit; publishHasEarlier() }
+                // With earlier parts above, the live part must stay whole or messages would drop out of the middle.
+                if !didFail, loaded.count >= limit, thread?.shown.isEmpty == false {
+                    messageLimit = limit + Self.earlierMessageStep
+                    fetchPending = true
+                    return
+                }
+                if !didFail { windowHasEarlier = loaded.count >= limit; liveFetched = true; publishHasEarlier() }
                 if !didFail || isFirstLoad {
                     // BET-1125 — never let a racing EMPTY refetch clobber a
                     // just-hydrated transcript (the blank-chat-on-open bug). A
@@ -1316,6 +1394,7 @@ final class ChatSessionStore: ObservableObject {
                         rebuildBlocks()
                     }
                     resolveFocusHighlight()
+                    openEarlierPartIfShort()
                 }
             }
         } while fetchPending
@@ -1326,8 +1405,12 @@ final class ChatSessionStore: ObservableObject {
     /// Seed + resync only — live updates arrive on the interpreted stream;
     /// the 2.5s poll is gone.
     func refreshPermissions() async {
-        let perms = (try? await api.permissions(sessionId: sessionId)) ?? []
-        await MainActor.run { permissions = perms }
+        let sid = sessionId
+        let perms = (try? await api.permissions(sessionId: sid)) ?? []
+        await MainActor.run {
+            guard sid == sessionId else { return }
+            permissions = perms
+        }
     }
 
     // MARK: - Voice notes (BET-1029)
@@ -1337,8 +1420,10 @@ final class ChatSessionStore: ObservableObject {
     /// on session load and after a send (a dictated note's player bubble only
     /// exists once its matching user message does).
     func refreshVoiceNotes() async {
-        let notes = (try? await api.voiceNotes(sessionId: sessionId)) ?? []
+        let sid = sessionId
+        let notes = (try? await api.voiceNotes(sessionId: sid)) ?? []
         await MainActor.run {
+            guard sid == sessionId else { return }
             let remapped = ChatTranscriptMapper.blocks(
                 from: presentedMessages, voiceNotes: notes, widgets: widgets, options: mapOptions())
             voiceNotes = notes
@@ -1403,11 +1488,13 @@ final class ChatSessionStore: ObservableObject {
         // gone while the box stays blocked on it ("can't send messages").
         questions.removeAll { $0.id == request.id }
         locallyAnsweredQuestionIDs.insert(request.id)
+        let sid = sessionId
         Task {
             do {
-                try await api.questionReply(requestId: requestId, answers: answers, sessionId: sessionId)
+                try await api.questionReply(requestId: requestId, answers: answers, sessionId: sid)
                 await AppIconNumber.refresh(client: api)
             } catch {
+                guard sid == sessionId else { return }
                 locallyAnsweredQuestionIDs.remove(request.id)
                 if !questions.contains(where: { $0.id == request.id }) {
                     questions.append(request)
@@ -1424,11 +1511,13 @@ final class ChatSessionStore: ObservableObject {
         }
         questions.removeAll { $0.id == request.id }
         locallyAnsweredQuestionIDs.insert(request.id)
+        let sid = sessionId
         Task {
             do {
-                try await api.questionReject(requestId: requestId, sessionId: sessionId)
+                try await api.questionReject(requestId: requestId, sessionId: sid)
                 await AppIconNumber.refresh(client: api)
             } catch {
+                guard sid == sessionId else { return }
                 locallyAnsweredQuestionIDs.remove(request.id)
                 if !questions.contains(where: { $0.id == request.id }) {
                     questions.append(request)
@@ -1669,9 +1758,11 @@ final class ChatSessionStore: ObservableObject {
     func refreshInbox() {
         guard !isReadOnly else { return }
         let stamp = inboxTracker.beginRequest()
+        let sid = sessionId
         Task {
             do {
-                let snapshot = try await api.inbox(sessionId: sessionId)
+                let snapshot = try await api.inbox(sessionId: sid)
+                guard sid == sessionId else { return }
                 if inboxTracker.offerResponse(stamp: stamp, snapshot: snapshot, retired: &InboxRetiredEpochs.shared.epochs) {
                     applyInbox()
                 }
@@ -1792,10 +1883,11 @@ final class ChatSessionStore: ObservableObject {
             runningSince = Date()
             streamingTailID = "live-\(sessionId)-\(UUID().uuidString)"
         }
+        let sid = sessionId
         do {
             try await withBackgroundAssertion("send-prompt") {
                 try await api.sendPrompt(SendPromptInput(
-                    sessionId: sessionId,
+                    sessionId: sid,
                     text: prompt.text,
                     model: prompt.model,
                     attachments: prompt.attachments.isEmpty ? nil : prompt.attachments,
@@ -1815,6 +1907,8 @@ final class ChatSessionStore: ObservableObject {
             // state and clear the optimistic tail so the spinner doesn't stay
             // on forever. The failed row in the transcript is the error
             // surface — no separate `actionHint` for this flow.
+            // The turn state below belongs to the session it was sent to.
+            guard sid == sessionId else { mark(prompt, .failed); return }
             optimisticRunning = false
             let rolledBack = ChatStreamMerge.afterSendFailure(to: ChatStreamTurnState(
                 running: running,
@@ -2066,10 +2160,12 @@ extension ChatSessionStore {
         let missing = backgroundNames.unresolved(in: messages).subtracting(backgroundNameKeysTried)
         guard !missing.isEmpty else { return }
         backgroundNameKeysTried.formUnion(missing)
+        let sid = sessionId
         Task { [weak self] in
             guard let self else { return }
-            let schedules = (try? await self.api.listSchedules(sessionId: self.sessionId)) ?? []
-            let hooks = (try? await self.api.listWebhooks(sessionId: self.sessionId)) ?? []
+            let schedules = (try? await self.api.listSchedules(sessionId: sid)) ?? []
+            let hooks = (try? await self.api.listWebhooks(sessionId: sid)) ?? []
+            guard sid == self.sessionId else { return }
             let names = BackgroundSourceNames.build(schedules: schedules, webhooks: hooks)
             if names != self.backgroundNames {
                 self.backgroundNames = names
@@ -2175,9 +2271,11 @@ extension ChatSessionStore {
     /// The model's own progress report. Ambient: a failure keeps the last value.
     func refreshProgress() {
         guard !isReadOnly else { return }
+        let sid = sessionId
         Task {
             do {
-                let latest = try await api.progressGet(sessionID: sessionId)
+                let latest = try await api.progressGet(sessionID: sid)
+                guard sid == sessionId else { return }
                 if progress != latest { progress = latest }
             } catch {
                 NSLog("[chat-cards] couldn't read the progress report for %@: %@", sessionId, String(describing: error))
@@ -2289,6 +2387,10 @@ extension ChatSessionStore {
         case .none, .failed:
             return
         }
+        if thread?.shown.contains(where: { $0.messages.contains { $0.info.id == target } }) == true {
+            presentFocus(target: target, token: token)
+            return
+        }
         let plan = ChatCardFocusPlanner.next(
             target: target,
             messageIDs: messages.map(\.info.id),
@@ -2299,15 +2401,19 @@ extension ChatSessionStore {
         )
         switch plan {
         case .present:
-            focusTargetID = target
-            focusPhase = ChatCardFocusMachine.reduce(focusPhase, event: .presented(token: token))
+            presentFocus(target: target, token: token)
         case .widen(let newLimit):
             messageLimit = newLimit
             fetchPending = true
         case .tooFarBack:
             failFocus(.tooFarBack(token: token), clear: true)
         case .notFound:
-            failFocus(.notFound(token: token), clear: false)
+            // It may be in an earlier part of the conversation: load them one at a time.
+            if capabilities.has(.handoffThread) == true {
+                walkFocus(target: target, token: token)
+            } else {
+                failFocus(.notFound(token: token), clear: false)
+            }
         }
     }
 
@@ -2329,13 +2435,16 @@ extension ChatSessionStore {
             presentedMessages = messages
             focusSliceOffset = 0
         }
+        if focusPhase != .none || earlierSliced { remapEarlier() }
         publishHasEarlier()
     }
 
     /// "Load earlier" is offered when the window is a view onto longer history, or
     /// while a slice hides loaded messages above the target.
     fileprivate func publishHasEarlier() {
-        let value = windowHasEarlier || focusSliceOffset > 0
+        let moreParts = thread?.earlierStep(
+            liveComplete: !windowHasEarlier, initial: Self.initialMessageLimit, step: Self.earlierMessageStep) != nil
+        let value = windowHasEarlier || focusSliceOffset > 0 || moreParts
         if hasEarlier != value { hasEarlier = value }
     }
 
@@ -2345,9 +2454,12 @@ extension ChatSessionStore {
     fileprivate func resolveFocusHighlight() {
         guard case .presented(let id, let token) = focusPhase, highlightedToken != token else { return }
         highlightedToken = token
-        guard let target = messages.first(where: { $0.info.id == id }) else { return }
+        let loaded = messages + (thread?.shown.flatMap(\.messages) ?? [])
+        guard let target = loaded.first(where: { $0.info.id == id }) else { return }
         let ownBlocks = ChatTranscriptMapper.blocks(
             from: [target], voiceNotes: voiceNotes, widgets: widgets, options: mapOptions())
+        // A hit inside the handoff text opens it.
+        if case .handoffRow(let row)? = ownBlocks.first { handoffToOpen = row }
         let unfinished = target.info.role.rawValue == "assistant" && target.info.time?.completed == nil
         switch ChatCardFocusHighlight.resolve(
             targetBlockCount: ownBlocks.count,
@@ -2366,6 +2478,296 @@ extension ChatSessionStore {
             actionHint = ChatCardFocusHighlight.unfinishedHint
         case .nothingToShow:
             actionHint = ChatCardFocusHighlight.nothingToShowHint
+        }
+    }
+}
+
+// MARK: - One conversation, several sessions
+
+extension ChatSessionStore {
+
+    /// The conversation continues in `successor`. The screen stays: what is loaded of the live part becomes an
+    /// earlier part (on a box with `handoff-thread-1`), and everything that describes the current session starts
+    /// again. An older box shows the new session only, as before.
+    func move(to successor: String) {
+        guard !isReadOnly, !successor.isEmpty, successor != sessionId else { return }
+        let old = sessionId
+        if capabilities.has(.handoffThread) == true {
+            var next = thread ?? ChatThread(liveSessionId: old)
+            next.move(to: successor, leaving: ChatThreadPart(
+                sessionId: old, messages: messages, limit: messageLimit, complete: liveComplete, deleted: false))
+            thread = next
+            earlierNotes[old] = voiceNotes
+        } else {
+            thread = nil
+        }
+        sessionId = successor
+        resetLiveState()
+        PendingPromptStore.save(PendingPromptStore.moving(PendingPromptStore.load(), from: old, to: successor))
+        pendingPrompts = PendingPromptStore.prompts(for: successor, in: PendingPromptStore.load())
+        if onScreen {
+            eventStore.setFocus(owner: focusOwner, sessions: [successor])
+            eventStore.unregisterSession(old)
+            eventStore.registerSession(successor)
+        }
+        remapEarlier()
+        publishHasEarlier()
+        rebuildBlocks()
+        refreshWidgets()
+        applyStreamState()
+        scheduleRefetch()
+        refreshContextFromTranscript()
+        refreshInbox()
+        refreshProgress()
+        refreshThread()
+        Task { await refreshVoiceNotes() }
+        // Its last reply may have finished after it was last read.
+        refetchEarlierPartSoon(old)
+    }
+
+    /// Everything that is about the current session, not the conversation.
+    private func resetLiveState() {
+        focusPhase = .none
+        focusTargetID = nil
+        focusedRowID = nil
+        highlightedToken = nil
+        highlightClear?.cancel()
+        focusSliceOffset = 0
+        messageLimit = Self.initialMessageLimit
+        windowHasEarlier = false
+        liveFetched = false
+        openReadFailed = false
+        messages = []
+        presentedMessages = []
+        transcript = []
+        voiceNotes = []
+        voiceNoteMap = [:]
+        widgets = []
+        inProgressText = ""
+        trailingRun = nil
+        running = false
+        turnComplete = false
+        context = nil
+        transcriptContext = nil
+        cache = nil
+        transcriptCache = nil
+        truncation = nil
+        sessionError = nil
+        dismissedSessionErrorSeq = nil
+        retry = nil
+        compactionExpiry?.cancel()
+        noticeExpiry?.cancel()
+        compactionLatch = nil
+        noticeLatch = nil
+        compaction = nil
+        compactionNotice = nil
+        lastTranscriptStaleSeq = nil
+        progress = nil
+        commandByMessageID = [:]
+        todos = nil
+        transcriptTodos = nil
+        todosDismissed = nil
+        todosExpanded = TodoCardExpansion.shared.isExpanded(sessionId)
+        questions = []
+        locallyAnsweredQuestionIDs = []
+        permissions = []
+        lastAppliedPermissions = nil
+        planOn = nil
+        subagents = []
+        transcriptChildIDs = []
+        liveChildIDs = []
+        inboxTracker = InboxTracker()
+        inboxItems = []
+        inboxBusyIDs = []
+        backgroundNames = BackgroundSourceNames()
+        backgroundNameKeysTried = []
+        staleMembershipRefetched = false
+        lastRunRebuildSeq = eventStore.sessionStates[sessionId]?.liveRuns.rebuildSeq ?? 0
+        optimisticRunning = false
+        runningSince = nil
+        streamingTailID = ""
+        lastRunning = nil
+        lastComplete = nil
+        completionArmed = true
+        loadFailed = false
+        mutationPolicy = .resolving
+    }
+
+    /// Ask the box which sessions form this conversation. A newer live session than the one shown moves to it.
+    func refreshThread() {
+        guard !isReadOnly, capabilities.has(.handoffThread) == true, !readingThread else { return }
+        readingThread = true
+        Task {
+            let asked = sessionId
+            await readThread()
+            readingThread = false
+            if sessionId != asked { refreshThread() }
+        }
+    }
+
+    fileprivate func readThread() async {
+        let sid = sessionId
+        do {
+            let info = try await api.thread(sessionId: sid)
+            guard sid == sessionId else { return }
+            var next = thread ?? ChatThread(liveSessionId: sid)
+            let newer = next.adopt(info)
+            thread = next
+            if let newer {
+                move(to: newer)
+                return
+            }
+            remapEarlier()
+            publishHasEarlier()
+            rebuildBlocks()
+            openEarlierPartIfShort()
+        } catch {
+            // Asked again at the next reconnect or turn; nothing on screen is wrong meanwhile.
+            NSLog("[thread] couldn't read the conversation of %@: %@", sid, String(describing: error))
+        }
+    }
+
+    /// A short live part reads one earlier part with it; a gap left by two switches is filled.
+    fileprivate func openEarlierPartIfShort() {
+        guard !loadingEarlier, !openReadFailed, let current = thread else { return }
+        let step = current.missingSessionId.map { ChatThreadStep.read(sessionId: $0, limit: Self.initialMessageLimit) }
+            ?? current.openStep(liveComplete: liveComplete, initial: Self.initialMessageLimit)
+        guard case .read(let part, let limit)? = step else { return }
+        loadingEarlier = true
+        Task {
+            openReadFailed = !(await readPart(part, limit: limit))
+            loadingEarlier = false
+        }
+    }
+
+    /// Read one earlier part. A deleted one says so in its place; any other failure says so and changes nothing.
+    @discardableResult
+    fileprivate func readPart(_ part: String, limit: Int, quiet: Bool = false) async -> Bool {
+        let issued = eventStore.connGen
+        let read: ChatThreadPart
+        do {
+            let loaded = try await api.messages(
+                sessionId: part, limit: limit, slim: TranscriptDisplayOptions.fetchSlim,
+                view: capabilities.has(.transcriptView) == true)
+            eventStore.ingestRunViews(sessionId: part, messages: loaded, issuedConnGen: issued)
+            read = .read(part, messages: loaded, limit: limit)
+        } catch where ChatThread.isSessionGone(error) {
+            read = .gone(part)
+        } catch {
+            NSLog("[thread] couldn't read the earlier part %@: %@", part, String(describing: error))
+            if !quiet { actionHint = "Couldn't load earlier messages — check the connection" }
+            return false
+        }
+        // Dictated notes dress their rows; without them the words still show.
+        let notes = (try? await api.voiceNotes(sessionId: part)) ?? earlierNotes[part] ?? []
+        guard thread?.chain.contains(part) == true, part != sessionId else { return false }
+        earlierNotes[part] = notes
+        thread?.apply(read)
+        remapEarlier()
+        publishHasEarlier()
+        rebuildBlocks()
+        resolveFocusHighlight()
+        return true
+    }
+
+    /// A late tool or subagent result of an earlier loaded part: read that part again, once.
+    fileprivate func refetchEarlierPartSoon(_ part: String) {
+        guard earlierRefetch[part] == nil,
+              let loaded = thread?.shown.first(where: { $0.sessionId == part }), !loaded.deleted else { return }
+        earlierRefetch[part] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.earlierRefetch[part] = nil
+            // Room for what was added, so the part's first messages don't drop off.
+            let shown = self.thread?.shown.first { $0.sessionId == part } ?? loaded
+            await self.readPart(part, limit: shown.messages.count + Self.earlierMessageStep, quiet: true)
+        }
+    }
+
+    /// The earlier parts' rows (from the focused message on, while a jump into them is showing).
+    fileprivate func remapEarlier() {
+        var parts = thread?.shown ?? []
+        var sliced: String?
+        earlierSliced = false
+        if case .presented = focusPhase, let target = focusTargetID {
+            earlierSliced = true
+            if messages.contains(where: { $0.info.id == target }) {
+                parts = []
+            } else if let at = parts.firstIndex(where: { $0.messages.contains { $0.info.id == target } }),
+                      let from = parts[at].messages.firstIndex(where: { $0.info.id == target }) {
+                parts = Array(parts[at...])
+                parts[0].messages = Array(parts[0].messages[from...])
+                if from > 0 { sliced = parts[0].sessionId }
+                focusSliceOffset = max(1, from + at)
+            }
+        }
+        var blocks: [TranscriptBlock] = []
+        var children: Set<String> = []
+        for part in parts {
+            if part.deleted {
+                blocks.append(.sessionDeleted(part.sessionId))
+                continue
+            }
+            if thread?.needsPlainRow(sessionId: part.sessionId, messages: part.messages,
+                                     complete: part.complete && part.sessionId != sliced) == true {
+                blocks.append(.handoffRow(TranscriptHandoffRow(sessionId: part.sessionId, text: nil)))
+            }
+            blocks += ChatTranscriptMapper.blocks(
+                from: part.messages,
+                voiceNotes: earlierNotes[part.sessionId] ?? [],
+                widgets: widgetLiveStore?.widgets.values.filter { $0.sessionId == part.sessionId } ?? [],
+                options: TranscriptMapOptions(
+                    showReasoning: TranscriptDisplayOptions.showDetails,
+                    running: false,
+                    runStore: eventStore.sessionStates[part.sessionId]?.liveRuns.store ?? TranscriptRunStore(),
+                    backgroundNames: backgroundNames,
+                    askingMessageIDs: askedMessageIDs
+                ))
+            children.formUnion(TaskStatusResolver.childSessionIDs(in: part.messages))
+        }
+        earlierBlocks = blocks
+        earlierChildIDs = children
+        updateChildRunning(eventStore.sessionStates)
+    }
+
+    fileprivate func presentFocus(target: String, token: Int) {
+        focusTargetID = target
+        focusPhase = ChatCardFocusMachine.reduce(focusPhase, event: .presented(token: token))
+    }
+
+    /// The target isn't in the live part: load earlier parts one at a time until it shows.
+    fileprivate func walkFocus(target: String, token: Int) {
+        guard !walkingFocus else { return }
+        walkingFocus = true
+        Task {
+            defer { walkingFocus = false }
+            let cap = ChatCardFocusPlanner.defaultCap
+            if thread == nil { await readThread() }
+            guard thread != nil else {
+                failFocus(.fetchFailed(token: token), clear: false)
+                return
+            }
+            while case .locating(let id, let current) = focusPhase, id == target, current == token {
+                if thread?.shown.contains(where: { $0.messages.contains { $0.info.id == target } }) == true {
+                    presentFocus(target: target, token: token)
+                    recomputePresented()
+                    remap()
+                    resolveFocusHighlight()
+                    return
+                }
+                if let oldest = thread?.shown.first, !oldest.complete, oldest.limit >= cap {
+                    failFocus(.tooFarBack(token: token), clear: true)
+                    return
+                }
+                guard case .read(let part, let limit)? = thread?.earlierStep(liveComplete: true, initial: cap, step: cap) else {
+                    failFocus(.notFound(token: token), clear: false)
+                    return
+                }
+                guard await readPart(part, limit: limit) else {
+                    failFocus(.fetchFailed(token: token), clear: false)
+                    return
+                }
+            }
         }
     }
 }

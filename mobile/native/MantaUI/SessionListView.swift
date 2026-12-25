@@ -510,16 +510,34 @@ struct SessionListView: View {
     private func openMessageRoute(sessionID: String) {
         sheetRoute = nil
         showSettings = false
+        // The chat already on screen (it may have moved on since it was opened) takes the route itself.
+        if MantaPushRouter.shared.visibleSessionID == sessionID, !path.isEmpty { return }
         guard routedSessionID != sessionID || path.isEmpty else { return }
         routedSessionID = sessionID
-        var next = NavigationPath()
-        if let found = SessionRouteLogic.window(forSessionID: sessionID, in: store.projects) {
-            if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
-            next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: sessionID))
-        } else {
-            next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: sessionID))
+        Task {
+            let live = await liveSessionID(of: sessionID)
+            var next = NavigationPath()
+            if let found = SessionRouteLogic.window(forSessionID: live, in: store.projects) {
+                if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
+                next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: live))
+            } else {
+                next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: live))
+            }
+            path = next
         }
-        path = next
+    }
+
+    /// A link to a session the conversation has since left opens its live one (`handoff-thread-1`).
+    private func liveSessionID(of sessionId: String) async -> String {
+        guard SessionRouteLogic.window(forSessionID: sessionId, in: store.projects) == nil,
+              BoxCapabilitiesStore.shared.has(.handoffThread) == true else { return sessionId }
+        do {
+            return try await MantaAPIClient.live().thread(sessionId: sessionId).liveSessionId
+        } catch {
+            // The chat asks again when it opens, and moves to the live session then.
+            NSLog("[thread] couldn't resolve %@: %@", sessionId, String(describing: error))
+            return sessionId
+        }
     }
 
     /// UIKit refuses a new presentation while another is still dismissing, so
@@ -622,6 +640,10 @@ struct SessionListView: View {
 
     /// The chat a notification came from, under the name and project the list knows it by.
     private func openSession(_ sessionId: String) {
+        Task { pushSession(await liveSessionID(of: sessionId)) }
+    }
+
+    private func pushSession(_ sessionId: String) {
         if let project = store.projects.first(where: { $0.windows.contains { $0.opencodeSessionId == sessionId } }),
            let window = project.windows.first(where: { $0.opencodeSessionId == sessionId }) {
             push(SessionOpenTarget(project: project.tmuxSession, windowIndex: window.index, name: window.name, sessionId: sessionId))

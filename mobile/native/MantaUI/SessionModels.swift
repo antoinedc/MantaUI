@@ -55,6 +55,9 @@ struct MantaWindow: Codable, Equatable, Sendable, Identifiable {
     /// status, and the top-level window it nests under (nil = it stays top-level). Absent on every other window
     /// and on an older box, which sends no nesting.
     var job: MantaWindowJob? = nil
+    /// The conversation the window shows (`handoff-thread-1`): it stays the same when the conversation continues
+    /// in a new session. Absent on an older box.
+    var threadId: String? = nil
 
     var id: Int { index }
 

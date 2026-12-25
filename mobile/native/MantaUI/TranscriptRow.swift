@@ -79,6 +79,9 @@ extension TranscriptBlock {
         case .todos: return TranscriptBlock.todosRowID
         // The tool part's id — unique per call and reproduced by every refetch.
         case .handoff(let ref): return "hof-" + ref.partId
+        // The session the row opens, so a plain row that gains its text is updated in place.
+        case .handoffRow(let row): return "hand-" + row.sessionId
+        case .sessionDeleted(let sessionId): return "gone-" + sessionId
         // The user MESSAGE id: one `/command` band per user message, reproduced
         // by every refetch.
         case .command(let turn): return "cmd-" + turn.messageID
@@ -424,6 +427,15 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
         HandoffToolCardView(ref: ref, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)
             .padding(.bottom, Metrics.spacing.sp3)
+    case .handoffRow(let row):
+        HandoffThreadRow(row: row, tokens: tokens)
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp3)
+    case .sessionDeleted:
+        ThreadLine(tokens: tokens) { Text("This session was deleted.") }
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp3)
+            .accessibilityIdentifier("thread-session-deleted")
     case .command(let turn):
         TranscriptCommandRow(turn: turn, tokens: tokens)
             .padding(.bottom, Metrics.spacing.sp4)

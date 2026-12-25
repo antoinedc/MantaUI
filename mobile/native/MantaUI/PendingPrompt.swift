@@ -21,7 +21,8 @@ struct PendingPrompt: Equatable, Codable, Identifiable, Sendable {
     }
 
     let id: String
-    let sessionId: String
+    /// Moves with the conversation when it continues in a new session.
+    var sessionId: String
     let text: String
     let attachments: [SendPromptInput.Attachment]
     let model: SendPromptInput.Model?
@@ -103,6 +104,16 @@ enum PendingPromptStore {
             return out
         }
         return all + [prompt]
+    }
+
+    /// The conversation `old` continues in `new`: its held rows go with it.
+    static func moving(_ all: [PendingPrompt], from old: String, to new: String) -> [PendingPrompt] {
+        all.map { prompt in
+            guard prompt.sessionId == old else { return prompt }
+            var moved = prompt
+            moved.sessionId = new
+            return moved
+        }
     }
 
     static func remove(id: String, from all: [PendingPrompt]) -> [PendingPrompt] {

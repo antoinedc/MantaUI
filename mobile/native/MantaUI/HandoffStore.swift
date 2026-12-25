@@ -20,16 +20,6 @@ import UIKit
 // screen, so it never touches navigation or the composer itself.
 // ===========================================================================
 
-/// What a replacement carries from the predecessor's composer onto the
-/// successor's (§8): unsent text and the attachments already uploaded.
-/// Attachments still uploading are bound to the old composer and cannot follow;
-/// `skippedUploads` lets the new screen say so instead of dropping them silently.
-struct HandoffCarryOver {
-    var text: String
-    var attachments: [ComposerAttachment]
-    var skippedUploads: Int
-}
-
 /// `UserDefaults` behind the pure draft-storage seam.
 struct DefaultsHandoffStore: HandoffKeyValueStore {
     var defaults: UserDefaults = .standard
@@ -147,12 +137,22 @@ final class HandoffStore: ObservableObject {
         continuation?.hasPreamble == true ? continuation?.preamble : nil
     }
 
+    /// The box keeps a continued conversation as one (`handoff-thread-1`).
+    private var threaded: Bool { BoxCapabilitiesStore.shared.has(.handoffThread) == true }
+
+    /// The "Carried-over context" block; a box that keeps one conversation has none.
+    var carriedContext: String? { threaded ? nil : armedPreamble }
+
+    /// The "Previous sessions" rows.
+    var listedPrevious: [HandoffPreviousEntry] { HandoffPrevious.listed(previous, threaded: threaded) }
+
     /// The notice at the top of a successor.
     var notice: HandoffPrevious.Notice? {
         let tokens = records.values
             .first { $0.successorId == sessionId && $0.how == HandoffHow.clear.rawValue }?
             .contextTokens
-        return HandoffPrevious.notice(links: links, title: { [titles] in titles[$0] }, handedOffTokens: tokens)
+        return HandoffPrevious.notice(links: links, title: { [titles] in titles[$0] }, handedOffTokens: tokens,
+                                      threaded: threaded)
     }
 
     func title(for sessionId: String) -> String {

@@ -38,7 +38,9 @@ struct SearchScreen: View {
         self.primarySessionId = primarySessionId
         self.seed = seed
         let run: SearchFunction = search ?? { request in
-            try await MantaAPIClient.live().searchMessages(request)
+            var request = request
+            if BoxCapabilitiesStore.shared.has(.handoffThread) == true { request.thread = true }
+            return try await MantaAPIClient.live().searchMessages(request)
         }
         _store = StateObject(wrappedValue: SearchStore(primarySessionId: primarySessionId, search: run))
     }
@@ -79,7 +81,7 @@ struct SearchScreen: View {
             // dropped mid-dismiss.
             if let hit = pendingJump {
                 pendingJump = nil
-                navigator.open(.message(sessionID: hit.sessionId, messageID: hit.messageId))
+                navigator.open(.message(sessionID: hit.routeSessionId, messageID: hit.messageId))
             }
         }
     }
@@ -248,7 +250,7 @@ struct SearchScreen: View {
     // MARK: - Jump
 
     private func open(_ hit: TranscriptHit) {
-        let reachable = SearchJump.isReachable(sessionId: hit.sessionId) { sid in
+        let reachable = SearchJump.isReachable(sessionId: hit.routeSessionId) { sid in
             sessionStore.window(forSessionID: sid) != nil
         }
         guard reachable else {

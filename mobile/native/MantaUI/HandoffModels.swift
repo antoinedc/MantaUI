@@ -752,7 +752,16 @@ enum HandoffPrevious {
         let previousSessionId: String
     }
 
-    static func notice(links: HandoffLinks?, title: (String) -> String?, handedOffTokens: Double?) -> Notice? {
+    /// The "Previous sessions" rows. `threaded` (the box keeps the conversation as one): only branch origins, the
+    /// earlier parts are in the transcript.
+    static func listed(_ entries: [HandoffPreviousEntry], threaded: Bool) -> [HandoffPreviousEntry] {
+        threaded ? entries.filter { $0.kind == .branchedFrom } : entries
+    }
+
+    static func notice(links: HandoffLinks?, title: (String) -> String?, handedOffTokens: Double?,
+                       threaded: Bool = false) -> Notice? {
+        // A continued conversation reads as one: nothing to say about it.
+        if threaded, links?.replaces?.isEmpty == false { return nil }
         if let from = links?.replaces, !from.isEmpty {
             var text = "Continued from \(title(from) ?? "previous session")"
             if let tokens = handedOffTokens, tokens > 0 { text += " — handed off at \(UsageMeters.formatTokens(tokens)) tokens" }
