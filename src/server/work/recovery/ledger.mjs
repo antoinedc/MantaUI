@@ -15,6 +15,11 @@ const ADOPTED = "recovery_adopted_at";
 
 const ACTIVE = "state IN ('recovering','retrying','asking','acting')"; // a search of `recovery_state`, never a walk of every row
 
+/** A new failure keeps what was found of each run and drops the question's words: they were about the run before. */
+function findingsKept(row) {
+  try { const { runs } = JSON.parse(row.outside_effect); return runs ? JSON.stringify({ runs }) : null; } catch { return null; } // unreadable: that run is read again
+}
+
 export const SQL = Object.freeze({
   run: "SELECT * FROM item_run WHERE job_id=?",
   newestRun: "SELECT * FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -34,7 +39,7 @@ export const SQL = Object.freeze({
     VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?)`,
   // a new failed run of the same work: it recovers again, and whoever claimed the last one no longer holds it
   update: `UPDATE recovery SET latest_job_id=?, routine_id=?, run_id=?, cause=?, subject=?, group_key=?, deadline_at=?, failures=failures+1,
-    state='recovering', step=NULL, step_at=NULL, claimed_by=NULL, question_id=NULL, outside_effect=NULL WHERE id=?`,
+    state='recovering', step=NULL, step_at=NULL, claimed_by=NULL, question_id=NULL, outside_effect=? WHERE id=?`,
   settle: "UPDATE recovery SET state='settled', settled_as=? WHERE id=?",
   metaOf: "SELECT value FROM work_meta WHERE key=?",
   setMeta: "INSERT OR REPLACE INTO work_meta(key,value,at) VALUES (?,?,?)",
@@ -156,7 +161,7 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
       const firstFailedAt = row?.first_failed_at ?? r.ended_at;
       const deadline = cause.code === "plan-limit" ? null : firstFailedAt + RECOVERY_WINDOW_MS;
       const key = groupKeyOf(r.project_slug, cause, r.item_id ?? root);
-      if (row) run(SQL.update, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, deadline, row.id);
+      if (row) run(SQL.update, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, deadline, findingsKept(row), row.id);
       else run(SQL.insert, `rec_${randomUUID()}`, r.project_slug, r.item_id, root, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, firstFailedAt, deadline, quiet ? 1 : 0);
     });
   }

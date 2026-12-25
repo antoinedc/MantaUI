@@ -1,10 +1,13 @@
 // The gate every AUTOMATIC repeat of a failed task asks first (failed-tasks design §5). `how`: "resume" (the same session goes on) or
-// "retry" (a fresh one). "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
+// "retry" (a fresh one); "record" reads what "retry" reads, for a message, under its own verdict so it decides no repeat. "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
 // Verdicts live in memory: after a restart of the box the check is made again, and nothing is repeated meanwhile.
 import { offBox } from "../../../shared/jobPlace.mjs";
 import { callsInDoubt, canActOutside, CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 
 const SUBAGENT_DEPTH = 3;
+
+/** What a session that goes on is told had already gone out. */
+export const sentNote = (evidence) => `This step had already taken effect: ${evidence.join(" | ")}. Don't repeat it. Check what is left and finish it.`;
 
 /**
  * @param {object} deps
@@ -71,7 +74,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
   function sentBy(jobId, how) {
     const answer = seen.get(`${jobId}|${how}`)?.answer;
     // the check saw only the cut-off calls, never what the task was asked to do: it can't say that everything went out
-    return answer?.effect === "all" ? `This step had already taken effect: ${answer.evidence.join(" | ")}. Don't repeat it. Check what is left and finish it.` : null;
+    return answer?.effect === "all" ? sentNote(answer.evidence) : null;
   }
 
   /** The verdict kept for a repeat and what the check found, for the recovery ledger; null before there is one. */
