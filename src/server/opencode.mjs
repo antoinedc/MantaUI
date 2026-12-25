@@ -2769,18 +2769,35 @@ async function fetchProviders(previous) {
 }
 
 /**
- * Get the default model from the first connected provider that has one.
- * Returns `null` when opencode is unreachable or no connected provider has a
- * default model recorded.
+ * The model a new chat starts on: the one configured in opencode when the box can run it, else opencode's default (the
+ * first connected provider that has one). Null when opencode is unreachable or there is neither.
+ *
+ * The configured one is read from the config, never from `/api/model/default`: right after opencode starts, that answers
+ * with the newest catalogue model until the config is applied.
  * @returns {Promise<{ providerID: string, modelID: string }|null>}
  */
 export async function getDefaultModel() {
-  const { connected, default: defaults } = await getProviders();
+  const [{ connected, all, default: defaults }, set] = await Promise.all([getProviders(), readConfiguredModel()]);
+  if (set && connected.includes(set.providerID) && all?.find((p) => p.id === set.providerID)?.models[set.modelID]) return set;
   for (const id of connected) {
     const modelID = defaults?.[id];
     if (modelID) return { providerID: id, modelID };
   }
   return null;
+}
+
+/** The model set in the config of opencode's own folder; null when none is set or the config can't be read (logged).
+ *  @returns {Promise<{ providerID: string, modelID: string }|null>} */
+async function readConfiguredModel() {
+  try {
+    let set;
+    // documents come in precedence order: a later one wins
+    for (const doc of await readList("config", (c, o) => c.config.get(undefined, o))) set = doc?.info?.model ?? set;
+    return set ? { providerID: set.providerID, modelID: set.model } : null;
+  } catch (e) {
+    console.warn("[providers] couldn't read the configured model, using opencode's default:", e?.message ?? e);
+    return null;
+  }
 }
 
 /**
@@ -4302,7 +4319,8 @@ export function createStallMonitor({ now = Date.now, minMs = 90_000, factor = 3 
  * session of every directory (V2 has no per-directory streams), reconnecting
  * after 1.5 s on any drop. There is no replay: every (re)connect calls
  * `opts.onConnect({ reconnect })` so the caller can re-read what it missed
- * (`reconnect` is false for the very first connect).
+ * (`reconnect` is false for the very first connect). The cached model catalogue
+ * is marked stale here, on every connect and on `model.updated`.
  *
  * @param {(event: object) => void} onEvent
  * `opts.onDisconnect()` fires when an established stream drops (events may have
@@ -4332,6 +4350,9 @@ export function subscribeEvents(onEvent, opts = {}) {
         if (!res.ok || !res.body) throw new Error(`opencode SSE ${res.status}: ${res.statusText}`);
         const reconnect = connects++ > 0;
         console.log(`[opencode-bus] stream CONNECTED${reconnect ? " (reconnect)" : ""}`);
+        // Anything said while the stream was down is lost, "model.updated" included. A reconnect may also be a restarted
+        // opencode, which lists providers before their sign-ins have loaded.
+        invalidateProvidersCache({ restarted: reconnect });
         try {
           opts.onConnect?.({ reconnect });
         } catch (e) {
@@ -4356,7 +4377,10 @@ export function subscribeEvents(onEvent, opts = {}) {
             stall.onText(piece);
             for (const data of framer.push(piece)) {
               try {
-                onEvent(JSON.parse(data));
+                const event = JSON.parse(data);
+                // Also how opencode says it has applied its config after starting: what was read before that is provisional.
+                if (event?.type === "model.updated") invalidateProvidersCache();
+                onEvent(event);
               } catch {
                 // skip malformed event
               }
