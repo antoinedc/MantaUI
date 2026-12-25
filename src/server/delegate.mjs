@@ -4593,12 +4593,13 @@ async function ownedCommands(shells, sessions, deps, { known = [], startedBefore
 const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
 
 /**
- * What OpenCode leaves in an inbox when its own stop killed a background command. It wakes nobody, now or after the restart: it says the command is
- * gone, not that something is on its way. The next turn reads it.
+ * What OpenCode leaves in an inbox when its own stop killed a background command: `killed: true`, or only the `SIGTERM` that ended it. Left unread
+ * after a restart it wakes nobody: it says the command is gone, not that something is on its way. The next turn reads it. (Outside a restart a
+ * SIGTERM notice does wake the session: its turn starts well within the wait's WAKE_CHECK_MS.)
  */
 const isKilledNotice = (i) => {
   const md = i?.metadata ?? i?.payload?.metadata;
-  return i?.type === "synthetic" && md?.source === "shell" && md.killed === true;
+  return i?.type === "synthetic" && md?.source === "shell" && (md.killed === true || md.signal === "SIGTERM");
 };
 
 /** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read; `killed`: what the killed-command notices name). */
@@ -5205,18 +5206,18 @@ async function settleDeferred(job, deps) {
 
 // ---- a task cut off because opencode stopped is resumed once (failed-tasks design, brief 3) ----
 
-// Only a task a conversation handed over: the tracker restarts its own, a routine runs again, and the Architect, a background command and an
+// Only a task a conversation handed over, or a routine run's own: the tracker restarts its own, and the Architect, a background command and an
 // opencode subagent are not resumed. Never one the user stopped, paused or tried to stop; once per round someone asked for, never a second time.
 const resumesItself = (job) =>
-  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && !job.routine && job.deliverResult !== false && !job.architect &&
+  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && job.deliverResult !== false && !job.architect &&
   !job.stopRequested && !job.stopTried && !job.pauseRequested;
 
-const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
+export const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
 
 const MAX_LISTED_CUT_COMMANDS = 20;
 
 /** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
-async function readCutCommands(job, deps) {
+export async function readCutCommands(job, deps) {
   deps = limitReads(deps);
   try {
     const sid = job.childSessionID;
@@ -5252,6 +5253,11 @@ async function settleCutRound(job, deps) {
     if (live?.completionDelivery !== "deferred") return true;
     if (!live.supersededBy) {
       try {
+        // a routine run another run already stands for (or one that is over) is not picked up: it reports its failure as any refusal does
+        if (live.routine && deps.routineResumes && !(await deps.routineResumes(live))) {
+          await patchJob(job.id, { completionDelivery: "pending" }, deps, deferred);
+          return false;
+        }
         // nothing that may have gone out is repeated (work/recovery/repeatGate.mjs): "checking" is asked again by the sweep
         const may = deps.mayRepeat ? await deps.mayRepeat({ jobId: live.id, how: "resume" }) : "yes";
         if (may === "checking") return true;
@@ -5735,7 +5741,7 @@ async function descendantEvidence(job, active, deps) {
   const synthetics = new Map();
   const assistants = new Map();
   for (const parent of new Set(nodes.map((n) => n.parent))) {
-    if ((((await deps.listInbox?.(parent)) ?? []).length) > 0) return { complete: false, newestSyntheticAt: null };
+    if (((await deps.listInbox?.(parent)) ?? []).some((i) => !isKilledNotice(i))) return { complete: false, newestSyntheticAt: null };
     synthetics.set(parent, (await deps.listRawTimeline(parent, { type: "synthetic" })) ?? []);
     assistants.set(parent, (await deps.listRawTimeline(parent, { type: "assistant" })) ?? []);
   }
@@ -7159,7 +7165,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa, plainBrief: _pb,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa, plainBrief: _pb,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
@@ -7171,7 +7177,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
-        ...(input?.boxResume === true ? { autoResumedFrom, stopTried } : {}),
+        ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}) } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
@@ -7349,10 +7355,10 @@ const steerChild = (sessionId, text, messageID, deps) => deps.sendChildPrompt({ 
  * first round is `rootJobId`. It first marks the newest round `askedUser` (so a continuation inherits it), then, under the session's lock, reads the LIVE
  * newest round and decides:
  *   - running, busy, not `ending` → STEERED into the turn (`{delivery:"steer"}`);
- *   - running but `ending`, or still idle after one 2 s re-read → `{delivery:"continue-pending"}`: the round ends first and `onRoundSettled` sends it (the
- *     round is marked `continueAfter`, which its terminal write reads);
- *   - finished with its result still being delivered → a sentence; with `kept` (the caller holds the text and sends it again: a user's answer, by
- *     taskQuestions' sweep) → `{delivery:"continue-pending"}`;
+ *   - running but `ending` or being handed off, or still idle after one 2 s re-read → a sentence; with `kept` (the caller holds the text and sends it
+ *     again: a user's answer, by taskQuestions) → `{delivery:"continue-pending"}`: the round ends first and `onRoundSettled` sends it (the round is
+ *     marked `continueAfter`, which its terminal write reads);
+ *   - finished with its result still being delivered → the same: a sentence, or with `kept` → `{delivery:"continue-pending"}` (the sweep sends it);
  *   - finished (done / failed / stopped) → `continueJob` (`{delivery:"continue"}`). The lock is RELEASED first: `continueJob` takes it itself and it is not re-entrant;
  *   - paused / gone → a sentence.
  * `steerOnly` (a dismissal): never starts a round and never marks the task answered — anything but a steer is `{delivery:"none"}`.
@@ -7374,6 +7380,13 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
     }
   };
 
+  // the round must end before the text can go: only a caller that keeps the text can be told "sent later"
+  const afterRound = async (round) => {
+    if (!kept) return { error: `${what}: the task is just finishing a round; try again in a moment` };
+    await patchJob(round.id, { continueAfter: true }, deps);
+    return { delivery: "continue-pending" };
+  };
+
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       const peek = newestRoundOf((await load()) ?? [], rootJobId);
@@ -7389,15 +7402,13 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
           if (live.status === "running") {
             if (live.ending) {
               if (steerOnly) return { out: { delivery: "none" } };
-              await patchJob(live.id, { continueAfter: true }, deps);
-              return { out: { delivery: "continue-pending" } };
+              return { out: await afterRound(live) };
             }
             // a child that is being handed off is about to be replaced: a steer would land in the predecessor nobody reads. The round goes on in its
             // successor (its settlement is deferred until the commit), so the answer waits for the round to end like any other.
             if (deps.deferSettlement?.(live.childSessionID)) {
               if (steerOnly) return { out: { delivery: "none" } };
-              await patchJob(live.id, { continueAfter: true }, deps);
-              return { out: { delivery: "continue-pending" } };
+              return { out: await afterRound(live) };
             }
             // waiting for its commands, the session is idle: a message starts a turn at once
             if (live.commandWait || offBox(live)) return { out: await steerInto(live) };
@@ -7410,8 +7421,7 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
             if (busy) return { out: await steerInto(live) };
             if (!final) return { recheck: true };
             if (steerOnly) return { out: { delivery: "none" } };
-            await patchJob(live.id, { continueAfter: true }, deps);
-            return { out: { delivery: "continue-pending" } };
+            return { out: await afterRound(live) };
           }
           if (steerOnly) return { out: { delivery: "none" } };
           if (kept && live.completionDelivery === "pending") return { out: { delivery: "continue-pending" } };

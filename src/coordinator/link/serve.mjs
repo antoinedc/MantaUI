@@ -143,7 +143,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     "POST /runs": submit,
     "POST /workers/local": async (req, res) => send(res, 200, addLocalWorker()),
     "POST /prepare": ofPlugin("prepare", async (plugin, req) => plugin.prepare(await readJson(req))),
-    "GET /capacity": ofPlugin("capacity", (plugin) => plugin.capacity()),
+    "GET /capacity": ofPlugin("capacity", (plugin, req) => plugin.capacity(new URL(req.url, "http://x").searchParams.get("projectId") ?? undefined)),
     "POST /settings": async (req, res) => (await pluginOf().settings?.(await readJson(req)), send(res, 200, { ok: true })),
     // a login nobody applied must not look applied: the server's call fails
     "POST /login": async (req, res) => {

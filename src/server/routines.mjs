@@ -37,6 +37,8 @@ import { BOX_ID } from "./knowledge/identity.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 import { ensureParentFolder } from "./parentFolder.mjs";
+import { isCutRound, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE } from "./delegate.mjs";
+import { restartPrompt } from "./work/handedActions.mjs";
 
 const STORE_PATH = statePath("routines.json");
 
@@ -1000,6 +1002,12 @@ export function createRoutinesEngine(deps) {
       t.unref?.();
       return t;
     },
+    // a run cut off by a restart is picked up once (failed-tasks design, brief 4). `mayRepeat`: the gate of work/recovery/repeatGate.mjs;
+    // `sentBy`: what its check found already sent; `cutCommands(job)`: the killed commands (delegate.readCutCommands)
+    mayRepeat = null,
+    sentBy = null,
+    cutCommands = async () => null,
+    recovery = null, // `{ holdsRun(runId), closeRun(runId) }`: the recovery ledger, for a report filed late
   } = deps;
 
   const lock = createMutex();
@@ -1013,6 +1021,8 @@ export function createRoutinesEngine(deps) {
   const pending = new Set();
   const chains = new Map();
   let reconciling = null;
+  /** runId → a headless run seen idle with no outcome (in memory: a restart of the server starts the grace again). */
+  const lost = new Map();
 
   // ---- store access ----------------------------------------------------------
   const loadStore = async () => normalizeStore(await load());
@@ -1701,7 +1711,10 @@ export function createRoutinesEngine(deps) {
     if (!gone) return { deleted: false };
     for (const run of gone.doomed) {
       asks.delete(run.id);
-      if (run.via === "job" && run.jobId && isLive(run)) await jobs?.stop?.(run.jobId)?.catch?.((e) => log(`[routines] couldn't stop the task of run ${run.id}:`, e?.message ?? e));
+      if (run.via === "job" && run.jobId && isLive(run)) {
+        const jobId = (await currentJob(run).catch(() => null))?.id ?? run.jobId;
+        await jobs?.stop?.(jobId)?.catch?.((e) => log(`[routines] couldn't stop the task of run ${run.id}:`, e?.message ?? e));
+      }
       else if (run.sessionID && isLive(run)) await oc.abortSession(run.sessionID).catch(() => {});
       await disposeRun(run);
     }
@@ -2146,10 +2159,25 @@ export function createRoutinesEngine(deps) {
    * else its last message as a synthesized one; failed / stopped / the time limit → failed / cancelled / timed out. The same transition
    * decides what the project chat is told (`decideCard`). Never takes `serial`: its callers already run inside it.
    */
-  async function settleJobRun(runId, job) {
-    if (!isEndedJob(job)) return;
+  /** The task that is the run now: its own, or the round the box resumed it as. Null when there is none. Throws when the store can't be read. */
+  async function currentJob(run) {
+    let job = await getJob(run.jobId);
+    while (job?.supersededBy) {
+      const next = await getJob(job.supersededBy);
+      if (next?.routine?.runId !== run.id) break;
+      job = next;
+    }
+    if (job && job.id !== run.jobId) await patchRun(run.id, { jobId: job.id });
+    return job ?? null;
+  }
+
+  async function settleJobRun(runId, ended) {
+    if (!isEndedJob(ended)) return;
     const run = (await readStore()).runs.find((r) => r.id === runId);
-    if (!run || !isLive(run) || run.jobId !== job.id) return;
+    if (!run || !isLive(run)) return;
+    const job = (await currentJob(run)) ?? ended;
+    // not the run's task, still going, or cut off and waiting for its resume: the run stays open
+    if ((job.id !== run.jobId && job.routine?.runId !== run.id) || !isEndedJob(job) || (isCutRound(job) && job.completionDelivery === "deferred" && !job.supersededBy)) return;
     const via = { job };
     if (job.status === "stopped") {
       await terminate(runId, "cancelled", null, { via });
@@ -2169,7 +2197,7 @@ export function createRoutinesEngine(deps) {
   async function reconcileJobRun(run) {
     let job;
     try {
-      job = await getJob(run.jobId);
+      job = await currentJob(run);
     } catch {
       return; // can't read the store: the next sweep tries again
     }
@@ -2263,7 +2291,7 @@ export function createRoutinesEngine(deps) {
   /** The delegate's end-of-task hook (`afterJobEnded`): settle the live run whose task this was. Idempotent; any other job is ignored. */
   async function settleFromJob(job) {
     if (!job || typeof job.id !== "string" || !isEndedJob(job)) return;
-    const run = (await readStore()).runs.find((r) => r.jobId === job.id && isLive(r));
+    const run = (await readStore()).runs.find((r) => (r.jobId === job.id || r.id === job.routine?.runId) && isLive(r));
     if (!run) return;
     await serial(run.id, () => (run.via === "job" ? settleJobRun(run.id, job) : settleRefreshRun(run.id, job)));
   }
@@ -2285,6 +2313,75 @@ export function createRoutinesEngine(deps) {
       return;
     }
     if (isEndedJob(job)) await settleRefreshRun(run.id, job);
+  }
+
+  // ---- a run cut off by a restart is picked up once --------------------------
+  /**
+   * May this run be picked up? Not when it is over, and not when another run of the routine stands for it: a newer one exists, or the next
+   * scheduled one is less than the shortest interval away (the work would be done twice).
+   */
+  function resumable(store, run) {
+    if (!run || !isLive(run)) return false;
+    const routine = store.routines.find((r) => r.id === run.routineId);
+    if (!routine || store.runs.some((x) => x.routineId === run.routineId && x.seq > run.seq && x.status !== "skipped")) return false;
+    return !(routine.enabled && routine.nextRunAt != null && routine.nextRunAt - now() < MIN_INTERVAL_MS);
+  }
+
+  /** The job engine's question before it resumes a cut-off routine run's task (`deps.routineResumes`). */
+  async function routineResumes(job) {
+    const store = await readStore();
+    return resumable(store, store.runs.find((r) => r.id === job.routine?.runId && r.jobId === job.id));
+  }
+
+  const cutError = (runId) => terminate(runId, "failed", LOST_RUN_MESSAGE, { startup: null });
+
+  /** Sends (or sends again, under the same message id) the one resume of a headless run. */
+  async function sendCutRunResume(run) {
+    const store = await readStore();
+    const routine = store.routines.find((r) => r.id === run.routineId);
+    if (!routine) return;
+    try {
+      await oc.sendPrompt({ sessionId: run.sessionID, text: run.resume.text, messageID: run.resume.messageId, ...(routine.model ? { model: routine.model } : {}), ...(run.agentKey ? { agent: run.agentKey } : {}) });
+    } catch (e) {
+      if (isDefiniteRefusal(e)) return void (await cutError(run.id));
+      const users = await oc.listRawTimeline(run.sessionID, { type: "user" }).catch(() => null);
+      if (!users?.some((m) => m.id === run.resume.messageId)) return void log(`[routines] couldn't resume run ${run.id} yet (the sweep tries again): ${e?.message ?? e}`);
+    }
+    await patchRun(run.id, { resume: { ...run.resume, sent: true }, phaseSince: now() });
+  }
+
+  /**
+   * A headless run's session is idle with no outcome: OpenCode records none for a turn a restart killed. Judged cut off as a task is (seen
+   * twice over the grace, the session untouched, nothing under it at work, nothing waiting for a person), then resumed once.
+   */
+  async function reconcileCutRun(run, session) {
+    const updatedAt = session?.time?.updated;
+    if (!Number.isFinite(updatedAt)) return void lost.delete(run.id);
+    try {
+      const active = new Set(await oc.listActiveSessionIds());
+      const children = (await oc.listChildSessions?.(run.sessionID)) ?? [];
+      const asked = [...((await oc.listPermissions?.(run.sessionID)) ?? []), ...((await oc.listQuestions?.(run.sessionID)) ?? [])];
+      if (asked.length > 0 || children.some((c) => active.has(c.id))) return void lost.delete(run.id);
+    } catch (e) {
+      return void log(`[routines] couldn't judge whether run ${run.id} was cut off: ${e?.message ?? e}`);
+    }
+    let seen = lost.get(run.id);
+    if (!seen || seen.updatedAt !== updatedAt) lost.set(run.id, (seen = { at: now(), updatedAt, checks: 0 }));
+    if (++seen.checks < 2 || now() - seen.at < LOST_RUN_GRACE_MS) return;
+    if (run.resume || !mayRepeat || !resumable(await readStore(), run)) {
+      lost.delete(run.id);
+      return void (await cutError(run.id));
+    }
+    const folder = run.worktree?.path ?? (await readStore()).routines.find((r) => r.id === run.routineId)?.directory;
+    const may = await mayRepeat({ jobId: run.id, how: "resume", ran: { sessionId: run.sessionID, started: true, folder } });
+    if (may === "checking") return; // asked again by the sweep, which leaves a run under judgement alone
+    lost.delete(run.id);
+    if (may !== "yes") return void (await cutError(run.id));
+    const cut = await cutCommands({ id: run.id, childSessionID: run.sessionID, parentSessionID: run.sessionID, parentDirectory: folder });
+    const text = `${restartPrompt(cut, (await sentBy?.(run.id, "resume")) ?? null)}\n\nThis is a routine run: end it by calling \`routine_report\`.`;
+    // written before it is sent: a restart in between sends this same message, never a second one
+    const resume = { at: now(), messageId: `msg_${randomBytes(16).toString("hex")}`, text, sent: false };
+    if (await patchRun(run.id, { resume, phaseSince: now() })) await sendCutRunResume({ ...run, resume });
   }
 
   // ---- what a finished run tells the project chat ----------------------------
@@ -2328,7 +2425,8 @@ export function createRoutinesEngine(deps) {
     if (!ref) return null;
     const read = async () => {
       const store = await readStore();
-      const run = store.runs.find((r) => r.id === ref.runId && r.jobId === job.id) ?? null;
+      // (the run's task, or the round the box resumed it as, before the run has followed it)
+      const run = store.runs.find((r) => r.id === ref.runId && (r.jobId === job.id || (isLive(r) && job.continues === r.jobId))) ?? null;
       return { run, routine: run ? store.routines.find((r) => r.id === run.routineId) ?? null : null };
     };
     let { run, routine } = await read();
@@ -2673,6 +2771,7 @@ export function createRoutinesEngine(deps) {
     const runId = index.get(sid);
     if (!runId) return;
     if (type.startsWith("session.execution.")) {
+      if (d.reason === "shutdown") return; // opencode is stopping, nobody stopped the run: the sweep resumes it
       const outcome = type.slice("session.execution.".length);
       return serial(runId, () => settleRun(runId, { outcome, error: typeof d.error?.message === "string" ? d.error.message : undefined }));
     }
@@ -2774,6 +2873,7 @@ export function createRoutinesEngine(deps) {
       return;
     }
     if (active.has(run.sessionID)) {
+      lost.delete(run.id);
       // Still going. A run left needs_input across a restart may have been answered meanwhile.
       if (run.status === "needs_input" && typeof oc.listQuestions === "function" && typeof oc.listPermissions === "function") {
         const [q, p] = await Promise.all([oc.listQuestions(run.sessionID).catch(() => null), oc.listPermissions(run.sessionID).catch(() => null)]);
@@ -2784,6 +2884,7 @@ export function createRoutinesEngine(deps) {
       }
       return;
     }
+    if (run.resume && !run.resume.sent) return sendCutRunResume(run);
     if (run.submittedAt == null) {
       // The session exists but nobody confirmed the prompt landed (a crash between the two).
       const users = await oc.listRawTimeline(run.sessionID, { type: "user" }).catch(() => null);
@@ -2810,7 +2911,11 @@ export function createRoutinesEngine(deps) {
     }
     const outcome = rs.session?.outcome ?? null;
     const idleAt = rs.session?.time?.idle ?? null;
-    if (outcome && (idleAt == null || idleAt >= (run.startedAt ?? 0))) await settleRun(runId, { outcome });
+    if (outcome && (idleAt == null || idleAt >= (run.resume?.at ?? run.startedAt ?? 0))) {
+      lost.delete(runId);
+      return settleRun(runId, { outcome });
+    }
+    if (run.status === "running" && run.erroredAt == null) await reconcileCutRun(run, rs.session);
   }
 
   function onReconnect() {
@@ -2828,7 +2933,7 @@ export function createRoutinesEngine(deps) {
     for (const run of store.runs) {
       if (launching.has(run.id)) continue;
       const since = run.phaseSince ?? run.startedAt ?? t;
-      if (run.status === "running" && t - since > RUN_TIMEOUT_MS && !run.jobId) {
+      if (run.status === "running" && t - since > RUN_TIMEOUT_MS && !run.jobId && !lost.has(run.id)) {
         await serial(run.id, () => timeoutRun(run.id)).catch((e) => log(`[routines] timeout of ${run.id} failed:`, e?.message ?? e));
       } else if (run.status === "needs_input" && t - since > NEEDS_INPUT_TIMEOUT_MS) {
         if (run.sessionID) await oc.abortSession(run.sessionID).catch(() => {});
@@ -2897,13 +3002,26 @@ export function createRoutinesEngine(deps) {
     const shown = items.slice(0, 5).map((i) => (i.number != null ? `#${i.number} ${i.title}` : i.title));
     return `\n\n**Filed in the tracker:** ${shown.join("; ")}${items.length > 5 ? `; and ${items.length - 5} more` : ""}`;
   }
+  /** A failed run the recovery ledger still holds may file its report late. A ledger that can't be read holds nothing, and says so. */
+  function stillRecovering(run) {
+    if (run.status !== "failed" && run.status !== "timed_out") return false;
+    try {
+      return recovery?.holdsRun(run.id) === true;
+    } catch (e) {
+      log(`[routines] couldn't tell whether run ${run.id} is still being recovered: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
   async function report({ sessionID, outcome, title, summary: sum, body, memory, items, escalate } = {}) {
+    let recovered = null; // the run a late report closes
     let late = null; // the report of a run that had already ended (within the grace window): its artifact is made again, as a newer version
     const answer = await txn(async (store, touch) => {
       const run = typeof sessionID === "string" && sessionID ? store.runs.find((r) => r.sessionID === sessionID) : null;
       if (!run) throw bad("routine_report only works inside a routine run");
       const t = now();
-      const graceful = isTerminal(run) && run.endedAt != null && t - run.endedAt < REPORT_GRACE_MS && run.status !== "skipped";
+      const recovering = stillRecovering(run);
+      const graceful = recovering || (isTerminal(run) && run.endedAt != null && t - run.endedAt < REPORT_GRACE_MS && run.status !== "skipped");
       if (!isLive(run) && !graceful) throw bad("this run has already finished");
       if (run.reportCount >= MAX_REPORT_CALLS) throw bad(`routine_report was already called ${MAX_REPORT_CALLS} times for this run`);
       if (outcome !== "findings" && outcome !== "nothing") throw bad('outcome must be "findings" or "nothing"');
@@ -2922,6 +3040,11 @@ export function createRoutinesEngine(deps) {
       run.report = { outcome, title: cleanTitle, summary: cleanSummary, body: `${cleanBody}${filedLine(run.id)}`.trim(), ...(cleanedItems ? { items: cleanedItems } : {}), ...(escalate ? { escalate } : {}) };
       run.reportCount += 1;
       run.reportRev = (run.reportRev ?? 0) + 1;
+      if (recovering) {
+        run.status = "done";
+        run.error = null;
+        recovered = run.id;
+      }
       if (graceful) {
         run.notes = run.notes.filter((n) => !n.startsWith("The run didn't file a report"));
         const changed = [];
@@ -2955,6 +3078,7 @@ export function createRoutinesEngine(deps) {
       if (graceful) late = { run: clone(run), routine: clone(routine) };
       return { ok: true };
     });
+    if (recovered) recovery.closeRun(recovered);
     if (late) await deliverReportOf(late.run, late.routine);
     return answer;
   }
@@ -3144,6 +3268,7 @@ export function createRoutinesEngine(deps) {
     memorySet,
     sendToChat,
     routineResult,
+    routineResumes,
     afterRoutineCard,
     onJobEvent,
     convertPreview,

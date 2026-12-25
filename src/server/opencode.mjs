@@ -1224,6 +1224,12 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
 }
 
+const MAX_BOX_ABORTS = 500;
+const boxAborts = new Map(); // sessionId → when this box last interrupted it on its own
+
+/** When the box itself (never the user's Stop) last interrupted this session, since manta-server started. opencode reports both as asked for. */
+export const boxAbortedAt = (sessionId) => boxAborts.get(sessionId);
+
 /**
  * Abort the running generation for a session (idempotent — interrupting an
  * idle session answers `{interrupted:false}`). P3a2 blocker 2: an optional
@@ -1238,6 +1244,9 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
  * @param {{ signal?: AbortSignal }} [opts]
  */
 export async function abortSession(sessionId, { signal = AbortSignal.timeout(8000) } = {}) {
+  boxAborts.delete(sessionId); // re-inserted last, so the cap drops the oldest
+  boxAborts.set(sessionId, Date.now());
+  if (boxAborts.size > MAX_BOX_ABORTS) boxAborts.delete(boxAborts.keys().next().value);
   await ocCall("abortSession", (c, o) => c.session.interrupt({ sessionID: sessionId, resume: false }, o), { signal, ignoreBody: true });
 }
 
@@ -2025,6 +2034,10 @@ export async function runThrowawayAgent({ instruction, model }) {
 // The session ruleset of a tool-less one-shot (V2 spelling; the last matching rule wins, so this beats the agent's own allows).
 const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*", effect: "deny" })]);
 
+// How long a one-shot waits for opencode to create its session. 10 s was too short on a loaded box: 12 of the 14 background
+// transport errors in 1.5 days were this wait running out (#62).
+export const SESSION_CREATE_TIMEOUT_MS = 30_000;
+
 /**
  * The THROWAWAY-SESSION synchronous mechanism: create a hidden session in
  * `directory`, prompt it (optionally on a given agent with a routed model)
@@ -2089,8 +2102,9 @@ export async function runSynchronousSession({
   const attemptId = newAttemptId();
   const startedAt = Date.now();
   const pinned = !!(model && model.providerID && model.modelID);
-  const deadlineAt = startedAt + 10_000 + (maxAttempts + 1) * pollIntervalMs + 15_000;
+  const deadlineAt = startedAt + SESSION_CREATE_TIMEOUT_MS + (maxAttempts + 1) * pollIntervalMs + 15_000;
   let dispatched = false;
+  let createMs = null; // how long the create call took, failed or not (#62: the 10 s wait was hit 12 times in 1.5 days)
   let stage = "create";
   let providerAttempt = null; // §4.3 step 1: captured BEFORE deletion, persisted in the finally
   let promptRefusal = null;   // §4.1a: preserved status + Retry-After
@@ -2141,12 +2155,18 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
-      signal: AbortSignal.timeout(10_000),
-      onHttpError: () => {
-        createRefused = true;
-      },
-    });
+    const createStartedAt = Date.now();
+    let created;
+    try {
+      created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
+        signal: AbortSignal.timeout(SESSION_CREATE_TIMEOUT_MS),
+        onHttpError: () => {
+          createRefused = true;
+        },
+      });
+    } finally {
+      createMs = Date.now() - createStartedAt;
+    }
     if (createRefused) return finish({ text: "", sid: null, ok: false, code: "create-http" });
     sid = created?.id;
     try { await finishCreation(sid); } catch {
@@ -2234,7 +2254,8 @@ export async function runSynchronousSession({
     }
     return finish({ text: "", sid, ok: false, code: readFailed ? "read-http" : "timeout" });
   } catch {
-    return finish({ text: "", sid, ok: false, code: "transport-error" });
+    // Died while creating the session: nothing was sent to a model, so the caller may safely make the call again (#62).
+    return finish({ text: "", sid, ok: false, code: "transport-error", ...(stage === "create" && !sid ? { createFailed: true } : {}) });
   } finally {
     // §4.3 finalization order — capture was pure (above); now:
     // 1. persist the provider attempt (guarded; never skips cleanup),
@@ -2271,6 +2292,7 @@ export async function runSynchronousSession({
         attemptId, attribution,
         terminal: { at: Date.now(), code: outcomeCode, stage },
         cleanupCode: result?.cleanupCode,
+        createMs,
       });
     } catch { /* guarded */ }
   }
