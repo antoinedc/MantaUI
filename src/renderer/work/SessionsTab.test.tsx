@@ -211,10 +211,10 @@ describe("the Sessions tab", () => {
     it("a right-click still holding its button opens the menu when the button is released", async () => {
       await open(tasks());
       for (const end of ["pointerup", "pointercancel"]) {
-        act(() => void row("zsh").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 40, clientY: 50 })));
+        act(() => void row("Reader debugging").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, buttons: 2, clientX: 40, clientY: 50 })));
         expect(menu()).toBeNull();
         act(() => void document.body.dispatchEvent(new MouseEvent(end, { bubbles: true, button: 2 })));
-        expect(items()).toEqual(["Rename", "Pin", "Close terminal"]);
+        expect(items()).toEqual(["Rename", "Pin", "Close chat"]);
         await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
         expect(menu()).toBeNull();
       }
