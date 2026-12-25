@@ -55,7 +55,7 @@ import { StatusDot } from "./StatusDot";
 import { worktreeName } from "./folderPicker";
 import { useVoiceRecorder } from "./voice";
 import { usePackageAgents } from "./packageAgents";
-import { agentInitial, agentMentionQuery, insertAgentMention, matchAgents, pickAgentDispatch } from "./agentDispatch";
+import { agentInitial, agentMentionQuery, agentTaskRequest, insertAgentMention, matchAgents, pickAgentDispatch } from "./agentDispatch";
 import {
   describeRepoRow,
   formatAge,
@@ -844,7 +844,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
         const pick = pickAgentDispatch(text, [], packageAgents);
         if (pick && "error" in pick) throw new Error(pick.error);
         if (pick) {
-          await window.api.agentsDispatch({ sessionId, directory: first.path, slug: pick.slug, text });
+          await window.api.agentsDispatch({ sessionId, directory: first.path, slug: pick.slug, ...agentTaskRequest(text, attachments) });
           dismissDraft(draftId);
           onDone?.();
           return;

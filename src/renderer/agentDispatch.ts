@@ -54,6 +54,14 @@ export function pickAgentDispatch(
   return { slug: [...hit][0] };
 }
 
+/** An "@agent" request with attached files: a task is given words, so every file travels as its path, and is named to
+ * the box so it keeps them past the upload cleanup. */
+export function agentTaskRequest(text: string, files: ReadonlyArray<{ remotePath: string }>): { text: string; files?: string[] } {
+  if (files.length === 0) return { text };
+  const paths = files.map((f) => f.remotePath);
+  return { text: [text, ...paths.map((p) => `@${p}`)].join(" "), files: paths };
+}
+
 /** The display name for an `agent-<slug>` OpenCode agent id (a result card's `agent`), else null when it is not a package agent. */
 export function packageAgentDisplayName(
   opencodeAgent: string | undefined,

@@ -127,7 +127,7 @@ import type { RowLocation } from "./toolActivity";
 import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared/types";
 import { planBusySend, shouldClearDraft } from "./inboxState";
 import { mintMessageId, sendWithRetry, transientSendFailureCopy } from "./sendRetry";
-import { pickAgentDispatch } from "./agentDispatch";
+import { agentTaskRequest, pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
 import { isLeadConversationWindow, useAgentConversation } from "./useAgentConversation";
 import { agentModelSelection } from "./teamView";
@@ -1837,6 +1837,9 @@ export function ChatPanel({
         const key = `pending-agent-${++pendingAgentSeqRef.current}`;
         const mentionsAtSend = agentMentions;
         const clearDraft = textOverride === undefined;
+        const { sent: sentAttachments, media } = splitSendableAttachments(submitAttachments);
+        const sentIds = new Set(sentAttachments.map((a) => a.id));
+        setAttachments((prev) => prev.filter((a) => !sentIds.has(a.id)));
         setSendError(null);
         setPendingAgentTasks((list) => [...list, { key, agentName, request: text, createdAt: Date.now() }]);
         if (clearDraft) {
@@ -1846,18 +1849,14 @@ export function ChatPanel({
         appendPromptHistory(tmuxSession, windowIndex, text);
         setHistoryEpoch((e) => e + 1);
         try {
-          // A task takes words only: a file the model can't see travels as its path.
-          const paths = splitSendableAttachments(submitAttachments).media
-            .filter((a) => mimeToInputMode(a.mime) === "other")
-            .map((a) => `@${a.remotePath}`);
-          const request = [text, ...paths].join(" ");
-          const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, text: request });
+          const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, ...agentTaskRequest(text, media) });
           setPendingAgentTasks((list) => list.map((p) => (p.key === key ? { ...p, jobId } : p)));
           // Backstop: never leave a "starting" card if the job never reaches the store.
           setTimeout(() => setPendingAgentTasks((list) => list.filter((p) => p.key !== key)), 15_000);
         } catch (e) {
           setPendingAgentTasks((list) => list.filter((p) => p.key !== key));
-          // Not started: the text goes back if the composer is still empty, the reason is shown.
+          // Not started: the files go back, the text too if the composer is still empty, and the reason is shown.
+          setAttachments((prev) => [...sentAttachments, ...prev]);
           if (clearDraft) {
             setInput((cur) => (cur === "" ? text : cur));
             setAgentMentions((cur) => (cur.length === 0 ? mentionsAtSend : cur));

@@ -133,7 +133,9 @@ Three upload paths all land in `~/.manta-uploads/<session>/<ts>/` on the remote:
    decides what goes inside the message and what is kept in `kept/` and only
    named to the agent (`promptAttachments.mjs`); the composer refuses nothing.
    A file over 16 MB goes to `/api/upload` in pieces (`X-Upload-Offset`), since a
-   tunnel caps one request at 100 MB; ✕ on the chip aborts it.
+   tunnel caps one request at 100 MB; ✕ on the chip aborts it. An `@agent` task
+   takes words only: each file goes as `@path`, and `agents:dispatch` (`files`)
+   moves those paths to the kept copies.
 2. **Paste** (`⌘V` in chat input) — intercepts `image/*` clipboard items,
     calls `uploadBuffer` IPC (bytes → Mac tmpfile → HTTP `POST /api/upload`).
     Same chip as drag-drop.

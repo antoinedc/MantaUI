@@ -32,6 +32,7 @@ import {
   type ModelSelection,
   type Attachment,
   resolveActiveModel,
+  splitSendableAttachments,
 } from "./chatShared";
 import { baseModelId, composerResources, isFastModelId, shortModelName } from "./chatUtils";
 import { ModelPicker } from "./ModelPicker";
@@ -628,14 +629,14 @@ export function InputArea({
             Send. The mobile PTT FAB is still rendered above the composer. */}
         {/* Send + Stop buttons — sit beside the textarea in the composer box
             (BET-620 change 4). Two side-by-side buttons: SEND first, then
-            STOP. Send appears whenever there's text (accent when it can be
+            STOP. Send appears whenever there's text or a file ready (accent when it can be
             sent); while the agent is running a click instead queues the
             message through the same submit path as ⏎. Stop appears only while
             running and aborts. Both slide in/out horizontally with the shared
             framer tokens so reduced-motion is inherited via App's
             MotionConfig. */}
         <AnimatePresence initial={false}>
-          {(input.trim() || sendHeld || (lite && sendLabel)) && (
+          {(input.trim() || sendHeld || (lite && sendLabel) || splitSendableAttachments(attachments).sent.length > 0) && (
             <motion.button
               key="send"
               type="button"
