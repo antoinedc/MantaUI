@@ -1,7 +1,7 @@
 import SwiftUI
 
 // ===========================================================================
-// A project's page (status, questions, now, earlier, its links) and the
+// A project's page (status, questions, now, earlier, its bottom toolbar) and the
 // Artifacts list, one project's or every project's.
 // ===========================================================================
 
@@ -26,7 +26,7 @@ struct ProjectPageScreen: View {
     }
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
-    private var target: TalkTarget { TalkTarget(slug: slug, projectName: name) }
+    private var target: TalkTarget { TalkTarget(slug: slug) }
 
     var body: some View {
         ScrollView {
@@ -42,7 +42,6 @@ struct ProjectPageScreen: View {
                 } else {
                     content
                 }
-                links
                 if let error {
                     Text(error)
                         .font(.manta(size: Metrics.type.small))
@@ -56,8 +55,9 @@ struct ProjectPageScreen: View {
         .refreshable { await model.load() }
         .safeAreaInset(edge: .bottom) {
             TalkDock(target: target, cardVoice: $cardVoice, model: model,
-                     onType: actions.typeToConversation, onOpenConversation: actions.openConversation)
+                     showsBar: false, onOpenConversation: actions.openConversation)
         }
+        .toolbar { sections }
         .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
         .task { await model.appeared() }
         // Looked at: once the page has had something on screen for a moment (the desktop's rule and call).
@@ -116,29 +116,22 @@ struct ProjectPageScreen: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var links: some View {
-        VStack(spacing: Metrics.spacing.sp3) {
-            HomeSectionTitle(text: "In this project", tokens: tokens)
-            HomeCard(tokens: tokens) {
-                link("Conversation", "bubble.left.and.bubble.right") { actions.openConversation(target) }
-                Divider()
-                link("Artifacts", "shippingbox") { actions.open(.artifacts(slug: slug)) }
-                Divider()
-                link("Sessions", "rectangle.stack") { openSessions() }
-                    .disabled(opening)
+    @ToolbarContentBuilder
+    private var sections: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button { actions.openConversation(target) } label: {
+                Label("Conversation", systemImage: "bubble.left.and.bubble.right")
             }
-        }
-    }
-
-    private func link(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HomeRow(title: title, tokens: tokens) {
-                Image(systemName: icon).frame(width: 24).foregroundColor(tokens.tx2).accessibilityHidden(true)
-            } trailing: {
-                HomeChevron(tokens: tokens)
+            .disabled(model.offline)
+            Button { actions.open(.artifacts(slug: slug)) } label: {
+                Label("Artifacts", systemImage: "shippingbox")
             }
+            .disabled(model.offline)
+            Button { openSessions() } label: {
+                Label("Sessions", systemImage: "rectangle.stack")
+            }
+            .disabled(opening || model.offline)
         }
-        .buttonStyle(.plain)
     }
 
     /// The box says which workspace holds the project's sessions, as for the desktop's Sessions tab.

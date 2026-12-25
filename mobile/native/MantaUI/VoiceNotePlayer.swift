@@ -406,13 +406,7 @@ struct VoiceNotePendingRow: View {
             RoundedRectangle(cornerRadius: Metrics.radius.md)
                 .stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx)
         }
-        .confirmationDialog("Discard this recording?", isPresented: $confirmingDiscard,
-                            titleVisibility: .visible) {
-            Button("Discard recording", role: .destructive) { onDiscard?() }
-            Button("Keep it", role: .cancel) {}
-        } message: {
-            Text("It is deleted from this phone and can't be recovered.")
-        }
+        .discardRecordingConfirmation($confirmingDiscard) { onDiscard?() }
     }
 
     @ViewBuilder
@@ -534,20 +528,46 @@ struct VoiceUnheardRow: View {
     let tokens: Tokens
     let onTryAgain: () -> Void
     let onType: () -> Void
+    var onDiscard: (() -> Void)? = nil
+
+    @State private var confirmingDiscard = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
             Text("Words not recognized")
                 .font(.manta(size: Metrics.type.xs, design: .monospaced))
                 .foregroundColor(tokens.danger)
-            HStack(spacing: Metrics.spacing.sp2) {
-                VoiceCardButton(title: "Try again", tokens: tokens, action: onTryAgain)
-                VoiceCardButton(title: "Type instead", tokens: tokens, action: onType)
+            // Large text stacks the actions instead of pushing one off the screen.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Metrics.spacing.sp2) { actions }
+                VStack(alignment: .leading, spacing: Metrics.spacing.sp2) { actions }
             }
         }
         .voiceCardChrome(tokens)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice-unheard")
+        .discardRecordingConfirmation($confirmingDiscard) { onDiscard?() }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        VoiceCardButton(title: "Try again", tokens: tokens, action: onTryAgain)
+        VoiceCardButton(title: "Type instead", tokens: tokens, action: onType)
+        if onDiscard != nil {
+            VoiceCardButton(title: "Discard", tokens: tokens) { confirmingDiscard = true }
+        }
+    }
+}
+
+private extension View {
+    /// The one question asked before a recording is deleted.
+    func discardRecordingConfirmation(_ isPresented: Binding<Bool>, onDiscard: @escaping () -> Void) -> some View {
+        confirmationDialog("Discard this recording?", isPresented: isPresented, titleVisibility: .visible) {
+            Button("Discard recording", role: .destructive, action: onDiscard)
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("It is deleted from this phone and can't be recovered.")
+        }
     }
 }
 

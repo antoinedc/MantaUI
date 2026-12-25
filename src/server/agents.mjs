@@ -10280,13 +10280,36 @@ export function createAgentsEngine({
   }
 
   /**
-   * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
-   * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
-   * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
+   * Opens a project's conversation (the project's Conversation button, and Needs you's "Open conversation" for a question Manta holds): the
+   * project's designated thread when it has one, opened in a window when none shows it; else the most recently active chat Manta leads (in the
+   * project, when it is known), else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one),
+   * or, for an item nobody placed yet, in the box's home folder (the chat is where Manta places it).
+   * `{ sessionId, tmuxSession, windowIndex }` (no `sessionId` for a new chat that has none yet), or an AgentError with a sentence.
    */
   async function openProjectChat(input) {
-    const chat = await projectChat(typeof input?.project === "string" && input.project ? input.project : null);
-    return { tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
+    const project = typeof input?.project === "string" && input.project ? input.project : null;
+    const thread = project ? await designatedThread(project) : null;
+    if (thread) return { sessionId: thread, ...(await openSessionChat({ sessionId: thread })) };
+    const chat = await projectChat(project);
+    return { ...(chat.sessionId ? { sessionId: chat.sessionId } : {}), tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
+  }
+  /**
+   * The live session of the project's designated thread, or null when the box KNOWS there is none (no thread, or its conversation was deleted).
+   * When it can't tell, an AgentError: never a reason to open another chat.
+   */
+  async function designatedThread(project) {
+    if (typeof topicsLead?.liveChatOf !== "function") return null; // no topics on this box
+    let live, rs;
+    try {
+      live = await topicsLead.liveChatOf(project); // undefined: the topics engine isn't built yet
+      if (live) rs = await oc.readSession(live);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project chat of ${project}: ${e?.message ?? e}`);
+      throw new AgentError(CHAT_COULDNT_CHECK);
+    }
+    if (live === null || rs?.state === "missing") return null;
+    if (rs?.state !== "found") throw new AgentError(CHAT_COULDNT_CHECK);
+    return live;
   }
   /**
    * The sentence for a chat that is gone. The questions waiting on it are retired now (the sweep that runs every minute would have), and "dropped" is only said once

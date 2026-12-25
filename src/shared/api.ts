@@ -1544,8 +1544,8 @@ export interface Api {
   agentsDispatch(input: AgentDispatchInput): Promise<{ jobId: string }>;
   /** Opens an agent's conversation in a window: `sessionId` names one of its conversations; none → its current one (or a first). */
   agentsOpenChat(input: { slug: string; sessionId?: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
-  /** Needs you's Open conversation for a question Manta holds: the project's most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
-  agentsOpenProjectChat(input: { project: string | null }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  /** Needs you's Open conversation for a question Manta holds: the project's designated thread, else its most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
+  agentsOpenProjectChat(input: { project: string | null }): Promise<{ sessionId?: string; tmuxSession: string; windowIndex: number }>;
   agentsOpenSessionChat(input: { sessionId: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
   /** One field of an agent saved from its profile, through the change flow. `waiting`: an isolation raise, which waits for a click in Needs you. */
   agentsSettingsSet(input: { slug: string; field: AgentSettingsField; value: string | null }): Promise<{ outcome: "saved" | "waiting" | "unchanged"; change: AgentChange | null }>;
