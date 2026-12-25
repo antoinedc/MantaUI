@@ -284,13 +284,11 @@ export type NewSessionDraft = {
 
 // A file staged in a new-session draft before the session exists. `file` holds
 // the bytes in-memory; upload to ~/.manta-uploads happens at submit, once the
-// destination session/window name is known. `asPathRef` mirrors Attachment's
-// flag: false = multimodal FilePart, true = @<path> reference read by the AI.
+// destination session/window name is known.
 export type DraftAttachment = {
   id: string;          // local id (keyed rendering/removal)
   filename: string;
   mime: string;
-  asPathRef: boolean;  // false = multimodal FilePart; true = @path ref
   file: File;          // held in-memory; uploaded lazily at submit
 };
 

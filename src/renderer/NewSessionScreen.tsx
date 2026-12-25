@@ -79,7 +79,6 @@ import {
   type Attachment,
   type ModelSelection,
   guessMime,
-  mimeToInputMode,
   resolveActiveModel,
 } from "./chatShared";
 
@@ -127,11 +126,10 @@ export async function uploadDraftAttachment(
   projectName: string,
   a: { filename: string; file: File },
 ): Promise<string | null> {
-  const buffer = await a.file.arrayBuffer();
   const rp = await window.api.uploadBuffer({
     projectName,
     filename: a.filename,
-    buffer,
+    buffer: a.file,
   });
   return rp ? rp : null;
 }
@@ -251,7 +249,6 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
         id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         filename: f.name,
         mime,
-        asPathRef: mimeToInputMode(mime) === "other",
         file: f,
       };
     });
@@ -747,7 +744,6 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
               remotePath: rp,
               status: "ready",
               source: "drop",
-              asPathRef: a.asPathRef,
             });
           } else {
             setError("Failed to upload " + a.filename);
@@ -1093,7 +1089,6 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
                   mime: a.mime,
                   status: "ready" as const,
                   source: "drop" as const,
-                  asPathRef: a.asPathRef,
                   remotePath: undefined,
                 }))}
                 onRemove={(id) =>

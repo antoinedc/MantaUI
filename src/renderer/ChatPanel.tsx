@@ -66,7 +66,6 @@ import {
   makePermissionReplyHandler,
   makeQuestionReplyHandler,
   mimeToInputMode,
-  modelInputModes,
   writePlanSaved,
   readSavedDelegateModel,
   writeSavedDelegateModel,
@@ -80,7 +79,6 @@ import {
   type TokenUsage,
 } from "./chatShared";
 import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shared/routingBoundary.mjs";
-import { acceptsModality } from "../shared/modelGuide.mjs";
 // The box-level model catalog, per-session model choice, and agent catalog are
 // subscribed INSIDE useComposerController now. ChatPanel keeps `setSessionChoice`
 // only for the /clear model carry-forward.
@@ -609,7 +607,6 @@ export function ChatPanel({
     addDroppedFiles,
     submitRef,
     commands,
-    currentModelName,
     updateInputWithHistoryReset,
   } = composer;
   // `voice`, `navigateHistory`, `modelLabel`, the trust toggle and the opt-in
@@ -1637,29 +1634,6 @@ export function ChatPanel({
     refreshPermissions();
   }, [isActive, refreshQuestions, refreshPermissions]);
 
-  // Why a set of attachments can't go to the active model, or null when they can.
-  // Refuse only what the model positively declares it cannot take. A file
-  // that maps to no media mode ("other") is refused on its own — that is a
-  // property of the file, not the model. But a modality check requires
-  // capability information to exist: when we know nothing, we send and let
-  // the provider answer, rather than asserting "accepted: none". Shared by the
-  // idle send and the busy (steer) send so they cannot drift.
-  const unsupportedAttachmentsMessage = useCallback(
-    (ready: Array<{ filename: string; mime: string }>): string | null => {
-      if (ready.length === 0) return null;
-      const modes = modelInputModes(activeModel);
-      const unsupported = ready
-        .map((a) => ({ filename: a.filename, mime: a.mime, mode: mimeToInputMode(a.mime) }))
-        .filter((a) => a.mode === "other" || !acceptsModality(activeModel, a.mode));
-      if (unsupported.length === 0) return null;
-      const detail = unsupported.map((u) => `${u.filename} (${u.mime})`).join(", ");
-      return `${currentModelName} doesn't accept ${detail}. Accepted: ${
-        modes.filter((m) => m !== "text").join(", ") || "none"
-      }.`;
-    },
-    [activeModel, currentModelName],
-  );
-
   // ===== Busy send (cleanup spec §2) =====
   // A message sent while the agent is working is delivered INTO the running
   // turn by opencode (V2 steer) and listed in the pending card from the box's
@@ -1698,11 +1672,6 @@ export function ChatPanel({
     // Only media chips become multimodal FileParts; path-ref chips were
     // already folded into `text`.
     const { sent: sentAttachments, media: readyAttachments } = splitSendableAttachments(submitAttachments);
-    const unsupported = unsupportedAttachmentsMessage(readyAttachments);
-    if (unsupported) {
-      setSendError(unsupported);
-      return;
-    }
     const resolvedMentions = plan.kind === "command" ? [] : resolveAgentMentions(text, agentMentions);
     const sentMentions = agentMentions;
 
@@ -1786,7 +1755,7 @@ export function ChatPanel({
     const run = busyChainRef.current.then(send);
     busyChainRef.current = run;
     await run;
-  }, [sessionId, tmuxSession, windowIndex, agentMentions, unsupportedAttachmentsMessage, rejectPendingQuestions, refreshInbox, setAttachments, setInput, setAgentMentions, setSendError, inputRef]);
+  }, [sessionId, tmuxSession, windowIndex, agentMentions, rejectPendingQuestions, refreshInbox, setAttachments, setInput, setAgentMentions, setSendError, inputRef]);
 
   // A background run (v2-next B-behaviour 3). Its own path, like sendWhileBusy:
   // it never steers or touches the running turn (so NEVER a `delivery`), adds
@@ -1804,11 +1773,6 @@ export function ChatPanel({
     const slashText = splitSlashText(text);
     if (!slashText) return;
     const { sent: sentAttachments, media: readyAttachments } = splitSendableAttachments(submitAttachments);
-    const unsupported = unsupportedAttachmentsMessage(readyAttachments);
-    if (unsupported) {
-      setSendError(unsupported);
-      return;
-    }
     busyInFlightRef.current = true;
     setBusySending(true);
     try {
@@ -1840,7 +1804,7 @@ export function ChatPanel({
       busyInFlightRef.current = false;
       setBusySending(false);
     }
-  }, [sessionId, tmuxSession, windowIndex, modelOverride, unsupportedAttachmentsMessage, setAttachments, setInput, setAgentMentions, setSendError, inputRef]);
+  }, [sessionId, tmuxSession, windowIndex, modelOverride, setAttachments, setInput, setAgentMentions, setSendError, inputRef]);
 
   const submit = useCallback(async (
     textOverride?: string,
@@ -1853,15 +1817,9 @@ export function ChatPanel({
       setSendError("Wait for attachments to finish uploading.");
       return;
     }
-    // Non-media chips ride along as `@<remote-path>` tokens appended to the
-    // message text — the AI reads them with its Read tool.
-    const pathRefAttachments = submitAttachments.filter(
-      (a) => a.status === "ready" && !!a.remotePath && a.asPathRef,
-    );
-    const pathRefText = pathRefAttachments.map((a) => `@${a.remotePath}`).join(" ");
-    const typed = (textOverride ?? input).trim();
-    const text = pathRefText ? (typed ? `${typed} ${pathRefText}` : pathRefText) : typed;
-    if (!text) return;
+    // Files alone are a message too.
+    const text = (textOverride ?? input).trim();
+    if (!text && splitSendableAttachments(submitAttachments).sent.length === 0) return;
     // "@agent …" (Agents Phase 1): the request becomes a task for that agent,
     // NOT a prompt to this chat's model. Decided before the busy branch and
     // before any optimistic row, so none of those paths ever sees it. Slash
@@ -1888,7 +1846,12 @@ export function ChatPanel({
         appendPromptHistory(tmuxSession, windowIndex, text);
         setHistoryEpoch((e) => e + 1);
         try {
-          const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, text });
+          // A task takes words only: a file the model can't see travels as its path.
+          const paths = splitSendableAttachments(submitAttachments).media
+            .filter((a) => mimeToInputMode(a.mime) === "other")
+            .map((a) => `@${a.remotePath}`);
+          const request = [text, ...paths].join(" ");
+          const { jobId } = await window.api.agentsDispatch({ sessionId, directory: cwd ?? "", slug: pick.slug, text: request });
           setPendingAgentTasks((list) => list.map((p) => (p.key === key ? { ...p, jobId } : p)));
           // Backstop: never leave a "starting" card if the job never reaches the store.
           setTimeout(() => setPendingAgentTasks((list) => list.filter((p) => p.key !== key)), 15_000);
@@ -2001,24 +1964,6 @@ export function ChatPanel({
       return;
     }
 
-    // Refuse only what the model positively declares it cannot take. A file
-    // that maps to no media mode ("other") is refused on its own — that is a
-    // property of the file, not the model. But a modality check requires
-    // capability information to exist: when we know nothing, we send and let
-    // the provider answer, rather than asserting "accepted: none".
-    {
-      const unsupported = unsupportedAttachmentsMessage(readyAttachments);
-      if (unsupported) {
-        setRunning(false);
-        // Strip the optimistic user message — the send is being refused.
-        setMessages((prev) =>
-          prev ? prev.filter((m) => m.info.id !== optimisticUserId) : prev,
-        );
-        setSendError(unsupported);
-        return;
-      }
-    }
-
     // BET-1248: route the main conversation at boundaries ONLY — never on a
     // non-Auto session, never mid-exchange (this is submit(), the single send
     // path reachable from the composer and the queued drain, which goes through
@@ -2027,7 +1972,7 @@ export function ChatPanel({
     // never fail a turn — it falls back to the previous routed model (or the
     // server default) and sends.
     let sendModel = modelOverride;
-    if (autoActive && text) {
+    if (autoActive && (text || readyAttachments.length > 0)) {
       const incumbent = routedModelRef.current;
       const incumbentModel = incumbent
         ? resolveActiveModel(models, incumbent, null)
@@ -2037,7 +1982,8 @@ export function ChatPanel({
           (latestTokensRef.current.cache?.read ?? 0) +
           (latestTokensRef.current.cache?.write ?? 0)
         : undefined;
-      const requiredModes = readyAttachments.map((a) => mimeToInputMode(a.mime));
+      // Only what can go inside the message matters to routing; the box names the rest to the agent.
+      const requiredModes = readyAttachments.map((a) => mimeToInputMode(a.mime)).filter((m) => m === "image" || m === "pdf");
       const currentAgent = planAgent ?? "build";
       const { crossed, boundary, stillCapable } = crossesBoundary({
         hasRoutedModel: incumbent != null,
@@ -2197,7 +2143,7 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage, canStartNew]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, canStartNew]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
@@ -2212,7 +2158,7 @@ export function ChatPanel({
     void submit(textOverride, attachmentsOverride, delivery ? { delivery } : undefined);
   };
   catchUpHasDraftRef.current =
-    !!input.trim() || attachments.some((a) => a.status === "ready" && !!a.remotePath && a.asPathRef);
+    !!input.trim() || splitSendableAttachments(attachments).sent.length > 0;
 
   // Post-commit half of submit()'s force-pin. Runs once per submit (the ref
   // gate), after React has committed the optimistic user row and after the

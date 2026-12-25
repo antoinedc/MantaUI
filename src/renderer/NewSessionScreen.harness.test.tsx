@@ -584,8 +584,7 @@ describe("NewSessionScreen attach-before-start (BET-1124)", () => {
     const staged = useStore.getState().drafts.find((x) => x.id === d.id)!.attachments;
     expect(staged).toHaveLength(1);
     expect(staged[0].filename).toBe("note.md");
-    // text/markdown is not FilePart-safe → path ref.
-    expect(staged[0].asPathRef).toBe(true);
+    expect(staged[0].mime).toBe("text/markdown");
 
     // Clicking the chip's remove splices it out of the draft.
     const remove = h!.container.querySelector(
@@ -658,7 +657,6 @@ describe("NewSessionScreen attach-before-start (BET-1124)", () => {
       remotePath: "/remote/note.md",
       status: "ready",
       source: "drop",
-      asPathRef: true,
     });
   });
 
@@ -750,7 +748,7 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
     const file = new File(["content"], "note.md", { type: "text/markdown" });
     (file as File & { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = () =>
       Promise.resolve(new ArrayBuffer(1));
-    return { id: "att-1", filename: "note.md", mime: "text/markdown", asPathRef: true, file };
+    return { id: "att-1", filename: "note.md", mime: "text/markdown", file };
   }
 
   afterEach(() => {

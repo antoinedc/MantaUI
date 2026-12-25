@@ -36,25 +36,17 @@ export type Attachment = {
   status: "uploading" | "ready" | "error";
   errorMsg?: string;
   source: "drop" | "paste" | "mention"; // "drop"/"paste" = scp'd to ~/.manta-uploads, "mention" = path from /find/file
-  // When true this chip is NOT sent as a multimodal FilePart (the model
-  // can't decode it — csv/code/text/etc). Instead its remote path is
-  // appended to the outgoing message as `@<path>` so the AI reads it with
-  // its Read tool. Keeps the composer clean instead of dumping the raw path.
-  asPathRef?: boolean;
 };
 
-// The chips a send actually carries: every ready chip with a remote path
-// (`sent`, what the composer removes and restores) and, of those, the media
-// chips that become multimodal FileParts (`media`; path-ref chips were already
-// folded into the message text).
+// The chips a send actually carries: every ready chip with a remote path (`sent`, what the composer removes and
+// restores) and the same files as the send takes them (`media`). The box decides what goes inside the message and
+// what it only names to the agent (src/server/promptAttachments.mjs).
 export function splitSendableAttachments(attachments: Attachment[]): {
   sent: Attachment[];
   media: Array<{ remotePath: string; mime: string; filename: string }>;
 } {
   const sent = attachments.filter((a) => a.status === "ready" && a.remotePath);
-  const media = sent
-    .filter((a) => !a.asPathRef)
-    .map((a) => ({ remotePath: a.remotePath!, mime: a.mime, filename: a.filename }));
+  const media = sent.map((a) => ({ remotePath: a.remotePath!, mime: a.mime, filename: a.filename }));
   return { sent, media };
 }
 

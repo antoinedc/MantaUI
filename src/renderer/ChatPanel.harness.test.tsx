@@ -1747,7 +1747,6 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
         remotePath: "/remote/notes.md",
         status: "ready",
         source: "drop",
-        asPathRef: true,
       },
       {
         id: "a2",
@@ -1756,7 +1755,6 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
         remotePath: "/remote/img.png",
         status: "ready",
         source: "drop",
-        asPathRef: false,
       },
     ];
     h = mount(
@@ -1771,18 +1769,16 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
     );
     // submit() clears the composer strip after a successful send, so the
     // seeding is asserted through its effects: only a panel whose strip was
-    // seeded (attachments in composer state) can fold the path-ref chip into
-    // the text or send the media chip as a FilePart.
+    // seeded (attachments in composer state) can send the chips as files.
     await h.flush();
 
     const calls = api.calls["opencodePrompt"] ?? [];
     expect(calls.length).toBe(1);
-    const sentText = calls[0]?.[1] as string;
-    // Path-ref chip folded into the text as @<path> for the AI's Read tool.
-    expect(sentText).toContain("@/remote/notes.md");
-    // Media chip is NOT folded into the text.
-    expect(sentText).not.toContain("@/remote/img.png");
-    // Media chip travels as a FilePart attachment.
+    // Every chip travels as a file; the box decides what goes inside the message.
+    expect(calls[0]?.[1]).toBe("review these");
+    expect(calls[0]?.[3]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ remotePath: "/remote/notes.md", mime: "text/markdown" })]),
+    );
     expect(calls[0]?.[3]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
