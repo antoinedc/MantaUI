@@ -43,6 +43,9 @@ final class WidgetLiveStore: ObservableObject {
     /// and a recycled cell use the same one.
     @Published private(set) var heights: [String: CGFloat] = [:]
     private var heightBook = WidgetHeightBook()
+    /// Fires as a card's height changes, before the row is laid out again. It
+    /// never replays, so a re-subscribing view is not told twice.
+    let heightChanges = PassthroughSubject<Void, Never>()
 
     /// Widgets currently on screen (their cards reported via `setOnScreen`).
     /// Rule 2 of the live window: nothing ever goes dead while it is on screen.
@@ -147,7 +150,9 @@ final class WidgetLiveStore: ObservableObject {
     }
 
     private func publishHeight(_ id: String) {
-        if heights[id] != heightBook.applied[id] { heights[id] = heightBook.applied[id] }
+        guard heights[id] != heightBook.applied[id] else { return }
+        heightChanges.send()
+        heights[id] = heightBook.applied[id]
     }
 
     /// Store a dormant widget's captured bitmap for the `snapshot` state.

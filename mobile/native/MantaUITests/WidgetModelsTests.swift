@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import MantaUI
 
@@ -332,5 +333,35 @@ final class WidgetLiveStoreHeightTests: XCTestCase {
         XCTAssertEqual(store.height(for: "a"), 296)
         store.activate("a")
         XCTAssertEqual(store.height(for: "a"), 296)
+    }
+
+    /// The transcript hears about a resize once, and only when a card moves.
+    func testAnnouncesOnlyAHeightThatChanged() {
+        let store = WidgetLiveStore()
+        show("a", store)
+        var changes = 0
+        let subscription = store.heightChanges.sink { changes += 1 }
+        store.reportHeight("a", 296)
+        store.reportHeight("a", 296)
+        XCTAssertEqual(changes, 1)
+        subscription.cancel()
+    }
+}
+
+// MARK: - Staying at the bottom when a card resizes
+
+final class WidgetBottomPinTests: XCTestCase {
+
+    func testAReaderAtTheBottomStaysThere() {
+        XCTAssertTrue(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: false, phase: .none))
+    }
+
+    func testAReaderWhoScrolledUpDoesNotJump() {
+        XCTAssertFalse(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: true, phase: .none))
+    }
+
+    func testAFocusedMessageStaysPut() {
+        XCTAssertFalse(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: false, phase: .locating(id: "m", token: 1)))
+        XCTAssertFalse(ChatCardFocusPolicy.keepsBottomOnResize(scrolledUp: false, phase: .presented(id: "m", token: 1)))
     }
 }
