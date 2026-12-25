@@ -16,6 +16,7 @@ final class MantaHandoffThreadUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    @MainActor
     func testHandoffKeepsTheChatOneThread() throws {
         guard !MantaPairFixture.code.isEmpty, !MantaPairFixture.server.isEmpty else {
             throw XCTSkip("no fixture box")
@@ -115,6 +116,7 @@ final class MantaHandoffThreadUITests: XCTestCase {
     }
 
     /// The texts on screen, top to bottom.
+    @MainActor
     private func visibleTexts() -> [String] {
         guard let root = try? app.snapshot() else {
             XCTFail("couldn't read the screen")
@@ -134,6 +136,7 @@ final class MantaHandoffThreadUITests: XCTestCase {
     }
 
     /// Read the thread from the deleted part to its end: every prompt once and in order, the later texts once.
+    @MainActor
     private func assertNothingDoubled() {
         var seen: Set<Int> = []
         var lowestSoFar = 0
