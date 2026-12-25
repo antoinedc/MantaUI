@@ -417,6 +417,7 @@ export const HandoffRow = memo(function HandoffRow({
           role="group"
           aria-label="Handoff message"
           data-testid="handoff-message"
+          data-handoff-message
         >
           {renderMarkdown(text)}
         </div>

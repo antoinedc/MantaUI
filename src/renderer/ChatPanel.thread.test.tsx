@@ -9,6 +9,7 @@ import { act, forwardRef, Fragment, useImperativeHandle } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { readPlanSaved, writePlanSaved } from "./chatShared";
 import { resetHandoffStore } from "./handoffStore";
+import { resetGroupExpansion } from "./toolGroupExpansion";
 import { requestShowWhere } from "./work/showWhere";
 import { installMockApi, mount, resetStore, type Harness, type MockApi, type MockEventBus } from "./testHarness";
 
@@ -55,6 +56,7 @@ describe("ChatPanel — one conversation across a handoff", () => {
     virtuoso.scrolledTo.length = 0;
     localStorage.clear();
     resetHandoffStore();
+    resetGroupExpansion();
     chain = ["ses_a", "ses_b"];
     transcripts = {
       ses_a: [user("ses_a", "a1", "first request"), user("ses_a", "a2", "second request")],
@@ -315,6 +317,26 @@ describe("ChatPanel — one conversation across a handoff", () => {
     await settle();
     expect(text()).toContain("after the handoff");
     expect(text()).not.toContain("Couldn't load the transcript");
+  });
+
+  it.each([
+    ["a word of the message", "handoff body"],
+    ["a word the line itself also says", "message"],
+  ])("a search jump to %s inside the closed handoff row opens it", async (_, query) => {
+    chain = ["ses_a", "ses_b"];
+    transcripts.ses_b = [user("ses_b", "b1", "## Goal\nhandoff body, last message", true), user("ses_b", "b2", "after the handoff")];
+    await open("ses_b");
+    const row = () => h!.container.querySelector('[data-testid="handoff-row"]') as HTMLDetailsElement;
+    expect(row().open).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("manta-scroll-to-message", { detail: { sessionId: "ses_b", messageId: "b1", query } }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    await settle();
+    expect(row().open).toBe(true);
+    expect(row().querySelector("summary")!.textContent).toContain("Hide message");
   });
 
   it("an older box is never asked for parts: the old messages go once the new session has its own", async () => {
