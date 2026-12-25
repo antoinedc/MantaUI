@@ -43,9 +43,9 @@ async function until(what, fn, ms = 90_000) {
 const sh = (cmd) => execFileSync("bash", ["-c", cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const shTry = (cmd) => spawnSync("bash", ["-c", cmd], { encoding: "utf8" }).stdout.trim();
 
-/** `manta-workspace` as Manta calls it over SSH: the words in one argument, secrets on standard input. */
+/** `manta-workspace` as the link calls it: the words as arguments, secrets on standard input. */
 function ws(words, input) {
-  const r = spawnSync(`${REL}/node/bin/node`, [WS, "ssh", words], { input: input ?? "", encoding: "utf8" });
+  const r = spawnSync(`${REL}/node/bin/node`, [WS, ...words.split(" ")], { input: input ?? "", encoding: "utf8" });
   let body = null;
   try {
     body = JSON.parse(r.stdout);
@@ -316,6 +316,8 @@ async function main() {
   const configInode = shTry(`stat -c %i ${STATE}/config.json`);
   sh(`${REL}/node/bin/node ${APP}/scripts/worker/server/install.mjs`); // again: nothing changes
   check("the installer replaces its config in one step, never writes into it", shTry(`stat -c %i ${STATE}/config.json`) !== configInode && !existsSync(`${STATE}/config.json.tmp`));
+  check("before the probe nothing is made", /not proven/.test(ws("make z --image proj --limit-ms 1000 --keep-ms 1000").error ?? ""));
+  check("the probe: the walls work here, and nothing of it stays", must("probe").walls === true && !shTry("getent passwd mw-probe_") && !existsSync(`${STATE}/homes/probe_`) && !existsSync("/root/.manta-probe"));
   mkdirSync("/etc/systemd/system/manta-login.service.d", { recursive: true });
   writeFileSync("/etc/systemd/system/manta-login.service.d/test.conf", `[Service]\nEnvironment=MANTA_LOGIN_UPSTREAM=http://127.0.0.1:${UPSTREAM_PORT}\n`);
   mkdirSync("/etc/systemd/system/manta-ws@.service.d", { recursive: true });
@@ -558,9 +560,10 @@ async function main() {
 
   // as when the 15 minutes' wait runs out, in one second
   writeFileSync("/usr/sbin/flock", '#!/bin/sh\n[ "$1" = --wait ] && { shift 2; exec /usr/bin/flock --wait 1 "$@"; }\nexec /usr/bin/flock "$@"\n', { mode: 0o755 });
-  const holder = spawn("/usr/bin/flock", [`${STATE}/.lock`, "sleep", "8"], { stdio: "ignore" });
+  const holder = spawn("/usr/bin/flock", [`${STATE}/.ws-x.lock`, "sleep", "8"], { stdio: "ignore" });
   await sleep(1000);
-  const busy = ws("list");
+  check("readings take no lock", ws("readings").ok === true);
+  const busy = ws("remove x");
   rmSync("/usr/sbin/flock");
   await new Promise((r) => holder.once("exit", r));
   check("the lock wait runs out: \"the server is busy\", status 75", !busy.ok && busy.status === 75 && /server is busy/.test(busy.error), `${busy.status} ${busy.error}`);
@@ -629,6 +632,7 @@ async function reboot() {
   console.log("## after a reboot");
   await until("the running workspace's daemon", () => daemonPid("keep"));
   check("a running workspace's service is back", daemonPid("keep") > 0);
+  check("the walls are not taken as proven across a boot, and prove again", must("readings").walls === false && must("probe").walls === true);
   check("a resting one stays stopped", !daemonPid("nap") && processesOf("nap").length === 0);
   check("the login proxy's port is held again", shTry("systemctl is-active manta-login.socket") === "active" && shTry("systemctl is-active manta-expire.timer") === "active");
   check("logins are gone (memory only): the box has to send them again", must("get keep").workspace.login === false);

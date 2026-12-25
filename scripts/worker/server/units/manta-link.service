@@ -1,0 +1,14 @@
+# This server's link to its box: outbound only, and it runs nothing but `manta-workspace`'s verbs.
+[Unit]
+Description=manta: the link to the box
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=@RELEASES@/current/node/bin/node @RELEASES@/current/app/scripts/worker/server/link.mjs
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

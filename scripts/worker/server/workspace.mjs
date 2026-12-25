@@ -5,6 +5,9 @@
 // Everything may be cut anywhere and run again: the record is written before what it names exists, and deleted after it is gone.
 // How long a workspace runs, rests and is kept is always the caller's: nothing here assumes what it is used for.
 //
+// Locks (flock, freed by the kernel however a verb ends): `place` covers only what two workspaces share (a place, a port, the list of
+// users) and is never held over a copy, an install or a download; each workspace's verbs run under its own lock; readings take none.
+//
 // Root never writes or reads inside a workspace's folder once it belongs to its user (the task owns the links in it): those writes
 // run as that user.
 //
@@ -14,19 +17,23 @@
 //   <state>/tmp/<name>/            its /tmp and /var/tmp: they outlive a restart of the service, as the engine does
 //   <state>/images/<name>/         a prepared home (with `project/` in it), copied by `make`
 //   <run>/<name>.json              the login proxy's file of a workspace; memory only
+//   <run>/walls-ok                 `probe` proved the walls since this boot (memory only): without it nothing starts
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
+import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
+import { OPEN } from "./probe.mjs";
 
 export const PATHS = Object.freeze({
   state: "/var/lib/manta-server",
   releases: "/opt/manta-releases",
   units: "/etc/systemd/system",
   run: "/run/manta-login",
+  rootHome: "/root",
 });
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/;
@@ -39,11 +46,40 @@ const LOGIN_USER = "manta-login";
 /** What the service's user sees as its home: the same path as on a Freestyle machine. */
 const HOME = "/home/manta-worker";
 
+/** Every unit install.mjs installs. */
+export const UNITS = Object.freeze(["manta-ws@.service", "manta-ws@.service.d/walls.conf", "manta-ws@.socket", "mantaworkspaces.slice", "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer", "manta-link.service"]);
+
 export class Refused extends Error {}
+export class Busy extends Error {}
+const BUSY_STATUS = 75;
+
+/**
+ * `lock(name, fn)`: `fn` under the lock file `<dir>/.<name>.lock`. A shell holds it (`flock`) for as long as its standard input is
+ * open, so it ends with this process too. A lock file may be deleted by the one holding it, as the last thing it does: who then gets
+ * the deleted file's lock takes the new one instead.
+ */
+const HOLD = 'while :; do exec 9>>"$1" || exit; flock --wait "$2" --conflict-exit-code "$3" 9 || exit; [ "/proc/$$/fd/9" -ef "$1" ] && break; done; echo; exec cat';
+export const fileLock = (dir, waitSeconds = 900) => async (name, fn) => {
+  const child = spawn("sh", ["-c", HOLD, "sh", join(dir, `.${name}.lock`), String(waitSeconds), String(BUSY_STATUS)], { stdio: ["pipe", "pipe", "inherit"] });
+  const exited = new Promise((resolve) => child.once("close", resolve));
+  await new Promise((resolve, reject) => {
+    child.once("error", (e) => reject(new Error(`the lock ${name} can't be taken (${e.code})`)));
+    child.stdout.once("data", resolve);
+    exited.then((status) => reject(status === BUSY_STATUS ? new Busy("the server is busy with another verb; try again") : new Error(`the lock ${name} can't be taken (flock ended with ${status})`)));
+  });
+  try {
+    return await fn();
+  } finally {
+    child.stdin.end();
+    await exited;
+  }
+};
 
 /** `--limit-ms`: how long it may run. `--keep-ms`: how long its files are kept once that limit stopped it. `--for-ms`: how long it rests. */
-const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [] };
-const NAMELESS = ["list", "room", "expire"];
+const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [], probe: [], release: [], uninstall: [] };
+const NAMELESS = ["list", "room", "expire", "readings", "probe", "release", "uninstall"];
+/** A workspace name no caller can have (no `_` in NAME). */
+const PROBE = "probe_";
 
 /** argv → { verb, name, image, limitMs, keepMs, forMs }. Nothing but the exact shape passes; a refusal never quotes the input. */
 export function parseArgs(argv) {
@@ -107,12 +143,12 @@ function meminfo() {
 }
 
 /** Run a program with arguments (no shell); rejects on a non-zero exit, unless that status is in `ok`. */
-export function run(command, args, { input, ok = [0] } = {}) {
+export function run(command, args, { input, ok = [0], env } = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576 }, (error, stdout, stderr) => {
+    const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576, ...(env ? { env } : {}) }, (error, stdout, stderr) => {
       const status = error ? error.code : 0;
       if (ok.includes(status)) return resolve({ status, stdout });
-      reject(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`));
+      reject(Object.assign(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`), { stdout }));
     });
     if (input !== undefined) {
       child.stdin.on("error", () => {}); // a program that exits early is reported by its status
@@ -126,15 +162,21 @@ export async function writeAtomic(file, text, mode = 0o600) {
   await rename(`${file}.tmp`, file);
 }
 
-export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true } = {}) {
+export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true, update, fromLink = false } = {}) {
   const records = join(paths.state, "workspaces");
   const homes = join(paths.state, "homes");
   const images = join(paths.state, "images");
   const temps = join(paths.state, "tmp");
   const recordFile = (name) => join(records, `${name}.json`);
   const loginFile = (name) => join(paths.run, `${name}.json`);
+  const wallsFile = join(paths.run, "walls-ok");
+  const needWalls = () => {
+    if (!existsSync(wallsFile)) throw new Refused("the network wall of this server is not proven since it started; run `manta-workspace probe`");
+  };
   const unit = (name) => `manta-ws@${name}.service`;
   const dropIn = (name) => join(paths.units, `${unit(name)}.d`);
+  const socket = (name) => `manta-ws@${name}.socket`;
+  const socketDropIn = (name) => join(paths.units, `${socket(name)}.d`);
   const user = (name) => `mw-${name}`;
   const disk = freeDisk ?? (() => ((s) => s.bavail * s.bsize)(statfsSync(paths.state)));
   const systemctl = (...args) => exec("systemctl", args);
@@ -150,7 +192,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
   const save = (rec) => writeAtomic(recordFile(rec.name), JSON.stringify(rec));
   const names = () => (existsSync(records) ? readdirSync(records) : []).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((n) => NAME.test(n)).sort();
-  const all = () => Promise.all(names().map(read));
+  // (one may be removed between the listing and the read)
+  const all = async () => (await Promise.all(names().map(read))).filter(Boolean);
 
   async function need(name) {
     const rec = await read(name);
@@ -167,6 +210,13 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const busy = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
     const full = mem.available < GB || disk() < 10 * GB;
     return { room: full ? 0 : Math.max(0, max - busy), max };
+  }
+
+  /** What Manta chooses a server by. No lock is taken: it must answer during a long copy or install. */
+  async function readings() {
+    const mem = memory();
+    const running = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
+    return { memoryTotal: mem.total, memoryAvailable: mem.available, load: load(), cores: cores(), diskFree: disk(), running, max: capacity(mem.total), walls: existsSync(wallsFile) };
   }
 
   function release() {
@@ -194,6 +244,10 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const config = JSON.parse(await readFile(join(paths.state, "config.json"), "utf8"));
     const rel = rec.release;
     const lines = [
+      "[Unit]",
+      // never without its port held
+      `Requires=${socket(rec.name)}`,
+      `After=${socket(rec.name)}`,
       "[Service]",
       "ExecStart=",
       `ExecStart=${rel}/node/bin/node ${rel}/app/src/cli/manta.mjs worker run`,
@@ -209,8 +263,36 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await systemctl("daemon-reload");
   }
 
+  /** systemd listens on the workspace's port from here until `halt`, so no other task can take it while the daemon restarts. */
+  async function holdSocket(rec) {
+    await mkdir(socketDropIn(rec.name), { recursive: true });
+    await writeAtomic(join(socketDropIn(rec.name), "port.conf"), `[Socket]\nListenStream=127.0.0.1:${rec.port}\n`, 0o644);
+    await systemctl("daemon-reload");
+    await systemctl("enable", "--quiet", socket(rec.name));
+    await systemctl("start", socket(rec.name));
+  }
+
+  /** Holds `rec.port`, or another one if something took it while the workspace was not holding it (`rec.port` is then changed). */
+  async function holdPort(rec) {
+    const taken = new Set((await all()).filter((r) => r.name !== rec.name).map((r) => r.port));
+    let failure;
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        return await holdSocket(rec);
+      } catch (e) {
+        failure = e;
+        await systemctl("disable", "--quiet", "--now", socket(rec.name));
+        taken.add(rec.port);
+        rec.port = await freePort(taken);
+      }
+    }
+    throw failure;
+  }
+
   /** No process of the workspace is left when this returns. */
   async function halt(name) {
+    // first: a connection to a held port would start the service again
+    if (existsSync(socketDropIn(name))) await systemctl("disable", "--quiet", "--now", socket(name));
     if (existsSync(dropIn(name))) {
       await systemctl("disable", "--quiet", unit(name));
       await systemctl("stop", unit(name));
@@ -234,33 +316,45 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     }
     await halt(rec.name);
     await rm(dropIn(rec.name), { recursive: true, force: true });
+    await rm(socketDropIn(rec.name), { recursive: true, force: true });
     await systemctl("daemon-reload");
     await rm(loginFile(rec.name), { force: true });
     await rm(join(homes, rec.name), { recursive: true, force: true });
     await rm(join(homes, `${rec.name}.new`), { recursive: true, force: true });
     await rm(join(temps, rec.name), { recursive: true, force: true });
-    if (await userExists(rec.name)) await exec("userdel", [user(rec.name)]);
+    await lock("place", async () => {
+      if (await userExists(rec.name)) await exec("userdel", [user(rec.name)]);
+    });
     await rm(`${recordFile(rec.name)}.tmp`, { force: true });
     await rm(recordFile(rec.name), { force: true });
   }
 
   async function make({ name, image, limitMs, keepMs }) {
-    let old = await read(name);
+    const old = await read(name);
     if (old && !["making", "removing"].includes(old.state)) {
       if (old.image !== image) throw new Refused(`workspace ${name} exists, made from another image`);
       return view(old);
     }
+    needWalls();
     const source = join(images, image);
     if (!existsSync(source)) throw new Refused(`there is no image ${image}`);
-    const rel = release();
     if (old) await destroy(old);
-    else if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
-    if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
-    const port = await freePort(new Set((await all()).map((r) => r.port)));
-    const rec = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
-    await save(rec);
+    // the place, the port and the user are taken in one step; the long copy that follows holds no lock but this workspace's
+    const rec = await lock("place", async () => {
+      // looked up under the lock: a release that no record names is deleted under it
+      const rel = release();
+      if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
+      if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
+      const port = await freePort(new Set((await all()).map((r) => r.port)));
+      const made = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
+      await save(made);
+      await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
+      await holdPort(made);
+      await save(made);
+      return made;
+    });
+    const rel = rec.release;
 
-    await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
     const home = join(homes, name);
     const half = `${home}.new`;
     await rm(half, { recursive: true, force: true });
@@ -285,6 +379,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   async function begin(rec, url, { limitMs, keepMs }) {
+    needWalls();
+    await holdPort(rec);
     await writeDropIn(rec, await allowed(url));
     // recorded before it runs: cut here, it is held to these times and not to the older ones
     Object.assign(rec, { state: "running", url, limitMs, keepMs, expiresAt: now() + limitMs });
@@ -313,8 +409,12 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function wake({ name, limitMs, keepMs }) {
     const rec = await need(name);
     if (!rec.url) throw new Refused(`workspace ${name} was never started`);
-    if (rec.state === "resting" && (await room()).room < 1) throw new Refused("this server has no room to wake a workspace");
-    return begin(rec, rec.url, { limitMs, keepMs });
+    if (rec.state !== "resting") return begin(rec, rec.url, { limitMs, keepMs });
+    // waking takes a place again
+    return lock("place", async () => {
+      if ((await room()).room < 1) throw new Refused("this server has no room to wake a workspace");
+      return begin(rec, rec.url, { limitMs, keepMs });
+    });
   }
 
   async function rest({ name, forMs }) {
@@ -356,22 +456,121 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const failed = [];
     for (const name of names()) {
       try {
-        const rec = await read(name);
-        if (rec.state === "making" || rec.state === "removing") await destroy(rec);
-        else if (rec.expiresAt > now()) continue;
-        // it may hold work saved nowhere else, which only the box knows: stopped, not deleted
-        else if (rec.state === "running") await rest({ name, forMs: rec.keepMs });
-        else await destroy(rec);
-        done.push(name);
+        await lock(`ws-${name}`, async () => {
+          // read under its lock: one being made is waited for, not taken for one left half made
+          const rec = await read(name);
+          if (!rec) return;
+          if (rec.state === "making" || rec.state === "removing") await destroy(rec);
+          else if (rec.expiresAt > now()) return;
+          // it may hold work saved nowhere else, which only the box knows: stopped, not deleted
+          else if (rec.state === "running") await rest({ name, forMs: rec.keepMs });
+          else await destroy(rec);
+          done.push(name);
+        });
       } catch (e) {
         failed.push(`${name}: ${e.message}`);
       }
+    }
+    // the lock file of a workspace that is gone: one for every task otherwise
+    for (const file of existsSync(paths.state) ? readdirSync(paths.state) : []) {
+      const name = /^\.ws-(.+)\.lock$/.exec(file)?.[1];
+      if (!name || !NAME.test(name)) continue;
+      await lock(`ws-${name}`, async () => {
+        if (!(await read(name))) await rm(join(paths.state, file), { force: true });
+      });
     }
     if (failed.length) throw new Error(`could not expire ${failed.join("; ")}`);
     return { expired: done };
   }
 
+  const probeHome = join(homes, PROBE);
+  const probeTemp = join(temps, PROBE);
+  const probeMarkers = [join(paths.rootHome, ".manta-probe"), join(paths.run, ".probe")];
+  /** What a wall proof made goes: after it, before the next one, and with an uninstall (one that was cut leaves it). */
+  async function cleanProbe() {
+    if (existsSync(dropIn(PROBE))) await systemctl("stop", unit(PROBE));
+    await rm(dropIn(PROBE), { recursive: true, force: true });
+    await systemctl("daemon-reload");
+    for (const path of [...probeMarkers, probeHome, probeTemp]) await rm(path, { recursive: true, force: true });
+    await lock("place", async () => {
+      if (await userExists(PROBE)) await exec("userdel", [user(PROBE)]);
+    });
+  }
+
+  /**
+   * Starts the probe under the real walls (the template and walls.conf every workspace has) and keeps the answer until the next
+   * boot. Nothing of it stays behind, whatever happens.
+   */
+  async function probe() {
+    await rm(wallsFile, { force: true });
+    const rel = release();
+    await cleanProbe(); // what a cut run left
+    try {
+      await lock("place", () => exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/usr/sbin/nologin", user(PROBE)]));
+      await mkdir(probeHome, { recursive: true });
+      await mkdir(probeTemp, { recursive: true });
+      await mkdir(paths.run, { recursive: true });
+      // readable by anyone: that the probe can't read them is then the walls' doing, as far as the folders allow
+      for (const marker of probeMarkers) await writeFile(marker, "probe", { mode: 0o644 });
+      await mkdir(dropIn(PROBE), { recursive: true });
+      const script = `${rel}/app/scripts/worker/server/probe.mjs`;
+      await writeAtomic(join(dropIn(PROBE), "workspace.conf"), `[Service]\nType=oneshot\nRestart=no\nExecStart=\nExecStart=${rel}/node/bin/node ${script} ${probeMarkers.join(" ")}\n`, 0o644);
+      await systemctl("daemon-reload");
+      try {
+        await systemctl("start", unit(PROBE));
+      } catch (e) {
+        const shown = await exec("systemctl", ["show", "--property=ExecMainStatus", "--value", unit(PROBE)]);
+        const status = Number(shown.stdout);
+        await systemctl("reset-failed", unit(PROBE));
+        throw new Refused(Object.hasOwn(OPEN, status) ? `the walls don't work on this server: ${OPEN[status]}` : `the walls could not be checked on this server: ${e.message}`);
+      }
+      await writeFile(wallsFile, "ok", { mode: 0o600 });
+      return { walls: true };
+    } finally {
+      await cleanProbe();
+    }
+  }
+
+  /** `update` of release.mjs, with what the box described on standard input. */
+  async function updateRelease(_, stdin) {
+    let spec;
+    try {
+      spec = JSON.parse(await stdin());
+    } catch {
+      throw new Refused("the release's description is not JSON");
+    }
+    return update(spec);
+  }
+
+  /**
+   * Nothing of Manta is left on this server: every workspace, unit, user, file and release. It waits for a running update or wall
+   * proof, which write into what goes. The programs go last, so that one cut or failed can always be run again.
+   */
+  async function uninstall() {
+    await mkdir(paths.state, { recursive: true }); // the locks' folder; gone after a cut run
+    await lock("release", () => lock("probe", takeAway));
+    return { uninstalled: true };
+  }
+
+  async function takeAway() {
+    await cleanProbe();
+    for (const name of names()) await lock(`ws-${name}`, () => verbs.remove({ name }));
+    const installed = (unit) => existsSync(join(paths.units, unit));
+    for (const unit of ["manta-expire.timer", "manta-login.socket"]) if (installed(unit)) await systemctl("disable", "--quiet", "--now", unit);
+    if (installed("manta-login.service")) await systemctl("stop", "manta-login.service");
+    // asked by the link itself, stopping it would cut this verb off: it ends once it has sent the answer
+    if (installed("manta-link.service")) await systemctl("disable", "--quiet", ...(fromLink ? [] : ["--now"]), "manta-link.service");
+    for (const unit of [...UNITS, "manta-ws@.service.d"]) await rm(join(paths.units, unit), { recursive: true, force: true });
+    await systemctl("daemon-reload");
+    if ((await exec("getent", ["passwd", LOGIN_USER], { ok: [0, 2] })).status === 0) await exec("userdel", [LOGIN_USER]);
+    for (const dir of [paths.run, paths.state, paths.releases]) await rm(dir, { recursive: true, force: true });
+  }
+
   const verbs = {
+    release: updateRelease,
+    uninstall,
+    // one at a time: the link's start and an update both ask, and they share the probe's user and unit
+    probe: () => lock("probe", probe),
     make,
     start,
     rest,
@@ -384,15 +583,21 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     get,
     list: async () => ({ workspaces: (await all()).map(view) }),
     room,
+    readings,
     login,
     expire,
   };
+  /** These change one workspace: one at a time for each name. */
+  const OWN = new Set(["make", "start", "wake", "rest", "remove", "login"]);
 
   return {
     /** `stdin()` → the whole of standard input, asked for only by the verbs that take something secret. */
     call: async (argv, stdin) => {
       const args = parseArgs(argv);
-      return verbs[args.verb](args, stdin);
+      if (!OWN.has(args.verb)) return verbs[args.verb](args, stdin);
+      // standard input is taken before the lock: a caller slow to send it holds up nobody
+      const input = ["start", "login"].includes(args.verb) ? await stdin() : undefined;
+      return lock(`ws-${args.name}`, () => verbs[args.verb](args, async () => input));
     },
   };
 }

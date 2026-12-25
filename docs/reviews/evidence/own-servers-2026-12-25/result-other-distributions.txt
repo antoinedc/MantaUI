@@ -1,0 +1,39 @@
+## rocky9
+Rocky Linux 9.9 (Blue Onyx), systemd 252 (252-79.el9_9.4.rocky.0.1)
+Downloading Manta...
+Installing...
+This server is added. Manta prepares it now.
+Finished manta worker.
+Starting manta worker...
+manta-ws@probe_.service: Deactivated successfully.
+Finished manta worker.
+  box sees: [{"id":"srv-157bdb81d737533a","hostname":"f773d086b62b","addedAt":1798174013016,"heardAt":1798174043772,"release":"r1","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16053395456,"load":1,"cores":8,"diskFree":52583059456,"running":0,"max":10,"walls":true}}]
+  removed: {"ok":true}
+  left:  
+## debian12
+Debian GNU/Linux 12 (bookworm), systemd 252 (252.39-1~deb12u2)
+Install these first, then run the command again: libatomic1 (libatomic on Fedora and Rocky)
+  box sees: []
+  left:  
+## debian12atomic
+Debian GNU/Linux 12 (bookworm), systemd 252 (252.39-1~deb12u2)
+Downloading Manta...
+Installing...
+This server is added. Manta prepares it now.
+Finished manta-ws@probe_.service - manta worker.
+Starting manta-ws@probe_.service - manta worker...
+manta-ws@probe_.service: Deactivated successfully.
+Finished manta-ws@probe_.service - manta worker.
+  box sees: [{"id":"srv-0eea47295ff3bb5b","hostname":"93e197fdc224","addedAt":1798174157636,"heardAt":1798174188291,"release":"r1","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16040648704,"load":0.85,"cores":8,"diskFree":51485532160,"running":0,"max":10,"walls":true}}]
+  removed: {"ok":true}
+  left:  
+## repair that stops half way: the old credential
+poll before the repair 200
+running link polls, repair not finished: 200
+running link polls, repair not finished: 200
+running link polls, repair not finished: 200
+running link polls, repair not finished: 200
+running link polls, repair not finished: 200
+running link polls, repair not finished: 200
+another server joining from the same address 200 
+[fs-run] exit=0

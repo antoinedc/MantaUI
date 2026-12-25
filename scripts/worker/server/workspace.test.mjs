@@ -3,11 +3,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { capacity, createWorkspaces, parseArgs, parseEnrol } from "./workspace.mjs";
+import { capacity, createWorkspaces, fileLock, parseArgs, parseEnrol } from "./workspace.mjs";
 
 function world(t, { memoryGB = 8 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-ws-"));
@@ -16,20 +16,31 @@ function world(t, { memoryGB = 8 } = {}) {
   for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images/proj/project"), join(paths.releases, "r1"), paths.units]) mkdirSync(d, { recursive: true });
   symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
   writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
+  paths.rootHome = join(root, "root-home");
+  mkdirSync(paths.rootHome);
+  // as `probe` leaves it
+  mkdirSync(paths.run);
+  writeFileSync(join(paths.run, "walls-ok"), "ok");
   writeFileSync(join(root, "resolv.conf"), "nameserver 127.0.0.53\nnameserver 192.0.2.53\n");
   const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null };
   async function run(command, args, { input } = {}) {
     w.calls.push([command, ...args].join(" "));
+    if (w.failOnce === w.calls.at(-1)) {
+      w.failOnce = null;
+      throw new Error("address already in use");
+    }
     if (input !== undefined) w.inputs.push(input);
-    if (w.cutAt === command || w.cutAt === `${command} ${args[0]}`) throw new Error(`cut at ${command}`);
+    if (w.cutAt === command || w.cutAt === `${command} ${args[0]}` || w.cutAt === w.calls.at(-1)) throw new Error(`cut at ${command}`);
     if (command === "getent") return { status: w.users.has(args[1]) ? 0 : 2 };
     if (command === "useradd") {
       assert.ok(!w.users.has(args.at(-1)), "useradd of a user that exists");
       w.users.add(args.at(-1));
     }
     if (command === "userdel") w.users.delete(args[0]);
+    if (command === "cp" && w.stall && args[3].includes("/homes/a.new")) await w.stall;
     if (command === "cp") cpSync(args[2], args[3], { recursive: true });
     if (command === "pgrep") return { status: 1 };
+    if (command === "systemctl" && args[0] === "show") return { status: 0, stdout: `${w.status}\n` };
     return { status: 0 };
   }
   const ws = createWorkspaces({
@@ -59,12 +70,14 @@ test("only the exact shape of each verb is accepted", () => {
   }
 });
 
-test("the entry refuses before it touches anything, also when the words come from SSH as one argument", () => {
+test("the entry refuses before it touches anything", () => {
   const entry = fileURLToPath(new URL("./manta-workspace", import.meta.url));
-  for (const args of [["ssh", "make x$(id) --image p --limit-ms 1 --keep-ms 1"], ["ssh", "rm -rf /"], ["ssh"], ["make", "../x"]]) {
+  for (const args of [["ssh", "list"], ["rm", "-rf", "/"], [], ["make", "../x"]]) {
     const r = spawnSync(process.execPath, [entry, ...args], { encoding: "utf8" });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(JSON.parse(r.stdout).ok, false);
+    // there is one way in: the verbs themselves
+    if (args[0] === "ssh") assert.match(JSON.parse(r.stdout).error, /^unknown verb/);
   }
 });
 
@@ -134,12 +147,214 @@ for (const at of ["useradd", "cp", "chown", "runuser", "systemctl"]) {
   });
 }
 
+test("systemd holds each workspace's port before anything runs in it; a port taken meanwhile is replaced", async (t) => {
+  const w = world(t);
+  const socketFile = () => readFileSync(join(w.paths.units, "manta-ws@a.socket.d/port.conf"), "utf8");
+  await w.make();
+  assert.match(socketFile(), /ListenStream=127\.0\.0\.1:8800\n/);
+  assert.match(w.dropIn("a"), /Requires=manta-ws@a\.socket\n/);
+  assert.ok(w.calls.includes("systemctl start manta-ws@a.socket"), "held from make on");
+  await w.call("start a", ENROL);
+  w.calls.length = 0;
+  await w.call("rest a --for-ms 9000");
+  const at = (c) => w.calls.indexOf(c);
+  assert.ok(at("systemctl disable --quiet --now manta-ws@a.socket") >= 0);
+  assert.ok(at("systemctl disable --quiet --now manta-ws@a.socket") < at("systemctl stop manta-ws@a.service"), "or a connection would start it again");
+  w.failOnce = "systemctl start manta-ws@a.socket";
+  await w.call("wake a --limit-ms 60000 --keep-ms 5000").catch((e) => assert.fail(e.message));
+  assert.doesNotMatch(socketFile(), /:8800\n/);
+  assert.equal(/:(\d+)\n/.exec(socketFile())[1], /LOOPBACK_PORT=(\d+)\n/.exec(w.dropIn("a"))[1]);
+  await w.call("remove a");
+  assert.ok(!existsSync(join(w.paths.units, "manta-ws@a.socket.d")));
+});
+
+test("a long copy holds up only its own workspace: another is made, and readings are answered", { timeout: 20000 }, async (t) => {
+  const w = world(t);
+  let release;
+  w.stall = new Promise((r) => (release = r));
+  const slow = w.make("a");
+  while (!w.calls.some((c) => c.startsWith("cp "))) await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await w.make("b")).state, "made");
+  const readings = await w.call("readings");
+  assert.deepEqual([readings.running, readings.max, readings.memoryTotal, readings.memoryAvailable, readings.diskFree], [2, 4, 8e9, 4e9, 50e9]);
+  assert.ok(readings.cores >= 1 && readings.load >= 0);
+  // the same workspace again waits for the first, so nothing of it is made twice
+  let again = null;
+  const second = w.make("a").then((r) => (again = r));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(again, null);
+  release();
+  await Promise.all([slow, second]);
+  assert.equal(again.state, "made");
+  assert.equal(w.calls.filter((c) => c.startsWith("useradd")).length, 2);
+});
+
+test("two made at once never take the same port or the last place", async (t) => {
+  const w = world(t, { memoryGB: 4.09 });
+  const made = await Promise.allSettled(["a", "b", "c"].map((n) => w.make(n)));
+  assert.equal(made.filter((r) => r.status === "fulfilled").length, 2);
+  const ports = made.flatMap((r) => (r.status === "fulfilled" ? [/PORT=(\d+)/.exec(w.dropIn(r.value.name))[1]] : []));
+  assert.equal(new Set(ports).size, 2);
+});
+
+test("until the probe proves the walls, nothing is made or started; the probe leaves nothing", async (t) => {
+  const w = world(t);
+  rmSync(join(w.paths.run, "walls-ok"));
+  await assert.rejects(w.make(), /not proven/);
+  assert.equal((await w.call("readings")).walls, false);
+  w.failOnce = "systemctl start manta-ws@probe_.service";
+  w.status = "10";
+  await assert.rejects(w.call("probe"), /metadata address can be reached/);
+  await assert.rejects(w.make(), /not proven/);
+  const left = () => [w.users.size, readdirSync(w.paths.rootHome), readdirSync(w.paths.run), existsSync(join(w.paths.units, "manta-ws@probe_.service.d")), readdirSync(join(w.paths.state, "homes"))];
+  assert.deepEqual(left(), [0, [], [], false, []]);
+  assert.deepEqual(await w.call("probe"), { walls: true });
+  assert.deepEqual(left(), [0, [], ["walls-ok"], false, []]);
+  assert.equal((await w.make()).state, "made");
+});
+
+test("after a restart of the server, nothing is started or woken until the walls are proven again", async (t) => {
+  const w = world(t);
+  await w.make();
+  rmSync(join(w.paths.run, "walls-ok")); // /run is memory only
+  await assert.rejects(w.call("start a", ENROL), /not proven/);
+  writeFileSync(join(w.paths.run, "walls-ok"), "ok");
+  await w.call("start a", ENROL);
+  await w.call("rest a --for-ms 1000");
+  rmSync(join(w.paths.run, "walls-ok"));
+  await assert.rejects(w.call("wake a --limit-ms 60000 --keep-ms 5000"), /not proven/);
+  assert.equal((await w.call("get a")).workspace.state, "resting");
+  assert.ok(!w.calls.slice(w.calls.findLastIndex((c) => c.startsWith("systemctl stop manta-ws@a"))).some((c) => c.startsWith("systemctl start")));
+});
+
+test("uninstall leaves no workspace, unit, user, file or release", async (t) => {
+  const w = world(t);
+  await w.make("a");
+  await w.call("start a", ENROL);
+  writeFileSync(join(w.paths.units, "manta-link.service"), "x");
+  w.users.add("manta-login");
+  assert.deepEqual(await w.call("uninstall"), { uninstalled: true });
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(w.paths.units), []);
+  assert.deepEqual([w.paths.state, w.paths.releases, w.paths.run].map((p) => existsSync(p)), [false, false, false]);
+  assert.ok(w.calls.includes("systemctl disable --quiet --now manta-link.service"));
+});
+
+test("uninstall takes away what a cut wall proof left", async (t) => {
+  const w = world(t);
+  mkdirSync(join(w.paths.units, "manta-ws@probe_.service.d"), { recursive: true });
+  writeFileSync(join(w.paths.rootHome, ".manta-probe"), "probe");
+  w.users.add("mw-probe_");
+  await w.call("uninstall");
+  assert.equal(w.users.size, 0);
+  assert.deepEqual([readdirSync(w.paths.units), readdirSync(w.paths.rootHome)], [[], []]);
+  assert.ok(w.calls.includes("systemctl stop manta-ws@probe_.service"));
+});
+
+/** A server with something of everything uninstall takes away. */
+async function installed(t) {
+  const w = world(t);
+  await w.make("a");
+  await w.call("start a", ENROL);
+  for (const unit of ["manta-expire.timer", "manta-login.socket", "manta-login.service", "manta-link.service"]) writeFileSync(join(w.paths.units, unit), "x");
+  w.users.add("manta-login");
+  return w;
+}
+const nothingLeft = (w) => {
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(w.paths.units), []);
+  assert.deepEqual([w.paths.state, w.paths.releases, w.paths.run].map((p) => existsSync(p)), [false, false, false]);
+};
+const tick = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+
+for (const busy of ["release", "probe"]) {
+  test(`uninstall waits for a running ${busy} before it touches anything`, async (t) => {
+    const w = await installed(t);
+    let done;
+    let removing;
+    await fileLock(w.paths.state)(busy, async () => {
+      removing = w.call("uninstall").then(() => (done = true));
+      await tick();
+      assert.ok(!done);
+      assert.ok(w.users.has("mw-a"));
+      assert.ok(existsSync(join(w.paths.units, "manta-link.service")));
+    });
+    await removing;
+    nothingLeft(w);
+  });
+}
+
+test("an uninstall that was cut at any of its steps leaves nothing when run again", async (t) => {
+  const whole = await installed(t);
+  const from = whole.calls.length;
+  await whole.call("uninstall");
+  const steps = [...new Set(whole.calls.slice(from))];
+  assert.ok(steps.length > 8, String(steps.length));
+  for (const step of steps) {
+    const w = await installed(t);
+    w.cutAt = step.replaceAll(whole.paths.units, w.paths.units);
+    await assert.rejects(w.call("uninstall"), /cut at/, step);
+    w.cutAt = null;
+    await w.call("uninstall");
+    nothingLeft(w);
+  }
+});
+
+test("the programs go last: an uninstall that fails on the state folder can be run again", async (t) => {
+  const w = await installed(t);
+  const stuck = join(w.paths.state, "stuck");
+  mkdirSync(stuck);
+  writeFileSync(join(stuck, "file"), "x");
+  chmodSync(stuck, 0o500);
+  t.after(() => existsSync(stuck) && chmodSync(stuck, 0o700));
+  await assert.rejects(w.call("uninstall"), /EACCES|EPERM|ENOTEMPTY/);
+  assert.ok(existsSync(join(w.paths.releases, "current")));
+  chmodSync(stuck, 0o700);
+  await w.call("uninstall");
+  nothingLeft(w);
+  // cut between the state folder and the programs
+  mkdirSync(join(w.paths.releases, "r1"), { recursive: true });
+  await w.call("uninstall");
+  nothingLeft(w);
+});
+
+test("the hourly cleanup deletes the lock file of a workspace that is gone", async (t) => {
+  const w = world(t);
+  await w.make("a");
+  await w.make("b");
+  await w.call("remove a");
+  await w.call("expire");
+  assert.deepEqual(readdirSync(w.paths.state).filter((f) => f.startsWith(".ws-")), [".ws-b.lock"]);
+});
+
+test("one who waited on a lock file that was deleted still takes turns with the next", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lock = fileLock(dir);
+  const events = [];
+  let waiter;
+  let next;
+  await lock("x", async () => {
+    waiter = lock("x", async () => events.push("waiter"));
+    await tick();
+    rmSync(join(dir, ".x.lock"));
+    next = lock("x", async () => {
+      events.push("next in");
+      await tick(400);
+      events.push("next out");
+    });
+    await tick();
+  });
+  await Promise.all([waiter, next]);
+  assert.deepEqual(events, ["next in", "next out", "waiter"]);
+});
+
 test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {
   const w = world(t);
   await w.make();
   await w.call("start a", ENROL);
   await w.call("rest a --for-ms 1000");
-  w.cutAt = "systemctl start";
+  w.cutAt = "systemctl start manta-ws@a.service";
   await assert.rejects(w.call("wake a --limit-ms 60000 --keep-ms 5000"), /cut at/);
   w.cutAt = null;
   w.clock += 2_000; // past the rest's time

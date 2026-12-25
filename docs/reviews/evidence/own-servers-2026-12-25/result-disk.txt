@@ -1,0 +1,26 @@
+# 3 DISK: 20 GB for a first join, 2 GB for a repair
+  free now: 18000 MiB
+## a first join with 18000 MiB
+  | Manta needs at least 20 GB of free disk space for /opt/manta-releases.
+  exit 1
+  OK   nothing left, rows on the box: 0
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  free now: 1700 MiB
+## a repair with 1700 MiB
+  | Manta needs at least 2 GB of free disk space for /opt/manta-releases.
+  exit 1
+  answers: {"ok":true,"memoryTotal":16769875968,"memoryAvailable":16119156736,"load":0.65,"cores":8,"diskFree":1781727232,"running"
+  free now: 1950 MiB
+## a repair with 1950 MiB (2.04 GB) that has a new release to install
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  lowest free during it: 830 MiB
+[{"id":"srv-77fc947c9c30c7b3","hostname":"freestyle-vm","addedAt":1798174588465,"heardAt":1798174641031,"release":"r2","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16124403712,"load":0.71,"cores":8,"diskFree":1193848832,"running":0,"max":10,"walls":true}}]
+{"ok":true}
+  OK   nothing left, rows on the box: 0
+# DONE

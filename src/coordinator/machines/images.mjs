@@ -26,16 +26,22 @@ const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/ope
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 
+/** Which release `root` is: the commit it was packed from. */
+export async function releaseId(root, git = gitRun) {
+  const file = join(root, "RELEASE.json");
+  const sha = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).git_sha : null;
+  return sha || (await git(["-C", root, "rev-parse", "HEAD"], { timeoutMs: 300000 })).stdout.trim();
+}
+
+/** What a machine or a server needs of the release at `root`, as a gzipped tar in `file` (its dependencies are installed there). */
+export async function packRelease(root, file) {
+  await promisify(execFile)("tar", ["-czf", file, "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
+}
+
 export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {} }) {
   const building = new Map(); // projectId → promise
   const fullAt = new Map(); // projectId → when its build found the account full
   const out = async (dir, ...args) => (await git(["-C", dir, ...args], { timeoutMs: 300000 })).stdout.trim();
-
-  async function releaseId(root) {
-    const file = join(root, "RELEASE.json");
-    const sha = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).git_sha : null;
-    return sha || out(root, "rev-parse", "HEAD");
-  }
 
   async function plan(projectId, { repoDir, ref }) {
     const recipe = recipeOf(settings(), projectId);
@@ -45,14 +51,14 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     if (!fullRef.startsWith("refs/")) throw new Error(`${ref} is not a branch of ${repoDir}`);
     const root = releaseRoot();
     const assets = ["provision.sh", "manta-worker.service"].map((n) => readFileSync(new URL(n, ASSETS)));
-    const key = hash(JSON.stringify({ release: await releaseId(root), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
+    const key = hash(JSON.stringify({ release: await releaseId(root, git), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
     return { recipe, size, fullRef, root, assets, key, repoDir };
   }
 
   async function files({ recipe, root, assets }) {
     const dir = await mkdtemp(join(tmpdir(), "manta-snapshot-"));
     try {
-      await promisify(execFile)("tar", ["-czf", join(dir, "release.tgz"), "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
+      await packRelease(root, join(dir, "release.tgz"));
       return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
     } finally {
       await rm(dir, { recursive: true, force: true });
