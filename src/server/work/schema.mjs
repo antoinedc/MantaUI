@@ -41,7 +41,8 @@ export const WORK_SCHEMA_SQL = `
     state TEXT NOT NULL, step TEXT, step_at INTEGER,
     first_failed_at INTEGER NOT NULL, deadline_at INTEGER,
     claimed_by TEXT, outside_effect TEXT, question_id TEXT, settled_as TEXT,
-    quiet INTEGER NOT NULL DEFAULT 0);
+    quiet INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 1, tried TEXT, pinned INTEGER NOT NULL DEFAULT 0, answered_at INTEGER, answered_cause TEXT);
   CREATE UNIQUE INDEX IF NOT EXISTS recovery_item ON recovery(item_id) WHERE state<>'settled' AND item_id IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS recovery_root ON recovery(root_job_id) WHERE state<>'settled' AND item_id IS NULL;
   CREATE INDEX IF NOT EXISTS recovery_state ON recovery(state);
@@ -64,6 +65,11 @@ export function ensureWorkSchema(db) {
   if (!db.prepare("PRAGMA table_info(item_event)").all().some((c) => c.name === "project_slug")) db.exec("ALTER TABLE item_event ADD COLUMN project_slug TEXT");
   if (!db.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "auto_routed")) db.exec("ALTER TABLE item_run ADD COLUMN auto_routed INTEGER");
   if (!db.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "result_text")) db.exec("ALTER TABLE item_run ADD COLUMN result_text TEXT");
+  // the recovery engine's counters: failed runs of the row, the answers already tried, and whether an account was chosen for its task
+  const recovery = db.prepare("PRAGMA table_info(recovery)").all().map((c) => c.name);
+  for (const [name, type] of [["failures", "INTEGER NOT NULL DEFAULT 1"], ["tried", "TEXT"], ["pinned", "INTEGER NOT NULL DEFAULT 0"], ["answered_at", "INTEGER"], ["answered_cause", "TEXT"]]) {
+    if (!recovery.includes(name)) db.exec(`ALTER TABLE recovery ADD COLUMN ${name} ${type}`);
+  }
   db.exec("CREATE INDEX IF NOT EXISTS item_event_feed ON item_event(project_slug, kind, at)");
   // The tracker's per-item reads (`item_id=? AND kind='…'`). Without it the planner answers them from item_event_kind and walks every event of the kind for each
   // item: one pass cost 15 s of main-thread time on the live history (spec 2026-12-20-fix-design-tracker-pass-freeze).

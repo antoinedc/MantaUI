@@ -437,7 +437,7 @@ describe("seat resolver", () => {
     assert.equal(a.ok, true);
     assert.equal(a.result.seatId, "seat-2");
     assert.equal(f.calls[0].path, "/api/accounts/resolve");
-    assert.deepEqual(f.calls[0].query, { provider: "claude", sessionID: "s1", model: "claude-haiku-5-5" });
+    assert.deepEqual(f.calls[0].query, { provider: "claude", sessionID: "s1", model: "claude-haiku-5-5", own: "1" });
     assert.equal(f.calls[0].headers.authorization, "Bearer TOK");
     await r.seatFor("claude", ids);
     assert.equal(f.calls.length, 1, "cached");
@@ -447,6 +447,19 @@ describe("seat resolver", () => {
     t += 2;
     await r.seatFor("claude", ids);
     assert.equal(f.calls.length, 2, "expired after 30 s");
+  });
+
+  // the box's resolve answer says why it moved a conversation (`moveReason`); its limit answer says `moved`
+  for (const said of [{ moveReason: "manual" }, { moved: true }]) test(`an answer that says the conversation moved (${Object.keys(said)[0]}) drops the conversation's other cached answers`, async () => {
+    let moved = false;
+    const f = fakeFetch(() => jres({ seatId: moved ? "seat-2" : "seat-1", live: true, conversation: "root", ...(moved ? said : {}) }));
+    const r = seats.createSeatResolver({ fetch: f, base: () => "http://x", token: () => null });
+    await r.seatFor("claude", { sessionID: "one", parentSessionID: "root", model: null });
+    moved = true;
+    await r.seatFor("claude", { sessionID: "two", parentSessionID: "root", model: null });
+    const again = await r.seatFor("claude", { sessionID: "one", parentSessionID: "root", model: null });
+    assert.equal(again.result.seatId, "seat-2", "not the old account from the cache");
+    assert.equal(f.calls.length, 3);
   });
 
   test("a sub-agent shares its parent's cache key and sends parentSessionID", async () => {

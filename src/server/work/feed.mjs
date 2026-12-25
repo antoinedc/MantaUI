@@ -88,10 +88,12 @@ function cached(read, { now, ttl = CACHE_MS }) {
  * @param {() => Promise<Array<{project: string, id: string, name: string, nextAt: number|null}>>} [deps.scheduled]  every project's routines with their next run
  * @param {() => Promise<Record<string, string|null>>} [deps.agentModels]  agent slug → its configured `provider/model`
  * @param {(q: {project: string, from: number, until: number}) => Array<{id: string, at: number, title: string, status?: string}>} [deps.capabilityJobs]
+ * @param {{ nowRows: (project: string) => object[], byItem: (itemId: string) => object|null }|null} [deps.recovery]  failure recovery, when it is on: recovering tasks are under Now,
+ *   and no failure offers actions (its question's answers replace them)
  * @param {{ offered: (jobId: string) => Promise<{ resume: boolean, rerun: boolean }> }|null} [deps.handed]  what can be done about a failed run no tracker launched (a task a conversation handed over); null: Drop only
  */
 export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked = () => null, statusBlock = null, liveLine = () => null, scheduled = async () => [],
-  agentModels = async () => ({}), capabilityJobs = null, handed = null, now = Date.now }) {
+  agentModels = async () => ({}), capabilityJobs = null, handed = null, recovery = null, now = Date.now }) {
   const memo = createMemo({ versionOf, now });
   const scheduledList = cached(() => scheduled(), { now });
   const modelsBySlug = cached(() => agentModels(), { now });
@@ -122,7 +124,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
         startedAt: r.started_at ?? r.created_at, line: null, step: stepOf(r.item_id), jobId: r.job_id, sessionId: r.session_id ?? null,
       }));
   }
-  const withLines = (rows) => rows.map((r) => ({ ...r, line: liveLine(r.jobId) ?? null }));
+  const withLines = (rows) => rows.map((r) => ({ ...r, line: r.recovery ? null : liveLine(r.jobId) ?? null }));
 
   const WAIT_KIND = Object.freeze({ limit: "plan", budget: "budget", slots: "slots" });
   /**
@@ -212,7 +214,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
    * A task a conversation handed over (no launch row): `resume` where its session and working folder are still there, `run-again` where the brief it started from is kept, and `drop`.
    */
   async function actionsOf(jobId, t) {
-    if (!jobId || !handle.get(SQL.failureStanding, jobId, t - FAILED_WINDOW_MS)) return null;
+    if (recovery || !jobId || !handle.get(SQL.failureStanding, jobId, t - FAILED_WINDOW_MS)) return null;
     if (handle.get(SQL.failureRerunnable, jobId)) return ["run-again", "drop"];
     if (!handed || handle.get(SQL.failureLaunchRow, jobId) || handle.get(SQL.failureMoved, jobId)) return ["drop"]; // (a task moved to another project was run as another project's: nothing is started again for it from here)
     const offer = await handed.offered(jobId);
@@ -224,7 +226,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const t = now();
     const lastLookedAt = lastLooked(slug) ?? null;
     const liveRows = handle.all(SQL.liveRuns, slug, LIVE_RUNS_MAX);
-    const nowList = nowRows(liveRows.filter((r) => r.status === "running"));
+    const nowList = [...nowRows(liveRows.filter((r) => r.status === "running")), ...(recovery?.nowRows(slug) ?? [])];
     const out = {
       project: slug, version: versionOf(slug),
       status: null, facts: null,
@@ -369,9 +371,11 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     // the newest run failed and its failure still stands: what the panel offers (the reason is raw, the client words it)
     const newest = runs[0];
     const failure = newest?.status === "failed" ? await actionsOf(newest.job_id, now()) : null;
+    const recovering = recovery?.byItem(row.id) ?? null;
     return compact({
+      recovery: recovering,
       item: compact({ id: row.id, number: row.number, title: row.title, state: row.state_category, priority: row.priority, held: held ? compact({ reason: held.reason, text: held.text ? oneLine(held.text, 300) : null, since: held.since }) : null }),
-      header: compact({ pill, startedFrom: startedFromOf(row.id) }),
+      header: compact({ pill: recovering && recovering.state !== "asking" ? "running" : pill, startedFrom: startedFromOf(row.id) }),
       now: liveRuns.length ? nowRows(liveRuns)[0] : null,
       result,
       failure: failure ? compact({ actions: failure, model: newest.model, endReason: newest.end_reason ? oneLine(newest.end_reason, TEXT_MAX) : null, durationMs: durationOf(newest.started_at, newest.ended_at), at: newest.ended_at }) : null,

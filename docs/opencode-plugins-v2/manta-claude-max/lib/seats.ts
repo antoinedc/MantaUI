@@ -42,7 +42,7 @@ export interface Resolved {
   live: boolean;
   credentialFile?: string;
   moved?: boolean;
-  /** Why the server moved the conversation to this seat, on the answer that moved it (exhausted / load / manual …). Diagnostics only. */
+  /** Why the server moved the conversation to this seat, on the answer that moved it (exhausted / load / manual …). Also how a lookup says it moved. */
   moveReason?: string;
   /** Why there is no seat (only sent with `seatId: null`; older servers omit it). */
   reason?: NoSeatReason;
@@ -212,6 +212,8 @@ export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
         const q = new URLSearchParams({ provider, sessionID: ids.sessionID });
         if (ids.parentSessionID) q.set("parentSessionID", ids.parentSessionID);
         if (ids.model) q.set("model", ids.model);
+        // this plugin keeps a conversation that has its own account on it (the box offers that only to a plugin that says so)
+        q.set("own", "1");
         const timeoutMs = opts.budgetMs ?? (cached ? RESOLVE_TIMEOUT_MS : RESOLVE_BUDGET_MS);
         run = request(`/api/accounts/resolve?${q}`, { method: "GET", timeoutMs })
           .then((raw): SeatLookup => {
@@ -227,6 +229,10 @@ export function createSeatResolver(deps: SeatResolverDeps): SeatResolver {
       const out = await run;
       if (out.ok) {
         named = out.result.conversation !== undefined;
+        // the conversation moved: what is cached for its other sessions is the old account
+        if ((out.result.moved || out.result.moveReason) && out.result.conversation !== undefined) {
+          for (const [k, v] of bySession) if (k.startsWith(`${provider}|`) && v.result.conversation === out.result.conversation) bySession.delete(k);
+        }
         // "No usable seat" is a state to re-ask about on the next request, not to cache.
         if (out.result.reason === "no-usable-seat") bySession.delete(lookupKey(provider, ids));
         else if (since === forgotten) put(bySession, lookupKey(provider, ids), { result: out.result, at: now() });

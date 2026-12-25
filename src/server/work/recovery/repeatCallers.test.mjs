@@ -16,6 +16,7 @@ const CALLERS = [
   { what: "the box's own Resume", call: /\bresumeAfterRestart\(/, files: ["index.mjs"], guard: /autoResume: async \(job, \{ cut, sent \}\)/ },
   { what: "the tracker's dispatcher (retries, limit waits)", call: /\blaunchRow\(/, files: ["tracker/engine.mjs"], guard: /await repeatAllowed\(row\)\)\) continue;\s*const claim = claimRow\(row\.id\);[\s\S]{0,200}launchRow\(claim\)/ },
   { what: "a headless routine run's resume", call: /\bsendCutRunResume\(/, files: ["routines.mjs"], guard: /await mayRepeat\(\{ jobId: run\.id, how: "resume"[\s\S]{0,900}await sendCutRunResume\(\{ \.\.\.run, resume \}\)/ },
+  { what: "the recovery engine's own retry", call: /\bcreateRecoveryEngine\(/, files: ["work/recovery/engine.mjs", "index.mjs"], guard: /export function createRecoveryEngine[\s\S]*const may = await allowed\([\s\S]{0,600}await startAgain\(row, jobs, \{ note:|createRecoveryEngine\(\{[\s\S]{0,300}gate: await repeatGateLater/ },
   { what: "the chat supervisor's wake", call: /\bcreateChatSupervisor\(/, files: ["chatSupervisor.mjs", "index.mjs"], guard: /createChatSupervisor\(\{\s*isSupervised: createIsSupervised\(|export function createChatSupervisor/ },
 ];
 

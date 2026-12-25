@@ -6,8 +6,8 @@ import { createStatusReads } from "./statusReads.mjs";
 
 export { P, Q, T0, you };
 
-export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, { slug: Q, name: "Project two" }] } = {}) {
-  const w = runWorld(t);
+export function statusWorld(t, { projects = [{ slug: P, name: "Project one" }, { slug: Q, name: "Project two" }], engineOverrides } = {}) {
+  const w = runWorld(t, { engine: engineOverrides });
   // the box's own wiring (index.mjs): the tracker engine's change hook moves the versions of the projects it names
   w.onChange = (info) => { w.hooks += 1; if (info?.unknown) w.versions.touch([]); else if (info?.projects?.length) w.versions.touch(info.projects); };
   w.hooks = 0;

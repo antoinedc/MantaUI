@@ -1,6 +1,8 @@
 // Routines — THE wire contract (docs/superpowers/specs/2026-10-30-routines-design.md §3).
 // The server returns exactly these shapes; the desktop renderer consumes them.
 
+import type { Recovery } from "./workTypes";
+
 export type RoutineIcon = "calendar-clock" | "chart" | "bug" | "alert" | "package" | "book" | "tag" | "shield";
 export type RoutineAccess = "read" | "edit";
 export type RoutineNotify = "findings" | "always" | "failures" | "never";
@@ -13,6 +15,8 @@ export type RoutineDestination =
   | { type: "session"; sessionID: string; followupId: string; enabledBeforeMove: boolean }; // moved into a chat (§8.2)
 
 export interface Routine {
+  /** A failed run of it being recovered (capability `failure-recovery-1`). */
+  recovery?: Recovery;
   id: string; // 8 hex
   name: string; // 1..80 chars
   prompt: string; // instructions, 1..8000 chars
@@ -100,6 +104,8 @@ export interface RoutineRunGet {
 }
 
 export interface RoutineRun {
+  /** This failed run being recovered (capability `failure-recovery-1`). */
+  recovery?: Recovery;
   id: string; // 10 hex
   routineName: string; // denormalised for lists
   projectName: string | null; // denormalised for lists (same rule as Routine.projectName)

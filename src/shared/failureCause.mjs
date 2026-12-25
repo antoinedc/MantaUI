@@ -7,6 +7,7 @@ export const CAUSES = Object.freeze({
   refused: "Refused by the provider's safeguards",
   "plan-limit": "Plan limit reached",
   "signed-out": "Signed out",
+  "sign-in-expired": "Sign-in expired",
   "folder-missing": "Its folder was deleted",
   restart: "Cut off by a restart",
   stalled: "Stalled",
@@ -22,9 +23,12 @@ export function missingFolderIn(error) {
   return /session folder:? +['"`]?(\/.+?)['"`]? +(?:no longer exists|does not exist)/i.exec(String(error ?? ""))?.[1] ?? null;
 }
 
+/** The typed fact of a refused sign-in. */
+const signInRefused = (failure) => failure?.status === 401 || failure?.type === "provider.auth";
+
 /** Does the failure look like a refused sign-in? */
 export function signInSuggested({ error, failure } = {}) {
-  return failure?.status === 401 || failure?.type === "provider.auth" || /\b401\b|\brevoked\b/i.test(String(error ?? ""));
+  return signInRefused(failure) || /\b401\b|\brevoked\b/i.test(String(error ?? ""));
 }
 
 /**
@@ -49,6 +53,8 @@ export function causeOf(facts = {}) {
   if (failure?.type === "provider.content-filter") return is("refused");
   if (Number.isFinite(resetsAt) && resetsAt > now) return is("plan-limit", failure?.provider ?? null);
   if (signInSuggested(facts) && usableAccounts === 0 && failure?.provider) return is("signed-out", failure.provider);
+  // a sign-in can run it now: trying again is the remedy, not asking the person to sign in
+  if (signInRefused(failure) && usableAccounts > 0 && failure.provider) return is("sign-in-expired", failure.provider);
   const gone = missingFolderIn(error);
   if (gone && folder && !folder.exists && folder.mounted) return is("folder-missing", gone);
   if (lostRun && Number.isFinite(processStartedAt) && Number.isFinite(runStartedAt) && processStartedAt > runStartedAt) return is("restart", String(processStartedAt));

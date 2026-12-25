@@ -8,6 +8,8 @@
 // incompatibly). Every later workstream APPENDS its ids here; nothing else may
 // create a second capability list.
 
+import { FAILURE_RECOVERY } from "./work/recovery/flag.mjs";
+
 export const BOX_CAPABILITIES = Object.freeze([
   "chat-cards-1",
   "artifacts-list-1",
@@ -67,6 +69,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   "merge-result-1",
   // `work-overview-1`: `work:overview`, and the lock screen card: `push:register-activity` / `push:end-activity`, then the box's updates through the gateway.
   "work-overview-1",
+  // `failure-recovery-1`: failed tasks recover or ask: `recovery` on tasks, `failure` on Needs-you entries. Only while recovery is on.
+  ...(FAILURE_RECOVERY ? ["failure-recovery-1"] : []),
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

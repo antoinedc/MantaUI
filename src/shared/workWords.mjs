@@ -5,7 +5,7 @@
 // The order is fixed (round 6 §1): how the work is going, what runs and what finished since the last look, and what waits and until when.
 
 /** @typedef {{ kind: "plan" | "budget" | "slots" | "other", scope?: "project" | "box", provider?: string, count: number, until?: number, reason?: string }} WorkWait */ // `scope`: whose tasks `count` counts: one project's (`work:home` projects, `work:project`) or the box's (`work:home`'s box facts) // "other": the box couldn't start them, with the box's own sentence as `reason`
-/** @typedef {{ running: number, queued: number, launchable?: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, waits: WorkWait[] }} SentenceFacts */
+/** @typedef {{ running: number, queued: number, launchable?: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, recovering?: number, waits: WorkWait[] }} SentenceFacts */
 
 const tasks = (n) => `${n} ${n === 1 ? "task" : "tasks"}`;
 const areIs = (n) => (n === 1 ? "is" : "are");
