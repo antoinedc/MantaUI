@@ -11,13 +11,16 @@
 | 2026-12-25 | #565 wording of the recovery screens | recovery screens | signed off to merge switched off; nothing here blocks the switch | 4aaee61a; 2026-12-25-owner-review-recovery-wording.md | lead merges that commit alone; the switch waits for "Send the rest" (job_597768d8), then the switch-on commit of this review |
 | 2026-12-25 | #565 "Send the rest" for a cut-off routine run | recovery screens | signed off to merge switched off (review 06ef3ad3, on its own branch) | 04e6ef9b, here as d9262a4f | lead merges with the next row; one real continue before the switch |
 | 2026-12-25 | #565 no "Send the rest" for a run on another machine | what was sent is forgotten | signed off to merge switched off; the switch waits for one sentence in the message to the lead | a29cfedc; 2026-12-25-owner-review-no-rest-on-machine.md | lead merges both; @dev: that review's brief; then the real continue, the screen look and the switch-on commit |
+| 2026-12-25 | #565 no "failed" notification while recovering; two overlapping failures of one item | one record per item | signed off to merge switched off; the switch waits for one small ledger change | f6a3d3fb; 2026-12-25-owner-review-no-failed-notification.md | lead merges; @dev: that review's brief, then owner review, then the switch-on commit |
 
 ## Cause groups
 
 - **What a run sent is forgotten.** Row-to-row copying: fixed by 19325803 (general). "Same session" that is a new conversation, an incomplete machine record, and a retry with no record: fixed by 65afb8be (general).
+- **One record per item.** Two overlapping failures replace each other at every pass: open, blocks the switch. Other work's success on a shared item closes a routine's failure unsaid: accepted, none seen in 22 failures.
 - **A marked task goes silent** (three cases): open.
 
 Review rule: measure the check exactly as it runs live (same access, same number of asks).
 Review rule: "same session" is not "same conversation". Check where the continued run really goes.
 Review rule: run each approved case as the kind of work it is drawn with (a routine, not only a task).
 Review rule: when an option is removed because it isn't safe, check what the way left to the user does.
+Review rule: run every per-item rule with two tasks of one item that overlap, over several passes.
