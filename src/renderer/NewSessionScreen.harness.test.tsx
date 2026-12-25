@@ -584,8 +584,7 @@ describe("NewSessionScreen attach-before-start (BET-1124)", () => {
     const staged = useStore.getState().drafts.find((x) => x.id === d.id)!.attachments;
     expect(staged).toHaveLength(1);
     expect(staged[0].filename).toBe("note.md");
-    // text/markdown is not FilePart-safe → path ref.
-    expect(staged[0].asPathRef).toBe(true);
+    expect(staged[0].mime).toBe("text/markdown");
 
     // Clicking the chip's remove splices it out of the draft.
     const remove = h!.container.querySelector(
@@ -658,7 +657,6 @@ describe("NewSessionScreen attach-before-start (BET-1124)", () => {
       remotePath: "/remote/note.md",
       status: "ready",
       source: "drop",
-      asPathRef: true,
     });
   });
 
@@ -750,7 +748,7 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
     const file = new File(["content"], "note.md", { type: "text/markdown" });
     (file as File & { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = () =>
       Promise.resolve(new ArrayBuffer(1));
-    return { id: "att-1", filename: "note.md", mime: "text/markdown", asPathRef: true, file };
+    return { id: "att-1", filename: "note.md", mime: "text/markdown", file };
   }
 
   afterEach(() => {
@@ -758,12 +756,13 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
     h = null;
   });
 
-  it("uploads staged files against the session and passes them as the attachments arg to opencodePrompt", async () => {
+  // Submits a draft with one staged file as one session per worktree.
+  async function fanOut(input: string, overrides: Record<string, unknown> = {}): Promise<{ api: MockApi }> {
     const d = draft({
       mode: "new-project",
       cwd: "/x",
       wantWorktree: false,
-      input: "fan it",
+      input,
       attachments: [stagedFile()],
     });
     const { api } = installMockApi({
@@ -784,6 +783,7 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
       // applySyncPayload (the default mock resolves undefined).
       syncSnapshot: () =>
         Promise.resolve({ gen: 1, seq: 1, changed: {} }) as never,
+      ...overrides,
     });
     refreshModelCatalog();
     refreshAgentCatalog();
@@ -824,6 +824,11 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
     expect(fanBtn, "expected the 'One per worktree' fan-out button").toBeTruthy();
     act(() => fanBtn!.click());
     await h.flush();
+    return { api }; // the mock api is a proxy: awaiting it directly never settles
+  }
+
+  it("uploads staged files against the session and passes them as the attachments arg to opencodePrompt", async () => {
+    const { api } = await fanOut("fan it");
 
     // uploadBuffer fires against the fan-out session name (deriveProjectName
     // of /x → "x") for each staged file.
@@ -840,6 +845,15 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
     expect(prompts[0]?.[3]).toEqual([
       { remotePath: "/remote/note.md", mime: "text/markdown", filename: "note.md" },
     ]);
+  });
+
+  it("an @agent first message starts a task that is given the staged files", async () => {
+    resetPackageAgentsForTest();
+    const { api } = await fanOut("@dev fan it", {
+      agentsList: () => Promise.resolve([{ slug: "dev", name: "Dev", description: "", color: null, role: "specialist", seats: [], isolation: "none", model: null, builtIn: false }]),
+      agentsDispatch: () => Promise.resolve({ jobId: "job_1" }),
+    });
+    expect(api.calls.agentsDispatch?.[0]?.[0]).toMatchObject({ text: "@dev fan it @/remote/note.md", files: ["/remote/note.md"] });
   });
 });
 

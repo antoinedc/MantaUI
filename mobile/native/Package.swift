@@ -106,6 +106,7 @@ let package = Package(
                 "VoiceRecorder.swift",
                 "Waveform.swift",
                 "WebhookModels.swift",
+                "WidgetModels.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),

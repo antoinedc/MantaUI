@@ -59,7 +59,7 @@ import {
   answerSpanOf,
   ROUTINE_FOLDER_REFUSAL,
 } from "./routines.mjs";
-import { readCutCommands } from "./delegate.mjs";
+import { readJobCutCommands } from "./delegate.mjs";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -4531,7 +4531,7 @@ test("a failed run the recovery ledger still holds may report late; that closes 
 test("a headless resume lists the commands the restart killed", async () => {
   const killed = { type: "assistant", content: [{ type: "tool", id: "t1", name: "shell", time: { created: 1, ran: 1 }, state: { status: "running", input: { command: "npm run export" }, metadata: {} } }] };
   const reads = { listRawTimeline: async (_sid, { type }) => (type === "assistant" ? [killed] : []), listInbox: async () => [], redactText: async (t) => t };
-  const w = makeWorld({ extra: { mayRepeat: async () => "yes", cutCommands: (job) => readCutCommands(job, reads) } });
+  const w = makeWorld({ extra: { mayRepeat: async () => "yes", cutCommands: (job) => readJobCutCommands(job, reads) } });
   w.dirs.add("/other");
   const r = await w.make({ directory: "/other" });
   await w.tickAt(at(9, 0, 10));

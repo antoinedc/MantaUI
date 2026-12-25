@@ -27,6 +27,8 @@ export const CONTEXT_LIMITS = Object.freeze({
   scanLimit: 800,
 });
 
+import { splitAttachedFiles } from "../shared/attachedFiles.mjs";
+
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 export const byteLen = (s) => ENC.encode(s).length;
@@ -254,7 +256,9 @@ export function partCandidates(part) {
   if (part.type === "text") {
     if (part.synthetic || part.ignored) return [];
     if (typeof part.text !== "string" || part.text === "") return [];
-    return [{ field: "text", text: part.text }];
+    // The attached-files note is Manta's, not the person's words: no paths in history search results.
+    const text = splitAttachedFiles(part.text).text;
+    return text === "" ? [] : [{ field: "text", text }];
   }
   if (part.type === "tool") {
     const out = [];

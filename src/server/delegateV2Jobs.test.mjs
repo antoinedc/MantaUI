@@ -56,6 +56,7 @@ import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
+import { uploadRoot } from "../shared/paths.mjs";
 import { createJobLiveness } from "./jobLiveness.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
@@ -455,7 +456,7 @@ test("agent job: agentName and request reach the client through listJobs", async
 
 test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the folder grant is a glob under it", () => {
   const bare = buildReadOnlyAgentRuleset({ home: "/h" });
-  assert.ok(!bare.some((r) => r.permission === "external_directory" && r.pattern.includes(".manta")));
+  assert.ok(!bare.some((r) => r.permission === "external_directory" && r.pattern.includes("/.manta/")));
   assert.ok(bare.some((r) => r.permission === "external_directory" && r.pattern === "/h/.local/share/opencode/tool-output/*"));
   const withDir = buildReadOnlyAgentRuleset({ home: "/h", agentDir: "/h/.manta/agents/a/" });
   assert.deepEqual(withDir.at(-1), { permission: "external_directory", pattern: "/h/.manta/agents/a/**", action: "allow" });
@@ -7231,9 +7232,12 @@ const goneAndSlow = async () => {
 test("a finished task whose folder is gone closes without asking OpenCode about the folder, and later passes ask nothing", async () => {
   const t = await goneAndSlow();
   const { w, id } = t;
+  const scratchGone = [];
+  w.deps.removeTaskScratch = async (folder) => scratchGone.push(folder);
   at(w, 6);
   await reconcileV2Jobs(w.deps);
   assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[], true, 1, 0]);
+  assert.deepEqual(scratchGone, [WT]);
   let reads = 0;
   for (const name of ["readSession", "listChildSessions", "listInbox", "listActiveIds"]) {
     const read = w.deps[name];
@@ -7624,5 +7628,20 @@ test("a paused plain task resumes on a fresh session under the CURRENT Never", a
     const held = then === SEND_NEVER;
     assert.equal(allowed(w.calls.create[0].permission, "bash", COMMENT), !held);
     assert.equal(NEVER_LINE.test(w.calls.send[0].text), held);
+  }
+});
+
+test("kept attached files: the read-only and Architect rulesets may open the kept folder, and nothing else under uploads", () => {
+  const kept = joinPath(uploadRoot(), "proj", "kept", "1700-42");
+  // OpenCode's matching: `*` is any run of characters, the last rule that matches wins.
+  const verdict = (rules, permission, resource) =>
+    rules.findLast((r) => [permission, "*"].includes(r.permission) && new RegExp(`^${r.pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "s").test(resource))?.action;
+  for (const [who, rules] of [
+    ["read-only", buildReadOnlyAgentRuleset({ home: HOME })],
+    ["Architect", buildArchitectRuleset({ policy: BAL, agentDir: ARCH_DIR, home: HOME, sessionID: "ses_child1" })],
+  ]) {
+    assert.equal(verdict(rules, "external_directory", joinPath(kept, "*")), "allow", who);
+    assert.equal(verdict(rules, "read", joinPath(kept, "clip.mp4")), "allow", who);
+    assert.equal(verdict(rules, "external_directory", joinPath(uploadRoot(), "proj", "1700", "*")), "deny", who);
   }
 });

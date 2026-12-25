@@ -58,6 +58,7 @@ import {
 import { extractSubagentInfo } from "../shared/streamInterpretation.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { keptFilesPattern } from "./keptFilesAccess.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
@@ -113,6 +114,7 @@ import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { resultLineOf, RESULT_LINE_MAX } from "./work/runItem.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
+import { taskScratchDir } from "./scratchRetention.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
@@ -549,7 +551,10 @@ const MACHINE_WHERE =
   "Run tests directly here, not through fs-run: this machine has no key for it.\n" +
   "Add new commits; don't amend or rebase commits already made. " +
   "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
-const boxWhere = (worktree, branch) => `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n`;
+const boxWhere = (worktree, branch) =>
+  `You are working in an isolated git worktree at ${worktree}, on branch ${branch}.\n` +
+  `Put scratch files in ${taskScratchDir(worktree)}, not /tmp/opencode: your commands' TMPDIR is its tmp/ folder.\n` +
+  "All of it is deleted when the task ends; commit what must stay.\n";
 
 /**
  * The opening prompt injected into the child session. The git paragraph is
@@ -878,6 +883,8 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
     // the research tools and the shared research library: every agent checks what is already known before outside work
     ...SPECIALIST_TASK_TOOLS.map((t) => allow(t, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   return rules;
@@ -930,6 +937,8 @@ export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(
     allow("progress_report", "*"),
     ...ARCHITECT_PLUGIN_TOOLS.map((p) => allow(p, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   rules.push(...jobRules(policy, { home, agentDir, projectPatterns, sessionID, noSecrets: true }));
@@ -2554,6 +2563,7 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
       return { cleanedUp: false, reason: "remove-failed" };
     }
   }
+  if (job?.worktree && gitRemoveWorktree) await deps.removeTaskScratch?.(job.worktree);
   if (!checksProcesses && !(await releaseHolders(job, deps))) return { cleanedUp: false, reason: "rebase-failed" };
   return { cleanedUp: true };
 }
@@ -2650,6 +2660,7 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
       const held = await afterClose(job);
       if (held) return await keep(held);
       await remove(job);
+      if (job.worktree) await deps.removeTaskScratch?.(job.worktree);
     } catch (e) {
       await note("remove-failed");
       throw e;
@@ -3610,6 +3621,7 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
           // Keep the worktree AND keep the job record; report `dirty`.
           return { ok: false, error: "dirty", reason: "dirty" };
         }
+        await deps.removeTaskScratch?.(job.worktree);
       } catch (e) {
         console.warn(`[delegate] gitRemoveWorktree failed for ${id}:`, e?.message ?? e);
         // A failed remove leaves the worktree on disk; still drop the record so
@@ -5238,22 +5250,27 @@ export const isCutRound = (job) => job.status === "failed" && job.autoResumedFro
 
 const MAX_LISTED_CUT_COMMANDS = 20;
 
-/** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
-export async function readCutCommands(job, deps) {
+/**
+ * The commands of a session that opencode's stop killed, redacted and cut to a line exactly as the commands still running at a job's end are.
+ * Throws when the history can't be read. `ran` (optional): only those started in that span.
+ */
+export async function readCutCommands(sessionId, deps, ran) {
   deps = limitReads(deps);
+  const [assistant, synthetic, inbox] = await Promise.all([
+    deps.listRawTimeline(sessionId, { type: "assistant" }),
+    deps.listRawTimeline(sessionId, { type: "synthetic" }),
+    deps.listInbox(sessionId),
+  ]);
+  const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])], ran);
+  const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sessionId }));
+  const lines = runningCommandsOf(await scanCommands(shells, deps), sessionId).map((c) => c.command);
+  return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+}
+
+/** The killed commands of a job's session; null when the history couldn't be read (the resume says so). */
+export async function readJobCutCommands(job, deps) {
   try {
-    const sid = job.childSessionID;
-    const [assistant, synthetic, inbox] = await Promise.all([
-      deps.listRawTimeline(sid, { type: "assistant" }),
-      deps.listRawTimeline(sid, { type: "synthetic" }),
-      deps.listInbox(sid),
-    ]);
-    const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])]);
-    const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sid }));
-    // redacted and cut to a line exactly as the commands still running at a job's end are
-    const listed = await readCommandsAtEnd(job, { ...deps, listRunningShells: async () => shells });
-    const lines = (listed?.running ?? []).map((c) => c.command);
-    return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+    return await readCutCommands(job.childSessionID, deps);
   } catch (e) {
     console.warn(`[delegate] couldn't read which commands of ${job.id} were killed:`, e?.message ?? e);
     return null;
@@ -5289,7 +5306,7 @@ async function settleCutRound(job, deps) {
         }
         await retainRequestEvidence(live, deps);
         const sent = await deps.sentBy?.(live.id, "resume");
-        await deps.autoResume(live, { cut: await readCutCommands(live, deps), ...(sent ? { sent } : {}) });
+        await deps.autoResume(live, { cut: await readJobCutCommands(live, deps), ...(sent ? { sent } : {}) });
       } catch (e) {
         live = await read();
         // continued meanwhile (the chat, or a click): there is nothing left to do for this round
@@ -5477,6 +5494,7 @@ async function forgetRemovedFolder(job, deps) {
   const listed = parseWorktrees((await deps.gitRun(["-C", job.parentDirectory, "worktree", "list", "--porcelain"]))?.stdout ?? "");
   const target = canonicalPath(job.worktree);
   if (listed.some((w) => canonicalPath(w.path) === target) || (await taskStillWorking(job, deps))) return false;
+  await deps.removeTaskScratch?.(job.worktree);
   await closeJobWindowLocked(job, deps);
   await patchJob(job.id, { cleanedUp: true }, deps);
   return true;
@@ -7937,6 +7955,8 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...initialTitle(input, prompt),
     prompt,
     ...(plainBrief ? { plainBrief } : {}),
+    // the task was given attached files, which only this box has
+    ...(input?.boxFiles ? { boxFiles: true } : {}),
     ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,

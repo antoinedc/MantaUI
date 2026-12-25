@@ -301,9 +301,21 @@ final class WidgetMapperMergeTests: XCTestCase {
         )
     }
 
-    /// buildWidgetMap groups widgets by message id.
-    func testBuildWidgetMapGroupsByMessageId() {
-        let map = ChatTranscriptMapper.buildWidgetMap([
+    /// After a restart nothing was announced: the box's `view.widgets` alone draws the card, under the live card's
+    /// row id.
+    func testASnippetInTheBoxViewIsDrawnWithNoAnnouncement() throws {
+        var msg = message(id: "m1", role: "assistant", parts: [textPart("p1", "m1", "Here's the chart.")])
+        msg.view = try JSONDecoder().decode(TranscriptMessageView.self, from: Data(#"{"widgets":[{"id":"w1"}]}"#.utf8))
+        let rows = uniqueTranscriptRows(ChatTranscriptMapper.blocks(from: [msg]))
+        let announced = uniqueTranscriptRows(ChatTranscriptMapper.blocks(
+            from: [msg], voiceNotes: [], widgets: [widget(id: "w1", messageId: "m1")]))
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.map(\.id), announced.map(\.id))
+    }
+
+    /// Live announcements are grouped by message id.
+    func testLiveWidgetsAreGroupedByMessageId() {
+        let map = TranscriptViewWidgets.byMessage([], live: [
             widget(id: "w1", messageId: "m1"),
             widget(id: "w2", messageId: "m1"),
             widget(id: "w3", messageId: "m2"),
@@ -333,6 +345,13 @@ final class WidgetLiveStoreHeightTests: XCTestCase {
         XCTAssertEqual(store.height(for: "a"), 296)
         store.activate("a")
         XCTAssertEqual(store.height(for: "a"), 296)
+    }
+
+    /// A snippet drawn from the transcript was never announced; its "Tap to load" must still work.
+    func testTappingASnippetThatWasNeverAnnouncedMakesItLive() {
+        let store = WidgetLiveStore()
+        store.activate("from-transcript")
+        XCTAssertTrue(store.isLive("from-transcript"))
     }
 
     /// The transcript hears about a resize once, and only when a card moves.

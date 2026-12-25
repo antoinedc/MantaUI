@@ -394,7 +394,7 @@ export function readModalities(value) {
 }
 
 // The SINGLE predicate for "can this model accept a modality this turn needs?"
-// Used by the send-path refusal check (ChatPanel), routingBoundary's
+// Used by routingBoundary's
 // constraint decision, and the router's capability stage — one definition so
 // nobody re-derives it. `[]` means "no information", which is NEVER "supports
 // nothing" (readModalities' contract): an unknown capability set is allow, the

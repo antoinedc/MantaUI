@@ -3271,6 +3271,8 @@ export interface AgentDispatchInput {
   directory: string;
   slug: string;
   text: string;
+  /** Uploaded files `text` names as `@path`: the box keeps them and points the task at the kept copies. */
+  files?: string[];
 }
 
 // A pre-flight approval requested by a `delegate` call when trust mode is OFF
