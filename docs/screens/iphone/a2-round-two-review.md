@@ -37,3 +37,13 @@ The null-linked running job decodes with its job ID. The talk text focus and rou
    **What would pass:** tap the alert after answering on the phone and land in the originating chat, or Home when there is no chat.
 
 **Escalate to the user:** This is the last review round. The code still does not meet the box isolation, durable answer, and delivery guarantees. Do not treat the passing suite as release sign-off.
+
+## Verification
+
+- Read the change in slices: outbox, talk and pairing; question state and forms; project and Sessions routes; alerts and server wire contract; capture, focus and visual wiring; and changed tests. The only commit in the review range is `dcae8969a0`.
+- Freestyle Linux Swift 6.1: **1,404 tests passed**, including all 17 round-two cases, with the whole repository mounted so the shared fixture is available. The first run with the package directory mounted by `verify.sh` did not expose the fixture and had five fixture-path errors; it did not count as a pass. No Mac or iPhone run was attempted.
+- On the pinned revision in Freestyle, all 35 server feed tests, `npm run typecheck`, and the full `npm test` gate passed. The local feed check did not start because this worktree has no Node dependencies; the VM run supersedes it.
+- The feed test went red when the new project field was removed in the disposable VM copy; 34 other feed tests passed. The mutation was restored.
+- Four independent Swift probes failed as expected: a queued answer reached the second mock box and was removed from the first box's queue; an in-flight answer said “Answer sent”; reopening after a known failure found no saved choice; and a stale notification resolved to the answered card rather than its session. The credential race, post-removal upload, and 20-entry eviction are source findings, not real credential or network tests.
+- An isolated tmux probe reproduced index reuse: the second project's replacement window took the same index when the first project's window closed. The phone's use of that index was traced in code, not exercised on a device.
+- The aging spoken-message retry retains its recording ID and message ID; an already accepted note is deduplicated by the server. No product edits or release actions.
