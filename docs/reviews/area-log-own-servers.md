@@ -15,6 +15,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | #486 joins under way, box restart, repair lockout (contract points 6 to 8) | the two sides disagree | brief sent | `2026-12-25-fix-design-own-servers-joins-and-restart.md` | @dev, small PR of its own, before PR 3; then @tech-lead |
 | 2026-12-25 | #486 PR 3 choice, PR 4 screen | new feature | specced | PR 3 after 10 real tasks compared with the box | after PR 2 |
 | 2026-12-25 | A paused task machine missed four wakes in a row | A failed step leaves a dead end | changes requested, round 1 | `2026-12-25-owner-review-machine-wake.md` (design: `2026-12-25-fix-design-machine-wake.md`); read at 234927f2 | @dev: a machine whose delete failed is never paused again; on return @tech-lead |
+| 2026-12-25 | #486 pilot: the first real task, then the 10 | the test switch applies to the whole box | runbook and brief ready; the four machine checks passed (736a2d0e) | `2026-12-25-runbook-own-server-pilot.md`, `2026-12-25-dev-brief-own-servers-pilot-gate.md` | @dev builds the gate; on return @tech-lead; then the lead runs the pilot. PR 3 also: a server whose walls fail gets no task, and that is the cause named |
 
 ## Cause groups
 
