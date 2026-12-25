@@ -18,7 +18,7 @@
 // provider VALUE is memoized by ChatPanel (`taskContextValue`) for keystroke
 // stability, so passing it through as a prop keeps that identity intact.
 
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Virtuoso, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared";
@@ -36,6 +36,7 @@ import { DisclosureChevron, ToolActivityList } from "./ToolGroup";
 import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
 import { opencodeMessagesTracked, useRunMaps } from "./runEpoch";
 import { HandoffRow } from "./HandoffParts";
+import { holdPlace, type HeldPlace } from "./holdPlace";
 import type { ThreadHistory } from "./hooks/useThreadParts";
 import { prependedCount, threadMarks, type ThreadMark, type ThreadPart } from "./threadParts";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
@@ -836,6 +837,19 @@ function TranscriptBody({
     anchorRef.current = { first: anchorRef.current.first - shift, rows };
   }
   const firstItemIndex = anchorRef.current.first;
+  const heldRef = useRef<HeldPlace | null>(null);
+  useLayoutEffect(() => {
+    heldRef.current?.keep();
+  }, [firstItemIndex]);
+  useEffect(() => () => heldRef.current?.release(), []);
+  const followRef = useRef(onFollowingChange);
+  followRef.current = onFollowingChange;
+  const detach = useCallback(() => followRef.current(false), []);
+  const loadFromHistory = () => {
+    heldRef.current?.release();
+    heldRef.current = holdPlace(scrollerElRef.current);
+    history?.onLoad();
+  };
 
   // Without a `history` (a surface with one session): the whole session on one press.
   const [loadingLive, setLoadingLive] = useState(false);
@@ -861,7 +875,7 @@ function TranscriptBody({
     showThinking,
     showLoadEarlier: history ? history.hasMore : !loadedAllRef.current && messages.length >= TRANSCRIPT_TAIL_LIMIT,
     loadingEarlier: history ? history.loading : loadingLive,
-    onLoadEarlier: history ? history.onLoad : loadWholeLive,
+    onLoadEarlier: history ? loadFromHistory : loadWholeLive,
     loadEarlierError: history ? history.error : liveError,
     threadTail: marks.tail,
     activeTodos,
@@ -1075,7 +1089,7 @@ function TranscriptBody({
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
                 const row = m.info.role === "user" && m.view?.handoff ? (
-                  <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} />
+                  <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />
                 ) : block ? (
                   <BackgroundBlockRow block={block} names={backgroundNames} drawing={replyDrawing} />
                 ) : (

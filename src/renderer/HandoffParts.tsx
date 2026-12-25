@@ -360,10 +360,21 @@ export const HandoffTailCards = memo(function HandoffTailCards({ records }: { re
  * find-in-page and screen readers come with it. Which rows are open is remembered outside the row (it is unmounted
  * when scrolled away). Without `text` (a handoff whose message the box can't name) it is the plain line.
  */
-export const HandoffRow = memo(function HandoffRow({ messageId, text, at }: { messageId?: string; text?: string; at?: number }) {
+export const HandoffRow = memo(function HandoffRow({
+  messageId,
+  text,
+  at,
+  onPress,
+}: {
+  messageId?: string;
+  text?: string;
+  at?: number;
+  /** The reader pressed the line (click or keyboard): the transcript stops following its tail, so the message opens in place. */
+  onPress?: () => void;
+}) {
   const key = messageId ? handoffRowKey(messageId) : null;
   const [open] = useGroupExpanded(key);
-  const line = <span aria-hidden="true" className="h-px flex-1 bg-border group-open/fold:bg-accent" />;
+  const line = <span aria-hidden="true" className="h-px min-w-6 flex-1 bg-border" />;
   if (!key || text == null) {
     return (
       <div className="flex min-h-7 items-center gap-3 text-meta text-text-faint" data-testid="handoff-row">
@@ -390,7 +401,9 @@ export const HandoffRow = memo(function HandoffRow({ messageId, text, at }: { me
         open={open}
         onToggle={(e) => setGroupExpanded(key, e.currentTarget.open)}
       >
-        <summary className="flex min-h-7 cursor-pointer list-none items-center gap-3 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        <summary
+          onClick={onPress}
+          className="flex min-h-7 cursor-pointer list-none items-center gap-3 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
           {line}
           <span>
             Handoff ·{" "}
@@ -399,7 +412,7 @@ export const HandoffRow = memo(function HandoffRow({ messageId, text, at }: { me
           {line}
         </summary>
         <div
-          className="mt-2 max-h-[290px] overflow-y-auto break-words rounded-md bg-bg-elev p-3 text-label text-text-muted"
+          className="mt-2 max-h-[290px] overflow-y-auto break-words rounded-lg bg-bg-elev px-[18px] py-[14px] text-label text-text-muted [&_:first-child]:mt-0"
           tabIndex={0}
           role="group"
           aria-label="Handoff message"

@@ -141,6 +141,14 @@ describe("ChatPanel — one conversation across a handoff", () => {
     const row = () => h!.container.querySelector("details[data-testid='handoff-row']") as HTMLDetailsElement;
     expect(row().open).toBe(false);
     expect(row().querySelector("summary")!.textContent).toContain("Handoff · Show message");
+    // pressing the line stops following the tail, so the message opens where it is
+    const jumpToLatest = () => h!.container.querySelector(".manta-jump-latest")!.getAttribute("data-shown");
+    expect(jumpToLatest()).toBe("false");
+    await click(row().querySelector("summary"));
+    expect(jumpToLatest()).toBe("true");
+    await act(async () => {
+      row().open = false;
+    });
     await act(async () => {
       row().open = true;
       row().dispatchEvent(new Event("toggle"));
@@ -264,7 +272,7 @@ describe("ChatPanel — one conversation across a handoff", () => {
   });
 
   describe("deleting", () => {
-    const close = vi.fn(() => Promise.resolve({ ok: true, warnings: [] }));
+    const close = vi.fn((_input: unknown) => Promise.resolve({ ok: true, warnings: [] }));
     async function pressDelete(caps: string[]) {
       close.mockClear();
       await open("ses_b", { caps, overrides: { sessionsClose: close } });
