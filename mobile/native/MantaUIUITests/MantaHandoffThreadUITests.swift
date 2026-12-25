@@ -16,6 +16,10 @@ final class MantaHandoffThreadUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    override func tearDownWithError() throws {
+        if testRun?.hasSucceeded == false { snapPicture("handoff-failed") }
+    }
+
     @MainActor
     func testHandoffKeepsTheChatOneThread() throws {
         guard !MantaPairFixture.code.isEmpty, !MantaPairFixture.server.isEmpty else {
