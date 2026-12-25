@@ -6894,6 +6894,28 @@ async function restoreKept(job, kept, deps) {
   }
 }
 
+// The work was saved, then removing the folder stopped part way (ignored files the box's user can't delete): what is left is no checkout of
+// the task's work, so no round runs in it and the saved state stays the one a restore applies. Why the round is refused, or null.
+async function halfRemovedWorktree(job, deps) {
+  if (!job.worktree || !deps.keptWork) return null;
+  let broken = null; // what git says, when it can't say the folder is a checkout of its own
+  try {
+    const top = String((await deps.gitRun(["-C", job.worktree, "rev-parse", "--show-toplevel"]))?.stdout ?? "").trim();
+    if (canonicalPath(top) === canonicalPath(job.worktree)) return null;
+  } catch (e) {
+    broken = String(e?.message ?? e);
+  }
+  try {
+    const kept = await deps.keptWork.find(job.parentDirectory, rootJobOf(job));
+    if (!kept) return null;
+    if (broken) console.warn(`[delegate] ${job.worktree} of ${job.id} is no longer a git checkout:`, broken);
+    return `that job's folder ${job.worktree} is only partly there (removing it stopped part way), so nothing was started. Its unsaved work is saved at ${kept.ref} in ${job.parentDirectory}. Delete the folder (some files in it may need an administrator) and send again to get the work back.`;
+  } catch (e) {
+    console.warn(`[delegate] looking for the saved work of ${job.id} failed:`, e?.message ?? e);
+    return `that job's folder ${job.worktree} may be only partly there and its saved work couldn't be looked up, so nothing was started: ${String(e?.message ?? e)}`;
+  }
+}
+
 /** What a task is told when its folder comes back after its saved work, or lost its installed packages; null for nothing to say. */
 function folderNote(job, restored) {
   if (restored?.kept === "applied") return "Note: your folder was removed after your last run and has been put back with its uncommitted work. Files git ignores (installed dependencies, build output, local settings) were not saved: install dependencies again.";
@@ -7402,6 +7424,11 @@ async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}
         await patchJob(job.id, (j) => ({ launch: { ...j.launch, text: `${j.launch.text}\n\n${note}` } }), deps);
       }
     } else {
+      const gutted = await halfRemovedWorktree(job, deps);
+      if (gutted) {
+        await rollbackContinuation(job, deps, undo);
+        return { ok: false, status: 409, error: gutted };
+      }
       await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
       try {
         await deps.keptWork?.retire(job.parentDirectory, rootJobOf(job));

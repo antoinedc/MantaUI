@@ -767,9 +767,32 @@ test("REVIEW #642 round 2: a follow-up is not started without its saved work, un
       const res = await warnedResult(() => nextRound(w, job));
       const told = !res.ok || /refs\/manta\/kept\//.test(sentText(w));
       assert.equal(existsSync(join(job.worktree, "new.txt")) || told, true, "the round started in a folder without the unsaved work, and nothing says where it is");
+      // refused with the reference; once the folder is deleted, the next round gets the work back
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 409);
+      assert.ok(res.error.includes(`refs/manta/kept/${job.id}`), res.error);
+      assert.equal(w.jobs.length, 1, "the refused round left no record");
+      await chmod(data, 0o755);
+      await rm(job.worktree, { recursive: true, force: true });
+      const again = await nextRound(w, job);
+      assert.equal(again.ok, true, JSON.stringify(again));
+      assert.equal(await readFile(join(job.worktree, "new.txt"), "utf8"), "new");
     } finally {
       await chmod(data, 0o755).catch(() => {});
     }
+  });
+});
+
+test("work saved at a task's end is dated at the save, not at the task's end, so its 30 days start then", async () => {
+  await withKept(async (v) => {
+    const { w, sh } = v;
+    const later = T0 + 40 * 24 * 3600 * 1000;
+    // the clock has moved on by the time the ended task's folder is saved
+    const before = w.deps.now;
+    w.deps.now = () => (w.jobs[0]?.finishedAt == null ? before() : later);
+    const { job } = await endDirty(v);
+    assert.equal(w.job(job.id).finishedAt < later, true);
+    assert.equal(sh("log", "-1", "--format=%ct", `refs/manta/kept/${job.id}`).trim(), String(Math.floor(later / 1000)));
   });
 });
 
