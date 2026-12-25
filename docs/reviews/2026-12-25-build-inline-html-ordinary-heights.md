@@ -34,3 +34,23 @@ main 8 / 13 ms median, sketch 51 / 61 ms, build 48 / 57 ms. Full view hero: 500,
 `npm run typecheck` and `npm test` pass on the VM (run before the last README commit). `wm-inline-electron.cjs`: all checks pass.
 
 Not run: Safari, Firefox, iPhone.
+
+## Round 2: viewport-sized scrolling boxes (after the review on 64f7dda0)
+
+The scrolling-box rule read computed values, where `60vh` is already px. Now the declarations decide: a box is kept measured when a matching rule, or its own style, sizes it in viewport units, written or held by a `var()`. The "height equals the frame's height" exclusion is gone. The same check covers boxes the frame leaves 0 px tall.
+
+| Page (main → first build → now), Chrome 149 | main | first build | now |
+|---|---|---|---|
+| `short60vh` | 338 | 102 | 338 |
+| `max60vh`, `h50vh`, `calc100head40` | 1238 | 102, 81, 40 | 1238 |
+| `log300append` (300 px log, rows added) | grows a row at a time | 300 ↔ 1218 | 300 |
+| `zeroAtStart`, `calc(100vh - 300px)` | 1238 | 40 | 1238 |
+| `varPxLog`, a 120 px log sized by a variable | 1214 | 136 | 136 |
+| `item241`, five clicks | 288, 478, 526 … 670 | 288, 478, 288 | 288, 478, 288 |
+
+Every page in the review's set now matches main except the two 300 px logs. Outputs for Chrome and Electron (frame in its own process): `evidence/item-241-build-round2/`.
+
+Limits:
+- A box sized from the viewport by the page's own script (`style.maxHeight = innerHeight * .6 + "px"`) still looks like a fixed height.
+- A box whose rules use viewport units in any state is always measured, as on main (the cascade is not worked out).
+- Not re-run this round: the tech check's 255 pages, the timing on a 12,000-element page, Safari, Firefox, iPhone.
