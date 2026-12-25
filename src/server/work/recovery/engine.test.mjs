@@ -703,7 +703,7 @@ test("an unknown cause: what went out is looked at before the lead or the user h
   await r.pass(MIN);
   const [wait] = await r.engine.waits();
   assert.equal(wait.question, "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?");
-  assert.deepEqual(wait.options, ["Don't send them"], "a routine can't send only the rest, and is not started afresh");
+  assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
   assert.equal(r.calls("tellLead").length + r.calls("runRoutine").length, 0);
 }));
 
@@ -1581,3 +1581,98 @@ test("why: a settled or unknown question, or recovery off, answers as not writte
   await r.engine.dismiss({ waitId: wait.waitId, holdSeq: wait.holdSeq });
   assert.deepEqual(await why(r, wait), PENDING);
 }));
+
+// ---- "Send the rest" for a routine: its run's own session goes on, the routine is never run again (owner review, failure question context) -----
+/** A routine run that was cut off after 6 of 10 sends, and the question about it. */
+async function cutRoutine(r) {
+  r.world.mayRepeat = "ask";
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - 16 * MIN, endReason: "time-limit", routine: "rtn_1" });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  return { item, wait };
+}
+const sendRest = (r, wait) => r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "send-rest" });
+/** The task the box continues a run with: the same session and item, no longer a routine run. */
+function continued(r, item, { status = "running", at, endReason = null }) {
+  r.run("job_2", item, { status, at, endReason, job: { rootJobId: "job_1", continues: "job_1", childSessionID: "ses_job_1" } });
+  r.fx.handle.run("UPDATE item_run SET continues='job_1' WHERE job_id='job_2'");
+}
+
+test("a routine cut off while sending offers the rest; choosing it continues the run's own task, never the routine", () => world({}, async (r) => {
+  const { wait } = await cutRoutine(r);
+  assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
+  assert.deepEqual(await sendRest(r, wait), { ok: true, route: "apply" });
+  await r.pass(MIN);
+  const [[, job, { prompt }], ...more] = r.calls("resume");
+  assert.deepEqual([job.id, more.length, r.calls("runRoutine").length], ["job_1", 0, 0]);
+  assert.match(prompt, /had already gone out, don't repeat it: 6 sent\./);
+}));
+
+test("a routine whose session is gone is not offered the rest", () => world({ sessionGone: true }, async (r) => {
+  assert.deepEqual((await cutRoutine(r)).wait.options, ["Don't send them"]);
+}));
+
+test("a routine whose session can't be read is not offered the rest", () => world({ unreadable: true }, async (r) => {
+  await cutRoutine(r);
+  await r.pass(11 * MIN);
+  const [wait] = await r.engine.waits();
+  assert.deepEqual(wait.options, ["Don't send them"]);
+}));
+
+test("a routine whose counts aren't known is not offered the rest, and its question doesn't wait for the session", () => world({ mayRepeat: "ask", unreadable: true }, async (r) => {
+  r.world.answers.set("job_1", { effect: "some", kind: "send", done: null, total: null, evidence: ["sent"] });
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", routine: "rtn_1" });
+  await r.pass();
+  assert.deepEqual((await r.engine.waits()).map((w) => w.options), [["Don't run it", "Run it again"]]);
+}));
+
+test("a routine's rest that the box won't continue is asked again without it, and the routine isn't run", () => world({ fail: { resume: "the box wouldn't continue it" } }, async (r) => {
+  const { wait } = await cutRoutine(r);
+  await sendRest(r, wait);
+  await r.pass(MIN);
+  const [again, ...more] = await r.engine.waits();
+  assert.deepEqual([again.options, more.length, r.calls("runRoutine").length], [["Don't send them"], 0, 0]);
+}));
+
+test("killed right after a routine's run was continued: not continued twice, and not asked again", () => world({}, async (r) => {
+  const { item, wait } = await cutRoutine(r);
+  r.world.hold = new Promise(() => {}); // the box dies before it can note that the task started
+  void sendRest(r, wait);
+  await new Promise(setImmediate);
+  continued(r, item, { at: T0 + 1000 });
+  r.world.hold = undefined;
+  r.restart();
+  for (let i = 0; i < 20; i++) await r.pass(MIN);
+  assert.deepEqual([r.calls("resume").length, r.calls("runRoutine").length, await r.engine.waits()], [1, 0, []]);
+}));
+
+test("a routine's continued task that fails with its session gone: nothing is started afresh, the person is asked", () => world({}, async (r) => {
+  const { item, wait } = await cutRoutine(r);
+  await sendRest(r, wait);
+  r.world.gateFor = { job_2: "yes" }; // its own record shows nothing: only the routine run sent
+  r.world.sessionGone = true;
+  continued(r, item, { status: "failed", at: T0 + 20 * MIN, endReason: "stalled" });
+  for (let i = 0; i < 60; i++) await r.pass(10 * MIN);
+  assert.equal(r.calls("handOffAgain").length + r.calls("rerunTracked").length + r.calls("runRoutine").length, 0);
+  assert.equal(r.calls("resume").length, 1);
+  assert.deepEqual((await r.engine.waits()).map((w) => w.question), [SOME_WENT]);
+}));
+
+test("two answers at once to a routine's question: one continue", () => world({}, async (r) => {
+  const { wait } = await cutRoutine(r);
+  const [a, b] = await Promise.all([sendRest(r, wait), sendRest(r, wait)]);
+  assert.deepEqual([a.ok, b.ok, r.calls("resume").length, r.calls("runRoutine").length], [true, false, 1, 0]);
+}));
+
+test("why: an earlier try with no confirmed cause only says it failed", inUtc(() => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { at: T0 - HOUR, job: { error: "provider error 500" } });
+  await r.pass();
+  r.run("job_2", item, { at: T0 - MIN, endReason: "stalled" });
+  await r.pass();
+  await r.pass(5 * HOUR);
+  const [wait] = await r.engine.waits();
+  assert.deepEqual(lines(await why(r, wait)).map((l) => l.replace(/ Manta checked.*$/, "")), ["Fri 15 Jan 07:00: It failed.", "Fri 15 Jan 07:58: Another try was made.", "Fri 15 Jan 07:59: It stalled."]);
+})));
