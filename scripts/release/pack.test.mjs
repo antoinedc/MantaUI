@@ -99,7 +99,7 @@ test("pack.mjs --arch bogus fails the parseArgs validation with the right messag
 });
 
 // The staging allowlist (INCLUDE) and the owned-on-box list (OWNED_ON_BOX =
-// [...INCLUDE, "runtime", "node_modules"]) are two distinct concepts in
+// ["node_modules", "runtime", "vendor", ...INCLUDE]) are two distinct concepts in
 // pack.mjs. INCLUDE is which repo paths get COPIED into the tarball;
 // OWNED_ON_BOX is which paths self-update replaces on an installed box.
 //
@@ -135,6 +135,11 @@ test("OWNED_ON_BOX = INCLUDE + runtime + node_modules + vendor: staged-not-copie
   );
   // guard against the two lists silently collapsing back into one
   assert.notDeepEqual(owned, include);
+});
+
+test("the slow paths are swapped before any code, so an update cut off in between leaves a server that starts", () => {
+  const owned = evalArrayLiteral("OWNED_ON_BOX", { INCLUDE: evalArrayLiteral("INCLUDE") });
+  assert.deepEqual(owned.slice(0, 4), ["node_modules", "runtime", "vendor", "src"]);
 });
 
 test("the release ships the V2 plugins and no longer the V1 plugin directory", () => {

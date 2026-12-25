@@ -481,19 +481,27 @@ export async function prepareOpencodeV2({
 
 const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
+/** True when this run created the file, false when an earlier one left it. Never throws: the reason preparing fails must stay the error. */
+async function markUnfinished() {
+  try {
+    await nodeFs.mkdir(dirname(unfinishedUpdatePath()), { recursive: true, mode: 0o700 });
+    await nodeFs.writeFile(unfinishedUpdatePath(), "", { flag: "wx" });
+    return true;
+  } catch (e) {
+    if (e?.code !== "EEXIST") process.stderr.write(`[prepare] could not record the unfinished update: ${e.message}\n`);
+    return false;
+  }
+}
+
 async function cli(argv) {
   const [cmd, ...rest] = argv;
   const flags = {};
   for (let i = 0; i < rest.length; i += 2) flags[rest[i].replace(/^--/, "")] = rest[i + 1];
   if (cmd === "prepare") {
     const mantaHome = flags.home || join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    const r = await prepareOpencodeV2({ mantaHome, log: (m) => process.stderr.write(`${m}\n`) }).catch(async (e) => {
-      // Reported, not thrown: the reason preparing failed must stay the error (the updater shows the last line).
-      await nodeFs
-        .writeFile(unfinishedUpdatePath(), "")
-        .catch((w) => process.stderr.write(`[prepare] could not record the unfinished update: ${w.message}\n`));
-      throw e;
-    });
+    // Written first, so it is there however this run ends: a failure, a kill, a power cut.
+    const marked = await markUnfinished();
+    const r = await prepareOpencodeV2({ mantaHome, log: (m) => process.stderr.write(`${m}\n`) });
     // Turn on opencode tool-output pruning once (scripts/migrate-opencode-prune.mjs).
     // It lives HERE, not in self-update.sh: the updater that performs an update is the
     // OLD script on disk, but it runs this command from the NEW payload, so the first
@@ -506,6 +514,8 @@ async function cli(argv) {
     } catch (e) {
       process.stderr.write(`[prepare] prune default skipped: ${e?.message ?? e}\n`);
     }
+    // One left by an earlier run stays: its services were never restarted, and the updater removes it once they are.
+    if (marked) await nodeFs.rm(unfinishedUpdatePath(), { force: true });
     process.stdout.write(
       [
         `MIGRATION_NEEDED=${r.migrationNeeded ? 1 : 0}`,

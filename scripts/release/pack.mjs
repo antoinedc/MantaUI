@@ -192,7 +192,11 @@ const INCLUDE = [
 // Tarballs are per-arch, so the copy a box downloads always matches it.
 // `vendor` carries the PINNED OpenCode V2 binary (staged by stageOpencodeBinary below, like
 // `runtime` it is produced during staging rather than copied from the repo).
-const OWNED_ON_BOX = [...INCLUDE, "runtime", "node_modules", "vendor"];
+//
+// Order matters: self-update.sh swaps the paths one by one, in this order. The slow copies come first, while the old
+// code is still in place: the old code starts with the new dependencies, the new code does not start with the old ones.
+// So a box cut off in the middle of the swap still comes back, and its next update starts over (RELEASE.json is last).
+const OWNED_ON_BOX = ["node_modules", "runtime", "vendor", ...INCLUDE];
 
 // Parse the nodejs.org SHASUMS256.txt into {filename: sha256}. Tolerates the
 // `*` prefix some lines carry for binary-mode sha.
