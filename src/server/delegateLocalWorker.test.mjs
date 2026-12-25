@@ -166,6 +166,7 @@ test("a paused local task is resumed from here, as any task on this server: not 
 
 test("a follow-up of a local run that a machine turns down goes on here: no machine run is removed, nothing says it moved", async () => {
   let branch;
+  let sent;
   const w = world({
     more: {
       pathExists: async () => true,
@@ -174,6 +175,7 @@ test("a follow-up of a local run that a machine turns down goes on here: no mach
   });
   const job = await start(w);
   branch = job.branch;
+  sent = () => w.calls.send;
   job.launch.model = { providerID: "anthropic", modelID: "m" };
   await w.engine.remoteResult(job.id, 1, result({ git: { branch, baseSha: SHA, headSha: SHA, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } } }));
   await settled();
@@ -264,7 +266,7 @@ test("more time goes to the worker before it is recorded; a worker that doesn't 
 // ---- both kinds of worker on: the real coordinator with its machines plugin over a fake Freestyle, the real daemon beside the server ----
 
 /** `listed`: the project is in the machines' list. `answers`: a daemon runs for the local worker. */
-async function both(t, { listed = true, answers = true, launchMs, assignMs } = {}) {
+async function both(t, { listed = true, answers = true, launchMs, assignMs, holdPrompt = false, holdSubmit = false, more = () => ({}) } = {}) {
   const server = {};
   // (the real daemon says its own build, the played machines 1.0.0)
   const box = await createBox(t, { server, accept: { min: "0.0.0", max: "999.0.0" } });
@@ -278,14 +280,22 @@ async function both(t, { listed = true, answers = true, launchMs, assignMs } = {
   const held = new Promise((r) => (finish = r));
   const launches = [];
   const engineFile = join(dir, "engine.json");
-  const run = () => void (answers && (daemon ??= startWorker({ dir: profile, home: dir, log: () => {}, pollMs: 100, createEngine: () => assert.fail("an engine of its own"), createAttached: fakeEngine(engineFile), createRunner: fakeRunner({ seen: launches, script: () => held }) })));
+  // `holdPrompt`: the worker has the run and is stopped just before it sends the prompt
+  let holding = holdPrompt;
+  const at = (step) => (step === "launch" && holding ? new Promise(() => {}) : undefined);
+  const run = () => void (answers && (daemon ??= startWorker({ dir: profile, home: dir, log: () => {}, pollMs: 100, createEngine: () => assert.fail("an engine of its own"), createAttached: fakeEngine(engineFile), createRunner: fakeRunner({ seen: launches, at, script: () => held }) })));
   const stopDaemon = async () => (await daemon?.stop(), (daemon = null));
   t.after(async () => (finish(), await stopDaemon(), rmSync(dir, { recursive: true, force: true })));
 
   let engine;
   let settings = { enabled: true, projects: ["p"], agents: ["dev"] };
+  // `holdSubmit`: the hand-over is recorded and the coordinator has not received it until `arrive()`
+  let arrive;
+  const arrival = new Promise((r) => (arrive = r));
+  let submitting = false;
+  const link = holdSubmit ? { ...box.link, submit: async (run) => ((submitting = true), await arrival, box.link.submit(run)) } : box.link;
   const local = createLocalWorker({
-    settings: () => settings, link: () => box.link, engine: () => engine, records: async () => w.jobs, projectOf: async () => "p", syncControls: async () => {}, url: box.url, version: "1",
+    settings: () => settings, link: () => link, engine: () => engine, records: async () => w.jobs, projectOf: async () => "p", syncControls: async () => {}, url: box.url, version: "1",
     service: { supported: () => true, install: async () => {}, start: async () => run(), restart: async () => (await stopDaemon(), run()), stop: stopDaemon },
     stateFile: join(dir, "local-worker.json"), profile, log: () => {}, ...(assignMs ? { assignMs } : {}),
   });
@@ -302,6 +312,9 @@ async function both(t, { listed = true, answers = true, launchMs, assignMs } = {
       listModels: async () => [{ providerID: "anthropic", id: "claude-x", name: "Claude X" }],
       gitAddWorktree: async () => ({ path: repo, branch: "task-a", base: { ref: "origin/main", sha, source: "remote" } }),
       resolveJobBase: async () => ({ ref: "origin/main", sha, source: "remote" }),
+      // (the session's own record of its opening prompt)
+      listRawTimeline: async () => workerSent(),
+      ...more(sha),
     },
   });
   engine = w.engine;
@@ -316,12 +329,17 @@ async function both(t, { listed = true, answers = true, launchMs, assignMs } = {
       throw e;
     }
   };
+  /** The service is gone and the server takes the worker back, the setting still on. */
+  const takeBackDead = async () => {
+    await stopDaemon();
+    await engine.releaseLocal();
+  };
   const begin = async () => {
     const res = await startJob({ prompt: "Fix the bug", name: "fix the bug", agent: "agent-dev", model: "anthropic/claude-x", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" }, w.deps);
     assert.equal(res.ok, true, JSON.stringify(res));
     return w.jobs.find((j) => j.id === res.job.id);
   };
-  return { box, w, local, begin, finish, launches, workerSent, switchOff: async () => ((settings = undefined), await local.sweep()) };
+  return { box, w, local, begin, finish, launches, workerSent, arrive, submitting: () => submitting, takeBackDead, switchOff: async () => ((settings = undefined), await local.sweep()) };
 }
 
 /** The worker has the run: the prompt is its alone, and one result arrives. */
@@ -393,3 +411,106 @@ test("a task machine is never given the folder run of its own task", { timeout: 
   await sleep(500);
   assert.deepEqual([...new Set([...worker.tasks.values()].map((a) => a.attempt))], [1]);
 });
+
+test("a follow-up that stays on this server has no place of the worker's: sent once, one result; a later machine round has its own key", { timeout: 90_000 }, async (t) => {
+  let branch;
+  let sent;
+  const gitRun = (sha) => async (args) => ({ stdout: args.includes("symbolic-ref") ? `refs/heads/${branch}\n` : args.includes("--show-toplevel") ? `${REPO}\n` : args.includes("rev-parse") ? `${sha}\n` : "" });
+  const s = await both(t, { listed: false, more: (sha) => ({ pathExists: async () => true, gitRun: gitRun(sha), listRawTimeline: async () => (sent?.() ?? []).map((c) => ({ id: c.messageID, type: "user" })) }) });
+  const { w } = s;
+  const job = await s.begin();
+  await ranOnceOnTheWorker(s, job);
+  branch = job.branch;
+  sent = () => w.calls.send;
+
+  const res = await w.engine.continueJob(job.id, { prompt: "Now add a test", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const round = () => w.jobs.find((j) => j.continues === job.id);
+  assert.deepEqual([round().status, round().place], ["running", undefined]);
+  assert.equal(w.calls.send.length, 1, "sent once, from here");
+  assert.equal(s.workerSent().length, 1, "nothing more by the worker");
+  w.say(round().childSessionID, "Added.");
+  w.finish(round().childSessionID, "succeeded");
+  await w.engine.reconcileV2();
+  await until(() => w.calls.synth.length === 2, 5000);
+  await sleep(200);
+  assert.deepEqual([round().status, w.calls.synth.length], ["done", 2]);
+
+  const asked = [];
+  w.deps.remote = { room: async () => "yes", nextRound: async (j) => (asked.push(j.place.key), { accepted: true, sessionId: "ses_machine" }) };
+  const third = await w.engine.continueJob(round().id, { prompt: "And document it", sessionID: PARENT });
+  assert.equal(third.ok, true, JSON.stringify(third));
+  assert.deepEqual(asked, [`${job.id}:3`]);
+});
+
+for (const how of ["switched off", "dead"]) {
+  test(`the worker ${how} after it accepted, before the prompt: it is sent once under its own id`, { timeout: 90_000 }, async (t) => {
+    const s = await both(t, { listed: false, holdPrompt: true });
+    const { w } = s;
+    const job = await s.begin();
+    await until(() => s.launches.includes("launch"), 10_000);
+    assert.equal(w.jobs.find((j) => j.id === job.id).launchState, "running");
+    // (dead: what the settle pass does once it has been offline for 2 minutes)
+    if (how === "dead") await s.takeBackDead();
+    else await s.switchOff();
+    const engine = createDelegateEngine({ ...w.deps, local: undefined, uncertainGraceMs: 0 });
+    for (let i = 0; i < 4; i++) await engine.reconcileV2();
+    assert.deepEqual(w.calls.send.map((c) => c.messageID), [job.launch.messageId]);
+    assert.equal(s.workerSent().length, 0);
+    assert.equal(w.calls.abort.length, 0);
+  });
+}
+
+test("switched off after the prompt went out: the turn is left alone and nothing is sent again", { timeout: 90_000 }, async (t) => {
+  const s = await both(t, { listed: false });
+  const { w } = s;
+  const job = await s.begin();
+  await until(() => s.workerSent().length === 1, 10_000);
+  await s.switchOff();
+  const after = w.jobs.find((j) => j.id === job.id);
+  assert.deepEqual([after.status, after.launchState, after.place], ["running", "running", undefined]);
+  assert.equal(w.calls.send.length + w.calls.abort.length, 0);
+});
+
+test("taken back between the worker's yes and the record: the prompt is sent from here", async () => {
+  const w = world();
+  w.deps.local.hand = async () => {
+    await engine.releaseLocal();
+    return true;
+  };
+  const engine = createDelegateEngine(w.deps);
+  const res = await engine.startJob({ prompt: "Fix the bug", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent" });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const job = w.jobs.find((j) => j.id === res.job.id);
+  assert.deepEqual(w.calls.send.map((c) => c.messageID), [job.launch.messageId]);
+});
+
+for (const verb of ["stop", "pause"]) {
+  test(`${verb} before the hand-over reaches the coordinator: no prompt, from the worker or from here`, { timeout: 90_000 }, async (t) => {
+    const s = await both(t, { listed: false, holdSubmit: true });
+    const { w } = s;
+    const started = s.begin().catch((e) => e);
+    await until(() => s.submitting(), 10_000);
+    const [job] = w.jobs;
+    const res = await (verb === "stop" ? w.engine.stopJob(job.id) : w.engine.pauseJob(job.id));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    s.arrive();
+    await started;
+    await sleep(1500);
+    assert.equal(w.calls.send.length + s.workerSent().length, 0);
+    assert.equal(s.launches.includes("launch"), false);
+    assert.deepEqual([w.jobs[0].status, w.jobs[0].place], [verb === "stop" ? "stopped" : "paused", undefined]);
+    assert.equal(w.calls.synth.length, verb === "stop" ? 1 : 0);
+  });
+
+  test(`${verb} after the worker has the run goes to the worker`, { timeout: 90_000 }, async (t) => {
+    const s = await both(t, { listed: false });
+    const { w } = s;
+    const job = await s.begin();
+    await until(() => s.workerSent().length === 1, 10_000);
+    const res = await (verb === "stop" ? w.engine.stopJob(job.id) : w.engine.pauseJob(job.id));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    await until(() => s.box.sql("SELECT data FROM run WHERE key = ?", `${job.id}:1000000`).some((r) => r.data.includes(`"cancelRequested":"${verb}"`) || r.data.includes('"status":"terminal"')), 10_000);
+    assert.equal(w.calls.abort.length, 0);
+  });
+}

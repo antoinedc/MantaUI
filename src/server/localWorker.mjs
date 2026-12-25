@@ -209,6 +209,13 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
     if (now() - downSince >= OFFLINE_MS) await takeBack("it has been offline for 2 minutes");
   }
 
+  /** Stop or pause. A run no worker has yet is closed instead, also one still on its way. → { withdrawn } */
+  const end = async (verb, job) => {
+    const { withdrawn } = await within(link().withdraw(job.place.key), ASK_MS);
+    if (!withdrawn) await within(link()[verb](job.place.key), ASK_MS);
+    return { withdrawn };
+  };
+
   return {
     /** Anything to do at all: switched on, or something left to take back. */
     wanted: () => on() || existsSync(stateFile),
@@ -219,12 +226,12 @@ export function createLocalWorker({ settings, link, engine, records, projectOf, 
     ran(key, status) {
       if (status === "assigned" || status === "running") assigned.get(key)?.();
     },
-    stop: async (job) => void (await within(link().stop(job.place.key), ASK_MS)),
+    stop: (job) => end("stop", job),
     /** Throws unless the worker's run has the new limits. */
     async limits(job, limits) {
       const res = await within(link().limits(job.place.key, limits), ASK_MS);
       if (!res.ok) throw new Error(res.error);
     },
-    pause: async (job) => void (await within(link().pause(job.place.key), ASK_MS)),
+    pause: (job) => end("pause", job),
   };
 }

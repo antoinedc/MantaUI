@@ -6796,6 +6796,7 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
   const delegate = !!job.launch;
   const continuation = !!job.launch?.continuation;
   const run = job.commandRun ?? {};
+  let handed = false; // the local worker sends the prompt
   try {
     if (delegate) {
       // Shared knowledge §3.1: the child was created under its parent and has just been moved into its
@@ -6809,10 +6810,23 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
       // promptDelivery, which swallows the failure this has to classify). The
       // persisted message id makes a retry after an unknown outcome admit once.
       // the local worker sends it, or it is taken back and sent from here under the same message id: one turn either way
-      let handed = false;
       if (job.place?.local) {
         handed = !!(await deps.local?.hand(job));
-        if (!handed) job = (await patchJob(job.id, { place: undefined }, deps)) ?? job;
+        // marked running only while the worker's place is still there: one taken back since (switched off) is sent from here
+        if (handed) {
+          const mine = await patchJob(job.id, { launchState: "running" }, deps, { onlyIf: (j) => j.status === "running" && j.place?.local });
+          if (mine) deps.liveness?.rootChanged((job = mine));
+          else {
+            const live = await liveRecord(job.id, deps);
+            handed = !(live?.status === "running" && !live.place);
+          }
+        }
+        if (!handed) {
+          job = (await patchJob(job.id, { place: undefined }, deps)) ?? job;
+          // stopped or paused while the worker was asked: nothing is sent
+          const live = await liveRecord(job.id, deps);
+          if (live?.status !== "running" || live.stopRequested || live.pauseRequested) return { ok: false, error: "the job was stopped before it started" };
+        }
       }
       if (!handed) {
         await deps.sendChildPrompt({
@@ -6886,7 +6900,8 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
     const kept = (await patchJob(job.id, { launchState: "uncertain" }, deps, { onlyIf: (j) => !isTerminal(j) })) ?? job;
     return { ok: true, job: kept, uncertain: true };
   }
-  const confirmed = await patchJob(job.id, { launchState: "running" }, deps, { onlyIf: (j) => !isTerminal(j) && j.launchState !== "running" });
+  // (a handed-over task is already marked: writing it again would undo a take-back's "unconfirmed")
+  const confirmed = handed ? null : await patchJob(job.id, { launchState: "running" }, deps, { onlyIf: (j) => !isTerminal(j) && j.launchState !== "running" });
   const running = confirmed ?? job;
   // the launch is confirmed: the stall clock and the tool picture start from here
   if (confirmed) deps.liveness?.rootChanged(confirmed);
@@ -7407,7 +7422,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...itemRefOf(input),
         // the tracker's relaunch of its own task: the ref of this launch, not the earlier one's
         ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
-        ...(offBox(old) ? { place: roundPlace(old) } : {}),
+        // (the local worker's place belongs to its one round: a follow-up of it starts with none)
+        ...(onMachine(old) ? { place: offBox(old) ? roundPlace(old) : undefined } : {}),
         status: "running",
         createdAt: t,
         startedAt: t,
@@ -8962,8 +8978,8 @@ async function tellMachine(job, name, deps) {
   try {
     const to = job.place?.local ? deps.local : deps.remote;
     if (!to) throw new Error(NOT_CONNECTED);
-    await to[name](job);
-    return { ok: true };
+    const answer = await to[name](job);
+    return { ok: true, ...(job.place?.local && answer?.withdrawn ? { withdrawn: true } : {}) };
   } catch (e) {
     console.warn(`[delegate] ${name} of ${job.id} did not reach its machine:`, e?.message ?? e);
     return { ok: false, interruptFailed: true, status: job.status, error: `couldn't ${name} the task's machine (${e?.message ?? e}). Try again` };
@@ -8976,9 +8992,30 @@ async function askMachine(id, name, deps) {
   const job = await patchJob(id, { [flag]: true }, deps, { onlyIf: (j) => j.status === "running" });
   if (!job) return { ok: false, error: "job not running" };
   const told = await tellMachine(job, name, deps);
+  // no worker had the run and none will: the task is this server's now, and so is the stop or pause
+  if (told.withdrawn) return endWithdrawn(id, deps);
   if (told.ok) return { ok: true, job };
   await patchJob(id, { [flag]: false, ...(name === "stop" ? { stopTried: true } : {}) }, deps, { onlyIf: (j) => j.status === "running" });
   return told;
+}
+
+/** A Stop or Pause of a local run that was closed before any worker had it: nothing was sent, so nothing will report it. */
+async function endWithdrawn(id, deps) {
+  const job = await patchJob(id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.local });
+  if (job) await endTakenBack(job, deps);
+  return { ok: true, job: await liveRecord(id, deps) };
+}
+
+/** Carries out a Stop, or a Pause of a task whose prompt never arrived, on a record that has just lost the local worker's place. */
+async function endTakenBack(job, deps) {
+  if (job.stopRequested) {
+    const res = await stopJob(job.id, deps);
+    if (!res.ok && (await liveRecord(job.id, deps))?.status === "running") throw new Error(res.error);
+    return;
+  }
+  // (no turn is there to reach a tool boundary; a failed read may hide one, so it is interrupted too)
+  await deps.abortSession?.(job.childSessionID);
+  await finishV2Job(job, "failed", null, deps, { interrupted: true, detachTail: true });
 }
 
 /** Send a follow-up or resumed round to its task's machine. Turned down, it goes to the box only when nothing is left on a machine. */
@@ -10774,7 +10811,10 @@ export function createDelegateEngine(baseDeps) {
     /** The local worker is gone: its running tasks are today's again, on the same session. */
     releaseLocal: async () => {
       for (const job of ((await peekJobs(deps)) ?? []).filter((j) => j.status === "running" && j.place?.local)) {
-        await patchJob(job.id, { place: undefined }, deps, { onlyIf: (j) => j.status === "running" && j.place?.local });
+        // the worker is stopped by now. A prompt that isn't in the session is unconfirmed: the settle pass sends it again under its own id
+        const sent = await hasAdmissionEvidence({ ...job, launch: { ...job.launch, continuation: true } }, deps);
+        const freed = await patchJob(job.id, { place: undefined, ...(sent ? {} : { launchState: "uncertain" }) }, deps, { onlyIf: (j) => j.status === "running" && j.place?.local });
+        if (freed && (freed.stopRequested || (freed.pauseRequested && !sent))) await endTakenBack(freed, deps);
       }
     },
     stopOwnedJob: (id, input) => stopOwnedJob(id, input, deps),
