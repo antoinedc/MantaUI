@@ -62,7 +62,7 @@ final class MantaHomeAnswersUITests: XCTestCase {
         XCTAssertEqual(answers().count, 3, "a failed answer was sent again by itself")
 
         // A project's page and its sessions.
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Demo'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Needs you, Demo'")).firstMatch.tap()
         XCTAssertTrue(app.staticTexts["In this project"].waitForExistence(timeout: 15), "the project's page didn't open")
         snap("7-project")
         press("Sessions")
