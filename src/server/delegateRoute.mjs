@@ -3,12 +3,13 @@
 // A job id is 8 hex characters (`genId`) OR `job_<uuid>`: a request-tracked job (every handoff of Manta's lead and every task an agent
 // starts from its own conversation) takes the id its durable reservation minted (`mint("job")` in requests/store.mjs). The route used to
 // accept the 8-hex form only, so those jobs answered 404 to stop / send / extend and a chat could not end the tasks it had handed off.
+// A routine's run is `job_<32 hex>` (routines.mjs).
 
 import { verifyRequestCall } from "./requests/delivery.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 
-const JOB_ID = "[0-9a-f]{8}|job_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const JOB_ID = "[0-9a-f]{8}|job_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|job_[0-9a-f]{32}";
 const JOB_PATH_RE = new RegExp(`^/api/delegate/(${JOB_ID})(?:/(stop|send|extend))?$`);
 
 /** `{ id, action }` for a job path (`action` undefined for the bare `/api/delegate/:id`), else null. */
