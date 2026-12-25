@@ -275,7 +275,7 @@ export function rangeOptions(project: Pick<WorkProject, "lastLookedAt" | "earlie
 /** The box's Needs-you read cut down to one project's: its tracker holds, its tasks' questions, the chats waiting for a permission, its changes and finished tasks. A question in an agent's own conversation belongs to no project. */
 export function needsOfProject(needs: NeedsYou | null, slug: string): NeedsYou | null {
   if (!needs) return null;
-  const itemWaits = (needs.itemWaits ?? []).filter((w) => w.project === slug);
+  const itemWaits = (needs.itemWaits ?? []).filter((w) => w.project === slug || w.failure?.projects.includes(slug)); // one question over several projects shows on each
   const questions = needs.questions.filter((q) => q.project === slug);
   const changes = needs.changes.filter((c) => needs.changeProjects?.[c.id] === slug);
   const reviews = needs.reviews.filter((r) => r.project === slug);
