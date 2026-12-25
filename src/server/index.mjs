@@ -198,7 +198,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt } from "./delegate.mjs";
+import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -922,6 +922,11 @@ let routineReportSink = null;
 let routineReadSink = null;
 let routinePagesSink = null;
 let routineFailuresSink = null;
+// a command of a task or routine run, redacted before it is stored or shown; null: it couldn't be checked
+async function redactCommandText(text) {
+  const r = await trialScanner.redact(String(text ?? ""));
+  return r.unavailable ? null : r.text;
+}
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
 // poller (started further down) reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
@@ -929,6 +934,11 @@ let routineFailuresSink = null;
 // observeLifecycle below); `routines:*` rpc channels and /api/routines* serve the UI and the AI.
 const routinesEngine = createRoutinesEngine({
   ...routinesStoreDeps,
+  // a run cut off by a restart is resumed once, behind the same gate as a task (both built further down)
+  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
+  sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
+  cutCommands: (job) => readCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
+  recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
   oc,
   tmux,
   local: {
@@ -1621,6 +1631,7 @@ const delegateEngine = createDelegateEngine({
   },
   // a routine run's task posts only its findings card (or nothing); the run's line learns whether the card arrived
   routineResult: (job) => routinesEngine.routineResult(job),
+  routineResumes: (job) => routinesEngine.routineResumes(job),
   afterRoutineCard: (job, state) => routinesEngine.afterRoutineCard(job, state),
   listProjects: () => tmux.listProjects(),
   newWindow: (input) => tmux.newWindow(input),
@@ -1722,10 +1733,7 @@ const delegateEngine = createDelegateEngine({
   // what an ended task left running is stopped (delegate.finishOwedStop)
   removeShell: (shell) => oc.removeShell(shell),
   // the same secret scanner the trials use: a still-running command is redacted before it is stored or shown
-  redactText: async (text) => {
-    const r = await trialScanner.redact(String(text ?? ""));
-    return r.unavailable ? null : r.text;
-  },
+  redactText: redactCommandText,
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid, opts) => oc.listInbox(sid, opts),
   createChildSession: (input) => oc.createSession(input),
