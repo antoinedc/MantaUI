@@ -8,13 +8,96 @@ User-facing changes per release. Each release names the components it ships:
 Desktop and Server share one version number (`package.json`); iOS has its own
 (`MARKETING_VERSION` in `mobile/native/project.yml`).
 
-## Unreleased
+## 1.6.0 — Server + Desktop · iOS 1.5.0 — 2026-12-25
+
+<!-- highlights
+headline: What's new in Manta 1.6.0
+items:
+  - title: Agent team
+    icon: sparkles
+    text: Manta leads your chats and hands work to specialist agents such as Dev and the Architect.
+  - title: New home
+    icon: folder
+    text: See what needs you, what is ready and what each project is doing, without opening chats.
+  - title: Task recovery
+    icon: refresh-cw
+    text: A failed task is retried safely; if Manta can't fix it, it asks you one question.
+-->
+
+Ships: Server `server-v1.6.0`, Desktop `mac-v1.6.0` / `win-v1.6.0`, iOS
+`ios-v1.5.0`, Website `web-v1.6.0` (publishes the server update manifest and
+website changes). Gateway unchanged.
+
+### Before you update
+- **Running work is interrupted.** The update restarts the server and OpenCode. Update when nothing important is running.
+- **Terminal mode is gone.** Terminals that are still running can only be reached over SSH.
+- **The On-call CTO is removed, and its data is deleted** from your server, including files uploaded to its conversation.
+- **Agents can't use `sudo` directly any more** on Linux servers.
+- **Update the server along with the app.** The new desktop app needs an updated server.
 
 ### Server + Desktop + iOS
 - Terminals and AI CLI modes (Claude Code in a terminal, and the like) are gone from Manta. Terminals that were already running were left alone: connect to your server over SSH and run `tmux attach` to reach them. Closing a project now says when it includes such terminals.
 
+### Your agent team
+- **Manta leads every chat.** It does small, safe changes itself and hands bigger work to specialists: Dev writes code, and the Architect designs new agents and suggests changes to your team, which you approve. Type `@` in the message box to hand a message to a specific agent.
+- **You set how much they do on their own.** Settings → Sessions has Cautious, Balanced and Autonomous modes, plus Auto, Tell me, Ask or Never per kind of action. Ask and Never also hold in the chats Manta leads.
+- **Choose per task.** A handed-off task keeps the agent's model unless you name another one or a reasoning effort.
+- **More work at once.** Up to ten background tasks can run; when the server is full, new ones wait in line instead of being refused. A chat can list, steer and stop the tasks it started.
+- **Projects stay separate.** A project's chat changes only its own project, and merges go through Manta and follow your merge setting.
+- **The team learns.** Agents pick up preferences from your corrections, and a weekly check-up suggests improvements.
+- **Research with sources.** Agents search before deciding, and share what they find in a research library. Choose their sources in Settings → Research sources.
+- **Folders without git** work as projects too.
+
+### A new home for your work
+- **Home** shows what needs you, what is ready for you, and one card per project. The sidebar is now Home, Manta, your projects, Team, Routines and Settings.
+- **Project pages** have Overview, Conversation, Artifacts, Sessions and File explorer. Overview shows the project's status, what needs you and recent activity, and takes new instructions.
+- **Needs you** lets you answer or dismiss questions where you see them. Questions that no longer matter clear themselves.
+- **Ready and Artifacts** collect the files, pages, reports and pull requests agents made for you.
+- **Pages open inside Manta.** Pin notes on a page and send them back, look at earlier versions, or share a link. HTML in chats is sized to its content.
+- **Routines** have their own report pages and settings. A check that has nothing to tell you stays quiet.
+- **One conversation after a handoff.** On iPhone and desktop, a chat that was handed off now stays one conversation, earlier messages included.
+- **Fewer, more useful notifications.** You are pinged for a decision, finished work or a failure, no longer for every finished session.
+
+### Failed and interrupted work
+- **Failed tasks recover or ask.** Manta tries to get a failed task or routine going again. It doesn't repeat something that may already have been sent, and when it can't fix the problem it asks you, with choices such as another connected account.
+- **Restarts no longer quietly lose work.** Tasks and routines cut off by a restart carry on, pending questions are kept, and finished tasks' results are delivered.
+
+### Desktop
+- A new window design, with a side panel for any task that you can expand.
+- Long messages you sent are folded, with Show more and Show less.
+- Attach any file of any size. Large files are uploaded in pieces and stay on your server; they are deleted after 30 days unused, or with their chat.
+- Before **Create PR** pushes your work, Manta checks it for secrets and warns you; you can push anyway.
+- Projects reopen on the tab you left, and the new **+** screen starts work in an existing project or sets up a new one.
+
+### iOS
+- **A new home.** What needs you, what is ready and your projects, with question cards you answer directly.
+- **Answer from the notification.** Reply to a question from its alert, see the number waiting on the app icon, and get time-sensitive alerts when work is stopped on you.
+- **Better voice messages.** They send themselves, you can fix or stop what was heard, and a recording survives a phone call or a failed upload.
+- **Retry is safe.** Retrying a message that had already arrived no longer sends it twice.
+- Attach large files, see failed tasks being recovered, and get grouped background updates.
+- Manta's own chat can't be deleted by mistake; Clear starts a fresh one.
+
 ### Server
 - With `NoNewPrivileges=yes`, the opencode service blocks direct `sudo` by agents. Agents may still gain root through other services.
+
+### Tasks on your own Freestyle account
+- **Optional.** Save your Freestyle API key in Settings → Secrets as a shared secret named `MANTA_FREESTYLE_KEY`, and new agent tasks can run on machines in your account. The limits start at 5 machines and $5 a day. Some tasks still run on your server, and all of them do if machines can't reach it at a public address (for example a Tailscale-only server or a Mac). Use a Freestyle account made only for Manta: agents on your server can read the key.
+
+### Speed and reliability
+- Home, projects, chats and Settings open much faster, especially on a busy or long-used server, and a server that hangs restarts itself.
+- The server cleans up after itself: finished tasks' worktrees, temporary files and unused project folders. A large history file is compacted at night when nothing is running.
+- If an update fails, you see why and can press Retry.
+- OpenCode is updated to 2.6.7, and Claude Code now updates itself in the background.
+
+### Accounts and usage
+- Connect an **OpenCode Go** subscription alongside Anthropic, OpenAI and Kimi.
+- Claude sign-ins are renewed before they expire, an account that hit its limit is left alone until it resets, and Codex account switching also works for live connections.
+- Claude conversations keep their prompt cache for an hour by default, so returning after a break costs less of your plan.
+
+### Security
+- When an agent publishes a branch through Manta, the push is refused if it contains a secret or changes CI configuration.
+- Manta's GitHub sign-in is no longer stored as a shared secret that every agent can read.
+- Creating a pairing code now requires your server's own token.
 
 ## 1.5.0 — Server + Desktop · iOS 1.4.0 — 2026-11-19
 
