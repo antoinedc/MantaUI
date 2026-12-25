@@ -29,6 +29,8 @@ export const CONTEXT_LIMITS = Object.freeze({
   scanLimit: 800,
 });
 
+import { splitAttachedFiles } from "../shared/attachedFiles.mjs";
+
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 export const byteLen = (s) => ENC.encode(s).length;

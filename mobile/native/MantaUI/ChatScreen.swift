@@ -602,6 +602,11 @@ private struct ChatScreenContent: View {
                 }
                 wasBlockingCardPresent = decision.present
             }
+            // A snippet card that takes its content's height grows its row
+            // after the list last scrolled.
+            .onReceive(WidgetLiveStore.shared.heightChanges) { _ in
+                keepBottomAfterCardResize()
+            }
             // BET-673: fire one success haptic when a turn completes while the
             // user has scrolled up (scroll-to-bottom chip showing) and the scene
             // is active and haptics are enabled. The store coalesces multi-message
@@ -1814,6 +1819,22 @@ private struct ChatScreenContent: View {
         case .none, .failed:
             scrollPosition.autoScrollsToBottomOnAppend = true
             scrollPosition.scrollsToBottomOnReplace = true
+        }
+    }
+
+    /// Called before the row is resized, so `showScrollToBottom` still says
+    /// where the reader was.
+    private func keepBottomAfterCardResize() {
+        guard ChatCardFocusPolicy.keepsBottomOnResize(
+            scrolledUp: showScrollToBottom, phase: store.focusPhase) else { return }
+        Task {
+            // The row takes its new height on a later layout pass, which the
+            // list does not announce; the scroll has to come after it. The
+            // sleep is never cancelled, so it cannot throw early.
+            try? await Task.sleep(for: .milliseconds(100))
+            // A message may have been focused in the meantime.
+            guard ChatCardFocusPolicy.allowsBottomJump(phase: store.focusPhase) else { return }
+            scrollPosition.scrollTo(edge: .bottom, animated: false)
         }
     }
 

@@ -29,8 +29,9 @@ struct WidgetRef: Equatable, Identifiable, Sendable {
     /// URL derived from the id alone.
     let url: String?
     let title: String?
-    /// Reserved-box dimensions taken from the bus payload. `width`/`height` in
-    /// points, `aspectRatio` unitless. Height is never measured from content.
+    /// The declared starting size from the bus payload. `width`/`height` in
+    /// points, `aspectRatio` unitless. The height the page reports replaces it
+    /// (`WidgetMetrics`).
     let width: Double?
     let height: Double?
     let aspectRatio: Double?
@@ -104,24 +105,162 @@ enum WidgetLiveWindow {
     }
 }
 
-// MARK: - Reserved box (pure)
+// MARK: - The card's height (pure)
 
-/// The canonical display height of a widget's reserved box, derived from the
-/// _declared_ width/height/aspectRatio in the bus payload — never from
-/// measured content, and never via a resize message. Every state (live,
-/// snapshot, placeholder, stopped) occupies this SAME box so nothing reflows
-/// when a widget activates, dies or restores. `availableWidth` is the row
-/// width before the `maxWidth` cap (the `--inline-max-w` token) is applied.
+/// The one height rule of a widget's card, used by every state (live, snapshot,
+/// placeholder, stopped) so nothing reflows when a widget activates, dies or
+/// restores: the height the page reported, else what the widget declared, never
+/// more than `maxHeight`. `availableWidth` is the row width before the
+/// `maxWidth` cap (the `--inline-max-w` token) is applied.
 enum WidgetMetrics {
     /// A pragmatic floor/fallback when a widget declares none of the height
     /// dimensions (keeps a placeholder from collapsing to a hairline).
     static let defaultHeight: CGFloat = 120
 
-    static func height(ref: WidgetRef, availableWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
+    /// The tallest a card gets in the transcript; the rest is behind the expand
+    /// button. Taller than the desktop's 300 because a phone stacks what the
+    /// desktop shows side by side.
+    static let maxHeight: CGFloat = 600
+
+    /// The box shape for a widget that declares a width and nothing about its
+    /// height: the desktop's default (`resolveMediaAspect`). The declared width
+    /// is a desktop card width (up to ~1100), so it is never used as a height.
+    static let widthOnlyAspectRatio: CGFloat = 16.0 / 9.0
+
+    static func height(ref: WidgetRef, reported: CGFloat? = nil, availableWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        min(naturalHeight(ref: ref, reported: reported, availableWidth: availableWidth, maxWidth: maxWidth), maxHeight)
+    }
+
+    /// True when the cap cuts the card short.
+    static func isClipped(ref: WidgetRef, reported: CGFloat?, availableWidth: CGFloat, maxWidth: CGFloat) -> Bool {
+        naturalHeight(ref: ref, reported: reported, availableWidth: availableWidth, maxWidth: maxWidth) > maxHeight
+    }
+
+    private static func naturalHeight(ref: WidgetRef, reported: CGFloat?, availableWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
         let width = min(max(availableWidth, 0), maxWidth)
+        if let reported { return reported }
         if let h = ref.height, h > 0 { return h }
         if let ratio = ref.aspectRatio, ratio > 0 { return width / ratio }
-        if let w = ref.width, w > 0 { return w }
+        if let w = ref.width, w > 0 { return width / widthOnlyAspectRatio }
         return defaultHeight
     }
+}
+
+/// A `{ height: <px> }` message from the box's height script, as the wrapper
+/// page passes it on. The number is a claim by untrusted content: exactly that
+/// shape, finite, from the wrapper (the main frame), clamped.
+enum WidgetHeightReport {
+    static let range: ClosedRange<CGFloat> = 32...6000
+
+    static func height(body: Any, isMainFrame: Bool) -> CGFloat? {
+        guard isMainFrame,
+              let message = body as? [String: Any], message.count == 1,
+              let number = message["height"] as? NSNumber else { return nil }
+        let value = number.doubleValue
+        guard value.isFinite, value >= 0 else { return nil }
+        return min(max(CGFloat(value.rounded(.up)), range.lowerBound), range.upperBound)
+    }
+}
+
+/// The reported heights by snippet id. A change applies only if it moves the
+/// card by `minStep` or more, at most once per `minInterval`; the last value
+/// wins. Time is passed in.
+struct WidgetHeightBook {
+    static let minStep: CGFloat = 2
+    static let minInterval: TimeInterval = 0.1
+
+    private(set) var applied: [String: CGFloat] = [:]
+    private var appliedAt: [String: TimeInterval] = [:]
+    private var pending: [String: CGFloat] = [:]
+
+    /// Returns how long to wait before calling `flush`, or nil when there is
+    /// nothing to schedule.
+    mutating func offer(id: String, height: CGFloat, now: TimeInterval) -> TimeInterval? {
+        if pending[id] != nil {
+            pending[id] = height
+            return nil
+        }
+        if let last = appliedAt[id], now - last < Self.minInterval {
+            guard moves(id: id, to: height) else { return nil }
+            pending[id] = height
+            return Self.minInterval - (now - last)
+        }
+        apply(id: id, height: height, now: now)
+        return nil
+    }
+
+    mutating func flush(id: String, now: TimeInterval) {
+        guard let height = pending.removeValue(forKey: id) else { return }
+        apply(id: id, height: height, now: now)
+    }
+
+    private func moves(id: String, to height: CGFloat) -> Bool {
+        guard let current = applied[id] else { return true }
+        return abs(height - current) >= Self.minStep
+    }
+
+    private mutating func apply(id: String, height: CGFloat, now: TimeInterval) {
+        guard moves(id: id, to: height) else { return }
+        applied[id] = height
+        appliedAt[id] = now
+    }
+}
+
+// MARK: - The two pages of a widget web view (pure)
+
+/// `manta-widget://<id>/card` is the app's wrapper page (the web view's own
+/// document); `manta-widget://<id>/` is the snippet, in the wrapper's frame.
+enum WidgetRoute: Equatable {
+    case card(id: String)
+    case document(id: String)
+
+    static let scheme = "manta-widget"
+
+    init?(url: URL) {
+        guard url.scheme == Self.scheme, let id = url.host, !id.isEmpty, url.query == nil else { return nil }
+        switch url.path {
+        case "/card": self = .card(id: id)
+        case "/": self = .document(id: id)
+        default: return nil
+        }
+    }
+
+    /// The navigation gate: the main frame may only hold this widget's wrapper,
+    /// a child frame only this widget's document.
+    static func allows(_ url: URL, widgetID: String, isMainFrame: Bool) -> Bool {
+        WidgetRoute(url: url) == (isMainFrame ? .card(id: widgetID) : .document(id: widgetID))
+    }
+}
+
+/// The wrapper page and the script that hears the snippet's height. The page has
+/// no script of its own: the listener is injected by the app into its own content
+/// world, so neither the wrapper's page world nor the snippet can reach it.
+enum WidgetWrapper {
+    static let handlerName = "mantaWidgetHeight"
+
+    static let csp = "default-src 'none'; style-src 'unsafe-inline'; frame-src manta-widget:"
+
+    /// `scrolls` is false inline, so a snippet never fights the transcript's pan.
+    static func page(id: String, scrolls: Bool) -> String {
+        let scrolling = scrolls ? "" : #" scrolling="no""#
+        return """
+        <!doctype html>
+        <html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>
+        </head><body><iframe sandbox="allow-scripts" src="\(WidgetRoute.scheme)://\(id)/"\(scrolling)></iframe></body></html>
+        """
+    }
+
+    /// Passes on `{ height: <number> }` from the snippet's frame and nothing else.
+    static let heightListener = """
+    window.addEventListener("message", function (e) {
+      var frame = document.querySelector("iframe"), d = e.data;
+      if (!frame || e.source !== frame.contentWindow) return;
+      if (!d || typeof d !== "object" || Array.isArray(d)) return;
+      var keys = Object.keys(d);
+      if (keys.length !== 1 || keys[0] !== "height" || typeof d.height !== "number") return;
+      window.webkit.messageHandlers.\(handlerName).postMessage({ height: d.height });
+    });
+    """
 }
