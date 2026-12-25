@@ -139,7 +139,8 @@ const ended = async (key, seconds = 240) => {
   return results.get(key);
 };
 
-for (const seconds of [5, 40]) {
+// WALLS_ONLY=1 runs only what comes after the kills
+for (const seconds of process.env.WALLS_ONLY ? [] : [5, 40]) {
   say(`== the link cut for ${seconds} s at the end of a turn`);
   cutAtTurnEnd = seconds * 1000;
   const task = await start("RUN: echo work > made.txt && git add made.txt && git commit -qm made");
@@ -150,7 +151,7 @@ for (const seconds of [5, 40]) {
 
 say("== the worker killed mid-reply, 20 times");
 const tally = { whole: 0, cause: 0, broken: 0 };
-for (let i = 0; i < 20; i++) {
+for (let i = 0; i < (process.env.WALLS_ONLY ? 0 : 20); i++) {
   let killed = false;
   const first = new Promise((r) => (onFirstPart = r));
   const before = new Set(sh("ls /var/lib/manta-server/homes").split("\n"));
@@ -199,6 +200,8 @@ for (const how of ["update", "repair"]) {
   wall(true);
   release = "r1";
   writeFileSync("/work/RELEASE.json", JSON.stringify({ git_sha: release }));
+  // a failed check leaves the server closed until it is run again (or the server restarts)
+  say("probe again", sh("/opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace probe"));
   replyGapMs = 200;
   await sleep(10_000);
 }
