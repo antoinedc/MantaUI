@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HandoffError, applyPreamble, shiftOffsets } from "./engine.mjs";
-import { FULL_BODY, createWorld, httpError, readyRecord, settle, standardWorld } from "./testWorld.mjs";
+import { FULL_BODY, createWorld, httpError, readyRecord, settle, standardWorld, inJournal } from "./testWorld.mjs";
 
 const START_SEND = { how: "clear", disposition: "send" };
 const gate = () => {
@@ -193,18 +193,19 @@ test("fence: an active predecessor, or one with queued input, is never replaced;
   }
 });
 
-test("fence check-and-set is atomic with the admission reservation: an admission that begins after the fence is held, one that began before blocks it", async () => {
+test("fence check-and-set is atomic with the admission reservation: an admission that begins after the fence waits, one that began before blocks it", async () => {
   const w = standardWorld();
   const r = await readyRecord(w);
   const p = pausedAt(w, "fence");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached; // the fence is installed in memory, persistence not yet done
   assert.equal(p.engine.resolveAdmissionTarget("ses_p").fenced, true);
-  const res = await p.engine.admitPrompt({ sessionId: "ses_p", text: "during" });
-  assert.equal(res.held, true);
-  assert.equal(w.posts.length, 0, "held in manta, not posted");
+  const res = p.engine.admitPrompt({ sessionId: "ses_p", text: "during" });
+  await settle();
+  assert.equal(w.posts.length, 0, "waiting for the switch, not posted");
   p.release();
-  await start;
+  const out = await start;
+  assert.equal((await res).deliveredTo, out.successorId);
 });
 
 // ---- held admissions: order and target -----------------------------------------------
@@ -215,7 +216,7 @@ test("held while fenced: a background prompt keeps its origin and sourceRef in t
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "scheduled tick", messageID: "msg_bg", origin: "schedule", sourceRef: "job_7" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "scheduled tick", messageID: "msg_bg", origin: "schedule", sourceRef: "job_7" });
   const journalled = JSON.parse(w.disk.json).held.ses_p[0].args;
   assert.equal(journalled.origin, "schedule");
   assert.equal(journalled.sourceRef, "job_7");
@@ -232,9 +233,9 @@ test("held while fenced → released IN ORDER to the successor after the accepte
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  const a = await p.engine.admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
-  const b = await p.engine.admitSynthetic("ses_p", { id: "msg_h2", text: "a job finished" });
-  const c = await p.engine.admitPrompt({ sessionId: "ses_p", text: "third", messageID: "msg_h3" });
+  const a = await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
+  const b = await inJournal(p.engine).admitSynthetic("ses_p", { id: "msg_h2", text: "a job finished" });
+  const c = await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "third", messageID: "msg_h3" });
   for (const x of [a, b, c]) {
     assert.equal(x.held, true);
     assert.equal(x.deliveredTo, p.engine.get(r.id).successorId, "the caller is told where it will land");
@@ -260,8 +261,8 @@ test("prompt origin rides every admit path: posted straight, journalled while he
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "held user", messageID: "msg_hu", origin: "user" });
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "held bg", messageID: "msg_hb" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "held user", messageID: "msg_hu", origin: "user" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "held bg", messageID: "msg_hb" });
   const journal = JSON.parse(w.disk.json).held.ses_p;
   assert.equal(journal.find((x) => x.id === "msg_hu").args.origin, "user", "persisted with the held prompt");
   assert.equal("origin" in journal.find((x) => x.id === "msg_hb").args, false, "a caller that sets none stays unset");
@@ -279,8 +280,8 @@ test("held while fenced → released IN ORDER to the PREDECESSOR on rollback; th
   w.failures.create.push({ status: 400 });
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "second", messageID: "msg_h2" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_h1" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "second", messageID: "msg_h2" });
   p.release();
   const out = await start;
   await settle();
@@ -299,9 +300,9 @@ test("during commit and release, a new admission to the successor joins the END 
   const start = p.engine.start(r.id, START_SEND);
   await p.reached; // send accepted, commit begun, window not yet restamped
   // A client that already learned the successor id (e.g. after a refetch) sends to it directly:
-  const early = await p.engine.admitPrompt({ sessionId: p.engine.get(r.id).successorId, text: "early", messageID: "msg_early" });
+  const early = await inJournal(p.engine).admitPrompt({ sessionId: p.engine.get(r.id).successorId, text: "early", messageID: "msg_early" });
   assert.equal(early.held, true);
-  const first = await p.engine.admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_first" });
+  const first = await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "first", messageID: "msg_first" });
   assert.equal(first.held, true);
   p.release();
   const out = await start;
@@ -334,8 +335,8 @@ test("a held message the successor definitively refuses at release is reported, 
   const p = pausedAt(w, "create");
   const start = p.engine.start(r.id, START_SEND);
   await p.reached;
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "bad", messageID: "msg_bad" });
-  await p.engine.admitPrompt({ sessionId: "ses_p", text: "good", messageID: "msg_good" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "bad", messageID: "msg_bad" });
+  await inJournal(p.engine).admitPrompt({ sessionId: "ses_p", text: "good", messageID: "msg_good" });
   w.failures.send.push(null, { status: 400 }); // call 1 = the handoff send (ok), call 2 = the held "bad" message
   p.release();
   const out = await start;
@@ -393,7 +394,7 @@ test("a slash command is refused (never held) while a handoff owns the session, 
 
 // ---- §5.4 armed preamble ------------------------------------------------------------------
 
-test("armed: the first admission claims the preamble exactly once; later concurrent admissions are held behind it and sent plain; mention offsets shift", async () => {
+test("armed: the first admission claims the preamble exactly once; later concurrent admissions wait for it and sent plain; mention offsets shift", async () => {
   const w = standardWorld();
   const r = await readyRecord(w);
   const out = await w.engine.start(r.id, { how: "clear", disposition: "armed", origin: "auto" });
@@ -412,8 +413,8 @@ test("armed: the first admission claims the preamble exactly once; later concurr
   ]);
   await settle();
   assert.equal(a.deliveredTo, succ);
-  assert.equal(b.held, true);
-  assert.equal(c.held, true);
+  assert.equal(b.deliveredTo, succ);
+  assert.equal(c.deliveredTo, succ);
   assert.deepEqual(w.acceptedIds(succ), ["msg_a", "msg_b", "msg_c"], "FIFO");
   const withPreamble = w.accepted(succ).filter((m) => m.text.includes("## Goal"));
   assert.equal(withPreamble.length, 1, "exactly one message carries the preamble");

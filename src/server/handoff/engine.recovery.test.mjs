@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Crash, createWorld, readyRecord, settle, FULL_BODY } from "./testWorld.mjs";
+import { Crash, createWorld, readyRecord, settle, FULL_BODY, inJournal } from "./testWorld.mjs";
 
 /** A world + a first engine that will crash at `w.crashAt`, with an optional held admission injected while fenced. */
 async function boot({ withHeld }) {
@@ -19,7 +19,7 @@ async function boot({ withHeld }) {
         // the first step hook of a replacement is "fence": the window in which admissions are held
         if (withHeld && !injected) {
           injected = true;
-          await e1.admitPrompt({ sessionId: "ses_p", text: "typed during the handoff", messageID: "msg_held" });
+          await inJournal(e1).admitPrompt({ sessionId: "ses_p", text: "typed during the handoff", messageID: "msg_held" });
         }
         if (w.crashAt === n) throw new Crash(n);
       },
@@ -102,12 +102,13 @@ test("a fence that was persisted is in force from the first admission after a re
   w.crashAt = null;
   const e2 = w.build();
   assert.equal(e2.resolveAdmissionTarget("ses_p").fenced, true);
-  const res = await e2.admitPrompt({ sessionId: "ses_p", text: "right after the restart", messageID: "msg_after" });
-  assert.equal(res.held, true, "held, not posted to the predecessor");
+  const res = e2.admitPrompt({ sessionId: "ses_p", text: "right after the restart", messageID: "msg_after" });
+  await settle();
   assert.equal(w.acceptedIds("ses_p").length, 0);
   await e2.recover();
   await settle();
   const succ = e2.get(r.id).successorId;
+  assert.equal((await res).deliveredTo, succ);
   assert.deepEqual(w.acceptedIds(succ), [e2.get(r.id).messageId, "msg_held", "msg_after"], "send first, then held messages in arrival order");
 });
 

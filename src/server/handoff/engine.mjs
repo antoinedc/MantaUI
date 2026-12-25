@@ -3114,6 +3114,7 @@ export function createHandoffEngine(deps = {}) {
     _state: state,
     _runtime: { reservations, userRev, ops, releasing, stepCtx, waiters },
     _drainHeld: drainHeld,
+    _admitToJournal: admit, // what the background-result relay does while a switch is under way
     _persist: persist,
   };
 
