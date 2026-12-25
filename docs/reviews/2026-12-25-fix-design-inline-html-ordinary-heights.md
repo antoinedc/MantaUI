@@ -50,7 +50,31 @@ Start from current main. Read this note and `evidence/item-241/prototype.diff.tx
 **Size:** small to medium, one PR. **On return:** send the branch to @tech-lead for owner review.
 
 ## Measured
-RESULTS
+Card height in px at load, then after each step. Electron 31.7.7, frame in its own process, 93 pages; Chrome agrees on the pages run there.
+
+| Page | main | Sketch |
+|---|---|---|
+| **#241** (`item`), six clicks | 198, 550, 598, 646, 694, 742, 790 | 198, 550, 198, 550, 198, 550, 198 |
+| Same, animated panel | 198, 596, 692 ... 1076 | 198, 550, 198 ... |
+| `typing`, a click then four keys | 198, 198, 246, 294, 342, 390 | 198 throughout |
+| `clockBelow` | 474, 1230, 3770, 6818, 7358, 8114 | 258, 258, 658, 658, 258, 258 |
+| `belowAnim` | 198, 2343 ... 7460 | 198, 598, 198 ... |
+| `min-height:95vh`, 40 px padding | 223, 582, 633, 682, 728 | 223, 582, 223, 582, 223 |
+| `yRemount`, scrolled away and back three times | 198, 246, 294, 342 | 198 throughout |
+| `xDetails` / `xDetailsText`, closed | 130 / 270 | 112 / 72 |
+| `xAccGrid`, collapsed panel | 137 | 118 |
+| `yInnerText`, 120 px scrolling log | 1214 | 136 |
+| `yLog300`, 300 px scrolling log | 1214 | 336 |
+| `height:100vh` app shells with long text | 1258 / 1198 | same |
+| `yShellCalc` | 1258 | **150, scrolls inside** |
+| Plain accordions | 118, 518, 118 | same |
+| `race`, `crace`, `irace`, `busy`, 40 loads | 315-316 once open | same |
+| `b_uSib` and `b_vhCss`: panels sized in `vh` (#258's pages) | 216-437 of 468 | 216-452 of 468: no better, no clear loss |
+
+- **#258's worry:** ordinary panels opened fully in all 40 loads. Panels sized in `vh` can still be cut short, as on main; the lead dropped those as contrived. One such page read 437 on main and 363 with the sketch at its second opening. Main itself ranges from 339 to 437, so this is one sample, not a proven loss.
+- **Full view:** a tall hero still fills it at 500, 720 and 640 px.
+- **Time per measurement, 12,000 elements, one closed `details`:** 9 ms on main, 48 ms with the sketch (Chrome).
+- `(cut N)` in the Electron output also counts content hidden on purpose.
 
 ## Known limits
 - `height:100vh` plus padding, and `html,body{height:100%}` chains, still gain 48 px per change, as today. The chat fold (300 px) bounds what is seen.
@@ -62,3 +86,8 @@ RESULTS
 - Safari, Firefox and the iPhone app. The iPhone uses the same script, so commit 1 reaches it; commit 2 does not.
 - How many real snippets have these shapes: no stored widgets on this machine.
 - The app side of commit 2: only simulated in the test host.
+
+## Running the pages
+Copy the evidence files without `.txt` into one folder with the `framedHtml.mjs` under test, `pinScript.mjs` and `pageEndScript.mjs`; create `/tmp/opencode/t241`.
+- Chrome: `[OOP=1] CHROME=<binary> node run-chrome.mjs ./framedHtml.mjs '<page regex>'`
+- Electron: `MOD=framedHtml.mjs ONLY='<page regex>' xvfb-run -a electron --no-sandbox run-electron.cjs`. One virtual screen per run: overlapping windows stop receiving clicks.
