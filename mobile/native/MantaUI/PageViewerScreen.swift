@@ -28,7 +28,7 @@ extension PageAPI {
 enum PagePresenter {
     /// True when `url` is a box page: it is the app's to open, never Safari's.
     static func open(url: URL) -> Bool {
-        guard let id = PageAddress.id(of: url) else { return false }
+        guard let id = PageAddress.id(of: url, server: KeychainCredentialStore.shared.serverURL) else { return false }
         _ = open(.link(pageID: id))
         return true
     }
@@ -209,6 +209,30 @@ struct PageViewerScreen: View {
     }
 }
 
+// MARK: - Offline
+
+/// The page's network boundary. The CSP and the navigation gate don't cover
+/// `<link rel=preconnect>` or DNS prefetch; WebKit does ask content rules about
+/// both, as about every load.
+@MainActor
+enum PageOffline {
+    static let rules = """
+    [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+     {"trigger":{"url-filter":"^manta-page:"},"action":{"type":"ignore-previous-rules"}},
+     {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+     {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}},
+     {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}}]
+    """
+
+    static func compile(_ done: @escaping @MainActor @Sendable (WKContentRuleList?) -> Void) {
+        guard let store = WKContentRuleListStore.default() else { return done(nil) }
+        store.compileContentRuleList(forIdentifier: "manta-page-offline", encodedContentRuleList: rules) { list, error in
+            if let error { NSLog("[page] content rules: %@", String(describing: error)) }
+            done(list)
+        }
+    }
+}
+
 // MARK: - The web view
 
 struct PageWebView: UIViewRepresentable {
@@ -233,7 +257,7 @@ struct PageWebView: UIViewRepresentable {
     }, true);
     """
 
-    /// The one way out the page's CSP does not cover.
+    /// WebRTC sends packets that neither the CSP nor content rules are asked about.
     static let noPeerConnections = """
     ["RTCPeerConnection", "webkitRTCPeerConnection"].forEach(function (name) {
       try { Object.defineProperty(window, name, { value: undefined, configurable: false }); } catch (x) {}
@@ -263,7 +287,14 @@ struct PageWebView: UIViewRepresentable {
         webView.uiDelegate = coordinator
         // A long press must not load a link on its own.
         webView.allowsLinkPreview = false
-        if let url = PageWebRoute.wrapperURL(id: coordinator.document.id) {
+        // Nothing is loaded until the web view is offline; if it can't be, nothing is.
+        PageOffline.compile { [weak webView] rules in
+            guard let webView else { return }
+            guard let rules, let url = PageWebRoute.wrapperURL(id: coordinator.document.id) else {
+                coordinator.onStopped()
+                return
+            }
+            content.add(rules)
             webView.load(URLRequest(url: url))
         }
         return webView
@@ -280,7 +311,7 @@ struct PageWebView: UIViewRepresentable {
 final class PageWebCoordinator: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     let document: PageDocument
     private let onLink: @MainActor (URL) -> Void
-    private let onStopped: @MainActor () -> Void
+    let onStopped: @MainActor () -> Void
 
     init(document: PageDocument, onLink: @escaping @MainActor (URL) -> Void, onStopped: @escaping @MainActor () -> Void) {
         self.document = document
@@ -332,7 +363,9 @@ final class PageWebCoordinator: NSObject, WKURLSchemeHandler, WKNavigationDelega
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard !message.frameInfo.isMainFrame, let url = PageTapLink.url(fromMessage: message.body) else { return }
+        guard !message.frameInfo.isMainFrame,
+              let url = PageTapLink.url(fromMessage: message.body, server: KeychainCredentialStore.shared.serverURL)
+        else { return }
         onLink(url)
     }
 

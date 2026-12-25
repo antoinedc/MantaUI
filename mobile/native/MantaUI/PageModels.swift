@@ -14,23 +14,39 @@ import Combine
 enum PageAddress {
     static let prefix = "/artifact-pages/"
 
-    /// The page id of `http(s)://any-host/artifact-pages/<id>` or of the app's own
-    /// `manta://page/<id>`; nil for anything else.
-    static func id(of url: URL) -> String? {
-        let path = url.path
-        let candidate: Substring
+    /// The page id of a LINK: a relative page path, one on the paired server's own
+    /// origin, or the app's own `manta://page/<id>`. A same-shaped address on any
+    /// other host is somebody else's link and stays one.
+    static func id(of url: URL, server: URL?) -> String? {
         switch url.scheme?.lowercased() {
-        case "http", "https":
-            guard path.hasPrefix(prefix) else { return nil }
-            candidate = path.dropFirst(prefix.count)
         case "manta":
-            guard url.host == "page" else { return nil }
-            candidate = path.dropFirst()
+            return url.host == "page" ? hexID(url.path.dropFirst()) : nil
+        case nil:
+            return url.host == nil ? serverPageID(path: url.path) : nil
+        case "http", "https":
+            guard let server, origin(url) == origin(server) else { return nil }
+            return serverPageID(path: url.path)
         default:
             return nil
         }
+    }
+
+    /// The page id of an address the box itself gave as its own (`artifacts:get`),
+    /// which may carry its published host rather than the paired one.
+    static func serverPageID(path: String) -> String? {
+        guard path.hasPrefix(prefix) else { return nil }
+        return hexID(path.dropFirst(prefix.count))
+    }
+
+    private static func hexID(_ candidate: Substring) -> String? {
         let hex = "0123456789abcdef"
         return candidate.count == 64 && candidate.allSatisfy { hex.contains($0) } ? String(candidate) : nil
+    }
+
+    private static func origin(_ url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://\(url.host?.lowercased() ?? ""):\(port)"
     }
 
     static func url(server: URL, id: String) -> URL? {
@@ -46,32 +62,45 @@ enum PageAddress {
 /// system and not to SwiftUI: a box page link would go to Safari, which the box
 /// refuses. So such a link is re-addressed to the app's own scheme.
 enum PageMarkdown {
+    /// A link's destination, bare or `<…>`, with or without a title after it.
     private static let destination = try! NSRegularExpression(
-        pattern: #"\]\(<?https?://[^\s<>()]*?/artifact-pages/([0-9a-f]{64})/?>?\)"#)
-    private static let autolink = try! NSRegularExpression(
-        pattern: #"<(https?://[^<>\s]*?/artifact-pages/([0-9a-f]{64})/?)>"#)
+        pattern: #"(?<=\]\()(<[^<>]*>|[^\s()<>]+)(?=(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\))"#)
+    private static let autolink = try! NSRegularExpression(pattern: #"(?<!\]\()<(https?://[^<>\s]*)>"#)
 
-    /// One line of prose (never a line of fenced code).
-    static func rewrite(_ line: String) -> String {
+    /// One line of prose (never a line of fenced code). `server` is the paired one.
+    static func rewrite(_ line: String, server: URL?) -> String {
         guard line.contains(PageAddress.prefix) else { return line }
-        var out = replace(destination, in: line, with: "](manta://page/$1)")
-        out = replace(autolink, in: out, with: "[$1](manta://page/$2)")
-        return out
+        let out = replace(destination, in: line, server: server) { _, id in "manta://page/\(id)" }
+        return replace(autolink, in: out, server: server) { url, id in "[\(url)](manta://page/\(id))" }
     }
 
-    private static func replace(_ pattern: NSRegularExpression, in text: String, with template: String) -> String {
-        pattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    /// Each match whose address (group 1) is a page link, as `replacement` writes it.
+    private static func replace(_ pattern: NSRegularExpression, in text: String, server: URL?,
+                                with replacement: (_ address: String, _ id: String) -> String) -> String {
+        var out = text
+        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let whole = Range(match.range, in: out), let group = Range(match.range(at: 1), in: out) else { continue }
+            let address = String(out[group])
+            let bare = address.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+            guard let url = URL(string: bare.replacingOccurrences(of: "&amp;", with: "&")),
+                  let id = PageAddress.id(of: url, server: server) else { continue }
+            out.replaceSubrange(whole, with: replacement(address, id))
+        }
+        return out
     }
 }
 
-/// A link the person tapped inside a page: another box page, or an https address
-/// for Safari. Anything else is nothing.
+/// A link the person tapped inside a page: an https address for Safari, or a page
+/// of the paired server. Never the app's own scheme: a page can't route the app.
 enum PageTapLink {
-    static func url(fromMessage body: Any) -> URL? {
+    static func url(fromMessage body: Any, server: URL?) -> URL? {
         guard let body = body as? [String: Any], let raw = body["open"] as? String,
-              raw.count <= 2048, let url = URL(string: raw) else { return nil }
-        if PageAddress.id(of: url) != nil { return url }
-        return url.scheme?.lowercased() == "https" && url.host?.isEmpty == false ? url : nil
+              raw.count <= 2048, let url = URL(string: raw), url.host?.isEmpty == false else { return nil }
+        switch url.scheme?.lowercased() {
+        case "https": return url
+        case "http": return PageAddress.id(of: url, server: server) != nil ? url : nil
+        default: return nil
+        }
     }
 }
 
@@ -270,7 +299,8 @@ final class PageViewerModel {
                 state = .expired
                 return nil
             }
-            guard let address = got.content.page?.url.flatMap(URL.init(string:)), let found = PageAddress.id(of: address) else {
+            guard let address = got.content.page?.url.flatMap(URL.init(string:)),
+                  let found = PageAddress.serverPageID(path: address.path) else {
                 state = .failed(PageWords.cannotShow)
                 return nil
             }

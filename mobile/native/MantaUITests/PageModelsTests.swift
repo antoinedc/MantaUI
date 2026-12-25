@@ -44,35 +44,72 @@ private actor PageBox {
 final class PageModelsTests: XCTestCase {
     private func url(_ s: String) -> URL { URL(string: s)! }
 
-    func testOnlyABoxPageAddressNamesAPage() {
-        XCTAssertEqual(PageAddress.id(of: url("https://box.example/artifact-pages/\(pageID)")), pageID)
-        XCTAssertEqual(PageAddress.id(of: url("http://10.0.0.2:8787/artifact-pages/\(pageID)/")), pageID)
-        XCTAssertEqual(PageAddress.id(of: url("manta://page/\(pageID)")), pageID)
-        XCTAssertNil(PageAddress.id(of: url("https://box.example/pages/\(pageID)")))
-        XCTAssertNil(PageAddress.id(of: url("https://box.example/artifact-pages/short")))
-        XCTAssertNil(PageAddress.id(of: url("https://box.example/artifact-pages/\(pageID)/more")))
-        XCTAssertNil(PageAddress.id(of: url("manta://pair?code=1")))
+    private var paired: URL { url("https://box.example") }
+
+    func testALinkIsAPageOnlyWhenItIsRelativeOrOnThePairedOrigin() {
+        func id(_ s: String) -> String? { PageAddress.id(of: url(s), server: paired) }
+        XCTAssertEqual(id("https://box.example/artifact-pages/\(pageID)"), pageID)
+        XCTAssertEqual(id("https://BOX.example:443/artifact-pages/\(pageID)/"), pageID)
+        XCTAssertEqual(id("/artifact-pages/\(pageID)"), pageID)
+        XCTAssertEqual(id("manta://page/\(pageID)"), pageID)
+        for other in [
+            "https://evil.example/artifact-pages/\(pageID)", "https://box.example:8443/artifact-pages/\(pageID)",
+            "http://box.example/artifact-pages/\(pageID)", "https://box.example.evil.example/artifact-pages/\(pageID)",
+            "https://box.example@evil.example/artifact-pages/\(pageID)", "//evil.example/artifact-pages/\(pageID)",
+            "https://box.example/pages/\(pageID)", "https://box.example/x/artifact-pages/\(pageID)",
+            "https://box.example/artifact-pages/short", "https://box.example/artifact-pages/\(pageID)/more",
+            "https://box.example/go?to=/artifact-pages/\(pageID)", "manta://pair?code=1",
+        ] {
+            XCTAssertNil(id(other), other)
+        }
+        XCTAssertNil(PageAddress.id(of: url("https://box.example/artifact-pages/\(pageID)"), server: nil))
         XCTAssertEqual(PageAddress.url(server: url("https://paired.example:8443"), id: pageID)?.absoluteString,
                        "https://paired.example:8443/artifact-pages/\(pageID)")
     }
 
     func testAPageLinkInChatMarkdownIsReaddressedToTheApp() {
+        func md(_ s: String) -> String { TranscriptMarkdownLinks.autolinked(s, server: paired) }
         let address = "https://box.example/artifact-pages/\(pageID)"
-        XCTAssertEqual(TranscriptMarkdownLinks.autolinked("See [the mockup](\(address))."),
-                       "See [the mockup](manta://page/\(pageID)).")
-        XCTAssertEqual(TranscriptMarkdownLinks.autolinked("See \(address)"), "See [\(address)](manta://page/\(pageID))")
-        let code = "```\n[x](\(address))\n```"
-        XCTAssertEqual(TranscriptMarkdownLinks.autolinked(code), code)
-        XCTAssertEqual(PageMarkdown.rewrite("[x](https://example.com/a)"), "[x](https://example.com/a)")
+        let app = "manta://page/\(pageID)"
+        XCTAssertEqual(md("See [the mockup](\(address))."), "See [the mockup](\(app)).")
+        XCTAssertEqual(md("[m](\(address) \"Version 3\")"), "[m](\(app) \"Version 3\")")
+        XCTAssertEqual(md("[m](<\(address)> 'Version 3')"), "[m](\(app) 'Version 3')")
+        XCTAssertEqual(md("[m](/artifact-pages/\(pageID))"), "[m](\(app))")
+        XCTAssertEqual(md("[m](/artifact-pages/\(pageID) \"T\")"), "[m](\(app) \"T\")")
+        XCTAssertEqual(md("See \(address)"), "See [\(address)](\(app))")
     }
 
-    func testAPageMayOnlyAskForHttpsOrAnotherBoxPage() {
-        XCTAssertEqual(PageTapLink.url(fromMessage: ["open": "https://example.com/a"]), url("https://example.com/a"))
-        XCTAssertNotNil(PageTapLink.url(fromMessage: ["open": "http://box.example/artifact-pages/\(pageID)"]))
-        for bad in ["http://example.com", "javascript:alert(1)", "file:///etc/passwd", "manta://pair?code=1", "tel:123", "data:text/html,x"] {
-            XCTAssertNil(PageTapLink.url(fromMessage: ["open": bad]), bad)
+    func testOtherPeoplesLinksStayAsWritten() {
+        func md(_ s: String) -> String { TranscriptMarkdownLinks.autolinked(s, server: paired) }
+        for line in [
+            "[m](https://evil.example/artifact-pages/\(pageID))",
+            "[m](https://box.example:8443/artifact-pages/\(pageID) \"T\")",
+            "[m](https://box.example/x/artifact-pages/\(pageID))",
+            "[m](https://example.com/go?to=https://box.example/artifact-pages/\(pageID))",
+            "```\n[x](https://box.example/artifact-pages/\(pageID))\n```",
+        ] {
+            XCTAssertEqual(md(line), line)
         }
-        XCTAssertNil(PageTapLink.url(fromMessage: "https://example.com"))
+        let foreign = "https://evil.example/artifact-pages/\(pageID)"
+        XCTAssertEqual(md(foreign), "<\(foreign)>")
+        let query = "https://example.com/?to=https://box.example/artifact-pages/\(pageID)"
+        XCTAssertEqual(md(query), "<\(query)>")
+    }
+
+    func testAPageMayOnlyAskForHttpsOrAPageOfThePairedServer() {
+        func tap(_ s: String, server: String = "https://box.example") -> URL? {
+            PageTapLink.url(fromMessage: ["open": s], server: url(server))
+        }
+        XCTAssertEqual(tap("https://example.com/a"), url("https://example.com/a"))
+        XCTAssertNotNil(tap("http://10.0.0.2:8787/artifact-pages/\(pageID)", server: "http://10.0.0.2:8787"))
+        for bad in [
+            "http://example.com", "http://evil.example/artifact-pages/\(pageID)", "javascript:alert(1)",
+            "file:///etc/passwd", "manta://page/\(pageID)", "manta://pair?code=1", "MANTA://page/\(pageID)",
+            "manta-page://\(pageID)/", "tel:123", "data:text/html,x", "/artifact-pages/\(pageID)",
+        ] {
+            XCTAssertNil(tap(bad), bad)
+        }
+        XCTAssertNil(PageTapLink.url(fromMessage: "https://example.com", server: nil))
     }
 
     func testTheViewerStaysOnItsOwnTwoDocuments() {
