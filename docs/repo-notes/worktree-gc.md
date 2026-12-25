@@ -27,3 +27,12 @@ Read this on demand: `src/server/snapshotGc.mjs`, OpenCode's `<data>/snapshot/<p
 - **Removal:** rename to `<hash>.manta-removing`, then delete; a leftover of an interrupted one goes on the next run. The snapshot folder's own symlink is followed, none below it.
 - **Schedule:** 5 minutes after boot, then hourly; 10 min per run, no count limit; one `[snapshot-gc]` line (removed, freed, kept by reason). Undo copies turned off: only old ones are found.
 - **Checks:** `src/server/snapshotGc.test.mjs`; on the real pinned OpenCode, `node scripts/opencode-v2/snapshot-gc.e2e.mjs`.
+
+# task scratch
+
+Read this on demand: `taskScratchDir` / `removeTaskScratch` / `removeKeepingWork` (`src/server/scratchRetention.mjs`), `taskScratchFor` (`docs/opencode-plugins-v2/manta/lib/shellEnv.ts`), brief B3 of the no-trash design.
+
+- **One folder per task:** `<os temp>/opencode/task-<8 hex of the worktree path>`, so every round of a task uses the same one. The plugin's shell hook makes it and sets `TMPDIR` to its `tmp/` for any command whose checkout carries the task's mark (`manta-task`); the job's opening text names it. Machine tasks and tasks without a worktree keep the default.
+- **Removed with the worktree:** at the task's end, by the worktree GC, when the folder was already gone, and on delete (`deps.removeTaskScratch`). A kept worktree keeps it; the hourly scratch sweep (24 h idle) is the backstop.
+- **`tmp/` is throwaway,** git or not: a MantaUI test run alone leaves about 500 dirty or unpushed fixture repositories there. Only a worktree of a repository outside the task's folder is judged.
+- **Git checkouts elsewhere inside are never lost,** in either path: a clean linked worktree goes through `git worktree remove` (never a prune), a clone only when clean, without stash or local-only commits and with no worktree of its own. Anything else, or a git that can't be asked, stays. Bare repositories are not looked for.

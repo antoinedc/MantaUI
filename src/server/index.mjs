@@ -269,7 +269,7 @@ import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING
 import * as appControl from "./appControl.mjs";
 import { createBoxRead } from "./boxRead.mjs";
 import { removeLegacyCtoData, removeLegacyCtoAgents } from "./legacyCleanup.mjs";
-import { createScratchRetention } from "./scratchRetention.mjs";
+import { createScratchRetention, removeTaskScratch } from "./scratchRetention.mjs";
 import { endpointAttempts, setOnProviderAttempt, attemptFromAssistantError } from "./endpointAttempts.mjs";
 import { runEphemeral, createEphemeralReaper, setDefaultResolveReaders, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./backgroundModelRunner.mjs";
 import { searchMessages } from "./messageSearch.mjs";
@@ -1668,6 +1668,8 @@ const delegateEngine = createDelegateEngine({
   gitRun: (args, opts) => gitRun(args, opts),
   // a process still in a task's folder keeps it (the same /proc read the worktree sweep uses)
   heldPaths: scanHeldPaths,
+  // a task's own temp folder goes with its worktree
+  removeTaskScratch,
   // (`opts.signal`: the delegate engine's read limit aborts the request, so a timed-out transcript read does not keep its socket)
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
   // The plain-language title of a new task, written once when it starts (the same one-shot, on the same writer, as auto-rename): the
