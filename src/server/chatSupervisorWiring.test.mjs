@@ -10,6 +10,7 @@ import { createUsageStopEngine } from "./usageStopEnroll.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
 import { adapterForProviderID } from "./usage.mjs";
 import { fakeClock } from "./fixtures/fakeClock.mjs";
+import { createLifecycleAdapter } from "../shared/opencodeV2.mjs";
 
 const LEAD = "ses_lead";
 const MIN = 60_000;
@@ -66,4 +67,80 @@ test("a plan limit whose provider the box never saw a step of has no known reset
   await s.clock.advance(4 * HOUR);
   assert.equal(s.delivered.length, 0, "no mantaConversation in this stack: reported through notify, never a wake");
   assert.match(s.lines[0], /^\[supervise\] escalate session=ses_lead to=notify reason=unrecoverable$/);
+});
+
+// ---- who interrupted a turn (opencode's own `reason` on `session.execution.interrupted`), read through the REAL lifecycle adapter ----
+
+/** A supervisor fed raw V2 events through the adapter index.mjs uses. `boxAborted` is what `oc.boxAbortedAt` answers. */
+function interruptStack({ boxAborted, file } = {}) {
+  const clock = fakeClock();
+  const delivered = [];
+  const lines = [];
+  const data = file ?? { stops: {}, chats: {} };
+  const sup = createChatSupervisor({
+    isSupervised: async () => ({ kind: "project", project: "envie" }),
+    pendingWork: async () => ({ results: ["owner review"] }),
+    deliver: async (a) => void delivered.push(a),
+    boxAbortedAt: () => boxAborted?.(clock),
+    store: { load: () => structuredClone(data), save: async (d) => void Object.assign(data, structuredClone(d)) },
+    now: clock.now,
+    setTimeoutFn: clock.setTimeoutFn,
+    clearTimeoutFn: clock.clearTimeoutFn,
+    log: (l) => lines.push(l),
+    warn: () => {},
+  });
+  const adapter = createLifecycleAdapter();
+  const turn = async (reason) => {
+    for (const raw of [
+      { id: "1", type: "session.execution.started", data: { sessionID: LEAD } },
+      { id: "2", type: "session.execution.interrupted", data: { sessionID: LEAD, reason } },
+    ])
+      for (const evt of adapter.adapt(raw)) sup.observeEvent(evt);
+    await clock.advance(0);
+  };
+  return { sup, clock, delivered, lines, data, turn };
+}
+
+test("an interrupt opencode says was asked for (no Stop through the box: another client, a declined question) is a Stop: recorded, said, never woken", async () => {
+  const s = interruptStack();
+  await s.turn("user");
+  await s.clock.advance(24 * HOUR);
+  assert.equal(s.delivered.length, 0);
+  assert.ok(Number.isFinite(s.data.stops[LEAD]), "the Stop is on record, so a restart does not wake the chat either");
+  assert.deepEqual(s.lines, [`[supervise] stop session=${LEAD} from=opencode`]);
+});
+
+test("control: an interrupt a shutdown caused is still woken", async () => {
+  const s = interruptStack();
+  await s.turn("shutdown");
+  await s.clock.advance(2 * MIN);
+  assert.equal(s.delivered.length, 1);
+  assert.deepEqual(s.data.stops, {});
+});
+
+test("the box's own abort also reads 'user' in opencode: it is not taken for the user's Stop, and the chat is still woken", async () => {
+  const s = interruptStack({ boxAborted: (clock) => clock.now() });
+  await s.turn("user");
+  await s.clock.advance(2 * MIN);
+  assert.equal(s.delivered.length, 1);
+  assert.deepEqual(s.data.stops, {});
+});
+
+test("an old abort by the box does not explain a later interrupt", async () => {
+  let at;
+  const s = interruptStack({ boxAborted: () => at });
+  at = s.clock.now();
+  await s.clock.advance(10 * MIN);
+  await s.turn("user");
+  await s.clock.advance(HOUR);
+  assert.equal(s.delivered.length, 0);
+});
+
+test("the Stop button is logged, and the interrupt that follows it adds no second record", async () => {
+  const s = interruptStack();
+  await s.sup.noteUserStop(LEAD);
+  await s.turn("user");
+  await s.clock.advance(HOUR);
+  assert.equal(s.delivered.length, 0);
+  assert.deepEqual(s.lines, [`[supervise] stop session=${LEAD} from=button`]);
 });

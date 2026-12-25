@@ -65,6 +65,8 @@ test("off does nothing; on, a task is handed over; a dead service is taken back 
   assert.equal(await local.hand(first), true);
   for (let i = 0; i < 200 && !results.length; i++) await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(results, [["j1:1", "done"]]);
+  // a run that is over takes no new limit, and that is said
+  await assert.rejects(local.limits(first, { ceilingMs: 3_600_000 }), /run is over/);
 
   // the service stops working: the next task is not taken and is sent from the server
   broken = true;

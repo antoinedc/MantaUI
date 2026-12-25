@@ -24,6 +24,7 @@
 //       the machine stops and keeps its disk for `forMs`. `expiring()` is called once it will go by itself; `unsure(error)` when
 //       it may start again. Already resting is success.
 //   wake(id, { limitMs, ageMs, tag, login, ready })                limits, then the login, then `ready()`, then the start.
+//   extend(id, { limitMs })                   the running machine may now run `limitMs`, counted from the start of this run.
 //   login(id, login)                          the running machine's login is replaced.
 //   remove(idOrName)                          of a missing one is fine; of one that isn't ours does nothing and is logged.
 //   get(idOrName) → { id, name, state, cpu, memoryGiB, storageGiB } | null        `state` is "running" or "paused".

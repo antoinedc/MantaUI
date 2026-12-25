@@ -47,7 +47,7 @@ async function fixture({ human = true, gate = null, hasItem = null, branchState 
   const delegate = {
     loadRecords: async () => world.records.map((j) => structuredClone(j)),
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
-    continueJob: async (id, i) => (world.continued?.push({ id, ...i }), { ok: true, job: { id: "job_cont", continues: id } }),
+    continueJob: async (id, i) => (world.continued?.push({ id, ...i }), world.continueResult ?? { ok: true, job: { id: "job_cont", continues: id } }),
     startJob: async (i) => (world.started.push(i), world.startResult ?? { ok: true, job: { id: i.premint?.jobId ?? "job_x" } }),
     startJobWithApproval: async (i) => {
       world.started.push(i);
@@ -340,7 +340,7 @@ test("the tracker launch starts the handler under the project's tracker conversa
 const CUT_SPEC = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "t", prompt: "You are handling L1 on #7", ids: PREMINT, resume: "job_cut", trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
 /** The record of a run of the same step that was cut off half way, its session still there. */
 function cutRun(f, patch = {}) {
-  const job = { id: "job_cut", status: "failed", childSessionID: "ses_cut", parentSessionID: "ses_tracker", submittedAt: 1, worktree: "/wt/cut", branch: "agent/dev/cut", baseSha: "a".repeat(40), endHead: "b".repeat(40), autonomyKey: policyKey(f.world.policy), ...patch };
+  const job = { id: "job_cut", status: "failed", agent: "agent-dev", childSessionID: "ses_cut", parentSessionID: "ses_tracker", submittedAt: 1, worktree: "/wt/cut", branch: "agent/dev/cut", baseSha: "a".repeat(40), endHead: "b".repeat(40), autonomyKey: policyKey(f.world.policy), ...patch };
   f.world.records.push(job);
   f.world.sessions.ses_cut = { id: "ses_cut", directory: "/wt/cut" };
   f.world.continued = [];
@@ -378,6 +378,67 @@ test("a launch that follows a cut-off run and was already made is not made twice
   f.world.records.push({ id: PREMINT.jobId, status: "running" });
   assert.equal((await f.host.launch(CUT_SPEC)).code, "ALREADY_STARTED");
   assert.equal(f.world.continued.length + f.world.started.length, 0);
+}));
+
+const ROUND_SPEC = { ...CUT_SPEC, round: 2, resume: "job_cut", earlier: { jobId: "job_cut", commitSha: "b".repeat(40) } };
+
+test("a fix round goes on in the finished task of the earlier round: same session and branch", () => run(async (f) => {
+  cutRun(f, { status: "done" });
+  const out = await f.host.launch(ROUND_SPEC);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.equal(f.world.started.length, 0, "no second branch");
+  const [c] = f.world.continued;
+  assert.equal(c.id, "job_cut");
+  assert.match(c.prompt, /You are handling L1 on #7/);
+  assert.match(c.prompt, /new round/);
+  assert.doesNotMatch(c.prompt, /cut off/);
+}));
+
+test("a fix round goes on in the newest run of that task, when it was continued after it ended", () => run(async (f) => {
+  cutRun(f, { status: "done", supersededBy: "job_answered" });
+  f.world.records.push({ ...f.world.records.at(-1), id: "job_answered", supersededBy: undefined });
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.continued[0].id, "job_answered");
+}));
+
+test("a fix round whose earlier task can't be continued starts from its commits: the branch while the record is kept, else the recorded commit", () => run(async (f) => {
+  // another agent holds the step now
+  cutRun(f, { status: "done", agent: "agent-scout" });
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.continued.length, 0);
+  assert.equal(f.world.started[0].base, "agent/dev/cut");
+  assert.match(f.world.started[0].prompt, /earlier round/);
+  // the record was dropped with age
+  f.world.records.length = 0;
+  assert.equal((await f.host.launch({ ...ROUND_SPEC, ids: { ...PREMINT, jobId: "job_55555555-eeee" } })).ok, true);
+  assert.equal(f.world.started[1].base, "b".repeat(40));
+  assert.match(f.world.started[1].prompt, /earlier round/);
+}));
+
+test("a fix round never revives a run the user stopped: a new task starts from the earlier round's commit, not from the stopped branch", () => run(async (f) => {
+  cutRun(f, { status: "done", supersededBy: "job_stopped" });
+  f.world.records.push({ ...f.world.records.at(-1), id: "job_stopped", status: "stopped", supersededBy: undefined, endHead: "c".repeat(40) });
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.continued.length, 0);
+  assert.equal(f.world.started[0].base, "b".repeat(40));
+}));
+
+test("a fix round whose folder can't be made again starts a new task from its branch; any other refusal waits", () => run(async (f) => {
+  cutRun(f, { status: "done" });
+  f.world.continueResult = { ok: false, status: 409, error: "that job's session is busy" };
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, false);
+  assert.equal(f.world.started.length, 0);
+  f.world.continueResult = { ok: false, status: 409, code: "NO_FOLDER", error: "couldn't put that job's worktree back" };
+  assert.equal((await f.host.launch(ROUND_SPEC)).ok, true);
+  assert.equal(f.world.started[0].base, "agent/dev/cut");
+}));
+
+test("two rounds in one session: after the task ended, its tracker_label is the newest round's", () => run(async (f) => {
+  f.world.sessions.ses_latejob = { id: "ses_latejob", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  const round = (id, n) => ({ id, childSessionID: "ses_latejob", status: "done", agent: "agent-dev", rootJobId: "job_r1", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: n, dispatchId: `dsp_${n}`, project: RONDA } });
+  f.world.records.push(round("job_r1", 1), round("job_r2", 2));
+  const { caller } = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "x" }, { agent: "agent-dev" }));
+  assert.deepEqual([caller.round, caller.jobId], [2, "job_r2"]);
 }));
 
 test("a launch the user declined says so; a launch that names an existing task keeps its code; a handler that isn't an agent is refused", () => run(async (f) => {
@@ -1446,6 +1507,10 @@ test("AC-B4: a tracker launch runs on the model the agent is pinned to and no ot
   assert.equal(await f.host.modelOf("dev"), "openai/gpt-6.2-sol");
   await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
   assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
+  // a launch that goes on in an earlier task runs on the pin too, not on the model that task last ran on
+  cutRun(f, { status: "done" });
+  await f.host.launch({ ...ROUND_SPEC, ids: { ...PREMINT, jobId: "job_third" } });
+  assert.equal(f.world.continued[0].model, "openai/gpt-6.2-sol");
 }));
 
 test("mergeReach: the chat's kind and folder; a subagent reaches its chat; a specialist's chat is none; an unreadable session throws", () => run(async (f) => {
@@ -1515,3 +1580,48 @@ test("a routine's job says it is one, so what it files is not taken for work on 
   assert.equal((await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }))).caller.routineId, undefined);
 }));
 
+
+// #662: a task started from Manta's own chat is recorded under Box (that chat's folder), though it works in a project's worktree
+async function boxTask(f, patch = {}) {
+  const boxDir = join(f.base, "home");
+  f.world.dirSlug.set(boxDir, "box");
+  f.world.projects.set("box", { slug: "box", canonicalId: "box", displayName: "Box", paths: [] });
+  f.world.sessions.ses_boxjob = { id: "ses_boxjob", parentID: "ses_boxlead", directory: boxDir };
+  f.world.records.push({ id: "job_box", childSessionID: "ses_boxjob", status: "running", agent: "agent-dev", rootJobId: "job_box", parentDirectory: boxDir, projectKey: "box", ...patch });
+}
+/** The project a filing from `ses_boxjob` is bound to, after the session ran these tools. */
+async function filedAfter(f, tools) {
+  const body = call(f, "file", "ses_boxjob", { title: "t", why: "w" });
+  f.world.messages.ses_boxjob.unshift({ info: { id: `msg_work${seq}`, role: "assistant" }, parts: tools.map(([tool, input]) => ({ type: "tool", tool, state: { status: "completed", input } })) });
+  const out = await f.host.caller("file", body);
+  assert.equal(out.refused, undefined, out.refused);
+  return out.caller.project;
+}
+
+test("a task recorded under Box files into the project its own worktree belongs to", () => run(async (f) => {
+  await boxTask(f, { worktree: f.folders[RONDA] });
+  assert.equal(await filedAfter(f, []), RONDA);
+}));
+
+test("a task with no worktree of its own files into the project it worked in: the folder its commands ran in or the files it changed", async () => {
+  for (const tool of [["shell", (dir) => ({ command: "npm test", workdir: dir })], ["shell", (dir) => ({ command: `cd ${dir} && git status` })], ["shell", (dir) => ({ command: `git -C "${dir}" log` })], ["edit", (dir) => ({ path: `${dir}/a.ts` })], ["read", (dir) => ({ path: `${dir}/a.ts` })]]) {
+    await run(async (f) => {
+      await boxTask(f);
+      assert.equal(await filedAfter(f, [[tool[0], tool[1](f.folders[RONDA])]]), RONDA, JSON.stringify(tool[1]("<dir>")));
+    });
+  }
+});
+
+test("what a task worked in decides over what it only read; two projects worked in, or none, leave it under Box for the tracker to ask", () => run(async (f) => {
+  await boxTask(f);
+  const other = join(f.base, "projects", "atlas");
+  await mkdir(other, { recursive: true });
+  const ATLAS = "atlas-0123456789";
+  f.world.dirSlug.set(other, ATLAS);
+  f.world.projects.set(ATLAS, { slug: ATLAS, canonicalId: "github.com/acme/atlas", displayName: "Atlas", paths: [other] });
+  assert.equal(await filedAfter(f, []), "box");
+  f.world.messages.ses_boxjob = [];
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["read", { path: `${other}/README.md` }]]), RONDA);
+  f.world.messages.ses_boxjob = [];
+  assert.equal(await filedAfter(f, [["shell", { command: "ls", workdir: f.folders[RONDA] }], ["write", { path: `${other}/a.md` }]]), "box");
+}));

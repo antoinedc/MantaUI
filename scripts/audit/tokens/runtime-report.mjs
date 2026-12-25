@@ -5,12 +5,12 @@
 // losses break (system boundary or whole prefix), job-start reuse, OpenAI uncached input per model, job results and
 // tool outputs with their carry cost (written once, then read by every later request until a compaction), and the cache losses
 // counted per FIRST DIFFERING SECTION of the request (7., from the plugin's fingerprint log, default ~/.manta/request-fingerprints.jsonl),
-// and what the 1-hour cache after a background session's first pause did (8., same log; sessions are told apart by the scan, so scan the same days).
+// and what the 1-hour cache after a background session's first pause did (8., same log; sessions are told apart by their metadata in the scan, so scan the same days).
 // Prices: Anthropic list prices per MTok [input, cache read, 5-minute write, output], checked 2026-12-10 against the
 // store's own per-request cost (least squares, exact). A 1-hour write is 2x input (1.6x the 5-minute write).
 import { readFileSync } from "node:fs";
 import { renderShellCapArms, splitByShellCapArm } from "./shellCapArms.mjs";
-import { renderPauseCacheReport, summarizePauseCache } from "./pauseCacheReport.mjs";
+import { backgroundOf, renderPauseCacheReport, summarizePauseCache } from "./pauseCacheReport.mjs";
 import { attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
 
 const d = JSON.parse(readFileSync(process.argv[2] || "scan.json", "utf8"));
@@ -168,5 +168,5 @@ for (const line of renderShellCapArms(splitByShellCapArm({ reqs: anth, tools: d.
   const lines = loadFingerprints(paths);
   console.log("\n8. Background work: pause rewrites, weighted cache cost and sessions switched to the 1-hour cache (fingerprint log)");
   if (lines.length === 0) console.log(`   no fingerprint log found at ${paths.join(" or ")}`);
-  else for (const l of renderPauseCacheReport(summarizePauseCache(lines, { isBackground: (sid) => !["chat", "unknown"].includes(kindOf(sid)) }))) console.log(l);
+  else for (const l of renderPauseCacheReport(summarizePauseCache(lines, { isBackground: (sid) => backgroundOf(d.sess[sid], meta(sid)) }))) console.log(l);
 }

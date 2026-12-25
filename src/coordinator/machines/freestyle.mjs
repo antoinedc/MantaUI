@@ -150,6 +150,8 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       await client.startVm(id);
       await client.exec(id, "systemctl start manta-worker");
     },
+    // counted from the start of this run, and honoured on a running machine
+    extend: async (id, { limitMs }) => void (await client.updateVm(id, { maxRunSeconds: limitMs / 1000 })),
     login: (id, login) => rotate(client, id, login, hosts),
     async remove(ref) {
       const vm = await client.getVm(ref);

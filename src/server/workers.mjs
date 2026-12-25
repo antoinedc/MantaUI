@@ -331,6 +331,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       return claim(await jobs.nextRound(job, options));
     },
     stop: async (job) => need().stop(job),
+    limits: async (job, limits) => need().limits(job, limits),
     pause: async (job) => need().pause(job),
     async remove(job) {
       need();

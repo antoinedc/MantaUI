@@ -22,7 +22,7 @@ const CLEAN = Object.freeze({ commits: 0, delivered: true, uncommitted: { count:
 /** How long an abandoned run on a kept machine has to end before the machine is paused under it. */
 const STOP_WAIT_MS = 15_000;
 
-/** A task's usual time limit and margin: what the next machine is counted for in `capacity`. */
+/** A task's usual time limit and margin: how long the next machine is counted for in `capacity`. */
 const NEXT_RUN_SECONDS = 4 * 3600 + 900;
 
 const jobOf = (key) => key.slice(0, key.lastIndexOf(":"));
@@ -207,6 +207,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
         return out;
       }),
     remove,
+    /** The run's machine may run as long as the task now may. No machine running for it: its next start has the new limit. */
+    limits: (key, { ceilingMs }) => inTurn(jobOf(key), () => whenFree(() => base.machines.extend(key, ceilingMs))),
     /** Waits for what is being done with the job's machine; several in a row are applied in the order they came. */
     login: (next) => inTurn(jobOf(next.key), () => whenFree(() => base.login(next))),
 
@@ -218,14 +220,18 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     abandoned: isAbandoned,
     engine: sessions.engine,
 
-    /** `spentUsd` counts as `assertAffordable` will, with one more of the cheapest machine: else launches it refuses are prepared again and again. */
-    async capacity() {
+    /**
+     * `spentUsd` counts as `assertAffordable` will, with one more machine of the project's size (no project, or none of its own yet: the
+     * cheapest one): else launches it refuses are prepared again and again.
+     */
+    async capacity(projectId) {
       await account.settle();
       const blocked = account.blocked();
       const { data, openRuns } = state();
       const [cheapest] = Object.values(data.snapshots).flatMap((s) => s.current ?? []).sort((a, b) => hourlyUsd(a) - hourlyUsd(b));
-      const { cpu, memoryGiB, storageGiB } = cheapest ?? {};
-      const next = cheapest ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
+      const size = data.snapshots[projectId]?.current ?? cheapest;
+      const { cpu, memoryGiB, storageGiB } = size ?? {};
+      const next = size ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
       return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked } : {}) };
     },
 

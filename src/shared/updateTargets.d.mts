@@ -62,7 +62,7 @@ export interface UpdateBanner {
  */
 export function describeUpdateBanner(
   targets: UpdateTarget[],
-  opts: { mandatory: boolean; failure: string | null },
+  opts: { mandatory: boolean; failure: string | null; failureSource?: "box" | "desktop" },
 ): UpdateBanner | null;
 
 export interface UpdateAllPlan {

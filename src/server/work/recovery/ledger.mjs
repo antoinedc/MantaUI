@@ -27,6 +27,7 @@ export const SQL = Object.freeze({
   active: `SELECT * FROM recovery WHERE ${ACTIVE}`,
   activeOfItem: "SELECT * FROM recovery WHERE item_id=? AND state<>'settled'",
   activeOfRoot: "SELECT * FROM recovery WHERE root_job_id=? AND item_id IS NULL AND state<>'settled'",
+  activeOfRun: `SELECT * FROM recovery WHERE ${ACTIVE} AND run_id=?`,
   recorded: "SELECT 1 AS x FROM recovery WHERE latest_job_id=?",
   restarts: `SELECT subject FROM recovery WHERE ${ACTIVE} AND cause='restart' AND project_slug=?`,
   insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet)
@@ -149,6 +150,13 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
   }
 
   return {
+    /** Is the routine run `runId` still being recovered? */
+    holdsRun: (runId) => !!get(SQL.activeOfRun, runId),
+    /** The routine run `runId` filed its report after all. */
+    closeRun(runId) {
+      tx(() => settle(get(SQL.activeOfRun, runId), "fixed"));
+    },
+
     /** A task ended, however it ended: records a failure, settles the row of work that succeeded or moved on. */
     async jobEnded(job) {
       await consider(job.id, await loadJobs());
