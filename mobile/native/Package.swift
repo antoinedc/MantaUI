@@ -108,6 +108,8 @@ let package = Package(
                 "WebhookModels.swift",
                 "WidgetModels.swift",
                 "HomeWords.swift",
+                "HomeAnswers.swift",
+                "NeedsCards.swift",
                 "WorkModels.swift",
                 "WorkWords.swift",
             ],
@@ -170,6 +172,7 @@ let package = Package(
                 "WaveformTests.swift",
                 "WebhookTests.swift",
                 "WorkWordsTests.swift",
+                "NeedsCardsTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
