@@ -183,3 +183,56 @@ test("a dirty worktree of a repository outside the folder stays, even under tmp/
   await w.remove();
   assert.equal(existsSync(join(w.dir, "tmp", "wt", "new.txt")), true);
 });
+
+for (const [name, makeInner] of [
+  ["a clone with a local-only commit", (w, at) => {
+    git(w.base, "clone", "-q", w.remote, at);
+    git(at, "commit", "-q", "--allow-empty", "-m", "mine");
+  }],
+  ["a dirty linked worktree", async (w, at) => {
+    git(w.repo, "worktree", "add", "-q", "-b", "inner", at);
+    await writeFile(join(at, "new.txt"), "x");
+  }],
+]) {
+  test(`a clean linked worktree stays when its ignored folder holds ${name}`, async (t) => {
+    const w = await world(t);
+    await writeFile(join(w.repo, ".gitignore"), "ignored/\n");
+    git(w.repo, "add", ".");
+    git(w.repo, "commit", "-q", "-m", "ignore");
+    const outer = join(w.dir, "outer");
+    git(w.repo, "worktree", "add", "-q", "-b", "outer", outer);
+    const inner = join(outer, "ignored", "inner");
+    await mkdir(join(outer, "ignored"));
+    await makeInner(w, inner);
+    await w.remove();
+    assert.equal(existsSync(join(inner, "a.txt")), true);
+    assert.equal(existsSync(join(outer, "a.txt")), true);
+    assert.ok(w.lines.some((l) => l.includes(inner)), "the kept checkout is named");
+  });
+}
+
+test("a dirty worktree under tmp/ of a clone put beside tmp/ stays", async (t) => {
+  const w = await world(t);
+  await mkdir(join(w.dir, "tmp"));
+  const mine = w.clone("mine");
+  git(mine, "worktree", "add", "-q", "-b", "work", join(w.dir, "tmp", "wt"));
+  await writeFile(join(w.dir, "tmp", "wt", "new.txt"), "x");
+  await w.remove();
+  assert.equal(existsSync(join(w.dir, "tmp", "wt", "new.txt")), true);
+});
+
+test("the hourly sweep treats tmp/ as throwaway only in a task's folder", async (t) => {
+  const w = await world(t);
+  const fixture = async (entry) => {
+    const at = join(w.root, entry, "tmp", "fixture");
+    await mkdir(at, { recursive: true });
+    git(at, "init", "-q");
+    await writeFile(join(at, "new.txt"), "x");
+    return at;
+  };
+  const inTask = await fixture("task-0badcafe");
+  const elsewhere = await fixture("my-work");
+  await createScratchRetention({ root: w.root, now: () => Date.now() + 25 * 3_600_000, busyDirs: async () => [], log: w.log }).sweep();
+  assert.equal(existsSync(inTask), false);
+  assert.equal(existsSync(join(elsewhere, "new.txt")), true);
+});

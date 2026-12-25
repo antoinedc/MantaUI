@@ -11,7 +11,8 @@
 //
 // A git checkout inside an entry never takes unsaved work with it (`removeKeepingWork`): a clean linked worktree goes through
 // `git worktree remove` (never a prune of the whole repository), a clone only when it is clean, has no stash and every commit is on a
-// remote. Otherwise that checkout stays and the rest of the entry goes. A git that can't be asked keeps it.
+// remote. Otherwise that checkout stays and the rest of the entry goes. A linked worktree holding a checkout that stays, stays too. A git
+// that can't be asked keeps it.
 //
 // A background task has its own folder here (`taskScratchDir`), named after its worktree: the manta plugin points the task's commands'
 // TMPDIR at its `tmp/` (docs/opencode-plugins-v2/manta/lib/shellEnv.ts computes the same name) and `removeTaskScratch` removes it with the
@@ -101,13 +102,13 @@ async function findCheckouts(path, fs, out = []) {
 
 /**
  * Is the checkout at `dir` one a tool or test made in a task's temp folder (`throwaway`, its TMPDIR)? Those go with it: a test run leaves
- * hundreds of repositories that are dirty or unpushed by design. A worktree of a repository outside the task's folder `path` is not one.
+ * hundreds of repositories that are dirty or unpushed by design. A worktree of a repository outside `throwaway` is not one.
  */
-async function isThrowaway(dir, kind, path, throwaway, fs) {
+async function isThrowaway(dir, kind, throwaway, fs) {
   if (!throwaway || !(dir === throwaway || dir.startsWith(throwaway + sep))) return false;
   if (kind !== "worktree") return true;
   const gitDir = resolve(dir, /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(join(dir, ".git"), "utf8"))[1]);
-  if (gitDir.startsWith(path + sep)) return true;
+  if (gitDir.startsWith(throwaway + sep)) return true;
   try {
     await fs.lstat(gitDir);
     return false;
@@ -169,21 +170,31 @@ export async function removeKeepingWork(path, { throwaway = null, fs = realFs, g
   const kinds = new Map();
   for (const dir of found) {
     const kind = await checkoutKind(dir, fs);
-    if (kind && !(await isThrowaway(dir, kind, path, throwaway, fs))) kinds.set(dir, kind);
+    if (kind && !(await isThrowaway(dir, kind, throwaway, fs))) kinds.set(dir, kind);
   }
   const kept = [];
   // linked worktrees first (a clone that has one is judged without it), then clones, deepest first
   const ordered = [...kinds.keys()]
     .sort((a, b) => Number(kinds.get(b) === "worktree") - Number(kinds.get(a) === "worktree") || b.length - a.length);
-  for (const dir of ordered) {
+  const judged = new Set();
+  const judge = async (dir) => {
+    if (judged.has(dir)) return;
+    judged.add(dir);
+    const worktree = kinds.get(dir) === "worktree";
+    // removing a worktree takes everything in it (ignored folders too): judge what it holds first, and keep it if any of that stays
+    if (worktree) {
+      for (const inner of ordered) if (inner.startsWith(dir + sep)) await judge(inner);
+      if (kept.some((k) => k.startsWith(dir + sep))) return kept.push(dir);
+    }
     try {
-      const gone = kinds.get(dir) === "worktree" ? await removeLinkedWorktree(dir, git) : await cloneIsDisposable(dir, git);
+      const gone = worktree ? await removeLinkedWorktree(dir, git) : await cloneIsDisposable(dir, git);
       if (!gone) kept.push(dir);
     } catch (e) {
       log.warn?.(`[scratch] couldn't ask git about ${dir}; keeping it:`, e?.message ?? e);
       kept.push(dir);
     }
-  }
+  };
+  for (const dir of ordered) await judge(dir);
   if (!kept.length) {
     await fs.rm(path, { recursive: true, force: true });
     return kept;
