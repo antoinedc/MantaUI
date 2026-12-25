@@ -1,8 +1,6 @@
 // boxReadAnswer.mjs — the pure half of boxReadContext.mjs: the response envelope, the one response-size budget, and the answer of a read
 // around a message. Apart so the db worker can build that answer (dbTasks `messagesAround`): it imports nothing that reads a database.
 
-import { splitAttachedFiles } from "../shared/attachedFiles.mjs";
-
 export const CONTEXT_LIMITS = Object.freeze({
   searchHitsDefault: 20,
   searchHitsMax: 50,
