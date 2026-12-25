@@ -103,8 +103,8 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       store.tx(() => store.putRun({ key, run, params: {}, convId: null, workerId: null, startedAt: null, withdrawn: true }));
       return { withdrawn: true };
     }
-    // asked again (the server was cut off before it wrote the answer down): the same answer
-    if (!["queued", "waking", "offered"].includes(row.run.status)) return { withdrawn: Boolean(row.withdrawn) };
+    // asked again (the server was cut off before it wrote the answer down): the same answer. A run that was given up is no worker's
+    if (!["queued", "waking", "offered"].includes(row.run.status)) return { withdrawn: Boolean(row.withdrawn || row.abandoned) };
     store.tx(() => store.putRun({ ...row, withdrawn: true }));
     coreOf().command(key, "stop");
     return { withdrawn: true };

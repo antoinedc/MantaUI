@@ -87,6 +87,14 @@ const mintMessageId = () => `msg_${randomUUID().replaceAll("-", "")}`;
 const mintQuestionId = () => `sq_${randomBytes(8).toString("hex")}`;
 const errorText = (e) => String(e?.message ?? e);
 
+/** Why a question takes no answer any more, or null. (A withdrawn card says why here, yet `answer` still takes one for it.) */
+function closedReason(q) {
+  if (q.state === "dismissed") return "That question was dismissed.";
+  if (q.state === "settled") return SETTLED_ALREADY(q.settled?.why);
+  if (q.state === "failed" || q.state === "lapsed") return q.error ?? "That question can't be answered any more.";
+  return null;
+}
+
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
 const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, actKind, actOption, fromTask, restoredAt, item, notices, ...q }) => structuredClone(q);
@@ -1059,10 +1067,9 @@ export function createTaskQuestions({
         const q = list.find((x) => x.id === id);
         if (!q) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         if (q.state === "answered") return { write: false, result: { unchanged: wire(q) } };
-        if (q.state === "dismissed") return { write: false, result: { refusal: "That question was dismissed.", q: wire(q) } };
-        if (q.state === "settled") return { write: false, result: { refusal: SETTLED_ALREADY(q.settled?.why), q: wire(q) } };
         // (a card an agent took down can still be answered from a screen that shows it: the user's answer outranks the withdrawal)
-        if (q.state === "failed" || (q.state === "lapsed" && !q.withdrawn)) return { write: false, result: { refusal: q.error ?? "That question can't be answered any more.", q: wire(q) } };
+        const closed = q.state === "lapsed" && q.withdrawn ? null : closedReason(q);
+        if (closed !== null) return { write: false, result: { refusal: closed, q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
         if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
@@ -1278,6 +1285,15 @@ export function createTaskQuestions({
     const open = await listOpen({ strict: true });
     const asked = await liveEnds(open.map((q) => q.sessionID));
     return open.filter((q) => q.parentSessionID === sessionID || (asked.get(q.sessionID) ?? q.sessionID) === sessionID).sort((a, b) => a.askedAt - b.askedAt);
+  }
+
+  /**
+   * What became of one question, in any state (`agents:question-get`): `closed` says why it takes no answer any more. Read strictly and writes
+   * nothing: a store that can't be read throws, so it never looks like "no such question".
+   */
+  async function read(id) {
+    const q = await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) }));
+    return q ? { question: wire(q), closed: closedReason(q) } : { question: null, closed: null };
   }
 
   /** The forms of stored questions whose placeholder reply is still owed: they are still pending in opencode, and already listed as stored questions (Needs you shows each once). */
@@ -1597,6 +1613,7 @@ export function createTaskQuestions({
     onBoxAnswer: (kind, handle) => boxHandlers.set(kind, handle),
     pendingReplyFormIds,
     get,
+    read,
     hasForm,
     answer,
     idle,
