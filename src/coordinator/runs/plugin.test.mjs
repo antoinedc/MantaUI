@@ -551,3 +551,21 @@ test("a given-up worker's machine is not woken again: the next round gets a new 
   assert.equal((await box.submit("j1", 2)).fresh, true);
   assert.ok(box.vms().some((v) => v.id !== vm.id && v.state === "running"));
 });
+
+test("a failed wake whose delete fails too: giving the round up doesn't bring the machine back, and the next round gets a new one", LONG, async (t) => {
+  const { box } = await submittedBox(t);
+  const [vm] = box.vms();
+  await endRound(box);
+  await until(() => box.vms()[0].state === "paused");
+  box.control({ fail: { startVm: "no start", deleteVm: "no delete" } });
+  await assert.rejects(box.submit("j1", 2));
+  await box.link.abandon("j1:2");
+  await until(() => box.sql("SELECT status FROM run WHERE key = 'j1:2'")[0].status === "terminal");
+  await sleep(500);
+  assert.equal((await box.link.capacity()).machines, 1, "still counted as a machine to delete");
+  box.control({});
+  await box.sweep();
+  assert.equal(box.vms().length, 0);
+  assert.deepEqual(await box.submit("j1", 3), { ok: true, key: "j1:3", fresh: true });
+  assert.notEqual(box.vms()[0].id, vm.id);
+});

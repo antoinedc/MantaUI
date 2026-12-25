@@ -12,6 +12,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | #486 PR 2 "Tasks on one server", round 2 | safety proof differs from actual task; reboot loses in-memory state | changes requested; not signed off | `2026-12-25-owner-review-own-servers-pr2-round2.md`; c078b29823 | lead: boundary fixes and separate restart work; fake-only Ubuntu/Debian evidence outstanding; on return @tech-lead |
 | 2026-12-25 | #486 joins under way, box restart, repair lockout (contract points 6 to 8) | the two sides disagree | brief sent | `2026-12-25-fix-design-own-servers-joins-and-restart.md` | @dev, small PR of its own, before PR 3; then @tech-lead |
 | 2026-12-25 | #486 PR 3 choice, PR 4 screen | new feature | specced | PR 3 after 10 real tasks compared with the box | after PR 2 |
+| 2026-12-25 | A paused task machine missed four wakes in a row | A failed step leaves a dead end | changes requested, round 1 | `2026-12-25-owner-review-machine-wake.md` (design: `2026-12-25-fix-design-machine-wake.md`); read at 234927f2 | @dev: a machine whose delete failed is never paused again; on return @tech-lead |
 
 ## Cause groups
 
