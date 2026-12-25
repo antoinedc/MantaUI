@@ -4650,6 +4650,33 @@ test("recovery on: a held failure sends no notification; its question sends one"
   assert.deepEqual(pushed(w), []);
 });
 
+test("recovery on: a routine already failing at the switch-on notifies at its next run's failure, once, and the question adds none", async (t) => {
+  // signed out, so the question is asked at once; the first pass of the box finds the failure and keeps quiet about it
+  const { sw, w, r, run, engine, ledger } = await recoveredRoutine(t, { usable: 0 });
+  const signedOut = (runId) => w.endJob(runId, { status: "failed", error: "401 token revoked", model: "acme/large", finishedAt: w.t });
+  sw.binder.runEnded({ ...w.jobsDb.get(run.jobId), status: "failed", error: "401 token revoked", model: "acme/large", finishedAt: w.t });
+  await engine.tick();
+  assert.equal(ledger.holdsRun(run.id), true);
+  assert.deepEqual(pushed(w), []);
+
+  w.t = at(9, 0, 10) + 24 * HOUR; // the next scheduled run
+  await w.tickAt(w.t);
+  const next = w.runs(r.id).find((x) => x.id !== run.id);
+  const job = w.jobsDb.get(next.jobId);
+  Object.assign(job, { origin: "delegate", completionOwner: "manta", engine: "v2", projectKey: SLUG, parentDirectory: "/proj", startedAt: w.t, submittedAt: w.t });
+  await sw.bind(job);
+  sw.now = w.t;
+  await signedOut(next.id);
+  assert.equal(ledger.holdsRun(next.id), true);
+  const failed = w.notes.filter((n) => n.title === "Digest · failed");
+  assert.equal(failed.length, 1);
+  await engine.tick();
+  await engine.tick();
+  assert.equal((await engine.waits()).length, 1);
+  await w.engine.notifyGivenUp(next.id);
+  assert.equal(w.notes.length, 1);
+});
+
 test("recovery on: a failure recovery doesn't hold still notifies", async (t) => {
   const { w, timeOut } = await recoveredRoutine(t, { bind: false });
   await timeOut();

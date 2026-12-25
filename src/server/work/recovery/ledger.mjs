@@ -34,6 +34,8 @@ export const SQL = Object.freeze({
   activeOfRoot: "SELECT * FROM recovery WHERE root_job_id=? AND item_id IS NULL AND state<>'settled'",
   activeOfRun: `SELECT * FROM recovery WHERE ${ACTIVE} AND run_id=?`,
   recorded: "SELECT 1 AS x FROM recovery WHERE latest_job_id=?",
+  // did the first run end at or after the second? Of two that ended at once, the one made later counts as after
+  endedNoEarlier: "SELECT 1 AS x FROM item_run a, item_run b WHERE a.job_id=? AND b.job_id=? AND (a.ended_at, a.rowid) >= (b.ended_at, b.rowid)",
   restarts: `SELECT subject FROM recovery WHERE ${ACTIVE} AND cause='restart' AND project_slug=?`,
   insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet)
     VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?)`,
@@ -46,13 +48,14 @@ export const SQL = Object.freeze({
 });
 
 /**
- * Records the failure of the ended task `jobId` now. The box records it from its job-ended hooks; a routine's notification is decided before
- * those have all run, and asks the ledger whether recovery holds the failure.
+ * Records the failure of the ended task `jobId` now, and answers whether recovery will speak about its routine run: held, and not marked
+ * quiet. The box records from its job-ended hooks; a routine's notification is decided before those have all run.
  */
 export const recordRunNow = ({ loadJobs, runBinder, ledger }) => async (jobId) => {
   const job = (await loadJobs()).find((j) => j.id === jobId);
   if (job) runBinder().runEnded(job);
   await ledger.jobEnded({ id: jobId });
+  return ledger.speaksOfRun(job?.routine?.runId);
 };
 
 /**
@@ -168,6 +171,8 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
         if (same) cause.subject = same.subject;
       }
       const row = activeRow(r.item_id, root);
+      // a run that ran beside the recorded one and ended before it was counted or passed over already: taking it up again would never stop
+      if (row && get(SQL.endedNoEarlier, row.latest_job_id, r.job_id)) return;
       const firstFailedAt = row?.first_failed_at ?? r.ended_at;
       const deadline = cause.code === "plan-limit" ? null : firstFailedAt + RECOVERY_WINDOW_MS;
       const key = groupKeyOf(r.project_slug, cause, r.item_id ?? root);
@@ -192,6 +197,8 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
   return {
     /** Is the routine run `runId` still being recovered? */
     holdsRun: (runId) => !!get(SQL.activeOfRun, runId),
+    /** Will recovery's own question tell the person about the run `runId`? A quiet record (a failure from before the switch-on) never notifies. */
+    speaksOfRun: (runId) => get(SQL.activeOfRun, runId)?.quiet === 0,
     /** The routine run `runId` filed its report after all. */
     closeRun(runId) {
       tx(() => settle(get(SQL.activeOfRun, runId), "fixed"));

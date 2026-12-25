@@ -126,6 +126,95 @@ test("out of time: tried after 15, 45 and 120 minutes, then the lead has an hour
   assert.equal(r.row().state, "asking");
 }));
 
+// Two tasks of one item that ran at the same time and both failed (#565): the ledger's one record must take each failure once.
+/**
+ * `job_a` and `job_b` run beside each other, then fail in `ends` order (`[id, minutes after T0]`). `passes`: the box looks between the two ends.
+ * Then five hours of passes, 15 seconds apart, with nobody reacting.
+ */
+async function overlap(r, { ends, passes = true, endReason = null, routine = null }) {
+  const item = r.item();
+  for (const id of ["job_a", "job_b"]) r.run(id, item, { status: "running", at: T0 - HOUR, routine: id === "job_a" ? routine : null });
+  await r.engine.tick(); // the box's first pass: what fails from here on is not adopted quietly
+  for (const [id, min] of ends) {
+    const at = T0 + min * MIN;
+    r.fx.handle.run("UPDATE item_run SET status='failed', ended_at=?, end_reason=? WHERE job_id=?", at, endReason, id);
+    Object.assign(r.jobs.find((j) => j.id === id), { status: "failed", finishedAt: at, endReason });
+    r.at(at);
+    if (passes) { await r.ledger.jobEnded({ id }); await r.pass(); }
+  }
+  return item;
+}
+/** Passes 15 seconds apart until `until`; answers when the first resume happened. */
+async function passUntil(r, from, until) {
+  let resumedAt = null;
+  for (let t = from; t <= until; t += 15_000) {
+    r.at(t);
+    await r.engine.tick();
+    if (resumedAt == null && r.calls("resume").length) resumedAt = t;
+  }
+  return resumedAt;
+}
+const ORDERS = {
+  "the first ends first": [["job_a", 1], ["job_b", 2]],
+  "the second ends first": [["job_b", 1], ["job_a", 2]],
+  "both end at once": [["job_a", 2], ["job_b", 2]],
+};
+// The run made second ending first, with the box looking before the other ends: the lead hears of each failure as it happens (the older
+// run, still going, isn't seen as a try in flight), so two messages and no more.
+const toldTwice = (name, passes) => name === "the second ends first" && passes;
+for (const [name, ends] of Object.entries(ORDERS)) {
+  for (const passes of [true, false]) {
+    const title = `two overlapping failures, ${name}${passes ? "" : ", both before the box looks"}`;
+    const last = T0 + 2 * MIN;
+
+    test(`${title}: one record, two tries, the normal retry time, one question`, () => world({}, async (r) => {
+      await overlap(r, { ends, passes, endReason: "time-limit" });
+      const resumedAt = await passUntil(r, last, last + 5 * HOUR);
+      assert.equal(resumedAt, last + 45 * MIN, "the second try is made 45 minutes after the second failure");
+      assert.equal(r.rows().length, 1);
+      assert.equal(r.row().failures, 2);
+      assert.equal(r.calls("resume").length, 1);
+      assert.equal(r.calls("tellLead").length, 0);
+      assert.equal((await r.engine.waits()).length, 1);
+    }));
+
+    test(`${title}, cause unknown: the lead is told ${toldTwice(name, passes) ? "once per failure" : "once"}, one question`, () => world({}, async (r) => {
+      await overlap(r, { ends, passes });
+      await passUntil(r, last, last + 5 * HOUR);
+      assert.equal(r.rows().length, 1);
+      assert.equal(r.row().failures, 2);
+      assert.equal(r.calls("tellLead").length, toldTwice(name, passes) ? 2 : 1);
+      assert.equal((await r.engine.waits()).length, 1);
+    }));
+  }
+}
+
+test("two failures that ended at once, recorded in reverse: the record stays put", () => world({}, async (r) => {
+  await overlap(r, { ends: [["job_b", 2], ["job_a", 2]], endReason: "time-limit" });
+  await passUntil(r, T0 + 2 * MIN, T0 + 30 * MIN);
+  assert.equal(r.rows().length, 1);
+  assert.equal(r.row().latest_job_id, "job_b");
+  assert.equal(r.row().failures, 1);
+}));
+
+test("a later failure is still taken, also one that ended at the same instant as the recorded one", () => world({}, async (r) => {
+  const item = await overlap(r, { ends: ORDERS["the first ends first"], endReason: "time-limit" });
+  r.run("job_c", item, { at: T0 + 2 * MIN, endReason: "time-limit" });
+  r.fx.handle.run("UPDATE item_run SET created_at=ended_at WHERE job_id='job_c'"); // started and failed in the instant B ended
+  r.jobs.at(-1).createdAt = T0 + 2 * MIN;
+  await r.ledger.jobEnded({ id: "job_c" });
+  await passUntil(r, T0 + 2 * MIN, T0 + 3 * MIN);
+  assert.deepEqual([r.rows().length, r.row().latest_job_id, r.row().failures], [1, "job_c", 3]);
+}));
+
+test("a routine run and an ordinary task of one item that both failed are recovered once", () => world({}, async (r) => {
+  await overlap(r, { ends: ORDERS["the first ends first"], routine: "rt_digest" });
+  await passUntil(r, T0 + 2 * MIN, T0 + 5 * HOUR);
+  assert.deepEqual([r.rows().length, r.row().latest_job_id, r.row().failures], [1, "job_b", 2]);
+  assert.equal(r.calls("tellLead").length, 1);
+  assert.equal((await r.engine.waits()).length, 1);
+}));
+
 test("a run of the work that is live is retrying; its success settles the row", () => world({}, async (r) => {
   const item = r.item();
   r.run("job_1", item, { endReason: "stalled" });

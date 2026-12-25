@@ -1010,7 +1010,7 @@ export function createRoutinesEngine(deps) {
     sentBy = null,
     cutCommands = async () => null,
     recovery = null, // `{ holdsRun(runId), closeRun(runId) }`: the recovery ledger, for a report filed late
-    recordFailure = null, // `(jobId)`: records a run's ended task in that ledger now; given only while failure recovery is on
+    recordFailure = null, // `(jobId)`: records a run's ended task in that ledger now, true when recovery will speak of it; given only while failure recovery is on
     recoveryView = null, // `{ byRoutine(id), byRun(id) }`: failure recovery, when it is on: routine rows and runs carry `recovery`
   } = deps;
 
@@ -2711,16 +2711,16 @@ export function createRoutinesEngine(deps) {
   /**
    * Is this failure recovery's to speak about? Never while it is off. The box's job-ended hooks record a failure only after the run is
    * finished here, so it is recorded first. Anything that can't be read answers no: a false alarm beats silence.
+   * A record that notifies nobody (`quiet`) answers no too.
    */
   async function heldByRecovery(run) {
     if (!recordFailure || !run.jobId || (run.status !== "failed" && run.status !== "timed_out")) return false;
     try {
-      await recordFailure(run.jobId);
+      return await recordFailure(run.jobId);
     } catch (e) {
       log(`[routines] couldn't record the failure of run ${run.id} for recovery: ${e?.message ?? e}`);
       return false;
     }
-    return stillRecovering(run);
   }
 
   /** Recovery let a failed run go without asking about it: its "failed" notification goes out now. */
