@@ -1055,7 +1055,7 @@ export function createTaskQuestions({
    * fails puts the question back to open with the reason; one a restart cut short is settled by the sweep from the session. The same answer pressed
    * again while it is being sent (or after it was sent) is `unchanged`, never an error.
    * @returns {Promise<{ok: true, sending?: true, question: object, done?: Promise<object>} | {ok: false, error: string, question?: object}>}
-   *   `done` (only with `sending`) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
+   *   `done` (with `sending`, and on the same answer pressed again while it is still being sent) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
    */
   async function answer(id, answers, { via, confirmed } = {}) {
     // a spoken answer the person hasn't confirmed may only go where the settings don't ask first (read before the claim, so a refusal writes nothing)
@@ -1072,7 +1072,7 @@ export function createTaskQuestions({
         if (closed !== null) return { write: false, result: { refusal: closed, q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
-        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
+        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
         if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
@@ -1087,7 +1087,10 @@ export function createTaskQuestions({
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
-    if (claim.unchanged) return { ok: true, question: claim.unchanged };
+    if (claim.unchanged) {
+      const done = inflight.get(claim.sendingAs)?.run; // the same answer is still being sent: its outcome is this one's too
+      return { ok: true, question: claim.unchanged, ...(done ? { done } : {}) };
+    }
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
     // the claim is stored: the user hears of it now, the delivery follows the response. (Other windows are told too: the card leaves them while it is sent.)
@@ -1305,6 +1308,12 @@ export function createTaskQuestions({
 
   async function pendingReplyFormIds() {
     return (await readLoose()).filter((q) => q.pendingReply && q.formID).map((q) => q.formID);
+  }
+
+  /** What `listOpen` doesn't carry (legacyQuestions.mjs): which cards the box itself put up, and the forms of the open questions. */
+  async function listFacts({ strict = false } = {}) {
+    const list = strict ? await mutate((l) => ({ write: false, result: [...l] })) : await readLoose();
+    return { boxIds: new Set(list.filter((q) => q.box).map((q) => q.id)), formIds: new Set(list.filter((q) => q.state === "open" && q.formID).map((q) => q.formID)) };
   }
 
   /** Has this form got a stored question (in any state)? One the box already took in, or gave up on, is not captured again by the capture sweep. */
@@ -1612,6 +1621,7 @@ export function createTaskQuestions({
     withdraw,
     onBoxAnswer: (kind, handle) => boxHandlers.set(kind, handle),
     pendingReplyFormIds,
+    listFacts,
     get,
     read,
     hasForm,

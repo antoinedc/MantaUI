@@ -111,6 +111,7 @@ import { createSessionStatus } from "./sessionStatus.mjs";
 import { createViewWindowArmer, createViewWindowCloser } from "./sessionMaterialize.mjs";
 import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs";
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
+import { createLegacyQuestions } from "./legacyQuestions.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerAttentionMessage } from "./accountsCopy.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
@@ -1876,6 +1877,8 @@ const taskQuestions = createTaskQuestions({
   context: { raiseQuestion: (q) => withQuestionContext((c) => c.raiseQuestion(q)), settleQuestion: (q) => withQuestionContext((c) => c.settleQuestion(q)) },
 });
 const settleCapturedRef = { current: null };
+// Released apps only know OpenCode's own question calls: they get the stored cards through those (legacyQuestions.mjs)
+const legacyQuestions = createLegacyQuestions({ questions: taskQuestions, bus });
 delegateEngine.setTaskQuestions(taskQuestions);
 // WS02 (SF-4): the box's reading of background-job records for the chat screen.
 const delegateView = createDelegateView({
@@ -5228,12 +5231,12 @@ const handleRequest = async (req, res) => {
   }
 
   if (req.method === "GET" && path === "/events") {
-    return handleEventsRequest(bus, req, res);
+    return handleEventsRequest(legacyQuestions.busFor(req.headers["user-agent"]), req, res);
   }
   if (req.method === "POST" && path.startsWith("/rpc/")) {
     const channel = decodeURIComponent(path.slice("/rpc/".length));
     if (await requestArtifacts.proxyRpc(req, res, channel, rpcHandlers)) return;
-    return handleRpcRequest(rpcHandlers, channel, req, res);
+    return handleRpcRequest(legacyQuestions.handlersFor(rpcHandlers, channel, req.headers["user-agent"]), channel, req, res);
   }
 
   if (req.method === "GET" && path === "/api/projects") {
@@ -7055,7 +7058,7 @@ const handleUpgrade = (req, socket, head) => {
   if (url.pathname === "/events") {
     // Live event stream over WS (SSE alternative for iOS standalone PWAs,
     // which can't reliably receive EventSource). Same bus + envelope.
-    wss.handleUpgrade(req, socket, head, (ws) => attachEventsWs(bus, ws, { kinds: parseKindsParam(url.searchParams.get("kinds")), inFlightText: (sid) => streamInterp.inFlightText(sid) }));
+    wss.handleUpgrade(req, socket, head, (ws) => attachEventsWs(legacyQuestions.busFor(req.headers["user-agent"]), ws, { kinds: parseKindsParam(url.searchParams.get("kinds")), inFlightText: (sid) => streamInterp.inFlightText(sid) }));
     return;
   }
   if (url.pathname === "/pty") {
