@@ -42,7 +42,8 @@ export function serverAddressOk(address) {
   } catch {
     return false;
   }
-  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") return false;
+  // (it is pasted into a shell command inside single quotes)
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/" || !/^[a-z0-9.:[\]-]+$/i.test(url.host)) return false;
   if (url.protocol === "https:") return true;
   const host = url.hostname;
   const [a, b, ...rest] = host.split(".");
@@ -97,7 +98,7 @@ export function createOwnServers({
   /** → `{ command, expiresAt }`. `address`: where the server reaches this box. */
   async function mintCommand(address) {
     if (!serverAddressOk(address)) throw new Error("a server can reach this box over https, or over plain http only inside a tailnet");
-    const base = address.replace(/\/+$/, "");
+    const base = new URL(address).origin;
     const code = secret();
     const expiresAt = now() + CODE_TTL_MS;
     const d = load();
@@ -160,6 +161,10 @@ export function createOwnServers({
     for (const c of [...commands.values()]) if (c.serverId === server.id) c.cancel();
     of(server.id).wake?.();
     live.delete(server.id);
+    if (!d.servers.length) {
+      packing = null;
+      await rm(cacheDir, { recursive: true, force: true });
+    }
   }
 
   /**
@@ -237,7 +242,10 @@ export function createOwnServers({
     if (!valid()) return expired();
     d.codes = d.codes.filter((c) => c.hash !== codeHash);
     // run again on a server of this box: the same row
-    const known = typeof body.credential === "string" ? d.servers.find((s) => s.credentialHash === hash(body.credential)) : null;
+    // (its earlier credential too: a repair that failed on the server still holds that one)
+    const held = typeof body.credential === "string" && body.credential ? hash(body.credential) : null;
+    const known = held ? d.servers.find((s) => s.credentialHash === held || s.earlierHash === held) : null;
+    if (known) known.earlierHash = held;
     const credential = secret();
     const server = known ?? { id: `srv-${randomBytes(8).toString("hex")}`, addedAt: now() };
     Object.assign(server, { hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
@@ -267,8 +275,8 @@ export function createOwnServers({
     state.heardAt = now();
     if (body.check) return reply(res, 200, { commands: [] }); // a new release proving it can reach the box
     Object.assign(state, { release: body.release, readings: body.readings ?? null });
-    const wanted = await install();
-    if (body.release !== wanted.releaseId) update(server, state, wanted);
+    // (packing and nodejs.org are asked only when this server has to update)
+    if (body.release !== (await release())) update(server, state, await install());
     const running = new Set(Array.isArray(body.running) ? body.running : []);
     const due = () => [...commands.values()].filter((c) => c.serverId === server.id && !running.has(c.id)).map(({ id, argv, stdin }) => ({ id, argv, ...(stdin === undefined ? {} : { stdin }) }));
     if (!due().length) {

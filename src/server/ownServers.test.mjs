@@ -8,7 +8,7 @@ import { createOwnServers, serverAddressOk } from "./ownServers.mjs";
 
 test("a server reaches the box over https, or over http only inside a tailnet", () => {
   for (const ok of ["https://box.example", "http://100.64.0.1:8787", "http://box.tail1.ts.net:8787"]) assert.equal(serverAddressOk(ok), true, ok);
-  for (const bad of ["http://box.example", "http://192.168.1.2", "http://100.128.0.1", "ftp://box", "https://u:p@box", "https://box/x'y"]) assert.equal(serverAddressOk(bad), false, bad);
+  for (const bad of ["http://box.example", "http://192.168.1.2", "http://100.128.0.1", "ftp://box", "https://u:p@box", "https://box/x'y", "https://b'x"]) assert.equal(serverAddressOk(bad), false, bad);
 });
 
 test("join once, take a command, answer it, be removed", async (t) => {
@@ -30,6 +30,13 @@ test("join once, take a command, answer it, be removed", async (t) => {
   assert.equal(status, 200);
   assert.equal(joined.releaseId, "r1");
   assert.equal((await post("join", { code }))[0], 403, "a code works once");
+  // run again on the same server, also after a repair that failed there: still one row
+  for (let i = 0; i < 2; i++) {
+    const again = await post("join", { code: (await box.mintCommand("https://box.example")).command.split("'").at(-2), hostname: "h1", credential: joined.credential });
+    assert.equal(again[1].serverId, joined.serverId);
+    if (i === 1) joined.credential = again[1].credential;
+  }
+  assert.equal(box.list().length, 1);
   for (const secret of [code, joined.credential]) assert.ok(!readFileSync(file, "utf8").includes(secret));
 
   const answer = box.send(joined.serverId, ["readings"]);
