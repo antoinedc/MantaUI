@@ -731,7 +731,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
       if (sessionId && text) {
         // BET-1124: upload staged files into the new project's uploads dir,
         // then pass them to the panel's auto-submit so the first prompt carries
-        // them (media → FileParts; non-media → @<path> appended). A failed
+        // them. A failed
         // upload aborts the whole send — no session left without its files.
         const attachments: Attachment[] = [];
         for (const a of draft.attachments) {

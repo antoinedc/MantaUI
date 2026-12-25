@@ -2195,8 +2195,8 @@ export function ChatPanel({
     syncPlan(plan ?? false);
     setInput(text);
     // (BET-1124) The draft staged files before the session existed — hand them
-    // to the composer so submit()'s normal path uploads path-ref chips into
-    // the text (@<path>) and media chips into FileParts. Already status:"ready"
+    // to the composer so submit()'s normal path sends them as files. Already
+    // status:"ready"
     // with a remotePath, so no per-chip upload spinner/shake here.
     if (attachments?.length) setAttachments(attachments);
     // Clear the one-shot INSIDE the fired timeout, never in the effect body.
