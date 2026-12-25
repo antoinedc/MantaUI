@@ -1,0 +1,62 @@
+const W = "<style>body{margin:8px}.w{height:calc(100vh + 16px);transition:height .15s}button{position:fixed;top:10px;left:10px;width:80px;height:30px;z-index:2}";
+const B = [40, 25];
+const script = (panelCss, on = "p.classList.toggle('o')") => `${W}${panelCss}</style><body><button onclick="${on}">Open</button><div class=w></div><div class=p id=p></div></body>`;
+const css = (panelCss) => `${W}#c{position:fixed;top:10px;left:10px;width:30px;height:30px;margin:0}${panelCss}</style><body><input type=checkbox id=c><div class=w></div><div class=p></div></body>`;
+export const PAGES = {
+  script: { html: script(".p{height:0}.p.o{height:200px}"), steps: [B] },
+  scriptTransition: { html: script(".p{height:0;overflow:hidden;transition:height .3s}.p.o{height:200px}"), steps: [B] },
+  scriptInside: { html: script(".p{display:none;height:200px}.p.o{display:block}"), steps: [B] },
+  scriptOCO: { html: script(".p{height:0;overflow:hidden;transition:height .3s}.p.o{height:200px}"), steps: [B, B, B] },
+  scriptBodyClass: { html: script(".p{height:0}body.o .p{height:200px}", "document.body.classList.toggle('o')"), steps: [B] },
+  scriptSibling: { html: script(".p{height:0}button.o ~ .p{height:200px}", "this.classList.toggle('o')"), steps: [B] },
+  scriptAppend: { html: script(".p{height:200px}", "document.body.appendChild(document.createElement('div')).className='p'"), steps: [B] },
+  vhCss: { html: "<style>body{margin:8px}#c{position:fixed;top:10px;left:10px;width:30px;height:30px;margin:0}.p{max-height:0;overflow:hidden;transition:max-height .3s}#c:checked ~ .p{max-height:80vh}</style><body><input type=checkbox id=c><div style=height:200px></div><div class=p><div style=height:260px></div></div></body>", steps: [[20,20],[20,20],[20,20]], gap: 900 },
+  vhScript: { html: "<style>body{margin:8px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.p{max-height:0;overflow:hidden;transition:max-height .3s}.p.o{max-height:80vh}</style><body><button onclick=\"q.classList.toggle('o')\">Open</button><div style=height:200px></div><div class=p id=q><div style=height:260px></div></div></body>", steps: [B,B,B], gap: 900 },
+  vhSibling: { html: "<style>body{margin:8px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.p{max-height:0;overflow:hidden;transition:max-height .3s}button.o ~ .p{max-height:80vh}</style><body><button onclick=\"this.classList.toggle('o')\">Open</button><div style=height:200px></div><div class=p><div style=height:260px></div></div></body>", steps: [B,B,B], gap: 900 },
+  cssToggle: { html: css(".p{height:0}#c:checked ~ .p{height:200px}"), steps: [[20, 20]] },
+};
+const V=(sel,on,extra="")=>`<style>body{margin:8px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.p{max-height:0;overflow:hidden;transition:max-height .3s}${sel}{max-height:80vh}</style><body><button aria-expanded=false onclick="${on}">Open</button><div style=height:200px></div><div class=p id=q><div style=height:260px></div></div>${extra}</body>`;
+const aria="this.setAttribute('aria-expanded',this.getAttribute('aria-expanded')!=='true')";
+for (const g of [150,250,350,450,600,900]) PAGES["vhAria"+g]={html:V("[aria-expanded=true] ~ .p",aria),steps:[B,B,B,B,B],gap:g};
+// settle after fast toggles
+for (const g of [150,250,350,450]) PAGES["vhAriaSettle"+g]={html:V("[aria-expanded=true] ~ .p",aria),steps:[B,B,B,B,B,"wait"],gap:g};
+// script by timer, no input
+for (const g of [400,600,900]) PAGES["vhTimer"+g]={html:V("button.o ~ .p","",`<script>var n=0,t=setInterval(function(){document.querySelector('button').classList.toggle('o');if(++n==5)clearInterval(t)},${g})</script>`),steps:["wait"],gap:5000};
+// the button does the toggle after a delay (fetch), sibling class
+PAGES.vhLate={html:V("button.o ~ .p","var b=this;setTimeout(function(){b.classList.toggle('o')},150)"),steps:[B,B,B],gap:900};
+// loading: spinner text first (grows the frame), then panel by sibling class
+PAGES.vhLoading={html:V("button.o ~ .p","var b=this;if(b.classList.toggle('l')){s.innerHTML='<p>Loading</p>';setTimeout(function(){s.innerHTML='';b.classList.add('o')},150)}else b.classList.remove('o')","<div id=s></div>"),steps:[B,B,B],gap:1200};
+// loading line before BOTH the opening and the closing; the panel follows by a sibling class (button) or by its own class
+const L=(who)=>`var b=this;s.innerHTML='<p>Loading</p>';setTimeout(function(){s.innerHTML='';${who}.classList.toggle('o')},150)`;
+PAGES.zLoadSibling={html:V("button.o ~ .p",L("b"),"<div id=s></div>"),steps:[B,B,B,B,B],gap:1200};
+PAGES.zLoadOwn={html:V(".p.o",L("q"),"<div id=s></div>"),steps:[B,B,B,B,B],gap:1200};
+PAGES.zLoadBody={html:V("body.o .p",L("document.body"),"<div id=s></div>"),steps:[B,B,B,B,B],gap:1200};
+PAGES.zAria900={html:V("[aria-expanded=true] ~ .p",aria),steps:[B,B,B,B,B],gap:1200};
+PAGES.zAria300={html:V("[aria-expanded=true] ~ .p",aria),steps:[B,B,B,"wait"],gap:300};
+// long settle, to see whether the height recovers by itself; and a real-content size readout via log
+PAGES.yLoadRecover={html:V("button.o ~ .p",L("b"),"<div id=s></div>"),steps:[B,B,B,"wait","wait","key","wait"],gap:1500};
+PAGES.yLoadAria={html:V("[aria-expanded=true] ~ .p","var b=this;s.innerHTML='<p>Loading</p>';setTimeout(function(){s.innerHTML='';b.setAttribute('aria-expanded',b.getAttribute('aria-expanded')!=='true')},150)","<div id=s></div>"),steps:[B,B,B],gap:1500};
+// loading only while opening (the usual shape: closing needs no fetch)
+PAGES.yLoadOpenOnly={html:V("button.o ~ .p","var b=this;if(b.classList.contains('o'))b.classList.remove('o');else{s.innerHTML='<p>Loading</p>';setTimeout(function(){s.innerHTML='';b.classList.add('o')},150)}","<div id=s></div>"),steps:[B,B,B,B,B],gap:1500};
+const W0="<style>body{margin:8px}.w{height:calc(100vh + 16px);transition:height .15s}</style>";
+PAGES.load226={html:W0+"<body><div class=w></div></body>",steps:[]};
+PAGES.load226below={html:W0+"<body><div class=w></div><div style=height:200px></div></body>",steps:[]};
+PAGES.loadAll={html:"<style>body{margin:8px}*{transition:all .3s}.w{min-height:calc(100vh + 16px)}</style><body><div class=w></div><div style=height:200px></div></body>",steps:[]};
+PAGES.loadNoTrans={html:"<style>body{margin:8px}.w{height:calc(100vh + 16px)}</style><body><div class=w></div><div style=height:200px></div></body>",steps:[]};
+PAGES.scriptNoTransW={html:"<style>body{margin:8px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.w{height:calc(100vh + 16px)}.p{height:0;overflow:hidden;transition:height .3s}.p.o{height:200px}</style><body><button onclick=\"p.classList.toggle('o')\">O</button><div class=w></div><div class=p id=p></div></body>",steps:[B,B,B]};
+PAGES.plainPanel={html:"<style>body{margin:8px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.p{height:0;overflow:hidden;transition:height .3s}.p.o{height:400px}</style><body><button onclick=\"p.classList.toggle('o')\">O</button><div style=height:100px></div><div class=p id=p></div></body>",steps:[B,B,B]};
+PAGES.keysW={html:W0+"<style>#i{position:fixed;top:10px;left:10px;width:80px;height:30px}</style><body><input id=i><div class=w></div></body>",steps:[B,"key","key","key"],gap:300};
+const M="<style>body{margin:0}.w{min-height:100vh;padding:24px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.p{height:0;overflow:hidden;transition:height .3s}.p.o{height:400px}";
+PAGES.realMinH={html:M+"</style><body><div class=w><button onclick=\"p.classList.toggle('o')\">O</button><div style=height:100px></div><div class=p id=p></div></div></body>",steps:[B,B,B]};
+PAGES.realMinHAll={html:M+"*{transition:all .3s}</style><body><div class=w><button onclick=\"p.classList.toggle('o')\">O</button><div style=height:100px></div><div class=p id=p></div></div></body>",steps:[B,B,B]};
+PAGES.keyframes={html:"<style>body{margin:8px}@keyframes g{from{height:50px}to{height:500px}}.a{animation:g .6s forwards}</style><body><div class=a></div></body>",steps:[]};
+PAGES.lateScript={html:W0+"<body><div class=w></div><div id=z></div><script>setTimeout(function(){z.style.height='120px'},120)</script></body>",steps:[]};
+PAGES.stagger={html:"<style>body{margin:8px}.s{height:0;transition:height .3s}.s.o{height:150px}</style><body><div class=s></div><div class=s></div><div class=s></div><script>[].forEach.call(document.querySelectorAll('.s'),function(e,i){setTimeout(function(){e.classList.add('o')},50+60*i)})</script></body>",steps:[]};
+for (let k=0;k<30;k++) { PAGES["race"+k]={html:`<style>body{margin:8px}.s{height:0;transition:height .3s}.s.o{height:150px}</style><body><div class=s></div><div class=s></div><script>[].forEach.call(document.querySelectorAll('.s'),function(e,i){setTimeout(function(){e.classList.add('o')},300+${40+k*7}*i)})</script></body>`,steps:[]};
+PAGES["crace"+k]={html:`<style>body{margin:8px}#c{position:fixed;top:10px;left:10px;width:30px;height:30px;margin:0}.s,.t{height:0;transition:height .3s}.s.o{height:150px}#c:checked ~ .t{height:150px}</style><body><input type=checkbox id=c><div class=s></div><div class=t></div><script>c.onclick=function(){}; addEventListener('pointerdown',function(){});setTimeout(function(){document.querySelector('.s').classList.add('o')},300);setTimeout(function(){c.checked=true},${340+k*7})</script></body>`,steps:[]}; }
+for (let k=0;k<36;k++) PAGES["irace"+k]={html:`<style>body{margin:8px}#c{position:fixed;top:10px;left:10px;width:30px;height:30px;margin:0}.s,.t{height:0;transition:height .3s}.s.o{height:150px}#c:checked ~ .t{height:150px}</style><body><input type=checkbox id=c><div class=s></div><div class=t></div><script>setTimeout(function(){document.querySelector('.s').classList.add('o')},${780+k*8})</script></body>`,steps:[[20,20]],gap:1300};
+for (let k=0;k<20;k++) PAGES["busy"+k]={html:PAGES["irace"+k].html.replace('<script>',"<script>c.addEventListener('click',function(){var t=performance.now();while(performance.now()-t<70);});"),steps:[[20,20]],gap:1300};
+PAGES.repeatInstant={html:script(".p{height:0}.p.o{height:200px}"),steps:[B,B,B,B,B,B]};
+PAGES.repeatRealInstant={html:M.replace("transition:height .3s","")+"</style><body><div class=w><button onclick=\"p.classList.toggle('o')\">O</button><div style=height:100px></div><div class=p id=p></div></div></body>",steps:[B,B,B,B,B,B]};
+// a page that finishes its opening on transitionend (the usual "then height:auto / show the rest" pattern), the panel sized in vh so the frame retargets it
+PAGES.endHandler={html:"<style>body{margin:8px}button{position:fixed;top:10px;left:10px;width:80px;height:30px}.p{max-height:0;overflow:hidden;transition:max-height .3s}.p.o{max-height:80vh}</style><body><button onclick=\"q.classList.add('o')\">Open</button><div style=height:200px></div><div class=p id=q><div style=height:260px></div></div><script>q.addEventListener('transitionend',function(){q.style.maxHeight='none';q.insertAdjacentHTML('beforeend','<div style=height:100px></div>')},{once:true})</script></body>",steps:[B]};

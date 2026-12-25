@@ -1,0 +1,122 @@
+--- main.mjs	2026-12-25 13:17:28.833531041 +0000
++++ new2.mjs	2026-12-25 13:36:07.150747058 +0000
+@@ -42,7 +42,7 @@
+ (function () {
+   if (parent === window) return;
+   var d = document.documentElement, last = -1, lastW = -1, meas = -1, measH = -1, dirty = true, waiting = 0;
+-  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, actedAt = 0;
++  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, actedAt = 0, named = /^manta-start:([0-9]+)$/.exec(window.name), start = named ? +named[1] : window.innerHeight, held100 = false, pinned = 0, mo = null;
+   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
+   function content() {
+     var b = document.body;
+@@ -50,14 +50,74 @@
+     var cs = getComputedStyle(b), ds = getComputedStyle(d), le = b.lastElementChild;
+     var r = document.createRange();
+     r.selectNodeContents(b);
+-    var box = r.getBoundingClientRect();
++    var box = r.getBoundingClientRect(), low = box.bottom, hides = [].filter.call(b.querySelectorAll("*"), function (e) {
++      if (e.localName === "details") return !e.open;
++      if (e.scrollHeight <= e.clientHeight) return false;
++      var y = getComputedStyle(e).overflowY;
++      return y !== "visible" && (e.clientHeight === 0 || (/auto|scroll/.test(y) && (fixed(e, "height") || fixed(e, "max-height"))));
++    });
++    if (hides.length) low = lowest(b, hides, r);
+     var ml = le ? px(getComputedStyle(le).marginBottom) : 0;
+     var inner = px(cs.paddingBottom) + px(cs.borderBottomWidth);
+     var below = (inner ? ml + inner + px(cs.marginBottom) : Math.max(ml, px(cs.marginBottom))) + px(ds.marginBottom) + px(ds.paddingBottom) + px(ds.borderBottomWidth);
+     var above = px(ds.marginTop) + px(ds.paddingTop) + px(cs.marginTop) + px(cs.paddingTop) + px(cs.borderTopWidth);
+-    var bottom = box.width > 0 || box.height > 0 ? box.bottom + (window.pageYOffset || 0) : 0;
++    var bottom = box.width > 0 || box.height > 0 ? low + (window.pageYOffset || 0) : 0;
+     return Math.ceil(Math.max(bottom, above) + below);
+   }
++  function fixed(e, p) {
++    var v = e.computedStyleMap ? e.computedStyleMap().get(p) : null;
++    return !!v && v.unit === "px" && Math.abs(v.value - window.innerHeight) >= 1;
++  }
++  function lowest(n, hides, r) {
++    if (hides.indexOf(n) >= 0) return n.getBoundingClientRect().bottom;
++    var m = n === document.body ? -1e9 : n.getBoundingClientRect().bottom, from = null;
++    function flush(to) {
++      if (!from) return;
++      r.setStartBefore(from);
++      r.setEndAfter(to);
++      from = null;
++      var x = r.getBoundingClientRect();
++      if (x.width > 0 || x.height > 0) m = Math.max(m, x.bottom);
++    }
++    for (var c = n.firstChild; c; c = c.nextSibling) {
++      if (hides.some(function (h) { return c.contains(h); })) {
++        flush(c.previousSibling);
++        m = Math.max(m, lowest(c, hides, r));
++      } else from = from || c;
++    }
++    flush(n.lastChild);
++    return m;
++  }
++  function pin(style) {
++    ["min-height", "min-block-size"].forEach(function (p) {
++      var v = style.getPropertyValue(p);
++      if (!/\\dd?s?l?vh/.test(v) || v.indexOf("--manta-vh") >= 0) return;
++      pinned++;
++      style.setProperty(p, v.replace(/(-?[\\d.]+)([dsl]?vh)/g, "calc($1 * var(--manta-vh, 1$2))"), style.getPropertyPriority(p));
++    });
++  }
++  function pinRules(rules) {
++    for (var i = 0; i < rules.length; i++) {
++      if (rules[i].style) pin(rules[i].style);
++      if (rules[i].cssRules) pinRules(rules[i].cssRules);
++    }
++  }
++  function pinAll() {
++    var had = pinned;
++    for (var i = 0; i < document.styleSheets.length; i++) try { pinRules(document.styleSheets[i].cssRules); } catch (x) {}
++    [].forEach.call(document.querySelectorAll('[style*="vh"]'), function (e) { pin(e.style); });
++    if (pinned === had) return;
++    if (!had) {
++      var s = document.createElement("style");
++      s.textContent = "body > * { --manta-vh: " + start / 100 + "px }";
++      document.head.appendChild(s);
++    }
++    if (mo) mo.takeRecords();
++  }
++  function hold() {
++    held100 = true;
++    pinAll();
++  }
+   function send() {
+     waiting = 0;
+     var v = content();
+@@ -89,6 +149,8 @@
+     var only = window.innerWidth === rw && window.innerHeight !== rh;
+     turnAt = only && Date.now() - seenAt > 250 ? Date.now() : 0;
+     if (only) sizedAt = Date.now();
++    if (!start) start = window.innerHeight;
++    else if (only && !held100 && Math.abs(window.innerHeight - last) < 2) hold();
+     rw = window.innerWidth;
+     rh = window.innerHeight;
+     resized();
+@@ -123,6 +185,7 @@
+     return c.el.getAnimations().some(function (a) { return a.pending && a.transitionProperty === c.p; });
+   }
+   function changes(records) {
++    if (held100) pinAll();
+     known = known.filter(function (c) { return !(records.some(function (r) { return r.type === "attributes" && r.target.contains(c.el); }) && starts(c)); });
+     seen();
+     actedAt = Date.now();
+@@ -132,7 +195,7 @@
+     ro.observe(d);
+     if (document.body) ro.observe(document.body);
+   }
+-  if (window.MutationObserver) new MutationObserver(changes).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
++  if (window.MutationObserver) (mo = new MutationObserver(changes)).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
+   window.addEventListener("load", seen);
+   window.addEventListener("resize", frameResized);
+   document.addEventListener("load", seen, true);
+@@ -143,6 +206,7 @@
+   document.addEventListener("transitionend", over, true);
+   document.addEventListener("transitioncancel", ended, true);
+   document.addEventListener("animationend", seen, true);
++  if (named) hold();
+   send();
+ })();
+ `;

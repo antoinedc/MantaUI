@@ -1,0 +1,15 @@
+import {chromium} from "/tmp/opencode/b/node_modules/playwright/index.mjs"; import http from "http";
+const b=await chromium.launch({args:["--no-sandbox"]});
+for (const m of ["main","new","new2"]) { const mod=await import("./"+m+".mjs");
+ const pages={rows:`<!doctype html><body><details><summary>a</summary>b</details>`+"<div class=r><span>a</span><b>b</b></div>".repeat(4000)+"<p id=c></p></body>",
+  hero:`<!doctype html><style>body{margin:0}.w{min-height:100vh;background:red}</style><body><div class=w id=w>x</div></body>`};
+ // time the measurement: count script time in the frame by wrapping requestAnimationFrame
+ const srv=http.createServer((q,s)=>{s.setHeader("content-type","text/html");const k=q.url.slice(1);s.end(pages[k]?(k=="rows"?"":"")+mod.withFrameScripts(pages[k].replace("<body>","<body><script>window.T=[];var R=requestAnimationFrame;window.requestAnimationFrame=function(f){return R(function(){document.body.offsetHeight;var t=performance.now();f();var e=performance.now()-t;if(e>0.2)T.push(e)})}</script>")):`<body style=margin:0><iframe id=f src=/${k.slice(2)} style="width:600px;height:500px;border:0"></iframe>`)}).listen(0);
+ const u="http://127.0.0.1:"+srv.address().port; const p=await b.newPage();
+ await p.goto(u+"/h_rows"); const f=p.frames()[1];
+ const t=await f.evaluate(async()=>{T.length=0;for(let i=0;i<40;i++){c.textContent=i;await new Promise(r=>setTimeout(r,300))}T.sort((a,b)=>a-b);return [T.length,T[T.length>>1],T[T.length-1]]});
+ console.log(m,"4000 rows (12000 elements) n/median/max ms",t.map(x=>+x.toFixed(2)));
+ // the full-page view: a frame that never takes the height it is told, then the window is resized
+ await p.goto(u+"/h_hero"); const g=p.frames()[1]; const o=[];for(const h of [500,720,640]){await p.evaluate(h=>{document.getElementById("f").style.height=h+"px"},h);await p.waitForTimeout(400);o.push(await g.evaluate(()=>w.getBoundingClientRect().height))} console.log(m,"full view hero",o);
+ srv.close();}
+await b.close();process.exit(0)

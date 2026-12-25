@@ -1,0 +1,28 @@
+// Real headless Chrome + the shipped HEIGHT_SCRIPT, followed by a host that resizes the frame the way InlineHtml.tsx does (16 ms, 2 px min step, 12 commits/s then 250 ms gaps).
+import { spawn } from "node:child_process"; import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+const mod = await import(process.argv[2]); const only = process.argv[3];
+const { PAGES } = await import("./pages.mjs");
+const host = `<!doctype html><body style="margin:0"><iframe id=f sandbox="allow-scripts" style="width:600px;height:150px;border:0"></iframe><script>
+var f=document.getElementById('f'),cur=null,pend=null,timer=null,commits=[],log=[];function remount(){var g=f.cloneNode();g.src=f.src;g.name='manta-start:150';f.replaceWith(g);f=g;cur=parseFloat(f.style.height)}
+function apply(){timer=null;var h=pend;pend=null;if(h===null||(cur!==null&&Math.abs(h-cur)<2))return;var t=Date.now();commits=commits.filter(c=>t-c<1000).concat(t);cur=h;f.style.height=h+'px'}
+addEventListener('message',e=>{if(e.data&&e.data.height){log.push(e.data.height);pend=e.data.height;if(timer)return;var t=Date.now(),r=commits.filter(c=>t-c<1000);timer=setTimeout(apply,r.length>=12?Math.max(16,r[r.length-1]+250-t):16)}});
+f.src='/doc'+location.search;</script>`;
+const dir = mkdtempSync("/tmp/opencode/t241/prof-");
+for (const [n, p] of Object.entries(PAGES)) { writeFileSync(`${dir}/${n}.doc.html`, mod.withFrameScripts(p.html)); writeFileSync(`${dir}/${n}.html`, host.replace("'/doc'+location.search", `'${n}.doc.html'`)); }
+const chrome = spawn(process.env.CHROME, ["--headless", "--no-sandbox", "--remote-debugging-pipe", `--user-data-dir=${dir}/profile`, "--window-size=900,900", ...(process.env.OOP ? [] : ["--disable-features=IsolateSandboxedIframes"]), "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let id = 0, buf = "", session; const wait = new Map();
+chrome.stdio[4].on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\0")) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); wait.get(m.id)?.(m.result ?? m.error); } });
+const cdp = (method, params = {}) => new Promise((r) => { wait.set(++id, r); chrome.stdio[3].write(JSON.stringify({ id, method, params, sessionId: session }) + "\0"); });
+const { targetId } = await cdp("Target.createTarget", { url: "about:blank" });
+session = (await cdp("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+const ev = async (e) => (await cdp("Runtime.evaluate", { expression: e, returnByValue: true })).result.value;
+const click = async ([x, y]) => { for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }); };
+for (const [name, p] of Object.entries(PAGES)) {
+  if (only && !new RegExp(only).test(name)) continue;
+  await cdp("Page.navigate", { url: `file://${dir}/${name}.html` }); await sleep(+process.env.S||1500);
+  const out = [await ev("cur")];
+  for (const step of p.steps) { if (step === "remount") await ev("remount()"); else if (step === "wait") await sleep(+process.env.S||1500); else if (step === "key") await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "a", text: "a" }); else await click(step); await sleep(p.gap ?? 1800); out.push(await ev("cur")); }
+  console.log(name.padEnd(28), out.join(" -> "), process.env.LOG ? JSON.stringify(await ev("log")) : "");
+}
+chrome.kill(); await sleep(300); rmSync(dir, { recursive: true, force: true }); process.exit(0);
