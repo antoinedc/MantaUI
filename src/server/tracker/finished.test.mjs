@@ -160,6 +160,23 @@ test("a new run on an item the box closed sets it active again, then it closes o
   assert.equal(w.state(first.id), "done");
 });
 
+test("a landed item a person filed stays open while a new run works on it, then closes", async (t) => {
+  const w = world(t);
+  const mine = await w.file("My own item");
+  w.store.trackerHandle().run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'code-version','{}',?,?)", mine.id, JSON.stringify({ commitSha: sha("a") }), w.now);
+  w.landed.add(sha("a"));
+  await w.pass();
+  assert.equal(w.state(mine.id), "done");
+  const job = w.job();
+  await w.bind(job, { named: { item: `#${mine.number}` } });
+  await w.pass();
+  assert.equal(w.state(mine.id), "active");
+  assert.equal(w.events(mine.id, "shipped").length, 1);
+  w.end(job);
+  await w.pass();
+  assert.equal(w.state(mine.id), "done");
+});
+
 test("a new run on an item a person closed leaves it closed", async (t) => {
   const w = world(t);
   const first = await w.task({ facts: [] });

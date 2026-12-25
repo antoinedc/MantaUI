@@ -66,8 +66,10 @@ import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
+import { COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
+import { keptFilesAccessEdits } from "./keptFilesAccess.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
 import { createCpuProfileRoute } from "./cpuProfileRoute.mjs";
@@ -198,7 +200,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands } from "./delegate.mjs";
+import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -244,7 +246,8 @@ import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, remove
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
 import { createProviderLimits } from "./providerLimits.mjs";
-import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
+import { createForeignResumeWatch, readServeProcess, readServeUptimeMs } from "./foreignResume.mjs";
+import { createKilledCommandNotices, createNoticesStore } from "./killedCommandNotices.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
 import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
@@ -799,6 +802,7 @@ let lastUserPromptAt = 0;
 let noteUserPrompt = null;
 // The chat supervisor (level 1 of the supervision tree, src/server/chatSupervisor.mjs): built further down; every hook below is a no-op until then.
 let chatSupervisor = null;
+let killedCommandNotices = null; // built with the supervisor
 oc.setPromptOrigins({
   record: (a) => {
     try {
@@ -949,7 +953,7 @@ const routinesEngine = createRoutinesEngine({
   mayRepeat: async (a) => ((await mayStartRecovery(a.jobId, "resume")) ? (await repeatGateLater).mayRepeat(a) : "ask"),
   recoveryView,
   sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
-  cutCommands: (job) => readCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
+  cutCommands: (job) => readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
   recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
   oc,
   tmux,
@@ -3598,6 +3602,15 @@ const agentMerger = createAgentMerger({
 });
 taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
 startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
+// Ask and Never hold in chats Manta leads (chatCommandRules.mjs), asked by the plugin before a command runs.
+const chatCommandRules = createChatCommandRules({
+  reach: (sid) => agentsEngine.mergeReach(sid),
+  policy: autonomyPolicy,
+  // the page only: this is asked before every shell command, so no project file is read and no scan starts
+  projectPatterns: async (directory) => buildProjectPatterns(await projectActions.listed({ directory })),
+  timeline: (sid) => oc.listRawTimeline(sid, { maxPages: 5 }),
+  userStarted: createUserStarted({ promptOrigins, correlator: commandCorrelator }),
+});
 // `research_source` / `secret_share` (chatSettings.mjs): a change Manta makes to one research source, or a secret it shares, in a chat it
 // leads; on Ask the card holds the change, and the user's yes makes it.
 const chatSettings = createChatSettings({
@@ -4428,6 +4441,14 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     const slugs = Object.entries(projects).filter(([, p]) => (p.work?.manta ?? []).some((m) => m.count > 0)).map(([slug]) => slug);
     return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
   };
+  const supervisorCandidates = createCandidates({
+    loadJobs: loadSupervisorJobs,
+    listSchedules: () => listJobs(undefined),
+    completionOwnerOf: delegateCompletionOwnerOf,
+    mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
+    mantaItemChats,
+    liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
+  });
   chatSupervisor = createChatSupervisor({
     isSupervised: createIsSupervised({ isSupervised: (sid) => agentsEngine.supervisedChat(sid), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
@@ -4465,17 +4486,34 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
     store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
-    candidates: createCandidates({
-      loadJobs: loadSupervisorJobs,
-      listSchedules: () => listJobs(undefined),
-      completionOwnerOf: delegateCompletionOwnerOf,
-      mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
-      mantaItemChats,
-      liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
-    }),
+    candidates: supervisorCandidates,
     skipTick: backoffWhileOcQueued("chat-supervisor"),
   });
   chatSupervisor.start();
+  // After a restart of OpenCode's process, idle sessions that were waiting on a background command are told it was killed (killedCommandNotices.mjs).
+  killedCommandNotices = createKilledCommandNotices({
+    opencodeProcess: () => readServeProcess({ supervisor: opencodeService.supervisor }),
+    store: createNoticesStore(),
+    // the chats with work in flight, and each project's lead chat: one that only waits on a command has no other work
+    chats: async () => {
+      const slugs = ((await (await openedRegistry())?.list?.()) ?? []).map((p) => p.slug);
+      const led = Object.values(await agentsEngine.ledChatsByProject(slugs)).map((sid) => handoffEngine.resolveAdmissionTarget(sid).target);
+      return [...new Set([...(await supervisorCandidates()), ...led])];
+    },
+    jobs: loadSupervisorJobs,
+    readCut: (sid, ran) => readCutCommands(sid, { listRawTimeline: (s, o) => oc.listRawTimeline(s, o), listInbox: (s, o) => oc.listInbox(s, o), redactText: redactCommandText }, ran),
+    listRunning: () => oc.listActiveSessionIds(),
+    sessionDirectory: async (sid) => {
+      const r = await oc.readSession(sid);
+      if (r.state === "unknown") throw new Error("the session couldn't be read");
+      return r.state === "found" ? (r.session?.directory ?? null) : null;
+    },
+    folderExists: existsSync,
+    chatTurn: (sid, send) => chatSupervisor.tell(sid, send),
+    userStopped: (sid) => chatSupervisor.userStopped(sid),
+    send: (prompt) => handoffEngine.admitPrompt(prompt), // through the handoff admission seam, like every writer
+  });
+  startPoller(() => killedCommandNotices.check(), { intervalMs: 60_000, label: "killed-commands", immediate: false, skip: backoffWhileOcQueued("killed-commands") });
 }
 // A "restart" notice in a session while opencode-serve did not restart: another process took it over. Read by a 30 s sweep of the sessions the
 // serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
@@ -4562,6 +4600,7 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
     pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
+    void killedCommandNotices?.check(); // a reconnect may be a new OpenCode process: what it killed is told (never rejects)
     // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
     handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
@@ -6159,6 +6198,23 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // ---------- Ask and Never in chats (chatCommandRules.mjs) ----------
+  // POST /api/agent/command-check  body {sessionID, tool, command?} → {refuse: string|null}  (the plugin, before shell / serve_page / webhook_create)
+  if (path === COMMAND_CHECK_PATH) {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await commandCheckResponse(await readJsonBody(req), chatCommandRules);
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): asked by the opencode plugin only; it logs the failure.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
   // ---------- Writing files stays in the chat's project (projectLock.mjs) ----------
   // POST /api/agent/write-check  body {sessionID, paths} → {refuse: string|null}       (the plugin, before edit / write / patch)
   const lockCall = matchProjectLockPath(path);
@@ -6999,6 +7055,11 @@ server.listen(PORT, HOST, () => {
   console.log(`manta listening on http://${HOST}:${PORT}`);
   startHangWatchdog(); // from here on only: start-up may run long one-off migrations
   workers.start();
+
+  // Attached files are kept outside every project: a box that asks before reading there allows that one folder.
+  void editOpencodeConfig((cfg) => keptFilesAccessEdits(cfg)).then((r) => {
+    if (!r.ok) console.warn(`[attachments] couldn't allow reading kept files: ${r.error}`);
+  });
 
   // Warm the model ledger's 30-day horizon a few seconds after boot. The load runs in the
   // db worker thread (modelLedger → dbOffload), so it costs the event loop nothing, and the

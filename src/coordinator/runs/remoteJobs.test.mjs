@@ -562,3 +562,13 @@ test("a first round whose uploads all failed: the follow-up still gets its commi
     }
   }
 });
+
+test("a task given attached files stays on the box, whatever the brief's path looks like", async () => {
+  for (const name of ["clip.mp4", "my holiday clip.mp4"]) {
+    const { remote, calls } = setup();
+    const withFiles = { ...job, boxFiles: true, plainBrief: `@dev look @/home/me/.manta-uploads/p/kept/1/${name}` };
+    assert.equal(await remote.room(withFiles), "no", name);
+    assert.deepEqual(await remote.launch(withFiles, opts), { accepted: false, why: "the brief names a file that is only on the box" }, name);
+    assert.equal(calls.some(([n]) => n === "submit"), false, name);
+  }
+});

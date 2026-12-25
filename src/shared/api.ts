@@ -1014,7 +1014,9 @@ export interface Api {
   uploadBuffer(input: {
     projectName: string;
     filename: string;
-    buffer: ArrayBuffer;
+    /** A Blob (a picked File) over 16 MB is sent in pieces without being loaded whole. */
+    buffer: ArrayBuffer | Blob;
+    signal?: AbortSignal;
   }): Promise<string>;
   // Electron 31+ removed File.path; webUtils.getPathForFile is the replacement.
   // Returns "" for files that don't have an OS path (e.g. dragged from a

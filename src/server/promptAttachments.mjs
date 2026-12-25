@@ -63,6 +63,21 @@ async function keep(path, ino) {
   return kept;
 }
 
+/** `text` with each of `files` it names as `@path` pointed at the kept copy: a task is given words only. */
+export async function keepNamedFiles(text, files) {
+  let out = text;
+  // Longest first, so one path that starts another isn't rewritten inside it.
+  for (const path of [...files].sort((a, b) => b.length - a.length)) {
+    const info = await stat(path).catch((e) => {
+      if (e.code !== "ENOENT") throw e;
+      throw Object.assign(new Error("An attached file is no longer on the server. Attach it again."), { rpcStatus: 409 });
+    });
+    const kept = await keep(path, info.ino);
+    out = out.replaceAll(`@${path}`, () => `@${kept}`);
+  }
+  return out;
+}
+
 /**
  * `attachments` split into `inline` (to attach to the message, as before) and `saved` (`{path, mime, bytes}`, to
  * name in the text). A folder or a file that isn't there stays in `inline`: OpenCode answers for those, loudly.

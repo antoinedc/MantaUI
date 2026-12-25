@@ -1003,7 +1003,7 @@ export function createRoutinesEngine(deps) {
       return t;
     },
     // a run cut off by a restart is picked up once (failed-tasks design, brief 4). `mayRepeat`: the gate of work/recovery/repeatGate.mjs;
-    // `sentBy`: what its check found already sent; `cutCommands(job)`: the killed commands (delegate.readCutCommands)
+    // `sentBy`: what its check found already sent; `cutCommands(job)`: the killed commands (delegate.readJobCutCommands)
     mayRepeat = null,
     sentBy = null,
     cutCommands = async () => null,
