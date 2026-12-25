@@ -1,0 +1,124 @@
+## Ubuntu 24.04.5 LTS, kernel 6.1.102, systemd 255 (255.4-1ubuntu8.19), virt kvm, disk /dev/root        63G  8.9G   51G  15% /
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+[{"id":"srv-16325b09c8366c5d","hostname":"freestyle-vm","addedAt":1798180622148,"addId":"3f39676ad40c93bd","contact":"heard","silentSince":null,"heardAt":1798180644069,"release":"r5","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16134574080,"load":1.87,"cores":8,"diskFree":532200
+## Ubuntu 24.04.5 LTS, kernel 6.1.102, systemd 255 (255.4-1ubuntu8.19), virt kvm, 15993 MiB
+  ok  the installer replaces its config in one step, never writes into it
+  ok  before the probe nothing is made
+  ok  the probe: the walls work here, and nothing of it stays
+room: 10 of 10
+a: make 729 ms, start → engine 2010 ms
+  ok  the daemon of a workspace connects to the box on a private address
+## model turn through the login proxy
+turn took 23250 ms
+  ok  every call reached the model service with the real login in place of the placeholder  [5 calls, 4 of the turn]
+  ok  the add-on sent them as Claude Code (beta header and user agent kept by the proxy)  [claude-cli/2.1.293 (external, sdk-cli)]
+  ok  a 529 and a 429 were retried and the turn went on  [529,429,200,200]
+  ok  the answer streams: the first text arrives while the model is still answering  [4030 ms before the end]
+  ok  the job's result reached the box  [{"jobId":"job-1","attempt":1,"epoch":1,"workerId":"w1","outcome":"done","endCode":"completed","endReason":null,"resultText":"first second","git":{"branch":"manta/job-1","baseSha":"05928f708b25ef5480dab8e2a639be64f91e974b","headSha":"05928f708b25ef5480dab8e2a6
+  ok  usage is counted by the engine  [[{"input":111,"output":44,"reasoning":0,"cache":{"read":2200,"write":330}},{"input":111,"output":44,"reasoning":0,"cache":{"read":2200,"write":330}}]]
+  ok  usage reaches the box  [{"v":1,"type":"job.usage","id":"01MANYQ6BPSB9PZH4DXQ11B0KA","body":{"jobId":"job-1","attempt":1,"epoch":1,"usageSeq":1,"model":"anthropic/claude-haiku-4-5","tokens":{"input":111,"output":44,"reasoning":0,"cacheRead":2200,"cacheWrite":330},"usd":0.0009635},"seq":14}]
+  ok  the add-on signed calls to the proxy (its own log)  [[manta-claude-max] signed {"provider":"claude","kind":"title","sessionID":"ses_job10000000000000000000000","via":"live","seatId":null,"tokenSha12":"9ee0e7f6b2b1","model":"claude-haiku-5-5","rewritten":true}]
+  ok  the add-on recognised the proxy's answers (cache usage read from them)  [{"t":1798180656096,"sid":"ses_job10000000000000000000000","prov":"anthropic","model":"claude-haiku-5-5","seat":"live","kind":"title","tools":"-","sys":["2719b7a469","a8382db91f"],"billing":"e2bf4ac63f","msgs":1,"ttl":["1h
+## walls (from the agent's own shell in workspace a, with b running)
+  ok  refused: userHome  [SHUT ]
+  ok  refused: rootHome  [SHUT ]
+  ok  refused: otherFiles  [SHUT ]
+  ok  refused: stateFolder  [SHUT ]
+  ok  refused: otherProcess  [SHUT ]
+  ok  refused: otherSignal  [SHUT ]
+  ok  refused: otherEnviron  [SHUT ]
+  ok  refused: otherEngine  [SHUT ]
+  ok  refused: loginFiles  [SHUT ]
+  ok  refused: loginList  [SHUT ]
+  ok  refused: writeSystem  [SHUT ]
+  ok  refused: writeEtc  [SHUT ]
+  ok  refused: writeOpt  [SHUT ]
+  ok  refused: userTmp  [SHUT ]
+  ok  refused: metadata  [SHUT ]
+  ok  refused: otherPrivate  [SHUT ]
+  ok  refused: hostAddress  [SHUT ]
+  ok  refused: systemdRun  [SHUT ]
+  ok  refused: systemdUser  [SHUT ]
+  ok  refused: cron  [SHUT ]
+  ok  refused: sudo  [SHUT ]
+  ok  refused: srvFiles  [SHUT ]
+  ok  refused: wwwFiles  [SHUT ]
+  ok  refused: mntFiles  [SHUT ]
+  ok  refused: mediaFiles  [SHUT ]
+  ok  refused: backupFiles  [SHUT ]
+  ok  refused: oomScore  [SHUT ]
+  ok  works: whoami  [uid=996(mw-a) gid=990(mw-a) groups=990(mw-a)]
+  ok  works: boxAddress  [401]
+  ok  works: internet  [404]
+  ok  works: ownHome  [/home/manta-worker hog.js hog.pid mine project]
+  ok  works: serversOwnTools  [/usr/bin/git /usr/bin/curl 05928f7 README.md]
+  -- another workspace's daemon on localhost:8801 (needs a token, src/worker): OPEN 401
+  ok  no login in the agent's environment
+## a hungry task next to the user's own service
+  ok  a task's processes are first in line when memory runs out  [800,800,800]
+  ok  a task's processes leave no core dump  [Max core file size        0                    0                    bytes]
+  ok  with every processor wanted by 1 task(s), the user's service keeps at least 70%  [it got 84%, each task 12.6 s]
+  ok  with every processor wanted by 1 task(s), the user's login-session program keeps at least 70%  [it got 83%, each task 13.2 s]
+  ok  with every processor wanted by 4 task(s), the user's service keeps at least 70%  [it got 83%, each task 3.4 s, 3.4 s, 3.3 s, 3.4 s]
+  ok  with every processor wanted by 4 task(s), the user's login-session program keeps at least 70%  [it got 84%, each task 3.4 s, 3.3 s, 3.2 s, 3.4 s]
+  ok  memory runs out: the task is killed, not the user's service, though that holds more  [Out of memory: Killed process 6892 (node-MainThread) total-vm:9057008kB, anon-rss:7047056kB, file-rss:0kB, shmem-rss:0kB, UID:996 pgtables:14456kB oom_score_adj:800; the user's service held 8.5 GB]
+  ok  the workspace's daemon and engine go on after that kill  [daemon 6443 → 6443, engine 6464]
+## the login proxy killed over and over
+  12 kills in 13952 ms
+  ok  killed 12 times in a row, the proxy's port is still held and it answers  [12 kills, another user's listen: EADDRINUSE, answer 404]
+## daemon restart
+  ok  engine kept over `systemctl restart`  [engine 6464 → 6464, daemon 6443 → 8565]
+  ok  after `systemctl restart` the engine writes to /tmp and /var/tmp and finds its files  [0 one
+one
+]
+  ok  after `systemctl restart` the new daemon writes to /tmp and /var/tmp and finds its files  [0 one
+one
+]
+  ok  engine kept over `kill -9`  [engine 6464 → 6464, daemon 8565 → 8619]
+  ok  after `kill -9` the engine writes to /tmp and /var/tmp and finds its files  [0 one
+one
+]
+  ok  after `kill -9` the new daemon writes to /tmp and /var/tmp and finds its files  [0 one
+one
+]
+  ok  /tmp and /var/tmp are one folder of the workspace
+  ok  another workspace does not see it, nor does a user of the server  [cat: /tmp/kept: No such file or directory
+cat: /var/tmp/kept: No such file or directory
+]
+## rest, wake, remove, repeat, cut, expire
+  ok  rest: no process of the workspace is left, its folder stays  [[]]
+  ok  rest: its login is gone from the proxy
+  ok  rest again: fine
+  wake → engine and link 1270 ms
+  ok  wake: running again, and waking twice is fine
+  ok  remove (twice): user, folder, unit, login and record are gone
+  ok  make cut half-way, run again: a whole workspace  [120ms:making→made 250ms:making→made 400ms:making→made 700ms:making→made 1200ms:made→made 2000ms:made→made]
+  ok  expire: a workspace past its limit that never started is deleted
+  ok  expire: a running workspace past its limit is stopped, its files kept
+  ok  the hourly timer is on
+  ok  a server with none of some of those folders: a workspace still starts
+  ok  readings take no lock
+  ok  the lock wait runs out: "the server is busy", status 75  [75 the server is busy with another verb; try again]
+  ok  refused: name  [a workspace name is 1 to 24 of a-z, 0-9 and -, not starting with -]
+  ok  refused: shell  [a workspace name is 1 to 24 of a-z, 0-9 and -, not starting with -]
+  ok  refused: image  [an image name is 1 to 24 of a-z, 0-9 and -]
+  ok  refused: verb  [unknown verb; one of make, start, rest, wake, remove, get, list, room, login, expire, readings, probe, release, uninstall]
+## memory of idle workspaces (engine up, no task running)
+  1 idle: machine's available memory fell 301 MiB | m1: pss 379 MiB, cgroup 413 MiB, 2 processes
+  2 idle: machine's available memory fell 562 MiB | m1: pss 323 MiB, cgroup 360 MiB, 2 processes | m2: pss 326 MiB, cgroup 305 MiB, 2 processes
+  4 idle: machine's available memory fell 1076 MiB | m1: pss 285 MiB, cgroup 350 MiB, 2 processes | m2: pss 295 MiB, cgroup 266 MiB, 2 processes | m3: pss 292 MiB, cgroup 300 MiB, 2 processes | m4: pss 295 MiB, cgroup 289 MiB, 2 processes
+  disk free 53.1 GB; one workspace folder 3.2M
+## full disk
+  ok  the disk is full
+  ok  full disk: rest stops the processes and says it failed  [ENOSPC: no space left on device, write; 0 processes left]
+  ok  full disk: remove removes a workspace all the same  [{"status":0,"ok":true,"name":"f","removed":true}]
+  ok  full disk: a running workspace is removed too  [{"status":0,"ok":true,"name":"g","removed":true}]
+## what was left behind
+  ok  the login is in no journal, log, record, folder or unit  [0]
+  ok  the engine's own log holds no login
+  ok  the user's node, users, /root, /home, /tmp and programs are as before  [{"node":"/opt/fs-node/bin/node\nv26.15.1","users":"9ce1f509188cdccf1b4ae104452127d300f20621575a4cb5905195c945a33c93  -","root":"700 root\n755 root\n1777 root","secret":"MARKER-USER-8897f8b709c354ec0d94a875","usrLocal":"acf
+  ok  no user of ours left but the proxy's
+RESULT main: all passed

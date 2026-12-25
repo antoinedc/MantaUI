@@ -22,6 +22,10 @@ export function needsCountsOf(needs) {
   let total = 0;
   const add = (project) => { total += 1; if (project) byProject[project] = (byProject[project] ?? 0) + 1; };
   for (const d of decisionsOf(needs, () => "")) add(d.project);
+  // one failure question for several projects counts once in the box, and 1 in each of them
+  for (const w of needs?.itemWaits ?? []) {
+    if (w.failure?.projects?.length > 1) for (const p of w.failure.projects) byProject[p] = (byProject[p] ?? 0) + 1;
+  }
   for (const q of needs?.questions ?? []) if (q?.state === "open") add(q.project);
   for (const c of needs?.chatPermissions ?? []) add(c.project); // a chat waiting for a permission waits like a question does
   return { byProject, total };

@@ -15,6 +15,11 @@ const ADOPTED = "recovery_adopted_at";
 
 const ACTIVE = "state IN ('recovering','retrying','asking','acting')"; // a search of `recovery_state`, never a walk of every row
 
+/** A new failure keeps what was found of each run and drops the question's words: they were about the run before. */
+function findingsKept(row) {
+  try { const { runs } = JSON.parse(row.outside_effect); return runs ? JSON.stringify({ runs }) : null; } catch { return null; } // unreadable: that run is read again
+}
+
 export const SQL = Object.freeze({
   run: "SELECT * FROM item_run WHERE job_id=?",
   newestRun: "SELECT * FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -32,11 +37,27 @@ export const SQL = Object.freeze({
   restarts: `SELECT subject FROM recovery WHERE ${ACTIVE} AND cause='restart' AND project_slug=?`,
   insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet)
     VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?)`,
-  update: "UPDATE recovery SET latest_job_id=?, routine_id=?, run_id=?, cause=?, subject=?, group_key=?, deadline_at=? WHERE id=?",
+  // a new failed run of the same work: it recovers again, and whoever claimed the last one no longer holds it
+  update: `UPDATE recovery SET latest_job_id=?, routine_id=?, run_id=?, cause=?, subject=?, group_key=?, deadline_at=?, failures=failures+1,
+    state='recovering', step=NULL, step_at=NULL, claimed_by=NULL, question_id=NULL, outside_effect=? WHERE id=?`,
   settle: "UPDATE recovery SET state='settled', settled_as=? WHERE id=?",
   metaOf: "SELECT value FROM work_meta WHERE key=?",
   setMeta: "INSERT OR REPLACE INTO work_meta(key,value,at) VALUES (?,?,?)",
 });
+
+/**
+ * The stored reset time of the plan limit this failed run hit, or null. A typed `provider.quota` suggests a limit even when the error's words
+ * are generic, and is read on the run's own account, so a success on another account of the provider doesn't hide it.
+ */
+export function planLimitOfEnd(limits, job) {
+  const said = limits.limitOfJob(job);
+  if (said) return said;
+  if (job?.failure?.type !== "provider.quota" || typeof job.model !== "string") return null;
+  const cut = job.model.indexOf("/");
+  if (cut < 1) return null;
+  const limit = limits.limitOf(job.model.slice(0, cut), job.failure.seatId ?? null, job.model.slice(cut + 1));
+  return limit.limited ? limit : null;
+}
 
 /** Failures of one project and cause share a question; a lost sign-in is one for the whole box; a plan limit never asks. */
 function groupKeyOf(project, { code, subject }, work) {
@@ -112,12 +133,21 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
     const newest = r.item_id
       ? get(SQL.newestRun, r.item_id)
       : get(SQL.run, jobs.filter((j) => rootJobOf(j) === root).sort((a, b) => b.createdAt - a.createdAt)[0]?.id ?? jobId);
-    if (newest && newest.job_id !== r.job_id) {
+    // only a run made after this failure ended takes its place: one that ran beside it says nothing about it
+    if (newest && newest.job_id !== r.job_id && (r.status !== "failed" || r.ended_at == null || newest.created_at >= r.ended_at)) {
       r = newest;
       job = jobs.find((j) => j.id === r.job_id) ?? null;
     }
     const why = movedOn(r);
-    if (why) return void tx(() => settle(activeRow(r.item_id, root), why));
+    if (why) {
+      return void tx(() => {
+        const row = activeRow(r.item_id, root);
+        const failedAt = row ? get(SQL.run, row.latest_job_id)?.ended_at : null;
+        // a success or a stop of a run that ran beside the failed one leaves its row
+        if (failedAt != null && r.job_id !== row.latest_job_id && r.created_at < failedAt && (r.status === "done" || r.status === "stopped")) return;
+        settle(row, why);
+      });
+    }
     if (r.status !== "failed" || r.ended_at == null || get(SQL.recorded, r.job_id)) return;
 
     const cause = causeOf(await factsOf(r, job));
@@ -131,7 +161,7 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
       const firstFailedAt = row?.first_failed_at ?? r.ended_at;
       const deadline = cause.code === "plan-limit" ? null : firstFailedAt + RECOVERY_WINDOW_MS;
       const key = groupKeyOf(r.project_slug, cause, r.item_id ?? root);
-      if (row) run(SQL.update, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, deadline, row.id);
+      if (row) run(SQL.update, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, deadline, findingsKept(row), row.id);
       else run(SQL.insert, `rec_${randomUUID()}`, r.project_slug, r.item_id, root, r.job_id, r.routine_id, r.run_id, cause.code, cause.subject, key, firstFailedAt, deadline, quiet ? 1 : 0);
     });
   }

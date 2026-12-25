@@ -23,6 +23,28 @@ async function setup(t, result, deliver = async () => {}) {
   return { sent, ask };
 }
 
+test("with a token, every call needs it, reads and the machine's own answers included", async (t) => {
+  const sent = [];
+  const loopback = createLoopback({
+    token: "tok-1",
+    core: { toolCall: async (call) => (sent.push(call), { status: 200, body: {} }) },
+    ready: Promise.resolve(),
+    ulid: () => "call-1",
+    conversationOf: async () => "conv-1",
+    flush: async () => {},
+    rootConversation: () => "conv-1",
+  });
+  const url = await loopback.listen(0);
+  t.after(() => loopback.close());
+  const status = async (authorization, path = "/api/progress?sessionID=ses-1") =>
+    (await fetch(`${url}${path}`, authorization ? { headers: { authorization } } : {})).status;
+  for (const bad of [undefined, "Bearer tok-2", "Bearer ", "tok-1"]) assert.equal(await status(bad), 401, String(bad));
+  assert.equal(await status(undefined, "/api/agents/tool-set"), 401);
+  assert.equal(sent.length, 0);
+  assert.equal(await status("Bearer tok-1"), 200);
+  assert.equal(sent.length, 1);
+});
+
 test("the Claude add-on's seat questions are answered on the machine: no seat, the login is live", async (t) => {
   const { sent, ask } = await setup(t, () => assert.fail("sent"));
   const none = [200, { seatId: null, live: true }];

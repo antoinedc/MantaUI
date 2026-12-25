@@ -126,6 +126,55 @@ test("an enrolment answer that can't be read is not quoted in the log", async (t
   assert.doesNotMatch(m.logs.join("\n"), /MARKER/);
 });
 
+test("a worker on a server of the user's own asks its add-ons for a token it keeps across restarts", async (t) => {
+  const { server, machine } = await world(t);
+  const m = machine();
+  const first = m.start();
+  writeEnroll(m.dir, server);
+  writeFileSync(join(m.dir, "enroll.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(m.dir, "enroll.json"), "utf8")), kind: "byo" }));
+  await until("the link", () => server.online());
+  const token = first.engineEnv().MANTA_BOX_TOKEN;
+  assert.match(token, /^[0-9a-f]{64}$/);
+  const ask = async (worker, headers) => (await fetch(`${worker.loopback()}/api/agents/tool-set`, { headers })).status;
+  assert.equal(await ask(first), 401);
+  assert.equal(await ask(first, { authorization: `Bearer ${token}` }), 200);
+  assert.equal(statSync(join(m.dir, "loopback-token")).mode & 0o777, 0o600);
+  assert.doesNotMatch(m.logs.join("\n"), new RegExp(token));
+  await first.stop();
+  // the engine outlived the daemon with its environment: the next daemon must accept the same token
+  const second = m.start();
+  await until("the link again", () => server.online());
+  assert.equal(readFileSync(join(m.dir, "loopback-token"), "utf8"), token);
+});
+
+test("the daemon listens on the socket systemd holds for it", async (t) => {
+  const { server, root } = await world(t);
+  const held = createServer();
+  await new Promise((r) => held.listen(0, "127.0.0.1", r));
+  t.after(() => held.close());
+  const port = held.address().port;
+  const home = join(root, "held", "home");
+  const dir = join(home, ".manta-worker", "default");
+  mkdirSync(dir, { recursive: true });
+  writeEnroll(dir, server);
+  writeFileSync(join(dir, "enroll.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "enroll.json"), "utf8")), kind: "byo" }));
+  // as systemd does it: the listening socket is file 3, LISTEN_PID names the process that is meant to take it
+  const child = spawn("/bin/sh", ["-c", 'LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$1"', process.execPath, CHILD], {
+    env: { ...process.env, DIR: dir, HOME_DIR: home, ENGINE: join(root, "held-engine.json"), KILL_AT: "never" },
+    stdio: ["ignore", "ignore", "ignore", held._handle],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  held.close(); // only the child accepts from now on
+  await until("an answer on the held port", async () => {
+    try {
+      return (await fetch(`http://127.0.0.1:${port}/api/agents/tool-set`, { signal: AbortSignal.timeout(500) })).status === 401;
+    } catch {
+      return false;
+    }
+  });
+  await until("the link", () => server.online());
+});
+
 test("status prints states and ages", async (t) => {
   const { server, machine, result } = await world(t);
   const m = machine();

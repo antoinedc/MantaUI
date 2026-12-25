@@ -14,9 +14,12 @@
 //   colocated  it is on the same server as Manta: the task's code is the folder already there (folderGit.mjs), no loopback listener (the
 //              port is Manta's and the add-ons talk to it), and once refused it exits, for Manta to start again.
 //
+// A worker of kind `byo` shares its server's loopback interface with other tasks: its listener asks for a token, kept across
+// restarts because the engine outlives the daemon, and takes the socket systemd holds for it when there is one.
+//
 // Profile folder `~/.manta-worker/<profile>/` (0700): enroll.json (dropped by the provider), credential.json (0600, the only place
-// the credential is), attachments/, journal-<workerId>/, engine.json, engine.log, state.json (what `status` prints).
-import { createHash } from "node:crypto";
+// the credential is), loopback-token (0600, `byo` only), attachments/, journal-<workerId>/, engine.json, engine.log, state.json (what `status` prints).
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +54,20 @@ async function readJson(path) {
     // never the parser's message: it quotes the file, and the file may be the credential's
     throw new Error(`${path} can't be read (${e.code ?? "not JSON"})`);
   }
+}
+
+/** The loopback listener's token: made once, then the same for as long as the profile folder lives. */
+async function loopbackToken(path) {
+  try {
+    const kept = await readFile(path, "utf8");
+    if (/^[0-9a-f]{64}$/.test(kept)) return kept;
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+  const token = randomBytes(32).toString("hex");
+  await writeFile(`${path}.tmp`, token, { mode: 0o600 });
+  await rename(`${path}.tmp`, path);
+  return token;
 }
 
 async function writeJson(path, value) {
@@ -188,7 +205,9 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
       return key ? { jobId: key.split(":").slice(0, -2).join(":"), attempt: Number(key.split(":").at(-2)) } : null;
     };
 
+    const token = cred.kind === "byo" ? await loopbackToken(file("loopback-token")) : undefined;
     const toolServer = () => createLoopback({
+      token,
       prepareFile: (convId, pathname, payload) => toolFiles.prepare(runOf(convId), pathname, payload),
       core: { toolCall: (call) => core.toolCall(call) },
       ready: isReady,
@@ -212,7 +231,9 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     let address = null;
     if (!colocated) {
       loopback = toolServer();
-      address = await loopback.listen(loopbackPort);
+      // systemd's socket activation: the socket is file 3 of the process it names
+      const held = Number(env.LISTEN_PID) === process.pid && env.LISTEN_FDS === "1";
+      address = await loopback.listen(held ? { fd: 3 } : loopbackPort);
       if (stopping.signal.aborted) return loopback.close();
     }
     // (an engine that already runs has its own environment)
@@ -220,6 +241,8 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     else {
       const engineEnv = { ...env, HOME: home, ...(address ? { MANTA_SERVER_URL: address } : {}) };
       delete engineEnv.MANTA_BOX_TOKEN;
+      for (const name of ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"]) delete engineEnv[name];
+      if (token) engineEnv.MANTA_BOX_TOKEN = token;
       // the daemon's own settings: a task that starts a daemon (this repository's tests do) must not get this machine's clone
       for (const name of Object.keys(engineEnv)) if (name.startsWith("MANTA_WORKER_")) delete engineEnv[name];
       engine = createEngine({ binary: env.MANTA_OPENCODE_BIN || "opencode", env: engineEnv, cwd: home, logFile: file("engine.log") });

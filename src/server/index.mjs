@@ -62,6 +62,7 @@ import { createWorkers } from "./workers.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
+import { createOwnServers } from "./ownServers.mjs";
 import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
@@ -294,7 +295,12 @@ import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch
 import { createRunBinder } from "./work/runItem.mjs";
 import { createOverview } from "./work/overview.mjs";
 import { createActivityPush } from "./activityPush.mjs";
-import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
+import { createRecoveryLedger, planLimitOfEnd } from "./work/recovery/ledger.mjs";
+import { FAILURE_RECOVERY } from "./work/recovery/flag.mjs";
+import { createRecoveryEngine } from "./work/recovery/engine.mjs";
+import { createRecoveryView } from "./work/recovery/view.mjs";
+import { createRecoveryFacts } from "./work/recovery/boxFacts.mjs";
+import { resumePrompt } from "./work/handedActions.mjs";
 import { createOutsideCheck, createCheckAsk } from "./work/recovery/outsideCheck.mjs";
 import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { createRefusals } from "./work/recovery/refusals.mjs";
@@ -544,6 +550,13 @@ const BUS_PUBLISH_DEPS = { publish: (evt) => bus.publish(evt) };
 const sessionStatusRef = { current: null };
 // The agents engine is built far below the session status; the role facts read it through this once it exists.
 const agentsEngineRef = { current: null };
+// Failure recovery (work/recovery; failed-tasks brief 6). Off, everything below is null and every answer is what it was. The view reads
+// the request store, which is opened further down: it is only called by then.
+const recoveryView = FAILURE_RECOVERY ? createRecoveryView({ handle: { all: (...a) => requestsEngine.store.trackerHandle().all(...a) } }) : null;
+const { promise: recoveryLater, resolve: recoveryBuilt } = Promise.withResolvers();
+if (!FAILURE_RECOVERY) recoveryBuilt(null);
+/** One actor per failure: may `actor` start work for this failed task? Always, while recovery is off. */
+const mayStartRecovery = async (jobId, actor) => (await recoveryLater)?.mayStart(jobId, actor) ?? true;
 // The topics engine (consolidated work, phase 3a) is built far below too; the role facts and the handoff hook reach it through this.
 const topicsEngineRef = { current: null };
 const syncState = createSyncState({
@@ -872,6 +885,8 @@ const workers = await createWorkers({
   hasForm: (id) => taskQuestions.hasForm(id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
 });
+// The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
+const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -940,7 +955,8 @@ async function redactCommandText(text) {
 const routinesEngine = createRoutinesEngine({
   ...routinesStoreDeps,
   // a run cut off by a restart is resumed once, behind the same gate as a task (both built further down)
-  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
+  mayRepeat: async (a) => ((await mayStartRecovery(a.jobId, "resume")) ? (await repeatGateLater).mayRepeat(a) : "ask"),
+  recoveryView,
   sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
   cutCommands: (job) => readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
   recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
@@ -1152,6 +1168,8 @@ installShutdownFlush({
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
   flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close()]),
 });
+// a server's held poll is answered at once: the drain above must not wait for it
+for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => ownServers.wakeAll());
 // Multi-account phase 3: the `accounts:*` RPC surface (list, mode, active seat,
 // rename, remove, add-a-seat sign-in). The sign-in flows are the EXISTING ones —
 // the claude-login launcher (pointed at the seat's own directory) and opencode's
@@ -1621,7 +1639,11 @@ const delegateEngine = createDelegateEngine({
     return workers.local();
   },
   // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
-  autoResume: async (job, { cut, sent }) => (await handedActionsLater).resumeAfterRestart(job.id, cut, sent),
+  autoResume: async (job, { cut, sent }) => {
+    // (a refusal: the round's result is delivered as for any other, and the failure's own question stands)
+    if (!(await mayStartRecovery(job.id, "resume"))) throw Object.assign(new Error("the failure is already being handled"), { rpcStatus: 409 });
+    return (await handedActionsLater).resumeAfterRestart(job.id, cut, sent);
+  },
   // nothing that may have gone out is repeated (work/recovery)
   mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
   sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
@@ -1855,6 +1877,7 @@ const delegateView = createDelegateView({
   // The RAW record list: assertWritable runs on every guarded request, so it must not
   // pay the per-job progress reads that listJobs does.
   loadJobs: () => delegateEngine.loadRecords(),
+  recovery: () => recoveryView,
   listProjects: () => tmux.listProjects(),
   listModels: () => oc.listModels(),
 });
@@ -3066,6 +3089,9 @@ const agentsEngine = createAgentsEngine({
   trackerItemsOfJobs: (jobIds) => trackerEngine.itemsOfJobs(jobIds),
   trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
   trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
+  failureQuestions: FAILURE_RECOVERY
+    ? { waits: async () => (await recoveryLater).waits(), answer: async (input) => (await recoveryLater).answer(input), dismiss: async (input) => (await recoveryLater).dismiss(input) }
+    : null,
   trackerItemDetail: (itemId) => trackerEngine.itemDetail(itemId), // View item
   trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
   trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
@@ -3501,8 +3527,11 @@ const trackerEngine = createTrackerEngine({
   // the tasks live now (running, or queued for a slot): a queued launch of an item a chat handed to one of them does not start beside it
   runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
-  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
-  isInfrastructureEnd: (job) => retryableEnd(job) || cutOffEnd(job), // a failed end a retry may help (tracker/engine.mjs), plus a run the box cut off
+  // (with recovery on, the recovery engine answers: the tracker's retry is a fresh session, behind the same guard as its own)
+  mayRepeat: async (a) => (await recoveryLater)?.mayRepeat(a) ?? (await repeatGateLater).mayRepeat(a),
+  recoveryOwnsFailures: FAILURE_RECOVERY,
+  // (with recovery on, a refused task is not the tracker's to retry: its retry must first choose the account)
+  isInfrastructureEnd: (job) => !(FAILURE_RECOVERY && job.failure?.type === "provider.content-filter") && (retryableEnd(job) || cutOffEnd(job)), // a failed end a retry may help (tracker/engine.mjs), plus a run the box cut off
   // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
   limitOfJob: (job) => providerLimits.limitOfJob(job),
   limitForHandler: async (slug, { provider } = {}) => {
@@ -3636,14 +3665,21 @@ recoverySink = createRecoveryLedger({
     const states = await accountsService.seatStates(adapterForProviderID(providerID));
     return states?.seats.length ? states.seats.filter((s) => s.usable).length : null; // no connected seat: an API key, or not ours to tell
   },
-  planLimit: (job) => providerLimits.limitOfJob(job),
+  planLimit: (job) => planLimitOfEnd(providerLimits, job),
   processStartedAt: async () => {
     const uptime = await readServeUptimeMs({ supervisor: opencodeService.supervisor });
     return uptime === null ? null : Date.now() - uptime;
   },
 });
-startPoller(() => recoverySink.sweep(), { intervalMs: 60_000, label: "recovery-sweep", immediate: false });
-refusalsSink = createRefusals({ handle: requestsEngine.store.trackerHandle(), loadJobs: () => delegateEngine.loadRecordsStrict(), seats: seatAssigner });
+// (with recovery on, its own pass sweeps the ledger first)
+if (!FAILURE_RECOVERY) startPoller(() => recoverySink.sweep(), { intervalMs: 60_000, label: "recovery-sweep", immediate: false });
+refusalsSink = createRefusals({
+  handle: requestsEngine.store.trackerHandle(),
+  loadJobs: () => delegateEngine.loadRecordsStrict(),
+  seats: seatAssigner,
+  accountChoices: () => handleAccountsRoute.keepsTaskAccounts(),
+  otherModels: (job, allowed) => delegateEngine.pickOtherModel(job, (m) => allowed(m) && !providerLimits.limitOfModel(`${m.providerID}/${m.modelID}`).limited),
+});
 startPoller(() => refusalsSink.sweep(), { intervalMs: 60_000, label: "refusals-sweep", immediate: false });
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
@@ -3729,7 +3765,7 @@ const projectLock = createProjectLock({
 const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
-const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workRealProjects });
+const workStatusReads = createStatusReads({ recovery: recoveryView, handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workRealProjects });
 // the lock screen overview (`work:overview`) and the iPhone's live card (activityPush.mjs): Home's own reads, read again only while a card is registered
 const workOverview = createOverview({ reads: workStatusReads, readNeeds: () => needsYouMemo.get(), readReady: () => artifactWork.book.ready().rows });
 const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects, overview: workOverview };
@@ -3783,7 +3819,7 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
     fleetLook.unref?.();
   });
   startPoller(() => decisionWatch.check(), { intervalMs: 5 * 60_000, label: "decision-pings" }); // (the first read only records what already waits)
-  const failureScan = createFailureScan({ handle: pingHandle, failures: (f) => push.pingFailures(f), projectName: projectDisplayName });
+  const failureScan = createFailureScan({ recoveryOn: FAILURE_RECOVERY, handle: pingHandle, failures: (f) => push.pingFailures(f), projectName: projectDisplayName });
   startPoller(() => failureScan.scan(), { intervalMs: 60_000, label: "failure-pings", immediate: false });
 }
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
@@ -3814,7 +3850,39 @@ const handedActions = createBoxHandedActions({
 handedActionsBuilt(handedActions);
 // the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
 startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
+// The recovery engine (brief 6): built only when it is on. It runs the box's own existing ways to start, stop and ask; each is named here.
+if (FAILURE_RECOVERY) {
+  const userIn = (project) => ({ kind: "you", id: "user", project });
+  const must = (res, what) => {
+    if (res?.ok === false) throw new Error(`${what}: ${res.error ?? res.code ?? "refused"}`);
+    return res;
+  };
+  const recoveryEngine = createRecoveryEngine({
+    handle: requestsEngine.store.trackerHandle(),
+    ledger: recoverySink,
+    loadJobs: () => delegateEngine.loadRecordsStrict(),
+    gate: await repeatGateLater,
+    refusals: refusalsSink,
+    facts: createRecoveryFacts({ accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine }),
+    actions: {
+      resume: async (job, { prompt, model } = {}) =>
+        must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
+      handOffAgain: (a) => handedActions.rerun({ jobId: a.jobId, item: a.itemId }),
+      rerunTracked: ({ itemId, project }) => trackerEngine.rerun(userIn(project), { item: itemId, project }),
+      runRoutine: (routineId) => routinesEngine.runNow(routineId),
+      routineRanSince: (routineId, at) => routinesEngine.ranSince(routineId, at),
+      pauseRoutine: (routineId) => routinesEngine.update(routineId, { enabled: false }),
+      dropItem: ({ itemId, project }) => trackerEngine.set(userIn(project), { item: itemId, state: "dropped", reason: "Dropped after a failed run" }),
+      chooseAccount: async (sessionId, choice) => (handleAccountsRoute.keepsTaskAccounts() ? seatAssigner.chooseForTask(sessionId, choice) : { ok: false, error: "the account plugin needs a restart" }),
+      tellLead: async ({ project, messageId, text }) => must(await trackerHost.postToManta({ project, messageId, text, createChat: true }), "couldn't tell the project's lead"),
+    },
+    onChange: () => { agentReads.invalidate(); workVersions.touch([]); bus.publish({ kind: "agentFleet", payload: {} }); decisionWatch?.poke(); },
+  });
+  recoveryBuilt(recoveryEngine);
+  startPoller(() => recoveryEngine.tick(), { intervalMs: 15_000, label: "recovery", immediate: false });
+}
 const workFeed = createBoxWorkFeed({
+  recovery: recoveryView,
   handed: handedActions,
   store: requestsEngine.store,
   versions: workVersions,
@@ -5059,6 +5127,9 @@ const handleRequest = async (req, res) => {
     await artifactPageView(req, res, path);
     return;
   }
+
+  // The user's own servers: a one-time code or the server's own credential on every route (ownServers.mjs).
+  if (ownServers.handle(req, res, path)) return;
 
   // A machine's worker: passed through unread; the coordinator's own token check decides (workers.mjs).
   if (workers.pipeHttp(req, res, path)) return;
@@ -6985,6 +7056,7 @@ const handleUpgrade = (req, socket, head) => {
 server.on("upgrade", handleUpgrade);
 
 server.listen(PORT, HOST, () => {
+  ownServers.start();
   console.log(`manta listening on http://${HOST}:${PORT}`);
   startHangWatchdog(); // from here on only: start-up may run long one-off migrations
   workers.start();

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { openFixture } from "../artifactFixture.mjs";
 import { planProblems } from "../queryPlan.mjs";
 import { LOST_RUN_MESSAGE } from "../../delegate.mjs";
-import { createRecoveryLedger, SQL, RECOVERY_WINDOW_MS } from "./ledger.mjs";
+import { createRecoveryLedger, planLimitOfEnd, SQL, RECOVERY_WINDOW_MS } from "./ledger.mjs";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -80,6 +80,17 @@ test("a lost sign-in groups without the project; a plan limit never asks and has
     assert.deepEqual([limited.rows()[0].cause, limited.rows()[0].group_key, limited.rows()[0].deadline_at], ["plan-limit", null, null]);
     assert.equal(restarted.rows()[0].cause, "restart");
   } finally { for (const x of [signedOut, limited, restarted]) x.close(); }
+});
+
+test("a task whose sign-in had expired, on a box that is signed in, is recorded so and grouped by project and provider", async () => {
+  const r = rig({ usable: 1 });
+  try {
+    r.run("job_a", r.item(), { job: { error: "provider.auth: OAuth access token has expired", model: "acme/large", failure: { type: "provider.auth" } } });
+    await r.ledger.sweep();
+    const [row] = r.rows();
+    assert.deepEqual([row.cause, row.subject, row.group_key, row.state], ["sign-in-expired", "acme", "orchard|sign-in-expired|acme", "recovering"]);
+    assert.equal(row.deadline_at, T0 - HOUR + RECOVERY_WINDOW_MS);
+  } finally { r.close(); }
 });
 
 test("the first sweep adopts, quietly, only the last 24 h that still count; a second sweep adds nothing", async () => {
@@ -266,4 +277,14 @@ test("a routine run is held while its row is active, and a late report closes it
     r.ledger.closeRun("run_1");
     assert.deepEqual([r.ledger.holdsRun("run_1"), r.rows()[0].settled_as], [false, "fixed"]);
   } finally { r.close(); }
+});
+
+test("a typed quota end suggests a plan limit even when the words are generic, read on its own account; the stored reset confirms it", () => {
+  const asked = [];
+  const limits = { limitOfJob: () => null, limitOf: (...a) => (asked.push(a), { limited: true, resetsAt: T0 + HOUR }) };
+  const job = { model: "anthropic/large", failure: { type: "provider.quota", seatId: "seat-a" } };
+  assert.equal(planLimitOfEnd(limits, job).resetsAt, T0 + HOUR);
+  assert.deepEqual(asked, [["anthropic", "seat-a", "large"]]);
+  assert.equal(planLimitOfEnd({ ...limits, limitOf: () => ({ limited: false }) }, job), null);
+  assert.equal(planLimitOfEnd(limits, { model: "anthropic/large", failure: { type: "provider.auth" } }), null);
 });

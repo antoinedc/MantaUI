@@ -2847,6 +2847,8 @@ export type DelegateCompletionOwner = "manta" | "opencode";
 // P4: whether Manta's own result post (completionOwner "manta") reached the parent.
 export type DelegateCompletionDelivery = "pending" | "delivered" | "abandoned" | "deferred" | "not-needed" | "withheld";
 export type DelegateJob = {
+  /** A failed task being recovered (capability `failure-recovery-1`); `status` stays "failed". */
+  recovery?: import("./workTypes").Recovery;
   id: string; // 8-char hex
   // Agents: set on jobs started for an agent (@mention or lead handoff).
   agentName?: string; // the agent's display name
@@ -4936,6 +4938,19 @@ export interface NeedsYouItemWait {
   duty?: "sort" | "chase";
   /** When the item last moved (`stuck`). */
   progressAt?: number;
+  /** `reason: "failure"` (capability `failure-recovery-1`): what failed, for one question over one or several tasks. A cause the client doesn't know is drawn as "unknown". */
+  failure?: {
+    cause: string;
+    /** The first 3 of `taskCount`. */
+    tasks: { itemId: string | null; number: number | null; title: string; project: string }[];
+    taskCount: number;
+    /** More than one: a box-wide question, counted 1 in each of them and once in the box. */
+    projects: string[];
+    /** One per option: what choosing it does. */
+    effects: string[];
+  };
+  /** A failure from before recovery was switched on: it asks without a notification. */
+  quiet?: boolean;
   /** The box's own bookkeeping question that Manta had a day to settle and didn't: said as "Manta couldn't settle this on its own". */
   afterManta?: boolean;
   // ---- Answer inline (spec 2026-12-14-needs-you-answer-inline §5). All absent on a box that predates it: the card then only opens the chat. ----

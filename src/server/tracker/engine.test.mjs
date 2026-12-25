@@ -5357,6 +5357,20 @@ test("an open item reported again as serious counts as serious", async (t) => {
   assert.equal(w.engine.item(first.id).state, "open");
 });
 
+test("with failure recovery on, a task that used its retries raises no hold: its failure's own question asks", async (t) => {
+  const w = world(t, { recoveryOwnsFailures: true });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  for (let i = 0; i < 4; i++) {
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches.at(-1), { status: "failed", endReason: "stalled" }));
+    w.now += 130 * MIN;
+  }
+  assert.equal(w.launches.length, 4, "the original and three retries, as before");
+  assert.equal(w.engine.dispatchRows(id)[0].state, "ended");
+  assert.equal(w.engine.item(id).held, null);
+});
+
 // #662: a project with no folder on the box (Box) can start no task, so nothing is filed there and an item already there asks for a project
 test("an item filed into a project with no folder is stored unplaced, never under that project", async (t) => {
   const w = world(t, { hasFolder: async (p) => p !== "box-1", projectChoices: async () => [{ slug: P, name: "Proj" }, { slug: "box-1", name: "Box" }] });

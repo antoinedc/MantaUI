@@ -1606,6 +1606,7 @@ export function createAgentsEngine({
   trackerItemsOfJobs = null, // (jobIds) → { jobId: { number, title } }: the item each of these tasks is for; throws when the store can't be read
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
+  failureQuestions = null, // failure recovery, when it is on: `{ waits, answer, dismiss }` (work/recovery/engine.mjs); its waitIds start "fq_"
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
   trackerItemDetail = null, // (itemId) → { ok, item }: the View item read; throws RequestError (NOT_FOUND)
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
@@ -8317,6 +8318,11 @@ export function createAgentsEngine({
    * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
    */
   async function itemWaitsOf() {
+    const tracked = await trackerWaitsOf();
+    if (!failureQuestions) return tracked;
+    return [...(tracked ?? []), ...(await failureQuestions.waits())];
+  }
+  async function trackerWaitsOf() {
     const tracked = readTrackerView({ only: "waits" });
     if (!tracked) return undefined;
     if (tracked.waits.length === 0) return [];
@@ -8363,6 +8369,7 @@ export function createAgentsEngine({
   const noTracker = { ok: false, code: "UNAVAILABLE", error: "The work tracker isn't available on this box" };
   /** `agents:item-wait-answer` — `{ waitId, holdSeq, answer? | choice? }` → `{ ok:true, route }` | `{ ok:false, code, error }`. The caller is the user. */
   async function itemWaitAnswer(input) {
+    if (failureQuestions && String(input?.waitId ?? "").startsWith("fq_")) return failureQuestions.answer(input);
     if (typeof trackerWaitAnswer !== "function") return noTracker;
     try {
       return await trackerWaitAnswer(input && typeof input === "object" ? input : {});
@@ -8372,6 +8379,7 @@ export function createAgentsEngine({
   }
   /** `agents:item-wait-dismiss` — `{ waitId, holdSeq }` → `{ ok:true, route }` | `{ ok:false, code, error }`. */
   async function itemWaitDismiss(input) {
+    if (failureQuestions && String(input?.waitId ?? "").startsWith("fq_")) return failureQuestions.dismiss(input);
     if (typeof trackerWaitDismiss !== "function") return noTracker;
     try {
       return await trackerWaitDismiss(input && typeof input === "object" ? input : {});
