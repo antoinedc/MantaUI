@@ -71,7 +71,7 @@ export function StartChoice({
         </>
       }
       footer={footer}
-      bodyClassName="[container-type:inline-size]"
+      bodyClassName="wm-start-list [container-type:inline-size]"
     >
       <section aria-labelledby="start-yours">
         <Heading id="start-yours" title="Your projects" />
