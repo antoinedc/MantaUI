@@ -3093,7 +3093,8 @@ function applyRetention(jobs, nowMs) {
 export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settleIntervalMs = SETTLE_INTERVAL_MS, slowSettleMs = SLOW_SETTLE_PASS_MS } = {}) {
   const pathBound = { ...deps, ...boundStore(deps.storePath ?? STORE_PATH) };
   // (what the agents engine hands the delegate engine after this poller started: read when a pass runs, never copied)
-  for (const name of ["restoreQueuedInput", "queuedStartGate"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
+  // (`remote`, `local`: switched on and off while the server runs)
+  for (const name of ["restoreQueuedInput", "queuedStartGate", "remote", "local"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
   pathBound.detachCleanup = true;
   const now = deps.now ?? (() => Date.now());
   const sweep = startPoller(() => sweepDelegateJobs(pathBound, { settle: false }), { intervalMs, label: "delegate" });
