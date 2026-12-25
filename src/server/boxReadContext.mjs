@@ -43,6 +43,7 @@
 //     arguments: hit/message/part limits, keyset cursors that cannot repeat
 //     rows and never end the walk while the scan window was full.
 
+import { splitAttachedFiles } from "../shared/attachedFiles.mjs";
 import { getDb, getDbOpenFailure, PART_SQL } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
 import { storeFile } from "../coordinator/store/readers.mjs";
@@ -587,7 +588,9 @@ export function partCandidates(part) {
   if (part.type === "text") {
     if (part.synthetic || part.ignored) return [];
     if (typeof part.text !== "string" || part.text === "") return [];
-    return [{ field: "text", text: part.text }];
+    // The attached-files note is Manta's, not the person's words: no paths in history search results.
+    const text = splitAttachedFiles(part.text).text;
+    return text === "" ? [] : [{ field: "text", text }];
   }
   if (part.type === "tool") {
     const out = [];

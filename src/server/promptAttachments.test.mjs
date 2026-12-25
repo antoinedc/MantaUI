@@ -220,3 +220,10 @@ test("a file of the project keeps its own path, and a slash command names big fi
   assert.ok(noteOf(body.files[0]).includes(`\n- ${video} (video/quicktime, 11.0 MB)\n`));
   assert.equal(statSync(video).size, 11 * MB);
 });
+
+test("a type with parameters and a name with U+2028 are still shown as attachments", () => {
+  const path = "/u/p/kept/1/a\u2028b.webm";
+  const sent = splitAttachedFiles(withAttachedFiles("hi", [{ path, mime: 'video/webm;codecs="vp9,opus"', bytes: 9 }]));
+  assert.equal(sent.text, "hi");
+  assert.deepEqual(sent.files, [{ path, name: "a\u2028b.webm", mime: "video/webm" }]);
+});
