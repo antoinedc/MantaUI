@@ -1,0 +1,176 @@
+Run 1: first independent running. Run 2: first restart limit cut_answer control manta_starts. Product code 76049a3f, 25 Dec 2026.
+## Ubuntu 24.04.5 LTS, kernel 6.1.102, systemd 255 (255.4-1ubuntu8.19), virt kvm, disk /dev/root        63G  8.9G   51G  15% /
+# A A FIRST JOIN, WATCHED
+    07:47:33 adding [], listed 
+    07:47:34 adding [{"name":"freestyle-vm","again":false}], listed 
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+    07:47:54 the command has ended
+    07:47:56 adding [], listed "contact":"heard" 
+  rows 1; listed "id":"srv-a4572a76a19d0042" "addId":"26ae056917b65750" "contact":"heard" ; adding []
+  the server holds the newest credential; current r1; link active
+# B REPAIR TO ANOTHER RELEASE, THE OPENCODE DOWNLOAD BLOCKED
+## the server lost contact: its link is stopped
+  (registry blocked as the OpenCode download starts)
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: /opt/manta-releases/r2.new/node/bin/node /opt/manta-releases/r2.new/app/scripts/opencode-v2/fetch-binary.mjs failed (1): [fetch-binary] fetch failed
+  exit 1
+  the link's calls since then:       2 200 
+  rows 1; listed "id":"srv-a4572a76a19d0042" "addId":"26ae056917b65750" "contact":"heard" ; adding [{"addId":"d80b233f8a6ccd48","name":"freestyle-vm","again":true}]
+  the server holds the earlier credential; current r1; link active
+  same row: yes
+## run again, still blocked, the link running
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: /opt/manta-releases/r2.new/node/bin/node /opt/manta-releases/r2.new/node/lib/node_modules/npm/bin/npm-cli.js failed (1): npm error A complete log of this run can be found in: /opt/manta-releases/r2.new/home/.npm/_logs/2026-12-25T07_48_53_078Z-debug-0.log
+  exit 1
+  the link's calls since then:       4 200 
+  rows 1; listed "id":"srv-a4572a76a19d0042" "addId":"26ae056917b65750" "contact":"heard" ; adding [{"addId":"5e11bc0fc966e9de","name":"freestyle-vm","again":true}]
+  the server holds the earlier credential; current r1; link active
+  same row: yes
+  a command: {"ok":true,"memoryTotal":16769875968,"memoryAvailable":16133160960,"load":0.17,"cores":8,"
+## run again, not blocked
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  the link's calls since then:       1 200 
+  rows 1; listed "id":"srv-a4572a76a19d0042" "addId":"23d0513cfa09d6ef" "contact":"heard" ; adding []
+  the server holds the newest credential; current r2; link active
+  same row: yes
+# C THE SAME WITH THE LINK RUNNING THROUGHOUT
+[own] server freestyle-vm (srv-a4572a76a19d0042): the update to r3 failed: a download answered HTTP 500
+  (so the box does not try its own update again for 10 min)
+  (registry blocked as the OpenCode download starts)
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: /opt/manta-releases/r3.new/node/bin/node /opt/manta-releases/r3.new/app/scripts/opencode-v2/fetch-binary.mjs failed (1): [fetch-binary] fetch failed
+  exit 1
+  the link's calls since then:       1 200 
+  rows 1; listed "id":"srv-a4572a76a19d0042" "addId":"23d0513cfa09d6ef" "contact":"heard" ; adding [{"addId":"f12628eefc08238a","name":"freestyle-vm","again":true}]
+  the server holds the earlier credential; current r2; link active
+## run again, not blocked
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  the link's calls since then:       3 200 
+  rows 1; listed "id":"srv-a4572a76a19d0042" "addId":"2bf90a8e8895d6bb" "contact":"heard" ; adding []
+  the server holds the newest credential; current r3; link active
+  same row: yes
+# DONE
+script exit 0
+
+=== run 2
+## Ubuntu 24.04.5 LTS, kernel 6.1.102, systemd 255 (255.4-1ubuntu8.19), virt kvm, disk /dev/root        63G  8.9G   51G  15% /
+# A A FIRST JOIN, WATCHED
+    07:54:33 adding [], listed 
+    07:54:35 adding [{"name":"freestyle-vm","again":false}], listed 
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+    07:54:55 the command has ended
+    07:54:57 adding [], listed "contact":"heard" 
+  rows 1; listed "id":"srv-49a60efda0a89616" "addId":"913cec0fa5ff23c3" "contact":"heard" ; adding []
+  the server holds the newest credential; current r1; link active
+# D THE BOX RESTARTS
+## Remove at once
+  {"ok":false,"code":"reconnecting","message":"Your box just restarted and is waiting for this server. Try again in a minute."}
+  heard after 1 s
+  rows 1; listed "id":"srv-49a60efda0a89616" "addId":"913cec0fa5ff23c3" "contact":"heard" ; adding []
+  the server holds the newest credential; current r1; link active
+## down for 60 s, then Remove at once
+  {"ok":false,"code":"reconnecting","message":"Your box just restarted and is waiting for this server. Try again in a minute."}
+  heard after 25 s
+  rows 1; listed "id":"srv-49a60efda0a89616" "addId":"913cec0fa5ff23c3" "contact":"heard" ; adding []
+  the server holds the newest credential; current r1; link active
+## a server that stays silent
+  85 s: [{"id":"srv-49a60efda0a89616","hostname":"freestyle-vm","addedAt":1798185274887,"addId":"913cec0fa5ff23c3","contact":"reconnecting","silentSince":null,"heardAt":null,"release":null,"readings":null}]
+  93 s: [{"id":"srv-49a60efda0a89616","hostname":"freestyle-vm","addedAt":1798185274887,"addId":"913cec0fa5ff23c3","contact":"silent","silentSince":1798185390792,"heardAt":null,"release":null,"readings":null}
+  stored: "silentSince":1798185390792
+  heard after 1 s
+  stored: none
+## Remove, once it has called
+  remove: {"ok":true}
+  OK   nothing left, rows on the box: 0
+# E PAST THE 30 MINUTES (the box's clock is moved)
+## a first join, during Installing...
+  (31 min later)
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: This took too long, so Manta stopped waiting. Copy a new command from Manta and run it again.
+  exit 1
+  LEFT users=[] units=[] dirs=[] procs=[] rows=1
+  (wiped by hand)
+## a first join, while Node downloads
+  (31 min later)
+  | Downloading Manta...
+  | curl: (22) The requested URL returned error: 410
+  exit 22
+  LEFT users=[] units=[] dirs=[] procs=[] rows=1
+  (wiped by hand)
+## a repair, during Installing...
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  (31 min later) adding []
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  heard after 1 s
+  rows 1; listed "id":"srv-c99ba9ed09f9c929" "addId":"e5567106ad5e2215" "contact":"heard" ; adding []
+  the server holds the newest credential; current r2; link active
+  same row: yes
+## a repair refused at the wall proof
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: the walls don't work on this server: the cloud's metadata address can be reached
+  exit 1
+  rows 1; listed "id":"srv-c99ba9ed09f9c929" "addId":"e5567106ad5e2215" "contact":"heard" ; adding [{"addId":"0b1132060d1abf15","name":"freestyle-vm","again":true}]
+  the server holds the newest credential; current r2; link active
+  a command: {"ok":true,"memoryTotal":16769875968,"memoryAvailable":16130109440,"load":1.13,"cores":8,"diskFree":52369747968,"running
+  heard after 0 s
+  remove: {"ok":true}
+  OK   nothing left, rows on the box: 0
+# F THE COMMAND CUT WHILE THE BOX PREPARES ITS ANSWER
+  cut; joins answered: 0
+  10 s later: rows 0, adding []
+## the same command
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  heard after 1 s
+  rows 1; listed "id":"srv-97902e6f9d2ebfea" "addId":"81f79764663f5de6" "contact":"heard" ; adding []
+  the server holds the newest credential; current r9; link active
+  remove: {"ok":true}
+  OK   nothing left, rows on the box: 0
+# G CONTROL: THE INDEPENDENT CASE WITH THE ROUTES BEFORE THE FIX
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+  (registry blocked as the OpenCode download starts)
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: /opt/manta-releases/r2.new/node/bin/node /opt/manta-releases/r2.new/app/scripts/opencode-v2/fetch-binary.mjs failed (1): [fetch-binary] fetch failed
+  exit 1
+  the link's calls since then:       5 401       1 429 
+  rows 1; listed "id":"srv-ef2a53f786888a2d" ; adding {"thrown":"own.adding is not a function"}
+  the server holds A CREDENTIAL THE BOX DOESN'T KNOW; current r1; link active
+## run again
+  | Too many failed attempts. Wait a minute.
+  exit 1
+  rows 1
+  (wiped by hand)
+# H THE REAL manta-server CALLS start(): a server it never hears is stored as silent 90 s after it listens
+  1798185723 manta listening on http://127.0.0.1:8899
+  80 s: nothing stored
+  95 s: "silentSince":1798185723117
+# DONE
+script exit 0
