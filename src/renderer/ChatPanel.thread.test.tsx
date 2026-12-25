@@ -268,6 +268,55 @@ describe("ChatPanel — one conversation across a handoff", () => {
     expect(api.calls.opencodeMessages!.filter((c) => c[0] === "ses_a")).toHaveLength(1);
   });
 
+  it("ignores replies still on their way for the session before: no old question, permission or Plan mode", async () => {
+    chain = ["ses_a"];
+    const late: Array<() => void> = [];
+    const slow = <T,>(value: T) => new Promise<T>((resolve) => late.push(() => resolve(value)));
+    await open("ses_a", {
+      overrides: {
+        opencodeQuestions: (id: string) =>
+          id === "ses_a"
+            ? slow([{ id: "que_1", sessionID: "ses_a", questions: [{ header: "Old", question: "Which old file?", options: [{ label: "this one", description: "" }] }] }])
+            : Promise.resolve([]),
+        opencodePermissions: (id: string) =>
+          id === "ses_a" ? slow([{ id: "per_1", sessionID: "ses_a", action: "shell", permission: "shell", patterns: ["rm old-thing"], resources: ["rm old-thing"], metadata: { command: "rm old-thing" } }]) : Promise.resolve([]),
+        opencodeSessionAgent: (id: string) => (id === "ses_a" ? slow("plan") : Promise.resolve("build")),
+        opencodePrompt: () => Promise.resolve({}),
+      },
+    });
+    chain = ["ses_a", "ses_b"];
+    await switchTo("ses_b");
+    await act(async () => late.forEach((resolve) => resolve()));
+    await settle();
+    expect(late.length).toBeGreaterThanOrEqual(3);
+    expect(text()).not.toContain("Which old file?");
+    expect(text()).not.toContain("rm old-thing");
+    expect(text()).not.toContain("Plan mode");
+    await type("carry on");
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await settle();
+    const sent = api.calls.opencodePrompt![0];
+    expect(sent[0]).toBe("ses_b");
+    expect(sent[5]).toBeUndefined(); // no plan agent
+  });
+
+  it("ignores the old session's transcript load failing after the switch", async () => {
+    chain = ["ses_a"];
+    transcripts.ses_a = new Error("box unreachable");
+    await open("ses_a");
+    chain = ["ses_a", "ses_b"];
+    await switchTo("ses_b");
+    // the old read's one retry, 2 s later, fails too
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 2300));
+    });
+    await settle();
+    expect(text()).toContain("after the handoff");
+    expect(text()).not.toContain("Couldn't load the transcript");
+  });
+
   it("an older box is never asked for parts: the old messages go once the new session has its own", async () => {
     chain = ["ses_a"];
     await open("ses_a", { caps: ["chat-cards-1"] });

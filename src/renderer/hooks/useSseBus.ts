@@ -427,6 +427,10 @@ export function useSseBus(params: {
     openAccountsSettings(authProviderSeatId(reconnectProviderID));
   }, [reconnectProviderID]);
 
+  // A read still in flight when a handoff moves the panel on answers for the old session: its reply is dropped.
+  const currentSessionRef = useRef(sessionId);
+  currentSessionRef.current = sessionId;
+
   // One read of each at a time (box saturation 2026-12-19, F2): a burst of resyncs, replies and re-activations while a read is
   // still running costs ONE trailing read, never a read per call. A slow box answered slower the more it was asked.
   const refreshPermissions = useMemo(
@@ -434,7 +438,7 @@ export function useSseBus(params: {
       singleFlight(async () => {
         try {
           const perms = await window.api.opencodePermissions?.(sessionId);
-          if (Array.isArray(perms)) {
+          if (Array.isArray(perms) && currentSessionRef.current === sessionId) {
             // Background-job children no longer surface here (BET-418 §A): a job
             // is created with a pre-flight permission ruleset and never asks once
             // running, so the server returns only the viewed session's own asks.
@@ -450,7 +454,7 @@ export function useSseBus(params: {
       singleFlight(async () => {
         try {
           const qs = await window.api.opencodeQuestions?.(sessionId);
-          if (Array.isArray(qs)) {
+          if (Array.isArray(qs) && currentSessionRef.current === sessionId) {
             // hydrateQuestion copies the server's `que_…` id into `requestId`
             // (required for reply). The server now returns only the viewed
             // session's own questions (BET-418 §A).
@@ -520,6 +524,7 @@ export function useSseBus(params: {
           }
         })
         .catch(() => {
+          if (currentSessionRef.current !== sessionId) return;
           setTranscriptLoadError(
             "Couldn't load the transcript. Check your connection and try again.",
           );

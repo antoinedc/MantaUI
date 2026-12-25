@@ -471,6 +471,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
   // session's OWN agent field when the box reports it (a session pre-set to
   // plan outside MantaUI). Session.agent takes precedence over the stored key.
   useEffect(() => {
+    let live = true;
     const planOnStart = readPlanSaved(sessionId);
     setPlanOn(planOnStart);
     const api = window.api as Partial<typeof window.api>;
@@ -478,7 +479,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
       api
         .opencodeSessionAgent(sessionId)
         .then((agent) => {
-          if (agent && agent.length > 0) {
+          if (live && agent && agent.length > 0) {
             const planNow = isPlanAgent(agent);
             setPlanOn(planNow);
             writePlanSaved(sessionId, planNow);
@@ -488,6 +489,9 @@ export function useComposerController(config: ComposerControllerConfig): Compose
           /* non-fatal — stored-key seed stands */
         });
     }
+    return () => {
+      live = false;
+    };
   }, [sessionId]);
 
   // ===== Typeahead (@-file / @-agent / /command) =====
