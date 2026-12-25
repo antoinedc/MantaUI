@@ -1206,6 +1206,48 @@ describe("exchange (request + response hooks)", () => {
       assert.deepEqual([results[0][0], results[0][1].read, results[0][1].write], ["f1", 3, 2]);
     });
 
+    test("a refused placeholder is not a dead login: the next call still goes to the proxy, and succeeds once it is renewed", async () => {
+      const ex = make(fakeResolver(), undefined, { env });
+      await expiredOn(ex); // the box has not renewed the login yet: the proxy passes Anthropic's 401 on
+      const event = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(event.request.url, `${PROXY}/v1/messages?beta=true`);
+      assert.equal(bearerOf(event.request), "Bearer LIVE-TOKEN");
+      const res = { request: event.request, response: new Response("{}") }; // renewed behind the proxy: the same placeholder
+      await ex.onResponse(res);
+      assert.equal(res.response.status, 200);
+    });
+
+    test("no login to sign with: the call goes to the proxy unsigned and the add-on's own error answers", async () => {
+      const ex = make(fakeResolver(), undefined, { env, credentials: { readSeat: () => null, readLive: () => null, invalidate() {}, hasSeats: () => false } });
+      const event = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(event);
+      assert.equal(new URL(event.request.url).origin, PROXY);
+      assert.equal(event.request.headers.get("x-api-key"), null);
+      const res = { request: event.request, response: new Response("no", { status: 401 }) };
+      await ex.onResponse(res);
+      assert.match(await res.response.text(), /no usable Claude seat/);
+    });
+
+    test("a call with no session, or one the hook fails on, goes to the proxy and nowhere else", async () => {
+      const failing = make(fakeResolver(), undefined, {
+        env,
+        parentOf: async () => {
+          throw new Error("boom");
+        },
+      });
+      for (const [ex, event] of [
+        [make(fakeResolver(), undefined, { env }), { request: anthropicRequest() }],
+        [failing, { request: anthropicRequest(), sessionID: "s" }],
+      ]) {
+        await ex.onRequest(event);
+        assert.equal(new URL(event.request.url).origin, PROXY);
+        assert.equal(event.request.headers.get("x-api-key"), null);
+        assert.equal(bearerOf(event.request), null);
+        assert.ok((await event.request.text()).includes("messages"));
+      }
+    });
+
     test("off without the variable, and only a port on 127.0.0.1 is accepted", () => {
       assert.equal(exchange.loginProxyOrigin({}), null);
       assert.equal(exchange.matchTarget(`${PROXY}/v1/messages`, "POST"), null);
