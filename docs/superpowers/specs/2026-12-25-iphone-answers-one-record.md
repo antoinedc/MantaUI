@@ -43,7 +43,7 @@ owns the outcome.
 ```swift
 var answer: OutgoingAnswer?      // nil: a voice message, or a spoken take not submitted yet
 struct OutgoingAnswer: Codable, Equatable, Sendable {
-    enum Stage: Codable, Equatable, Sendable { case waiting, taken, confirm, failed(String) }
+    enum Stage: Codable, Equatable, Sendable { case waiting, taken(at: Date), confirm, failed(String) }
     var reply: DecisionReply
     var shown: String
     var stage: Stage
@@ -90,7 +90,7 @@ struct BoxBinding: Sendable { let boxId: String; let isPaired: @Sendable () -> B
 - A card's answer is bound to the box the card was **read from** (`shownBox`), not the one paired at the tap. A reply that
   lands after a switch updates its record, never the new box's screen.
 - `MantaAPIClient`'s default token provider returns the token only if the stored address is the client's own. The same in
-  `BoxRESTClient` if its default is the same. `MantaAPIClient.background()` uses the snapshot.
+  `BoxRESTClient`, whose default is the same. `MantaAPIClient.background()` uses the snapshot.
 
 ## 4. How the phone knows
 **New read, `agents:question-get`**, input `{ id: string }`:
@@ -110,7 +110,7 @@ For a `taken` record, in this order:
 | Read | Result |
 |---|---|
 | Any error | Unknown. Stay `taken` |
-| `question: null` | Forgotten. Delete quietly: a failure reopens a question for up to 7 days and closed ones are kept 7 more, so this is an old, finished answer |
+| `question: null` | Forgotten. Delete quietly: the box never drops an open question or one being delivered, only closed ones (after 7 days, or the oldest beyond 300), so no failure is waiting here |
 | `closed` set | "Already settled · …", then delete (rule 5 if no card) |
 | `delivering` set, or `delivery == "continue-pending"` | Still sending. Stay `taken` |
 | `state: "answered"`, same answer | **Delivered.** The only road to "Answer sent" for a question |
@@ -216,5 +216,5 @@ delete them on removal, which needs a warning in the removal dialog. Doesn't blo
 
 ## Not verified
 No Swift was compiled or run for this note. Findings 2, 3, 6 and the queue half of 1 have the reviewer's failing probes; 4, 5 and
-the rest of 1 were traced in code. `BoxRESTClient`'s default token provider was not read. The live event socket's address and
+the rest of 1 were traced in code. The live event socket's address and
 token handling was not reviewed.
