@@ -39,7 +39,7 @@ function rig(over = {}) {
       return verdict && verdict !== "checking" ? { verdict, answer: world.answers.get(jobId) ?? null } : null;
     },
   };
-  const actions = Object.fromEntries(["resume", "handOffAgain", "rerunTracked", "runRoutine", "pauseRoutine", "dropItem", "tellLead"].map((name) => [name, async (...args) => {
+  const actions = Object.fromEntries(["resume", "handOffAgain", "rerunTracked", "runRoutine", "pauseRoutine", "sayFailed", "dropItem", "tellLead"].map((name) => [name, async (...args) => {
     if (world.fail[name]) throw new Error(world.fail[name]);
     did.push([name, ...args]);
     await world.hold;
@@ -173,10 +173,12 @@ test("the project's folder is there: the routines start again and nobody is aske
 
 test("a routine due within 15 minutes is not also started again", () => world({}, async (r) => {
   r.run("job_1", r.item(), { at: T0 - 16 * MIN, routine: "rtn_1", endReason: "time-limit" });
+  r.fx.handle.run("UPDATE item_run SET run_id='run_1' WHERE job_id='job_1'");
   r.world.nextRun = T0 + 10 * MIN;
   await r.pass();
   assert.equal(r.calls("runRoutine").length, 0);
   assert.equal(r.row().settled_as, "next-run");
+  assert.deepEqual(r.calls("sayFailed"), [["sayFailed", "run_1"]]);
 }));
 
 test("refused: one more try on the account chosen for it, 30 s after the choice, also across a restart of the box", () => world({}, async (r) => {

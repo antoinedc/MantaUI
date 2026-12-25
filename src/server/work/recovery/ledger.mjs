@@ -46,6 +46,16 @@ export const SQL = Object.freeze({
 });
 
 /**
+ * Records the failure of the ended task `jobId` now. The box records it from its job-ended hooks; a routine's notification is decided before
+ * those have all run, and asks the ledger whether recovery holds the failure.
+ */
+export const recordRunNow = ({ loadJobs, runBinder, ledger }) => async (jobId) => {
+  const job = (await loadJobs()).find((j) => j.id === jobId);
+  if (job) runBinder().runEnded(job);
+  await ledger.jobEnded({ id: jobId });
+};
+
+/**
  * The stored reset time of the plan limit this failed run hit, or null. A typed `provider.quota` suggests a limit even when the error's words
  * are generic, and is read on the run's own account, so a success on another account of the provider doesn't hide it.
  */

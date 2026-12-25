@@ -1010,6 +1010,7 @@ export function createRoutinesEngine(deps) {
     sentBy = null,
     cutCommands = async () => null,
     recovery = null, // `{ holdsRun(runId), closeRun(runId) }`: the recovery ledger, for a report filed late
+    recordFailure = null, // `(jobId)`: records a run's ended task in that ledger now; given only while failure recovery is on
     recoveryView = null, // `{ byRoutine(id), byRun(id) }`: failure recovery, when it is on: routine rows and runs carry `recovery`
   } = deps;
 
@@ -2696,6 +2697,8 @@ export function createRoutinesEngine(deps) {
     // a findings report that became an artifact pings as that artifact ("Ready: <routine>", S3): the routine sends no second one. A run whose report can't be one (no project, already sent,
     // not filed) keeps its own notification.
     if (viaArtifact && run.status === "done" && run.report?.outcome === "findings") return;
+    // a failure recovery holds says nothing: it asks its own question, or gives up and calls `notifyGivenUp`
+    if (await heldByRecovery(run)) return;
     const body = run.status === "needs_input" ? (run.question ?? "") : run.status === "failed" || run.status === "timed_out" ? (run.error ?? "") : (run.report?.title ?? "");
     try {
       await push.fireNotify({ title: notifyTitle(routine.name, d.kind), message: body, urgent: d.urgent, tag: `routine-${routine.id}`, routineRunId: run.id });
@@ -2703,6 +2706,29 @@ export function createRoutinesEngine(deps) {
     } catch (e) {
       log("[routines] notify failed:", e?.message ?? e);
     }
+  }
+
+  /**
+   * Is this failure recovery's to speak about? Never while it is off. The box's job-ended hooks record a failure only after the run is
+   * finished here, so it is recorded first. Anything that can't be read answers no: a false alarm beats silence.
+   */
+  async function heldByRecovery(run) {
+    if (!recordFailure || !run.jobId || (run.status !== "failed" && run.status !== "timed_out")) return false;
+    try {
+      await recordFailure(run.jobId);
+    } catch (e) {
+      log(`[routines] couldn't record the failure of run ${run.id} for recovery: ${e?.message ?? e}`);
+      return false;
+    }
+    return stillRecovering(run);
+  }
+
+  /** Recovery let a failed run go without asking about it: its "failed" notification goes out now. */
+  async function notifyGivenUp(runId) {
+    const store = await readStore();
+    const run = store.runs.find((r) => r.id === runId);
+    if (run?.status !== "failed" && run?.status !== "timed_out") return;
+    await notifyRun(run, store.routines.find((r) => r.id === run.routineId), { terminal: true });
   }
 
   /** The execution ended (event, reconcile or sweep): decide how the run finishes. */
@@ -3092,7 +3118,11 @@ export function createRoutinesEngine(deps) {
       return { ok: true };
     });
     if (recovered) recovery.closeRun(recovered);
-    if (late) await deliverReportOf(late.run, late.routine);
+    if (late) {
+      const viaArtifact = await deliverReportOf(late.run, late.routine);
+      // a held failure that ended well after all never notified: it does now, as a run that finished
+      if (recovered && recordFailure) await notifyRun(late.run, late.routine, { terminal: true, viaArtifact });
+    }
     return answer;
   }
 
@@ -3269,6 +3299,7 @@ export function createRoutinesEngine(deps) {
   return {
     ranSince,
     scheduleOf,
+    notifyGivenUp,
     summary,
     get,
     list,
