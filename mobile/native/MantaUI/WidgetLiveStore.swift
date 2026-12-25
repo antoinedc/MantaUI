@@ -114,10 +114,11 @@ final class WidgetLiveStore: ObservableObject {
     }
 
     /// A tap promoted a dormant widget into the live set (taps count against
-    /// the cap like any other activation). No-op for an unknown / already-live
-    /// widget.
+    /// the cap like any other activation). No-op for an already-live widget. It
+    /// need not have been announced: a card drawn from the transcript's
+    /// `view.widgets` never was.
     func activate(_ id: String) {
-        guard widgets[id] != nil, !liveIDs.contains(id) else { return }
+        guard !liveIDs.contains(id) else { return }
         stoppedIDs.remove(id)
         liveIDs = WidgetLiveWindow.resolve(existing: liveIDs, arriving: id, onScreen: onScreen)
     }

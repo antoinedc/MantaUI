@@ -75,6 +75,43 @@ final class TranscriptViewTests: XCTestCase {
         XCTAssertEqual(try decode(#"[{\#(info),"parts":[],"view":{}}]"#)[0].view?.media, [])
     }
 
+    // MARK: - HTML snippets (`view.widgets`)
+
+    private let widgetsJSON = #""view":{"widgets":[{"id":"w1","url":"https://b.example/widgets/w1","title":"Revenue","width":520,"height":196,"aspectRatio":null},"junk",{"title":"no id"},{"id":"w2"}]}"#
+
+    private func live(_ id: String, _ messageID: String?) -> WidgetRef {
+        WidgetRef(id: id, url: nil, title: nil, width: nil, height: nil, aspectRatio: nil, sessionId: "ses", messageId: messageID)
+    }
+
+    func testSnippetsInTheBoxViewAreDrawnWithNoLiveAnnouncement() throws {
+        let messages = try decode(#"[{\#(info),"parts":[],\#(widgetsJSON)}]"#)
+        let id = messages[0].info.id
+        let refs = try XCTUnwrap(TranscriptViewWidgets.byMessage(messages, live: [])[id])
+        XCTAssertEqual(refs.map(\.id), ["w1", "w2"])
+        XCTAssertEqual(refs[0], WidgetRef(id: "w1", url: "https://b.example/widgets/w1", title: "Revenue", width: 520, height: 196,
+                                          aspectRatio: nil, sessionId: messages[0].info.sessionID, messageId: id))
+    }
+
+    func testAnAnnouncedSnippetTheBoxAlsoListsIsDrawnOnce() throws {
+        let messages = try decode(#"[{\#(info),"parts":[],\#(widgetsJSON)}]"#)
+        let id = messages[0].info.id
+        let map = TranscriptViewWidgets.byMessage(messages, live: [live("w1", id), live("w3", id), live("w2", "elsewhere")])
+        XCTAssertEqual(map[id]?.map(\.id), ["w1", "w2", "w3"])
+        XCTAssertNil(map["elsewhere"])
+    }
+
+    func testALateSnippetAnswerIsDroppedOnceTheLoadWasStopped() {
+        final class Load {}
+        let stopped = Load(), running = Load()
+        var loads = WidgetSchemeLoads()
+        loads.start(stopped)
+        loads.start(running)
+        loads.stop(stopped)
+        XCTAssertFalse(loads.claim(stopped))
+        XCTAssertTrue(loads.claim(running))
+        XCTAssertFalse(loads.claim(running), "a task is answered once")
+    }
+
     // MARK: - D10 plan question decode
 
     private func decodeQuestion(_ json: String) throws -> QuestionRequest {
