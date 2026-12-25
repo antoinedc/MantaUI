@@ -1307,6 +1307,12 @@ export function createTaskQuestions({
     return (await readLoose()).filter((q) => q.pendingReply && q.formID).map((q) => q.formID);
   }
 
+  /** What `listOpen` doesn't carry (legacyQuestions.mjs): which cards the box itself put up, and the forms of the open questions. */
+  async function listFacts() {
+    const list = await readLoose();
+    return { boxIds: new Set(list.filter((q) => q.box).map((q) => q.id)), formIds: new Set(list.filter((q) => q.state === "open" && q.formID).map((q) => q.formID)) };
+  }
+
   /** Has this form got a stored question (in any state)? One the box already took in, or gave up on, is not captured again by the capture sweep. */
   async function hasForm(formID) {
     return (await readLoose()).some((q) => q.formID === formID);
@@ -1612,6 +1618,7 @@ export function createTaskQuestions({
     withdraw,
     onBoxAnswer: (kind, handle) => boxHandlers.set(kind, handle),
     pendingReplyFormIds,
+    listFacts,
     get,
     read,
     hasForm,
