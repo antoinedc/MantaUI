@@ -1471,6 +1471,24 @@ test("questions: answer and dismiss pass the task questions' result through; a r
   }
 });
 
+test("questions: the read passes the id to the task questions; an unwired box is a refusal, never 'no such question'", async () => {
+  const read = async (id) => ({ question: { id }, closed: null });
+  const f = await fixture({ extra: { taskQuestions: { hasOpen: () => false, openCountFor: () => 0, listOpen: async () => [], read } } });
+  try {
+    await f.engine.init();
+    assert.deepEqual(await f.engine.questionRead({ id: "tq_1" }), { question: { id: "tq_1" }, closed: null });
+  } finally {
+    await f.cleanup();
+  }
+  const g = await fixture({ extra: { taskQuestions: null } });
+  try {
+    await g.engine.init();
+    await assert.rejects(g.engine.questionRead({ id: "tq_1" }), (e) => e instanceof AgentError);
+  } finally {
+    await g.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // the profile (§2.2) and a task's research (§6.5)
 // ---------------------------------------------------------------------------
