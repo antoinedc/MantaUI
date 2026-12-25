@@ -14,6 +14,10 @@
 // four callers today swallow errors and must keep doing so; a rejection here
 // would surface as an unhandled promise in a timer-driven poll loop.
 //
+// A send refused because a handoff is switching the chat (`handoffSwitching`) stays at the head of the queue and is
+// tried again. Only a caller that passed `mayRefuse` (it keeps its own copy, or answers its sender with a failure) and
+// was not yet told `queued` gets `{refused:true}` instead.
+//
 // The queue is in-memory only; a server restart with prompts queued loses
 // them (accepted — matches the prior webhook behaviour).
 //
@@ -107,6 +111,8 @@ export function createPromptDelivery({
   // been seen to start yet. Idle/error events are stale until it clears.
   const awaitingStart = new Map();
   const lastEventAt = new Map(); // sessionId -> ms of the last opencode event
+
+  const SWITCH_RETRY_MS = 5_000;
 
   // Build the sendPrompt argument, including `model` only when one was given —
   // an omitted model must leave the call byte-identical to the pre-model engine.
@@ -215,12 +221,27 @@ export function createPromptDelivery({
       if (queue.length === 0) pending.delete(sessionId);
       busy.add(sessionId);
       lastEventAt.set(sessionId, now());
-      const mark = { timer: null, text, model };
+      const mark = { timer: null, text, model, item };
       awaitingStart.set(sessionId, mark);
       let sent;
       try {
         sent = await sendPrompt(withModel(sessionId, text, model, origin, sourceRef, scheduleIdsOf(item)));
       } catch (e) {
+        if (e?.handoffSwitching === true) {
+          const mine = awaitingStart.get(sessionId) === mark;
+          if (mine) {
+            clearAwaiting(sessionId);
+            busy.delete(sessionId);
+          }
+          if (item.mayRefuse && !item.promised) {
+            item.refused = true;
+            if (mine) continue;
+            return;
+          }
+          pending.set(sessionId, [item, ...(pending.get(sessionId) ?? [])]);
+          timers.setTimeout(() => void drain(sessionId), SWITCH_RETRY_MS)?.unref?.();
+          return;
+        }
         // Warn and move on: one wedged delivery must not strand the rest of
         // the queued prompts behind it.
         console.warn(
@@ -370,7 +391,7 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
-  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef, scheduleId }) {
+  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef, scheduleId, mayRefuse }) {
     // A schedule cancelled before its firing got here is dropped before anything is queued or sent.
     const cancelledNow = cancelledWhy({ scheduleId });
     if (cancelledNow) {
@@ -400,6 +421,7 @@ export function createPromptDelivery({
       // Only THIS sender's part is replaced: other senders merged into the item keep their own identity.
       same.contribs = [...same.contribs.filter((c) => c.coalesceKey !== coalesceKey), contrib];
       speak(same);
+      same.promised = true;
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -411,6 +433,7 @@ export function createPromptDelivery({
     if (twin || (inflight && inflight.text === text && sameModel(inflight.model, model))) {
       // One waiting prompt now stands for both senders; it is dropped only when every one of them is cancelled.
       if (twin) twin.contribs = [...twin.contribs, contrib];
+      (twin ?? inflight.item).promised = true;
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -424,7 +447,7 @@ export function createPromptDelivery({
       );
       return { delivered: false, queued: false, rejected: true, ...redirected };
     }
-    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), contribs: [contrib] };
+    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), ...(mayRefuse ? { mayRefuse } : {}), contribs: [contrib] };
     q.push(item);
     pending.set(sessionId, q);
     // drain never rejects (sendPrompt failures are caught inside it).
@@ -435,6 +458,8 @@ export function createPromptDelivery({
     if (item.sent) return { delivered: true, queued: false, ...redirected };
     if (item.failed) return { delivered: false, queued: false, ...redirected };
     if (item.voided) return { delivered: false, queued: false, dropped: true, ...redirected };
+    if (item.refused) return { delivered: false, queued: false, refused: true, ...redirected };
+    item.promised = true;
     return { delivered: false, queued: true, ...redirected };
   }
 

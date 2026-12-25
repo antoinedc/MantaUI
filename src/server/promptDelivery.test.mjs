@@ -829,3 +829,67 @@ test("42. a schedule cancelled while its prompt is merged does not leave a voide
   await tick();
   assert.deepEqual(calls.map((c) => c.text), ["fresh"]);
 });
+
+// ---- a handoff's switch (the send is refused: `handoffSwitching`) -------------------------------
+
+function switchingEngine() {
+  const time = makeFakeTime();
+  const sent = [];
+  const state = { switching: true, park: null };
+  const engine = createPromptDelivery({
+    now: time.now,
+    timers: time.timers,
+    sendPrompt: async (args) => {
+      await state.park;
+      if (state.switching) throw Object.assign(new Error("A handoff is starting"), { handoffSwitching: true });
+      sent.push(args.text);
+    },
+  });
+  return { engine, sent, state, time };
+}
+
+test("switch: a prompt whose sender has no retry of its own stays queued and goes out once the switch is over", async () => {
+  const { engine, sent, state, time } = switchingEngine();
+  const out = await engine.deliver({ sessionId: "s", text: "plugin result" });
+  assert.deepEqual(out, { delivered: false, queued: true });
+  state.switching = false;
+  await time.elapse(5_000);
+  assert.deepEqual(sent, ["plugin result"]);
+  await time.elapse(120_000);
+  assert.deepEqual(sent, ["plugin result"], "once");
+});
+
+test("switch: a sender that can be refused is told so, and nothing is kept to post later", async () => {
+  const { engine, sent, state, time } = switchingEngine();
+  const out = await engine.deliver({ sessionId: "s", text: "hook", mayRefuse: true });
+  assert.deepEqual(out, { delivered: false, queued: false, refused: true });
+  state.switching = false;
+  await time.elapse(120_000);
+  assert.deepEqual(sent, []);
+  assert.equal(engine.queuedCount(), 0);
+});
+
+test("switch: a prompt already reported as queued is never refused afterwards", async () => {
+  const { engine, sent, state, time } = switchingEngine();
+  engine.observeEvent(status("s", "busy"));
+  assert.equal((await engine.deliver({ sessionId: "s", text: "hook", mayRefuse: true })).queued, true);
+  boundary(engine, "s");
+  await tick();
+  state.switching = false;
+  await time.elapse(5_000);
+  assert.deepEqual(sent, ["hook"]);
+});
+
+test("switch: an identical prompt that joined the one in flight keeps it queued", async () => {
+  const { engine, sent, state, time } = switchingEngine();
+  let release;
+  state.park = new Promise((r) => (release = r));
+  const first = engine.deliver({ sessionId: "s", text: "hook", mayRefuse: true });
+  const second = await engine.deliver({ sessionId: "s", text: "hook", mayRefuse: true });
+  assert.equal(second.queued, true);
+  release();
+  assert.deepEqual(await first, { delivered: false, queued: true });
+  state.switching = false;
+  await time.elapse(5_000);
+  assert.deepEqual(sent, ["hook"]);
+});

@@ -1,5 +1,5 @@
-// A cancelled follow-up must also be recalled from the handoff admission journal (the durable place a firing waits while a
-// conversation is being handed off), including across a restart. Real scheduler + real prompt delivery + real handoff engine.
+// A cancelled follow-up must also be recalled while its firing waits for a handoff's switch, and from the journal an
+// earlier version left on disk (it stored what arrived during a switch). Real scheduler + real prompt delivery + real handoff engine.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -32,7 +32,7 @@ function wire(engine) {
   return delivery;
 }
 
-/** A conversation in the middle of a handoff (fenced): every admission to it is held in the journal. */
+/** A conversation in the middle of a handoff (fenced): every admission to it waits for the switch. */
 async function fencedWorld() {
   const w = standardWorld();
   const r = await readyRecord(w);
@@ -44,21 +44,25 @@ async function fencedWorld() {
   return { w, engine, release: g.open, start };
 }
 
-test("a firing held behind a handoff fence is recalled when its schedule is cancelled (never posted to the successor)", async () => {
+test("a firing waiting for a handoff switch is recalled when its schedule is cancelled (never posted to the successor)", async () => {
   const f = await fencedWorld();
   const store = memoryStore();
   const delivery = wire(f.engine);
   try {
     const { job } = await createJob({ prompt: "check the deploy", sessionID: "ses_p", cron: "*/5 * * * *" }, store);
-    const other = await createJob({ prompt: "other check", sessionID: "ses_p", cron: "*/5 * * * *" }, store);
-    await createScheduler({ ...store, sendPrompt: (a) => delivery.deliver(a), now: () => at(5) }).tick();
-    assert.deepEqual(journal(f.w).sort(), [job.id, other.job.id].sort(), "both firings are held in the journal");
+    await createJob({ prompt: "other check", sessionID: "ses_p", cron: "*/5 * * * *" }, store);
+    const results = [];
+    const tick = createScheduler({ ...store, sendPrompt: async (a) => results.push(await delivery.deliver(a)), now: () => at(5) }).tick();
+    await settle();
+    assert.deepEqual(journal(f.w), [], "nothing is stored");
 
     assert.deepEqual(await deleteJob(job.id, store), { ok: true, deleted: true });
-    assert.deepEqual(journal(f.w), [other.job.id], "the cancelled one is gone from the durable journal");
 
     f.release();
     const out = await f.start;
+    await tick;
+    await settle(20);
+    assert.equal(results[0].dropped, true);
     const texts = f.w.accepted(out.successorId).map((m) => m.text);
     assert.ok(texts.includes("other check"));
     assert.ok(!texts.includes("check the deploy"), "the cancelled check reached the conversation");
@@ -67,13 +71,13 @@ test("a firing held behind a handoff fence is recalled when its schedule is canc
   }
 });
 
-test("…and after a restart: the journal is read back by a new process and the cancelled firing is not posted", async () => {
+test("…and from an earlier version's journal after a restart: the cancelled firing is not posted", async () => {
   const f = await fencedWorld();
   const store = memoryStore();
-  const delivery = wire(f.engine);
   try {
     const { job } = await createJob({ prompt: "check after restart", sessionID: "ses_p", cron: "*/5 * * * *" }, store);
-    await createScheduler({ ...store, sendPrompt: (a) => delivery.deliver(a), now: () => at(5) }).tick();
+    (f.engine._state.held.ses_p ??= []).push({ id: "msg_old", kind: "prompt", args: { messageID: "msg_old", text: "check after restart", sourceRef: job.id, scheduleIds: [job.id] }, at: 1 });
+    await f.engine._persist();
     // the box restarts: everything in memory is gone, the journal is on disk
     const e2 = f.w.build();
     setJobCancelledHook((id) => e2.dropHeldForSchedule(id));

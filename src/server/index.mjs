@@ -934,6 +934,7 @@ await moveSharedSignIn();
 const { stop: stopSchedulePoller } = startSchedulePoller(
   {
     sendPrompt: (args) => promptDelivery.deliver(args),
+    isSwitching: (sid) => handoffEngine.isSwitching(sid),
     fireNotify: (args) => push.fireNotify(args),
     publish: (evt) => bus.publish(evt),
   },
@@ -6953,6 +6954,7 @@ const backgroundWork = {
     upgradePausable.schedule = startSchedulePoller(
       {
         sendPrompt: (args) => promptDelivery.deliver(args),
+        isSwitching: (sid) => handoffEngine.isSwitching(sid),
         fireNotify: (args) => push.fireNotify(args),
         publish: (evt) => bus.publish(evt),
       },

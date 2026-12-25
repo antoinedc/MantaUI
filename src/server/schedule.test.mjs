@@ -878,3 +878,31 @@ test("a routine moved into a chat fires as origin routine with the routine id as
   assert.equal(h.sent[0].sourceRef, "rt_42");
   assert.equal(h.sent[0].coalesceKey, "sched:job1", "pacing is unchanged");
 });
+
+test("a one-shot due while a handoff is switching the chat is kept, survives a restart, and fires once after", async () => {
+  const job = { ...baseJob, id: "switch1", cron: "1 9 18 8 *", recurring: false, dueAt: localDate(2026, 8, 18, 9, 1).getTime() };
+  const h = branchHarness([job], localDate(2026, 8, 18, 9, 1));
+  let switching = true;
+  await createScheduler({ ...h.deps, isSwitching: (sid) => switching && sid === "ses_abc" }).tick();
+  assert.equal(h.promptSent.length, 0);
+  assert.equal(h.jobs.length, 1, "not used up");
+  // a new scheduler (a restart), a later minute: the one-shot's own minute is gone
+  switching = false;
+  const later = createScheduler({ ...h.deps, isSwitching: () => false, now: () => localDate(2026, 8, 18, 9, 3) });
+  await later.tick();
+  await later.tick();
+  assert.deepEqual(h.promptSent.map((p) => p.text), ["check the deploy"]);
+  assert.equal(h.jobs.length, 0);
+});
+
+test("a recurring firing that waited for a switch fires once and keeps its schedule", async () => {
+  const job = { ...baseJob, id: "switch2", cron: "1 9 18 8 *" };
+  const h = branchHarness([job], localDate(2026, 8, 18, 9, 1));
+  await createScheduler({ ...h.deps, isSwitching: () => true }).tick();
+  const later = createScheduler({ ...h.deps, isSwitching: () => false, now: () => localDate(2026, 8, 18, 9, 2) });
+  await later.tick();
+  await later.tick();
+  assert.equal(h.promptSent.length, 1);
+  assert.equal(h.jobs.length, 1);
+  assert.equal("deferred" in h.jobs[0], false);
+});
