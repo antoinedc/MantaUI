@@ -59,6 +59,8 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
   box-shadow: 0 18px 40px -16px rgb(16 40 80 / 0.3);
   font-size: 13px;
 }
+/* a press on the page is the frame's own and would leave the menu open: while one is open the frame takes no pointer, so the press closes it */
+dialog.wm-sheet:has(:is(.wm-pvers, .wm-pshare):popover-open) .wm-pframe { pointer-events: none; }
 /* the version menu: as wide as its longest line up to the cap, and scrolling when the texts make it taller than the window */
 .wm-pvers { width: max-content; max-height: calc(100dvh - 72px); overflow-y: auto; }
 .wm-pmi {

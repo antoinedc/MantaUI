@@ -657,6 +657,7 @@ export function buildHandlers({
   projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
+  failureContext = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
   workFeed = null,
   // What the person can do about a failed task (src/server/work/failedActions.mjs): `work:run-again`, `work:drop`. `{ engine, handle }`; null when not wired (tests): they answer 503.
@@ -2924,7 +2925,7 @@ export function buildHandlers({
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
     ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, projectNames: artifactProjectNames, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
-    ...buildContextHandlers(contextText),
+    ...buildContextHandlers(contextText, { failures: failureContext }),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
     ...buildFeedHandlers(workFeed),
     // ---- a failed task's actions (work modes): Run again, Drop ----

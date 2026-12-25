@@ -6,6 +6,7 @@ import { openFixture } from "../artifactFixture.mjs";
 import { createRecoveryLedger } from "./ledger.mjs";
 import { createRecoveryEngine } from "./engine.mjs";
 import { createRecoveryView } from "./view.mjs";
+import { buildContextHandlers } from "../contextRpc.mjs";
 import { createRepeatGate } from "./repeatGate.mjs";
 import { createTrackerEngine } from "../../tracker/engine.mjs";
 import { readFileSync } from "node:fs";
@@ -80,9 +81,9 @@ function rig(over = {}) {
       return id;
     },
     /** A run of `itemId` and its record. */
-    run(id, itemId, { status = "failed", at = clock - MIN, endReason = null, routine = null, job = {} } = {}) {
+    run(id, itemId, { status = "failed", at = clock - MIN, endReason = null, routine = null, project = "orchard", job = {} } = {}) {
       fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,started_at,ended_at,end_reason,routine_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        id, itemId, "orchard", routine ? "routine" : "task", "filed", "Digest", status, at - 1000, at - 1000, status === "running" || status === "queued" ? null : at, endReason, routine);
+        id, itemId, project, routine ? "routine" : "task", "filed", "Digest", status, at - 1000, at - 1000, status === "running" || status === "queued" ? null : at, endReason, routine);
       jobs.push({ id, status, createdAt: at - 1000, finishedAt: at, endReason, childSessionID: `ses_${id}`, submittedAt: at - 1000, prompt: "Send the digest", ...job });
     },
     rows: () => fx.handle.all("SELECT * FROM recovery ORDER BY first_failed_at, latest_job_id"),
@@ -1487,3 +1488,96 @@ for (const status of ["stopped", "lost", "running"]) {
     assert.equal(await retryWithNoRow(r), "yes");
   }));
 }
+
+// ---- why a failure question is asked: `needs:context` (the design's "What led here" and "If it waits") --------------------------------------
+// T0 is Fri 15 Jan 2027 08:00 UTC; the lines are worded in the box's time zone.
+const inUtc = (fn) => async () => {
+  const before = process.env.TZ;
+  process.env.TZ = "UTC";
+  try { await fn(); } finally { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; }
+};
+const why = (r, wait) => buildContextHandlers(null, { failures: r.engine })["needs:context"]({ key: wait.contextKey });
+const lines = (got) => got.text.ledHere.map((l) => `${l.at}: ${l.text}`);
+const PENDING = { state: "pending", text: null, sources: [], writtenAt: null, stale: false };
+
+test("why: routines whose folder is gone", inUtc(() => world({}, async (r) => {
+  for (let i = 1; i <= 7; i++) r.run(`job_${i}`, r.item(), { routine: `rtn_${i}`, job: { error: GONE } });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.contextKey, `q:failure:${wait.waitId}`);
+  const got = await why(r, wait);
+  assert.deepEqual([got.state, got.sources, got.writtenAt, got.stale], ["written", [], null, false]);
+  assert.equal(got.text.ledHere.length, 7);
+  assert.deepEqual(lines(got).slice(0, 2), [
+    "Fri 15 Jan 07:59: #1 Digest: Its folder had been deleted.",
+    "Fri 15 Jan 07:59: #2 Digest: Its folder had been deleted. It was added to this question.",
+  ]);
+  assert.doesNotMatch(JSON.stringify(got), /\/srv\/|could not start/);
+  assert.deepEqual(got.text.options, [{ label: "Pause the 7 routines", effect: "Nothing starts until you turn them on again in Routines.", recommended: true }]);
+  assert.equal(got.text.ifItWaits, "The 7 routines don't run.");
+})));
+
+test("why: blocked twice by the provider's safeguards", inUtc(() => world({}, async (r) => {
+  const item = r.item();
+  r.world.remedies = accountRemedies({ provider: "claude", seatId: "seat-a" });
+  r.run("job_1", item, { job: refusedJob });
+  await r.pass();
+  await r.pass(31_000);
+  r.run("job_2", item, { at: T0 + MIN, job: refusedJob });
+  r.world.remedies = accountRemedies(null);
+  await r.pass(MIN);
+  const [wait] = await r.engine.waits();
+  const got = await why(r, wait);
+  assert.deepEqual(lines(got), [
+    "Fri 15 Jan 07:59: Claude's safeguards blocked it. Manta checked the steps that were cut off: nothing had gone out.",
+    "Fri 15 Jan 08:00: Another try was made.",
+    "Fri 15 Jan 08:01: Claude's safeguards blocked it. Manta checked the steps that were cut off: nothing had gone out.",
+  ]);
+  assert.deepEqual(got.text.options.map((o) => [o.label, o.recommended]), [["Use the Ronda account", true], ["Use gpt-large", false], ["Drop it", false]]);
+  assert.equal(got.text.options[0].effect, "It starts again on the Ronda account.");
+  assert.equal(got.text.ifItWaits, "The task doesn't run.");
+})));
+
+test("why: cut off while sending", inUtc(() => world({ mayRepeat: "ask", nextRun: T0 + 23 * HOUR }, async (r) => {
+  r.world.answers.set("job_1", { effect: "some", kind: "send", done: 6, total: 10, evidence: ["sent with /srv/work/send.sh"] });
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", routine: "rtn_1" });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  const got = await why(r, wait);
+  assert.deepEqual(lines(got), ["Fri 15 Jan 07:44: It ran out of time. Manta checked without repeating anything: 6 of 10 went out. For the other 4 there is no record either way."]);
+  assert.equal(got.text.ifItWaits, "Nothing is sent. The next run starts Sat 16 Jan 07:00 as usual.");
+})));
+
+test("why: one question for two projects names both tasks", inUtc(() => world({ usable: 0 }, async (r) => {
+  const signedOut = { error: "401 revoked", failure: { status: 401, provider: "anthropic" } };
+  r.run("job_1", r.item(), { job: signedOut });
+  r.run("job_2", r.item({ project: "envie" }), { at: T0 - 30_000, project: "envie", job: signedOut });
+  await r.pass();
+  const [wait, ...more] = await r.engine.waits();
+  assert.equal(more.length, 0);
+  assert.deepEqual(wait.failure.projects, ["orchard", "envie"]);
+  const got = await why(r, wait);
+  assert.deepEqual(lines(got), [
+    "Fri 15 Jan 07:59: #1 Digest: Claude was signed out.",
+    "Fri 15 Jan 07:59: #2 Digest: Claude was signed out. It was added to this question.",
+  ]);
+  assert.equal(got.text.ifItWaits, "The 2 tasks don't run.");
+})));
+
+test("why: the run records were cleaned up: what the recovery record holds is said, and no more", inUtc(() => world({}, async (r) => {
+  const { wait } = await askedAfterTime(r);
+  r.jobs.length = 0;
+  r.fx.handle.run("DELETE FROM item_run");
+  const got = await why(r, wait);
+  assert.deepEqual(lines(got), ["Fri 15 Jan 07:59: It stalled."]);
+  assert.equal(got.text.ifItWaits, "The task doesn't run.");
+})));
+
+test("why: a settled or unknown question, or recovery off, answers as not written", () => world({}, async (r) => {
+  const { wait } = await askedAfterTime(r);
+  const off = buildContextHandlers({ read: () => assert.fail("a failure key is not the context writer's") }, { failures: null })["needs:context"];
+  assert.deepEqual(await off({ key: wait.contextKey }), PENDING);
+  assert.deepEqual(await why(r, { contextKey: "q:failure:fq_nothing" }), PENDING);
+  await r.engine.dismiss({ waitId: wait.waitId, holdSeq: wait.holdSeq });
+  assert.deepEqual(await why(r, wait), PENDING);
+}));

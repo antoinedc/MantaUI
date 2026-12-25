@@ -187,7 +187,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     notesTrigger.current?.focus();
   };
   const { adding, stopAdding, listOpen, edit, back, wentBack } = pins;
-  // the list opening by itself (after Send, on a new version) ends adding: the two are never both on. Never over an open note: that would close it and lose the words not yet added
+  // the list opening by itself (after Send) ends adding: the two are never both on. Never over an open note: that would close it and lose the words not yet added
   // (a ref, because a Send that finishes calls the function it was started with)
   const noteOpen = useRef(false);
   noteOpen.current = edit !== null;
@@ -235,15 +235,6 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     return () => document.removeEventListener("keydown", onKey);
   }, [notesUi]);
   const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current() : pins.onFrame(m));
-  // a new version arrived while the page is open: the list opens by itself, so the person sees what became of the notes (only when there are notes to see)
-  const latestId = page?.latestId ?? null;
-  const seenLatest = useRef<string | null>(null);
-  const hasNotes = pins.groups.yours.length + pins.groups.earlier.length + pins.groups.notPlaced.length > 0;
-  useEffect(() => {
-    if (latestId === null) return;
-    if (seenLatest.current !== null && seenLatest.current !== latestId && hasNotes) openNotes();
-    seenLatest.current = latestId;
-  }, [latestId, hasNotes, openNotes]);
 
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
