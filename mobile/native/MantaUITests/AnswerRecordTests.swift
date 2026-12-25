@@ -20,6 +20,8 @@ final class FakeAnswerBox: @unchecked Sendable {
     var dismissed = 0
     var paired = "box1"
     var onSend: (() -> Void)?
+    /// Runs while the answer is on the wire.
+    var duringSend: (@Sendable () async -> Void)?
 
     static let delivering: [String: JSONValue] = ["state": .string("open"), "delivering": .object([:])]
     static func answered(_ words: String) -> [String: JSONValue] {
@@ -37,6 +39,7 @@ final class FakeAnswerBox: @unchecked Sendable {
                 sent.append(reply)
                 if case .question(let id) = reply.target { received.append((paired, id)) }
                 onSend?()
+                await duringSend?()
                 if let e = sendError { throw e }
                 return self.reply
             },
@@ -185,6 +188,19 @@ final class AnswerRecordTests: XCTestCase {
 
     // MARK: - Delivery
 
+    func testAnAnswerIsSavedBeforeItLeavesAndItsCardSaysSending() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
+        await model.load()
+        let root = root
+        box.duringSend = { @MainActor [sending] in
+            XCTAssertEqual(VoiceOutbox(root: root).recordings.map { $0.answer?.stage }, [.waiting])
+            XCTAssertEqual(model.states["question:a"], sending)
+        }
+        await press(model)
+        XCTAssertEqual(box.sent.count, 1)
+    }
+
     func testAnAnswerStillBeingDeliveredNeverSaysSent() async {
         box.needs = NeedsYouRead(questions: [askedQuestion("a")])
         let (model, _) = launch()
@@ -276,11 +292,12 @@ final class AnswerRecordTests: XCTestCase {
 
     func testTwentyOneOfflineAnswersAllArrive() async {
         let (_, sender) = launch()
-        for n in 1...21 { keep(sender, "q\(n)", box: n <= 11 ? "box1" : "box2") }
+        // More than twenty for one box, and one for another.
+        for n in 1...22 { keep(sender, "q\(n)", box: n <= 21 ? "box1" : "box2") }
         box.sendError = MantaError.transport("offline")
         await sender.run()
         XCTAssertEqual(box.sent.count, 1, "stops when the box can't be reached")
-        XCTAssertEqual(disk().count, 21)
+        XCTAssertEqual(disk().count, 22)
 
         box.sendError = nil
         box.sent = []
@@ -288,8 +305,8 @@ final class AnswerRecordTests: XCTestCase {
         await launch().sender.run()
         box.paired = "box2"
         await launch().sender.run()
-        XCTAssertEqual(box.received.map(\.box), Array(repeating: "box1", count: 11) + Array(repeating: "box2", count: 10))
-        XCTAssertEqual(box.received.map(\.id), (1...21).map { "q\($0)" })
+        XCTAssertEqual(box.received.map(\.box), Array(repeating: "box1", count: 21) + ["box2"])
+        XCTAssertEqual(box.received.map(\.id), (1...22).map { "q\($0)" })
         XCTAssertTrue(disk().isEmpty)
     }
 
@@ -426,6 +443,15 @@ final class AnswerRecordTests: XCTestCase {
         XCTAssertThrowsError(try read("{}"))
     }
 
+    func testATrackersAnswerIsDeliveredOnlyWhenTheBoxSaysItStoredIt() {
+        let hold = DecisionReply(target: .wait(waitId: "itm_1", holdSeq: 4), answers: [["Drop it"]], isChoice: true)
+        XCTAssertEqual(AnswerOutcome.of(reply: ["ok": .bool(true)], to: hold), .delivered)
+        XCTAssertNil(AnswerOutcome.of(reply: [:], to: hold))
+        XCTAssertNil(AnswerOutcome.of(reply: nil, to: hold))
+        XCTAssertEqual(AnswerOutcome.of(reply: ["ok": .bool(false), "code": .string("STALE"), "error": .string("It moved on")],
+                                        to: hold), .closed("It moved on"))
+    }
+
     // MARK: - One answer per question
 
     func testSavedAnswersSurviveAndArePerBoxAndQuestion() {
@@ -451,6 +477,19 @@ final class AnswerRecordTests: XCTestCase {
         box.reply = ["ok": .bool(true)]
         await model.dismiss(model.decisions[0])
         XCTAssertTrue(disk().isEmpty)
+    }
+
+    func testASpokenAnswerAwaitingItsTapForAQuestionThatIsGoneReturnsToTheTalkBar() async throws {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, sender) = launch()
+        await model.load()
+        let take = try take(sender.outbox, for: "question:a")
+        model.holdForTap(model.decisions[0], reply: yes(model.decisions[0]), words: "Yes", take: take)
+        box.needs = NeedsYouRead()
+        await model.load()
+        XCTAssertNil(disk().first?.answer)
+        XCTAssertEqual(disk().first?.words, "Yes")
+        XCTAssertTrue(box.sent.isEmpty)
     }
 
     // MARK: - Another screen
