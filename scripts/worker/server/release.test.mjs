@@ -49,6 +49,10 @@ test("an update is installed beside the old release, checks itself, connects onc
   assert.equal(currentRelease(w.paths), "r2");
   assert.deepEqual(releases(w), ["current", "r2"]);
   assert.deepEqual(w.fetched, [["https://box.example/worker/v1/server/release", "Server cred"]]);
+  // unpacked as root: the files are root's, not those of whoever packed them
+  const unpacked = w.calls.filter((c) => c.startsWith("tar "));
+  assert.equal(unpacked.length, 1);
+  for (const call of unpacked) assert.match(call, /--no-same-owner/);
   const at = (re) => w.calls.findIndex((c) => re.test(c));
   assert.ok(at(/link\.mjs --check$/) > at(/npm-cli\.js ci /));
   assert.ok(at(/current\/app\/.*install\.mjs$/) > at(/link\.mjs --check$/));
@@ -99,6 +103,22 @@ test("a server whose walls don't work is refused: the box is told, and nothing r
   assert.ok(w.calls.some((c) => c.endsWith("manta-workspace uninstall")));
   assert.equal(existsSync(w.paths.releases), false);
   assert.ok(!w.calls.includes("systemctl restart manta-link.service"));
+});
+
+test("another Node is unpacked as root's too", async (t) => {
+  const w = world(t);
+  await update({ ...SPEC, nodeVersion: "24.2.0" }, { paths: w.paths, exec: w.exec, fetchImpl: async (url) => new Response(String(url).includes("nodejs.org") ? "node" : w.tar), lock: (_, fn) => fn() });
+  const unpacked = w.calls.filter((c) => c.startsWith("tar "));
+  assert.equal(unpacked.length, 2);
+  for (const call of unpacked) assert.match(call, /--no-same-owner/);
+});
+
+test("a server refused for its walls says why", async (t) => {
+  const w = world(t, { installed: false });
+  staged(w);
+  // as `manta-workspace` refuses: the reason on standard output, status 1
+  const exec = (command, args) => (args.at(-1) === "probe" ? run("/bin/sh", ["-c", `echo '{"ok":false,"error":"the walls do not work here"}'; exit 1`]) : w.exec(command, args));
+  await assert.rejects(setup(JOINED, { paths: w.paths, exec, fetchImpl: w.fetch }), { message: "the walls do not work here" });
 });
 
 test("a program is run with the environment it is given", async () => {

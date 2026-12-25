@@ -53,3 +53,67 @@ test("join once, take a command, answer it, be removed", async (t) => {
   assert.deepEqual(await removing, { ok: true });
   assert.equal((await post("poll", { release: "r1" }, joined.credential))[0], 410);
 });
+
+async function boxWith(t, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-own-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {}, ...options });
+  const http = createServer((req, res) => box.handle(req, res, req.url));
+  await new Promise((r) => http.listen(0, "127.0.0.1", r));
+  t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
+  const post = async (name, body, credential) => {
+    const res = await fetch(`http://127.0.0.1:${http.address().port}/worker/v1/server/${name}`, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) });
+    return [res.status, await res.json()];
+  };
+  const code = async () => (await box.mintCommand("https://box.example")).command.split("'").at(-2);
+  const join_ = async (credential) => (await post("join", { code: await code(), hostname: "h1", credential }))[1];
+  return { box, post, code, join: join_ };
+}
+
+test("a code stops working after 15 minutes", async (t) => {
+  let time = 1_000_000;
+  const w = await boxWith(t, { now: () => time });
+  const [early, late] = [await w.code(), await w.code()];
+  time += 15 * 60_000 - 1;
+  assert.equal((await w.post("join", { code: early }))[0], 200);
+  time += 1;
+  assert.equal((await w.post("join", { code: late }))[0], 403);
+});
+
+test("a repair that failed on the server does not lock it out; the old credential ends once the new one is used", async (t) => {
+  const w = await boxWith(t);
+  const first = await w.join();
+  const second = await w.join(first.credential);
+  // the server never got to keep the new one: it still calls with the old one
+  assert.equal((await w.post("poll", { release: "r1" }, first.credential))[0], 200);
+  assert.equal((await w.post("poll", { release: "r1" }, second.credential))[0], 200);
+  assert.equal((await w.post("poll", { release: "r1" }, first.credential))[0], 401);
+});
+
+test("removed after a failed repair, the server is told so", async (t) => {
+  const w = await boxWith(t);
+  const first = await w.join();
+  await w.join(first.credential);
+  await w.box.remove(first.serverId);
+  assert.equal((await w.post("poll", { release: "r1" }, first.credential))[0], 410);
+});
+
+test("an out-of-date server still gets its commands, Remove included, when the update can't be prepared", async (t) => {
+  const logged = [];
+  let boxRelease = "r1";
+  const pack = async (_root, out) => {
+    if (boxRelease !== "r1") throw new Error("the disk is full");
+    writeFileSync(out, "tar");
+  };
+  const w = await boxWith(t, { release: async () => boxRelease, pack, log: (line) => logged.push(line) });
+  const { credential, serverId } = await w.join();
+  boxRelease = "r2";
+  assert.equal((await w.post("poll", { release: "r1" }, credential))[0], 200);
+  const removing = w.box.remove(serverId);
+  const [status, { commands }] = await w.post("poll", { release: "r1" }, credential);
+  assert.equal(status, 200);
+  assert.deepEqual(commands.map((c) => c.argv), [["uninstall"]]);
+  await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
+  assert.deepEqual(await removing, { ok: true });
+  assert.match(logged.join("\n"), /update to r2 failed: the disk is full/);
+});

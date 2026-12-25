@@ -12,9 +12,14 @@ die() {
 field() { sed -n "s/.*\"$1\":\"\([A-Za-z0-9._-]*\)\".*/\1/p" <<<"$2"; }
 
 main() {
-  local url=${1:?the address of your Manta box is missing} code=${2:?the code is missing}
+  # a task's user must be able to read what is installed, however strict root's own setting is
+  umask 022
+  # url, releases, known, credential and staging are not local: the clean-up reads them after main is gone
+  url=${1:?the address of your Manta box is missing}
+  local code=${2:?the code is missing}
   local box_id='@BOX_ID@' root=${MANTA_JOIN_ROOT:-} # tests only
-  local state=$root/var/lib/manta-server releases=$root/opt/manta-releases
+  local state=$root/var/lib/manta-server
+  releases=$root/opt/manta-releases
   url=${url%/}
 
   [ "$(id -u)" = 0 ] || die "Run the command as root (it starts with sudo)."
@@ -35,7 +40,7 @@ main() {
   for auth in "$root"/root/.manta/auth.json "$root"/home/*/.manta/auth.json; do
     if [ -f "$auth" ] && grep -qF "\"$box_id\"" "$auth"; then die "This is your Manta box. It already runs tasks."; fi
   done
-  local known=""
+  known=""
   if [ -f "$state/link.json" ]; then
     local old
     old=$(cat "$state/link.json")
@@ -49,10 +54,11 @@ main() {
   answer=$(printf '{"code":"%s","hostname":"%s","credential":"%s"}' "$code" "$host" "$known" |
     curl -sS --max-time 120 -H 'content-type: application/json' --data-binary @- "$url/worker/v1/server/join") ||
     die "Your Manta box could not be reached at $url."
-  local credential release release_sum node node_sum server_id
+  local release release_sum node node_sum server_id why
   credential=$(field credential "$answer")
   if [ -z "$credential" ]; then
-    die "$(sed -n 's/.*"error":"\([^"]*\)".*/\1/p' <<<"$answer")"
+    why=$(sed -n 's/.*"error":"\([^"]*\)".*/\1/p' <<<"$answer")
+    die "${why:-$url did not answer as a Manta box. Check the address, then copy a new command from Manta.}"
   fi
   server_id=$(field serverId "$answer")
   release=$(field releaseId "$answer")
@@ -60,7 +66,7 @@ main() {
   node=$(field nodeVersion "$answer")
   node_sum=$(field nodeSha256 "$answer")
 
-  local staging=$releases/$release.new
+  staging=$releases/$release.new
   # a failure from here to the setup leaves nothing: the box is told, and what was unpacked goes
   cleanup() {
     rm -rf "$staging"
@@ -77,11 +83,12 @@ main() {
   local archive=node-v$node-linux-x64.tar.xz
   curl -fsSL --retry 3 -o "$staging/$archive" "https://nodejs.org/dist/v$node/$archive"
   echo "$node_sum  $staging/$archive" | sha256sum -c --quiet - || die "The download of Node is damaged. Run the command again."
-  tar -xJf "$staging/$archive" -C "$staging/node" --strip-components=1
+  # --no-same-owner: as root, tar would keep the archive's owners, and an ordinary user with that number could rewrite what root runs
+  tar -xJf "$staging/$archive" --no-same-owner -C "$staging/node" --strip-components=1
   rm "$staging/$archive"
   curl -fsSL --retry 3 -o "$staging/release.tgz" -H @<(printf 'authorization: Server %s\n' "$credential") "$url/worker/v1/server/release"
   echo "$release_sum  $staging/release.tgz" | sha256sum -c --quiet - || die "The download from your box is damaged. Run the command again."
-  tar -xzf "$staging/release.tgz" -C "$staging/app"
+  tar -xzf "$staging/release.tgz" --no-same-owner -C "$staging/app"
   rm "$staging/release.tgz"
 
   echo "Installing..."

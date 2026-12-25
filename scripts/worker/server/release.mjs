@@ -66,12 +66,27 @@ async function makeCurrent(paths, id) {
   await rename(next, join(paths.releases, "current"));
 }
 
+/** `manta-workspace <verb>` of `release`; a refusal is thrown with its own words, which it writes to standard output. */
+async function workspaceVerb(exec, release, verb) {
+  try {
+    await exec(join(release, "node/bin/node"), [join(release, SERVER, "manta-workspace"), verb]);
+  } catch (e) {
+    let said;
+    try {
+      said = JSON.parse(e.stdout).error;
+    } catch {
+      throw e; // it ended without an answer
+    }
+    throw new Error(said);
+  }
+}
+
 /** The units of the release that is current, then the wall proof under them. */
 async function apply(paths, exec) {
   const current = join(paths.releases, "current");
   const node = join(current, "node/bin/node");
   await exec(node, [join(current, SERVER, "install.mjs")]);
-  await exec(node, [join(current, SERVER, "manta-workspace"), "probe"]);
+  await workspaceVerb(exec, current, "probe");
 }
 
 /** Releases that neither `current` nor a workspace names go. */
@@ -100,7 +115,8 @@ export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetc
     try {
       await mkdir(join(staging, "app"), { recursive: true });
       await download(`${base(link.url)}/release`, join(staging, "release.tgz"), want.releaseSha256, { fetchImpl, headers: { authorization: `Server ${link.credential}` } });
-      await exec("tar", ["-xzf", join(staging, "release.tgz"), "-C", join(staging, "app")]);
+      // --no-same-owner: as root, tar would keep the archive's owners, and an ordinary user with that number could rewrite what root runs
+      await exec("tar", ["-xzf", join(staging, "release.tgz"), "--no-same-owner", "-C", join(staging, "app")]);
       await rm(join(staging, "release.tgz"));
       const old = join(paths.releases, "current/node");
       const same = existsSync(old) && (await exec(join(old, "bin/node"), ["--version"])).stdout.trim() === `v${want.nodeVersion}`;
@@ -109,7 +125,7 @@ export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetc
         const name = `node-v${want.nodeVersion}-linux-x64.tar.xz`;
         await download(`https://nodejs.org/dist/v${want.nodeVersion}/${name}`, join(staging, name), want.nodeSha256, { fetchImpl });
         await mkdir(join(staging, "node"));
-        await exec("tar", ["-xJf", join(staging, name), "-C", join(staging, "node"), "--strip-components=1"]);
+        await exec("tar", ["-xJf", join(staging, name), "--no-same-owner", "-C", join(staging, "node"), "--strip-components=1"]);
         await rm(join(staging, name));
       }
       await build(staging, { exec });
@@ -157,7 +173,7 @@ export async function setup(joined, { paths = PATHS, exec = run, staging = join(
       // the box drops the row it made, and the server is as it was
       await fetchImpl(`${base(joined.url)}/leave`, { method: "POST", headers: { authorization: `Server ${joined.credential}` } }).catch((x) => left.push(`the box was not told (${x.message})`));
       const current = join(paths.releases, "current");
-      if (existsSync(current)) await exec(join(current, "node/bin/node"), [join(current, SERVER, "manta-workspace"), "uninstall"]).catch((x) => left.push(x.message));
+      if (existsSync(current)) await workspaceVerb(exec, current, "uninstall").catch((x) => left.push(x.message));
       await rm(paths.releases, { recursive: true, force: true });
       if (left.length) e.message = `${e.message}\nNot everything could be cleaned up: ${left.join("; ")}`;
     }

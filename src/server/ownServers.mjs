@@ -156,7 +156,8 @@ export function createOwnServers({
   async function revoke(server) {
     const d = load();
     d.servers = d.servers.filter((s) => s.id !== server.id);
-    d.removed.push(server.credentialHash); // told "removed", not just "unknown", when it calls again
+    // told "removed", not just "unknown", when it calls again
+    d.removed.push(server.credentialHash, ...(server.earlierHash ? [server.earlierHash] : []));
     await save();
     for (const c of [...commands.values()]) if (c.serverId === server.id) c.cancel();
     of(server.id).wake?.();
@@ -192,14 +193,16 @@ export function createOwnServers({
     return { ok: true };
   }
 
-  function update(server, state, wanted) {
+  /** Tells `server` to install the box's release `id`. Not waited for: preparing it can fail or be slow, and the poll goes on. */
+  function update(server, state, id) {
     if (state.updating || now() - (state.updateFailedAt ?? -Infinity) < UPDATE_AGAIN_MS) return;
     state.updating = true;
     const failed = (why) => {
       state.updateFailedAt = now();
-      log(`server ${server.hostname} (${server.id}): the update to ${wanted.releaseId} failed: ${why}`);
+      log(`server ${server.hostname} (${server.id}): the update to ${id} failed: ${why}`);
     };
-    send(server.id, ["release"], JSON.stringify(wanted))
+    install()
+      .then((wanted) => send(server.id, ["release"], JSON.stringify(wanted)))
       .then((answer) => (answer.ok ? (state.updateFailedAt = undefined) : failed(answer.error)), (e) => failed(e.message))
       .finally(() => (state.updating = false));
   }
@@ -242,7 +245,7 @@ export function createOwnServers({
     if (!valid()) return expired();
     d.codes = d.codes.filter((c) => c.hash !== codeHash);
     // run again on a server of this box: the same row
-    // (its earlier credential too: a repair that failed on the server still holds that one)
+    // (a repair that failed on the server still holds the earlier credential, which keeps working until the new one is used)
     const held = typeof body.credential === "string" && body.credential ? hash(body.credential) : null;
     const known = held ? d.servers.find((s) => s.credentialHash === held || s.earlierHash === held) : null;
     if (known) known.earlierHash = held;
@@ -255,14 +258,22 @@ export function createOwnServers({
   }
 
   /** → the server this request's credential belongs to, or null with the refusal answered. */
-  function authenticate(req, res) {
+  async function authenticate(req, res) {
     const from = addressOf(req);
     if (failures.full(from)) return void reply(res, 429, { error: "too many failed attempts" });
     const token = /^Server ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1];
     const d = load();
-    const server = token ? d.servers.find((s) => s.credentialHash === hash(token)) : null;
-    if (server) return server;
-    if (token && d.removed.includes(hash(token))) return void reply(res, 410, { error: "removed" });
+    const held = token ? hash(token) : null;
+    const server = held ? d.servers.find((s) => s.credentialHash === held || s.earlierHash === held) : null;
+    if (server) {
+      // the new credential reached the server: the one before it ends
+      if (server.credentialHash === held && server.earlierHash) {
+        delete server.earlierHash;
+        await save();
+      }
+      return server;
+    }
+    if (held && d.removed.includes(held)) return void reply(res, 410, { error: "removed" });
     failures.add(from);
     reply(res, 401, { error: "not allowed" });
     return null;
@@ -276,7 +287,8 @@ export function createOwnServers({
     if (body.check) return reply(res, 200, { commands: [] }); // a new release proving it can reach the box
     Object.assign(state, { release: body.release, readings: body.readings ?? null });
     // (packing and nodejs.org are asked only when this server has to update)
-    if (body.release !== (await release())) update(server, state, await install());
+    const wanted = await release();
+    if (body.release !== wanted) update(server, state, wanted);
     const running = new Set(Array.isArray(body.running) ? body.running : []);
     const due = () => [...commands.values()].filter((c) => c.serverId === server.id && !running.has(c.id)).map(({ id, argv, stdin }) => ({ id, argv, ...(stdin === undefined ? {} : { stdin }) }));
     if (!due().length) {
@@ -314,7 +326,7 @@ export function createOwnServers({
       return res.end(script);
     }
     if (name === "join" && req.method === "POST") return joinServer(req, res);
-    const server = authenticate(req, res);
+    const server = await authenticate(req, res);
     if (!server) return;
     if (name === "poll" && req.method === "POST") return poll(req, res, server);
     if (name === "result" && req.method === "POST") return result(req, res, server);

@@ -146,7 +146,7 @@ export function run(command, args, { input, ok = [0], env } = {}) {
     const child = execFile(command, args, { timeout: 600_000, maxBuffer: 16 * 1048576, ...(env ? { env } : {}) }, (error, stdout, stderr) => {
       const status = error ? error.code : 0;
       if (ok.includes(status)) return resolve({ status, stdout });
-      reject(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`));
+      reject(Object.assign(new Error(`${command} ${args[0] ?? ""} failed (${status ?? error.signal}): ${String(stderr).trim().slice(-500)}`), { stdout }));
     });
     if (input !== undefined) {
       child.stdin.on("error", () => {}); // a program that exits early is reported by its status

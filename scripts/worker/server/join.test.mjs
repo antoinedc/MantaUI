@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,8 +26,8 @@ function world(t, { uid = 0, arch = "x86_64", memoryKB = 4_000_000, free = 50e9,
   for (const name of ["tar", "xz", "sha256sum", "flock", "git", "useradd", "userdel", "runuser", "pkill", "pgrep", "getent", "systemctl"]) stub(name, "exit 0");
   if (systemd) mkdirSync(join(root, "run/systemd/system"), { recursive: true });
   writeFileSync(join(root, "meminfo"), `MemTotal:       ${memoryKB} kB\n`);
-  const run = () => spawnSync("bash", ["-c", `sed "s/@BOX_ID@/box-1/" "$1" | bash -s -- https://box.example CODE`, "sh", SCRIPT], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, MANTA_JOIN_ROOT: root, MANTA_JOIN_MEMINFO: join(root, "meminfo") } });
-  return { root, run };
+  const run = ({ umask = "022" } = {}) => spawnSync("bash", ["-c", `umask ${umask}; sed "s/@BOX_ID@/box-1/" "$1" | bash -s -- https://box.example CODE`, "sh", SCRIPT], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, MANTA_JOIN_ROOT: root, MANTA_JOIN_MEMINFO: join(root, "meminfo") } });
+  return { root, run, stub };
 }
 
 for (const [what, options, message] of [
@@ -63,4 +63,53 @@ test("the box itself and another box's server are refused; a fit server gets the
   assert.equal(r.status, 1);
   assert.equal(r.stderr.trim(), "This command has expired. Copy a new one from Manta.");
   assert.equal(existsSync(join(fit.root, "opt")), false);
+});
+
+/** A box that takes the join; `node` is what happens to the download of Node. Every call of `tar` is noted. */
+function joining(t, node) {
+  const w = world(t);
+  w.stub(
+    "curl",
+    `out=; prev=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+case "$*" in
+  */server/join*) cat >/dev/null; echo '{"serverId":"srv-1","credential":"cred","releaseId":"r1","releaseSha256":"aa","nodeVersion":"24.1.0","nodeSha256":"bb"}';;
+  */server/leave*) echo left >>"${w.root}/left";;
+  *nodejs.org*) stat -c %a "${w.root}/opt/manta-releases" >"${w.root}/mode"; ${node};;
+  *) : >"$out";;
+esac`,
+  );
+  w.stub("sha256sum", "cat >/dev/null");
+  w.stub("tar", `echo "$*" >>"${w.root}/tar"`);
+  return w;
+}
+
+test("a download that fails leaves nothing, and the box is told", (t) => {
+  const w = joining(t, "exit 22");
+  const r = w.run();
+  assert.equal(r.status, 22, r.stderr);
+  assert.doesNotMatch(r.stderr, /unbound variable/);
+  assert.equal(readFileSync(join(w.root, "left"), "utf8"), "left\n");
+  assert.equal(existsSync(join(w.root, "opt/manta-releases")), false);
+});
+
+test("a task's user can reach the release, whatever root's umask is", (t) => {
+  const w = joining(t, "exit 22");
+  w.run({ umask: "027" });
+  assert.equal(readFileSync(join(w.root, "mode"), "utf8"), "755\n");
+});
+
+test("what is unpacked belongs to root, not to whoever owns the files in the archive", (t) => {
+  const w = joining(t, `: >"$out"`);
+  w.run();
+  const calls = readFileSync(join(w.root, "tar"), "utf8").trim().split("\n");
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /--no-same-owner/);
+});
+
+test("an answer that is not the box's says so", (t) => {
+  const w = world(t);
+  w.stub("curl", `cat >/dev/null; echo '<html>Sign in to continue</html>'`);
+  const r = w.run();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /https:\/\/box\.example did not answer as a Manta box/);
 });

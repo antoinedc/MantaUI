@@ -211,6 +211,20 @@ test("until the probe proves the walls, nothing is made or started; the probe le
   assert.equal((await w.make()).state, "made");
 });
 
+test("after a restart of the server, nothing is started or woken until the walls are proven again", async (t) => {
+  const w = world(t);
+  await w.make();
+  rmSync(join(w.paths.run, "walls-ok")); // /run is memory only
+  await assert.rejects(w.call("start a", ENROL), /not proven/);
+  writeFileSync(join(w.paths.run, "walls-ok"), "ok");
+  await w.call("start a", ENROL);
+  await w.call("rest a --for-ms 1000");
+  rmSync(join(w.paths.run, "walls-ok"));
+  await assert.rejects(w.call("wake a --limit-ms 60000 --keep-ms 5000"), /not proven/);
+  assert.equal((await w.call("get a")).workspace.state, "resting");
+  assert.ok(!w.calls.slice(w.calls.findLastIndex((c) => c.startsWith("systemctl stop manta-ws@a"))).some((c) => c.startsWith("systemctl start")));
+});
+
 test("uninstall leaves no workspace, unit, user, file or release", async (t) => {
   const w = world(t);
   await w.make("a");
