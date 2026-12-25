@@ -2009,6 +2009,11 @@ export function createHandoffEngine(deps = {}) {
     return [...out];
   }
 
+  /** Conversations something is waiting to reach: a held queue, or a replacement being started. */
+  function busySessions() {
+    return [...Object.keys(state.fences), ...Object.keys(state.held).filter((sid) => state.held[sid]?.length > 0)];
+  }
+
   /** A handoff is replacing `sessionId` right now: its text is being written, or it is starting (the fence). A card doesn't count. */
   function handoffInFlight(sessionId) {
     return Boolean(state.fences[sessionId]) || recordsFor(sessionId).some((r) => (r.state === "generating" || r.state === "starting") && (r.how ?? r.internal.plan?.how) === "clear");
@@ -2959,6 +2964,7 @@ export function createHandoffEngine(deps = {}) {
     chainOf,
     successorOf,
     handoffInFlight,
+    busySessions,
     policyFor,
     summariesFor,
     // lifecycle

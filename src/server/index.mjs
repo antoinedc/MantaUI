@@ -15,7 +15,7 @@ import { listProfiles, resolveProfileDir } from "./cpuProfile.mjs";
 import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
-import { readFile, stat, mkdir, rm } from "node:fs/promises";
+import { readFile, stat, mkdir, rm, statfs } from "node:fs/promises";
 import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
@@ -38,6 +38,10 @@ import {
 import { createConstraintStore, createConstraintExtractor } from "./optimizer/constraints.mjs";
 import { startQuietChildren } from "./quietChildren.mjs";
 import { createHistoryArchive } from "./historyArchive.mjs";
+import { resolveDbPath } from "./opencodeDb.mjs";
+import { runArchiveWrite } from "./historyArchiveWorker.mjs";
+import { createHistoryMover } from "./historyMover.mjs";
+import { protectionSources, readProtected } from "./historyProtection.mjs";
 import { ensureHistoryCommand } from "./historyShim.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
@@ -6764,6 +6768,33 @@ const handleRequest = async (req, res) => {
   res.end("not found");
 };
 
+// The conversation archive's mover (#93, src/server/historyMover.mjs): every few minutes, conversations idle for 14 days that nothing
+// protects move into the compressed archive. Nothing is deleted for age; no setting, no route. Paused with the other background work.
+const historyProtection = protectionSources({
+  windows: () => tmux.listChatSessionIds(),
+  runningSessions: () => oc.listActiveSessionIds({ strict: true }),
+  queuedSessions: async () => [...promptDelivery.queuedSessions(), ...handoffEngine.busySessions()],
+  waitingSessions: () => taskQuestions.owedSessions(),
+  jobs: () => loadDelegateJobsStrictShared(),
+  projectChats: async () => topicsEngine.live.threads().map((t) => t.liveSessionId),
+  internalSessions: () => internalSessionIds(),
+});
+const historyMover = createHistoryMover({
+  dbPath: resolveDbPath,
+  read: (task, args) => knowledgeRunDbTask(task, args),
+  write: runArchiveWrite,
+  archive: historyArchive,
+  readProtected: () => readProtected(historyProtection),
+  chainOf: (id) => handoffEngine.chainOf(id),
+  engine: oc.archiveEngine,
+  running: async () => (await oc.listActiveSessionIds({ strict: true })).length > 0,
+  blocked: () => (upgradeV2.isUpgradeMode() ? "an upgrade is running" : null),
+  freeDiskBytes: async (dir) => {
+    const s = await statfs(dir);
+    return Number(s.bavail) * Number(s.bsize);
+  },
+});
+
 // ---------- OpenCode V1 → V2 upgrade (slice C3, K3) ----------
 // Durable, resumable state machine (src/server/upgradeV2.mjs). While it runs the box is in UPGRADE
 // MODE (see the gate right after the auth gate in handleRequest). Pausing background work = stopping
@@ -6777,8 +6808,10 @@ const backgroundWork = {
       try { upgradePausable[k]?.(); } catch { /* already stopped */ }
       upgradePausable[k] = null;
     }
+    await historyMover.pause(); // the move in progress finishes first: OpenCode may be about to stop
   },
   resumeBackground: async () => {
+    historyMover.resume();
     if (upgradePausable.schedule) return; // never ran a pause, or already resumed
     upgradePausable.schedule = startSchedulePoller(
       {
@@ -6830,6 +6863,7 @@ const historyShrink = createHistoryShrink({
     return null;
   },
 });
+historyMover.start();
 historyShrink
   .boot()
   .then(() => startPoller(() => historyShrink.check(), { intervalMs: 10 * 60_000, label: "history-shrink", immediate: false }))

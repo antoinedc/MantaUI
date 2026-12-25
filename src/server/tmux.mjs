@@ -428,6 +428,14 @@ async function tmuxListingOutput(sessFmt, winFmt) {
   };
 }
 
+/** The conversations of every chat window on the box. THROWS when tmux can't be listed (no server: right after a reboot), where
+ *  `listProjects` answers an empty box: a caller that must not mistake "can't tell" for "nothing is open" (historyMover.mjs). */
+export async function listChatSessionIds() {
+  const { stdout, swallowed } = await tmuxListOutput(["list-windows", "-a", "-F", "#{@manta-session-id}"]);
+  if (swallowed) throw new Error("tmux has no server to list");
+  return stdout.split("\n").map((id) => id.trim()).filter(Boolean);
+}
+
 /** Every live tmux session name (including ones Manta does not own) — the "taken" set for name allocation. */
 export async function listSessionNames() {
   const { stdout } = await tmuxListOutput(["list-sessions", "-F", "#{session_name}"]);

@@ -441,5 +441,7 @@ export function createPromptDelivery({
   // How many prompts wait for a busy session (the history-file rebuild does not start while one waits).
   const queuedCount = () => [...pending.values()].reduce((n, q) => n + q.length, 0);
 
-  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale, queuedCount };
+  const queuedSessions = () => [...pending.entries()].filter(([, q]) => q.length > 0).map(([sessionId]) => sessionId);
+
+  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale, queuedCount, queuedSessions };
 }

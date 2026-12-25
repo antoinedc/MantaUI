@@ -217,3 +217,75 @@ export function removeFromArchive(sqlite, { livePath, ids }) {
     db.close();
   }
 }
+
+/**
+ * The conversations of `ids` whose archived copy is NOT exactly what the history file holds: every column of the conversation and of each
+ * message (the message text unpacked, compared byte for byte), and every side row. A column only the archive has is ignored.
+ */
+export function verifyArchived(sqlite, { livePath, ids }) {
+  const live = new sqlite.DatabaseSync(livePath, { readOnly: true });
+  let db;
+  try {
+    live.exec("PRAGMA busy_timeout = 5000; BEGIN");
+    db = new sqlite.DatabaseSync(archivePath(livePath), { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
+    return ids.filter((id) => !sameConversation(live, db, id));
+  } finally {
+    db?.close();
+    live.close();
+  }
+}
+
+const bytes = (v) => (v == null ? null : Buffer.from(v));
+const sameValue = (a, b) => (a instanceof Uint8Array || b instanceof Uint8Array ? a != null && b != null && bytes(a).equals(bytes(b)) : a === b);
+const sameRow = (live, kept) =>
+  Boolean(kept) &&
+  Object.keys(live).every((c) =>
+    // only message text is stored packed
+    c === "data" && "session_id" in live ? gunzipSync(kept.data).equals(Buffer.from(live.data)) : sameValue(live[c], kept[c]),
+  );
+
+function sameConversation(live, db, id) {
+  const row = live.prepare("SELECT * FROM session_v2 WHERE id = ?").get(id);
+  if (!row || !sameRow(row, db.prepare("SELECT * FROM session_v2 WHERE id = ?").get(id))) return false;
+  const count = db.prepare("SELECT count(*) AS n FROM session_message WHERE session_id = ?").get(id).n;
+  const one = db.prepare("SELECT * FROM session_message WHERE id = ? AND session_id = ?");
+  let seen = 0;
+  for (const m of live.prepare("SELECT * FROM session_message WHERE session_id = ?").iterate(id)) {
+    if (!sameRow(m, one.get(m.id, id))) return false;
+    seen++;
+  }
+  if (seen !== count) return false;
+  const kept = db.prepare("SELECT tbl, row FROM side_row WHERE session_id = ?").all(id).map((r) => `${r.tbl} ${unpack(r.row)}`);
+  const now = [];
+  for (const [table, key] of Object.entries(SIDE_TABLES)) {
+    if (columns(live, "main", table).length === 0) continue;
+    for (const r of live.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).all(id)) now.push(`${table} ${JSON.stringify(r)}`);
+  }
+  return kept.sort().join("\n") === now.sort().join("\n");
+}
+
+/**
+ * Copy (copyToArchive), then read the copy back from disk and compare it. A difference drops the copy and throws.
+ * @returns {{ messages: number, liveBytes: number, archivedBytes: number }}
+ */
+export function copyVerified(sqlite, { livePath, sessions }) {
+  copyToArchive(sqlite, { livePath, sessions });
+  const ids = sessions.map((s) => s.id);
+  const wrong = verifyArchived(sqlite, { livePath, ids });
+  if (wrong.length) {
+    removeFromArchive(sqlite, { livePath, ids });
+    throw new Error(`the archived copy differs from the history file: ${wrong.join(", ")}`);
+  }
+  const db = new sqlite.DatabaseSync(archivePath(livePath), { readOnly: true });
+  const live = new sqlite.DatabaseSync(livePath, { readOnly: true });
+  try {
+    const marks = ids.map(() => "?").join(",");
+    const size = (d) => d.prepare(`SELECT count(*) AS n, coalesce(sum(length(CAST(data AS BLOB))), 0) AS bytes FROM session_message WHERE session_id IN (${marks})`).get(...ids);
+    const before = size(live);
+    return { messages: before.n, liveBytes: before.bytes, archivedBytes: size(db).bytes };
+  } finally {
+    live.close();
+    db.close();
+  }
+}

@@ -1277,6 +1277,12 @@ export function createTaskQuestions({
     return open.filter((q) => q.parentSessionID === sessionID || (asked.get(q.sessionID) ?? q.sessionID) === sessionID).sort((a, b) => a.askedAt - b.askedAt);
   }
 
+  /** The conversations a question of which still waits for the user or for its answer to arrive. Throws when the store is unreadable. */
+  async function owedSessions() {
+    const list = await readStore({ strict: true });
+    return list.filter(isLive).flatMap((q) => [q.sessionID, q.parentSessionID]).filter(Boolean);
+  }
+
   /** The forms of stored questions whose placeholder reply is still owed: they are still pending in opencode, and already listed as stored questions (Needs you shows each once). */
   /** One stored question as it leaves the box (the context writer reads it), or null when there is none by that id. */
   async function get(id) {
@@ -1610,5 +1616,6 @@ export function createTaskQuestions({
     pendingSteer,
     markContinuePending,
     hasContinuePending,
+    owedSessions,
   };
 }

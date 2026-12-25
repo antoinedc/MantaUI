@@ -147,4 +147,65 @@ const canonical = (v) =>
   Array.isArray(v) ? v.map(canonical) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v;
 const sameJson = (a, b) => a === b || JSON.stringify(canonical(JSON.parse(a))) === JSON.stringify(canonical(JSON.parse(b)));
 
-export const ARCHIVE_TASKS = { archiveIndex, archiveState, archiveSession, archiveMessages, archiveMessage, archiveList, archiveTree, archiveImportBody, archiveCompare };
+// ---- the mover (historyMover.mjs) ----
+
+/** OpenCode's tables whose rows of a conversation are archived with it. Rows in any other table keep a conversation where it is. */
+const ARCHIVED_TABLES = new Set(["session_v2", "session_message", "instruction_state", "event_sequence", "job"]);
+
+/** The conversations (of `ids`, or all) that another table holds rows for. */
+function withOtherData(db, ids) {
+  const out = new Set();
+  for (const { name } of db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all()) {
+    if (ARCHIVED_TABLES.has(name)) continue;
+    for (const { name: column } of db.prepare(`PRAGMA main.table_info("${name}")`).all()) {
+      if (column !== "session_id" && column !== "aggregate_id") continue;
+      const only = ids ? ` AND "${column}" IN (${marks(ids)})` : "";
+      for (const r of db.prepare(`SELECT DISTINCT "${column}" AS id FROM main."${name}" WHERE "${column}" IS NOT NULL${only}`).all(...(ids ?? []))) out.add(r.id);
+    }
+  }
+  return out;
+}
+
+/** `ids` and everything below them in the history file. */
+function withDescendants(db, ids) {
+  const out = new Set(ids);
+  const children = db.prepare("SELECT id FROM main.session_v2 WHERE parent_id = ?");
+  for (const id of out) for (const c of children.all(id)) out.add(c.id);
+  return [...out];
+}
+
+/**
+ * What the mover decides from, read from the history FILE only: each conversation's parent, newest activity, message count, whether an
+ * undo is in progress and whether another table holds rows for it; and `both`: the ids that are in the archive as well. `ids`: only
+ * those conversations and what is below them.
+ */
+function moverCandidates(db, { ids } = {}) {
+  const wanted = ids ? withDescendants(db, ids) : null;
+  const only = (column) => (wanted ? ` WHERE ${column} IN (${marks(wanted)})` : "");
+  const stats = new Map();
+  // answered from the (session_id, time_created, id) index alone
+  for (const r of db.prepare(`SELECT session_id, count(*) AS n, max(time_created) AS t FROM main.session_message${only("session_id")} GROUP BY session_id`).all(...(wanted ?? []))) stats.set(r.session_id, r);
+  const other = withOtherData(db, wanted);
+  const columns = new Set(db.prepare('PRAGMA main.table_info("session_v2")').all().map((c) => c.name));
+  const undo = columns.has("revert") ? "revert IS NOT NULL" : "0";
+  const conversations = db
+    .prepare(`SELECT id, parent_id, time_created, time_updated, ${undo} AS undo FROM main.session_v2${only("id")}`)
+    .all(...(wanted ?? []))
+    .map((r) => ({
+      id: r.id,
+      parentID: r.parent_id ?? null,
+      lastAt: Math.max(r.time_created ?? 0, r.time_updated ?? 0, stats.get(r.id)?.t ?? 0),
+      messages: stats.get(r.id)?.n ?? 0,
+      undo: Boolean(r.undo),
+      otherData: other.has(r.id),
+    }));
+  const both = hasArchive(db) ? db.prepare("SELECT a.id FROM arch.session_v2 a JOIN main.session_v2 l ON l.id = a.id").all().map((r) => r.id) : [];
+  return { conversations, both };
+}
+
+/** The bytes of these conversations' message text in the history file: the most their copy can take. */
+function moverSize(db, { ids }) {
+  return db.prepare(`SELECT coalesce(sum(length(CAST(data AS BLOB))), 0) AS n FROM main.session_message WHERE session_id IN (${marks(ids)})`).get(...ids).n;
+}
+
+export const ARCHIVE_TASKS = { moverCandidates, moverSize, archiveIndex, archiveState, archiveSession, archiveMessages, archiveMessage, archiveList, archiveTree, archiveImportBody, archiveCompare };
