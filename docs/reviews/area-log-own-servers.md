@@ -6,7 +6,8 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 |---|---|---|---|---|---|
 | 2026-12-25 | #486 PR 1 "Safe to join" (with #674) | new feature | changes requested, round 2 | `2026-12-25-owner-review-own-servers-pr1-round2.md` (after `…-pr1.md`); read at d143eb97 | @dev round 3 is running; five changes in the round 2 note; machine runs need someone with the VM key; on return @tech-lead |
 | 2026-12-25 | #486 PR 1, real-server checks | new feature | signed off | `2026-12-25-owner-review-own-servers-pr1-round4.md`; 0b88d5fa54 | lead merges and releases, then the live check in its section 5 |
-| 2026-12-25 | #486 PR 2 "Tasks on one server" | new feature | specced | waits for PR 1 and the recorded M1 verdict; three additions in the PR 1 review, section 4, and one in round 4, section 3 point 2 | after PR 1 |
+| 2026-12-25 | M1 verdict (tasks on separate machines) | milestone | passed with named limits | `2026-12-25-m1-verdict.md`; two runs, 10 of 10 each; the 23 Dec bugs 1 and 2 fixed (f73f202d1b), 3 softened (7ca290659c) | PR 2 no longer waits for it |
+| 2026-12-25 | #486 PR 2 "Tasks on one server" | new feature | specced, brief ready | `2026-12-25-m1-verdict.md`, section 5 (includes the additions of both PR 1 reviews) | lead launches @dev once PR 1 is on main; on return @tech-lead |
 | 2026-12-25 | #486 PR 3 choice, PR 4 screen | new feature | specced | PR 3 after 10 real tasks compared with the box | after PR 2 |
 
 ## Cause groups

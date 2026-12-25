@@ -1,0 +1,37 @@
+diff --git a/scripts/worker/e2e/drive.mjs b/scripts/worker/e2e/drive.mjs
+index a93521f6a2..ef5e8632ec 100644
+--- a/scripts/worker/e2e/drive.mjs
++++ b/scripts/worker/e2e/drive.mjs
+@@ -312,6 +312,23 @@ async function during(tasks) {
+   await until("the workers connect again", () => accepted > links, 120_000).catch((e) => say(e.message));
+   events.cut.reconnects = accepted - links;
+   say(`link back; ${events.cut.reconnects} new worker connections`);
++
++  // M1's accept line "switching off mid-task loses nothing": the switch goes off while the last tasks run, then the server is killed too
++  await until("the last task is mid-command", () => tasks.length === TASKS && inCommand(tasks).some((t) => t.n === TASKS), 900_000);
++  await sleep(3000);
++  events.off = { from: Date.now(), during: inCommand(tasks).map((t) => t.tag) };
++  say(`switching machines off while ${events.off.during} run, then killing the server`);
++  const file = state("workers.json");
++  const on = readFileSync(file, "utf8");
++  writeFileSync(file, JSON.stringify({ ...JSON.parse(on), enabled: false }));
++  await sleep(3000);
++  await killServer();
++  await startServer();
++  await until("they end with machines off", () => events.off.during.every((tag) => tasks.find((t) => t.tag === tag).endedAt), 300_000).catch((e) => say(e.message));
++  await sleep(5000);
++  events.off.to = Date.now();
++  writeFileSync(file, on);
++  say("machines on again");
+ }
+ 
+ /** How one task ended, read from the record, the lead's chat, the box's branch and the machine calls. */
+@@ -340,7 +357,7 @@ async function row(t, kind) {
+     totalS: ((t.endedAt ?? Date.now()) - t.startedAt) / 1000,
+     firstTurns: seen.filter((s) => s.tag === t.tag && s.turn === 0).length,
+     // the event met its command, or it was started while the event went on
+-    hit: ["shortCut", "restart", "cut"].flatMap((e) => (events[e]?.during.includes(t.tag) ? [e] : t.startedAt >= events[e]?.from - 20_000 && t.startedAt <= events[e]?.to ? [`launched near ${e}`] : [])).join("+"),
++    hit: ["shortCut", "restart", "cut", "off"].flatMap((e) => (events[e]?.during.includes(t.tag) ? [e] : t.startedAt >= events[e]?.from - 20_000 && t.startedAt <= events[e]?.to ? [`launched near ${e}`] : [])).join("+"),
+     note: j.place?.note ?? null,
+     error: t.error ?? j.error ?? null,
+     jobId: t.id,
