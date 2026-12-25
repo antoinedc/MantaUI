@@ -83,6 +83,9 @@ const quotesOf = (findings) => [...new Set(findings.filter(sentIn).flatMap((f) =
 const wholeRead = (run) => run.findings.some((f) => f.how !== "resume"); // of the finished steps too, not only the cut-off ones
 const namesOf = (runs) => runs.map((r) => r.job_id).join(", ");
 
+// the quotes can say how many went out without saying to whom, and a continued task can be a new conversation that doesn't know either
+const CAREFULLY = "Carry out their answer, but never repeat what did go out. First find in the run's record exactly what was done and for whom. If you can't tell, repeat nothing and ask the user, unless their answer accepts repeats. Say the same to whoever does the work.";
+
 /** What a message about a failed task says had gone out, and how its work goes on. `runs`: its runs, each with what was found of it. */
 function beforeStartingAgain(row, runs) {
   const findings = runs.flatMap((r) => r.findings);
@@ -538,7 +541,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const key = said.key ?? "words";
     try {
       if (said.words) {
-        await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_${q.id}_${row.id}`, text: `A task failed (${row.cause}) and Manta asked the user: “${storedOptions(q).text}” They answered: “${said.words}”. ${beforeStartingAgain(row, foundOf(row))} Carry out their answer.` });
+        const runs = foundOf(row);
+        const wentOut = runs.some((r) => r.findings.some((f) => f.effect !== "none"));
+        await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_${q.id}_${row.id}`, text: `A task failed (${row.cause}) and Manta asked the user: “${storedOptions(q).text}” They answered: “${said.words}”. ${beforeStartingAgain(row, runs)} ${wentOut ? CAREFULLY : "Carry out their answer."}` });
         return void settle(row, "answered");
       }
       if (key === "leave") return void settle(row, "answered");

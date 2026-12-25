@@ -824,6 +824,7 @@ test("a typed answer about a failure nobody checked says it wasn't checked", () 
   const [[, { text }]] = r.calls("tellLead");
   assert.match(text, /What had already gone out wasn't checked\./);
   keepsTheTask(text);
+  assert.match(text, / Carry out their answer\.$/);
 }));
 
 test("a typed answer after counts were verified carries them", () => world({ mayRepeat: "ask" }, async (r) => {
@@ -1677,6 +1678,7 @@ for (const [kind, routine] of [["task", null], ["routine", "rtn_1"]]) {
     await r.pass(MIN);
     const [[, { text }], ...more] = r.calls("tellLead");
     assert.match(text, /They answered: “Send the 4”\. Known to have already gone out, don't repeat it: 6 sent\. 6 of 10 are confirmed/);
+    assert.match(text, /never repeat what did go out\. First find in the run's record exactly what was done and for whom\. If you can't tell, repeat nothing and ask the user/);
     assert.deepEqual([more.length, r.calls("resume").length, r.calls("runRoutine").length], [0, 0, 0]);
   }));
 
