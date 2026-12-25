@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { openFixture } from "../artifactFixture.mjs";
 import { planProblems } from "../queryPlan.mjs";
 import { LOST_RUN_MESSAGE } from "../../delegate.mjs";
-import { createRecoveryLedger, SQL, RECOVERY_WINDOW_MS } from "./ledger.mjs";
+import { createRecoveryLedger, planLimitOfEnd, SQL, RECOVERY_WINDOW_MS } from "./ledger.mjs";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -277,4 +277,14 @@ test("a routine run is held while its row is active, and a late report closes it
     r.ledger.closeRun("run_1");
     assert.deepEqual([r.ledger.holdsRun("run_1"), r.rows()[0].settled_as], [false, "fixed"]);
   } finally { r.close(); }
+});
+
+test("a typed quota end suggests a plan limit even when the words are generic, read on its own account; the stored reset confirms it", () => {
+  const asked = [];
+  const limits = { limitOfJob: () => null, limitOf: (...a) => (asked.push(a), { limited: true, resetsAt: T0 + HOUR }) };
+  const job = { model: "anthropic/large", failure: { type: "provider.quota", seatId: "seat-a" } };
+  assert.equal(planLimitOfEnd(limits, job).resetsAt, T0 + HOUR);
+  assert.deepEqual(asked, [["anthropic", "seat-a", "large"]]);
+  assert.equal(planLimitOfEnd({ ...limits, limitOf: () => ({ limited: false }) }, job), null);
+  assert.equal(planLimitOfEnd(limits, { model: "anthropic/large", failure: { type: "provider.auth" } }), null);
 });

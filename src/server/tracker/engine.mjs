@@ -152,6 +152,7 @@ export function createTrackerEngine({
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
+  recoveryOwnsFailures = false, // failure recovery is on (work/recovery): a failed task raises no hold here, its ledger row recovers and asks
   mayRepeat = async () => "yes", // ({ jobId, how, ran }) → may a failed task be run again? (work/recovery/repeatGate.mjs): "yes" | "checking" | "ask" | "done"
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
@@ -1313,6 +1314,7 @@ export function createTrackerEngine({
       const i = itemRow(row.item_id), lab = labelRow(row.label_id);
       event(i.id, "end-checked", { kind: "system", id: "dispatcher" }, { dispatchId: row.id, jobId: repeated.jobId }); // judged: clearing the hold must not retry it again
       const why = may === "done" ? "what it sends or releases already went out" : "part of it may already have gone out";
+      if (recoveryOwnsFailures) return;
       hold(i.id, TASK_FAILED, `The task for "${lab.name}" on #${i.number} failed and wasn't started again: ${why}`, { kind: "system", id: "dispatcher" }, null, { labelId: lab.id, round: row.round, subject: lab.name });
     });
     return false;
@@ -1549,6 +1551,7 @@ export function createTrackerEngine({
 
   /** A task that keeps dying after every allowed retry (or whose round used its launches): the project's lead is told, with what it said (a held item waits; nothing launches meanwhile). The one function both holds go through. */
   function holdRetriesUsed(i, lab, d, tries, job, actor, cause) {
+    if (recoveryOwnsFailures) return;
     const why = oneLine(job.error || job.endReason || "no reason was given", 160);
     hold(i.id, TASK_FAILED, `The task for "${lab.name}" on #${i.number} stopped ${tries + 1} times (tried again ${tries} times), the last time because: ${why}`, actor, cause, { labelId: lab.id, round: d.round, subject: lab.name });
   }

@@ -73,9 +73,10 @@ export const createProjectNames = (projects) => async (slugs) => {
  * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
  * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
  * @param {() => Promise<Array<{ slug: string, name: string, real?: boolean }>>} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure)
+ * @param {{ counts: () => Map<string, number> }|null} [deps.recovery]  failure recovery, when it is on (recovery/view.mjs): no project is then failed
  * @param {() => number} [deps.now]
  */
-export function createStatusReads({ handle, versions, needs, readyCounts, projects, now = Date.now }) {
+export function createStatusReads({ handle, versions, needs, readyCounts, projects, recovery = null, now = Date.now }) {
   let kept = null; // { key, expiresAt, snapshot }
   let inflight = null;
 
@@ -86,7 +87,9 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     const hourEnd = Math.floor(t / HOUR_MS) * HOUR_MS + HOUR_MS;
     const stripStart = hourEnd - 24 * HOUR_MS;
     const live = by(handle.all(SQL.live));
-    const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    // with recovery on, a failure is being recovered (counted as running) or asked about: none stands by itself
+    const failed = by(recovery ? [] : handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    const recovering = recovery?.counts() ?? new Map();
     const ready = readyCounts();
     // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless something waits on the person in it:
     // a decision (needs), an unread Ready artifact, or a failure nobody picked up
@@ -101,7 +104,8 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     let oldestFailed = Infinity;
     const out = [];
     for (const { slug, name } of list) {
-      const running = count(live.get(slug), "running");
+      const recoveringHere = recovering.get(slug) ?? 0;
+      const running = count(live.get(slug), "running") + recoveringHere;
       const queued = count(live.get(slug), "queued");
       const failedRuns = failed.get(slug) ?? [];
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
@@ -115,6 +119,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       out.push({
         slug, name, status, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
+          ...(recovery ? { recovering: recoveringHere } : {}),
           running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
           waits: [...planWaits, ...gateWaits],
         },
@@ -129,7 +134,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     }
     const box = {
       needs: needsNow.counts.total, ready: ready.total,
-      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
+      facts: { ...(recovery ? { recovering: sum((p) => p.facts.recovering) } : {}), running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
     };
     return {
       version, stripStart,

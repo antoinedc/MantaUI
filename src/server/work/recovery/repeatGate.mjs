@@ -74,5 +74,11 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     return answer?.effect === "all" ? `This step had already taken effect: ${answer.evidence.join(" | ")}. Don't repeat it. Check what is left and finish it.` : null;
   }
 
-  return { mayRepeat, sentBy };
+  /** The verdict kept for a repeat and what the check found, for the recovery ledger; null before there is one. */
+  function resultOf(jobId, how) {
+    const entry = seen.get(`${jobId}|${how}`);
+    return entry?.verdict ? { verdict: entry.verdict, answer: entry.answer ?? null } : null;
+  }
+
+  return { mayRepeat, sentBy, resultOf };
 }

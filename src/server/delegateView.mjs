@@ -123,7 +123,7 @@ function findParentWindow(projects, parentSessionID) {
  * @param {{ loadJobs: () => Promise<any[]>, listProjects: () => Promise<any[]>,
  *           listModels: () => Promise<any[]>, now?: () => number }} deps
  */
-export function createDelegateView({ loadJobs, listProjects, listModels, now = Date.now }) {
+export function createDelegateView({ loadJobs, listProjects, listModels, recovery = () => null, now = Date.now }) {
   let modelsCache = null; // { at, models }
 
   async function modelNameFor(ref) {
@@ -202,7 +202,12 @@ export function createDelegateView({ loadJobs, listProjects, listModels, now = D
 
     decorateList(jobs) {
       if (!Array.isArray(jobs)) return jobs;
-      return jobs.map((j) => ({ ...j, statusLabel: jobStatusLabel(j), summary: jobSummary(j), title: displayTitle(j) }));
+      const recovering = recovery()?.jobs() ?? null; // null: failure recovery is off
+      return jobs.map((j) => {
+        const r = j.status === "failed" ? recovering?.get(j.id) : null;
+        // `status` stays failed; the current iPhone app prints `statusLabel`, so the word reaches it without an update
+        return { ...j, statusLabel: r && r.state !== "asking" ? "recovering" : jobStatusLabel(j), summary: jobSummary(j), title: displayTitle(j), ...(r ? { recovery: r } : {}) };
+      });
     },
 
     validateApprovalTools,

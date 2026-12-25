@@ -27,15 +27,22 @@ const kindOf = (job) => job.failure.category ?? UNREADABLE;
 /** A refusal after the last success there stands. */
 const stands = (row) => row.refused_at != null && (row.passed_at == null || row.refused_at >= row.passed_at);
 const providerOfModel = (job) => String(job.launch?.model?.providerID ?? (job.requestedModel ?? job.model ?? "").split("/")[0]) || null;
+const modelIdOf = (job) => String(job.launch?.model?.modelID ?? (job.requestedModel ?? job.model ?? "").split("/").slice(1).join("/")) || null;
+
+const MAKERS = [["anthropic", /claude/], ["openai", /gpt|codex|(^|\/)o\d/], ["google", /gemini|gemma/], ["moonshot", /kimi|moonshot/], ["zhipu", /glm/], ["deepseek", /deepseek/], ["alibaba", /qwen/], ["xai", /grok/], ["mistral", /mistral|codestral|devstral/], ["meta", /llama/], ["minimax", /minimax/]];
+/** The company that made a model, also when another provider sells it; else the provider. */
+export const companyOf = (providerID, modelID) => MAKERS.find(([, re]) => re.test(String(modelID ?? "").toLowerCase()))?.[0] ?? providerID;
 
 /**
  * @param {object} deps
  * @param {{ get: Function, all: Function, run: Function }} deps.handle the request store's `trackerHandle()`
  * @param {() => Promise<any[]>} deps.loadJobs the job records; throws when the store can't be read
  * @param {{ ready: Function, accountsFor: Function, assignmentOf: Function, chosenOrg: Function }} deps.seats the seat assigner
- * @param {(job: any) => Promise<Array<{ providerID: string, modelID: string }>>} [deps.otherModels] the models that can run the task now, best first
+ * @param {(job: any, allowed: (m: { providerID: string, modelID: string }) => boolean) => Promise<Array<{ providerID: string, modelID: string, name?: string }>>} [deps.otherModels]
+ *   the models that can run the task now, best first, among those `allowed` keeps
+ * @param {() => boolean} [deps.accountChoices] can a task be held to its own account now? (the running Claude plugin must be able to)
  */
-export function createRefusals({ handle, loadJobs, seats, otherModels = async () => [], now = Date.now, log = console }) {
+export function createRefusals({ handle, loadJobs, seats, otherModels = async () => [], accountChoices = () => true, now = Date.now, log = console }) {
   const { get, all, run } = handle;
 
   async function accountsOf(provider) {
@@ -113,7 +120,8 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
       if (!isRefused(task)) return null;
       const refusals = workOf(task, await loadJobs()).filter(isRefused);
       const provider = adapterForProviderID(task.failure.provider);
-      const view = await accountsOf(provider);
+      // no account choice for OpenAI (its plugin can't block a request), nor while the running Claude plugin can't keep a task on one
+      const view = provider === "codex" || !accountChoices() ? null : await accountsOf(provider);
       let retry = null;
       let accounts = [];
       let demoted = [];
@@ -123,7 +131,9 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
         const own = refusingOrg(task, view);
         if (own) refusedThis.add(own);
         const free = view.seats.filter((s) => s.usable && !s.full);
-        const proven = (org) => rows.get(org)?.passed_at != null && !stands(rows.get(org));
+        // a later refusal whose kind couldn't be read cancels the organisation's approval too
+        const unread = new Map(all(SQL.of, provider, UNREADABLE).map((r) => [r.organisation, r.refused_at]));
+        const proven = (org) => rows.get(org)?.passed_at != null && !stands(rows.get(org)) && !(unread.get(org) >= rows.get(org).passed_at);
         const others = free.filter((s) => !refusedThis.has(s.org));
         // one option per organisation, its least loaded seat; the ones known to work first, the latest success first
         const byOrg = others.filter((s, i) => others.findIndex((o) => o.org === s.org) === i);
@@ -141,8 +151,10 @@ export function createRefusals({ handle, loadJobs, seats, otherModels = async ()
         if (pick && kindOf(task) !== UNREADABLE) retry = { provider, seatId: pick.seatId, proven: proven(view.seats.find((s) => s.seatId === pick.seatId).org) };
       }
       const refusedProviders = new Set(refusals.map((j) => j.failure.provider));
-      const model = (await otherModels(task)).find((m) => !refusedProviders.has(m.providerID));
-      return { retry, options: [...accounts, ...(model ? [{ kind: "model", providerID: model.providerID, modelID: model.modelID }] : []), ...demoted, { kind: "drop" }] };
+      const companies = new Set(refusals.map((j) => companyOf(j.failure.provider, modelIdOf(j))));
+      const allowed = (m) => !refusedProviders.has(m.providerID) && !companies.has(companyOf(m.providerID, m.modelID));
+      const model = (await otherModels(task, allowed)).find(allowed);
+      return { retry, options: [...accounts, ...(model ? [{ kind: "model", providerID: model.providerID, modelID: model.modelID, ...(model.name ? { name: model.name } : {}) }] : []), ...demoted, { kind: "drop" }] };
     },
   };
 }

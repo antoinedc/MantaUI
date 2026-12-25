@@ -5296,3 +5296,17 @@ test("an open item reported again as serious counts as serious", async (t) => {
   assert.match(w.asks.at(-1), /"serious":"privacy"/);
   assert.equal(w.engine.item(first.id).state, "open");
 });
+
+test("with failure recovery on, a task that used its retries raises no hold: its failure's own question asks", async (t) => {
+  const w = world(t, { recoveryOwnsFailures: true });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  for (let i = 0; i < 4; i++) {
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches.at(-1), { status: "failed", endReason: "stalled" }));
+    w.now += 130 * MIN;
+  }
+  assert.equal(w.launches.length, 4, "the original and three retries, as before");
+  assert.equal(w.engine.dispatchRows(id)[0].state, "ended");
+  assert.equal(w.engine.item(id).held, null);
+});

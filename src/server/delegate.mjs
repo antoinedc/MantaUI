@@ -1741,6 +1741,36 @@ export function chooseSubagentModel({
   return out(model, decision?.trace);
 }
 
+/**
+ * The model of another provider a refused task could go to (failed-tasks spec §7, "Use {model}"): among the user's subagent models that
+ * `allowed` keeps, the router's best one at the task's level, also when automatic routing is off. Never used without the user's answer.
+ * @returns {Promise<Array<{ providerID: string, modelID: string, name?: string }>>} the one pick, or none
+ */
+export async function pickOtherModel(job, allowed, deps) {
+  const { configGet = async () => ({}), listModels = async () => [], listSnapshots = () => [] } = deps;
+  const cfg = (await configGet()) ?? {};
+  const catalog = (await listRoutableModels("sub", cfg, listModels)).filter((m) => allowed({ providerID: m.providerID, modelID: m.id }));
+  if (!catalog.length) return [];
+  const nowMs = Date.now();
+  const services =
+    deps.routingServices ??
+    (await buildRoutingServices(cfg, {
+      catalogIndex: deps.catalogIndex, endpoints: catalog, snapshots: listSnapshots(), providerHealthState: deps.providerHealthState,
+      endpointHealthSnapshot: deps.endpointHealthSnapshot, endpointSummary: deps.endpointSummary, pacing: deps.pacing,
+    }, nowMs));
+  const policy = { ...cfg.modelRouting, preset: cfg.modelRouting?.preset || "balanced" };
+  let pick;
+  try {
+    pick = chooseSubagentModel({ catalog, policy, agent: resolveSubagentAgent(job?.subagentType), nowMs, services });
+  } catch (e) {
+    if (e?.code !== "no-healthy-endpoint") throw e;
+    return [];
+  }
+  if (!pick) return [];
+  const name = catalog.find((m) => m.providerID === pick.providerID && m.id === pick.modelID)?.name;
+  return [{ providerID: pick.providerID, modelID: pick.modelID, ...(name ? { name } : {}) }];
+}
+
 // The two refusals every launch checks before it creates anything: nesting (no
 // background job from inside a background job's session) and the box-wide cap.
 // A session Manta merely observes (origin "observed") neither counts toward the cap nor
@@ -10462,6 +10492,7 @@ export function createDelegateEngine(baseDeps) {
     openSession: (id) => openJobSession(id, deps),
     /** `delegate_send`: another round of one of the caller's finished jobs (a NEW record on the same session). */
     continueJob: (id, input) => continueJob(id, input, deps),
+    pickOtherModel: (job, allowed) => pickOtherModel(job, allowed, deps),
     /** A confirmed launch's owed seat is settled on its record (agent chat tasks §6.7): `seatOwed` cleared, `seatAdded` set when the caller made the file. */
     settleSeat: (id, opts) => settleSeat(id, opts, deps),
     /** The user's word to a task (an answer, or the news that its question was dismissed), by the task's root id: steered, continued or continue-pending. */

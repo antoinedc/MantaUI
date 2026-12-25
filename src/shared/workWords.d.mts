@@ -7,6 +7,8 @@ export type SentenceFacts = {
   needs: number;
   ready: number;
   failedOpen: number;
+  /** Failed tasks being recovered, already counted in `running`. Absent on a box without failure recovery. */
+  recovering?: number;
   waits: WorkWait[];
 };
 export function defaultTimeFormat(ms: number, locale?: string | string[]): string;

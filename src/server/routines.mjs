@@ -1008,6 +1008,7 @@ export function createRoutinesEngine(deps) {
     sentBy = null,
     cutCommands = async () => null,
     recovery = null, // `{ holdsRun(runId), closeRun(runId) }`: the recovery ledger, for a report filed late
+    recoveryView = null, // `{ byRoutine(id), byRun(id) }`: failure recovery, when it is on: routine rows and runs carry `recovery`
   } = deps;
 
   const lock = createMutex();
@@ -1223,8 +1224,8 @@ export function createRoutinesEngine(deps) {
     const names = await projectNamesOf(store.routines);
     const slots = await concurrency();
     const t = now();
-    const wire = (r) => runWire(r, { memory: false });
-    const routines = [...store.routines].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((r) => routineWire(r, projectNameFor(names, r)));
+    const wire = (r) => shownRun(runWire(r, { memory: false }));
+    const routines = [...store.routines].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((r) => shownRoutine(routineWire(r, projectNameFor(names, r))));
     const lastRuns = {};
     for (const r of store.routines) {
       let last = null;
@@ -1273,9 +1274,9 @@ export function createRoutinesEngine(deps) {
     const all = store.runs.filter((r) => r.routineId === id && r.startedAt != null);
     const tokens = all.map((r) => r.tokens).filter((n) => typeof n === "number");
     return {
-      routine: routineWire(routine, projectNameFor(names, routine)),
+      routine: shownRoutine(routineWire(routine, projectNameFor(names, routine))),
       memory: await readMemory(id),
-      runs: runs.slice(0, DETAIL_PAGE).map((r) => runWire(r, { memory: false })),
+      runs: runs.slice(0, DETAIL_PAGE).map((r) => shownRun(runWire(r, { memory: false }))),
       hasMore: runs.length > DETAIL_PAGE,
       stats: {
         runCount: all.length,
@@ -1334,8 +1335,8 @@ export function createRoutinesEngine(deps) {
       const siblings = store.runs.filter((r) => r.routineId === routine.id).sort((a, b) => a.seq - b.seq);
       const at = siblings.findIndex((r) => r.id === runId);
       return {
-        run: runWire(run),
-        routine: routineWire(routine, projectNameFor(names, routine)),
+        run: shownRun(runWire(run)),
+        routine: shownRoutine(routineWire(routine, projectNameFor(names, routine))),
         prevRunId: at > 0 ? siblings[at - 1].id : null,
         nextRunId: at >= 0 && at < siblings.length - 1 ? siblings[at + 1].id : null,
       };
@@ -1367,7 +1368,7 @@ export function createRoutinesEngine(deps) {
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
       .map((r) => {
         const last = newestRunOf(store.runs, r.id);
-        return {
+        return shownRoutine({
           id: r.id,
           name: r.name,
           cron: r.cron,
@@ -1376,7 +1377,7 @@ export function createRoutinesEngine(deps) {
           kind: isInternalKind(r.kind) ? r.kind : r.reportKind === "watch" ? "watch" : "digest",
           nextRunAt: r.nextRunAt,
           lastRun: last ? { status: last.status, outcome: last.report?.outcome ?? null, title: last.report?.title ?? last.error ?? null } : null,
-        };
+        });
       });
   }
 
@@ -2987,6 +2988,14 @@ export function createRoutinesEngine(deps) {
     for (const run of gone) await disposeRun(run);
   }
 
+  // ---- what recovery shows of a routine or a run ------------------------------
+  const recovered = (row, of) => {
+    const r = of ?? null;
+    return r ? { ...row, recovery: r } : row;
+  };
+  const shownRoutine = (row) => recovered(row, recoveryView?.byRoutine(row.id));
+  const shownRun = (row) => recovered(row, recoveryView?.byRun(row.id));
+
   // ---- reports ---------------------------------------------------------------
   /** The last line of a report that filed work: the items by number and title (at most 5, then "and N more"); "" when the run filed none. */
   function filedLine(runId) {
@@ -3245,7 +3254,13 @@ export function createRoutinesEngine(deps) {
     return routineWire(routine, await projectNameOfRoutine(routine));
   }
 
+  /** Has a run of the routine been queued since `at`? (failure recovery, so a restart never starts one twice) */
+  const ranSince = async (routineId, at) => (await readStore()).runs.some((r) => r.routineId === routineId && r.queuedAt >= at);
+  const nextRunAt = async (routineId) => (await readStore()).routines.find((r) => r.id === routineId)?.nextRunAt ?? null;
+
   return {
+    ranSince,
+    nextRunAt,
     summary,
     get,
     list,

@@ -37,9 +37,10 @@ export const SQL = Object.freeze({
  * @param {{ handle: { get, all, run }, failures: (f: { project: string, projectName: string, runs: object[] }) => Promise<unknown>|unknown, projectName?: (slug: string) => Promise<string|null>|string|null,
  *   now?: () => number, waitMs?: number, warn?: (...a: any[]) => void }} deps
  */
-export function createFailureScan({ handle, failures, projectName = () => null, now = Date.now, waitMs = FAILURE_WAIT_MS, warn = console.warn }) {
+export function createFailureScan({ handle, failures, projectName = () => null, recoveryOn = false, now = Date.now, waitMs = FAILURE_WAIT_MS, warn = console.warn }) {
   return {
     async scan() {
+      if (recoveryOn) return { scanned: 0, sent: 0 }; // "a check failed" is replaced by the failure's question
       const t = now();
       const to = t - waitMs;
       const stored = Number(handle.get(SQL.metaGet, META_KEY)?.value);
@@ -103,6 +104,7 @@ export function decisionEntries(needs) {
   // (a chat's question carries no time of its own: the read stamps it with the moment it was read)
   for (const q of needs.chatQuestions ?? []) out.push({ id: String(q.id), project: null, text: first(q.question), sessionId: q.sessionId ?? null, cardKey: null, at: null, extras: { timeSensitive: true } });
   for (const w of needs.itemWaits ?? []) {
+    if (w.quiet) continue; // a failure from before recovery was switched on: it asks, without a notification
     const card = w.waitId != null && Number.isInteger(w.holdSeq) ? `wait:${w.waitId}:${w.holdSeq}` : null; // (the key Home's card has)
     out.push({ id: card ?? `wait:${w.reason}:${w.project ?? ""}:${w.since}`, project: w.project ?? null, text: first(w.question, w.text, w.title), sessionId: null, cardKey: card, at: num(w.since), ...(waitExtras(w) ? { extras: waitExtras(w) } : {}) });
   }

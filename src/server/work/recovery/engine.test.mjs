@@ -1,0 +1,413 @@
+// Recover, then ask (failed-tasks spec §3, §7, §9, §13), over a real request store and the real ledger; the gate, the refusals and every
+// action are recorded fakes. Times and expected words come from the design, not from the engine.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openFixture } from "../artifactFixture.mjs";
+import { createRecoveryLedger } from "./ledger.mjs";
+import { createRecoveryEngine } from "./engine.mjs";
+import { createRecoveryView } from "./view.mjs";
+
+const T0 = 1_800_000_000_000;
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const GONE = "could not start: Session folder /srv/work/orchard-debug no longer exists";
+
+function rig(over = {}) {
+  let clock = T0;
+  const fx = openFixture({ now: () => clock });
+  const jobs = [];
+  const did = [];
+  const note = (name) => async (...args) => { did.push([name, ...args]); return { ok: true }; };
+  const world = {
+    verdicts: new Map(), answers: new Map(), usable: null, resetsAt: null, projectFolder: false, accounts: true, remedies: null, nextRun: null,
+    chosen: { ok: true }, fail: {}, mayRepeat: "yes", ...over,
+  };
+  const gate = {
+    mayRepeat: async ({ jobId, how }) => { world.verdicts.set(`${jobId}|${how}`, world.mayRepeat); did.push(["gate", jobId, how]); return world.mayRepeat; },
+    resultOf: (jobId, how) => {
+      const verdict = world.verdicts.get(`${jobId}|${how}`);
+      return verdict && verdict !== "checking" ? { verdict, answer: world.answers.get(jobId) ?? null } : null;
+    },
+  };
+  const actions = Object.fromEntries(["resume", "handOffAgain", "rerunTracked", "runRoutine", "pauseRoutine", "dropItem", "tellLead"].map((name) => [name, async (...args) => {
+    if (world.fail[name]) throw new Error(world.fail[name]);
+    did.push([name, ...args]);
+    await world.hold;
+  }]));
+  actions.chooseAccount = async (...args) => { did.push(["chooseAccount", ...args]); return world.chosen; };
+  actions.routineRanSince = async () => false;
+  const build = () => {
+    const ledger = createRecoveryLedger({
+      handle: fx.handle, loadJobs: async () => jobs, folderState: async () => ({ exists: false, mounted: true }), usableAccounts: async () => world.usable,
+      planLimit: () => (world.resetsAt ? { resetsAt: world.resetsAt } : null), processStartedAt: async () => null, now: () => clock, log: { warn: () => {} },
+    });
+    const engine = createRecoveryEngine({
+      handle: fx.handle, ledger, loadJobs: async () => jobs, gate, actions, now: () => clock, log: { warn: () => {} },
+      refusals: { remediesFor: async () => world.remedies },
+      facts: {
+        usableAccounts: async () => world.usable, limitResetsAt: async () => world.resetsAt, projectFolderExists: async () => world.projectFolder, folderExists: async () => false,
+        hasAccounts: async () => world.accounts, sessionExists: async () => true, nextRoutineRunAt: async () => world.nextRun,
+      },
+    });
+    return { ledger, engine };
+  };
+  let built = build();
+  const r = {
+    fx, jobs, did, world,
+    get engine() { return built.engine; },
+    view: createRecoveryView({ handle: fx.handle }),
+    /** The box is killed and starts again: everything in memory is gone. */
+    restart: () => { built = build(); },
+    get ledger() { return built.ledger; },
+    at: (t) => (clock = t),
+    pass: (ms = 0) => { clock += ms; return built.engine.tick(); },
+    item: (o) => {
+      const id = fx.addItem({ project: "orchard", ...o });
+      fx.handle.run("UPDATE item SET title='Digest' WHERE id=?", id);
+      return id;
+    },
+    /** A run of `itemId` and its record. */
+    run(id, itemId, { status = "failed", at = clock - MIN, endReason = null, routine = null, job = {} } = {}) {
+      fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,started_at,ended_at,end_reason,routine_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        id, itemId, "orchard", routine ? "routine" : "task", "filed", "Digest", status, at - 1000, at - 1000, status === "running" || status === "queued" ? null : at, endReason, routine);
+      jobs.push({ id, status, createdAt: at - 1000, finishedAt: at, endReason, childSessionID: `ses_${id}`, submittedAt: at - 1000, prompt: "Send the digest", ...job });
+    },
+    rows: () => fx.handle.all("SELECT * FROM recovery ORDER BY first_failed_at, latest_job_id"),
+    row: () => r.rows()[0],
+    calls: (name) => did.filter((d) => d[0] === name),
+    close: () => fx.close(),
+  };
+  return r;
+}
+const world = async (over, fn) => { const r = rig(over); try { await fn(r); } finally { r.close(); } };
+const refusedJob = { error: "the provider blocked it", failure: { type: "provider.content-filter", provider: "anthropic", seatId: "seat-a" } };
+const accountRemedies = (retry) => ({ retry, options: [{ kind: "account", provider: "claude", seatId: "seat-b", label: "Ronda", proven: true }, { kind: "model", providerID: "openai", modelID: "gpt-large" }, { kind: "drop" }] });
+
+test("out of time: tried after 15, 45 and 120 minutes, then the lead has an hour, then one question", () => world({}, async (r) => {
+  const item = r.item();
+  let clock = T0;
+  const failAt = (id, t) => { r.run(id, item, { at: t, endReason: "time-limit" }); };
+  for (const [n, delay] of [15, 45, 120].entries()) {
+    failAt(`job_${n + 1}`, clock);
+    r.at(clock + delay * MIN - MIN);
+    await r.pass();
+    assert.equal(r.calls("resume").length, n, `not before ${delay} minutes`);
+    assert.equal(r.row().step, "retry-at");
+    r.at(clock + delay * MIN);
+    await r.pass();
+    assert.equal(r.calls("resume").length, n + 1);
+    assert.equal(r.row().state, "retrying");
+    clock += delay * MIN + MIN;
+    r.at(clock);
+  }
+  failAt("job_4", clock);
+  await r.pass();
+  assert.equal(r.row().step, "look");
+  assert.equal(r.calls("tellLead").length, 1);
+  await r.pass(61 * MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest didn't finish after 4 tries: it ran out of time. Try again?");
+  assert.deepEqual(wait.options, ["Try again", "Drop it"]);
+  assert.equal(r.row().state, "asking");
+}));
+
+test("a run of the work that is live is retrying; its success settles the row", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "stalled" });
+  await r.pass();
+  r.run("job_2", item, { status: "running", at: T0 + 1000 });
+  await r.pass(MIN);
+  assert.equal(r.row().state, "retrying");
+  assert.equal(r.view.byItem(item), null, "drawn as a normal running row");
+  r.fx.handle.run("UPDATE item_run SET status='done', ended_at=? WHERE job_id='job_2'", T0 + 2 * MIN);
+  await r.pass(2 * MIN);
+  assert.deepEqual([r.row().state, r.row().settled_as], ["settled", "fixed"]);
+}));
+
+test("seven routines with the project's folder gone: one question, an eighth joins it with the same token, one answer pauses all eight", () => world({}, async (r) => {
+  const routine = (i, at) => r.run(`job_${i}`, r.item(), { at, routine: `rtn_${i}`, job: { error: GONE } });
+  for (let i = 1; i <= 7; i++) routine(i);
+  await r.pass();
+  const [first, ...others] = await r.engine.waits();
+  assert.equal(others.length, 0);
+  assert.equal(first.question, "7 routines can't start: the project's folder was deleted. Pause them?");
+  assert.deepEqual(first.options, ["Pause the 7 routines"]);
+  assert.deepEqual(first.failure.effects, ["Nothing starts until you turn them on again in Routines."]);
+  assert.equal(first.failure.taskCount, 7);
+  assert.equal(first.failure.tasks.length, 3);
+
+  routine(8, T0 + 30_000);
+  await r.pass(MIN);
+  const [joined, ...more] = await r.engine.waits();
+  assert.equal(more.length, 0);
+  assert.deepEqual([joined.waitId, joined.holdSeq, joined.failure.taskCount], [first.waitId, first.holdSeq, 8]);
+
+  assert.deepEqual(await r.engine.answer({ waitId: first.waitId, holdSeq: first.holdSeq, choice: first.optionValues[0] }), { ok: true, route: "apply" });
+  assert.equal(r.calls("pauseRoutine").length, 8);
+  assert.deepEqual(await r.engine.answer({ waitId: first.waitId, holdSeq: first.holdSeq, choice: "pause" }), { ok: false, code: "STALE", error: "Already settled" });
+  assert.equal(r.calls("pauseRoutine").length, 8);
+  assert.ok(r.rows().every((x) => x.state === "settled"));
+}));
+
+test("the project's folder is there: the routines start again and nobody is asked", () => world({ projectFolder: true }, async (r) => {
+  r.run("job_1", r.item(), { routine: "rtn_1", job: { error: GONE } });
+  await r.pass();
+  assert.deepEqual(r.calls("runRoutine"), [["runRoutine", "rtn_1"]]);
+  assert.deepEqual(await r.engine.waits(), []);
+}));
+
+test("a routine due within 15 minutes is not also started again", () => world({}, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, routine: "rtn_1", endReason: "time-limit" });
+  r.world.nextRun = T0 + 10 * MIN;
+  await r.pass();
+  assert.equal(r.calls("runRoutine").length, 0);
+  assert.equal(r.row().settled_as, "next-run");
+}));
+
+test("refused: one more try on the account chosen for it, 30 s after the choice, also across a restart of the box", () => world({}, async (r) => {
+  r.world.remedies = accountRemedies({ provider: "claude", seatId: "seat-a" });
+  r.run("job_1", r.item(), { job: refusedJob });
+  await r.pass();
+  assert.deepEqual(r.calls("chooseAccount"), [["chooseAccount", "ses_job_1", { provider: "claude", seatId: "seat-a", byUser: false }]]);
+  r.restart();
+  await r.pass(10_000);
+  assert.equal(r.calls("resume").length, 0, "the plugin still has the old account");
+  await r.pass(21_000);
+  assert.equal(r.calls("resume").length, 1);
+  assert.equal(r.calls("chooseAccount").length, 1);
+}));
+
+test("refused twice: the other account is offered first, and picking it is the user's choice", () => world({}, async (r) => {
+  const item = r.item();
+  r.world.remedies = accountRemedies({ provider: "claude", seatId: "seat-a" });
+  r.run("job_1", item, { job: refusedJob });
+  await r.pass();
+  await r.pass(31_000);
+  r.run("job_2", item, { at: T0 + MIN, job: refusedJob });
+  r.world.remedies = accountRemedies(null);
+  await r.pass(MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Claude's safeguards blocked Digest twice. Run it on the Ronda account?");
+  assert.deepEqual(wait.options, ["Use the Ronda account", "Use gpt-large", "Drop it"]);
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "Use the Ronda account" });
+  assert.deepEqual(r.calls("chooseAccount"), [["chooseAccount", "ses_job_2", { provider: "claude", seatId: "seat-b", byUser: true }]]);
+  assert.equal(r.calls("resume").length, 0);
+  assert.equal(r.view.byItem(item).text, "Manta is acting on your answer");
+  await r.pass(31_000);
+  assert.equal(r.calls("resume").length, 1);
+  assert.equal(r.calls("gate").length, 0, "the person's answer is not gated");
+
+  // the chosen account stops working: asked again, without it, and nothing is sent anywhere else
+  r.run("job_3", item, { at: T0 + 3 * MIN, job: { error: "401 token revoked", failure: { status: 401, provider: "anthropic" } } });
+  r.world.usable = 1;
+  r.did.length = 0;
+  await r.pass(2 * MIN);
+  const [again] = await r.engine.waits();
+  assert.deepEqual(again.options, ["Use gpt-large", "Drop it"]);
+  assert.equal(r.calls("resume").length + r.calls("chooseAccount").length, 0);
+}));
+
+test("an action the box refuses is asked again without that option", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "time-limit" });
+  await r.pass();
+  r.world.remedies = null;
+  r.at(T0 + 5 * HOUR);
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  r.world.fail.resume = "the box refused";
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  const [again] = await r.engine.waits();
+  assert.notEqual(again.waitId, wait.waitId);
+  assert.deepEqual(again.options, ["Drop it"]);
+}));
+
+test("something may have gone out: asked with the verified counts, nothing repeated, and leaving it starts nothing", () => world({ mayRepeat: "ask" }, async (r) => {
+  const item = r.item();
+  r.world.answers.set("job_1", { effect: "some", kind: "send", done: 6, total: 10, evidence: ["6 sent"] });
+  r.run("job_1", item, { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?");
+  assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
+  assert.equal(JSON.parse(r.row().outside_effect).done, 6);
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "leave" });
+  assert.equal(r.calls("resume").length + r.calls("handOffAgain").length, 0);
+  assert.equal(r.row().state, "settled");
+}));
+
+test("a check that couldn't run is said as such", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", { effect: "unknown", why: "the check failed" });
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest failed, and Manta couldn't check what had already gone out. Run it again?");
+}));
+
+test("already done only when the verified counts match the brief", async () => {
+  for (const [prompt, done, settled] of [["Send the digest to 10 people", 10, "already-done"], ["Send the digest", 10, null]]) {
+    await world({ mayRepeat: "done" }, async (r) => {
+      r.world.answers.set("job_1", { effect: "all", kind: "send", done, total: 10, evidence: ["10 sent"] });
+      r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit", job: { prompt } });
+      await r.pass();
+      assert.equal(r.row().settled_as, settled);
+      assert.equal((await r.engine.waits()).length, settled ? 0 : 1);
+      assert.equal(r.calls("resume").length, 0);
+    });
+  }
+});
+
+test("signed out asks at once; signing in takes the question down and the tasks start by themselves", () => world({ usable: 0 }, async (r) => {
+  r.run("job_1", r.item(), { job: { error: "401 revoked", failure: { status: 401, provider: "anthropic" } } });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Claude is signed out, so 1 task can't run. Sign in again?");
+  assert.equal((await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "sign-in" })).ok, false, "a press never does nothing silently");
+  r.world.usable = 1;
+  await r.pass(MIN);
+  assert.deepEqual(await r.engine.waits(), []);
+  await r.pass(MIN);
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("a plan limit waits, shows no Recovering and never asks, however long", () => world({ resetsAt: T0 + 10 * HOUR }, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { job: { model: "anthropic/large" } });
+  await r.pass();
+  await r.pass(6 * HOUR);
+  assert.deepEqual([r.row().state, r.row().step], ["recovering", "limit"]);
+  assert.equal(r.view.byItem(item), null);
+  assert.equal(r.view.counts().get("orchard"), undefined);
+  assert.deepEqual(await r.engine.waits(), []);
+}));
+
+test("after the box was off, a row past its time gets one recovery pass before it may ask", () => world({}, async (r) => {
+  r.run("job_1", r.item(), { endReason: "stalled" });
+  await r.pass();
+  r.restart();
+  await r.pass(10 * HOUR);
+  assert.equal(r.calls("resume").length, 1);
+  assert.deepEqual(await r.engine.waits(), []);
+}));
+
+test("a lost newest run doesn't stay recovering: it is asked", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "stalled" });
+  await r.pass();
+  r.run("job_2", item, { status: "lost", at: T0 + MIN });
+  await r.pass(2 * MIN);
+  assert.equal(r.row().state, "asking");
+}));
+
+test("a run that succeeds beside the failed one, started before it failed, doesn't replace or settle it", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_a", item, { at: T0 - MIN, endReason: "stalled" });
+  r.run("job_b", item, { status: "running", at: T0 - 2 * MIN });
+  r.fx.handle.run("UPDATE item_run SET created_at=? WHERE job_id='job_a'", T0 - 3 * HOUR); // A is the older of the two
+  await r.engine.tick();
+  await r.ledger.jobEnded(r.jobs[0]);
+  assert.deepEqual([r.row()?.latest_job_id, r.row()?.state], ["job_a", "retrying"], "A still gets its row, while B runs");
+  r.fx.handle.run("UPDATE item_run SET status='done', ended_at=? WHERE job_id='job_b'", T0);
+  r.jobs[1].status = "done";
+  await r.ledger.jobEnded(r.jobs[1]);
+  assert.deepEqual([r.row().latest_job_id, r.row().state !== "settled"], ["job_a", true]);
+  await r.pass(MIN);
+  assert.deepEqual([r.row().latest_job_id, r.row().state], ["job_a", "recovering"], "not asked as a start that never happened");
+}));
+
+test("an answer being carried out is not carried out again by a pass, nor over a run made since the answer", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "stalled" });
+  await r.pass();
+  r.at(T0 + 5 * HOUR);
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  let release;
+  r.world.hold = new Promise((ok) => (release = ok));
+  const answering = r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  while (!r.calls("resume").length) await new Promise(setImmediate);
+  await r.pass();
+  assert.equal(r.calls("resume").length, 1);
+  release();
+  await answering;
+  r.fx.handle.run("UPDATE recovery SET state='acting'");
+  r.run("job_2", item, { status: "running", at: T0 + 5 * HOUR + 2000 });
+  r.restart();
+  await r.pass(MIN);
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("one actor per failure: the first to claim it keeps it, and nobody may while the person is asked", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "stalled" });
+  await r.pass();
+  assert.equal(r.engine.mayStart("job_1", "tracker"), true);
+  assert.equal(r.engine.mayStart("job_1", "resume"), false);
+  r.run("job_2", item, { at: T0 + MIN, endReason: "stalled" });
+  await r.pass(MIN);
+  assert.equal(r.engine.mayStart("job_2", "resume"), true, "a new failure is claimed anew");
+  r.at(T0 + 6 * HOUR);
+  r.restart();
+  await r.pass();
+  await r.pass();
+  assert.equal(r.engine.mayStart("job_2", "tracker"), false);
+}));
+
+test("switched on: what failed over a day ago is history, the rest recovers quietly, and a second start changes nothing", () => world({}, async (r) => {
+  r.run("job_old", r.item(), { at: T0 - 30 * HOUR, endReason: "stalled" });
+  r.run("job_new", r.item(), { at: T0 - MIN, routine: "rtn_1", job: { error: GONE } });
+  // the ledger recorded both while the engine was off
+  r.fx.handle.run("INSERT INTO recovery(id,project_slug,root_job_id,latest_job_id,cause,state,first_failed_at) VALUES ('rec_old','orchard','job_old','job_old','stalled','recovering',?)", T0 - 30 * HOUR);
+  await r.pass();
+  assert.equal(r.rows().find((x) => x.id === "rec_old").settled_as, "history");
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.quiet, true);
+  r.restart();
+  await r.pass(MIN);
+  assert.deepEqual((await r.engine.waits()).map((w) => [w.waitId, w.quiet]), [[wait.waitId, true]]);
+}));
+
+test("killed between storing the answer and acting: the next start acts once, and a run made since the answer is not doubled", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "stalled" });
+  await r.pass();
+  r.at(T0 + 5 * HOUR);
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  r.fx.handle.run("UPDATE recovery_question SET state='answered', answer=? WHERE id=?", JSON.stringify({ key: "retry", value: null, words: null, at: T0 + 5 * HOUR }), wait.waitId);
+  r.fx.handle.run("UPDATE recovery SET state='acting', step='answer'");
+  r.restart();
+  await r.pass();
+  await r.pass();
+  assert.equal(r.calls("resume").length, 1);
+  r.fx.handle.run("UPDATE recovery SET state='acting'");
+  r.run("job_2", item, { status: "done", at: T0 + 5 * HOUR + 2000 });
+  r.restart();
+  await r.pass();
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("a start that no run ever shows is not made again: after ten minutes it is asked", () => world({}, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  await r.pass(5 * MIN);
+  assert.equal(r.row().state, "retrying");
+  await r.pass(6 * MIN);
+  assert.equal(r.row().state, "asking");
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("a task started again by an answer that fails the same way at once is asked again without Try again", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_1", item, { endReason: "stalled" });
+  await r.pass();
+  r.at(T0 + 5 * HOUR);
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  r.run("job_2", item, { at: T0 + 5 * HOUR + MIN, endReason: "stalled" });
+  await r.pass(2 * MIN);
+  const [again] = await r.engine.waits();
+  assert.deepEqual(again.options, ["Drop it"]);
+}));

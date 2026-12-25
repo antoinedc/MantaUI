@@ -306,3 +306,34 @@ test("the refusal statements are answered from indexes", async () => {
     assert.deepEqual(planProblems(r.fx.handle, statements, { forbid: ["item_run", "account_refusal"] }), []);
   } finally { r.close(); }
 });
+
+test("no account is offered for OpenAI, nor while the running Claude plugin can't keep a task on one", async () => {
+  const r = await rig({ models: [{ providerID: "google", modelID: "gemini-large" }] });
+  try {
+    const task = await r.refuse("itm_1");
+    const old = createRefusals({ handle: r.fx.handle, loadJobs: async () => r.jobs, seats: r.seats, accountChoices: () => false, now: () => r.t });
+    assert.deepEqual(await old.remediesFor(task), { retry: null, options: [{ kind: "drop" }] });
+    const openai = r.run("itm_2", { failure: { type: "provider.content-filter", provider: "openai", category: "cyber" }, model: "openai/gpt-large" });
+    assert.deepEqual(await r.options(openai), ["gemini-large", "drop"]);
+  } finally { r.close(); }
+});
+
+test("\"Use {model}\" never offers a model of the company that refused, also when another provider sells it", async () => {
+  const r = await rig({ models: [{ providerID: "openrouter", modelID: "anthropic/claude-large" }, { providerID: "openrouter", modelID: "google/gemini-large" }] });
+  try {
+    assert.deepEqual(await r.options(await r.refuse("itm_1")), ["harbor-1", "google/gemini-large", "drop"]);
+  } finally { r.close(); }
+});
+
+test("a later refusal of unknown kind cancels that organisation's approval for automatic moves", async () => {
+  const r = await rig();
+  try {
+    await r.refuse("itm_1");
+    await r.succeed("itm_1", "harbor-1");
+    r.t += 1000;
+    await r.refuse("itm_2", { seatId: "harbor-1", category: null });
+    const remedies = await r.refusals.remediesFor(await r.refuse("itm_3"));
+    assert.deepEqual(remedies.retry, { provider: "claude", seatId: "orchard-1", proven: false });
+    assert.equal(remedies.options[0].proven, false);
+  } finally { r.close(); }
+});
