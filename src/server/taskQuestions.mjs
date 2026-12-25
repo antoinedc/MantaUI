@@ -1104,6 +1104,9 @@ export function createTaskQuestions({
     });
     inflight.set(claim.messageID, { at: now(), run });
     run.finally(() => inflight.delete(claim.messageID));
+    // a chat a handoff is switching keeps the message in its journal: success is said only once it is there, so a restart can't lose it
+    const into = ownerKind(claim.target) === "job" ? [] : [claim.target.sessionID, claim.target.owner?.parentSessionID];
+    if (into.some((sid) => sid && sessions?.isSwitching?.(sid))) return run;
     return { ok: true, sending: true, question: sending, done: run };
   }
 

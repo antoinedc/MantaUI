@@ -3,10 +3,14 @@
 // delivered once. Driven through the real delivery engine and the real senders, wired as index.mjs wires them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { completeJob } from "../capabilities.mjs";
 import { notifyCapSession } from "../capNotifier.mjs";
 import { sendPeerMessage } from "../peers.mjs";
 import { createPromptDelivery } from "../promptDelivery.mjs";
+import { createTaskQuestions } from "../taskQuestions.mjs";
 import { deliverWebhook } from "../webhooks.mjs";
 import { Crash, readyRecord, settle, standardWorld } from "./testWorld.mjs";
 
@@ -135,6 +139,58 @@ for (const [name, body] of [["idle", "idle-event"], ["busy", "busy-event"], ["bu
   });
 }
 
+/** The box's questions with a chat's answer wired as index.mjs wires it. `defer` holds back the forwarding that follows the response. */
+const questionsOn = (w, root, defer) =>
+  createTaskQuestions({
+    root,
+    delegate: { rootJobOf: (j) => j.id, loadRecords: async () => [], addJobMilestone: async () => {} },
+    oc: { replyQuestion: async () => {}, readMessageStrict: async (sid, id) => ({ state: w.messages.get(sid)?.has(id) ? "found" : "missing" }) },
+    sessions: {
+      isBusy: async () => false,
+      isSwitching: (sid) => w.engine.isSwitching(sid),
+      send: (args) => w.engine.admitOwnedPrompt(args),
+      exists: async () => true,
+      liveEnd: async (sid) => w.engine.resolveAdmissionTarget(sid).target,
+    },
+    ...(defer ? { defer } : {}),
+    schedule: () => {},
+    log: { info: () => {}, warn: () => {} },
+  });
+const form = { id: "frm_1", sessionID: "ses_p", fields: [{ key: "a", title: "Which?", description: "Which one?", type: "select", custom: true, options: [{ label: "x" }] }] };
+
+for (const kind of ["chat", "agent-chat", "subagent"]) {
+  for (const after of ["commit", "rollback", "restart"]) {
+    test(`a typed answer to a ${kind} question during the switch reaches the chat once (${after})`, async () => {
+      const root = await mkdtemp(join(tmpdir(), "manta-answer-"));
+      let id;
+      const { w, release, restart } = await switching({
+        refuseCreate: after === "rollback",
+        before: async (w) => {
+          const ctx = { kind, parentSessionID: "ses_p", subagent: { parentSessionID: "ses_p" } };
+          ({ id } = await questionsOn(w, root).captureSession(kind === "subagent" ? { ...form, sessionID: "ses_gone_sub" } : form, ctx));
+        },
+      });
+      const held = [];
+      const questions = questionsOn(w, root, (fn) => held.push(fn));
+      const answering = questions.answer(id, [["my own typed words"]]);
+      // the forwarding runs only if the response waits for it: otherwise the box dies first, as after a fast success
+      let out;
+      void answering.then((r) => (out = r));
+      while (held.length === 0) await new Promise((r) => setTimeout(r, 5)); // the claim is stored: the forwarding is queued
+      await settle(20);
+      if (!out) held.splice(0).forEach((fn) => fn());
+      assert.equal((await answering).ok, true);
+      if (after === "restart") await restart();
+      else await release();
+      assert.equal(landed(w, "my own typed words").length, 1);
+      const again = await questionsOn(w, root).answer(id, [["my own typed words"]]);
+      assert.equal(again.ok, true, "still answered: nothing to retype");
+      assert.equal(landed(w, "my own typed words").length, 1);
+      await rm(root, { recursive: true, force: true });
+    });
+  }
+}
+
 const OWNED = {
   "a plugin completion": {
     needle: "cap_1",
@@ -188,6 +244,49 @@ for (const [name, { needle, before, send }] of Object.entries(OWNED)) {
     await w.runTimers();
     assert.equal(posted(w, needle).length, 1);
     assert.equal(landed(w, needle).length, 1);
+  });
+}
+
+/** A journal entry whose first reply was lost while OpenCode couldn't be read, on a committed switch. */
+async function stuckEntry() {
+  const { w, release } = await switching({ step: "send" });
+  await finishPlugin(w);
+  const successor = Object.values(w.engine._state.records)[0].successorId;
+  w.failures.send.push({});
+  w.failReads.add(successor);
+  await release();
+  const tick = async () => (await w.runTimers(), await settle(20));
+  const entries = () => w.engine._state.held[successor]?.length ?? 0;
+  return { w, successor, tick, entries };
+}
+
+test("an entry OpenCode refuses once it can be read again, and proves it doesn't hold, is settled: the chat takes messages again", async () => {
+  const { w, successor, tick, entries } = await stuckEntry();
+  w.failReads.clear();
+  w.failures.send.push({ status: 400 });
+  await tick();
+  assert.equal(entries(), 0);
+  assert.equal(w.heldFailures.length, 1, "reported like a first refusal");
+  await prompt(w, "fresh message", "msg_fresh");
+  assert.ok(w.acceptedIds(successor).includes("msg_fresh"));
+});
+
+for (const [name, fault] of [
+  ["is still unreachable", (w) => w.failures.send.push({ status: 400 })],
+  ["says the id already exists", (w) => (w.failReads.clear(), w.failures.send.push({ status: 409 }, { status: 409 }, { status: 409 }, { status: 409 }))],
+  ["refuses it but can't be read afterwards", (w, sid) => {
+    w.failReads.clear();
+    let reads = 0;
+    w.beforeInbox = async () => { if (++reads > 1) w.failReads.add(sid); };
+    w.failures.send.push({ status: 400 });
+  }],
+]) {
+  test(`an entry stays when OpenCode ${name}`, async () => {
+    const { w, successor, tick, entries } = await stuckEntry();
+    fault(w, successor);
+    await tick();
+    assert.equal(entries(), 1);
+    assert.equal(w.heldFailures.length, 0);
   });
 }
 

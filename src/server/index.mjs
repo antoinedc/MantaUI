@@ -67,7 +67,7 @@ import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
-import { CARD_DISMISSED_REF, COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
+import { COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { keptFilesAccessEdits } from "./keptFilesAccess.mjs";
@@ -1852,10 +1852,10 @@ const taskQuestions = createTaskQuestions({
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
     isBusy: async (sid) => (await oc.listActiveSessionIds()).includes(handoffEngine.resolveAdmissionTarget(sid).target),
+    isSwitching: (sid) => handoffEngine.isSwitching(sid),
     send: async (args) => {
-      // A dismissal is already recorded and is not said again; an answer that fails leaves its question open for another try.
-      const admitMessage = args.sourceRef === CARD_DISMISSED_REF ? handoffEngine.admitOwnedPrompt : handoffEngine.admitPrompt;
-      const sent = await admitMessage(args);
+      // The user has been told the answer or dismissal was taken: a handoff's switch keeps it in its journal.
+      const sent = await handoffEngine.admitOwnedPrompt(args);
       void chatSupervisor?.noteArrival(sent?.deliveredTo ?? args.sessionId, "answer"); // the user's answer reached the chat
       return sent;
     },
