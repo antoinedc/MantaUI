@@ -127,6 +127,9 @@ struct WorkProject: Decodable, Equatable, Sendable {
     var facts: SentenceFacts
     var earlier: WorkEarlier?
     var now: [WorkNowRow]
+    /// Absent from a box that doesn't send it: no Waiting or Next line.
+    var next: [WorkNextRow]?
+    var lastLookedAt: Double?
 }
 
 /// One thing an agent made for the person (`artifacts:ready`).
