@@ -91,6 +91,7 @@ export function createOwnServers({
   const failures = perMinute({ max: 5, now });
   let packing = null;
   let startedAt = now(); // when the box listens: `start`
+  let unsaved = false; // a call's change could not be stored: the next call saves it
 
   /** The store, without the notes that have run out. (Not written for that: each read finds the same, and the next save keeps it.) */
   function load() {
@@ -242,7 +243,12 @@ export function createOwnServers({
       server.join.first = false; // it has called after all
       changed = true;
     }
-    if (changed) await save();
+    if (!changed && !unsaved) return;
+    unsaved = false;
+    await save().catch((e) => {
+      unsaved = true;
+      throw e;
+    });
   }
 
   /**

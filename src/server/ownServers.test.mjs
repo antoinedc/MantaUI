@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { connect } from "node:net";
@@ -131,6 +131,23 @@ test("a code stops working after 15 minutes", async (t) => {
   assert.equal((await w.post("join", { code: early }))[0], 200);
   time += 1;
   assert.equal((await w.post("join", { code: late }))[0], 403);
+});
+
+test("a save that failed at a server's first call is tried again at its next: a restart keeps the server", async (t) => {
+  let time = 1_000_000;
+  const w = await boxWith(t, { now: () => time });
+  const { credential, serverId } = await w.join();
+  // a folder in the store's place: writing fails, and the earlier file is kept aside
+  renameSync(w.file, `${w.file}.kept`);
+  mkdirSync(w.file);
+  assert.equal(await w.poll(credential), 500);
+  rmdirSync(w.file);
+  renameSync(`${w.file}.kept`, w.file);
+  assert.equal(await w.poll(credential), 200);
+  time += 31 * 60_000;
+  w.restart();
+  assert.deepEqual(w.box.list().map((s) => s.id), [serverId]);
+  assert.equal(await w.poll(credential), 200);
 });
 
 test("a repair that failed on the server does not lock it out; the old credential ends once the new one is used", async (t) => {
