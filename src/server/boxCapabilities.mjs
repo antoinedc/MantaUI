@@ -73,6 +73,9 @@ export const BOX_CAPABILITIES = Object.freeze([
   "project-start-1",
   // `failure-recovery-1`: failed tasks recover or ask: `recovery` on tasks, `failure` on Needs-you entries. Only while recovery is on.
   ...(FAILURE_RECOVERY ? ["failure-recovery-1"] : []),
+  // `handoff-thread-1` (docs/superpowers/specs/2026-12-25-handoff-one-conversation.md §2): `thread:get`, `threadId` on
+  // every window, `view.handoff`, `opencode:search-messages` `thread:true`. (`sessions:close` `wholeThread:true` gets an id of its own.)
+  "handoff-thread-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

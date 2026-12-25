@@ -24,6 +24,7 @@ import { condenseBudget, condenseTranscript, inputBudget, lastAssistantCompleted
 import { continuationUnconsumed, emptyState, mintRecordId, normalizeState, pruneLinks, pruneRecords, pruneRelays, publicEvent, publicRecord, relayUnresolved, rewriteBlockedReason } from "./state.mjs";
 import { priceForPrompt } from "../optimizer/prices.mjs";
 import { createMutex } from "../jsonStore.mjs";
+import { createThreadResolver, handoffMessageIdOf, handoffMessageRule, handoffRow } from "./thread.mjs";
 
 export class HandoffError extends Error {
   /** @param {string} code @param {string} message @param {{ handoff?: object }} [extra] */
@@ -54,6 +55,7 @@ class Rollback extends Error {}
 const PREAMBLE_SEP = "\n\n---\n\n";
 const OP_GENERATE = "handoff-generate";
 const OP_START = "handoff-start";
+const OP_DELETE = "conversation-delete";
 const MAX_POST_ATTEMPTS = 4;
 /** A cheap summary write gets this long before it is abandoned (spec B3). */
 const CONDENSED_TIMEOUT_MS = 60_000;
@@ -236,6 +238,15 @@ export function createHandoffEngine(deps = {}) {
   }
   let successorsBackfilled = backfillSuccessors(); // true until a persist carries it
 
+  // Links written before they carried the handoff message's id get it from their record, while the record still exists.
+  for (const r of Object.values(state.records)) {
+    const l = r.state === "committed" ? state.links[r.successorId] : null;
+    if (l && (l.replaces || l.branchedFrom) && l.handoffMessageId === undefined) {
+      l.handoffMessageId = handoffMessageIdOf(r);
+      successorsBackfilled = true;
+    }
+  }
+
   // PAUSED (the box's upgrade is migrating opencode, so nothing may be posted, cancelled, interrupted or re-linked on its
   // behalf): the background work — relays, their suppression, the retry driver, the repair and its watch list — defers instead
   // (relays record themselves durably, the rest simply waits); `setPaused(false)` picks the deferred work up again.
@@ -250,6 +261,7 @@ export function createHandoffEngine(deps = {}) {
   const releasing = new Set(); // targets whose held queue must drain before anything posts directly
   const draining = new Set();
   const running = new Set(); // record ids with a runStart in flight
+  const selfStarting = new Set(); // record ids being written now for a handoff that will start by itself
   const writing = new Map(); // session -> id of the automatic handoff being written for it: results that arrive meanwhile are held
   const stepCtx = new Map(); // session -> { tokens, providerID, modelID, at }
   const turns = new Map(); // session -> { busy, errored }
@@ -1211,6 +1223,15 @@ export function createHandoffEngine(deps = {}) {
   }
 
   async function writeAndStart(rec, success) {
+    if (rec.internal.plan?.how === "clear" && success) selfStarting.add(rec.id);
+    try {
+      await writeThenStart(rec, success);
+    } finally {
+      selfStarting.delete(rec.id);
+    }
+  }
+
+  async function writeThenStart(rec, success) {
     const j = rec.internal;
     const sid = rec.fromSessionId;
     const planned = j.plan;
@@ -1370,6 +1391,7 @@ export function createHandoffEngine(deps = {}) {
     agent: typeof s?.agent === "string" && s.agent ? s.agent : undefined,
     model: s?.model?.providerID && (s.model.id || s.model.modelID) ? { providerID: s.model.providerID, modelID: s.model.id ?? s.model.modelID, ...(s.model.variant ? { variant: s.model.variant } : {}) } : undefined,
     permissions: Array.isArray(s?.permissions) && s.permissions.length > 0 ? s.permissions : undefined,
+    title: typeof s?.title === "string" && s.title ? s.title : undefined,
     parentID: typeof s?.parentID === "string" && s.parentID ? s.parentID : undefined,
   });
 
@@ -1690,7 +1712,9 @@ export function createHandoffEngine(deps = {}) {
     const existing = await oc.readSession(succ);
     if (existing.state !== "found") {
       try {
-        await oc.createSession({ directory: j.settings.directory, id: succ, parentID: j.settings.parentID, agent: j.settings.agent, model: j.settings.model, permissions: j.settings.permissions });
+        // a continued conversation keeps its title; a branch is a new one and is titled by itself
+        const title = rec.how === "clear" ? j.settings.title : undefined;
+        await oc.createSession({ ...(title ? { title } : {}), directory: j.settings.directory, id: succ, parentID: j.settings.parentID, agent: j.settings.agent, model: j.settings.model, permissions: j.settings.permissions });
       } catch (e) {
         if (isDefinite(e)) throw new Rollback("couldn't create the new session");
         const again = await oc.readSession(succ);
@@ -1765,6 +1789,7 @@ export function createHandoffEngine(deps = {}) {
     const lp = (state.links[pred] ??= { branches: [] });
     const ls = (state.links[succ] ??= { branches: [] });
     state.successors[succ] = true; // durable provenance, written with the link
+    ls.handoffMessageId = handoffMessageIdOf(rec);
     if (rec.how === "clear") {
       lp.replacedBy = succ;
       ls.replaces = pred;
@@ -1994,6 +2019,39 @@ export function createHandoffEngine(deps = {}) {
   }
 
   // ---- reads --------------------------------------------------------------------------------
+  /** The conversation `sessionId` belongs to, from memory (no opencode read). */
+  function thread(sessionId) {
+    if (typeof sessionId !== "string" || !sessionId) throw new HandoffError("invalid", "sessionId is required");
+    const { all: _all, ...t } = createThreadResolver(state)(sessionId);
+    return { ...t, handoff: handoffRow(state.records, t.liveSessionId, { willStart: (r) => selfStarting.has(r.id) && !r.reason }) };
+  }
+
+  /** `(sessionId) → {threadId, liveSessionId, parts, all}` over the state as it is now, for a caller asking about many sessions. */
+  const threadResolver = () => createThreadResolver(state);
+
+  const handoffMessageOf = (sessionId) => handoffMessageRule(state, sessionId);
+
+  /**
+   * Run `run` on the whole conversation whose LIVE session is `sessionId`, with no handoff able to start on it or move its
+   * window meanwhile. `run` gets every part, oldest first, or why it can't have them: `stale` (`sessionId` is not the live
+   * end) or `busy` (a handoff, or another operation, is on it).
+   */
+  function withWholeThread(sessionId, run) {
+    return withChainExclusive(sessionId, async () => {
+      const thread = createThreadResolver(state)(sessionId);
+      if (thread.liveSessionId !== sessionId) return run({ refused: "stale" });
+      const starting = Object.values(state.records).some((r) => r.state === "starting" && (r.fromSessionId === sessionId || r.successorId === sessionId));
+      if (starting || state.fences[sessionId] || releasing.has(sessionId)) return run({ refused: "busy" });
+      const token = acquireOperation(sessionId, OP_DELETE);
+      if (!token) return run({ refused: "busy" });
+      try {
+        return await run({ parts: thread.all, isLinked: (id) => Boolean(state.links[id]) });
+      } finally {
+        releaseOperation(sessionId, token);
+      }
+    });
+  }
+
   function chainOf(sessionId) {
     const out = new Set([sessionId]);
     let t = sessionId;
@@ -2715,6 +2773,7 @@ export function createHandoffEngine(deps = {}) {
       const s = state.links[succ];
       if (s?.replaces === pred) {
         delete s.replaces;
+        delete s.handoffMessageId; // no longer a continuation
         if (linkIsEmpty(s)) delete state.links[succ];
       }
       if (linkIsEmpty(cur)) delete state.links[pred];
@@ -2958,6 +3017,10 @@ export function createHandoffEngine(deps = {}) {
     successorsStarting,
     chainOf,
     successorOf,
+    thread,
+    threadResolver,
+    handoffMessageOf,
+    withWholeThread,
     handoffInFlight,
     policyFor,
     summariesFor,

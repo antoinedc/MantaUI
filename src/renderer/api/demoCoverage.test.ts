@@ -265,6 +265,7 @@ export const DEMO_UNIMPLEMENTED = [
   "summaryModelSearch",
   "summaryModelSet",
   "summaryModelStatus",
+  "threadGet",
   "tmuxConfigStatus",
   "tmuxKillSession",
   "tmuxKillWindow",

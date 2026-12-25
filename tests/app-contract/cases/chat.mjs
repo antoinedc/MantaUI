@@ -1,7 +1,7 @@
 // Area: chat. Read a transcript, send a prompt and follow the live stream, answer a question, abort, the inbox, session actions.
 // The model is the scripted mock, so every turn is deterministic. Mutating cases use dedicated throwaway chats made by the case.
 
-import { MODEL, describeMsgs, fixture, framesFor, messageCount, readMessages, sleep, textOf, toolParts, turn, waitTurnEnd } from "./_kit.mjs";
+import { MODEL, describeMsgs, fixture, framesFor, messageCount, readMessages, scratchChat, sleep, textOf, toolParts, turn, waitTurnEnd } from "./_kit.mjs";
 
 const STREAM_FRAMES = [
   "event:runningSet", "event:stream", "event:stream/running", "event:stream/flush", "event:stream/turnComplete", "event:stream/windowStatus",
@@ -208,6 +208,32 @@ export const cases = [
       await ctx.rpc("opencode:search-messages", [{ query: "first answer", scope: "all", primarySessionId: one.id }], { name: "search messages", mode: "schema" });
       ctx.expect(hits.hits.some((h) => JSON.stringify(h).includes("first answer")), "search finds the seeded turn");
       await ctx.rpc("opencode:search-messages", [{ query: "zzzz-no-such-text-zzzz", scope: "all", primarySessionId: one.id }], { name: "search with no hits", mode: "schema" });
+    },
+  },
+  {
+    // handoff-thread-1: the read both apps build a continued conversation from. Its own scratch chat, and late in the order:
+    // it adds a window, which the cases before it must not see.
+    id: "chat-thread",
+    area: "chat",
+    title: "thread:get: a chat alone, with a handoff suggested, and continued into a second part",
+    surfaces: ["rpc:thread:get"],
+    async run(ctx) {
+      const chat = await scratchChat(ctx, "alpha", "Thread chat");
+      const thread = (sessionId, name) => ctx.rpc("thread:get", [sessionId], { name, volatile: ["body.result.handoff.id"] });
+      const alone = await thread(chat.id, "a chat that was never handed off");
+      ctx.expect(alone.result.parts.length === 1 && alone.result.handoff === null, `thread:get answered ${JSON.stringify(alone.body)}`);
+
+      const body = ["Goal", "Current state", "Decisions (and why)", "Dead ends tried", "Next step", "Open questions"].map((h) => `## ${h}\nReply with exactly: ok`).join("\n\n");
+      const made = await ctx.rpc("handoff:create", [{ sessionId: chat.id, trigger: "agent", action: "suggest", body }], { mode: "status", name: "a suggested handoff" });
+      const suggested = await thread(chat.id, "with a suggestion");
+      ctx.expect(suggested.result.handoff?.state === "suggested" && suggested.result.handoff.paused === false, `thread:get answered ${JSON.stringify(suggested.body)}`);
+
+      await ctx.rpc("handoff:start", [{ id: made.result.handoff.id, how: "clear", disposition: "send" }], { mode: "status", name: "hand off" });
+      const continued = await thread(chat.id, "continued: asked from the earlier part");
+      ctx.expect(continued.result.threadId === chat.id && continued.result.parts.length === 2 && continued.result.liveSessionId !== chat.id, `thread:get answered ${JSON.stringify(continued.body)}`);
+      await waitTurnEnd(ctx, continued.result.liveSessionId, 0);
+      const live = await thread(continued.result.liveSessionId, "continued: asked from the live part");
+      ctx.expect(live.result.threadId === chat.id, `thread:get answered ${JSON.stringify(live.body)}`);
     },
   },
 ];

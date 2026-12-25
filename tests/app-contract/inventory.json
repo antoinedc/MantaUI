@@ -1,5 +1,5 @@
 {"generatedBy":"tests/app-contract/inventory.mjs",
-"summary":{"surfaces":439,"byConsumer":{"desktop":368,"ios":222,"tools":58},"byKind":{"rpc":281,"http":84,"event":68,"pty":6,"sse":0},"withCase":400,"appUsedWithCase":"348/384"},
+"summary":{"surfaces":440,"byConsumer":{"desktop":369,"ios":223,"tools":58},"byKind":{"rpc":282,"http":84,"event":68,"pty":6,"sse":0},"withCase":401,"appUsedWithCase":"349/385"},
 "surfaces":[
 {"id":"event:accounts.moved","surface":"event","name":"accounts.moved","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
 {"id":"event:accounts.updated","surface":"event","name":"accounts.updated","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
@@ -187,7 +187,7 @@
 {"id":"rpc:agents:change-undo","surface":"rpc","name":"agents:change-undo","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
 {"id":"rpc:agents:changes-for-job","surface":"rpc","name":"agents:changes-for-job","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-reads"},
 {"id":"rpc:agents:chats","surface":"rpc","name":"agents:chats","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"tracker"},
-{"id":"rpc:agents:clear-chat","surface":"rpc","name":"agents:clear-chat","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
+{"id":"rpc:agents:clear-chat","surface":"rpc","name":"agents:clear-chat","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient.swift"],"case":"channels-writes"},
 {"id":"rpc:agents:conversations","surface":"rpc","name":"agents:conversations","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"tracker"},
 {"id":"rpc:agents:create","surface":"rpc","name":"agents:create","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
 {"id":"rpc:agents:delete-conversation","surface":"rpc","name":"agents:delete-conversation","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
@@ -404,6 +404,7 @@
 {"id":"rpc:summary-model:set","surface":"rpc","name":"summary-model:set","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
 {"id":"rpc:summary-model:status","surface":"rpc","name":"summary-model:status","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-reads"},
 {"id":"rpc:sync:snapshot","surface":"rpc","name":"sync:snapshot","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"projects-read"},
+{"id":"rpc:thread:get","surface":"rpc","name":"thread:get","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"chat-thread"},
 {"id":"rpc:tmux:config-status","surface":"rpc","name":"tmux:config-status","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"projects-read"},
 {"id":"rpc:tmux:kill-session","surface":"rpc","name":"tmux:kill-session","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"projects-mutate"},
 {"id":"rpc:tmux:kill-window","surface":"rpc","name":"tmux:kill-window","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"projects-mutate"},

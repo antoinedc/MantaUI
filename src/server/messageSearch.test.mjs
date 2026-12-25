@@ -622,3 +622,22 @@ DB_TEST("searchMessages: a snippet never shows the attached-files note, and a ma
     assert.deepEqual(older.hits.map((h) => h.messageId), ["s1-m1"]);
   });
 });
+
+// ---- thread:true (handoff-thread-1) ----
+const threadOf = (chain) => () => (sid) => {
+  const all = chain.includes(sid) ? chain : [sid];
+  return { threadId: all[0], liveSessionId: all.at(-1), parts: all.map((sessionId) => ({ sessionId })), all };
+};
+
+DB_TEST("searchMessages thread:true: an earlier part is searched and grouped under its live chat", async () => {
+  await withSeed(() => mergeSeeds(seedSession("old", 1), seedSession("s1", 1), seedSession("s2", 1)), async () => {
+    const deps = { listProjects: async () => PROJECTS, threadResolver: threadOf(["old", "s1"]) };
+    const res = await searchMessages({ query: "needle", scope: "all", primarySessionId: "s1", thread: true }, deps);
+    assert.deepEqual(res.groups.map((g) => [g.sessionId, g.label, g.isCurrent]), [["s1", "manta › fix login", true], ["s2", "manta › docs", false]]);
+    assert.deepEqual(res.groups[0].hits.map((h) => [h.sessionId, h.openSessionId]).sort(), [["old", "s1"], ["s1", "s1"]]);
+
+    const without = await searchMessages({ query: "needle", scope: "all", primarySessionId: "s1" }, deps);
+    assert.deepEqual(without.hits.map((h) => h.sessionId), ["s1", "s2"]);
+    assert.equal("openSessionId" in without.hits[0], false);
+  });
+});

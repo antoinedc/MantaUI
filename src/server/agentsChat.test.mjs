@@ -624,3 +624,19 @@ test("profile: the instructions (the agent file's body) and the refresh day (rea
     await f.cleanup();
   }
 });
+
+test("isAgentConversation: a chat of any agent's home, the Architect's too; not a project chat, a subagent or a gone session", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    conv(f, "dev", "mine", "Dev chat", 1, 2);
+    conv(f, "architect", "arch", "Architect chat", 1, 2);
+    conv(f, "dev", "sub", "Subagent", 1, 2, { parentID: "mine" });
+    f.world.records.set("proj", { id: "proj", directory: "/repo", title: "Project chat" });
+    for (const [id, want] of [["mine", true], ["arch", true], ["sub", false], ["proj", false], ["gone", false]]) {
+      assert.equal(await f.engine.isAgentConversation(id), want, id);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});

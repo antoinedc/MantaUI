@@ -30,6 +30,7 @@ import { displayTitle } from "./jobTitle.mjs";
 import { isAgentHomeDir, sessionRole } from "../shared/sessionRail.mjs";
 import { isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { MANTA_WORKSPACE, decideWorkspaceConversation } from "./workspaceConversation.mjs";
+import { stampThreadIds } from "./handoff/thread.mjs";
 
 export { sessionRole };
 
@@ -2102,7 +2103,7 @@ export function createSessionStatus(d) {
       loadEmptiness(res.emptyNeed);
       loadPersons();
       loadLedChatsFor(res.ledNeed);
-      return res.out;
+      return d.threadResolver ? stampThreadIds(res.out, d.threadResolver()) : res.out;
     },
     /**
      * Seam for `sessions:materialize` (stage (b) second pass): where the row of `sessionId` — ANY member of its handoff

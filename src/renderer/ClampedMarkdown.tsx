@@ -7,6 +7,21 @@ import { renderMarkdown } from "./MarkdownBody";
 
 const LINE_HEIGHT_EM = 1.5;
 
+/** The fade over the cut end of a clamped text. */
+export const CLAMP_FADE = {
+  maskImage: "linear-gradient(to bottom, black 55%, transparent)",
+  WebkitMaskImage: "linear-gradient(to bottom, black 55%, transparent)",
+} as const;
+
+/** The "Show more" / "Show less" button under a clamped text. */
+export function ClampToggle({ expanded, onClick, testId }: { expanded: boolean; onClick: () => void; testId: string }) {
+  return (
+    <button type="button" onClick={onClick} className="mt-1 text-meta text-accent-tx hover:underline" aria-expanded={expanded} data-testid={testId}>
+      {expanded ? "Show less" : "Show more"}
+    </button>
+  );
+}
+
 export const ClampedMarkdown = memo(function ClampedMarkdown({
   text,
   lines = 3,
@@ -46,12 +61,7 @@ export const ClampedMarkdown = memo(function ClampedMarkdown({
           clamped
             ? {
                 maxHeight: `${lines * LINE_HEIGHT_EM}em`,
-                ...(overflows
-                  ? {
-                      maskImage: "linear-gradient(to bottom, black 55%, transparent)",
-                      WebkitMaskImage: "linear-gradient(to bottom, black 55%, transparent)",
-                    }
-                  : {}),
+                ...(overflows ? CLAMP_FADE : {}),
               }
             : undefined
         }
@@ -59,17 +69,7 @@ export const ClampedMarkdown = memo(function ClampedMarkdown({
       >
         {renderMarkdown(text)}
       </div>
-      {(overflows || expanded) && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="mt-1 text-meta text-accent-tx hover:underline"
-          aria-expanded={expanded}
-          data-testid={toggleTestId}
-        >
-          {expanded ? "Show less" : "Show more"}
-        </button>
-      )}
+      {(overflows || expanded) && <ClampToggle expanded={expanded} onClick={() => setExpanded((v) => !v)} testId={toggleTestId} />}
     </div>
   );
 });
