@@ -13,6 +13,7 @@ const WORKSPACE = join(dirname(fileURLToPath(import.meta.url)), "manta-workspace
 /** Longer than the box holds a poll. */
 const POLL_MS = 40_000;
 const RESTART = 75;
+const PROBE_AGAIN_MS = 10 * 60_000;
 const BEAT_MS = 20_000;
 
 /** `manta-workspace <argv>` → its one line of JSON. */
@@ -35,7 +36,7 @@ function workspace(argv, stdin) {
 }
 
 /** `link()` → link.json as it is now: a repair gives the server a new credential while this runs, and the old one then ends. */
-export function createLink({ link, ws = workspace, release = currentRelease, fetchImpl = fetch, log = console.log, pause = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createLink({ link, ws = workspace, release = currentRelease, fetchImpl = fetch, log = console.log, pause = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
   let known = null;
   const current = () => {
     try {
@@ -96,9 +97,20 @@ export function createLink({ link, ws = workspace, release = currentRelease, fet
     }
   }
 
+  let probedAt = 0;
+  let probing = null;
+  async function prove() {
+    probedAt = now();
+    const walls = await ws(["probe"]);
+    if (!walls.ok) log(walls.error);
+    return walls.ok;
+  }
+
   async function report() {
     const readings = await ws(["readings"]);
     if (!readings.ok) log(`the readings failed: ${readings.error}`);
+    // a check can fail for a passing reason (no network yet at start). Not waited for: the box keeps hearing from this server
+    else if (readings.walls === false && !probing && now() - probedAt >= PROBE_AGAIN_MS) probing = prove().finally(() => (probing = null));
     return post("poll", { release: release(), readings: readings.ok ? readings : null, running: [...running] });
   }
 
@@ -106,11 +118,7 @@ export function createLink({ link, ws = workspace, release = currentRelease, fet
     /** → the exit status. */
     async run() {
       // proven once per boot and release; a server whose wall is gone runs nothing
-      const walls = await ws(["probe"]);
-      if (!walls.ok) {
-        log(walls.error);
-        await stopTasks();
-      }
+      if (!(await prove())) await stopTasks();
       let beat = 0;
       for (let wait = 1000; ; ) {
         // about to end: what runs is finished, and nothing more is asked for

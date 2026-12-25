@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createOwnServers } from "../../../src/server/ownServers.mjs";
 import { createLink } from "./link.mjs";
 
-async function world(t, { release = "r1", answers = {} } = {}) {
+async function world(t, { release = "r1", answers = {}, now } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-link-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {} });
@@ -30,7 +30,7 @@ async function world(t, { release = "r1", answers = {} } = {}) {
     if (uninstalled) throw Object.assign(new Error("no link.json"), { code: "ENOENT" });
     return { ...saved };
   };
-  const link = createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
+  const link = createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)), ...(now ? { now } : {}) });
   const until = async (fn) => {
     for (let i = 0; i < 500 && !fn(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(fn(), "timed out");
@@ -134,4 +134,28 @@ test("a program that can't be run just after an update is not a failed command: 
   assert.deepEqual(await again, { ok: true });
   await box.remove(id); // ends the second link
   assert.equal(await second, 0);
+});
+
+test("a failed wall check is run again every 10 minutes, and no sooner", async (t) => {
+  const answers = { probe: { ok: false, error: "no network yet" }, readings: { ok: true, walls: false }, list: { ok: true, workspaces: [] } };
+  let time = 1_000_000;
+  const { box, link, calls, id, until } = await world(t, { answers, now: () => time });
+  const exit = link.run();
+  const probes = () => calls.filter(([c]) => c === "probe").length;
+  const polls = () => calls.filter(([c]) => c === "readings").length;
+  const after = async (ms) => {
+    time += ms;
+    const seen = polls();
+    await until(() => polls() >= seen + 2);
+  };
+  await after(9 * 60_000);
+  assert.equal(probes(), 1);
+  answers.probe = { ok: true, walls: true };
+  await after(60_000);
+  assert.equal(probes(), 2);
+  answers.readings = { ok: true, walls: true }; // proven now
+  await after(20 * 60_000);
+  assert.equal(probes(), 2);
+  await box.remove(id);
+  assert.equal(await exit, 0);
 });
