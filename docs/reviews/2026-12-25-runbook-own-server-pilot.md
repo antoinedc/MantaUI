@@ -1,12 +1,12 @@
 # Runbook: the first real task on an own server, then the 10 (#486)
 
-By @tech-lead, 25 Dec 2026, from the code at 736a2d0e. Nothing here was switched on, joined or run for real.
+By @tech-lead, 25 Dec 2026, from the code at 736a2d0e; checked again against the gate as built (af897cc4, `2026-12-25-owner-review-own-servers-pilot-gate.md`). Nothing here was switched on, joined or run for real.
 
-**Recommendation: merge the small gate first (`2026-12-25-dev-brief-own-servers-pilot-gate.md`), then run the whole pilot on one rented, stock Ubuntu 24.04 server.**
+**Recommendation: merge the gate first (built and signed off), then run the whole pilot on one rented, stock Ubuntu 24.04 server.**
 
 ## 1. Answers
 
-**Your reading is right.** With the switch on and a server joined, every suitable task of every project and agent goes there first. I ran the real placement code against a fake server: two projects, two agents, both sent. Suitable means: own worktree, Claude model, not a routine or the Architect, no box-only file named. Two more effects:
+**Your reading is right.** With the switch at `1` (no gate) and a server joined, every suitable task of every project and agent goes there first. I ran the real placement code against a fake server: two projects, two agents, both sent. Suitable means: own worktree, Claude model, not a routine or the Architect, no box-only file named. Two more effects:
 - When the box is full, the server's room counts as free for tracker tasks.
 - A follow-up of a Freestyle task can be sent to the server.
 
@@ -72,6 +72,11 @@ writeFileSync(process.env.J, command + "\n", { mode: 0o600 });'
 systemctl --user daemon-reload && systemctl --user restart manta-server
 ```
 
+The value is exactly `os486-`: small letters, with the final dash, no quotes. With a value the box can't use, no task goes to the server and its log says so once. This must print nothing:
+```
+journalctl --user -u manta-server --since -5min --no-pager | grep MANTA_OWN_SERVER_TASKS
+```
+
 **3. When the box answers again**
 ```
 ssh root@$S 'bash -s' < "$J"; rm "$J"
@@ -96,6 +101,11 @@ ssh root@$S 'cat /var/lib/manta-server/images/*.json'
 ## 5. The first task and its follow-up
 
 **Every title starts with `os486 `, follow-ups included. Name a Claude model. One marked task at a time.**
+
+- **Start it when the box has a free place:** fewer than ten tasks running and none waiting. On a full box a marked task waits for one of the box's places, even with a Claude model named and the server empty. It is not lost: it goes to the server when its turn comes.
+- **Nothing else starts with that word:** no report, review or fix about the pilot. A task started without a title takes its name from the first words of its brief, so no brief starts with it either.
+- **A follow-up goes where its task's branch says:** once a server round has reported its branch, every follow-up goes to the server, whatever its title.
+- **After a round that was cut off and reported no branch, repeat the first title exactly.** With another `os486` title the follow-up starts a new branch without the earlier commits, which stay on the first branch. Without the word it goes on on the box, or is refused with a reason.
 
 Round 1, title `os486 first task`:
 > Create PILOT.md with the line "round 1" and commit it. Then run `head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n' > only-here.txt`. Don't commit that file and don't show its content. Report the host name and the output of `sha256sum only-here.txt`. Publish nothing.
@@ -135,10 +145,10 @@ Title and brief must both differ, or the second is refused as a duplicate. Keep 
 
 | Record for each run | Where |
 |---|---|
-| Where it really ran | A server run has a workspace in `$WS list`. A marked task that fell back to the box is not a server run: note why ("runs on the box" in the Manta server's log) and repeat it |
+| Where it really ran | A server run has a workspace in `$WS list`. A marked task that fell back to the box is not a server run: note why ("runs on the box" in the Manta server's log) and repeat it as a new task: its follow-ups stay on the box |
 | Ending and cause | The result card. Cause: its own work, or the place |
 | Is the work usable, did the tests run | Read the diff; list the checks that could not run |
-| Time to first message | From the hand-off to the agent's first message (`read_transcript`) |
+| Time to first message | From the hand-off to the agent's first message (`read_transcript`). Leave out a run that waited in line |
 | Memory on the server | `journalctl -u 'manta-ws@<workspace>' --no-pager \| grep 'memory peak' \| tail -1`. Includes file cache |
 | Memory on the box | Lowest `MemAvailable` during the run. Rough, because OpenCode is shared: never a reason to stop |
 | Questions asked after a cut | Count |
@@ -162,7 +172,7 @@ Don't update the box while a marked task runs: the server then updates itself to
 
 | You want | Do | What happens |
 |---|---|---|
-| No new tasks there | Stop using the title | Running ones finish. No restart |
+| No new tasks there | Stop using the title, and don't follow up on a task that ran there (its follow-up goes there without the word too) | Running ones finish. No restart |
 | To end a running one | Its normal Stop | Delivered commits stay on its branch. Its workspace stops and keeps its files |
 | To block the server | Stop the marked tasks, then `ssh root@$S systemctl stop manta-link` | After about 40 s it gets no task, marked or not |
 | The server gone at once | Avoid it: Stop first | After 10 minutes its task is reported as cut off, and may then go on once on the box or ask. Undelivered work is lost |
