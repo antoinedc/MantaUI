@@ -52,7 +52,7 @@ const verbs = (calls) => calls.map(([argv]) => argv).filter((v) => v !== "readin
 test("a command of the box runs once and its answer arrives; removing uninstalls and ends the link", async (t) => {
   const { box, link, calls, id, until } = await world(t, { answers: { readings: { ok: true, running: 0 } } });
   const exit = link.run();
-  await until(() => box.list()[0].readings);
+  await until(() => box.list()[0]?.readings);
   assert.deepEqual(await box.send(id, ["login", "a"], "TOKEN"), { ok: true });
   assert.deepEqual(await box.remove(id), { ok: true });
   assert.equal(await exit, 0);
@@ -64,7 +64,7 @@ test("a command of the box runs once and its answer arrives; removing uninstalls
 test("the answer to an uninstall is sent although link.json is gone by then", async (t) => {
   const { box, link, id, until } = await world(t);
   const exit = link.run();
-  await until(() => box.list()[0].heardAt);
+  await until(() => box.list()[0]?.heardAt);
   assert.deepEqual(await box.send(id, ["uninstall"], undefined, { timeoutMs: 3000 }), { ok: true });
   assert.equal(await exit, 0);
 });
@@ -80,7 +80,7 @@ test("a server whose cleaning fails stays, to be removed again", async (t) => {
   const answers = { uninstall: { ok: false, error: "userdel failed" } };
   const { box, link, id, until } = await world(t, { answers });
   const exit = link.run();
-  await until(() => box.list()[0].heardAt);
+  await until(() => box.list()[0]?.heardAt);
   assert.equal((await box.remove(id)).code, "clean_failed");
   assert.equal(box.list().length, 1);
   answers.uninstall = { ok: true };
@@ -99,7 +99,7 @@ test("told it was removed, a server stops its tasks and deletes nothing", async 
 test("a server whose walls fail stops its tasks", async (t) => {
   const { box, link, calls, until } = await world(t, { answers: { probe: { ok: false, error: "open" }, list: { ok: true, workspaces: [{ name: "a", state: "running" }] } } });
   const exit = link.run();
-  await until(() => box.list()[0].heardAt);
+  await until(() => box.list()[0]?.heardAt);
   assert.deepEqual(verbs(calls).slice(0, 3), ["probe", "list", `rest a --for-ms ${7 * 86_400_000}`]);
   await box.remove(box.list()[0].id);
   assert.equal(await exit, 0);
@@ -108,11 +108,11 @@ test("a server whose walls fail stops its tasks", async (t) => {
 test("the running link takes up a repair's new credential, so it isn't locked out when the old one ends", async (t) => {
   const { box, link, id, until, rejoin, url } = await world(t);
   const exit = link.run();
-  await until(() => box.list()[0].heardAt);
+  await until(() => box.list()[0]?.heardAt);
   const { old } = await rejoin();
-  // the new one is used (as an update's download does), so the old one is over
+  // the link polls with the new one, so the old one is over
   const poll = () => fetch(`${url}/worker/v1/server/poll`, { method: "POST", headers: { authorization: `Server ${old}` }, body: JSON.stringify({ release: "r1", check: true }) });
-  await until(() => box.list()[0].heardAt);
+  await until(() => !box.adding().length);
   assert.deepEqual(await box.send(id, ["readings"], undefined, { timeoutMs: 3000 }), { ok: true });
   assert.equal((await poll()).status, 401);
   await box.remove(id);
@@ -123,7 +123,7 @@ test("a program that can't be run just after an update is not a failed command: 
   const answers = { room: { ok: false, unrun: true, error: "manta-workspace could not be run (ENOENT)" } };
   const { box, link, restart, id, until } = await world(t, { answers });
   const exit = link.run();
-  await until(() => box.list()[0].heardAt);
+  await until(() => box.list()[0]?.heardAt);
   let answered = false;
   box.send(id, ["room"]).then(() => (answered = true), () => {});
   assert.equal(await exit, 75);

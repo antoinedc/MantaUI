@@ -7056,6 +7056,7 @@ const handleUpgrade = (req, socket, head) => {
 server.on("upgrade", handleUpgrade);
 
 server.listen(PORT, HOST, () => {
+  ownServers.start();
   console.log(`manta listening on http://${HOST}:${PORT}`);
   startHangWatchdog(); // from here on only: start-up may run long one-off migrations
   workers.start();

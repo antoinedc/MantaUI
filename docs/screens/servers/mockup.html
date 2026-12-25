@@ -1,0 +1,378 @@
+<!doctype html>
+<!-- MOCKUP: Settings → Servers (tracker #486). Hand-off: contract.md. Choices and why: decisions.md (same folder).
+     Tokens copied from src/renderer/tokens.css; shell and rows from src/renderer/settingsWm.css. No new tokens.
+     MOCK BEHAVIOUR: nothing talks to a box. Servers, the command and its code are invented. The bar at the top is not part of the design:
+     it picks a state and plays what the box or a server would do. Violet "New" marks and the notes under the window aren't either.
+     URL params: ?state=<id>&theme=light|dark&w=1280|1000|800&notes=0 -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Settings → Servers (mockup)</title>
+<style>
+:root{
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --note:#7C3AED;--note-bg:#F3EDFF;
+}
+[data-theme="light"]{color-scheme:light;
+  --canvas:#F3F6FA;--sunk:#EBF0F6;--card:#FFFFFF;--panel:#EBF0F6;--hover:#F0F4F9;
+  --border-subtle:#E2E8F0;--border:#CFD8E3;--border-strong:#76849A;--line2:#CFD8E3;
+  --tx1:#141B26;--tx2:#475366;--tx3:#5F6D80;
+  --accent:#1764D8;--accent-solid:#1764D8;--on-accent:#FFFFFF;--accent-bg:#E8F1FE;
+  --ok:#127A52;--ok-bg:#E7F6EF;--wait:#8A5800;--wait-bg:#FBF2DF;--danger:#C0352B;--danger-bg:#FCECEA;
+  --fill-hover:rgba(20,27,38,.06);--fill-active:rgba(20,27,38,.09);
+  --shadow-sm:0 1px 2px rgb(16 40 80 / .05);--shadow-lg:0 20px 56px rgb(16 40 80 / .14)}
+[data-theme="dark"]{color-scheme:dark;--note:#C4A7FF;--note-bg:#2A2140;
+  --canvas:#0D1118;--sunk:#111620;--card:#151A23;--panel:#111620;--hover:#1B212C;
+  --border-subtle:#252C38;--border:#323B49;--border-strong:#627086;--line2:#323B49;
+  --tx1:#E7ECF3;--tx2:#AAB4C3;--tx3:#8590A1;
+  --accent:#5AA2FF;--accent-solid:#5AA2FF;--on-accent:#0D1118;--accent-bg:#14243F;
+  --ok:#4FCB91;--ok-bg:#132A20;--wait:#E5B85C;--wait-bg:#2B2414;--danger:#F17D72;--danger-bg:#2E1715;
+  --fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);--shadow-lg:0 20px 56px rgb(0 0 0 / .6)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--tx1);font:14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+p,h1,h2,h3,ul{margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[tabindex="-1"]:focus{outline:none}
+[hidden]{display:none!important}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ---- mockup bar and notes: not part of the design ---- */
+.demo{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx2)}
+.demo label{display:flex;gap:6px;align-items:center}
+.demo select,.demo button{height:28px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);font-size:12px}
+.demo button:hover{background:var(--hover)}
+.demo #about{flex-basis:100%;color:var(--tx3)}
+.demo .play{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.stage{padding:24px 16px 48px}
+.frame{width:var(--w,1280px);max-width:100%;margin:0 auto}
+.new{display:inline-block;padding:0 6px;border-radius:4px;background:var(--note-bg);color:var(--note);font:600 11px/18px var(--font-sans);text-decoration:none;white-space:nowrap;vertical-align:middle}
+.no-notes .new,.no-notes .notes{display:none}
+.notes{max-width:900px;margin:24px auto 0;font-size:13px;color:var(--tx2)}
+.notes h2{font-size:14px;color:var(--tx1);margin-bottom:8px}
+.notes ol{margin:0;padding-left:0;list-style:none;display:grid;gap:8px}
+.notes li{scroll-margin-top:120px}
+.notes li:target{outline:2px solid var(--note);outline-offset:4px;border-radius:4px}
+
+/* ---- the Settings window (settingsWm.css) ---- */
+.win{height:820px;display:grid;grid-template-columns:224px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-lg);font-variant-numeric:tabular-nums}
+.rail{background:var(--sunk);border-right:1px solid var(--border-subtle);padding:36px 10px 12px;overflow-y:auto}
+.rail h2{font-size:15px;font-weight:650;padding:0 8px 8px}
+.rail div{font-size:11.5px;font-weight:500;letter-spacing:.05em;color:var(--tx3);padding:12px 10px 4px}
+.rail button{display:block;width:100%;min-height:32px;padding:0 12px;border:0;border-radius:8px;background:none;text-align:left;font-size:13.5px;color:var(--tx2)}
+.rail button:not(:disabled):hover{background:var(--hover);color:var(--tx1)}
+.rail button:disabled{opacity:.55;cursor:default}
+.rail button[aria-selected=true]{background:var(--card);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--border-subtle),0 1px 2px rgb(16 40 80 / .06)}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{height:52px;margin-top:20px;flex:none;display:flex;align-items:center;padding:0 32px;border-bottom:1px solid var(--border-subtle)}
+.top input{width:100%;max-width:384px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);font-size:13px}
+.scroll{flex:1;overflow-y:auto;padding:32px 32px 120px}
+.page{max-width:760px;margin-inline:auto}
+h1{font-size:22px;font-weight:620;line-height:1.2;letter-spacing:-.018em;margin-bottom:8px}
+.lead{max-width:68ch;color:var(--tx2)}
+.group{margin-top:24px}
+.group-h{font-size:13px;font-weight:600;line-height:1.3;color:var(--tx2);margin-bottom:10px}
+.card{display:grid;gap:1px;background:var(--border-subtle);border:1px solid var(--border-subtle);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-sm);list-style:none;padding:0}
+.card>*{background:var(--card);padding:14px 18px;min-width:0}
+.card.dz{border-color:color-mix(in srgb,var(--danger) 35%,var(--border-subtle))}
+.row{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.lab{flex:1 1 0;min-width:0}
+.name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:13.5px;font-weight:550}
+.name b{font-weight:550;overflow-wrap:anywhere}
+.name small{font-size:12.5px;font-weight:400;color:var(--tx3)}
+.read{display:flex;flex-wrap:wrap;gap:0 18px;margin-top:4px;font-size:12.5px;color:var(--tx3)}
+.why{margin-top:4px;max-width:62ch;font-size:12.5px;color:var(--tx2)}
+
+/* Button.tsx */
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:1px solid var(--border);border-radius:8px;background:var(--canvas);font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap}
+.btn:not(:disabled):hover{background:var(--hover);border-color:var(--border-strong)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--on-accent)}
+.btn.primary:not(:disabled):hover{background:var(--accent-solid);filter:brightness(1.1)}
+.btn.ghost{background:none;border-color:transparent;color:var(--tx3)}
+.btn.ghost:hover{background:var(--fill-hover);color:var(--tx1)}
+.btn.danger{background:none;border-color:transparent;color:var(--danger)}
+.btn.danger:not(:disabled):hover{background:var(--danger-bg);border-color:transparent}
+.ibtn{width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:6px;background:none;color:var(--tx3)}
+.ibtn:hover{background:var(--fill-hover);color:var(--tx1)}
+
+/* StatePill (settingsParts.tsx), with the one added tone "run" */
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:99px;font-size:12.5px;font-weight:550;line-height:1.4;background:var(--sunk);color:var(--tx2);white-space:nowrap}
+.pill i,.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.pill[data-tone=ok]{background:var(--ok-bg);color:var(--ok)}
+.pill[data-tone=warn]{background:var(--wait-bg);color:var(--wait)}
+.pill[data-tone=danger]{background:var(--danger-bg);color:var(--danger)}
+.pill[data-tone=run]{background:var(--accent-bg);color:var(--accent)}
+.dot{color:var(--accent);display:inline-block}
+@keyframes pulse{50%{opacity:.5}}
+@media (prefers-reduced-motion:no-preference){.pill[data-tone=run] i,.dot,.sk{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}}
+
+.actions{display:flex;align-items:center;gap:12px 16px;justify-content:space-between;flex-wrap:wrap;margin:20px 0 12px;min-height:32px}
+.said{flex:1 1 260px;font-size:13px;color:var(--ok)}
+.said.bad{color:var(--danger)}
+.off{font-size:12.5px;color:var(--tx2);max-width:62ch}
+.actions:has(.off) .said:empty{display:none}.off{flex:1 1 260px}
+
+.add{margin-bottom:16px;padding:16px 18px;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-sm)}
+.add header{display:flex;align-items:center;justify-content:space-between;margin:-4px -6px 4px 0}
+.add h2{font-size:15px;font-weight:600}
+.add ul{padding-left:18px;display:grid;gap:6px;max-width:68ch;font-size:13.5px;color:var(--tx2)}
+.add .need{margin-top:12px;max-width:68ch;font-size:12.5px;color:var(--tx3)}
+.cmdh{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:20px 0 8px;font-size:13.5px;font-weight:550}
+.cmd{display:block;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--sunk);font:13px/1.55 var(--font-mono);overflow-wrap:anywhere;user-select:all}
+.wait{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:12px;font-size:12.5px;color:var(--tx2)}
+.setup{flex-wrap:nowrap;align-items:baseline;margin-top:4px;font-size:13.5px}.setup b{font-weight:550;color:var(--tx1);overflow-wrap:anywhere}
+.renewed{margin-top:8px;font-size:12.5px;color:var(--wait)}
+.sk{display:block;height:10px;border-radius:4px;background:var(--fill-active)}
+.empty{padding:32px 18px;text-align:center}
+.empty p{max-width:52ch;margin:0 auto 16px;color:var(--tx2)}
+.callout{margin-top:20px;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:var(--accent-bg);padding:12px 16px;color:var(--tx2)}
+.callout.bad{border-color:var(--danger);background:var(--danger-bg);display:flex;align-items:center;gap:12px;color:var(--tx1)}
+.callout.bad p{flex:1}
+
+dialog{width:420px;max-width:92vw;padding:16px;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--tx1);box-shadow:var(--shadow-lg)}
+dialog::backdrop{background:rgb(0 0 0 / .4)}
+dialog h3{font-size:17px;font-weight:600;line-height:1.3;margin-bottom:16px;overflow-wrap:anywhere}
+dialog .body{display:grid;gap:10px;color:var(--tx2)}
+dialog ul{padding-left:18px;color:var(--tx1)}
+dialog li{overflow-wrap:anywhere}
+dialog footer{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+s{color:var(--tx3)}
+</style>
+</head>
+<body>
+<div class="demo" role="region" aria-label="Mockup controls, not part of the design">
+  <label>State <select id="d-state"></select></label>
+  <label>Theme <select id="d-theme"><option>light</option><option>dark</option></select></label>
+  <label>Width <select id="d-w"><option>1280</option><option>1000</option><option>800</option></select></label>
+  <label><input type="checkbox" id="d-notes" checked> Notes</label>
+  <label>Cleaning a server <select id="d-clean"><option value="ok">works</option><option value="fail">fails</option></select></label>
+  <span class="play" id="play"></span>
+  <span id="about"></span>
+</div>
+
+<div class="stage"><div class="frame">
+  <div class="win">
+    <nav class="rail" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+      <h2>Settings</h2><span id="rail"></span>
+    </nav>
+    <div class="main">
+      <div class="top"><input disabled placeholder="Find a setting…" aria-label="Search settings" title="Not part of this mockup"><button class="ibtn" style="margin-left:auto;opacity:.5" disabled aria-label="Close settings" title="Not part of this mockup"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+      <div class="scroll"><div class="page" id="page" role="tabpanel"></div></div>
+    </div>
+  </div>
+</div>
+<section class="notes"><h2>What is new here</h2><ol>
+  <li id="n1"><span class="new">New 1</span> <b>Servers</b>: the list, Add and Remove. Asked for; the three controls were approved on 24 Dec. There is no other control.</li>
+  <li id="n2"><span class="new">New 2</span> <b>What a server's owner should know</b>: two sentences shown before the command. Required by the spec and the technical review.</li>
+  <li id="n3"><span class="new">New 3</span> <b>A command that renews itself</b>: my proposal. When it runs out and the panel is still open, a new one takes its place, like the code under Box → Add a phone. No "new command" button is needed.</li>
+  <li id="n4"><span class="new">New 4</span> <b>A server that no longer keeps tasks apart</b>: from the technical review, which checks this at every restart. The spec's list of reasons doesn't have it.</li>
+  <li id="n5"><span class="new">New 5</span> <b>When it was added</b>, shown only when two servers have the same name, in the list and in both Remove dialogs: my proposal, so the wrong one isn't removed or cleaned. There is no renaming.</li>
+  <li id="n6"><span class="new">New 6</span> <b>Box page wording</b>: "Remove server" there unpairs the box. Proposed: "Unpair this box", so it can't be mistaken for removing a server here. Same action.</li>
+  <li id="n7"><span class="new">New 7</span> <b>The setup, before a server is listed</b>: my proposal. Setting up took 22 seconds in our test, can take longer, and can fail. The panel says so, instead of showing a server as added that then disappears.</li>
+  <li id="n8"><span class="new">New 8</span> <b>Reconnecting</b>: my proposal. Right after the box restarts it hasn't heard from any server yet. Without this, healthy servers would show "No contact" and could be removed by mistake.</li>
+</ol></section>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlg-h"></dialog>
+
+<script>
+const $=(id)=>document.getElementById(id), esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const icon=(d,s=14)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const X='<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',PLUS='<path d="M5 12h14"/><path d="M12 5v14"/>',COPY='<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',CHECK='<path d="M20 6 9 17l-5-5"/>';
+const mark=(n)=>`<a class="new" href="#n${n}">New ${n}</a>`;
+const tasks=(n)=>`${n} task${n===1?'':'s'}`, clock=(ms)=>new Date(ms).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+
+/* ---------- the wording: one place, the same table as contract.md ---------- */
+function describe(s){
+  const its=s.running===1?'its task goes':`its ${s.running} tasks go`;
+  switch(s.state){
+    case 'ready': return ['ok','Ready', s.reason==='update_failed'?'The last update didn’t work. It keeps running the previous version, and Manta tries again by itself.':''];
+    case 'full': return ['quiet','Full','New tasks go elsewhere until one of these ends.'];
+    case 'preparing': return ['run','Preparing','Copying your recent projects to it. It takes tasks when that’s done.'];
+    case 'reconnecting': return ['run','Reconnecting','Your box just restarted. New tasks go elsewhere until this server calls it.',8];
+    case 'updating': return ['run','Updating', s.running?'Its running tasks go on. New ones go elsewhere until it’s done.':'New tasks go elsewhere until it’s done.'];
+    case 'removing': return s.since
+      ? ['danger','Removing',`No contact since ${s.since}, so it isn’t cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand.`]
+      : ['run','Removing', s.running?`Finishing ${tasks(s.running)}, then Manta cleans it up.`:'Cleaning up.'];
+    case 'unreachable': return ['danger',`No contact since ${s.since}`, (s.running?`If it isn’t back by ${s.until}, ${its} on elsewhere. `:'New tasks go elsewhere. ')+'Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'];
+    case 'unused': return {
+      low_memory:['warn','Low on memory','Less than 1 GB is free. It takes new tasks again when there’s more.'],
+      low_disk:['warn','Low on disk','It needs 10 GB free to take new tasks. Free up some space on it.'],
+      starts_failed:['warn','Tasks didn’t start',`The last two couldn’t start here and went elsewhere. Manta tries this server again at ${s.until}.`],
+      too_old:['warn','Update failed','Its version is too old for your box, so it gets no new tasks. Manta tries the update again by itself.'],
+      not_isolated:['danger','Not safe for tasks','It no longer keeps tasks away from your files and private network, so it runs none. Restart it to check again, or remove it.',4],
+      clean_failed:['danger','Not removed','Manta couldn’t clean it up. It gets no tasks. Try Remove again.'],
+    }[s.reason]??['warn','Not taking tasks','New tasks go elsewhere.'];
+  }
+}
+const readings=(s)=>[
+  s.running!=null&&(s.since||s.places==null?(s.running?`${tasks(s.running)} running`:''):`${s.running} of ${tasks(s.places)} running`),
+  s.cpuPct!=null&&`Processor ${s.cpuPct}% used`, s.memUsedPct!=null&&`Memory ${s.memUsedPct}% used`, s.diskFreeGb!=null&&`${s.diskFreeGb} GB disk free`].filter(Boolean);
+
+/* ---------- invented servers ---------- */
+const S=(id,name,o={})=>({id,name,state:'ready',running:0,places:10,cpuPct:12,memUsedPct:31,diskFreeGb:182,unsaved:[],added:'24 Dec, 14:02',...o});
+const none={cpuPct:null,memUsedPct:null,diskFreeGb:null};
+const three=()=>[S('a','hetzner-fsn1',{running:2,cpuPct:25,memUsedPct:38}),S('b','vps-paris',{running:4,places:4,state:'full',cpuPct:81,memUsedPct:74,diskFreeGb:46}),S('c','office-nuc',{places:6,cpuPct:4,memUsedPct:22,diskFreeGb:410})];
+const STATES={
+  several:['Several servers','The usual page. Try Add server and Remove; both play through.',()=>({servers:three()})],
+  empty:['No servers yet','First visit. No command is made until Add server is pressed.',()=>({servers:[]})],
+  one:['One server, preparing','Just after the first server was added.',()=>({servers:[S('a','hetzner-fsn1',{state:'preparing',cpuPct:8})]})],
+  busy:['At work on a server','Updating and removing: Manta is busy with these. Blue pulsing dot, as in the sidebar.',()=>({servers:[S('a','hetzner-fsn1',{state:'updating',running:2,cpuPct:25}),S('b','vps-paris',{state:'removing',running:2,cpuPct:33}),S('c','office-nuc',{state:'removing',places:6})]})],
+  reasons:['Why a server gets no work','Every reason, one per row.',()=>({servers:[
+    S('a','office-nuc',{state:'unused',reason:'low_disk',diskFreeGb:8}),S('b','vps-paris',{state:'unused',reason:'low_memory',running:1,places:4,memUsedPct:88}),
+    S('c','build-01',{state:'unused',reason:'starts_failed',until:'15:10'}),S('d','build-02',{state:'unused',reason:'too_old'}),
+    S('e','rented-7',{state:'unused',reason:'not_isolated'}),S('f','old-laptop',{state:'unused',reason:'clean_failed'}),S('g','hetzner-fsn1',{reason:'update_failed',running:1})]})],
+  restarted:['Your box just restarted','For up to a minute, until each server has called again. No Remove yet: it would cut off a healthy server. One that was silent before stays silent.',()=>({servers:[
+    S('a','hetzner-fsn1',{state:'reconnecting',running:null,places:null,...none}),S('b','vps-paris',{running:1,places:4}),S('c','old-laptop',{state:'unreachable',since:'22 Dec, 09:41',...none})]})],
+  silent:['No contact','Still inside the 10 minutes, after them, and while being removed.',()=>({servers:[
+    S('a','vps-paris',{state:'unreachable',running:2,since:'14:02',until:'14:12',...none}),S('b','office-nuc',{state:'unreachable',since:'22 Dec, 09:41',...none}),S('c','old-laptop',{state:'removing',since:'14:02',...none})]})],
+  names:['Long, equal and missing','A 64-character name, two servers with one name, and readings that haven’t come yet.',()=>({servers:[
+    S('a','ip-10-0-31-207.eu-central-1.compute.internal.build-farm-secondary',{running:1}),S('b','ubuntu',{running:3}),S('c','ubuntu',{added:'25 Dec, 09:15'}),S('d','web',{running:null,places:null,...none})]})],
+  add:['Add: the command','Copy it, or press “A server joins” above.',()=>({servers:three(),add:'ready'})],
+  addwait:['Add: getting the command','Shown for a moment after pressing Add server.',()=>({servers:three(),add:'loading'})],
+  renewed:['Add: the command ran out','The panel stayed open for 15 minutes; a new command took its place.',()=>({servers:three(),add:'ready',renewed:true})],
+  setup:['Add: setting itself up','The command was used. The server is listed only when it has called the box, so a failed setup never shows as added.',()=>({servers:three(),add:'setup',who:'fresh-server'})],
+  setupagain:['Add: repairing one you have','The same step for a server that is already in the list.',()=>({servers:three(),add:'setup',who:'hetzner-fsn1',again:true})],
+  stopped:['Add: the setup stopped','It failed or was cut off in the terminal. A new command is ready, because the first one is used up.',()=>({servers:three(),add:'ready',stopped:'fresh-server'})],
+  tailnet:['Add: box only on Tailscale','One more sentence, because the command can’t work elsewhere.',()=>({servers:[],add:'ready',tailnet:true})],
+  addfail:['Add: no command','The box didn’t answer.',()=>({servers:three(),add:'error'})],
+  cant:['Can’t add a server','The box has no address a server can call. Servers already there stay listed.',()=>({servers:[],cant:'Servers can’t reach your box: it has no https or Tailscale address. Give it one, then come back here.'})],
+  canthas:['Can’t add, with servers','The box lost its address after servers were added.',()=>({servers:three(),cant:STATES.cant[2]().cant})],
+  rmidle:['Remove: idle server','',()=>({servers:three(),ask:'c'})],
+  rmbusy:['Remove: with running tasks','',()=>({servers:three(),ask:'a'})],
+  rmunsaved:['Remove: with unsaved work','Tasks whose work is on this server only.',()=>({servers:[S('a','hetzner-fsn1',{running:1,unsaved:['Speed up the invoice export','Fix the time zone in weekly reports']}),...three().slice(1)],ask:'a'})],
+  rmtwin:['Remove: equal names','Both dialogs say when it was added: the clean-up command also works on the wrong server.',()=>({servers:[S('b','ubuntu',{running:3}),S('c','ubuntu',{added:'25 Dec, 09:15',state:'unreachable',since:'14:02',...none})],ask:'c'})],
+  rmsilent:['Remove: no contact','After Remove, the clean-up command is shown.',()=>({servers:[S('a','vps-paris',{state:'unreachable',running:2,since:'14:02',until:'14:12',unsaved:['Speed up the invoice export'],...none}),...three().slice(2)],ask:'a'})],
+  rmrefused:['Remove: the box didn’t answer','Nothing changed; the row says so.',()=>({servers:three(),said:{bad:true,text:'Couldn’t remove vps-paris: the box didn’t answer. Try again.'}})],
+  loading:['Loading','',()=>({view:'loading'})],
+  error:['Couldn’t load','',()=>({view:'error'})],
+  older:['Older box','The app is newer than the box.',()=>({view:'older'})],
+  box:['Box page: proposed wording','Only the last row changes. Old wording crossed out.',()=>({view:'box',servers:three()})],
+};
+let st={}, id='several', seq=0, codeUntil=0;
+const code=()=>[...crypto.getRandomValues(new Uint8Array(32))].map((b)=>'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b%64]).join('')+'mockup00000';
+let command='';
+function mint(){const base=st.tailnet?'http://box.tail1234.ts.net:8787':'https://box.example.com';command=`curl -fsSL '${base}/worker/v1/server/join.sh' | sudo bash -s -- '${base}' '${code()}'`;codeUntil=Date.now()+15*60e3}
+
+/* ---------- drawing ---------- */
+const LEAD='Handed-off tasks that use a Claude model can run on servers of your own. Manta gives each one to the server with the most room, or to your box when none has any. Chats, routines and other models stay on your box.';
+function row(s,twins){
+  const [tone,word,why,n]=describe(s), r=readings(s), can=s.state!=='reconnecting'&&(s.state!=='removing'||s.since);
+  return `<li class="row" data-id="${s.id}"><div class="lab"><div class="name"><b tabindex="-1">${esc(s.name)}</b>${twins?`<small>added ${s.added}</small>${mark(5)}`:''}<span class="pill" data-tone="${tone}"><i aria-hidden="true"></i>${word}</span>${n?mark(n):''}</div>
+    <div class="read">${r.length?r.map((t)=>`<span>${t}</span>`).join(''):(s.state==='ready'?'<span>No readings yet</span>':'')}</div>${why?`<p class="why">${why}</p>`:''}</div>
+    ${can?`<button class="btn" data-remove="${s.id}" aria-label="Remove ${esc(s.name)}">Remove…</button>`:''}</li>`;
+}
+function addPanel(){
+  if(!st.add) return '';
+  if(st.add==='setup') return `<section class="add" id="add" aria-labelledby="add-h"><header><h2 id="add-h" tabindex="-1">Add a server</h2><button class="ibtn" data-act="close" aria-label="Close" title="Close">${icon(X,16)}</button></header>
+    <p class="wait setup"><span class="dot" aria-hidden="true"></span><span>${st.again?`<b>${esc(st.who)}</b> is already here. It’s repairing its connection.`:`<b>${esc(st.who)}</b> is setting itself up. It appears in the list when that’s done.`} ${mark(7)}</span></p>
+    <p class="need">This can take a few minutes. If the terminal stops with an error, close this and press Add server for a new command.</p></section>`;
+  const cmd=st.add==='loading'?`<div class="cmd" aria-busy="true" aria-label="Getting the command"><span class="sk" style="width:92%;margin:5px 0 10px"></span><span class="sk" style="width:60%;margin-bottom:5px"></span></div>`
+    :st.add==='error'?`<div class="callout bad" role="alert" style="margin:0"><p>Couldn’t get a command: the box didn’t answer.</p><button class="btn" data-act="retry">Try again</button></div>`
+    :`<code class="cmd" id="cmd">${esc(command)}</code>${st.renewed?`<p class="renewed">The earlier command ran out. This is a new one, so copy it again. ${mark(3)}</p>`:''}
+      <p class="wait"><span class="dot" aria-hidden="true"></span><span>Waiting for the server.</span><span>The command works once, until ${clock(codeUntil)}.</span></p>`;
+  return `<section class="add" id="add" aria-labelledby="add-h"><header><h2 id="add-h" tabindex="-1">Add a server ${mark(2)}</h2><button class="ibtn" data-act="close" aria-label="Close" title="Close">${icon(X,16)}</button></header>
+    ${st.stopped?`<p class="renewed" style="margin:0 0 12px;font-size:13.5px">The setup on ${esc(st.stopped)} stopped. Its terminal says why. Below is a new command for the next try. ${mark(7)}</p>`:''}<ul><li>While a task runs, anyone with root access on the server can read the temporary Claude login it uses. Your full login stays on your box.</li>
+    <li>Tasks can use programs on the server that answer on localhost without a password, such as a database.</li></ul>
+    <p class="need">It needs Linux with systemd on a 64-bit Intel or AMD processor, 2.5 GB of memory and 20 GB of free disk. If something is missing, the command says what and leaves nothing behind.${st.tailnet?' <b>Your box is only on Tailscale, so the server must be on the same tailnet.</b>':''}</p>
+    <div class="cmdh"><span>Run this in a terminal on the server</span>${st.add==='ready'?`<button class="btn primary" data-act="copy">${icon(COPY)}<span>Copy command</span></button>`:''}</div>${cmd}</section>`;
+}
+function draw(){
+  $('rail').innerHTML=[['General'],['SETUP',1],['Box',0,'box'],['Servers',0,'servers'],['Accounts'],['Models'],['Background work'],['AGENT',1],['Sessions'],['Knowledge'],['Research sources'],['Files'],['Extensions'],['Secrets'],['Voice']]
+    .map(([t,g,go])=>g?`<div aria-hidden="true">${t}</div>`:`<button role="tab" ${go?`data-go="${go}"`:'disabled title="Not part of this mockup"'} aria-selected="${(st.view==='box'?'box':'servers')===go}">${t}</button>`).join('');
+  $('play').innerHTML=st.add==='setup'?'Play: <button data-play="called">The setup works</button>'+(st.again?'':'<button data-play="stop">The setup stops</button>'):st.add==='ready'?'Play: <button data-play="join">A server joins</button><button data-play="again">A server you have runs it</button><button data-play="expire">15 minutes pass</button>':'';
+  if(st.view==='box'){ $('page').innerHTML=`<h1>Box</h1><section class="group"><h2 class="group-h">Danger zone</h2><div class="card dz"><div class="row"><div class="lab"><div class="name"><s>Remove server</s><b>Unpair this box</b>${mark(6)}</div><p class="why" style="color:var(--tx3)">Forget this box on this computer. If the box can be reached, this computer’s access to it ends too.</p></div><button class="btn" data-act="unpair">Unpair…</button></div></div></section>`; return }
+  let h=`<h1>Servers ${mark(1)}</h1><p class="lead">${LEAD}</p>`;
+  if(st.view==='loading') h+=`<ul class="card" style="margin-top:24px" aria-busy="true" aria-label="Loading servers">${'<li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:300px;margin-bottom:5px"></span></li>'.repeat(2)}</ul>`;
+  else if(st.view==='older') h+='<div class="callout" role="note">Update your box to use this</div>';
+  else if(st.view==='error') h+='<div class="callout bad" role="alert"><p><b>Couldn’t load your servers.</b> The box didn’t answer.</p><button class="btn" data-act="reload">Try again</button></div>';
+  else {
+    const empty=!st.servers.length&&!st.add, names=st.servers.map((s)=>s.name);
+    const btn=`<button class="btn ${st.add?'':'primary'}" id="addbtn" data-act="add" aria-expanded="${!!st.add}" ${st.cant?'disabled aria-describedby="cant"':''}>${icon(PLUS)}Add server</button>`;
+    h+=`<div class="actions" ${empty&&!st.said?'style="min-height:0;margin:4px 0"':''}><p class="said ${st.said?.bad?'bad':''}" role="status">${esc(st.said?.text??'')}</p>${empty?'':(st.cant?`<p class="off" id="cant">${st.cant}</p>`:'')+btn}</div>`+addPanel();
+    if(empty) h+=`<div class="card"><div class="empty">${st.cant?`<p id="cant">${st.cant}</p>`:'<p>No servers yet. Tasks run on your box.</p>'}${btn}</div></div>`;
+    else if(st.servers.length) h+=`<ul class="card" aria-label="Your servers">${st.servers.map((s)=>row(s,names.filter((n)=>n===s.name).length>1)).join('')}</ul>`;
+  }
+  const at=document.activeElement, had=$('page').contains(at), key=at.dataset?.remove;
+  $('page').innerHTML=h;
+  if(had) (document.querySelector(`[data-remove="${key}"]`)??$('addbtn'))?.focus({preventScroll:true}); // focus is never dropped
+}
+function load(next){
+  id=STATES[next]?next:'several'; seq++; $('dlg').close?.();
+  st={view:'list',servers:[],...STATES[id][2]()}; if(st.add) mint();
+  $('d-state').value=id; $('about').textContent=STATES[id][1]; draw(); if(st.ask) ask(st.ask);
+}
+
+/* ---------- what the box would do ---------- */
+const find=(sid)=>st.servers.find((s)=>s.id===sid);
+const later=(ms,fn)=>{const at=seq;setTimeout(()=>{if(at===seq){fn();draw()}},ms)};
+function openAdd(){st.said=null;st.renewed=false;st.stopped=null;st.add='loading';draw();$('add-h').focus();later(500,()=>{if(st.add==='loading'){mint();st.add='ready'}})}
+function ask(sid){
+  const s=find(sid), d=$('dlg'), silent=!!s.since, lost=s.unsaved, which=twin(s);
+  const list=lost.length?`<ul>${lost.slice(0,5).map((t)=>`<li>${esc(t)}</li>`).join('')}${lost.length>5?`<li>and ${lost.length-5} more</li>`:''}</ul>`:'';
+  const body=silent
+    ?`<p>Manta has no contact with it, so it can’t clean it up. Its access ends now${s.running?`, and ${s.running===1?'its task goes':`its ${s.running} tasks go`} on elsewhere`:''}. Next you get a command to clean it up yourself.</p>${list?`<p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>${list}`:''}`
+    :`<p>${s.running?`Its ${s.running===1?'running task finishes':`${s.running} running tasks finish`} first, and it gets no new ones. Then `:''}Manta deletes everything it put there. Your own programs and files stay.</p>${list?`<p>This work is on that server only and will be lost:</p>${list}`:''}`;
+  d.innerHTML=`<h3 id="dlg-h">Remove ${esc(s.name)}?</h3><div class="body">${which}${body}</div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="yes">${list&&!silent?'Remove and lose this work':'Remove'}</button></footer>`;
+  d.closedBy='closerequest'; d.onclick=(e)=>{const a=e.target.closest('[data-d]')?.dataset.d;if(a==='yes'){remove(s,silent)}else if(a==='cancel'||e.target===d&&!inside(e,d)) d.close()};
+  if(!d.open) d.showModal();
+}
+const twin=(s)=>st.servers.filter((x)=>x.name===s.name).length>1?`<p>The one added ${s.added}. ${mark(5)}</p>`:'';
+const inside=(e,d)=>{const r=d.getBoundingClientRect();return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom};
+function remove(s,silent){
+  const d=$('dlg'), which=twin(s); st.said=null;
+  const gone=(text)=>{st.servers=st.servers.filter((x)=>x!==s);st.said={text}};
+  if(silent){
+    gone(`${s.name} was removed.`); draw();
+    d.innerHTML=`<h3 id="dlg-h">${esc(s.name)} was removed</h3><div class="body">${which}<p>When you can, run this on it to delete what Manta left there. It works at any time.</p><code class="cmd" id="clean">sudo /opt/manta-releases/current/node/bin/node /opt/manta-releases/current/app/scripts/worker/server/manta-workspace uninstall</code></div><footer><button class="btn" data-d="done">Done</button><button class="btn primary" data-d="copy">${icon(COPY)}<span>Copy command</span></button></footer>`;
+    d.closedBy='none'; // the command is shown only here: a stray key or click must not lose it
+    d.onclick=(e)=>{const b=e.target.closest('[data-d]');if(b?.dataset.d==='copy')copy(b,'clean');if(b?.dataset.d==='done'){d.close();$('addbtn').focus()}};
+    d.querySelector('[data-d=copy]').focus(); return;
+  }
+  d.close(); Object.assign(s,{state:'removing',reason:null}); draw(); document.querySelector(`[data-id="${s.id}"] b`)?.focus();
+  const clean=()=>later(1800,()=>{if($('d-clean').value==='fail')Object.assign(s,{state:'unused',reason:'clean_failed'});else gone(`${s.name} was removed. Nothing of Manta is left on it.`)});
+  if(s.running) later(2500,()=>{s.running=0;clean()}); else clean();
+}
+async function copy(b,from){
+  let ok=true; try{await navigator.clipboard.writeText($(from).textContent)}catch{ok=false;getSelection().selectAllChildren($(from))}
+  const t=ok?'Copied':'Couldn’t copy. It’s selected: press Ctrl+C'; b.innerHTML=(ok?icon(CHECK):'')+`<span role="status">${t}</span>`;
+  clearTimeout(b.t); b.t=setTimeout(()=>{if(b.isConnected)b.innerHTML=icon(COPY)+'<span>Copy command</span>'},ok?2000:6000);
+}
+document.addEventListener('click',(e)=>{
+  const b=e.target.closest('button'); if(!b||b.closest('dialog')) return; const {act,remove:rm,go,play}=b.dataset;
+  if(rm) ask(rm);
+  if(go) load(go==='box'?'box':'several');
+  if(act==='add'){if(st.add){st.add=null;draw();$('addbtn').focus()}else openAdd()}
+  if(act==='close'){st.add=null;draw();$('addbtn').focus()}
+  if(act==='retry') openAdd();
+  if(act==='copy') copy(b,'cmd');
+  if(act==='reload') load('several');
+  if(act==='unpair'){const d=$('dlg');d.innerHTML='<h3 id="dlg-h">Unpair this box?</h3><div class="body"><p>This computer forgets the box and your list of projects. If the box can be reached, this computer’s access to it ends too. If it can’t, that access ends when the box next starts.</p></div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="cancel" title="In this mockup it only closes">Unpair</button></footer>';d.closedBy='closerequest';d.onclick=(ev)=>{if(ev.target.closest('[data-d]'))d.close()};d.showModal()}
+  if(play==='expire'){st.renewed=true;st.stopped=null;mint();draw()}
+  if(play==='again'){if(!st.servers.length)st.servers=[S('a','hetzner-fsn1')];Object.assign(st,{add:'setup',again:true,who:st.servers[0].name});draw();$('add-h').focus()}
+  if(play==='join'){Object.assign(st,{add:'setup',again:false,who:'fresh-server'});draw();$('add-h').focus()}
+  if(play==='stop'){Object.assign(st,{add:'ready',stopped:st.who,renewed:false});mint();draw();$('add-h').focus()}
+  if(play==='called'){
+    st.add=null;
+    if(st.again) st.said={text:`${st.who} was already here. Its connection is repaired.`};
+    else{const n=S('n'+Date.now(),st.who,{state:'preparing',cpuPct:6,memUsedPct:14,diskFreeGb:75,places:4});st.servers.push(n);st.said={text:`${st.who} was added.`};later(3500,()=>{n.state='ready'})}
+    draw();$('addbtn').focus()}
+});
+document.addEventListener('keydown',(e)=>{if(e.key==='Escape'&&st.add&&!$('dlg').open){st.add=null;draw();$('addbtn')?.focus()}});
+
+/* ---------- mockup bar ---------- */
+const q=new URLSearchParams(location.search);
+$('d-state').innerHTML=Object.entries(STATES).map(([k,[l]])=>`<option value="${k}">${l}</option>`).join('');
+$('d-state').onchange=(e)=>load(e.target.value);
+const theme=(t)=>{document.documentElement.dataset.theme=t;$('d-theme').value=t}; $('d-theme').onchange=(e)=>theme(e.target.value);
+const width=(w)=>{document.documentElement.style.setProperty('--w',w+'px');$('d-w').value=w}; $('d-w').onchange=(e)=>width(e.target.value);
+const notes=(on)=>{document.body.classList.toggle('no-notes',!on);$('d-notes').checked=on}; $('d-notes').onchange=(e)=>notes(e.target.checked);
+theme(q.get('theme')==='dark'?'dark':'light'); width(['1000','800'].includes(q.get('w'))?q.get('w'):'1280'); notes(q.get('notes')!=='0'); load(q.get('state')??'several');
+</script>
+</body>
+</html>
