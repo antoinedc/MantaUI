@@ -3120,7 +3120,10 @@ const agentsEngine = createAgentsEngine({
   sessionLines: createSessionLines({
     readReports: () => listProgress(),
     todosOf: (sid) => streamInterp.getState(sid)?.todos ?? null,
-    lastAssistantOf: async (sid) => summarizeTranscript(await oc.listMessages(sid, { limit: 6 })).lastAssistant ?? "",
+    // every row's last words in one read of opencode's database, never one request per row (#455); the request is only for a
+    // session that database doesn't have (a task machine's) or when it can't be read
+    readLastLines: async (ids) => (await knowledgeRunDbTask("sessionLastLines", { ids }, { timeoutMs: 5_000, lane: "user" })).lines,
+    lastAssistantOf: async (sid, { signal }) => summarizeTranscript(await oc.listMessages(sid, { limit: 6, signal })).lastAssistant ?? "",
   }),
   delegateView,
   // Phase 2 (the lead): "is this chat led?" must never read an unreadable store as "no" — the reader THROWS instead.
@@ -3228,7 +3231,7 @@ projectSummariesWriter = createProjectSummaries({
   readTasks: async () => {
     // the writer's code is synchronous about names: refresh them before every pass (read beside the tasks, not before them)
     const [tasks] = await Promise.all([
-      agentsEngine.fleetTasks(),
+      agentsEngine.fleetTasks({ waitInFull: true }), // a summary is never written from rows with a missing project (#422)
       agentsEngine
         .scan()
         .then((scanned) => {
@@ -3238,7 +3241,10 @@ projectSummariesWriter = createProjectSummaries({
     ]);
     return tasks;
   },
-  readNeeds: () => needsYouMemo.get(),
+  readNeeds: async () => {
+    const shared = await needsYouMemo.get();
+    return shared.projectsMissing ? agentsEngine.needsYou({ waitInFull: true }) : shared; // as above
+  },
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
   recentEndedAll: () => agentsEngine.recentEndedAll(),
