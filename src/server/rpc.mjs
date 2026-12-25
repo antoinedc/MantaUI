@@ -2589,10 +2589,12 @@ export function buildHandlers({
       if (handoff && input) input = { ...input, sessionId: handoff.guardCommand(input.sessionId).target };
       // N2: resolves { jobId } (a Manta-wrapped run) or void (always-background).
       if (input?.background === true) return runBackgroundCommand(input);
+      // What this handler runs, the user typed (Ask, chatCommandRules.mjs): set after the spread, so the client's own value never counts.
+      const typed = input && { ...input, userTyped: true };
       if (input && (await isAlwaysBackground(input.sessionId, String(input.command ?? "").trim()))) {
-        return oc.runCommand({ ...withoutBackground(input), noSync: true });
+        return oc.runCommand({ ...withoutBackground(typed), noSync: true });
       }
-      return oc.runCommand(input && "background" in input ? withoutBackground(input) : input);
+      return oc.runCommand(typed && "background" in typed ? withoutBackground(typed) : typed);
     },
 
     // ---- auto-handoff (spec §11 / §15): the REST routes' twins, one implementation ----

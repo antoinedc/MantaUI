@@ -35,6 +35,7 @@ import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
 import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
@@ -4111,13 +4112,16 @@ export async function listReferences() {
  * V2's command route takes no message id, so — unlike a prompt — a command
  * carries no delivery receipt.
  *
+ * `userTyped`: the user typed this command in the app, so it counts as their message for Ask (chatCommandRules.mjs). Only the app's own
+ * run-command handler (rpc.mjs) sets it.
+ *
  * `noSync` skips the model/agent sync (N2): a command whose definition always
  * runs in the background makes its own child session, and the parent's
  * agent/model must stay exactly as they are, even mid-turn.
  *
- * @param {{ sessionId: string, command: string, arguments: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, delivery?: "steer"|"queue", noSync?: boolean, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, command: string, arguments: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, delivery?: "steer"|"queue", noSync?: boolean, userTyped?: boolean, signal?: AbortSignal }} opts
  */
-export async function runCommand({ sessionId, command, arguments: argumentsStr, attachments, model, agent, delivery, noSync, signal }) {
+export async function runCommand({ sessionId, command, arguments: argumentsStr, attachments, model, agent, delivery, noSync, userTyped, signal }) {
   // A skill isn't a V2 command (the command route 404s it, or runs a same-named
   // wrapper as a subagent): send `/<skill> <args>` as a prompt with the skill
   // attached, the way opencode's own composer does — opencode inlines the
@@ -4135,6 +4139,7 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
       skills: [{ id: command, start: 0, end: head.length, value: head }],
       delivery,
       signal,
+      ...(userTyped ? { sourceRef: USER_COMMAND_REF } : {}),
     });
   }
   // A set `delivery` joins the running turn: never switch its model/agent (see sendPrompt).
@@ -4149,7 +4154,7 @@ export async function runCommand({ sessionId, command, arguments: argumentsStr, 
   // The command's user message is created by V2 itself, so it carries an id
   // manta-server did not choose: open a correlation window for it (§3).
   takeFreshChat(sessionId); // a command is something sent into the chat: the owner's next message does not begin it
-  const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: args });
+  const win = commandCorrelator.openWindow(sessionId, { name: command, arguments: args, userTyped });
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
   try {

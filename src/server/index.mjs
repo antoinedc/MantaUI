@@ -66,7 +66,7 @@ import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
-import { CARD_DISMISSED_REF, COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules } from "./chatCommandRules.mjs";
+import { COMMAND_CHECK_PATH, commandCheckResponse, createChatCommandRules, createUserStarted } from "./chatCommandRules.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
@@ -3579,12 +3579,10 @@ startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges
 const chatCommandRules = createChatCommandRules({
   reach: (sid) => agentsEngine.mergeReach(sid),
   policy: autonomyPolicy,
-  projectPatterns: async (directory) => buildProjectPatterns((await projectActions.forTask({ directory })).entries),
+  // the page only: this is asked before every shell command, so no project file is read and no scan starts
+  projectPatterns: async (directory) => buildProjectPatterns(await projectActions.listed({ directory })),
   timeline: (sid) => oc.listRawTimeline(sid, { maxPages: 5 }),
-  userStarted: (messageID, sid) => {
-    const rec = promptOrigins.getRecord(messageID);
-    return rec?.origin === "user" && rec.sessionID === sid && rec.sourceRef !== CARD_DISMISSED_REF;
-  },
+  userStarted: createUserStarted({ promptOrigins, correlator: commandCorrelator }),
 });
 // `research_source` / `secret_share` (chatSettings.mjs): a change Manta makes to one research source, or a secret it shares, in a chat it
 // leads; on Ask the card holds the change, and the user's yes makes it.

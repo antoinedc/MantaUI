@@ -13,6 +13,18 @@ import { decide, matchKinds, ACTION_KINDS, KIND_LABELS } from "./autonomy.mjs";
 
 /** The `sourceRef` of a card the user dismissed: theirs, but not an answer, so it starts no turn that may act. */
 export const CARD_DISMISSED_REF = "card-dismissed";
+/** The `sourceRef` of a skill the user typed as a slash command: recorded "unknown" (its expanded text is not their words), but it is their message. */
+export const USER_COMMAND_REF = "user-command";
+
+/** Did the user type this message of this session: a message, a card answer or a slash command? */
+export function createUserStarted({ promptOrigins, correlator }) {
+  return (messageID, sessionID) => {
+    if (correlator.isUserCommand(sessionID, messageID)) return true;
+    const rec = promptOrigins.getRecord(messageID);
+    if (!rec || rec.sessionID !== sessionID) return false;
+    return rec.sourceRef === USER_COMMAND_REF || (rec.origin === "user" && rec.sourceRef !== CARD_DISMISSED_REF);
+  };
+}
 
 const NEVER = (what) => `Your settings don't allow this (${what}). Tell the user; only they can change it in Settings.`;
 const ASK = (what) => `Your settings say to ask before this (${what}). Ask the user, then run it in the turn that answers them.`;
@@ -54,7 +66,7 @@ function kindsOf(tool, command, projectPatterns) {
  * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy; throws when it can't be read
  * @param {(directory: string) => Promise<Array<object>|{error: string}>} deps.projectPatterns  the folder's own listed commands
  * @param {(sessionID: string) => Promise<object[]>} deps.timeline  the newest records of the session, oldest first
- * @param {(messageID: string, sessionID: string) => boolean} deps.userStarted  did the user type this message, or answer a card with it?
+ * @param {(messageID: string, sessionID: string) => boolean} deps.userStarted  did the user type this message, or answer a card with it? (createUserStarted)
  */
 export function createChatCommandRules({ reach, policy, projectPatterns, timeline, userStarted, log = console }) {
   const warn = (what, e) => log.warn?.(`[command-rules] ${what}: ${String(e?.message ?? e)}`);
