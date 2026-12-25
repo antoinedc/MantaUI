@@ -16,10 +16,13 @@
 // guard+unref and owns the dedup state. The split exists so the compare + the
 // fetch failure path are testable without timers, network, or live `push`.
 
+import { existsSync } from "node:fs";
 import { isUpdateAvailable } from "../shared/versionCompare.mjs";
 import { resolveBoxChannel } from "../shared/channel.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createJsonFetcher } from "./conditionalFetch.mjs";
+import { unfinishedUpdatePath } from "./upgradeV2Prepare.mjs";
+import { pidFileHeld, serverUpdatePidPath } from "./claudeUpgradeLock.mjs";
 
 // 30 min. This was 6h, chosen when every poll cost a full manifest download.
 // It no longer does: `defaultFetchManifest` sends `If-None-Match`, and the
@@ -107,6 +110,11 @@ export function createManifestFetcher({ fetchImpl } = {}) {
  */
 export const defaultFetchManifest = createManifestFetcher();
 
+/** Was the last update cut off before OpenCode was ready, with no updater still working on it? */
+export function lastUpdateUnfinished() {
+  return existsSync(unfinishedUpdatePath()) && !pidFileHeld(serverUpdatePidPath());
+}
+
 /**
  * Build a single update-check step (testable without timers or a live bus).
  * Returns `{ tick }` which: fetches the manifest via the injectable
@@ -129,10 +137,11 @@ export const defaultFetchManifest = createManifestFetcher();
  * @param {object} deps
  * @param {(url:string) => Promise<any>} deps.fetchManifest
  * @param {string} deps.currentVersion
+ * @param {() => boolean} [deps.isUnfinished] true offers the running version again: updating finishes the cut-off update
  * @returns {{ tick: () => Promise<CheckResult> }} where
  *   CheckResult = { available:boolean, version?:string, notesUrl?:string|null, ok:boolean }
  */
-export function createUpdateCheck({ fetchManifest, currentVersion, url }) {
+export function createUpdateCheck({ fetchManifest, currentVersion, url, isUnfinished = () => false }) {
   let inFlight = null;
   // Channel-derived by default (prod → /updates, staging → /staging/updates).
   // `null` means this build has no feed — see tick().
@@ -144,7 +153,9 @@ export function createUpdateCheck({ fetchManifest, currentVersion, url }) {
       if (!manifest || typeof manifest.version !== "string") {
         return { available: false, ok: true };
       }
-      const available = isUpdateAvailable(currentVersion, manifest.version);
+      const available =
+        isUpdateAvailable(currentVersion, manifest.version) ||
+        (manifest.version === currentVersion && isUnfinished());
       const notesUrl =
         typeof manifest.notes_url === "string" ? manifest.notes_url : null;
       return available
@@ -206,10 +217,11 @@ export function createUpdateCheck({ fetchManifest, currentVersion, url }) {
  * @param {string} deps.currentVersion
  * @param {(args:{message:string, title?:string, sessionID?:string|null}) => Promise<any>} [deps.notify]
  * @param {(url:string) => Promise<any>} [deps.fetchManifest]
+ * @param {() => boolean} [deps.isUnfinished]
  * @returns {{ stop: () => void, check: () => Promise<{available:boolean, version?:string, notesUrl?:string|null}> }}
  */
 export function startServerUpdatePoller(
-  { bus, currentVersion, notify, fetchManifest } = {},
+  { bus, currentVersion, notify, fetchManifest, isUnfinished } = {},
 ) {
   // A fetcher of this poller's OWN, not the shared `defaultFetchManifest`
   // singleton, so the conditional-GET cache belongs to exactly one poller and
@@ -218,6 +230,7 @@ export function startServerUpdatePoller(
   const { tick } = createUpdateCheck({
     fetchManifest: realFetchManifest,
     currentVersion,
+    isUnfinished,
   });
   let lastNotifiedVersion = null;
 
