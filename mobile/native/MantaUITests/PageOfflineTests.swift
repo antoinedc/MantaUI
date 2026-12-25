@@ -144,6 +144,49 @@ final class PageOfflineTests: XCTestCase {
         XCTAssertEqual(counter.count, 0)
     }
 
+    /// A link the page's script clicks by itself. WebKit may connect ahead of the
+    /// navigation, before the viewer refuses it.
+    private func selfClick(_ port: UInt16) -> String {
+        """
+        <body>
+        <a id="a" href="https://127.0.0.1:\(port)/one">a</a>
+        <a id="b" href="https://localhost:\(port)/two">b</a>
+        <script>
+          document.getElementById("a").click();
+          document.getElementById("b").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+          parent.postMessage("clicked", "*");
+        </script>
+        """
+    }
+
+    func testAPlainWebViewConnectsWhenThePageClicksItsOwnLink() async throws {
+        let counter = try await listening()
+        defer { counter.stop() }
+        let handler = coordinator(selfClick(counter.port))
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(handler, forURLScheme: PageWebRoute.scheme)
+        let webView = WKWebView(frame: .zero, configuration: config)
+        let window = try show(webView)
+        defer { window.isHidden = true }
+        // The document itself: the wrapper's CSP would refuse the frame's move.
+        webView.load(URLRequest(url: try XCTUnwrap(URL(string: "\(PageWebRoute.scheme)://\(pageID)/"))))
+        try await until("a connection") { counter.count > 0 }
+    }
+
+    func testTheViewerMakesNoConnectionWhenThePageClicksItsOwnLink() async throws {
+        let counter = try await listening()
+        defer { counter.stop() }
+        let webView = PageWebView.makeWebView(coordinator(selfClick(counter.port)))
+        let heard = PageSays()
+        heard.attach(to: webView)
+        let window = try show(webView)
+        defer { window.isHidden = true }
+        try await until("the page's script") { heard.messages.contains("clicked") }
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(counter.count, 0)
+    }
+
     /// WebRTC is outside the CSP and the content rules: the page must not have it at
     /// all, nor get it back from a frame (one it writes never loads).
     func testThePageAndItsFramesHaveNoPeerConnection() async throws {
