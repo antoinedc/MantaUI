@@ -51,6 +51,17 @@ test("prepare answers at once and builds in the background; capacity counts the 
   assert.ok(Math.abs(after.spentUsd - before.spentUsd - cap) < 0.001, `the open machine counts up to its cap: ${before.spentUsd} → ${after.spentUsd}`);
 });
 
+test("capacity for a project counts one more machine of that project's size, not of the cheapest one", LONG, async (t) => {
+  const box = await createBox(t, { settings: { projects: { "proj-1": { setup: "true" }, "proj-2": { setup: "true", cpu: 8, memoryGiB: 16 } } } });
+  await box.ready("proj-1");
+  await box.ready("proj-2");
+  // a task's usual time limit and margin: 4 h 15 min; nothing is open, so the whole difference is the machine's size
+  const extra = (hourlyUsd({ cpu: 8, memoryGiB: 16, storageGiB: 64 }) - hourlyUsd({ cpu: 2, memoryGiB: 4, storageGiB: 32 })) * 4.25;
+  const [any, small, large] = await Promise.all([box.link.capacity(), box.link.capacity("proj-1"), box.link.capacity("proj-2")]);
+  assert.ok(Math.abs(large.spentUsd - any.spentUsd - extra) < 0.001, `proj-2 counts its own size: ${any.spentUsd} → ${large.spentUsd}`);
+  assert.ok(Math.abs(small.spentUsd - any.spentUsd) < 0.001, `proj-1 is the cheapest: ${any.spentUsd} → ${small.spentUsd}`);
+});
+
 test("submit without a snapshot: refused, nothing stored, nothing built", LONG, async (t) => {
   const box = await createBox(t);
   assert.deepEqual(await box.submit(), { ok: false, code: "no-snapshot", error: "no snapshot of the project is ready" });
