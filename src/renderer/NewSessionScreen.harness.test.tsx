@@ -827,6 +827,18 @@ describe("NewSessionScreen fan-out submit carries staged attachments (BET-1127)"
     return { api }; // the mock api is a proxy: awaiting it directly never settles
   }
 
+  it("'One per worktree' on a project's folder opens the copies in its existing workspace (#503 AC-2.5)", async () => {
+    const { api } = await fanOut("go", {
+      apiVersion: () => Promise.resolve({ capabilities: ["sessions-naming-1", "forge-clone-view-1", "project-start-1"] }),
+      workHome: () => Promise.resolve({ version: 1, projects: [{ slug: "web", name: "Webapp", status: "quiet" }] }),
+      workCounts: () => Promise.resolve({ version: 1, box: {}, projects: {} }),
+      projectsStartTarget: () => Promise.resolve({ project: { slug: "web", name: "Webapp" }, folder: "/x", tmuxSession: "ws" }),
+    });
+    await h!.flush();
+    expect(api.calls.tmuxNewSession).toBeUndefined();
+    expect(api.calls.tmuxNewWindow?.map((c) => (c[0] as { sessionName: string; cwd: string }).cwd)).toEqual(["/x/main", "/x/feature"]);
+  });
+
   it("uploads staged files against the session and passes them as the attachments arg to opencodePrompt", async () => {
     const { api } = await fanOut("fan it");
 

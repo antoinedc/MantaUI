@@ -38,6 +38,7 @@ import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, Se
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
+import { WM_RECOVERY } from "./demoRecovery.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
 import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
@@ -638,7 +639,7 @@ const getServerVersion = (): Promise<{ version: string; minClient: string; openc
     minClient: DEMO_STATE === "version-skew" ? "1.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
-    capabilities: ["transcript-runs-1", "work-reads-1", "needs-context-1"],
+    capabilities: ["transcript-runs-1", "work-reads-1", "needs-context-1", ...(WM_RECOVERY ? ["failure-recovery-1"] : [])],
   });
 
 // Box upgrade gate (OpenCode V2 cutover C4, contract K3). Every state but

@@ -136,6 +136,7 @@ import type {
   DirListing,
   WorktreeInfo,
   ForgeProbeResult,
+  StartTarget,
   ForgeStatusResult,
   ForgePullRequestResult,
   ForgeRefTarget,
@@ -920,6 +921,8 @@ export interface Api {
   // BET-786: probe the box for git repos + read origins + detect the gh CLI.
   // Server-side only; the box caches the result in memory for 60s.
   forgeProbe(): Promise<ForgeProbeResult>;
+  // Capability `project-start-1`: which of your projects a folder is (or a project's folder), and its workspace. Creates nothing.
+  projectsStartTarget(input: { project: string } | { directory: string }): Promise<StartTarget>;
 
   // BET-788: forge read path (box-side only — a token never leaves the box).
   // forgeStatus reports connected/login; forgePullRequest takes a session cwd

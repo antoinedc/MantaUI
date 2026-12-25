@@ -69,6 +69,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   "merge-result-1",
   // `work-overview-1`: `work:overview`, and the lock screen card: `push:register-activity` / `push:end-activity`, then the box's updates through the gateway.
   "work-overview-1",
+  // the "+" screen offers your projects: `projects:start-target`, and `project` on each `forge:probe` repository
+  "project-start-1",
   // `failure-recovery-1`: failed tasks recover or ask: `recovery` on tasks, `failure` on Needs-you entries. Only while recovery is on.
   ...(FAILURE_RECOVERY ? ["failure-recovery-1"] : []),
 ]);

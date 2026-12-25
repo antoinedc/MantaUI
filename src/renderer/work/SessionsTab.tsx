@@ -6,12 +6,13 @@
 // Reads: the workspace (`sessionsWorkspace.ts`), the windows (the store), the box's `agents:tasks` (App's one read, fresh by the box's hints). No polling: "running for 28 min" moves on the
 // clock tick, which is a render and never a read.
 
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { FleetTasks } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { errText } from "../agents/agentsView";
 import { Button } from "../Button";
 import { windowPinId } from "../chatUtils";
+import { useBoxCapability } from "../hooks/useBoxCapabilities";
 import { useStore } from "../store";
 import { useContextMenu, type MenuAction, type MenuTriggers } from "./ContextMenu";
 import { ReadState } from "./ReadState";
@@ -80,6 +81,19 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const pinned = useStore((s) => s.pinnedWindows);
   const togglePin = useStore((s) => s.togglePin);
   const pushAppToast = useStore((s) => s.pushAppToast);
+  // New chat starts in the project's own folder, which only the box knows (a box without `project-start-1` can't say: as before)
+  const asksFolder = useBoxCapability("project-start-1") === true;
+  const [starting, setStarting] = useState(false);
+  const startChat = async (tmuxSession: string) => {
+    setStarting(true);
+    try {
+      await newChat(tmuxSession, asksFolder ? slug : null);
+    } catch (e) {
+      pushAppToast({ tone: "error", message: `Couldn’t start a chat in ${name}: ${errText(e)}` });
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const statuses = useStore((s) => (ws.workspace ? s.status[ws.workspace.tmuxSession] : undefined));
   const wins = useMemo(() => windowRows(project, ws.workspace?.mainIndex ?? null, statuses), [project, ws.workspace?.mainIndex, statuses]);
@@ -115,7 +129,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
             <h1>Sessions</h1>
             <span className="wm-sp" />
             {ws.workspace && (
-              <Button tone="default" onClick={() => newChat(ws.workspace!.tmuxSession)}>
+              <Button tone="default" disabled={starting} onClick={() => void startChat(ws.workspace!.tmuxSession)}>
                 New chat
               </Button>
             )}

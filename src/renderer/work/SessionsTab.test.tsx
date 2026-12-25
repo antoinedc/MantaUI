@@ -146,6 +146,17 @@ describe("the Sessions tab", () => {
       expect(useStore.getState().activeDraftId).toBe(drafts[0].id);
     });
 
+    it("on a box that says it, New chat starts in the project's own folder, not the workspace's first window's", async () => {
+      await open(readOf(fleet([])), {
+        apiVersion: () => Promise.resolve({ capabilities: ["project-start-1"] }),
+        projectsStartTarget: () => Promise.resolve({ project: { slug: "envie", name: "Envie" }, folder: "/code/envie", tmuxSession: "envie" }),
+      });
+      await h!.flush();
+      act(() => useStore.setState({ drafts: [] }));
+      await press(button("New chat"));
+      expect(useStore.getState().drafts[0]).toMatchObject({ mode: { projectName: "envie" }, cwd: "/code/envie" });
+    });
+
     it("there is no New terminal button", async () => {
       await open(readOf(fleet([])));
       expect(button("New terminal")).toBeUndefined();
