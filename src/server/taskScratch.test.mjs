@@ -5,10 +5,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import * as fsp from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createScratchRetention, removeTaskScratch, taskScratchDir } from "./scratchRetention.mjs";
+import { join, relative } from "node:path";
+import { createScratchRetention, removeKeepingWork, removeTaskScratch, taskScratchDir } from "./scratchRetention.mjs";
 
 const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "pipe" }).toString();
 
@@ -235,4 +236,89 @@ test("the hourly sweep treats tmp/ as throwaway only in a task's folder", async 
   await createScratchRetention({ root: w.root, now: () => Date.now() + 25 * 3_600_000, busyDirs: async () => [], log: w.log }).sweep();
   assert.equal(existsSync(inTask), false);
   assert.equal(existsSync(join(elsewhere, "new.txt")), true);
+});
+
+/** A clone in tmp/ with a worktree at `at` whose commit only that clone holds (dirty, so the worktree itself stays). */
+async function cloneInTmpWithWorktree(w, at) {
+  await mkdir(join(w.dir, "tmp"), { recursive: true });
+  const c = w.clone(join("tmp", "copy"));
+  git(c, "worktree", "add", "-q", "-b", "work", at);
+  git(at, "commit", "-q", "--allow-empty", "-m", "only here");
+  await writeFile(join(at, "new.txt"), "x");
+  return c;
+}
+
+const sweepLater = (w, root = w.root) =>
+  createScratchRetention({ root, now: () => Date.now() + 25 * 3_600_000, busyDirs: async () => [], log: w.log }).sweep();
+
+for (const [where, place] of [
+  ["outside the task's folder", (w) => join(w.base, "outside")],
+  ["beside tmp/", (w) => join(w.dir, "wt")],
+]) {
+  test(`a clone in tmp/ that a worktree ${where} needs stays, with that worktree's history`, async (t) => {
+    const w = await world(t);
+    const at = place(w);
+    await cloneInTmpWithWorktree(w, at);
+    await w.remove();
+    assert.match(git(at, "log", "--format=%s"), /^only here$/m);
+  });
+}
+
+test("the hourly sweep keeps a clone in tmp/ that a worktree outside needs", async (t) => {
+  const w = await world(t);
+  const at = join(w.base, "outside");
+  await cloneInTmpWithWorktree(w, at);
+  await sweepLater(w);
+  assert.match(git(at, "log", "--format=%s"), /^only here$/m);
+});
+
+test("a worktree path written relative to its admin folder still counts", async (t) => {
+  const w = await world(t);
+  const at = join(w.base, "outside");
+  const c = await cloneInTmpWithWorktree(w, at);
+  const admin = join(c, ".git", "worktrees", "outside");
+  await writeFile(join(admin, "gitdir"), `${relative(admin, join(at, ".git"))}\n`);
+  await w.remove();
+  assert.equal(existsSync(join(c, "a.txt")), true);
+});
+
+test("a clone in tmp/ whose outside worktree is gone goes", async (t) => {
+  const w = await world(t);
+  const at = join(w.base, "outside");
+  await cloneInTmpWithWorktree(w, at);
+  await rm(at, { recursive: true });
+  await w.remove();
+  assert.equal(existsSync(w.dir), false);
+});
+
+// macOS: the temp folder is reached through a symlink, while git records real paths
+for (const [name, run] of [
+  ["a task's end", (w, root) => removeTaskScratch(w.worktree, { root, log: w.log })],
+  ["the hourly sweep", sweepLater],
+]) {
+  test(`through a symlinked temp path, ${name} still removes tmp/'s own clone and worktree`, async (t) => {
+    const w = await world(t);
+    await cloneInTmpWithWorktree(w, join(w.dir, "tmp", "wt"));
+    // the sweep refuses a root that is itself a link, so the link is one level up
+    await symlink(w.base, join(w.base, "via"));
+    await run(w, join(w.base, "via", "opencode"));
+    assert.equal(existsSync(w.dir), false);
+  });
+}
+
+test("a clone in tmp/ whose worktrees can't be read is kept", async (t) => {
+  const w = await world(t);
+  await mkdir(join(w.dir, "tmp"));
+  const c = w.clone(join("tmp", "copy"));
+  git(c, "worktree", "add", "-q", "-b", "work", join(w.base, "outside"));
+  const fs = {
+    ...fsp,
+    readFile: async (path, ...a) => {
+      if (String(path).endsWith(join("worktrees", "outside", "gitdir"))) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return readFile(path, ...a);
+    },
+  };
+  const kept = await removeKeepingWork(w.dir, { throwaway: join(w.dir, "tmp"), fs, log: w.log });
+  assert.deepEqual(kept, [c]);
+  assert.equal(existsSync(join(c, "a.txt")), true);
 });

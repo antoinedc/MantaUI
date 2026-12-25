@@ -101,12 +101,46 @@ async function findCheckouts(path, fs, out = []) {
 }
 
 /**
+ * Does a worktree outside `throwaway` need the clone at `dir` (its history lives there)? Read from git's admin files, so no git process per
+ * repository. A worktree that is gone needs nothing; anything else that can't be read throws, and the caller keeps the clone.
+ */
+async function hasWorktreeOutside(dir, throwaway, fs) {
+  let gitDir = join(dir, ".git");
+  try {
+    gitDir = resolve(dir, /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(gitDir, "utf8"))[1]);
+  } catch (e) {
+    if (e?.code !== "EISDIR") throw e;
+  }
+  const admin = join(gitDir, "worktrees");
+  let names;
+  try {
+    names = await fs.readdir(admin);
+  } catch (e) {
+    if (e?.code === "ENOENT") return false;
+    throw e;
+  }
+  for (const name of names) {
+    try {
+      // the worktree's `.git` file, absolute or relative to this admin folder
+      const link = resolve(admin, name, (await fs.readFile(join(admin, name, "gitdir"), "utf8")).trim());
+      if (link.startsWith(throwaway + sep)) continue;
+      await fs.lstat(link);
+      return true;
+    } catch (e) {
+      if (e?.code !== "ENOENT") throw e;
+    }
+  }
+  return false;
+}
+
+/**
  * Is the checkout at `dir` one a tool or test made in a task's temp folder (`throwaway`, its TMPDIR)? Those go with it: a test run leaves
- * hundreds of repositories that are dirty or unpushed by design. A worktree of a repository outside `throwaway` is not one.
+ * hundreds of repositories that are dirty or unpushed by design. A worktree of a repository outside `throwaway` is not one, and neither is
+ * a clone that a worktree outside `throwaway` needs. Paths are compared as git records them: `throwaway` must be a real path.
  */
 async function isThrowaway(dir, kind, throwaway, fs) {
   if (!throwaway || !(dir === throwaway || dir.startsWith(throwaway + sep))) return false;
-  if (kind !== "worktree") return true;
+  if (kind !== "worktree") return !(await hasWorktreeOutside(dir, throwaway, fs));
   const gitDir = resolve(dir, /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(join(dir, ".git"), "utf8"))[1]);
   if (gitDir.startsWith(throwaway + sep)) return true;
   try {
@@ -168,11 +202,17 @@ async function cloneIsDisposable(dir, git) {
 export async function removeKeepingWork(path, { throwaway = null, fs = realFs, git = runGit, log = console } = {}) {
   const found = await findCheckouts(path, fs);
   const kinds = new Map();
+  const kept = [];
   for (const dir of found) {
     const kind = await checkoutKind(dir, fs);
-    if (kind && !(await isThrowaway(dir, kind, throwaway, fs))) kinds.set(dir, kind);
+    if (!kind) continue;
+    try {
+      if (!(await isThrowaway(dir, kind, throwaway, fs))) kinds.set(dir, kind);
+    } catch (e) {
+      log.warn?.(`[scratch] couldn't tell what needs ${dir}; keeping it:`, e?.message ?? e);
+      kept.push(dir);
+    }
   }
-  const kept = [];
   // linked worktrees first (a clone that has one is judged without it), then clones, deepest first
   const ordered = [...kinds.keys()]
     .sort((a, b) => Number(kinds.get(b) === "worktree") - Number(kinds.get(a) === "worktree") || b.length - a.length);
@@ -221,7 +261,9 @@ export async function removeTaskScratch(worktree, { root = scratchRoot(), fs = r
       if (e?.code === "ENOENT") return;
       throw e;
     }
-    const kept = await removeKeepingWork(dir, { throwaway: join(dir, TASK_TMP), fs, git, log });
+    // git records real paths: resolve the root (never the task's own folder, which goes as a link if it is one)
+    const real = join(await realFs.realpath(root), basename(dir));
+    const kept = await removeKeepingWork(real, { throwaway: join(real, TASK_TMP), fs, git, log });
     if (kept.length) log.log?.(`[scratch] kept unsaved git work of an ended task: ${kept.join(", ")}`);
   } catch (e) {
     log.warn?.(`[scratch] couldn't remove ${dir} (the hourly sweep tries again):`, e?.message ?? e);
@@ -291,7 +333,7 @@ export function createScratchRetention({
     if (!rootStat.isDirectory()) return { ...result, skipped: "not-a-folder" };
     if (rootStat.uid !== getuid()) return { ...result, skipped: "not-owner" };
 
-    // what a running process works in is resolved against real paths (/proc reports them), so resolve the root once
+    // /proc reports real paths and git records them, so resolve the root once
     const rootReal = await realFs.realpath(root);
     let cwds;
     try {
@@ -305,7 +347,7 @@ export function createScratchRetention({
     const ctx = { startedAt: monotonic(), bytes: 0 };
     const names = (await fs.readdir(root)).sort();
     for (let i = 0; i < names.length; i++) {
-      const path = join(root, names[i]);
+      const path = join(rootReal, names[i]);
       try {
         if (monotonic() - ctx.startedAt > budgetMs) throw new BudgetSpent();
         let st;
@@ -315,7 +357,7 @@ export function createScratchRetention({
           if (e?.code === "ENOENT") continue; // removed by its owner meanwhile
           throw e;
         }
-        if (isBusy(join(rootReal, names[i]), cwds)) {
+        if (isBusy(path, cwds)) {
           result.kept++;
           continue;
         }
