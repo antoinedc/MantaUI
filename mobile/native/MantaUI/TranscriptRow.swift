@@ -341,6 +341,8 @@ private struct TranscriptCellReveal: View {
         let reveal = cellReveal?.rubberbandedOffset(max: TranscriptGutter.gutterWidth) ?? 0
 
         return cellContent
+            // Cells don't inherit the app's link handling.
+            .modifier(BoxPageLinks())
             .background(
                 item.id == highlightedRowID ? tokens.accentSoft : Color.clear,
                 in: RoundedRectangle(cornerRadius: Metrics.radius.md)

@@ -115,6 +115,7 @@ let package = Package(
                 "NeedsCards.swift",
                 "WorkModels.swift",
                 "WorkWords.swift",
+                "PageModels.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
@@ -180,6 +181,7 @@ let package = Package(
                 "NeedsCardsTests.swift",
                 "PhoneReviewFixesTests.swift",
                 "AnswerRecordTests.swift",
+                "PageModelsTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )

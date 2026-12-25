@@ -768,6 +768,7 @@ struct ArtifactsCard: View {
     }
 
     private func openExternally(_ url: URL, failure: String) {
+        if PagePresenter.open(url: url) { return }
         Task {
             let opened = await UIApplication.shared.open(url)
             if !opened { errorMessage = failure }

@@ -243,7 +243,7 @@ enum TranscriptMarkdownLinks {
             if tracker.isCode(line) || isDefinitionOrHTML(line) {
                 out.append(line)
             } else {
-                out.append(rewrite(line))
+                out.append(PageMarkdown.rewrite(rewrite(line)))
             }
         }
         return out.joined(separator: "\n")
