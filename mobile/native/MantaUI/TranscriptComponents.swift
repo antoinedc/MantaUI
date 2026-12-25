@@ -930,7 +930,7 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .reasoning, .turnFooter: return nil
+             .handoffRow, .sessionDeleted, .reasoning, .turnFooter: return nil
         }
     }
 }

@@ -142,7 +142,6 @@ struct TranscriptWidgetView: Codable, Equatable, Sendable {
     }
 }
 
-/// `message.view`.
 /// The row where a conversation continued in a new session (`sessionId`).
 struct TranscriptHandoffRow: Equatable, Sendable, Identifiable {
     let sessionId: String
@@ -152,6 +151,7 @@ struct TranscriptHandoffRow: Equatable, Sendable, Identifiable {
     var id: String { sessionId }
 }
 
+/// `message.view`.
 struct TranscriptMessageView: Codable, Equatable, Sendable {
     var turn: TranscriptTurnView?
     var truncation: TranscriptTruncationView?
