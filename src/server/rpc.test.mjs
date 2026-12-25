@@ -2638,6 +2638,13 @@ test("run-command: an ordinary command (and a same-named skill) keeps the normal
   assert.ok(calls.run.every((r) => r.noSync === undefined));
 });
 
+test("run-command: what the app's user sends is marked as typed by them, whatever the client says (Ask: chatCommandRules.mjs)", async () => {
+  const { handlers, calls } = bgDeps({ background: ["bgcmd"] });
+  await handlers["opencode:run-command"]({ sessionId: "ses_a", command: "review", arguments: "", userTyped: false });
+  await handlers["opencode:run-command"]({ sessionId: "ses_a", command: "bgcmd", arguments: "" });
+  assert.deepEqual(calls.run.map((r) => r.userTyped), [true, true]);
+});
+
 test("run-command: an unreadable N3 source never blocks a command", async () => {
   const { deps, calls } = bgDeps();
   deps.backgroundCommandNames = async () => { throw new Error("config unreadable"); };
