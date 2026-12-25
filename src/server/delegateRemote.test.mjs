@@ -90,7 +90,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
     resolveJobBase: async () => ({ ref: "origin/main", sha: BASE, source: "remote" }),
     gitRun: async (args) => {
       calls.git.push(args.join(" "));
-      if (args.includes("--show-toplevel")) return { stdout: `${REPO}\n` };
+      if (args.includes("--show-toplevel")) return { stdout: `${args[args.indexOf("-C") + 1]}\n` }; // (a checkout is its own top folder)
       if (args.includes("rev-parse")) return { stdout: `${BASE}\n` };
       if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
       return { stdout: "" };
