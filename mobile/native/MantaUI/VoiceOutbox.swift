@@ -56,8 +56,9 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
 
     /// The talk bar's placeholder it had before its conversation was found.
     var talk: String?
-    /// A spoken answer whose question card waits for a tap.
-    var askTap: Bool?
+    /// nil: a voice message, or a spoken take not submitted yet. A tapped or typed answer is a record
+    /// with no audio.
+    var answer: OutgoingAnswer?
 
     var talkPlace: TalkPlace? { TalkPlace(talk ?? sessionId) }
     var answerPlace: AnswerPlace? { AnswerPlace(sessionId) }
@@ -166,7 +167,8 @@ enum TalkRecordings {
     static func shown(_ recordings: [VoiceRecording], boxId: String, key: String, scope: String?, answers: Bool,
                       handled: (String) -> Bool) -> [VoiceRecording] {
         recordings.filter { recording in
-            guard recording.state == .waiting else { return false }
+            // A submitted answer is its card's to show.
+            guard recording.state == .waiting, recording.answer == nil else { return false }
             if let place = recording.answerPlace {
                 return answers && place.shows(boxId: boxId, scope: scope) && !handled(place.key)
             }

@@ -30,7 +30,8 @@ extension HomeAPI {
             ready: { try box.check(); return try await ready($0) },
             send: { try box.check(); return try await send($0) },
             dismiss: { try box.check(); return try await dismiss($0) },
-            looked: { try box.check(); try await looked($0, $1) })
+            looked: { try box.check(); try await looked($0, $1) },
+            question: { try box.check(); return try await question($0) })
     }
 }
 

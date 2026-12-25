@@ -1,8 +1,8 @@
 import Foundation
 
 // ===========================================================================
-// Answering a decision on Home: what is sent, what the box's reply means, and
-// the answers that wait on the phone while the box can't be reached.
+// Answering a decision on Home: what is sent, what is kept with it, and what the
+// box's replies say became of it. `AnswerSender` does the sending.
 // ===========================================================================
 
 /// The words or choice sent for a decision.
@@ -101,49 +101,100 @@ enum AnswerWords {
     }
 }
 
-/// An answer given while the box couldn't be reached.
-struct QueuedAnswer: Codable, Equatable, Sendable {
-    var boxId: String
-    var key: String
-    /// What the done row quotes.
-    var shown: String
+/// A submitted answer, saved in its recording (`VoiceOutbox`) until the box says what became of it.
+struct OutgoingAnswer: Codable, Equatable, Sendable {
+    enum Stage: Codable, Equatable, Sendable {
+        /// Saved; the box hasn't acknowledged it.
+        case waiting
+        /// The box has it; outcome unknown. `at`: when it acknowledged it.
+        case taken(at: Date)
+        /// Spoken, and the box wants a tap.
+        case confirm
+        /// The box said no, or gave up: why. Never sent again by itself.
+        case failed(String)
+    }
+
     var reply: DecisionReply
+    /// What the card quotes.
+    var shown: String
+    var stage: Stage
 }
 
-/// Kept on the phone, per box, until the box takes or refuses each one.
-struct AnswerQueue {
-    static let storageKey = "queuedHomeAnswers"
-    /// Answers the box acknowledged but hasn't delivered yet: kept in case it gives up.
-    static let sentKey = "sentHomeAnswers"
-    /// Old entries fall off, so one that is never settled can't pile up.
-    static let keep = 20
-    let defaults: UserDefaults
-    let key: String
+/// `agents:question-get`.
+struct TaskQuestionRead: Decodable, Equatable, Sendable {
+    /// The question as the box stores it, any state; nil: the box has no such question.
+    var question: [String: JSONValue]?
+    /// Why it takes no answer any more.
+    var closed: String?
 
-    init(defaults: UserDefaults = .standard, key: String = AnswerQueue.storageKey) {
-        self.defaults = defaults
-        self.key = key
+    init(question: [String: JSONValue]?, closed: String? = nil) {
+        self.question = question
+        self.closed = closed
     }
 
-    var all: [QueuedAnswer] {
-        guard let data = defaults.data(forKey: key) else { return [] }
-        // An entry from an older app that no longer decodes can't be sent.
-        return (try? JSONDecoder().decode([QueuedAnswer].self, from: data)) ?? []
+    private enum Keys: String, CodingKey { case question, closed }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        // "No such question" deletes the answer, so the box has to have said it.
+        guard c.contains(.question) else {
+            throw DecodingError.dataCorruptedError(forKey: .question, in: c, debugDescription: "no question in the reply")
+        }
+        question = try c.decodeIfPresent([String: JSONValue].self, forKey: .question)
+        closed = try c.decodeIfPresent(String.self, forKey: .closed)
+    }
+}
+
+/// What the box's reply to an answer, or its read of the question, says became of it.
+enum AnswerOutcome: Equatable, Sendable {
+    case delivered
+    /// The box no longer knows the question: it only drops closed ones, so no failure waits there.
+    case forgotten
+    /// The box has the answer and is still delivering it.
+    case pending
+    case confirm
+    /// The question takes no answer any more.
+    case closed(String)
+    case failed(String)
+
+    static let undelivered = "Your box didn’t deliver it."
+
+    /// nil: no clear reply, which says nothing.
+    static func of(reply: [String: JSONValue]?, to sent: DecisionReply) -> AnswerOutcome? {
+        guard let reply else { return nil }
+        switch ReplyOutcome.of(reply, to: sent) {
+        case .needsConfirm: return .confirm
+        case .settled(let reason): return .closed(reason)
+        case .refused(let reason): return .failed(reason)
+        case .accepted:
+            switch sent.target {
+            // A tracker hold's answer is stored in the call.
+            case .wait: return reply["ok"] == .bool(true) ? .delivered : nil
+            case .question: return of(question: reply, sent: sent)
+            }
+        }
     }
 
-    func add(_ answer: QueuedAnswer) {
-        save((all.filter { !($0.boxId == answer.boxId && $0.key == answer.key) } + [answer]).suffix(Self.keep))
+    static func of(_ read: TaskQuestionRead, sent: DecisionReply) -> AnswerOutcome {
+        guard let question = read.question else { return .forgotten }
+        if let why = read.closed { return .closed(why) }
+        return of(question: question, sent: sent)
     }
 
-    func remove(boxId: String, key: String) {
-        save(all.filter { !($0.boxId == boxId && $0.key == key) })
-    }
-
-    private func save(_ answers: some Collection<QueuedAnswer> & Encodable) {
-        if answers.isEmpty {
-            defaults.removeObject(forKey: key)
-        } else if let data = try? JSONEncoder().encode(answers) {
-            defaults.set(data, forKey: key)
+    private static func of(question: [String: JSONValue], sent: DecisionReply) -> AnswerOutcome {
+        if case .object? = question["delivering"] { return .pending }
+        // Marked answered while the task still finishes: the box can reopen it.
+        if question["delivery"] == .string("continue-pending") { return .pending }
+        switch question["state"] {
+        case .string("answered"):
+            // The same answer as sent, however the box stores it.
+            if case .settled = ReplyOutcome.of(question, to: sent) { return .closed("It was already answered") }
+            return .delivered
+        case .string("open"):
+            if case .string(let why)? = question["error"] { return .failed(why) }
+            return .failed(undelivered)
+        default:
+            return .pending
         }
     }
 }

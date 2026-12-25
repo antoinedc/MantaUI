@@ -72,6 +72,11 @@ extension MantaAPIClient {
         try await call(reply.channel, args: [reply.payload], as: [String: JSONValue].self)
     }
 
+    /// `agents:question-get`; a box without it answers "unknown rpc channel".
+    func questionRead(id: String) async throws -> TaskQuestionRead {
+        try await callRequired("agents:question-get", args: [["id": id]], as: TaskQuestionRead.self)
+    }
+
     func dismissDecision(_ decision: Decision) async throws -> [String: JSONValue]? {
         switch decision.source {
         case .question(let question):
@@ -113,6 +118,7 @@ extension HomeAPI {
             ready: { try await api().artifactsReady(project: $0) },
             send: { try await api().sendDecision($0) },
             dismiss: { try await api().dismissDecision($0) },
-            looked: { try await api().workLooked($0, at: $1) })
+            looked: { try await api().workLooked($0, at: $1) },
+            question: { try await api().questionRead(id: $0) })
     }
 }

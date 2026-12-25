@@ -1,91 +1,147 @@
 import XCTest
 @testable import MantaUI
 
-// The six findings of the second review of Home's answers, as scenarios against the code as it was.
+// Every answer is one saved record, tied to one box and kept until that box says what became of it.
+
+/// The box, as Home and the answer sender see it.
+final class FakeAnswerBox: @unchecked Sendable {
+    var needs = NeedsYouRead()
+    var readError: Error?
+    var reply: [String: JSONValue]? = FakeAnswerBox.answered("Yes")
+    var sendError: Error?
+    /// What `agents:question-get` answers.
+    var read: Result<TaskQuestionRead, Error> = .success(TaskQuestionRead(question: FakeAnswerBox.delivering))
+    var home = WorkHome(box: .init(needs: 0, ready: 0, facts: SentenceFacts()), projects: [])
+    var project = WorkProject(project: "atlas", facts: SentenceFacts(), earlier: nil, now: [])
+    var looked: [(String, Double)] = []
+    /// What was sent, with the box paired as the request left.
+    var sent: [DecisionReply] = []
+    var received: [(box: String, id: String)] = []
+    var dismissed = 0
+    var paired = "box1"
+    var onSend: (() -> Void)?
+
+    static let delivering: [String: JSONValue] = ["state": .string("open"), "delivering": .object([:])]
+    static func answered(_ words: String) -> [String: JSONValue] {
+        ["state": .string("answered"), "answer": .array([.array([.string(words)])])]
+    }
+    static func open(error: String) -> [String: JSONValue] { ["state": .string("open"), "error": .string(error)] }
+
+    var api: HomeAPI {
+        HomeAPI(
+            home: { [self] in if let e = readError { throw e }; return home },
+            project: { [self] _ in if let e = readError { throw e }; return project },
+            needs: { [self] in if let e = readError { throw e }; return needs },
+            ready: { _ in [] },
+            send: { [self] reply in
+                sent.append(reply)
+                if case .question(let id) = reply.target { received.append((paired, id)) }
+                onSend?()
+                if let e = sendError { throw e }
+                return self.reply
+            },
+            dismiss: { [self] _ in dismissed += 1; return reply },
+            looked: { [self] in looked.append(($0, $1)) },
+            question: { [self] _ in if let e = readError { throw e }; return try read.get() })
+    }
+
+    @MainActor
+    func sender(_ outbox: VoiceOutbox, now: @escaping @MainActor () -> Date = { Date(timeIntervalSince1970: 1_000_000) }) -> AnswerSender {
+        AnswerSender(
+            outbox: outbox, pairedBox: { self.paired },
+            connect: { id in
+                guard id == self.paired else { return nil }
+                return self.api.bound(to: BoxBinding(boxId: id, isPaired: { self.paired == id }))
+            },
+            press: PressBudget(lookAfter: [.zero, .zero, .zero, .zero]), now: now)
+    }
+}
+
+func askedQuestion(_ id: String, project: String = "atlas", error: String? = nil, askedAt: Double = 1) -> TaskQuestionView {
+    TaskQuestionView(id: id, project: project, agentName: "Dev", taskName: nil,
+                     questions: [.init(question: "Go?", options: [.init(label: "Yes", description: nil)], multiple: false)],
+                     state: "open", askedAt: askedAt, act: nil, error: error)
+}
 
 @MainActor
 final class AnswerRecordTests: XCTestCase {
-    private final class Box: @unchecked Sendable {
-        var needs = NeedsYouRead()
-        var reply: [String: JSONValue]? = ["ok": .bool(true)]
-        var sendError: Error?
-        /// (box paired when the request left, question)
-        var sent: [(String, String)] = []
-        var paired = "box_a"
-        var switchOnSend: String?
-        var uploads = 0
-    }
-
-    private let box = Box()
-    private let suite = "AnswerRecordTests"
+    private let box = FakeAnswerBox()
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent("ar-\(UUID().uuidString)")
+    private let sent = CardState.settled(Settled(lead: "Answer sent · “Yes”.", rest: "Dev gets your answer and carries on."))
+    private let sending = CardState.accepted(NeedsCards.sending("Yes"))
+    private var time = Date(timeIntervalSince1970: 1_000_000)
 
-    override func setUp() {
-        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-    }
+    /// What is on disk, as a launch reads it.
+    private func disk() -> [VoiceRecording] { VoiceOutbox(root: root).recordings }
 
-    private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
-
-    private func model() -> HomeModel {
-        let box = box
-        let api = HomeAPI(
-            home: { WorkHome(box: .init(needs: 0, ready: 0, facts: SentenceFacts()), projects: []) },
-            project: { WorkProject(project: $0, facts: SentenceFacts(), earlier: nil, now: []) },
-            needs: { box.needs },
-            ready: { _ in [] },
-            send: { reply in
-                if case .question(let id) = reply.target { box.sent.append((box.paired, id)) }
-                if let next = box.switchOnSend { box.paired = next; box.switchOnSend = nil }
-                if let e = box.sendError { throw e }
-                return box.reply
-            },
-            dismiss: { _ in box.reply },
-            looked: { _, _ in })
-        return HomeModel(api: api,
-                         connect: { id in api.bound(to: BoxBinding(boxId: id, isPaired: { box.paired == id })) },
-                         queue: AnswerQueue(defaults: defaults), press: PressBudget(lookAfter: [.zero]),
-                         boxId: { box.paired }, now: { Date(timeIntervalSince1970: 1_000_000) })
-    }
-
-    private func question(_ id: String, error: String? = nil) -> TaskQuestionView {
-        TaskQuestionView(id: id, project: "atlas", agentName: "Dev", taskName: nil,
-                         questions: [.init(question: "Go?", options: [.init(label: "Yes", description: nil)], multiple: false)],
-                         state: "open", askedAt: 1, act: nil, error: error)
+    /// The app as it is after a launch.
+    private func launch(scope: String? = nil) -> (model: HomeModel, sender: AnswerSender) {
+        let sender = box.sender(VoiceOutbox(root: root), now: { self.time })
+        return (HomeModel(scope: scope, sender: sender, now: { self.time }), sender)
     }
 
     private func yes(_ d: Decision) -> DecisionReply { DecisionReply.of(d, value: "Yes", isChoice: true)! }
 
-    private func queued(_ id: String, box: String = "box_a") -> QueuedAnswer {
-        QueuedAnswer(boxId: box, key: "question:\(id)", shown: "Yes",
-                     reply: DecisionReply(target: .question(id: id), answers: [["Yes"]], isChoice: true))
+    private func press(_ model: HomeModel, _ key: String = "question:a") async {
+        let decision = model.decisions.first { $0.key == key }!
+        await model.answer(decision, reply: yes(decision), shown: "Yes")
     }
 
-    // MARK: 1. Another box
+    private func reply(_ id: String) -> DecisionReply {
+        DecisionReply(target: .question(id: id), answers: [["Yes"]], isChoice: true)
+    }
+
+    private func keep(_ sender: AnswerSender, _ id: String, box: String = "box1") {
+        sender.keep(AnswerPlace(boxId: box, project: "atlas", key: "question:\(id)"), reply: reply(id), shown: "Yes")
+        time.addTimeInterval(1)
+    }
+
+    private func take(_ outbox: VoiceOutbox, for key: String) throws -> String {
+        let id = outbox.newRecordingID()
+        var recording = VoiceRecording(id: id, sessionId: AnswerPlace(boxId: "box1", project: "atlas", key: key).id,
+                                       state: .waiting)
+        try Data("audio".utf8).write(to: outbox.segmentURL(id, "a.m4a"))
+        recording.segments = ["a.m4a"]
+        try outbox.save(recording)
+        return id
+    }
+
+    // MARK: - One box
 
     func testABoxSwitchDuringARetryKeepsTheOtherAnswersForTheirBox() async {
-        let queue = AnswerQueue(defaults: defaults)
-        queue.add(queued("one"))
-        queue.add(queued("two"))
-        box.switchOnSend = "box_b"
-        await model().flushQueue()
-        XCTAssertEqual(box.sent.filter { $0.0 == "box_b" }.map(\.1), [], "box B gets nothing")
-        XCTAssertEqual(queue.all.map(\.key), ["question:two"])
+        let (_, sender) = launch()
+        keep(sender, "one")
+        keep(sender, "two")
+        box.onSend = { self.box.paired = "box2" }
+        await sender.run()
+        XCTAssertEqual(box.received.map(\.box), ["box1"], "box2 gets nothing")
+        XCTAssertEqual(disk().map(\.sessionId), ["answer:box1:atlas:question:two"])
+        XCTAssertEqual(disk().first?.answer?.stage, .waiting)
+
+        box.paired = "box1"
+        box.onSend = nil
+        await launch().sender.run()
+        XCTAssertEqual(box.received.map(\.id), ["one", "two"])
+        XCTAssertTrue(disk().isEmpty)
     }
 
     func testARemovedBoxGetsNoUploadAfterTheConversationLookup() async throws {
         let box = box
+        var uploads = 0
+        let counted = { @MainActor in uploads += 1 }
         for duringJoin in [false, true] {
-            box.paired = "box_a"
-            let outbox = VoiceOutbox(root: root.appendingPathComponent("\(duringJoin)"))
+            box.paired = "box1"
+            let folder = root.appendingPathComponent("\(duringJoin)")
+            let outbox = VoiceOutbox(root: folder)
             let id = outbox.newRecordingID()
-            var recording = VoiceRecording(id: id, sessionId: TalkPlace(boxId: "box_a", key: "atlas").id, state: .waiting)
+            var recording = VoiceRecording(id: id, sessionId: TalkPlace(boxId: "box1", key: "atlas").id, state: .waiting)
             for name in ["a.m4a", "b.m4a"] {
                 try Data("audio".utf8).write(to: outbox.segmentURL(id, name))
                 recording.segments.append(name)
             }
             try outbox.save(recording)
             var transport = VoiceTransport(
-                upload: { _, _ in box.uploads += 1; return "hello" }, transcribe: { _ in "hello" },
+                upload: { _, _ in await counted(); return "hello" }, transcribe: { _ in "hello" },
                 join: { _, output in
                     try Data("joined".utf8).write(to: output)
                     if duringJoin { box.paired = "" }
@@ -95,59 +151,329 @@ final class AnswerRecordTests: XCTestCase {
                 if !duringJoin { box.paired = "" }
                 return "ses_found"
             }
-            let bound = transport.bound(to: BoxBinding(boxId: "box_a", isPaired: { box.paired == "box_a" }))
-            let sender = VoiceSender(outbox: outbox, pairedBox: { "box_a" }, connect: { _ in bound },
+            let bound = transport.bound(to: BoxBinding(boxId: "box1", isPaired: { box.paired == "box1" }))
+            let sender = VoiceSender(outbox: outbox, pairedBox: { "box1" }, connect: { _ in bound },
                                      voiceOver: { false }, background: { {} }, hold: {})
             await sender.flush()
-            XCTAssertEqual(box.uploads, 0, "removed during the \(duringJoin ? "join" : "lookup")")
-            let kept = try XCTUnwrap(VoiceOutbox(root: root.appendingPathComponent("\(duringJoin)")).recording(id))
+            XCTAssertEqual(uploads, 0, "removed during the \(duringJoin ? "join" : "lookup")")
+            let kept = try XCTUnwrap(VoiceOutbox(root: folder).recording(id))
             XCTAssertEqual(kept.state, .waiting)
             XCTAssertNil(kept.words)
         }
     }
 
-    // MARK: 2. Told too early
+    func testADismissalFromACardOfAnotherBoxIsNotSent() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
+        await model.load()
+        box.paired = "box2"
+        await model.dismiss(model.decisions[0])
+        XCTAssertEqual(box.dismissed, 0)
+        XCTAssertEqual(model.states["question:a"],
+                       .failed("Couldn’t dismiss: This phone is no longer paired with your box."))
+    }
+
+    func testACardsAnswerGoesToTheBoxItWasReadFrom() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
+        await model.load()
+        box.paired = "box2"
+        await press(model)
+        XCTAssertTrue(box.sent.isEmpty)
+        XCTAssertEqual(disk().map(\.boxId), ["box1"])
+    }
+
+    // MARK: - Delivery
 
     func testAnAnswerStillBeingDeliveredNeverSaysSent() async {
-        box.needs = NeedsYouRead(questions: [question("a")])
-        let model = model()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
         await model.load()
-        box.reply = ["ok": .bool(true), "question": .object([:]), "delivering": .object([:])]
-        // Off the list while the box delivers it.
+        box.reply = FakeAnswerBox.delivering
         box.needs = NeedsYouRead()
-        await model.answer(model.decisions[0], reply: yes(model.decisions[0]), shown: "Yes")
-        XCTAssertEqual(model.states["question:a"], .accepted(NeedsCards.sending("Yes")))
+        await press(model)
+        XCTAssertEqual(model.states["question:a"], sending)
+        XCTAssertEqual(disk().count, 1)
+
+        var continuing = FakeAnswerBox.answered("Yes")
+        continuing["delivery"] = .string("continue-pending")
+        box.read = .success(TaskQuestionRead(question: continuing))
+        await model.load()
+        XCTAssertEqual(model.states["question:a"], sending)
+        XCTAssertEqual(disk().count, 1)
+
+        box.read = .success(TaskQuestionRead(question: FakeAnswerBox.answered("Yes")))
+        await model.load()
+        XCTAssertEqual(model.states["question:a"], sent)
+        XCTAssertTrue(disk().isEmpty)
+        XCTAssertEqual(box.sent.count, 1)
     }
 
-    // MARK: 3. Lost on relaunch
+    func testAnAnswerAnotherDeviceReplacedSaysItWasSettled() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
+        await model.load()
+        box.reply = FakeAnswerBox.delivering
+        box.read = .success(TaskQuestionRead(question: FakeAnswerBox.answered("No")))
+        await press(model)
+        XCTAssertEqual(model.states["question:a"], .settled(NeedsCards.settled("It was already answered")))
+        XCTAssertTrue(disk().isEmpty)
+    }
 
-    func testAFailedAnswerSurvivesARelaunchAfterItWasSeen() async {
-        box.needs = NeedsYouRead(questions: [question("a")])
-        let first = model()
+    func testAFailedAnswerSurvivesARelaunchAfterItWasSeen() async throws {
+        let why = "The task is gone."
+        let failed = CardState.failed("Couldn’t send: The task is gone. Your choice is kept.")
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (first, _) = launch()
         await first.load()
-        box.reply = ["ok": .bool(true), "delivering": .object([:])]
-        box.needs = NeedsYouRead(questions: [question("a", error: "The task is gone.")])
-        await first.answer(first.decisions[0], reply: yes(first.decisions[0]), shown: "Yes")
-        XCTAssertEqual(first.states["question:a"], .failed("Couldn’t send: The task is gone. Your choice is kept."))
+        box.reply = FakeAnswerBox.delivering
+        box.read = .success(TaskQuestionRead(question: FakeAnswerBox.open(error: why)))
+        await press(first)
+        XCTAssertEqual(first.states["question:a"], failed)
+        XCTAssertEqual(first.expanded, "question:a")
 
-        let again = model()
-        await again.load()
-        XCTAssertEqual(again.states["question:a"], .failed("Couldn’t send: The task is gone. Your choice is kept."))
-        XCTAssertEqual(again.tried["question:a"]?.shown, "Yes")
+        for _ in 1...2 {
+            let (again, _) = launch()
+            await again.appeared()
+            XCTAssertEqual(again.states["question:a"], failed)
+            XCTAssertEqual(again.kept("question:a")?.shown, "Yes")
+            XCTAssertEqual(again.expanded, "question:a")
+        }
+        XCTAssertEqual(box.sent.count, 1, "a failed answer never sends itself again")
     }
 
-    // MARK: 4. Eviction
+    func testAWaitingSpokenAnswerThatNowNeedsATapSurvivesARelaunch() async throws {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (first, sender) = launch()
+        await first.load()
+        let take = try take(sender.outbox, for: "question:a")
+        box.sendError = MantaError.transport("offline")
+        var spoken = yes(first.decisions[0])
+        spoken.spoken = true
+        await first.answer(first.decisions[0], reply: spoken, shown: "Yes", take: take)
+
+        box.sendError = nil
+        box.reply = ["ok": .bool(false), "code": .string("CONFIRM_REQUIRED")]
+        for _ in 1...2 {
+            let (again, _) = launch()
+            await again.appeared()
+            XCTAssertEqual(again.states["question:a"], .confirm(words: "Yes"))
+        }
+        XCTAssertEqual(box.sent.count, 2)
+        XCTAssertEqual(disk().map(\.id), [take])
+        XCTAssertEqual(disk().first?.segments, ["a.m4a"])
+
+        // "Not yet": nothing is sent, and the words are back on the talk bar.
+        let (last, _) = launch()
+        await last.appeared()
+        last.unconfirm("question:a")
+        XCTAssertNil(last.states["question:a"])
+        XCTAssertNil(disk().first?.answer)
+        XCTAssertEqual(disk().first?.words, "Yes")
+        XCTAssertEqual(TalkRecordings.shown(disk(), boxId: "box1", key: "manta", scope: nil, answers: true,
+                                            handled: { _ in false }).map(\.id), [take])
+    }
 
     func testTwentyOneOfflineAnswersAllArrive() async {
-        let queue = AnswerQueue(defaults: defaults)
-        for n in 1...21 { queue.add(queued("q\(n)", box: n <= 11 ? "box_a" : "box_b")) }
-        await model().flushQueue()
-        box.paired = "box_b"
-        await model().flushQueue()
-        XCTAssertEqual(box.sent.count, 21)
+        let (_, sender) = launch()
+        for n in 1...21 { keep(sender, "q\(n)", box: n <= 11 ? "box1" : "box2") }
+        box.sendError = MantaError.transport("offline")
+        await sender.run()
+        XCTAssertEqual(box.sent.count, 1, "stops when the box can't be reached")
+        XCTAssertEqual(disk().count, 21)
+
+        box.sendError = nil
+        box.sent = []
+        box.received = []
+        await launch().sender.run()
+        box.paired = "box2"
+        await launch().sender.run()
+        XCTAssertEqual(box.received.map(\.box), Array(repeating: "box1", count: 11) + Array(repeating: "box2", count: 10))
+        XCTAssertEqual(box.received.map(\.id), (1...21).map { "q\($0)" })
+        XCTAssertTrue(disk().isEmpty)
     }
 
-    // MARK: 5. A reused window number
+    func testARoundLooksAgainAfterAnAcknowledgement() async {
+        let (_, sender) = launch()
+        keep(sender, "a")
+        box.reply = FakeAnswerBox.delivering
+        box.read = .success(TaskQuestionRead(question: FakeAnswerBox.answered("Yes")))
+        await sender.run()
+        for look in sender.looking { await look.value }
+        XCTAssertTrue(disk().isEmpty)
+    }
+
+    func testOnlyARefusalTheBoxWordedFailsAnAnswer() async {
+        let cases: [(Error, Bool)] = [
+            (MantaError.authRequired, false),
+            (MantaError.transport("offline"), false),
+            (MantaError.server("box upgrading"), false),
+            (CocoaError(.propertyListReadCorrupt), false),
+            (MantaError.server("That question was dismissed."), true),
+        ]
+        for (n, (error, fails)) in cases.enumerated() {
+            let (_, sender) = launch()
+            keep(sender, "q\(n)")
+            box.sendError = error
+            await sender.run()
+            XCTAssertEqual(disk().first?.answer?.stage,
+                           fails ? .failed("That question was dismissed.") : .waiting, "\(error)")
+            sender.remove(sender.outbox.recordings[0].id)
+        }
+    }
+
+    // MARK: - What the box says of an acknowledged answer
+
+    private func acknowledged() async -> HomeModel {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
+        await model.load()
+        box.reply = FakeAnswerBox.delivering
+        box.needs = NeedsYouRead()
+        await press(model)
+        return model
+    }
+
+    func testAForgottenQuestionGoesQuietly() async {
+        let model = await acknowledged()
+        box.read = .success(TaskQuestionRead(question: nil))
+        await model.load()
+        XCTAssertTrue(model.decisions.isEmpty)
+        XCTAssertNil(model.queueError)
+        XCTAssertTrue(disk().isEmpty)
+    }
+
+    func testAClosedQuestionSaysWhyOnItsCardAndGoes() async {
+        let model = await acknowledged()
+        box.read = .success(TaskQuestionRead(question: ["state": .string("lapsed")], closed: "Its task no longer exists"))
+        await model.load()
+        XCTAssertEqual(model.states["question:a"], .settled(NeedsCards.settled("Its task no longer exists")))
+        XCTAssertNil(model.queueError)
+        XCTAssertTrue(disk().isEmpty)
+    }
+
+    /// No card to say it on: the line, kept until the screen is opened again.
+    func testAFailureWithNoCardIsSaidOnceAndThenDeleted() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (first, _) = launch()
+        await first.load()
+        box.reply = FakeAnswerBox.delivering
+        await press(first)
+
+        let line = "Couldn’t send “Yes”: That question was dismissed."
+        box.needs = NeedsYouRead()
+        box.read = .success(TaskQuestionRead(question: ["state": .string("dismissed")], closed: "That question was dismissed."))
+        let (again, _) = launch()
+        await again.appeared()
+        XCTAssertEqual(again.queueError, line)
+        await again.load()
+        XCTAssertEqual(again.queueError, line, "still the same visit")
+        XCTAssertEqual(disk().count, 1)
+
+        // Out of reach: nothing is deleted on a screen that couldn't check.
+        box.readError = MantaError.transport("offline")
+        await again.appeared()
+        XCTAssertEqual(disk().count, 1)
+        box.readError = nil
+        await again.appeared()
+        XCTAssertNil(again.queueError)
+        XCTAssertTrue(disk().isEmpty)
+    }
+
+    func testAProjectsPageKeepsAFailureWhoseQuestionIsStillAsked() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a", project: "harbor")])
+        let (home, _) = launch()
+        await home.load()
+        box.reply = ["ok": .bool(false), "error": .string("No.")]
+        await press(home)
+        // Atlas's page doesn't hold harbor's card, and has nothing to say about it.
+        let (atlas, _) = launch(scope: "atlas")
+        await atlas.appeared()
+        XCTAssertNil(atlas.queueError)
+        await atlas.appeared()
+        XCTAssertEqual(disk().count, 1)
+    }
+
+    func testAnOlderBoxNeverSaysSentWithoutProof() async {
+        box.read = .failure(MantaError.server("unknown rpc channel: agents:question-get"))
+        let model = await acknowledged()
+        XCTAssertEqual(model.states["question:a"], sending)
+        XCTAssertEqual(disk().count, 1)
+
+        box.needs = NeedsYouRead(questions: [askedQuestion("a", error: "The task is gone.")])
+        await model.load()
+        XCTAssertEqual(model.states["question:a"], .failed("Couldn’t send: The task is gone. Your choice is kept."))
+
+        // Off the list for eight days after the acknowledgement: forgotten, never called sent.
+        box.reply = FakeAnswerBox.delivering
+        box.needs = NeedsYouRead()
+        await press(model)
+        time.addTimeInterval(AnswerSender.forgetAfter - 60)
+        await model.load()
+        XCTAssertEqual(model.states["question:a"], sending)
+        XCTAssertEqual(disk().count, 1)
+        time.addTimeInterval(120)
+        await model.load()
+        XCTAssertNil(model.states["question:a"])
+        XCTAssertTrue(disk().isEmpty)
+    }
+
+    func testAReadThatDoesNotSayIsNotAForgottenQuestion() throws {
+        func read(_ json: String) throws -> TaskQuestionRead {
+            try JSONDecoder().decode(TaskQuestionRead.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try read(#"{"question":null,"closed":null}"#), TaskQuestionRead(question: nil))
+        XCTAssertThrowsError(try read("{}"))
+    }
+
+    // MARK: - One answer per question
+
+    func testSavedAnswersSurviveAndArePerBoxAndQuestion() {
+        let (_, sender) = launch()
+        let place = AnswerPlace(boxId: "box1", project: "atlas", key: "question:a")
+        sender.keep(place, reply: reply("a"), shown: "a")
+        sender.keep(place, reply: reply("a"), shown: "b")
+        sender.keep(AnswerPlace(boxId: "box2", project: "atlas", key: "question:a"), reply: reply("a"), shown: "c")
+        XCTAssertEqual(Set(disk().compactMap { $0.answer?.shown }), ["b", "c"])
+        XCTAssertEqual(disk().count, 2)
+        XCTAssertTrue(TalkRecordings.shown(disk(), boxId: "box1", key: "manta", scope: nil, answers: true,
+                                           handled: { _ in false }).isEmpty, "its card shows it")
+    }
+
+    func testDismissingAQuestionDropsItsAnswerAndItsTakes() async throws {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, sender) = launch()
+        await model.load()
+        box.sendError = MantaError.transport("offline")
+        await press(model)
+        _ = try take(sender.outbox, for: "question:a")
+        box.sendError = nil
+        box.reply = ["ok": .bool(true)]
+        await model.dismiss(model.decisions[0])
+        XCTAssertTrue(disk().isEmpty)
+    }
+
+    // MARK: - Another screen
+
+    func testEveryScreenDrawsTheSameAnswer() async {
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let sender = box.sender(VoiceOutbox(root: root))
+        let home = HomeModel(sender: sender, now: { self.time })
+        let page = HomeModel(scope: "atlas", sender: sender, now: { self.time })
+        await home.load()
+        await page.load()
+        box.sendError = MantaError.transport("offline")
+        await press(page)
+        XCTAssertEqual(home.states["question:a"], .waiting(AnswerWords.waits("Yes")))
+        box.sendError = nil
+        box.needs = NeedsYouRead()
+        await home.load()
+        XCTAssertEqual(home.states["question:a"], sent)
+        XCTAssertEqual(page.states["question:a"], sent)
+        XCTAssertEqual(box.sent.count, 2)
+    }
+
+    // MARK: - A reused window number
 
     func testAReusedWindowNumberKeepsTheProjectsOwnSessions() {
         func window(_ index: Int, _ path: String) -> MantaWindow {
@@ -161,14 +487,14 @@ final class AnswerRecordTests: XCTestCase {
         XCTAssertEqual(shown.first?.rows.map(\.id), ["w1"])
     }
 
-    // MARK: 6. A stale alert
+    // MARK: - A stale alert
 
     func testAStaleAlertForAnAnsweredQuestionOpensItsConversation() async {
-        box.needs = NeedsYouRead(questions: [question("a")])
-        let model = model()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        let (model, _) = launch()
         await model.load()
         box.needs = NeedsYouRead()
-        await model.answer(model.decisions[0], reply: yes(model.decisions[0]), shown: "Yes")
+        await press(model)
         let landing = await AlertLanding.of(
             .decision("question:a", sessionId: "ses_1"), now: 10,
             // What the router asks today (SessionListView.open).

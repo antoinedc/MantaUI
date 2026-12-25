@@ -110,6 +110,7 @@ let package = Package(
                 "HomeNavigation.swift",
                 "HomeModel.swift",
                 "HomeAnswers.swift",
+                "AnswerSender.swift",
                 "NeedsCards.swift",
                 "WorkModels.swift",
                 "WorkWords.swift",

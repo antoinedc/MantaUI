@@ -416,7 +416,7 @@ struct TalkDock: View {
         }
     }
 
-    /// The recording stays: the model removes it once the answer is handed off.
+    /// The recording becomes the answer's record, kept until the box says what became of it.
     private func answerDecision(_ id: String, _ decision: Decision, words: String) {
         guard let model, var reply = DecisionReply.of(decision, value: words, isChoice: false) else { return }
         reply.spoken = true
@@ -425,11 +425,10 @@ struct TalkDock: View {
         case .question(let question): act = question.act
         case .wait(let wait): act = wait.act
         }
-        outbox.update(id) { $0.words = words }
         if SpokenAnswer.needsTap(words, act: act, box: capabilities.current) {
-            model.askTap(decision.key, words: words)
+            model.holdForTap(decision, reply: reply, words: words, take: id)
         } else {
-            Task { await model.answer(decision, reply: reply, shown: words) }
+            Task { await model.answer(decision, reply: reply, shown: words, take: id) }
         }
     }
 }

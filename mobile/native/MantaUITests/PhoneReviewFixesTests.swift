@@ -7,13 +7,6 @@ import XCTest
 @MainActor
 final class PhoneReviewFixesTests: XCTestCase {
     private final class Box: @unchecked Sendable {
-        var needs = NeedsYouRead()
-        var readError: Error?
-        var reply: [String: JSONValue]? = ["ok": .bool(true)]
-        var sendError: Error?
-        var sent: [DecisionReply] = []
-        var project = WorkProject(project: "atlas", facts: SentenceFacts(), earlier: nil, now: [])
-        var looked: [(String, Double)] = []
         var conversations: [String?] = []
         var conversationError: Error?
         var uploads: [String] = []
@@ -21,6 +14,11 @@ final class PhoneReviewFixesTests: XCTestCase {
     }
 
     private let box = Box()
+    private let answers: FakeAnswerBox = {
+        let box = FakeAnswerBox()
+        box.paired = "box1"
+        return box
+    }()
     private let suite = "PhoneReviewFixesTests"
     private lazy var root = FileManager.default.temporaryDirectory.appendingPathComponent("prf-\(UUID().uuidString)")
 
@@ -31,22 +29,8 @@ final class PhoneReviewFixesTests: XCTestCase {
     private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
 
     private func model(scope: String? = nil, outbox: VoiceOutbox? = nil) -> HomeModel {
-        let box = box
-        let api = HomeAPI(
-            home: { WorkHome(box: .init(needs: 0, ready: 0, facts: SentenceFacts()), projects: []) },
-            project: { _ in box.project },
-            needs: { if let e = box.readError { throw e }; return box.needs },
-            ready: { _ in [] },
-            send: { reply in
-                box.sent.append(reply)
-                if let e = box.sendError { throw e }
-                return box.reply
-            },
-            dismiss: { _ in box.reply },
-            looked: { box.looked.append(($0, $1)) })
-        return HomeModel(scope: scope, api: api, queue: AnswerQueue(defaults: defaults), outbox: outbox,
-                         press: PressBudget(lookAfter: [.zero]), boxId: { "box1" },
-                         now: { Date(timeIntervalSince1970: 1_000_000) })
+        HomeModel(scope: scope, sender: answers.sender(outbox ?? VoiceOutbox(root: root)),
+                  now: { Date(timeIntervalSince1970: 1_000_000) })
     }
 
     private func question(_ id: String = "a", project: String = "atlas", error: String? = nil) -> TaskQuestionView {
@@ -190,12 +174,12 @@ final class PhoneReviewFixesTests: XCTestCase {
     }
 
     func testAnAnswerHeldForItsTapSurvivesAKillUntilItIsHandedOff() async throws {
-        box.needs = NeedsYouRead(questions: [question()])
+        answers.needs = NeedsYouRead(questions: [question()])
         let place = AnswerPlace(boxId: "box1", project: "atlas", key: "question:a")
         let id = try recording(VoiceOutbox(root: root), in: place.id)
         let first = model(outbox: VoiceOutbox(root: root))
         await first.load()
-        first.askTap("question:a", words: "Yes, go")
+        first.holdForTap(first.decisions[0], reply: yes(first.decisions[0]), words: "Yes, go", take: id)
 
         let outbox = VoiceOutbox(root: root)
         let again = model(outbox: outbox)
@@ -204,20 +188,21 @@ final class PhoneReviewFixesTests: XCTestCase {
         // "Not yet" sends nothing and throws nothing away.
         again.unconfirm("question:a")
         XCTAssertEqual(outbox.recording(id)?.words, "Yes, go")
+        XCTAssertTrue(answers.sent.isEmpty)
 
-        box.reply = ["ok": .bool(false), "code": .string("STALE"), "error": .string("It moved on.")]
+        // Refused: the tapped answer is kept, and so is the take until the question is over.
+        answers.reply = ["ok": .bool(false), "error": .string("No.")]
         await again.answer(again.decisions[0], reply: yes(again.decisions[0]), shown: "Yes")
-        XCTAssertNotNil(outbox.recording(id))
+        XCTAssertNotNil(VoiceOutbox(root: root).recording(id))
+        XCTAssertEqual(VoiceOutbox(root: root).recordings.compactMap { $0.answer?.stage }, [.failed("No.")])
 
-        box.reply = ["ok": .bool(true), "state": .string("open")]
-        again.open("question:a")
+        answers.reply = FakeAnswerBox.answered("Yes")
         await again.answer(again.decisions[0], reply: yes(again.decisions[0]), shown: "Yes")
-        XCTAssertNil(outbox.recording(id))
-        XCTAssertNil(VoiceOutbox(root: root).recording(id))
+        XCTAssertTrue(VoiceOutbox(root: root).recordings.isEmpty)
     }
 
     func testTypeInsteadOpensTheQuestionWithRoomToType() async {
-        box.needs = NeedsYouRead(questions: [question("b"), question("a")])
+        answers.needs = NeedsYouRead(questions: [question("b"), question("a")])
         let model = model()
         await model.load()
         model.typeAnswer("question:a")
@@ -231,60 +216,60 @@ final class PhoneReviewFixesTests: XCTestCase {
 
     private let delivering: [String: JSONValue] = ["ok": .bool(true), "state": .string("open"), "delivering": .object([:])]
 
-    func testAnAcknowledgedAnswerIsSentOnlyOnceItStaysOffTheList() async {
-        box.needs = NeedsYouRead(questions: [question()])
+    func testAnAcknowledgedAnswerIsSentOnlyOnceTheBoxSaysItArrived() async {
+        answers.needs = NeedsYouRead(questions: [question()])
         let model = model()
         await model.load()
-        box.reply = delivering
-        box.needs = NeedsYouRead()
+        answers.reply = delivering
+        answers.needs = NeedsYouRead()
+        answers.read = .success(TaskQuestionRead(question: FakeAnswerBox.answered("Yes")))
         await model.answer(model.decisions[0], reply: yes(model.decisions[0]), shown: "Yes")
         XCTAssertEqual(model.states["question:a"],
                        .settled(Settled(lead: "Answer sent · “Yes”.", rest: "Dev gets your answer and carries on.")))
     }
 
     func testAnAcknowledgedAnswerNothingCanConfirmIsNeitherSentNorAnswered() async {
-        box.needs = NeedsYouRead(questions: [question()])
+        answers.needs = NeedsYouRead(questions: [question()])
         let model = model()
         await model.load()
-        box.reply = delivering
-        box.readError = MantaError.transport("offline")
+        answers.reply = delivering
+        answers.read = .failure(MantaError.transport("offline"))
         await model.answer(model.decisions[0], reply: yes(model.decisions[0]), shown: "Yes")
         XCTAssertEqual(model.states["question:a"], .accepted(NeedsCards.sending("Yes")))
         XCTAssertFalse(model.allAnswered)
     }
 
     func testAFailedDeliveryReopensTheCardWithTheReasonAndTheAnswer() async {
-        box.needs = NeedsYouRead(questions: [question()])
+        answers.needs = NeedsYouRead(questions: [question()])
         let model = model()
         await model.load()
-        box.reply = delivering
-        box.needs = NeedsYouRead(questions: [question(error: "The task is gone.")])
+        answers.reply = delivering
+        answers.read = .success(TaskQuestionRead(question: FakeAnswerBox.open(error: "The task is gone.")))
         await model.answer(model.decisions[0], reply: yes(model.decisions[0]), shown: "Yes")
         XCTAssertEqual(model.states["question:a"], .failed("Couldn’t send: The task is gone. Your choice is kept."))
-        XCTAssertEqual(model.tried["question:a"]?.shown, "Yes")
+        XCTAssertEqual(model.kept("question:a")?.shown, "Yes")
         XCTAssertFalse(model.allAnswered)
     }
 
     func testADeliveryThatFailsAfterAKillStillHasTheAnswer() async {
-        box.needs = NeedsYouRead(questions: [question()])
+        answers.needs = NeedsYouRead(questions: [question()])
         let first = model()
         await first.load()
-        box.reply = delivering
-        // The list can't say yet (still listed nowhere, then the app closes before any look succeeds).
-        AnswerQueue(defaults: defaults, key: AnswerQueue.sentKey)
-            .add(QueuedAnswer(boxId: "box1", key: "question:a", shown: "Yes", reply: yes(first.decisions[0])))
-        box.needs = NeedsYouRead(questions: [question(error: "No")])
+        answers.reply = delivering
+        answers.read = .failure(MantaError.transport("offline"))
+        await first.answer(first.decisions[0], reply: yes(first.decisions[0]), shown: "Yes")
+        answers.read = .success(TaskQuestionRead(question: FakeAnswerBox.open(error: "No")))
         let again = model()
         await again.load()
         XCTAssertEqual(again.states["question:a"], .failed("Couldn’t send: No. Your choice is kept."))
-        XCTAssertEqual(again.tried["question:a"]?.shown, "Yes")
+        XCTAssertEqual(again.kept("question:a")?.shown, "Yes")
     }
 
     func testAWaitingAnswerDoesNotSayAnswered() async {
-        box.needs = NeedsYouRead(questions: [question()])
+        answers.needs = NeedsYouRead(questions: [question()])
         let model = model()
         await model.load()
-        box.sendError = MantaError.transport("offline")
+        answers.sendError = MantaError.transport("offline")
         await model.answer(model.decisions[0], reply: yes(model.decisions[0]), shown: "Yes")
         XCTAssertEqual(model.states["question:a"], .waiting(AnswerWords.waits("Yes")))
         XCTAssertFalse(model.allAnswered)
@@ -347,14 +332,14 @@ final class PhoneReviewFixesTests: XCTestCase {
 
     func testAVisitIsRecordedOnceAndEarlierHoldsStillDuringIt() async {
         let before = WorkEarlier(since: 1, counts: .init(shipped: 2), names: nil, total: 2)
-        box.project = WorkProject(project: "atlas", facts: SentenceFacts(), earlier: before, now: [])
+        answers.project = WorkProject(project: "atlas", facts: SentenceFacts(), earlier: before, now: [])
         let model = model(scope: "atlas")
         await model.load()
         await model.markLooked()
         await model.markLooked()
-        XCTAssertEqual(box.looked.map(\.0), ["atlas"])
-        XCTAssertEqual(box.looked.map(\.1), [1_000_000_000])
-        box.project = WorkProject(project: "atlas", facts: SentenceFacts(), earlier: nil, now: [])
+        XCTAssertEqual(answers.looked.map(\.0), ["atlas"])
+        XCTAssertEqual(answers.looked.map(\.1), [1_000_000_000])
+        answers.project = WorkProject(project: "atlas", facts: SentenceFacts(), earlier: nil, now: [])
         await model.load()
         XCTAssertEqual(model.earlier, before)
     }

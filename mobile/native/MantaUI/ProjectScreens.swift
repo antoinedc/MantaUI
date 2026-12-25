@@ -244,6 +244,6 @@ struct ArtifactsScreen: View {
 
 extension HomeModel {
     static func live(scope: String? = nil) -> HomeModel {
-        HomeModel(scope: scope, api: .box { MantaAPIClient.live() }, outbox: .shared, boxId: { KeychainCredentialStore.shared.boxId ?? "" })
+        HomeModel(scope: scope, sender: .shared)
     }
 }

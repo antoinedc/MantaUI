@@ -95,18 +95,4 @@ final class NeedsCardsTests: XCTestCase {
                                        to: question), .settled("It was already answered"))
         XCTAssertEqual(AnswerWords.sendFailed("Box is busy."), "Couldn’t send: Box is busy. Your choice is kept.")
     }
-
-    func testQueuedAnswersSurviveAndArePerBoxAndQuestion() throws {
-        let name = "AnswerQueueTests"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defaults.removePersistentDomain(forName: name)
-        defer { defaults.removePersistentDomain(forName: name) }
-        let reply = DecisionReply(target: .question(id: "sq_1"), answers: [["a"]], isChoice: true)
-        AnswerQueue(defaults: defaults).add(QueuedAnswer(boxId: "box1", key: "question:sq_1", shown: "a", reply: reply))
-        AnswerQueue(defaults: defaults).add(QueuedAnswer(boxId: "box1", key: "question:sq_1", shown: "b", reply: reply))
-        AnswerQueue(defaults: defaults).add(QueuedAnswer(boxId: "box2", key: "question:sq_1", shown: "c", reply: reply))
-        XCTAssertEqual(AnswerQueue(defaults: defaults).all.map(\.shown), ["b", "c"])
-        AnswerQueue(defaults: defaults).remove(boxId: "box1", key: "question:sq_1")
-        XCTAssertEqual(AnswerQueue(defaults: defaults).all.map(\.shown), ["c"])
-    }
 }

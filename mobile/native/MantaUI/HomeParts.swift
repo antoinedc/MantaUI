@@ -323,8 +323,8 @@ private struct DecisionRow: View {
     }
 
     /// The answer of a card that failed.
-    private var kept: QueuedAnswer? {
-        if case .failed = state { return model.tried[decision.key] }
+    private var kept: OutgoingAnswer? {
+        if case .failed = state { return model.kept(decision.key) }
         return nil
     }
 

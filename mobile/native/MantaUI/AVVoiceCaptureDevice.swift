@@ -164,6 +164,17 @@ extension VoiceSender {
         })
 }
 
+extension AnswerSender {
+    static let shared = AnswerSender(
+        outbox: .shared,
+        pairedBox: { KeychainCredentialStore.shared.boxId },
+        connect: { boxId in
+            guard let bound = MantaAPIClient.paired(), bound.boxId == boxId else { return nil }
+            let api = bound.api
+            return HomeAPI.box { api }.bound(to: bound.box)
+        })
+}
+
 /// Time to finish a send after the phone is locked. Ended when the work is done
 /// or when iOS says it is up, whichever comes first.
 @MainActor
