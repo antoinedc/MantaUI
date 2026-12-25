@@ -3527,7 +3527,8 @@ const trackerEngine = createTrackerEngine({
   // the tasks live now (running, or queued for a slot): a queued launch of an item a chat handed to one of them does not start beside it
   runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
-  mayRepeat: async (a) => ((await mayStartRecovery(a.jobId, "tracker")) ? (await repeatGateLater).mayRepeat(a) : "checking"),
+  // (the tracker's retry is a fresh session: not after an earlier run of the work had sent something)
+  mayRepeat: async (a) => ((await recoveryLater)?.sentEarlier(a.jobId) ? "ask" : (await mayStartRecovery(a.jobId, "tracker")) ? (await repeatGateLater).mayRepeat(a) : "checking"),
   recoveryOwnsFailures: FAILURE_RECOVERY,
   // (with recovery on, a refused task is not the tracker's to retry: its retry must first choose the account)
   isInfrastructureEnd: (job) => !(FAILURE_RECOVERY && job.failure?.type === "provider.content-filter") && (retryableEnd(job) || cutOffEnd(job)), // a failed end a retry may help (tracker/engine.mjs), plus a run the box cut off

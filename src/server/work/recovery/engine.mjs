@@ -11,7 +11,9 @@ import { randomUUID } from "node:crypto";
 import { rootJobOf } from "../../delegate.mjs";
 import { resumePrompt } from "../handedActions.mjs";
 import { RETRY_DELAYS_MS } from "../../tracker/engine.mjs";
-import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS } from "./ledger.mjs";
+import { RECOVERY_WINDOW_MS, ADOPT_WINDOW_MS, carriedOver } from "./ledger.mjs";
+import { sentNote } from "./repeatGate.mjs";
+import { CHECK_LIMIT_MS } from "./outsideCheck.mjs";
 import { buildQuestion, wireOf } from "./questions.mjs";
 
 export const LEAD_MS = 60 * 60_000; // how long the project's lead has before the person is asked
@@ -60,6 +62,35 @@ export const SQL = Object.freeze({
 });
 
 const parse = (s, or) => { try { return JSON.parse(s) ?? or; } catch { return or; } };
+
+/** What the checks saved on the row found: of the steps in doubt, of the whole record, and of earlier runs of the work. */
+const findingsOf = (row) => {
+  const seen = parse(row.outside_effect, null);
+  return [seen?.record, seen, seen?.earlier].filter((f) => f?.effect);
+};
+const quotesOf = (findings) => [...new Set(findings.filter((f) => f.effect === "all" || f.effect === "some").flatMap((f) => f.evidence ?? []))];
+
+/** What a message about a failed run says had gone out, and how its work goes on. Only from what is saved on the row. */
+function beforeStartingAgain(row) {
+  const findings = findingsOf(row);
+  const quotes = quotesOf(findings);
+  const unknown = findings.some((f) => f.effect === "unknown");
+  const earlier = parse(row.outside_effect, null)?.earlier;
+  const current = findings.filter((f) => !f.runs); // of this run; an earlier run's finding names its runs
+  const whole = current.some((f) => f.how !== "resume");
+  const unchecked = !findings.length || whole ? "" : current.length ? " Only the steps that were cut off were checked: the steps that had finished weren't checked." : " What this run sent wasn't checked.";
+  const from = earlier?.runs.length ? ` That includes what an earlier run of this task did (run ${earlier.runs.join(", ")}).` : "";
+  let gone;
+  if (quotes.length) {
+    const counted = findings.find((f) => f.effect === "some" && f.done != null && f.total != null);
+    const more = counted ? ` ${counted.done} of ${counted.total} are confirmed; the others may have gone out too.` : findings.some((f) => f.effect === "some") ? " More may have gone out." : "";
+    gone = `Known to have already gone out, don't repeat it: ${quotes.join(" | ")}.${more}${unknown ? " The rest couldn't be checked." : ""}${unchecked}`;
+  } else if (unknown) gone = "What had already gone out couldn't be checked.";
+  else if (whole) gone = "The check of its record found nothing that had gone out.";
+  else if (current.length) gone = `The check found nothing had gone out.${unchecked}`;
+  else gone = "What had already gone out wasn't checked.";
+  return `${gone}${from} Before any fresh start, continue the same task, or check its record (run ${row.latest_job_id}): a fresh start knows nothing of what was done.`;
+}
 
 /**
  * @param {object} deps
@@ -117,6 +148,13 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     return row.state !== "asking" && claim(row, actor);
   }
 
+  /** Did an earlier run of the work `jobId` belongs to send something, or could that not be checked? A fresh run wouldn't know. */
+  function sentEarlier(jobId) {
+    const itemId = get(SQL.workOfRun, jobId)?.item_id;
+    const row = itemId ? get(SQL.openOfItem, itemId) : get(SQL.openOfJob, jobId, jobId);
+    return !!row && !row.routine_id && !!parse(row.outside_effect, null)?.earlier;
+  }
+
   // ---- questions -------------------------------------------------------------------------------------------------------------------------
   function memberOf(row, jobs) {
     const item = itemOf(row);
@@ -145,8 +183,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     }
     if (cause === "may-have-sent" || cause === "check-failed") {
       const seen = parse(row.outside_effect, {});
-      const canResume = !row.routine_id && !!job?.childSessionID && (await facts.sessionExists(job.childSessionID));
-      out.sent = { done: seen.done ?? null, total: seen.total ?? null, kind: seen.kind ?? null, canResume };
+      out.sent = { done: seen.done ?? null, total: seen.total ?? null, kind: seen.kind ?? null, canResume: !!(await canResume(row, job)) };
     }
     return out;
   }
@@ -160,7 +197,12 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   async function checked(row, jobs) {
     if (inDoubt(row)) return true;
     const job = jobOf(row, jobs);
-    const may = await allowed(row, job, (await canResume(row, job)) ? "resume" : "retry");
+    const there = await canResume(row, job);
+    if (there === null) {
+      couldNotCheck(row);
+      return true;
+    }
+    const may = await allowed(row, job, there ? "resume" : "retry");
     if (may === "done") settle(row, "already-done");
     return may === "yes" || may === "ask";
   }
@@ -170,6 +212,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
    * `actionRefused`: the person was asked already, and what they chose couldn't be done.
    */
   async function ask(row, jobs, { cause = row.cause, tried = null, paused = false, actionRefused = false } = {}) {
+    const asked = { cause, tried, paused, actionRefused };
     // a question that only asks to sign in, or to pause routines, can't start anything
     const startsNothing = (cause === "signed-out" && !(await causeGone(cause, row.subject))) || (cause === "folder-missing" && row.routine_id && !paused);
     if (!actionRefused && !startsNothing) {
@@ -191,6 +234,17 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const rows = [...(open ? all(SQL.members, open.id) : []), tried ? { ...row, tried: JSON.stringify(tried) } : row];
     const built = buildQuestion(await questionFacts(rows, jobs, cause, paused));
     if (!built.options.length) return void settle(row, "nothing-left");
+    // a shared question that offers "Try again": what had gone out is looked at for every task in it, also one that joined while the question
+    // could start nothing. One that may have sent gets its own question
+    if (!own && !actionRefused && built.options.some((o) => o.key === "retry")) {
+      for (const member of rows) {
+        if (!(await checked(member, jobs))) return;
+        const now = get(SQL.row, member.id);
+        if (!inDoubt(now)) continue;
+        await ask(now, jobs);
+        return member.id === row.id ? undefined : ask(row, jobs, asked);
+      }
+    }
     tx(() => {
       const fresh = get(SQL.row, row.id);
       if (!fresh || fresh.state === "settled" || fresh.latest_job_id !== row.latest_job_id) return;
@@ -276,8 +330,26 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     return jobs.some((j) => rootJobOf(j) === row.root_job_id && j.createdAt >= at);
   };
 
-  /** Can the failed run's own session go on? Else its work starts in a fresh one, which knows nothing of what was done. */
-  const canResume = async (row, job) => !row.routine_id && !!job?.childSessionID && job.submittedAt !== null && (await facts.sessionExists(job.childSessionID));
+  const unreadable = new Map(); // row id → when its session first couldn't be read
+  /**
+   * Can the failed run's own session go on? Else its work starts in a fresh one, which knows nothing of what was done. null: it still couldn't
+   * be read after ten minutes (before that the read throws, and the next pass tries again).
+   */
+  async function canResume(row, job) {
+    if (row.routine_id || !job?.childSessionID || job.submittedAt === null) return false;
+    try {
+      const there = await facts.sessionExists(job.childSessionID);
+      unreadable.delete(row.id);
+      return there;
+    } catch (e) {
+      const since = unreadable.get(row.id) ?? now();
+      unreadable.set(row.id, since);
+      if (now() - since < CHECK_LIMIT_MS) throw e;
+      return null;
+    }
+  }
+
+  const couldNotCheck = (row) => run(SQL.outside, JSON.stringify({ ...savedOn(row), verdict: "ask", how: "resume", effect: "unknown", why: "its session can't be read" }), row.id);
 
   /** Starts the failed work again, the way its kind is started. Throws the refusal. `note`: what a resumed session is told had gone out. */
   async function startAgain(row, jobs, { prompt, model, note = null } = {}) {
@@ -310,7 +382,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const key = said.key ?? "words";
     try {
       if (said.words) {
-        await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_${q.id}_${row.id}`, text: `A task failed (${row.cause}) and Manta asked the user: “${storedOptions(q).text}” They answered: “${said.words}”. Carry it out.` });
+        await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_${q.id}_${row.id}`, text: `A task failed (${row.cause}) and Manta asked the user: “${storedOptions(q).text}” They answered: “${said.words}”. ${beforeStartingAgain(row)} Carry out their answer.` });
         return void settle(row, "answered");
       }
       if (key === "leave") return void settle(row, "answered");
@@ -323,7 +395,13 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
         return void settle(row, "answered");
       }
       if (await startedSince(row, said.at, jobs)) return void run(SQL.set, "retrying", null, now(), row.id);
-      const note = gate.sentBy(row.latest_job_id, "resume"); // what the check found had gone out, for a session that goes on
+      // "Try again" that can only start from scratch, although something went out: they hear that first, unless that is what they answered
+      const told = ["may-have-sent", "check-failed"].includes(storedOptions(q).cause);
+      if (key === "retry" && !told && !(await canResume(row, jobOf(row, jobs))) && askBeforeFresh(row)) {
+        run(SQL.tried, JSON.stringify(parse(row.tried, []).filter((k) => k !== key)), row.id); // nothing was tried yet
+        return void (await ask(get(SQL.row, row.id), jobs, { actionRefused: true }));
+      }
+      const note = noteOf(row);
       if (said.value?.kind === "account") {
         const job = jobOf(row, jobs);
         if (row.step !== "cache") {
@@ -354,11 +432,40 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     return may === "done" ? proveDone(row, job, how) : keep(row, how, may);
   }
 
+  const findingOf = (found, how) => ({ how, effect: found.effect, kind: found.kind, done: found.done, total: found.total, evidence: found.evidence, why: found.why });
+  const savedOn = (row) => parse(get(SQL.row, row.id)?.outside_effect, {});
+
   function keep(row, how, verdict) {
     if (verdict === "checking") return verdict;
     const found = gate.resultOf(row.latest_job_id, how)?.answer;
-    if (found) run(SQL.outside, JSON.stringify({ verdict, effect: found.effect, kind: found.kind, done: found.done, total: found.total, evidence: found.evidence, why: found.why }), row.id);
+    if (found) run(SQL.outside, JSON.stringify({ verdict, ...findingOf(found, how), record: savedOn(row).record }), row.id);
     return verdict;
+  }
+
+  /** Keeps what the check of the whole record found, finished steps included. It decides no repeat: it is for what a message says. */
+  function keepRecord(row, how) {
+    const found = gate.resultOf(row.latest_job_id, how);
+    const answer = found?.answer ?? (found?.verdict === "yes" ? { effect: "none" } : null);
+    if (answer) run(SQL.outside, JSON.stringify({ ...savedOn(row), record: findingOf(answer, how) }), row.id);
+  }
+
+  /** What a session that goes on is told had gone out; from the row, so a restart of the box doesn't lose it. */
+  function noteOf(row) {
+    const quotes = quotesOf(findingsOf(row));
+    const earlier = parse(row.outside_effect, null)?.earlier;
+    const from = earlier ? ` An earlier run of this task (run ${earlier.runs.join(", ")}) ${earlier.evidence.length ? "is part of this." : "may have sent something that couldn't be checked: check before you repeat anything."}` : "";
+    return quotes.length || earlier ? `${quotes.length ? sentNote(quotes) : ""}${from}`.trim() : null;
+  }
+
+  /**
+   * A fresh start knows nothing of what was done. When something had gone out, or couldn't be checked, the person is asked first: marks the
+   * row so that its question says it, and says whether it did. Routines are left out: an earlier run's sends don't stop the next.
+   */
+  function askBeforeFresh(row) {
+    const kept = row.routine_id ? null : parse(carriedOver(get(SQL.row, row.id)), null)?.earlier;
+    if (!kept) return false;
+    run(SQL.outside, JSON.stringify({ ...savedOn(row), verdict: "ask", kind: kept.kind, done: null, total: null, why: kept.evidence.length ? undefined : "it couldn't be checked" }), row.id);
+    return true;
   }
 
   /** "Already done" needs the task's brief and verified counts that match it; anything else is "some", and is asked. */
@@ -378,17 +485,22 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       if (routine.enabled && routine.nextRunAt != null && routine.nextRunAt - now() < ROUTINE_SOON_MS) return void settle(row, "next-run");
     }
     const job = jobOf(row, jobs);
-    const how = (await canResume(row, job)) ? "resume" : "retry";
+    const there = await canResume(row, job);
+    if (there === null) {
+      couldNotCheck(row);
+      return void (await ask(get(SQL.row, row.id), jobs));
+    }
+    const how = there ? "resume" : "retry";
     setStep(row, "check");
     const may = await allowed({ ...row, step: "check" }, job, how);
     if (may === "checking") return false;
     if (may === "done") return void settle(row, "already-done");
-    if (may !== "yes") return void (await ask(get(SQL.row, row.id), jobs));
+    if (may !== "yes" || (!there && askBeforeFresh(row))) return void (await ask(get(SQL.row, row.id), jobs));
     // a routine the person turned off is theirs to start
     if (routine && !routine.enabled) return void (await ask(get(SQL.row, row.id), jobs, { paused: true }));
     run(SQL.step, step, null, row.id);
     try {
-      await startAgain(row, jobs, { note: gate.sentBy(row.latest_job_id, how) });
+      await startAgain(row, jobs, { note: noteOf(get(SQL.row, row.id)) });
       run(SQL.set, "retrying", null, now(), row.id);
     } catch (e) {
       // it may well pass: tried again later, and asked (nothing ruled out) once the time is up
@@ -406,7 +518,12 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       if (!(await checked(row, jobs))) return;
       row = get(SQL.row, row.id);
       if (inDoubt(row)) return ask(row, jobs); // the lead isn't told to start again what may have gone out
-      await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_look_${row.id}_${row.failures}`, text: `A task failed and Manta has nothing left to try by itself (${row.cause}; run ${row.latest_job_id}). Look into it within an hour: start it again or close its item. After that the user is asked.` });
+      // the lead may start afresh, so what finished counts too: the whole record is read, also of a session that could go on
+      const whole = (await canResume(row, jobOf(row, jobs))) ? "record" : "retry";
+      if ((await gate.mayRepeat({ jobId: row.latest_job_id, how: whole })) === "checking") return;
+      keepRecord(row, whole);
+      row = get(SQL.row, row.id);
+      await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_look_${row.id}_${row.failures}`, text: `A task failed and Manta has nothing left to try by itself (${row.cause}; run ${row.latest_job_id}). Look into it within an hour: continue it or close its item. After that the user is asked. ${beforeStartingAgain(row)}` });
       return void run(SQL.step, "look", now(), row.id);
     }
     if (now() >= Math.min(row.step_at + LEAD_MS, Math.max(deadline ?? Infinity, row.step_at))) await ask(row, jobs);
@@ -451,6 +568,8 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
         if (proveDone(row, job, how) === "done") return settle(row, "already-done");
         return ask(get(SQL.row, row.id), jobs);
       }
+      // it allowed a repeat although something had gone out: saved, for what is said and asked later
+      if (verdict === "yes" && gate.resultOf(row.latest_job_id, how).answer?.effect === "all") keep(row, how, verdict);
       if (verdict === "ask") {
         keep(row, how, verdict);
         return ask(get(SQL.row, row.id), jobs);
@@ -587,6 +706,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     /** One pass (never two at once). */
     tick: () => (passing ??= pass().finally(() => { passing = null; })),
     mayStart,
+    sentEarlier,
     waits,
     answer: (input) => answer(input),
     dismiss: (input) => answer(input, { dismiss: true }),
