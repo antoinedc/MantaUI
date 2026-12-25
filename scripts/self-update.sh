@@ -94,7 +94,7 @@ if [ -n "$TO_SHA" ]; then
 fi
 PREV_RELEASE_FILE="$STATE_HOME/.manta/previous-release.json"
 
-# Left by upgradeV2Prepare.mjs when preparing OpenCode failed (too little free disk): the release is on disk but the update is not
+# Left by upgradeV2Prepare.mjs when preparing OpenCode failed (too little free disk) or was cut off: the release is on disk but the update is not
 # finished, so this run completes it and restarts both services, even though there is nothing new to download.
 UNFINISHED_FILE="$STATE_HOME/.manta/opencode-prepare-unfinished"
 UNFINISHED=0; [ -f "$UNFINISHED_FILE" ] && UNFINISHED=1

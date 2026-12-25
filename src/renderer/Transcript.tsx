@@ -57,7 +57,7 @@ import { Button } from "./Button";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { PendingVoiceRow, type PendingVoiceNote } from "./VoiceNote";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
-import { BackgroundBlockRow, type ReplyDrawing } from "./BackgroundMessages";
+import { BackgroundBlockRow, type ReplyDrawing } from "./BackgroundMessageRows";
 import { planBackground, revealFor, stabilizePlan, type BackgroundPlan, type SourceNames } from "./backgroundMessages";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";

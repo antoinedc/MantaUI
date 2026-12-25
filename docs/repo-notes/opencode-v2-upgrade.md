@@ -171,8 +171,12 @@ control stubbed. Never point a test at `:4096` / `~/.config/opencode` /
   when its commands are (`task-finishes-once.e2e.mjs`).
 - A newer binary replacing an older one needs 1 GB free (`assertRoomToUpgrade`) and keeps the old one as `~/.opencode/bin/opencode-previous`.
   `upgrade-measure.mjs` measures a migration and tries the old binary on the migrated file (run it on a throwaway VM).
-  A refused (or otherwise failed) preparation leaves `~/.manta/opencode-prepare-unfinished`: the next `self-update.sh` run finishes it and
-  restarts both services instead of reporting "already at".
+  A refused, failed or cut-off preparation leaves `~/.manta/opencode-prepare-unfinished`: the app offers the running version as an update
+  again (`serverUpdate.mjs` `lastUpdateUnfinished`), and the next `self-update.sh` run finishes it and restarts both services instead of
+  reporting "already at".
+- An update cut off while it replaces the release must leave a server that starts: `pack.mjs` lists everything the server
+  loads (dependencies, Node, OpenCode, `docs`, `scripts`) before `src`, because the old code runs with the new ones and not the other way
+  round. Check that when a release drops or majorly bumps a dependency, or removes a script or export the server loads.
 - 2.6.7 writes no `recent` on a compaction record and 2.0.30 cannot open a chat without it. `self-update.sh` fills it just before every
   OpenCode restart (`compactionRecent.mjs`, read before the release swap so a rollback to a release without it still runs it). After a
   rollback the older OpenCode no longer sends the messages kept at compaction to the model (the chat still shows them), and earlier
