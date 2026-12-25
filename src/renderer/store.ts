@@ -602,7 +602,8 @@ type State = {
   // the published binary, every launch failed verification in silence and the
   // app simply never updated — across two releases, diagnosed only when a
   // shipped fix was reported as missing.
-  updateError: { message: string; raw: string } | null;
+  // `source` says which update failed: the banner's button acts on that one.
+  updateError: { message: string; raw: string; source: "box" | "desktop" } | null;
   // BET-640: a box that doesn't implement a channel the renderer polls (the
   // background-jobs endpoint on a box that predates delegation) surfaces as a
   // persistent empty sidebar, indistinguishable from "no jobs running". When
@@ -851,7 +852,7 @@ type State = {
   setUpdatingTarget: (id: string | null) => void;
   setDesktopDownloadPercent: (p: number | null) => void;
   setTargetUpdateError: (id: string, error: string | null) => void;
-  setUpdateError: (p: { message: string; raw: string } | null) => void;
+  setUpdateError: (p: State["updateError"]) => void;
   setBoxIncompatible: (b: boolean) => void;
   setServerUpdatePrompt: (
     p: { version: string; notesUrl?: string | null } | null,

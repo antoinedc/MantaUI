@@ -198,7 +198,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, readCutCommands, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt } from "./delegate.mjs";
+import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -924,6 +924,11 @@ let routineReportSink = null;
 let routineReadSink = null;
 let routinePagesSink = null;
 let routineFailuresSink = null;
+// a command of a task or routine run, redacted before it is stored or shown; null: it couldn't be checked
+async function redactCommandText(text) {
+  const r = await trialScanner.redact(String(text ?? ""));
+  return r.unavailable ? null : r.text;
+}
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
 // poller (started further down) reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
@@ -931,6 +936,11 @@ let routineFailuresSink = null;
 // observeLifecycle below); `routines:*` rpc channels and /api/routines* serve the UI and the AI.
 const routinesEngine = createRoutinesEngine({
   ...routinesStoreDeps,
+  // a run cut off by a restart is resumed once, behind the same gate as a task (both built further down)
+  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
+  sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
+  cutCommands: (job) => readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
+  recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
   oc,
   tmux,
   local: {
@@ -1595,10 +1605,6 @@ const projectActions = createProjectActions({
     }
   },
 });
-async function redactCommandText(text) {
-  const r = await trialScanner.redact(String(text ?? ""));
-  return r.unavailable ? null : r.text;
-}
 const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
 const { promise: repeatGateLater, resolve: repeatGateBuilt } = Promise.withResolvers(); // built further down too
 const delegateEngine = createDelegateEngine({
@@ -1627,6 +1633,7 @@ const delegateEngine = createDelegateEngine({
   },
   // a routine run's task posts only its findings card (or nothing); the run's line learns whether the card arrived
   routineResult: (job) => routinesEngine.routineResult(job),
+  routineResumes: (job) => routinesEngine.routineResumes(job),
   afterRoutineCard: (job, state) => routinesEngine.afterRoutineCard(job, state),
   listProjects: () => tmux.listProjects(),
   newWindow: (input) => tmux.newWindow(input),
@@ -3502,6 +3509,7 @@ const trackerEngine = createTrackerEngine({
   rulesFor: projectRulesFor, // the settle check reads the project's own written rules (an agent never releases, …) before settling an action outside the tracker
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
+  hasFolder: trackerHost.hasFolder,
   folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
   projectChoices: trackerHost.projectChoices, // the projects a "which project?" question offers
   removedProjects: trackerHost.removedProjects, // projects taken off the list: nothing is sorted, chased or launched for them
@@ -4387,6 +4395,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
     notify: (a) => void push.fireNotify({ title: a.title, message: a.message }),
     abortSession: (sid) => oc.abortSession(sid),
+    boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
     store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
     candidates: supervisorCandidates,

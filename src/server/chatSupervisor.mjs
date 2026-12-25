@@ -9,7 +9,9 @@
 // A chat that was handed off is not the box's to revive: once it has a successor it is neither woken nor reported, and while its handoff is in
 // flight it is left alone (the handoff interrupts it on purpose); a handoff that fails puts it back under supervision.
 // A chat with no work in flight is left alone, whatever its last turn did. The user's own Stop is recorded before it is relayed and is never
-// overridden: a turn that ends within a minute of one is the user's.
+// overridden: a turn that ends within a minute of one is the user's. A Stop that did not go through the box (another opencode client, a declined
+// permission or question) is known from opencode's reason on the interrupt ("user"), unless the box itself interrupted the chat then. Each Stop is
+// logged: the file holds only the Stops still in force (the user's next message, or a day, removes one).
 //
 // Actions:
 //   transient failure (no route, 5xx, network, overloaded, interrupted by a restart or a foreign resume, a supervisor abort)
@@ -58,6 +60,8 @@ const STOP_KEEP_MS = 24 * 60 * MIN;
 const MAX_STOPS = 1000;
 /** An escalated end is the same end when the store gives its time back within this (the box stamps it at the event, opencode at the write). */
 const SAME_END_MS = 2 * MIN;
+/** How long after the box's own interrupt an end is still explained by it (opencode settles an interrupt after the finalizers). */
+const OWN_ABORT_WINDOW_MS = 5 * MIN;
 /** Budgets and escalation flags of chats not heard of for this long are dropped from the file. */
 const STATE_KEEP_MS = 7 * 24 * 60 * MIN;
 const HOUR = 60 * MIN;
@@ -157,6 +161,7 @@ const isAbort = (error) => error?.name === "MessageAbortedError";
  * @param {() => Promise<string|null>} [deps.mantaConversation]  the user's own Manta conversation
  * @param {(a: { title?: string, message: string }) => any} [deps.notify]
  * @param {(sessionId: string) => Promise<any>} [deps.abortSession]
+ * @param {(sessionId: string) => number|undefined} [deps.boxAbortedAt]  when the box last interrupted the session on its own (opencode.mjs)
  * @param {(sessionId: string) => Promise<boolean>} [deps.isRunningNow]  opencode itself says the session is running
  * @param {{ load: () => { stops: Record<string, number>, chats: Record<string, object> }, save: (state: object) => Promise<any> }|null} [deps.store]
  *        the durable file (chatSupervisorStore.mjs): the user's Stops and each chat's wake times and escalated end survive a restart
@@ -178,6 +183,7 @@ export function createChatSupervisor({
   mantaConversation = async () => null,
   notify = () => {},
   abortSession = async () => {},
+  boxAbortedAt = () => undefined,
   isRunningNow = async () => false,
   candidates = async () => [],
   store = null,
@@ -372,7 +378,12 @@ export function createChatSupervisor({
     if (!kind) return;
     const c = chatOf(sid, kind);
     const sup = supAborts.get(sid);
-    const supervisorAbort = sup !== undefined && at - sup <= 5 * MIN && outcome === "interrupted";
+    const supervisorAbort = sup !== undefined && at - sup <= OWN_ABORT_WINDOW_MS && outcome === "interrupted";
+    // opencode says an interrupt was asked for, and not by this box: somebody pressed Stop (or declined what the turn asked) past the box's button
+    const own = boxAbortedAt(sid);
+    if (outcome === "interrupted" && error?.data?.reason === "user" && !supervisorAbort && !(own !== undefined && at - own <= OWN_ABORT_WINDOW_MS) && !wasStopped(sid, at)) {
+      void recordStop(sid, "opencode");
+    }
     const f = foreign.get(sid);
     const isForeign = f !== undefined && at >= f - FOREIGN_WINDOW_MS && at <= f + FOREIGN_WINDOW_MS;
     const verdict = classifyEnd({ outcome, error, supervisorAbort, foreign: isForeign, limit: null });
@@ -679,17 +690,24 @@ export function createChatSupervisor({
 
   // ---- signals from the rest of the box ----
 
+  /** Put a Stop on record, and say so: the file forgets it at the user's next message, so the log is what tells later who stopped a chat. */
+  function recordStop(sid, from) {
+    stops.delete(sid); // (re-inserted last, so the size cap drops the oldest Stop first)
+    stops.set(sid, now());
+    log(`[supervise] stop session=${sid} from=${from}`);
+    return persist();
+  }
+
   /** The user pressed Stop in this chat: recorded BEFORE the abort is sent, so the end that follows is known to be theirs. */
   function noteUserStop(sid) {
     if (typeof sid !== "string" || !sid) return Promise.resolve();
-    stops.delete(sid); // (re-inserted last, so the size cap drops the oldest Stop first)
-    stops.set(sid, now());
+    const saved = recordStop(sid, "button");
     const c = chats.get(sid);
     if (c) {
       if (c.end && c.end.outcome !== "succeeded") c.end.byUser = true; // a Stop on a chat that is down is still the user's word
       closeIncident(c); // nothing is woken until the user writes again
     }
-    return persist(); // durable before the caller sends the interrupt: a restart in between still knows the Stop is the user's
+    return saved; // durable before the caller sends the interrupt: a restart in between still knows the Stop is the user's
   }
 
   /** The user wrote in this chat: a stop is over, an incident is theirs now. */

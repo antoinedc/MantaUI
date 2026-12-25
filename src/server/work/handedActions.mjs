@@ -40,7 +40,7 @@ export function restartPrompt(cut, sent = null, { onMachine = false } = {}) {
   const what = onMachine
     ? "The machine you were working on, or its engine, was lost, so your run was cut off. The box resumes it now, on your branch: don't count on anything you hadn't committed."
     : "OpenCode restarted while you were working, so your run was cut off. The box resumes it now.";
-  return `${what}\n\n${commands}\n\n${sent ? `${sent}\n\n` : ""}${BEFORE_RUNNING_AGAIN}`;
+  return `${what}\n\n${commands}\n\n${sent ? `${sent}\n\n` : ""}A process you started may still be running: read its log before you send, publish or deploy anything.\n\n${BEFORE_RUNNING_AGAIN}`;
 }
 
 /**

@@ -122,6 +122,7 @@ try {
       mantaConversation: async () => mantaId,
       notify: (n) => notified.push(n),
       abortSession: async (sid) => void aborted.push(sid),
+      boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
       isRunningNow: async (sid) => (await oc.listActiveSessionIds()).includes(sid),
       candidates: async () => [...led.keys()],
       now: clock.now,
@@ -237,7 +238,7 @@ try {
     await sleep(40_000); // 40 virtual minutes
     check("the control got exactly one wake (an interrupt with no known cause is woken once), listing the running task and saying it was interrupted", toLead(control).length === 1 && /interrupted/.test(toLead(control)[0].text) && /1 task still running \(long build\)/.test(toLead(control)[0].text), j(toLead(control)));
     check("the user's Stop was never woken and never reported", toLead(stopped).length === 0 && ctx.notified.length === 0 && !deliveries.some((d) => d.text.includes(stopped)), j(deliveries));
-    check("AC-X1: the only [supervise] lines are the control's wake and, after it failed to bring the turn home, nothing for the stopped chat", ctx.lines.every((l) => l.includes(control)), j(ctx.lines));
+    check("AC-X1: the only [supervise] line about the stopped chat is the Stop itself", ctx.lines.every((l) => l.includes(control) || l.includes(`stop session=${stopped}`)), j(ctx.lines));
     ctx.s.stop();
     sup = null;
     for (const sid of [stopped, control]) await oc.abortSession(sid).catch(() => {});
