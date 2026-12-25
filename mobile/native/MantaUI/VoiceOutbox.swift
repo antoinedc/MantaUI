@@ -14,6 +14,9 @@ import Foundation
 // `VoiceOutbox` keeps them and does one step at a time (words from the box, then
 // the message); `VoiceSender` decides when each step happens.
 //
+// Answers to questions (tapped, typed or spoken) are records here too, each
+// kept until its box says what became of it; `AnswerSender` sends those.
+//
 // Foundation-only, so it is unit-tested on Linux (Package.swift).
 // ===========================================================================
 
@@ -112,7 +115,7 @@ struct TalkPlace: Equatable, Sendable {
     }
 }
 
-/// The question a spoken answer is for, saved as the recording's "conversation".
+/// The question an answer is for, saved as the record's "conversation".
 struct AnswerPlace: Equatable, Sendable {
     var boxId: String
     var project: String?
