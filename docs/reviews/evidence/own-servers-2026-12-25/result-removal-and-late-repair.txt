@@ -1,0 +1,83 @@
+# 2 A REMOVAL CUT, THEN RUN AGAIN
+## killed while it waits for an update; Remove again at once
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+current r1 r2.new 
+  uninstalls running: 1
+  first: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}
+  update still going: /opt/manta-releases/r2.new
+  again:
+{"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 0.1 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174539995,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 11, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 0.25 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174573858,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 11, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 0.4 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174606748,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 11, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 0.6 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174639802,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 9, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 0.8 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174673028,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 9, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 1.0 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174704623,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 9, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 1.2 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174736288,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 9, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+## killed 1.4 s into its own work, with a workspace on the server
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174767745,"expi
+  cut: {"ok":false,"code":"clean_failed","message":"The server could not be cleaned. Try removing it again."}; then: units 0, state /var/lib/manta-server, programs /opt/manta-releases/current, link active
+  again from the box: {"ok":true}
+  OK   nothing left, rows on the box: 0
+# 4 A REPAIR REFUSED LATE, THEN AN UPDATE THAT FAILS
+  | Downloading Manta...
+  | Installing...
+  | This server is added. Manta prepares it now.
+  exit 0
+{"ok":true,"name":"a","state":"made","image":"p","createdAt":1798174798466,"expi
+{"ok":true,"name":"a","state":"running","image":"p","createdAt":1798174798466,"e
+## the repair, refused by the wall proof
+  | Downloading Manta...
+  | Installing...
+  | The server was not added: the walls don't work on this server: the cloud's metadata address can be reached
+  exit 1
+  link active, same process: yes; workspace active, same process: yes; current r1
+  a command: {"ok":true,"memoryTotal":16769875968,"memoryAvailable":16091811840,"load":1.1,"cores":8,"diskFree":53216972800,"running":1,"max":10,"walls":false}
+## an update whose download fails
+[own] server freestyle-vm (srv-f10b4badcd119e7b): the update to r2 failed: a download answered HTTP 500
+  link active, same process: yes; workspace active, same process: yes; current r1
+  a command: {"ok":true,"memoryTotal":16769875968,"memoryAvailable":16100745216,"load":0.65,"cores":8,"diskFree":53216972800,"running":1,"max":10,"walls":false}
+## an update refused by the wall proof
+[own] server freestyle-vm (srv-f10b4badcd119e7b): the update to r3 failed: the walls don't work on this server: the cloud's metadata address can be reached
+  link active, same process: yes; workspace active, same process: yes; current r1
+  a command: {"ok":true,"memoryTotal":16769875968,"memoryAvailable":16095121408,"load":0.57,"cores":8,"diskFree":52366925824,"running":1,"max":10,"walls":false}
+  answers to the link's calls so far:       9 200 
+## the wall works again: the next update goes through
+[{"id":"srv-f10b4badcd119e7b","hostname":"freestyle-vm","addedAt":1798174779469,"heardAt":1798174942552,"release":"r3","readings":{"ok":true,"memoryTotal":16769875968,"memoryAvailable":16104386560,"load":0.55,"cores":8,"diskFree":52366917632,"running":1,"max":10,"walls":true}}]
+  link active, same process: no; workspace active, same process: yes; current r3
+  {"ok":true,"workspaces":[{"name":"a","state":"running","image":"p","createdAt":1798174798466,"expiresAt":1798210799956,"login":false}]}
+{"ok":true}
+  OK   nothing left, rows on the box: 0
+# 5 A REMOVED SERVER ADDED AGAIN, AND IT FAILS
