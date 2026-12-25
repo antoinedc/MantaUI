@@ -14,3 +14,5 @@
 3. **Should, `src/server/framedHtmlHeight.test.mjs`.** Removing `now.h !== was.h` from `followsFrame` leaves all 78 tests green. Missing: a log that a click makes taller while the card's height is unchanged stays left out.
 
 With both guards of 1 and 2 in a throwaway copy, all 43 pages of the earlier reviews read the same as 9f580702.
+
+Typecheck passes. `npm test`: the first full run failed two tests and a later server-only run a third, all in files this change doesn't touch (`spawnHelper`, `worker/runner`, `machines/account`); each then passed three times alone, and a second full run passed (7682 and 16173).
