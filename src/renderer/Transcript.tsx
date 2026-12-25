@@ -113,6 +113,8 @@ export type TranscriptContext = {
   // tail right after the todo checklist. Built by ChatPanel over the session's
   // pinned handoff records.
   handoffCards?: React.ReactNode;
+  // On a box without the thread read: a continued agent conversation's "Earlier part" fold, at the very top.
+  earlierPart?: React.ReactNode;
   /** Why the last "Load earlier" failed, shown with the button. */
   loadEarlierError?: string | null;
   /** Thread lines with no row to sit above yet (a part whose successor has nothing loaded). */
@@ -261,6 +263,7 @@ export function LoadEarlierHeader({
 // inset column.
 const LoadEarlier = ({ context }: { context: TranscriptContext }) => (
   <div style={{ ...TRANSCRIPT_INSET, paddingTop: "var(--sp-6)" }}>
+    {context.earlierPart && <ErrorBoundary><div className="pb-3">{context.earlierPart}</div></ErrorBoundary>}
     {context.loadEarlierError && (
       <div className="text-center text-meta text-danger" role="alert">
         {context.loadEarlierError}
@@ -558,6 +561,8 @@ export type TranscriptProps = {
   backgroundCards?: ReadonlyArray<BackgroundCard>;
   // Handoff cards, mounted in the tail after the todo checklist (see TranscriptContext.handoffCards).
   handoffCards?: React.ReactNode;
+  // See TranscriptContext.earlierPart.
+  earlierPart?: React.ReactNode;
   /** The earlier parts of this conversation, drawn above `messages` (the live part), and how to load more of them. */
   history?: ThreadHistory;
   // What the chat already knows about the senders of its background messages (schedule / routine / hook names, cadences), keyed by
@@ -619,6 +624,7 @@ function TranscriptBody({
   planCard,
   backgroundCards,
   handoffCards,
+  earlierPart,
   history,
   backgroundNames = NO_NAMES,
   scrollerElRef,
@@ -889,6 +895,7 @@ function TranscriptBody({
     onRejectQuestion,
     planCard,
     handoffCards,
+    earlierPart,
     pendingVoiceNote,
     onRetryVoiceNote,
   };

@@ -141,6 +141,7 @@ import { useThreadParts } from "./hooks/useThreadParts";
 import { useAgentConversations } from "./agents/useAgentConversations";
 import {
   DeletedSessionNotice,
+  EarlierPartFold,
   HandoffTailCards,
   PreviousSessionBar,
 } from "./HandoffParts";
@@ -3805,6 +3806,7 @@ export function ChatPanel({
             planCard={routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : planCard}
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
+            earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             history={readOnlyView || routineRun ? undefined : thread}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}

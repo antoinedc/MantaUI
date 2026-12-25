@@ -38,6 +38,8 @@ import {
 import {
   buildPreviousEntries,
   creatingRecord,
+  earlierPartOf,
+  type EarlierPartView,
   describeHandoffError,
   draftRecordFor,
   eventOfRecord,
@@ -58,6 +60,8 @@ export interface HandoffPanel {
   pinned: HandoffRecord[];
   /** Sessions this one can't show in its own transcript (branch origin; on an older box also predecessors), newest first. */
   previous: PreviousSessionEntry[];
+  /** On a box without the thread read: the part(s) before this session, or null. */
+  earlier: EarlierPartView | null;
   /** The previous session being viewed read-only in this pane, or null. */
   previousView: PreviousView | null;
   openPrevious: (id: string) => void;
@@ -79,7 +83,10 @@ export function useHandoffPanel(args: {
 }): HandoffPanel {
   const { sessionId, cwd, enabled, interactive, sessionChoice, setInput, setAttachments, setSendError } = args;
   // With thread support the earlier parts are in this transcript, so they aren't listed as previous sessions.
-  const inThread = useBoxCapability("handoff-thread-1") === true;
+  const threadCapability = useBoxCapability("handoff-thread-1");
+  const inThread = threadCapability === true;
+  // The box answered and can't: its earlier parts are read one at a time, as before. (null = not known yet.)
+  const noThread = threadCapability === false;
 
   const entry = useHandoffSession(enabled ? sessionId : null);
   const info = entry?.info ?? null;
@@ -200,7 +207,7 @@ export function useHandoffPanel(args: {
     if (enabled && replaces) reconcileSessionPrefs(replaces, sessionId);
   }, [enabled, replaces, sessionId]);
 
-  const titles = useSessionTitles(cwd, enabled && !!(replaces || branchedFrom));
+  const titles = useSessionTitles(cwd, enabled && !!((noThread && replaces) || branchedFrom));
 
   const [chain, setChain] = useState<Array<{ id: string; kind: "previous" | "branched-from"; at: number }>>([]);
   useEffect(() => {
@@ -212,8 +219,9 @@ export function useHandoffPanel(args: {
     void (async () => {
       const hops: Array<{ id: string; kind: "previous" | "branched-from"; at: number }> = [];
       if (branchedFrom) hops.push({ id: branchedFrom, kind: "branched-from", at: createdAt });
-      // Walk the replacement chain back, one hop per predecessor's own links.
-      let next = replaces;
+      // Walk the replacement chain back, one hop per predecessor's own links. Only where the thread read can't
+      // answer: with it, the earlier parts are in the transcript and walking them costs the box a lookup per part.
+      let next = noThread ? replaces : undefined;
       let at = createdAt;
       const seen = new Set<string>([sessionId]);
       for (let depth = 0; next && !seen.has(next) && depth < 20; depth++) {
@@ -229,7 +237,7 @@ export function useHandoffPanel(args: {
     return () => {
       alive = false;
     };
-  }, [enabled, sessionId, replaces, branchedFrom, createdAt]);
+  }, [enabled, sessionId, replaces, branchedFrom, createdAt, noThread]);
 
   const chainTitles = info?.chain?.predecessors;
   const previous = useMemo(() => {
@@ -269,7 +277,9 @@ export function useHandoffPanel(args: {
     [sessionId],
   );
 
-  return { pinned, previous, previousView, openPrevious, closePrevious, create };
+  const earlier = useMemo(() => (noThread ? earlierPartOf(previous, creating) : null), [noThread, previous, creating]);
+
+  return { pinned, previous, earlier, previousView, openPrevious, closePrevious, create };
 }
 
 /** Session titles for the "Continued from" notice and the Previous sessions list. */
