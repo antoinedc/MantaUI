@@ -474,10 +474,10 @@ struct SessionListView: View {
         case .session(let key):
             navigator.pending = nil
             Task { await openSessionRoute(windowKey: key) }
-        case .message(let sessionID, let messageID, let partID):
+        case .message(let sessionID, _, _):
             // Put the chat on screen and LEAVE the route pending: the chat screen
             // consumes it (scroll + highlight) and clears it.
-            openMessageRoute(sessionID: sessionID, messageID: messageID, partID: partID)
+            openMessageRoute(sessionID)
         case .settings(let section):
             navigator.pending = nil
             Task { await presentSettings(section: section) }
@@ -517,7 +517,7 @@ struct SessionListView: View {
         return MantaPushRouter.shared.visibleThreadIDs.union([visible])
     }
 
-    private func openMessageRoute(sessionID: String, messageID: String, partID: String?) {
+    private func openMessageRoute(_ sessionID: String) {
         sheetRoute = nil
         showSettings = false
         // The chat already on screen (it may have moved on since it was opened) takes the route itself.
