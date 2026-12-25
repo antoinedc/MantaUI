@@ -5206,18 +5206,18 @@ async function settleDeferred(job, deps) {
 
 // ---- a task cut off because opencode stopped is resumed once (failed-tasks design, brief 3) ----
 
-// Only a task a conversation handed over: the tracker restarts its own, a routine runs again, and the Architect, a background command and an
+// Only a task a conversation handed over, or a routine run's own: the tracker restarts its own, and the Architect, a background command and an
 // opencode subagent are not resumed. Never one the user stopped, paused or tried to stop; once per round someone asked for, never a second time.
 const resumesItself = (job) =>
-  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && !job.routine && job.deliverResult !== false && !job.architect &&
+  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && job.deliverResult !== false && !job.architect &&
   !job.stopRequested && !job.stopTried && !job.pauseRequested;
 
-const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
+export const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
 
 const MAX_LISTED_CUT_COMMANDS = 20;
 
 /** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
-async function readCutCommands(job, deps) {
+export async function readCutCommands(job, deps) {
   deps = limitReads(deps);
   try {
     const sid = job.childSessionID;
@@ -5253,6 +5253,11 @@ async function settleCutRound(job, deps) {
     if (live?.completionDelivery !== "deferred") return true;
     if (!live.supersededBy) {
       try {
+        // a routine run another run already stands for (or one that is over) is not picked up: it reports its failure as any refusal does
+        if (live.routine && deps.routineResumes && !(await deps.routineResumes(live))) {
+          await patchJob(job.id, { completionDelivery: "pending" }, deps, deferred);
+          return false;
+        }
         // nothing that may have gone out is repeated (work/recovery/repeatGate.mjs): "checking" is asked again by the sweep
         const may = deps.mayRepeat ? await deps.mayRepeat({ jobId: live.id, how: "resume" }) : "yes";
         if (may === "checking") return true;
@@ -7160,7 +7165,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa, plainBrief: _pb,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa, failure: _fa, plainBrief: _pb,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
@@ -7172,7 +7177,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
-        ...(input?.boxResume === true ? { autoResumedFrom, stopTried } : {}),
+        ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}) } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
