@@ -89,6 +89,17 @@ describe("start work from +", () => {
     expect(useStore.getState().drafts).toHaveLength(0);
   });
 
+  it("a repository picked while a message waits is named by the box: recognised, or a new project", async () => {
+    await open({ forgeProbe: () => Promise.resolve({ repos: [repo("api", null)], cli: null, homeDir: "/code" }) }, { input: "go" });
+    const pickApi = () => press([...h!.container.querySelectorAll('[role="button"]')].find((e) => e.textContent?.startsWith("api"))!);
+    await pickApi();
+    expect(h!.text()).toContain("This folder belongs to Webapp. Your message starts a new chat there.");
+    window.api.projectsStartTarget = () => Promise.resolve({ project: null, folder: "/code/api", tmuxSession: null });
+    await press(h!.container.querySelector('button[aria-label="Project: Webapp. Change"]')!);
+    await pickApi();
+    expect(h!.text()).toContain("Your message starts a new project in api.");
+  });
+
   it("no projects: today's screen", async () => {
     await open({ workHome: () => Promise.resolve({ version: 1, projects: [] }) });
     expect(h!.text()).not.toContain("Your projects");
