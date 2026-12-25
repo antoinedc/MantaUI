@@ -32,7 +32,8 @@ import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { runTurn, toolResultCount } from "./scripted-turn.mjs";
-import { jobRules, DENIAL_TEXT_RE } from "../../src/server/autonomy.mjs";
+import { jobRules, neverLimits, DENIAL_TEXT_RE } from "../../src/server/autonomy.mjs";
+import { buildRoutineRuleset } from "../../src/server/routines.mjs";
 import { buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, buildArchitectRuleset, normalizeJobRuleset, mintSessionId } from "../../src/server/delegate.mjs";
 import { buildAgentBlock } from "../../src/server/agents.mjs";
 import { MODES } from "../../src/shared/autonomyShared.mjs";
@@ -50,7 +51,16 @@ const j = (v) => JSON.stringify(v);
 let SCRIPT = [];
 const toolName = (body, re) => (body.tools ?? []).map((t) => t.name).find((n) => re.test(n));
 let offered = [];
+// what a subagent's model does: one call, `CHILD_CALL`, when its opening message carries the marker
+let CHILD_CALL = null;
+const childResults = [];
 const decideFn = (body) => {
+  if (CHILD_CALL && JSON.stringify(body.messages?.[0] ?? "").includes("CHILD-PROBE")) {
+    const name = toolName(body, CHILD_CALL.re);
+    if (toolResultCount(body) === 0 && name) return { kind: "tool", name, input: CHILD_CALL.input };
+    childResults.push(JSON.stringify(body.messages?.at(-1) ?? ""));
+    return { kind: "text", text: "child done" };
+  }
   offered = (body.tools ?? []).map((t) => t.name);
   const step = toolResultCount(body);
   const call = SCRIPT[step];
@@ -102,6 +112,7 @@ try {
     { path: "home/.manta/agents/dev/skills/x/SKILL.md", content: "AGENT-FOLDER-OK\n" },
     { path: "home/.manta/notes.txt", content: "OTHER-MANTA-FILE\n" },
     { path: "home/.config/opencode/probe.jsonc", content: '{"fixture":"FIXTURE-SECRET"}\n' },
+    { path: "home/.manta-secrets/projects/ronda/KEY", content: "PROJECT-SECRET-VALUE\n" },
     { path: "home/.manta-secrets/SHARED_KEY", content: "SHARED-SECRET-VALUE\n" },
     { path: `home/.manta-secrets/sessions/${OWN_ID}/OWN_KEY`, content: "OWN-SECRET-VALUE\n" },
     { path: `home/.manta-secrets/sessions/${OTHER_ID}/OTHER_KEY`, content: "OTHER-SECRET-VALUE\n" },

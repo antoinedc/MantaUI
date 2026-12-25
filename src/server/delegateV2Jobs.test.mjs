@@ -62,6 +62,7 @@ import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSectio
 import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
+import { buildRoutineRuleset } from "./routines.mjs";
 import { decisionLines, decisionFromForm, DECISION_HEADER } from "./taskDecision.mjs";
 import { P, runWorld } from "./work/runItemWorld.mjs";
 
@@ -7507,4 +7508,121 @@ test("a task under such a chat with no main folder left is refused with the reas
   assert.match(res.error, /\/gone-worktree no longer exists, and there is no main folder/);
   assert.equal(w.calls.create.length, 0);
   assert.equal(parentMoves(w).length, 0);
+});
+
+// ---- Never holds in a task with no named agent ------------------------------
+
+// OpenCode's resolution of a session's rules: last match wins, `*` matches anything; no rule: allowed.
+const allowed = (rules, permission, value) => {
+  const re = (g) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, "[\\s\\S]*")}$`);
+  let action = "allow";
+  for (const r of rules ?? []) if (re(r.permission).test(permission) && re(r.pattern).test(value)) action = r.action;
+  return action === "allow";
+};
+const SEND_NEVER = { ...BAL, send_external: "never" };
+const NEVER_LINE = /Not allowed in this run \(the user's settings\): send messages or data[^\n]*report it instead\./;
+const neverWorld = (policy, listed = []) => {
+  const w = world();
+  w.state.policy = policy;
+  w.deps.autonomyPolicy = async () => w.state.policy;
+  w.deps.projectActions = { listed: async () => listed };
+  return w;
+};
+const trustRules = [{ permission: "*", pattern: "**", action: "allow" }];
+const COMMENT = "gh issue comment 3 --body hi";
+
+test("Never, no named agent: the session refuses the kind's commands and tools, other commands run, and the opening text says so", async () => {
+  const launches = [{}, { permission: trustRules }, { permission: buildRoutineRuleset("read"), routine: { routineId: "r1", runId: "run1" } }, { agent: "build", isolation: "worktree" }];
+  for (const extra of launches) {
+    const w = neverWorld(SEND_NEVER);
+    await start(w, extra);
+    const rules = w.calls.create[0].permission;
+    assert.equal(allowed(rules, "bash", COMMENT), false, JSON.stringify(extra));
+    assert.equal(allowed(rules, "webhook_create", "x"), false);
+    assert.match(w.calls.send[0].text, NEVER_LINE);
+  }
+  const w = neverWorld(SEND_NEVER);
+  await start(w, { permission: trustRules });
+  const rules = w.calls.create[0].permission;
+  assert.equal(allowed(rules, "bash", "gh issue list"), true);
+  assert.equal(allowed(rules, "bash", `cat ${HOME}/.manta-secrets/projects/ronda/KEY`), true, "a project's own key, by reference");
+});
+
+test("Never, no named agent: a command on the project's page for that kind is refused", async () => {
+  const w = neverWorld(SEND_NEVER, [{ kind: "send_external", command: "scripts/post-digest.sh" }, { kind: "deploy", command: "make ship" }]);
+  await start(w, { permission: trustRules });
+  const rules = w.calls.create[0].permission;
+  assert.equal(allowed(rules, "bash", "./scripts/post-digest.sh --now"), false);
+  assert.equal(allowed(rules, "bash", "make ship"), true, "deploy is only Ask: unchanged");
+});
+
+test("nothing on Never (Ask, Tell me, Auto): the session's rules and opening text are exactly what they are with no settings read at all", async () => {
+  for (const level of ["ask", "tell", "auto"]) {
+    for (const extra of [{}, { permission: trustRules }]) {
+      const before = world();
+      await start(before, extra);
+      const w = neverWorld({ ...BAL, send_external: level }, [{ kind: "send_external", command: "scripts/post-digest.sh" }]);
+      const id = await start(w, extra);
+      assert.deepEqual(w.calls.create[0].permission, before.calls.create[0].permission, level);
+      assert.equal(w.calls.send[0].text, before.calls.send[0].text, level);
+      assert.equal(w.job(id).neverRules, undefined);
+    }
+  }
+});
+
+test("Never leaves a task with a named agent as it is", async () => {
+  const extra = { agent: "agent-dev", permission: trustRules };
+  const before = world();
+  await start(before, extra);
+  const w = neverWorld(SEND_NEVER);
+  await start(w, extra);
+  assert.deepEqual(w.calls.create[0].permission, before.calls.create[0].permission);
+  assert.equal(w.calls.send[0].text, before.calls.send[0].text);
+});
+
+test("Never can't be checked: nothing starts, and it says why", async () => {
+  const w = neverWorld(SEND_NEVER);
+  w.deps.autonomyPolicy = async () => {
+    throw new Error("unreadable");
+  };
+  assert.deepEqual(await startJob(input(), w.deps), { ok: false, error: SETTINGS_UNREADABLE });
+  const page = neverWorld(SEND_NEVER);
+  page.deps.projectActions = {
+    listed: async () => {
+      throw new Error("EACCES");
+    },
+  };
+  const res = await startJob(input(), page.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Actions in this project/);
+  assert.deepEqual([w.calls.create.length, page.calls.create.length, w.jobs.length, page.jobs.length], [0, 0, 0, 0]);
+});
+
+test("Never set after a plain task started: another round on its session is refused; under the same settings it runs", async () => {
+  const finished = async (policy) => {
+    const w = neverWorld(policy);
+    const id = await start(w, { permission: trustRules });
+    await finishPlain(w, id);
+    return { w, id };
+  };
+  const tightened = await finished(BAL);
+  tightened.w.state.policy = SEND_NEVER;
+  assert.deepEqual(await continueJob(tightened.id, { prompt: "again", sessionID: PARENT }, tightened.w.deps), { ok: false, status: 409, error: POLICY_CHANGED });
+  const same = await finished(SEND_NEVER);
+  const res = await continueJob(same.id, { prompt: "again", sessionID: PARENT }, same.w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+});
+
+test("a paused plain task resumes on a fresh session under the CURRENT Never", async () => {
+  for (const [first, then] of [[BAL, SEND_NEVER], [SEND_NEVER, BAL]]) {
+    const w = neverWorld(first);
+    const id = await pausedJob(w, { permission: trustRules });
+    w.state.policy = then;
+    w.calls.create.length = w.calls.send.length = 0;
+    const res = await resumeJob(id, w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const held = then === SEND_NEVER;
+    assert.equal(allowed(w.calls.create[0].permission, "bash", COMMENT), !held);
+    assert.equal(NEVER_LINE.test(w.calls.send[0].text), held);
+  }
 });
