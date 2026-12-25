@@ -6,6 +6,7 @@ import { openFixture } from "../artifactFixture.mjs";
 import { createRecoveryLedger } from "./ledger.mjs";
 import { createRecoveryEngine } from "./engine.mjs";
 import { createRecoveryView } from "./view.mjs";
+import { createRepeatGate } from "./repeatGate.mjs";
 
 const T0 = 1_800_000_000_000;
 const MIN = 60_000;
@@ -20,11 +21,15 @@ function rig(over = {}) {
   const note = (name) => async (...args) => { did.push([name, ...args]); return { ok: true }; };
   const world = {
     verdicts: new Map(), answers: new Map(), usable: null, resetsAt: null, projectFolder: false, accounts: true, remedies: null, nextRun: null,
-    chosen: { ok: true }, fail: {}, mayRepeat: "yes", paused: false, gone: false, sent: null, folder: false, ran: false, ...over,
+    chosen: { ok: true }, fail: {}, mayRepeat: "yes", paused: false, gone: false, folder: false, ran: false, ...over,
   };
-  const gate = {
-    mayRepeat: async ({ jobId, how }) => { world.verdicts.set(`${jobId}|${how}`, world.mayRepeat); did.push(["gate", jobId, how]); return world.mayRepeat; },
-    sentBy: () => world.sent,
+  const fakeGate = {
+    mayRepeat: async ({ jobId, how }) => {
+      const verdict = world.gateFor?.[jobId] ?? world.mayRepeat;
+      world.verdicts.set(`${jobId}|${how}`, verdict);
+      did.push(["gate", jobId, how]);
+      return verdict;
+    },
     resultOf: (jobId, how) => {
       const verdict = world.verdicts.get(`${jobId}|${how}`);
       return verdict && verdict !== "checking" ? { verdict, answer: world.answers.get(jobId) ?? null } : null;
@@ -37,7 +42,12 @@ function rig(over = {}) {
   }]));
   actions.chooseAccount = async (...args) => { did.push(["chooseAccount", ...args]); return world.chosen; };
   actions.routineRanSince = async () => world.ran;
+  const realGate = () => createRepeatGate({
+    loadJobs: async () => jobs, readHistory: async () => world.realGate.history, folderExists: () => false,
+    check: async () => world.realGate.answer, now: () => clock, log: { log: () => {}, warn: () => {} },
+  });
   const build = () => {
+    const gate = world.realGate ? realGate() : fakeGate;
     const ledger = createRecoveryLedger({
       handle: fx.handle, loadJobs: async () => jobs, folderState: async () => ({ exists: false, mounted: true }), usableAccounts: async () => world.usable,
       planLimit: () => (world.resetsAt ? { resetsAt: world.resetsAt } : null), processStartedAt: async () => null, now: () => clock, log: { warn: () => {} },
@@ -47,7 +57,7 @@ function rig(over = {}) {
       refusals: { remediesFor: async () => world.remedies },
       facts: {
         usableAccounts: async () => world.usable, limitResetsAt: async () => world.resetsAt, projectFolderExists: async () => world.projectFolder, folderExists: async () => world.folder,
-        hasAccounts: async () => world.accounts, sessionExists: async () => true, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
+        hasAccounts: async () => world.accounts, sessionExists: async () => { if (world.unreadable) throw new Error("couldn't check its session"); return true; }, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
       },
     });
     return { ledger, engine };
@@ -428,7 +438,10 @@ test("the deadline passing while the check for what went out runs asks nothing p
   assert.equal(r.calls("resume").length, 0);
 }));
 
-test("the box's own resume says what had already gone out", () => world({ sent: "This step had already taken effect: deployed v3. Don't repeat it." }, async (r) => {
+const DEPLOYED = { effect: "all", kind: "deploy", done: null, total: null, evidence: ["deployed v3"] };
+
+test("the box's own resume says what had already gone out", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
   r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
   await r.pass();
   const [[, , options]] = r.calls("resume");
@@ -712,7 +725,8 @@ test("the last failed try had sent something: asked with what went out, not Try 
   assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
 }));
 
-test("Try again after a check found it all went out: the resumed session is told", () => world({ sent: "This step had already taken effect: deployed v3. Don't repeat it." }, async (r) => {
+test("Try again after a check found it all went out: the resumed session is told", () => world({}, async (r) => {
+  r.world.answers.set("job_1", DEPLOYED);
   r.run("job_1", r.item(), { job: { error: "provider error 500" } });
   await r.pass();
   await r.pass(61 * MIN);
@@ -758,4 +772,114 @@ test("a routine waiting for a slot after its start isn't asked about", () => wor
   await r.pass();
   await r.pass(11 * MIN);
   assert.deepEqual([r.row().state, (await r.engine.waits()).length], ["retrying", 0]);
+}));
+
+// ---- what has already gone out is never left out of a message -------------------------------------------------------------------------------
+/** A run whose record holds one finished send; the check reads it and says `effect`. The real gate: its verdicts are lost at a restart. */
+const SENT = "sent 10 of 10 digests";
+const finishedSend = (effect = "all") => ({
+  realGate: {
+    history: [{ content: [{ type: "tool", name: "shell", state: { status: "completed", input: { command: "python send.py" }, output: SENT } }] }],
+    answer: { effect, kind: "send", done: null, total: null, evidence: [SENT], files: [] },
+  },
+});
+const passes = async (r, ms) => { await r.pass(ms); await new Promise(setImmediate); };
+/** Says what went out, or that it wasn't checked; and continue the same task before any fresh start. */
+const keepsTheTask = (text) => assert.match(text, /Before any fresh start, continue the same task, or check its record \(run job_1\)/);
+
+test("the lead is told of a send that had finished, and to continue the same task before any fresh start", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /Known to have already gone out, don't repeat it: sent 10 of 10 digests/);
+  keepsTheTask(text);
+  assert.deepEqual(await r.engine.waits(), [], "the lead has its hour: the person isn't asked");
+  await passes(r, MIN);
+  assert.equal(r.calls("tellLead").length, 1);
+}));
+
+test("the lead gets the user's typed answer with what had gone out, and is told to continue the same task", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  r.restart();
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "Run it on the other box instead" });
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /Run it on the other box instead/);
+  assert.match(text, /Known to have already gone out, don't repeat it: sent 10 of 10 digests/);
+  keepsTheTask(text);
+}));
+
+test("a typed answer about a failure nobody checked says it wasn't checked", () => world({}, async (r) => {
+  const { wait } = await askedAfterTime(r);
+  r.did.length = 0;
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "split it in two" });
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /What had already gone out wasn't checked\./);
+  keepsTheTask(text);
+}));
+
+test("a typed answer after counts were verified carries them", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, answer: "ask the list owner first" });
+  const [[, { text }]] = r.calls("tellLead");
+  assert.match(text, /don't repeat it: 6 sent\. 6 of 10 are confirmed; the others may have gone out too\./);
+  assert.match(text, /steps that had finished weren't checked/);
+}));
+
+test("what had gone out is still said to a resumed session after a restart of the box", () => world(finishedSend(), async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  for (let i = 0; i < 3; i++) await passes(r, MIN);
+  await passes(r, 61 * MIN);
+  const [wait] = await r.engine.waits();
+  r.restart();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  const [[, , options]] = r.calls("resume");
+  assert.match(options.prompt, /already taken effect: sent 10 of 10 digests\. Don't repeat it\./);
+}));
+
+test("a direct question looks at what went out first: nothing is asked in plain words", () => world({ mayRepeat: "checking" }, async (r) => {
+  r.run("job_1", r.item(), { endReason: "stalled" });
+  await r.pass();
+  r.run("job_2", r.rows()[0].item_id, { status: "lost", at: T0 + MIN }); // nothing to try from: asked directly
+  await r.pass(2 * MIN);
+  assert.deepEqual(await r.engine.waits(), [], "still checking");
+  r.world.mayRepeat = "ask";
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  await r.pass(MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?");
+}));
+
+test("a session that can't be read counts as couldn't check after ten minutes", () => world({ unreadable: true }, async (r) => {
+  r.run("job_1", r.item(), { at: T0 - 16 * MIN, endReason: "time-limit" });
+  await r.pass();
+  await r.pass(9 * MIN);
+  assert.deepEqual(await r.engine.waits(), []);
+  await r.pass(2 * MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest failed, and Manta couldn't check what had already gone out. Run it again?");
+  assert.equal(r.calls("resume").length + r.calls("handOffAgain").length, 0);
+}));
+
+test("a shared question that gains Try again looks at the tasks that joined unlooked at", () => world({ mayRepeat: "ask" }, async (r) => {
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  r.run("job_1", r.item(), { routine: "rtn_1", job: { error: GONE } });
+  await r.pass();
+  assert.equal(r.calls("gate").length, 0, "a question that only pauses starts nothing");
+  r.world.mayRepeat = "yes";
+  r.world.verdicts.set("job_1|retry", "ask");
+  r.run("job_2", r.item(), { at: T0 + 30_000, job: { error: GONE } });
+  r.world.gateFor = { job_1: "ask" };
+  for (let i = 0; i < 3; i++) await r.pass(MIN);
+  const questions = (await r.engine.waits()).map((w) => w.question).sort();
+  assert.deepEqual(questions, [
+    "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?",
+    "Digest didn't finish after 1 try: its folder was deleted. Try again?",
+  ].sort());
 }));
