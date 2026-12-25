@@ -1383,6 +1383,22 @@ export function createTrackerEngine({
     try { await limitBook.postDue(postToManta); } catch (e) { log.warn?.(`[tracker] telling the lead chats about a plan limit failed: ${e?.message ?? e}`); }
   }
 
+  /** The event that asked for this round of a step: what the item had before it belongs to earlier work. */
+  const askedSeq = (itemId, label, round) => Number(get("SELECT MAX(seq) AS s FROM item_event WHERE item_id=? AND kind='label-added' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=?", itemId, label, round)?.s ?? 0);
+
+  /**
+   * The commit a later round of a step goes on from (the item was sent back): the newest one an earlier round of it left, in this
+   * project, as `{ jobId, commitSha }`. Null for a first round, when no round committed, or when that commit is already in the default branch.
+   */
+  async function earlierWork(i, lab, round) {
+    if (round <= 1) return null;
+    const row = get("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' AND json_extract(data,'$.label')=? AND seq<? AND seq>COALESCE((SELECT MAX(seq) FROM item_event WHERE item_id=? AND kind='moved'),0) ORDER BY seq DESC LIMIT 1", i.id, lab.name, askedSeq(i.id, lab.name, round), i.id);
+    if (!row) return null;
+    const v = parse(row.data);
+    if (typeof landed === "function" && (await landed(i.project_slug, [{ commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }], { tips: new Map() })) === true) return null;
+    return { jobId: v.jobId, commitSha: v.commitSha };
+  }
+
   async function launchRow(claim) {
     const d = get("SELECT * FROM dispatch WHERE id=?", claim.id);
     const dispatchId = d.id;
@@ -1391,10 +1407,13 @@ export function createTrackerEngine({
     let spec;
     try {
       const sessionId = await trackerSession(i.project_slug);
-      // a launch that follows a failed run of the same label round goes on from it (the host decides how; a run that went well is never repeated)
+      // a launch that follows a failed run of the same label round goes on from it, and a later round goes on from the earlier round's commits
+      // (the host decides how)
+      const earlier = await earlierWork(i, lab, d.round);
       const last = get("SELECT json_extract(data,'$.jobId') AS jobId, json_extract(data,'$.status') AS status FROM item_event WHERE item_id=? AND kind='work-ended' AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=? ORDER BY seq DESC LIMIT 1", i.id, lab.name, d.round);
       spec = {
-        resume: last?.status === "failed" ? last.jobId : null,
+        resume: last?.status === "failed" ? last.jobId : (earlier?.jobId ?? null),
+        ...(earlier ? { earlier } : {}),
         dispatchId: d.id, itemId: i.id, number: i.number, project: i.project_slug, label: { id: lab.id, name: lab.name }, round: d.round, handler: d.handler,
         ids: { jobId: d.job_id, childSessionId: d.session_id, launchMessageId: d.message_id, completionMessageId: d.completion_message_id },
         trackerSessionId: sessionId, title: i.title, prompt: promptFor(i, lab, d.round, d.note),
@@ -1474,12 +1493,13 @@ export function createTrackerEngine({
   /**
    * The launch row a session handles right now, from the tracker's own record (a row is never pruned, unlike the task list's copy of a finished task):
    * `{ dispatchId, itemId, number, project, labelId, round, handler, jobId, state, open }` — `open`: the label's round is still open — or null. Only
-   * the row's CURRENT session counts (a retry mints a new one, which retires the old); a row still waiting has no session yet. Read-only; what the
+   * the row's CURRENT session counts (a retry mints a new one, which retires the old); a row still waiting has no session yet. A later round
+   * that goes on in the same session has a newer row, which is the one. Read-only; what the
    * caller may do is decided where the call is verified, and `label` rechecks the round inside its transaction.
    */
   function roundOfSession(sessionId) {
     if (typeof sessionId !== "string" || !sessionId) return null;
-    const d = get("SELECT d.*, i.number AS number, i.project_slug AS project FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.session_id=? AND d.state<>'waiting'", sessionId);
+    const d = get("SELECT d.*, i.number AS number, i.project_slug AS project FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.session_id=? AND d.state<>'waiting' ORDER BY d.rowid DESC LIMIT 1", sessionId);
     if (!d) return null;
     const open = !!get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", d.item_id, d.label_id, d.round);
     return { dispatchId: d.id, itemId: d.item_id, number: d.number, project: d.project, labelId: d.label_id, round: d.round, handler: d.handler, jobId: d.job_id, state: d.state, open };
@@ -1660,7 +1680,9 @@ export function createTrackerEngine({
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
       // its commit stays on the job record, and no rule moves the item on.
-      const moved = job.status !== "stopped" && job.endHead && (job.worktree || onMachine(job) ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
+      // (a continued task's checkout started where its FIRST round did: a commit the item already had when this round was asked for isn't new)
+      const moved = job.status !== "stopped" && job.endHead && (job.worktree || onMachine(job) ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true)
+        && !get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='code-version' AND json_extract(data,'$.commitSha')=? AND seq<?", i.id, job.endHead, askedSeq(i.id, lab.name, d.round));
       // A failed task that left its step open didn't finish it: its commit is kept as a fact, but no rule moves the item on (a half-built
       // change is not up for the next step). One whose handler had already closed the step did finish, however it ended.
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round }, { rules: !(job.status === "failed" && open()) });

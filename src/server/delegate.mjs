@@ -7298,7 +7298,7 @@ async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}
         let error = restored.error; // an unmounted disk: the message is complete as it is
         if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
         else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
-        return { ok: false, status: 409, error };
+        return { ok: false, status: 409, error, ...(restored.unmounted ? {} : { code: "NO_FOLDER" }) };
       }
       undo.worktreeRestored = true;
       if (restored.recreatedAt) {

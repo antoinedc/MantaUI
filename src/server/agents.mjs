@@ -9786,7 +9786,8 @@ export function createAgentsEngine({
     // was cleaned up), and then from the tracker's own launch row, which stays: the session the row names now, as the agent the row names, while
     // the round it launched is open. A row Manta handled binds nothing here (its own turn path exists).
     let late = null;
-    const ended = jobs.find((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
+    // (the newest: the rounds of a step share one session)
+    const ended = jobs.findLast((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
     if (ended) {
       const root = ended.rootJobId ?? ended.id;
       late = { agent: ended.agent, number: null, caller: { kind: "duty", late: true, project: ended.tracker.project, itemId: ended.tracker.itemId, labelId: ended.tracker.labelId, round: ended.tracker.round, id: slugOfJob(ended) ?? "agent", jobId: ended.id, filerKind: "agent", filerId: slugOfJob(ended) ?? "agent", capKey: root } };
@@ -10345,9 +10346,12 @@ export function createAgentsEngine({
       const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
-    // A launch that follows a failed run of the same step goes on where it stopped: same session, folder (uncommitted files too) and branch.
+    // A launch that follows a failed run of the same step, or an earlier round of it, goes on there: same session, folder (uncommitted
+    // files too) and branch.
     const records = spec.resume ? ((await delegate.loadRecordsStrict()) ?? []) : [];
-    const cut = records.find((j) => j.id === spec.resume) ?? null;
+    let cut = records.find((j) => j.id === spec.resume) ?? null;
+    // a task continued after it ended (an answer to its question) goes on in its newest run
+    for (let next; cut?.supersededBy && (next = records.find((j) => j.id === cut.supersededBy)); ) cut = next;
     const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
     // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
     const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") });
@@ -10357,7 +10361,8 @@ export function createAgentsEngine({
       if (records.some((j) => j.id === spec.ids.jobId)) return { ok: false, code: "ALREADY_STARTED", error: "a task with these ids already exists" };
       if (await canGoOn(cut, spec, writer)) {
         const res = await delegate.continueJob(cut.id, {
-          prompt: `${spec.prompt}\n\nThe last run of this task was cut off before it finished. You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          prompt: `${spec.prompt}\n\n${cut.status === "failed" ? "The last run of this task was cut off before it finished." : "This is a new round of your earlier task."} You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          ...(agent.meta.model ? { model: agent.meta.model } : {}),
           sessionID: spec.trackerSessionId,
           premint: spec.ids,
           messageID: spec.ids.launchMessageId,
@@ -10369,13 +10374,17 @@ export function createAgentsEngine({
           admit,
         });
         if (!res?.ok && res?.error === TRACKER_NOT_WANTED) return { ok: false, code: "NOT_WANTED", error: TRACKER_NOT_WANTED };
-        if (!res?.ok) return notStarted(res);
-        await countLaunchForProject(spec.handler, project.id);
-        return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+        // (its folder can't be made again: a new task starts from its commits, below)
+        if (!res?.ok && res?.code !== "NO_FOLDER") return notStarted(res);
+        if (res.ok) {
+          await countLaunchForProject(spec.handler, project.id);
+          return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+        }
       }
     }
-    // a new task for a run that left commits still starts from them
-    const base = writer && cut?.branch && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : null;
+    // a new task for a run that left commits still starts from them (the task list may have dropped that run: then from the recorded commit)
+    // (a run the user stopped may have left commits nobody wants: then from the earlier round's commit)
+    const base = !writer ? null : cut?.branch && cut.status !== "stopped" && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : (spec.earlier?.commitSha ?? null);
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
     let targetProject;
     if (!resolveDirectoryOwner((await tmux.listProjects()) ?? [], project.folder)) {
@@ -10395,7 +10404,7 @@ export function createAgentsEngine({
     const seat = await seatForProject(agent, project.id);
     const learned = await learnedBlockForProject(spec.handler, project.id);
     const job = {
-      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\nAn earlier run of this task was cut off. Your branch starts from its commits (branch ${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
+      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\n${spec.earlier ? "An earlier round of this task left commits. Your branch starts from them" : "An earlier run of this task was cut off. Your branch starts from its commits"} (${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
       ...(base ? { base } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: spec.trackerSessionId,
@@ -10432,11 +10441,12 @@ export function createAgentsEngine({
   }
 
   /**
-   * Can a failed run be continued as it is? It edited its own branch from this tracker conversation, its session is still there (a session
-   * that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started under.
+   * Can an earlier run be continued as it is? The same agent edited its own branch from this tracker conversation, its session is still
+   * there (a session that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started
+   * under. Never a run the user stopped. One that is still working is left to the continuation to refuse, so the launch waits for it.
    */
   async function canGoOn(cut, spec, writer) {
-    if (!writer || cut.status !== "failed" || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
+    if (!writer || cut.status === "stopped" || cut.agent !== agentKey(spec.handler) || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
     if (cut.parentSessionID !== spec.trackerSessionId || cut.autonomyKey !== autonomy.policyKey(await autonomyPolicy())) return false;
     if (cut.place?.on === "machine") return true; // its session isn't in this box's OpenCode
     let rs;
