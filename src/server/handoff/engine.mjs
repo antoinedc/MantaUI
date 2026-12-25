@@ -59,6 +59,8 @@ const OP_DELETE = "conversation-delete";
 const MAX_POST_ATTEMPTS = 4;
 /** A cheap summary write gets this long before it is abandoned (spec B3). */
 const CONDENSED_TIMEOUT_MS = 60_000;
+/** How long a message waits for a switch (fence + commit) to finish before its sender is told to try again. */
+const SWITCH_WAIT_MS = 15_000;
 const DEFAULT_CACHE_TTL_MS = 300_000;
 const MAX_CHAIN = 50;
 const isDefinite = (e) => typeof e?.status === "number" && e.status >= 400 && e.status < 500;
@@ -268,6 +270,8 @@ export function createHandoffEngine(deps = {}) {
   const chains = new Map();
   const waiters = new Map(); // held item id -> { resolve, reject } (a direct admission waiting on its own claim)
   const retryTimers = new Map();
+  const switchWaiters = new Set(); // messages waiting for a switch to finish: { sessionId, args, wake, dropped } (never persisted)
+  const admitting = new Map(); // message id -> the admission in flight, so a repeat of the id shares its answer
 
   // Targets with held admissions from before a restart keep joining the queue
   // until recovery drains it; a commit that was mid-flight too.
@@ -290,6 +294,7 @@ export function createHandoffEngine(deps = {}) {
   const cloneState = () => JSON.parse(JSON.stringify(state));
   function persist() {
     successorsBackfilled = false;
+    for (const w of switchWaiters) w.wake?.(); // every step that ends a switch saves it: the waiting messages look again
     if (queuedSave) return queuedSave.promise;
     const eager = activeSaves === 0 ? cloneState() : null;
     const entry = { promise: null };
@@ -389,6 +394,10 @@ export function createHandoffEngine(deps = {}) {
   }
   const queueLen = (t) => state.held[t]?.length ?? 0;
   const holdActive = (t) => Boolean(state.fences[t]) || queueLen(t) > 0 || releasing.has(t) || Boolean(state.continuations[t]?.claim);
+
+  /** A switch owns `target`: its messages can't be posted yet. */
+  const switching = (target) => Boolean(state.fences[target]) || releasing.has(target) || Boolean(state.continuations[target]?.claim);
+  const isSwitching = (sessionId) => switching(resolveAdmissionTarget(sessionId).target);
 
   // ---- admissions ---------------------------------------------------------------
   const rawPost = (kind, target, args) =>
@@ -585,7 +594,71 @@ export function createHandoffEngine(deps = {}) {
   /**
    * A message to a session — the one entry point every prompt/synthetic writer
    * goes through (promptDelivery's send, the rpc send handler, delegate's result
-   * post). The FIRST synchronous action is the resolve + reserve.
+   * post). During a switch nothing is accepted and stored: the message waits for
+   * the switch and is then posted, or is refused while its sender still has it.
+   * A repeat of an id already on its way shares that one's answer.
+   * @param {"prompt"|"synthetic"} kind
+   * @param {string} sessionId
+   * @param {object} rawArgs
+   * @returns {Promise<{ deliveredTo: string, held?: boolean, messageId?: string, dropped?: boolean }>}
+   */
+  function admitFromSender(kind, sessionId, rawArgs) {
+    const id = kind === "synthetic" ? rawArgs?.id : rawArgs?.messageID;
+    const going = id ? admitting.get(id) : undefined;
+    if (going) return going;
+    const run = isSwitching(sessionId) ? admitAfterSwitch(kind, sessionId, rawArgs) : admit(kind, sessionId, rawArgs);
+    if (id) {
+      admitting.set(id, run);
+      const forget = () => admitting.delete(id);
+      run.then(forget, forget);
+    }
+    return run;
+  }
+
+  async function admitAfterSwitch(kind, sessionId, rawArgs) {
+    const waiter = { sessionId, args: rawArgs ?? {}, wake: null, dropped: false };
+    let expired = false;
+    const timer = timers.setTimeout(() => {
+      expired = true;
+      waiter.wake?.();
+    }, SWITCH_WAIT_MS);
+    switchWaiters.add(waiter);
+    try {
+      while (!waiter.dropped && isSwitching(sessionId)) {
+        if (expired) {
+          // `rpcStatus`, not `status`: a sender must never read this as OpenCode's own answer.
+          throw Object.assign(new HandoffError("busy", "A handoff is starting — try again in a moment."), { rpcStatus: ERROR_STATUS.busy, handoffSwitching: true });
+        }
+        await new Promise((resolve) => (waiter.wake = resolve));
+      }
+    } finally {
+      switchWaiters.delete(waiter);
+      timers.clearTimeout?.(timer);
+    }
+    // ---- synchronous from the last look at the switch to the post ----
+    const { target } = resolveAdmissionTarget(sessionId);
+    if (waiter.dropped) return { deliveredTo: target, dropped: true };
+    // A successor still carrying its preamble, or results held for a handoff being written: the ordinary admission orders those.
+    if (state.continuations[target]?.preamble || queueLen(target) > 0 || (kind === "synthetic" && writing.has(target))) {
+      return admit(kind, sessionId, waiter.args);
+    }
+    if (kind === "prompt") writing.delete(target);
+    // It has waited, so a lost answer is settled here by its id rather than left to the sender.
+    const { id, args } = stampId(kind, waiter.args);
+    reservations.set(target, (reservations.get(target) ?? 0) + 1);
+    try {
+      const res = await postReconcile(target, kind, args, id, { uncertain: false });
+      if (res.outcome === "refused") throw res.error;
+      if (res.outcome !== "accepted") throw Object.assign(new Error("delivery could not be confirmed"), { uncertain: true });
+      return { deliveredTo: target, messageId: id };
+    } finally {
+      reservations.set(target, Math.max(0, (reservations.get(target) ?? 1) - 1));
+    }
+  }
+
+  /**
+   * The admission itself. Called directly only by the engine's own relay of background results, which are held in the journal
+   * while a switch is under way (the commit itself relays them, so they can't wait for it).
    * @param {"prompt"|"synthetic"} kind
    * @param {string} sessionId
    * @param {object} rawArgs sendPrompt args (minus sessionId), or the synthetic body
@@ -649,6 +722,15 @@ export function createHandoffEngine(deps = {}) {
   async function dropHeldForSchedule(scheduleId) {
     if (typeof scheduleId !== "string" || !scheduleId) return 0;
     let dropped = 0;
+    for (const w of switchWaiters) {
+      const ids = w.args.scheduleIds;
+      if (!Array.isArray(ids) || !ids.includes(scheduleId)) continue;
+      w.args = { ...w.args, scheduleIds: ids.filter((x) => x !== scheduleId) };
+      if (w.args.scheduleIds.length > 0) continue;
+      w.dropped = true;
+      dropped++;
+      w.wake?.();
+    }
     let changed = false;
     const emptied = [];
     for (const [target, queue] of Object.entries(state.held)) {
@@ -681,7 +763,7 @@ export function createHandoffEngine(deps = {}) {
       queue.splice(0, queue.length, ...kept);
       if (queue.length === 0) emptied.push(target);
     }
-    if (!changed) return 0;
+    if (!changed) return dropped;
     for (const target of emptied) {
       if (state.fences[target]) delete state.held[target]; // the fence's own commit / rollback finds nothing to release
       else if (!draining.has(target)) detach(`drain:${target}`, () => drainHeld(target)); // sees the empty queue: ends the hold
@@ -2979,8 +3061,9 @@ export function createHandoffEngine(deps = {}) {
   return {
     // admission
     resolveAdmissionTarget,
-    admitPrompt: (args) => admit("prompt", args?.sessionId, stripSession(args)),
-    admitSynthetic: (sessionId, body) => admit("synthetic", sessionId, body),
+    admitPrompt: (args) => admitFromSender("prompt", args?.sessionId, stripSession(args)),
+    admitSynthetic: (sessionId, body) => admitFromSender("synthetic", sessionId, body),
+    isSwitching,
     dropHeldForSchedule,
     guardCommand,
     // operations (§6.2)
