@@ -1456,6 +1456,66 @@ test("a build cut off with a commit stays in its step and is launched again to g
   assert.equal(w.engine.roundOfSession("ses_first").jobId, w.launches[1].ids.jobId, "the row follows the session the launch really runs in");
 });
 
+const A = "a".repeat(40), B = "b".repeat(40);
+/** An item whose L3 task made a commit (which moved it to L4) and whose L4 then sent it back to L3: the second round of L3 is queued. */
+async function sentBack(t, extra) {
+  const w = world(t, extra);
+  const id = await idOf(w);
+  w.launchResult = (spec) => ({ ok: true, sessionId: spec.label.name === "L3" ? "ses_build" : "ses_look" }); // a continued round runs in the same session
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: A, endHead: B }));
+  await w.engine.dispatchDue();
+  await w.engine.label(you, { item: id, add: ["L3"], remove: ["L4"], note: "fix these" });
+  return { w, id };
+}
+
+test("a later round of a step goes on from the run that made its commits, not from the start", async (t) => {
+  const { w, id } = await sentBack(t);
+  await w.engine.dispatchDue();
+  const round2 = w.launches.at(-1);
+  assert.deepEqual([round2.label.name, round2.round], ["L3", 2]);
+  assert.equal(round2.resume, w.launches[0].ids.jobId);
+  assert.deepEqual(round2.earlier, { jobId: w.launches[0].ids.jobId, commitSha: B });
+  assert.equal(w.engine.roundOfSession("ses_build").round, 2, "the session now handles the new round, not the ended one");
+  // the other step's first round follows nothing
+  assert.equal(w.launches[1].resume, null);
+  assert.equal(w.launches[1].earlier, undefined);
+});
+
+test("a later round whose earlier commits are already in the default branch starts afresh", async (t) => {
+  const { w } = await sentBack(t, { landed: async (_project, versions) => versions.length === 1 && versions[0].commitSha === B });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).resume, null);
+  assert.equal(w.launches.at(-1).earlier, undefined);
+});
+
+test("a later round that commits nothing new records no version and moves nothing on; a commit of its own does", async (t) => {
+  const { w, id } = await sentBack(t);
+  await w.engine.dispatchDue();
+  // the continued task's record keeps the first round's starting commit
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1), { worktree: "/wt/x", baseSha: A, endHead: B }));
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+  assert.equal(events(w, id, "code-version").length, 1);
+
+  const other = await sentBack(t);
+  await other.w.engine.dispatchDue();
+  await other.w.engine.jobEnded(endJob(other.w, other.w.launches.at(-1), { worktree: "/wt/x", baseSha: A, endHead: "c".repeat(40) }));
+  assert.deepEqual(other.w.engine.item(other.id).labels.map((l) => l.name), ["L4"]);
+  assert.equal(events(other.w, other.id, "code-version").length, 2);
+});
+
+test("a later round that was cut off is retried from its own run, and still knows the earlier commits", async (t) => {
+  const { w } = await sentBack(t);
+  await w.engine.dispatchDue();
+  const first = w.launches.at(-1);
+  await w.engine.jobEnded(endJob(w, first, { status: "failed", endReason: "stalled", worktree: "/wt/x", baseSha: A, endHead: B }));
+  w.now += HOUR;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).resume, first.ids.jobId);
+  assert.equal(w.launches.at(-1).earlier.commitSha, B);
+});
+
 test("after a restart, a launch found running keeps the session its task really runs in", async (t) => {
   const w = world(t);
   const id = await idOf(w);
