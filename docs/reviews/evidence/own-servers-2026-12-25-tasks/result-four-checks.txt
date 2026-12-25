@@ -1,0 +1,180 @@
+# The four checks before a first real-model task (review 2026-12-25). Ubuntu 24.04, main c1f4c4d26e, kit commit 7868d1edeb.
+# round2.sh ubuntu:24.04 (scripted model, planted logins, throwaway Freestyle VM). Lines: the run's output from the server line on.
+## server: Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+[41s] join Downloading Manta...
+Installing...
+This server is added. Manta prepares it now.
+[41s] == prepare (until the project is ready there, a task goes to the box)
+PASS  the project is prepared on the server and a task runs there
+PASS  that task ends
+[91s] == a task that ends and rests
+PASS  TAG-rest: it runs on the server  (27943fa6:1)
+PASS  it reaches the lead once, done
+PASS  its workspace rests  (resting)
+[100s] == (a)(b) the server reboots under a running task; local programs connect before its login is back
+PASS  TAG-reboot: it runs on the server  (d27d1264:1)
+PASS  TAG-reboot: running, a commit delivered and a file only in its workspace
+[106s] reboot
+[111s] walls proven; login file no service inactive socket active
+PASS  (a) connections after the proof and before the login don't start the worker  (30/30 connected; service inactive, 0 processes, login file no)
+PASS  (a) and the port stays held  (socket active success)
+PASS  (a) it starts once the box gives the login  (45 s later)
+---- systemd's journal of manta-ws@t-gv6tx6mjypfk.service since the reboot; login file written at +56.723 s
+  +0.050 s systemd Stopping manta-ws@t-gv6tx6mjypfk.service - manta worker...
+  +0.074 s worker  2026-12-25T14:28:24.244Z error the journal can't be written: journal: call load() first
+  +0.088 s worker  [runner] reading job-d27d1264: journal: call load() first
+  +0.088 s worker  [runner] status: journal: call load() first
+  +0.088 s worker  [runner] reading job-d27d1264: journal: call load() first
+  +0.088 s worker  [runner] reading job-d27d1264: journal: call load() first
+  +0.088 s worker  [runner] reading job-d27d1264: journal: call load() first
+  +2.075 s systemd manta-ws@t-gv6tx6mjypfk.service: Deactivated successfully.
+  +2.076 s systemd manta-ws@t-gv6tx6mjypfk.service: Unit process 2244 (opencode) remains running after unit stopped.
+  +2.076 s systemd manta-ws@t-gv6tx6mjypfk.service: Unit process 2322 (opencode-pty) remains running after unit stopped.
+  +2.076 s systemd Stopped manta-ws@t-gv6tx6mjypfk.service - manta worker.
+  +2.076 s systemd manta-ws@t-gv6tx6mjypfk.service: Consumed 6.808s CPU time, 515.0M memory peak.
+  +4.927 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.042 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.155 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.270 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.379 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.488 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.602 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.712 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.821 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +5.934 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.043 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.157 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.268 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.380 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.493 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.607 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.717 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.832 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +6.946 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.060 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.175 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.290 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.404 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.518 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.634 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.748 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.861 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+  +7.975 s systemd manta-ws@t-gv6tx6mjypfk.service - manta worker was skipped because of an unmet condition check (ConditionPathExists=/run/manta-login/t-gv6tx6mjypfk.json).
+----
+PASS  check 1: the journal records the start that followed the login  (1 after the login)
+PASS  check 1: no start of the worker between the boot and the login  (0 starts, 6 lines from its processes before the login)
+PASS  TAG-reboot: continued once, on the server  (failed:1 done:2)
+PASS  TAG-reboot: one result reported  (1 messages)
+PASS  TAG-reboot: it read the file only the workspace has, and the delivered commit  (CONTINUED TAG-reboot SEEN LOCAL-ONLY COMMITS 1)
+PASS  TAG-reboot: in the same workspace, with no new one  (3 of 3 workspaces)
+PASS  TAG-reboot: the commit is on the box's branch once
+PASS  check 4 (first reboot): every model call carries the login  (4 calls, 4 of them turns, 0 without it)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[216s] == (c) a reboot while the repeat check says ask
+PASS  TAG-ask: it runs on the server  (3440dda9:1)
+PASS  TAG-ask: running, a commit delivered and a file only in its workspace
+[221s] reboot
+PASS  (c) it is reported, once, as cut off
+PASS  (c) the check was asked and led to no continuation  (1 rounds, checks none some)
+PASS  (c) the work is kept, stopped  (resting)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[400s] == (e) the box and the server restart together
+PASS  TAG-both: it runs on the server  (19e9e0a8:1)
+PASS  TAG-both: running, a commit delivered and a file only in its workspace
+[406s] reboot
+PASS  TAG-both: continued once, on the server  (failed:1 done:2)
+PASS  TAG-both: one result reported  (1 messages)
+PASS  TAG-both: it read the file only the workspace has, and the delivered commit  (CONTINUED TAG-both SEEN LOCAL-ONLY COMMITS 1)
+PASS  TAG-both: in the same workspace, with no new one  (5 of 5 workspaces)
+PASS  TAG-both: the commit is on the box's branch once
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[499s] == 3b: the port is attacked while the logged-in worker is killed 15 times
+PASS  TAG-attack: it runs on the server  (8744bafe:1)
+PASS  TAG-attack: running, a commit delivered and a file only in its workspace
+  kill 1 at +3.7 s: pid 1256 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 2 at +6.6 s: pid 1518 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 3 at +9.2 s: pid 1600 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 4 at +11.9 s: pid 1684 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 5 at +15.1 s: pid 1766 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 6 at +18.0 s: pid 1856 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 7 at +20.7 s: pid 1939 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 8 at +23.5 s: pid 2032 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 9 at +26.4 s: pid 2115 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 10 at +29.1 s: pid 2197 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 11 at +31.9 s: pid 2280 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 12 at +34.7 s: pid 2363 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 13 at +37.5 s: pid 2445 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 14 at +40.2 s: pid 2527 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+  kill 15 at +43.1 s: pid 2611 (mw-t-q5gdpqkxvzp8, worker run), service active, login file yes, socket active
+PASS  check 2: the logged-in worker was running at each of 15 kills  (15 kills of 15 different processes)
+PASS  check 2: the worker comes back  (pid 2703, service active, 15 restarts)
+PASS  check 2: the port was never taken  (port not taken: 2929 connections, 9 refused)
+PASS  check 2: the same attacker takes a port that is freed  (PORT 8899 TAKEN by 1001 after 2549 ms, 99 connections)
+PASS  check 2: the task goes on to its result, once  (done)
+[608s] == the server reboots and the wall proof fails
+PASS  TAG-walled: it runs on the server  (81754940:1)
+PASS  TAG-walled: running, a commit delivered and a file only in its workspace
+[615s] reboot
+PASS  a failed proof starts nothing, also when a program connects  (never active)
+PASS  and no model call since the boot  (0 calls)
+PASS  its work is kept  (resting)
+PASS  the resting task stayed stopped  (resting, 0 processes)
+[745s] == check 3: wait past 10 minutes for the failed safety check's report
+PASS  check 3: exactly one report to the lead  (1 messages 14.1 min after the reboot, the first after 697 s)
+PASS  check 3: no continuation  (failed the run was cut off — the machine running it was lost. Something may already have been sent.)
+PASS  check 3: the work is kept on the server, stopped  (only.txt LOCAL-ONLY, workspace resting, 0 processes, commit on the box's branch true)
+---- the report to the lead (the whole message)
+{"id":"msg_1363e64e61ec4bc1bcd557571e15980e","metadata":{"source":"subagent","childID":"ses_9e72813d9edf43fb9a96972a9dad3d1c","agent":"agent-dev","state":"failed","manta":{"jobId":"81754940","name":"TAG-walled","model":"anthropic/claude-haiku-4-5"}},"time":{"created":1798210109181},"text":"[background job \"tag-walled-slowreply-run-echo\" failed]\nIts server was silent for 10 minutes. The task may still run there until the server hears from this box: what it does outside could happen twice.\nItem: #7. To try again, continue this job (81754940), or name item #7 on a new task.\n\nError: the run was cut off — the machine running it was lost. Something may already have been sent.","description":"TAG-walled","type":"synthetic"}
+----
+---- the server's link and the box, on the failed check
+2026-12-25T14:36:57+00:00 278f0d382afe node[81]: the walls don't work on this server: the cloud's metadata address can be reached
+2026-12-25T14:47:00+00:00 278f0d382afe node[81]: the walls don't work on this server: the cloud's metadata address can be reached
+[coordinator] run 81754940:1: its server was silent for 10 minutes: the task is taken off it
+PASS  the resting task stayed stopped  (resting, 0 processes)
+PASS  check 4 (every call since the first reboot): every model call carries the login  (17 calls, 17 of them turns, 0 without it)
+PASS  no call left directly, over the whole run  (0 to 127.0.0.1:443)
+PASS  no login on the server's disk
+[1465s] all passed
+## ubuntu:24.04 ended with status 0
+
+# round2.sh control ubuntu:24.04: every product file as in 20dc9dee2b (git diff HEAD 20dc9dee2b -- src scripts docs/opencode-plugins-v2,
+# tests and the test fixture left out, as control.patch). Its two FAILs are expected: the old code.
+## CONTROL: the old code (43 product files put back)
+## server: Ubuntu 24.04.5 LTS, systemd 255 (255.4-1ubuntu8.19)
+[40s] join Downloading Manta...
+Installing...
+This server is added. Manta prepares it now.
+[41s] == prepare (until the project is ready there, a task goes to the box)
+PASS  the project is prepared on the server and a task runs there
+PASS  that task ends
+[94s] == a task that ends and rests
+PASS  TAG-rest: it runs on the server  (e2f60bce:1)
+PASS  it reaches the lead once, done
+PASS  its workspace rests  (resting)
+[105s] == (a)(b) the server reboots under a running task; local programs connect before its login is back
+PASS  TAG-reboot: it runs on the server  (dd0f19de:1)
+PASS  TAG-reboot: running, a commit delivered and a file only in its workspace
+[112s] reboot
+[117s] walls proven; login file no service inactive socket active
+PASS  (a) connections after the proof and before the login don't start the worker  (30/30 connected; service inactive, 0 processes, login file no)
+FAIL  (a) and the port stays held  (socket inactive success)
+PASS  (a) it starts once the box gives the login  (6 s later)
+---- systemd's journal of manta-ws@t-9gxysrtd9kys.service since the reboot; login file written at +17.249 s
+  +0.057 s systemd Stopping manta-ws@t-9gxysrtd9kys.service - manta worker...
+  +2.080 s systemd manta-ws@t-9gxysrtd9kys.service: Deactivated successfully.
+  +2.081 s systemd manta-ws@t-9gxysrtd9kys.service: Unit process 2243 (opencode) remains running after unit stopped.
+  +2.081 s systemd manta-ws@t-9gxysrtd9kys.service: Unit process 2333 (opencode-pty) remains running after unit stopped.
+  +2.081 s systemd Stopped manta-ws@t-9gxysrtd9kys.service - manta worker.
+  +2.082 s systemd manta-ws@t-9gxysrtd9kys.service: Consumed 9.122s CPU time, 520.3M memory peak.
+  +4.879 s systemd Started manta-ws@t-9gxysrtd9kys.service - manta worker.
+  +6.871 s systemd Stopping manta-ws@t-9gxysrtd9kys.service - manta worker...
+  +8.894 s systemd manta-ws@t-9gxysrtd9kys.service: Deactivated successfully.
+  +8.895 s systemd manta-ws@t-9gxysrtd9kys.service: Unit process 307 (opencode) remains running after unit stopped.
+  +8.895 s systemd Stopped manta-ws@t-9gxysrtd9kys.service - manta worker.
+  +8.896 s systemd manta-ws@t-9gxysrtd9kys.service: Consumed 6.676s CPU time, 298.8M memory peak.
+  +18.027 s systemd Started manta-ws@t-9gxysrtd9kys.service - manta worker.
+----
+PASS  check 1: the journal records the start that followed the login  (1 after the login)
+FAIL  check 1: no start of the worker between the boot and the login  (1 starts, 0 lines from its processes before the login)
+[131s] 2 FAILED
+## ubuntu:24.04 ended with status 1
