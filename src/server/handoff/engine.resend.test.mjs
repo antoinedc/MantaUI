@@ -8,8 +8,8 @@ const PROMPT = { sessionId: "ses_p", text: "deploy it", messageID: "msg_phone1",
 
 const RESEND = { ...PROMPT, resend: true };
 
-async function replaced(w) {
-  const r = await readyRecord(w);
+async function replaced(w, sessionId = "ses_p") {
+  const r = await readyRecord(w, { sessionId });
   return (await w.engine.start(r.id, { how: "clear", disposition: "send" })).successorId;
 }
 const copies = (w) => w.posts.filter((p) => p.id === "msg_phone1").map((p) => p.target);
@@ -63,8 +63,8 @@ test("resend after a handoff: a first part that no longer exists has no inbox, a
 });
 
 /** Runs `during` while the switch is parked before it creates the successor, then lets it finish. */
-async function whileSwitching(w, during) {
-  const r = await readyRecord(w);
+async function whileSwitching(w, during, { sessionId = "ses_p", before } = {}) {
+  const r = await readyRecord(w, { sessionId });
   let release, reached;
   const parked = new Promise((res) => (release = res));
   const atCreate = new Promise((res) => (reached = res));
@@ -78,6 +78,7 @@ async function whileSwitching(w, during) {
       },
     },
   });
+  await before?.(engine);
   const start = engine.start(r.id, { how: "clear", disposition: "send" });
   await atCreate;
   await during(engine);
@@ -98,4 +99,49 @@ test("resend while the handoff is being committed: a message that never arrived 
   assert.deepEqual(copies(w), []);
   assert.deepEqual(await engine.admitPrompt(RESEND), { deliveredTo: successorId });
   assert.deepEqual(copies(w), [successorId]);
+});
+
+test("resend: a second handoff that finishes while the first part is being asked has its part asked too", async () => {
+  const w = standardWorld();
+  const middle = await replaced(w);
+  await w.engine.admitPrompt(PROMPT); // it reached the middle part; the reply is lost
+  assert.deepEqual(copies(w), [middle]);
+  w.beforeInbox = async (id) => {
+    if (id !== "ses_p") return;
+    w.beforeInbox = null;
+    await replaced(w, middle);
+  };
+  assert.deepEqual(await w.engine.admitPrompt(RESEND), { deliveredTo: middle });
+  assert.deepEqual(copies(w), [middle]);
+});
+
+test("resend: a second handoff that starts while the first part is being asked refuses the message, and nothing is kept", async () => {
+  const w = standardWorld();
+  const middle = await replaced(w);
+  let asking, answer;
+  const asked = new Promise((r) => (asking = r));
+  const parked = new Promise((r) => (answer = r));
+  w.beforeInbox = async (id) => {
+    if (id !== "ses_p") return;
+    w.beforeInbox = null;
+    asking();
+    await parked;
+  };
+  let sending;
+  await whileSwitching(
+    w,
+    async (engine) => {
+      answer();
+      assert.equal((await sending).rpcStatus, 409);
+      assert.deepEqual(engine._state.held, {});
+    },
+    {
+      sessionId: middle,
+      before: async (engine) => {
+        sending = engine.admitPrompt(RESEND).catch((e) => e);
+        await asked;
+      },
+    },
+  );
+  assert.deepEqual(copies(w), []);
 });

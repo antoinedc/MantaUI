@@ -211,6 +211,26 @@ test("the same answer pressed twice during the switch: neither press hears succe
   await rm(root, { recursive: true, force: true });
 });
 
+test("the same answer pressed again just after the switch, while the first press still waits: it waits too, and hears the first one's outcome", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-answer-"));
+  let id;
+  const { w, release } = await switching({ before: async (w) => ({ id } = await questionsOn(w, root).captureSession(form, { kind: "chat" })) });
+  const held = [];
+  const questions = questionsOn(w, root, (fn) => held.push(fn));
+  const heard = [];
+  const press = () => questions.answer(id, [["my own typed words"]]).then((r) => (heard.push(r), r));
+  const first = press();
+  while (held.length === 0) await new Promise((r) => setTimeout(r, 5));
+  await release();
+  const second = press();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(heard, [], "the answer is nowhere yet, so nobody is told it was sent");
+  held.splice(0).forEach((fn) => fn());
+  assert.deepEqual([(await first).ok, (await second).ok], [true, true]);
+  assert.equal(landed(w, "my own typed words").length, 1);
+  await rm(root, { recursive: true, force: true });
+});
+
 const OWNED = {
   "a plugin completion": {
     needle: "cap_1",

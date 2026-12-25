@@ -621,10 +621,6 @@ export function createHandoffEngine(deps = {}) {
     return parts;
   }
 
-  /** The parts to ask before this message may go on: only a resent prompt has any. Synchronous, like `forwardedPast`. */
-  const partsToAsk = (kind, sessionId, args) =>
-    kind === "prompt" && args?.resend === true && args.messageID ? forwardedPast(sessionId) : [];
-
   /**
    * A message to a session — the one entry point every prompt/synthetic writer
    * goes through (promptDelivery's send, the rpc send handler, delegate's result
@@ -635,11 +631,6 @@ export function createHandoffEngine(deps = {}) {
    * @returns {Promise<{ deliveredTo: string, held?: boolean, messageId?: string }>}
    */
   async function admit(kind, sessionId, rawArgs) {
-    const passed = partsToAsk(kind, sessionId, rawArgs);
-    if (passed.length) {
-      const holder = await partHolding(passed, rawArgs.messageID);
-      if (holder) return { deliveredTo: holder };
-    }
     const { target, fenced } = resolveAdmissionTarget(sessionId); // sync, before any await
     const cont = state.continuations[target];
     // An automatic handoff is being written: a result waits for the successor instead of starting a turn that throws the
@@ -691,11 +682,17 @@ export function createHandoffEngine(deps = {}) {
    * posted or stored. Work whose producer can't try again goes to `admit` instead, which keeps it in the journal.
    */
   async function admitFromSender(kind, sessionId, rawArgs) {
+    // A resend whose first try did arrive is told so, also during a switch. A handoff can start or finish while a part is
+    // being asked, so this goes on until every part it would be forwarded past NOW was asked: nothing is awaited after that.
+    if (kind === "prompt" && rawArgs?.resend === true && rawArgs.messageID) {
+      const asked = new Set();
+      for (let parts; (parts = forwardedPast(sessionId).filter((part) => !asked.has(part))).length > 0; ) {
+        const holder = await partHolding(parts, rawArgs.messageID);
+        if (holder) return { deliveredTo: holder };
+        parts.forEach((part) => asked.add(part));
+      }
+    }
     if (isSwitching(sessionId)) {
-      // A resend whose first try did arrive is told so; only one that is nowhere yet has to be sent again.
-      const passed = partsToAsk(kind, sessionId, rawArgs);
-      const holder = passed.length ? await partHolding(passed, rawArgs.messageID) : null;
-      if (holder) return { deliveredTo: holder };
       // `rpcStatus`, not `status`: a sender must never read this as OpenCode's own answer.
       throw Object.assign(new HandoffError("busy", "A handoff is starting — try again in a moment."), { rpcStatus: ERROR_STATUS.busy });
     }

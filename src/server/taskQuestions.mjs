@@ -1045,7 +1045,8 @@ export function createTaskQuestions({
     return out;
   };
 
-  // deliveries of answers this process has taken in and not finished: message id → { at, run }. The sweep leaves their claims alone while they run.
+  // deliveries of answers this process has taken in and not finished: message id → { at, run, waits }. The sweep leaves their claims alone while they run.
+  // `waits`: its sender hears nothing before the outcome (the answer goes into a chat a handoff was switching), so neither does the same answer pressed again.
   const inflight = new Map();
 
   /** Does an answer to this question go to a chat that a handoff is switching right now? */
@@ -1091,9 +1092,9 @@ export function createTaskQuestions({
       return { ok: false, error: errorText(e) };
     }
     if (claim.unchanged) {
-      const run = inflight.get(claim.sendingAs)?.run; // the same answer is still being sent: its outcome is this one's too
-      // (during a handoff's switch this press waits for the first one: success is said only once the journal has it)
-      if (claim.sendingAs && intoSwitchingChat(claim.target)) return run ?? { ok: false, error: ALREADY_SENDING, question: claim.unchanged };
+      const first = inflight.get(claim.sendingAs); // the same answer is still being sent: its outcome is this one's too
+      const run = first?.run;
+      if (first?.waits || (claim.sendingAs && intoSwitchingChat(claim.target))) return run ?? { ok: false, error: ALREADY_SENDING, question: claim.unchanged };
       return { ok: true, question: claim.unchanged, ...(run ? { done: run } : {}) };
     }
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
@@ -1110,10 +1111,11 @@ export function createTaskQuestions({
         });
       });
     });
-    inflight.set(claim.messageID, { at: now(), run });
+    const waits = intoSwitchingChat(claim.target);
+    inflight.set(claim.messageID, { at: now(), run, waits });
     run.finally(() => inflight.delete(claim.messageID));
     // a chat a handoff is switching keeps the message in its journal: success is said only once it is there, so a restart can't lose it
-    if (intoSwitchingChat(claim.target)) return run;
+    if (waits) return run;
     return { ok: true, sending: true, question: sending, done: run };
   }
 
