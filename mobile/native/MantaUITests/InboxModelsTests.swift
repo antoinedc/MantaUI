@@ -527,21 +527,20 @@ final class PendingPromptBusySendTests: XCTestCase {
         XCTAssertEqual(PendingPromptStore.settling(rows, seenIDs: []), rows)
     }
 
-    // MARK: persist (per-session)
+    // MARK: merging one screen's changes
 
-    func testPersistingOneSessionKeepsTheOthersRows() {
+    func testSavingOneScreenKeepsTheOtherSessionsRows() {
         let other = row("other", session: "ses-2", state: .uncertain, messageID: "msg_o", delivery: "steer")
-        PendingPromptStore.save([other, row("old", session: "ses", state: .failed)], to: defaults)
-        PendingPromptStore.persist([row("new", session: "ses", state: .uncertain, messageID: "msg_n", delivery: "queue")],
-                                   sessionId: "ses", to: defaults)
-        let loaded = PendingPromptStore.load(defaults)
-        XCTAssertEqual(loaded.map(\.id), ["other", "new"], "the other session's retry row survives; this session's rows are replaced")
+        let old = row("old", session: "ses", state: .failed)
+        let new = row("new", session: "ses", state: .uncertain, messageID: "msg_n", delivery: "queue")
+        let merged = PendingPromptStore.merging([new], saved: [old], sessionId: "ses", into: [other, old])
+        XCTAssertEqual(merged.all, [other, new], "the other session's retry row survives")
+        XCTAssertEqual(merged.rows, [new])
     }
 
-    func testPersistingAnEmptySessionRemovesOnlyItsRows() {
-        PendingPromptStore.save([row("a", session: "ses", state: .failed), row("b", session: "ses-2", state: .failed)], to: defaults)
-        PendingPromptStore.persist([], sessionId: "ses", to: defaults)
-        XCTAssertEqual(PendingPromptStore.load(defaults).map(\.id), ["b"])
+    func testSavingAnEmptiedScreenRemovesOnlyItsRows() {
+        let mine = row("a", session: "ses", state: .failed), other = row("b", session: "ses-2", state: .failed)
+        XCTAssertEqual(PendingPromptStore.merging([], saved: [mine], sessionId: "ses", into: [mine, other]).all, [other])
     }
 
     // MARK: notices

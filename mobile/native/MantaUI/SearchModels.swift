@@ -27,6 +27,8 @@ struct SearchRequest: Encodable, Equatable, Sendable {
     /// The ticket's `seq`: tells the box which of this screen's searches is
     /// newer, whatever order they arrive in.
     let screenSeq: Int
+    /// Search the earlier parts of each conversation too (`handoff-thread-1`); left out on an older box.
+    var thread: Bool? = nil
 }
 
 struct TranscriptHit: Decodable, Equatable, Hashable, Sendable {
@@ -39,6 +41,11 @@ struct TranscriptHit: Decodable, Equatable, Hashable, Sendable {
     let post: String
     /// Milliseconds since the epoch; nil when the box has none.
     let timeCreated: Double?
+    /// The live session of the conversation this hit belongs to, when the hit is in an earlier part.
+    var openSessionId: String? = nil
+
+    /// The session to open for this hit.
+    var routeSessionId: String { openSessionId ?? sessionId }
 
     var isUser: Bool { role == "user" }
 }

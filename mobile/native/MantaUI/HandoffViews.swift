@@ -314,7 +314,7 @@ struct HandoffPinnedCards: View {
             ForEach(store.pinned) { record in
                 HandoffRecordCard(store: store, record: record, tokens: tokens)
             }
-            if let preamble = store.armedPreamble {
+            if let preamble = store.carriedContext {
                 HandoffCarriedContextCard(store: store, text: preamble, tokens: tokens)
             }
         }
@@ -364,6 +364,87 @@ struct HandoffCarriedContextCard: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("handoff-carried-context")
+    }
+}
+
+// MARK: - In the thread
+
+/// A thin centred line across the transcript, with `label` in the middle.
+struct ThreadLine<Middle: View>: View {
+    let tokens: Tokens
+    @ViewBuilder let label: Middle
+
+    var body: some View {
+        HStack(spacing: Metrics.spacing.sp3) {
+            rule
+            label
+                .font(.manta(size: Metrics.type.xs))
+                .foregroundColor(tokens.tx3)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
+                .layoutPriority(1)
+            rule
+        }
+        .frame(maxWidth: .infinity, minHeight: 28)
+    }
+
+    private var rule: some View {
+        Rectangle().fill(tokens.borderSubtle).frame(height: Metrics.spacing.spPx)
+    }
+}
+
+/// "Handoff · Show message": the text the conversation continued with, in a sheet. Plain "Handoff" when no
+/// message holds it.
+struct HandoffThreadRow: View {
+    let row: TranscriptHandoffRow
+    let tokens: Tokens
+    @State private var showMessage = false
+
+    var body: some View {
+        if let text = row.text {
+            Button { showMessage = true } label: {
+                ThreadLine(tokens: tokens) { Text("Handoff · \(Text("Show message").underline())") }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("handoff-row")
+            .sheet(isPresented: $showMessage) {
+                HandoffMessageSheet(text: text, tokens: tokens)
+            }
+        } else {
+            ThreadLine(tokens: tokens) { Text("Handoff") }
+                .accessibilityIdentifier("handoff-row")
+        }
+    }
+}
+
+struct HandoffMessageSheet: View {
+    let text: String
+    let tokens: Tokens
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                MantaProse(text: text, tokens: tokens)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, Metrics.spacing.sp3)
+            }
+            .background(tokens.canvas.ignoresSafeArea())
+            .navigationTitle("Handoff message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close")
+                }
+            }
+        }
+        .presentationDetents([.fraction(0.78), .large])
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("handoff-message-sheet")
     }
 }
 
@@ -442,9 +523,9 @@ struct HandoffPreviousSection: View {
     let onOpen: (HandoffPreviousEntry) -> Void
 
     var body: some View {
-        if !store.previous.isEmpty {
+        if !store.listedPrevious.isEmpty {
             Section("Previous sessions") {
-                ForEach(store.previous) { entry in
+                ForEach(store.listedPrevious) { entry in
                     Button { onOpen(entry) } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
