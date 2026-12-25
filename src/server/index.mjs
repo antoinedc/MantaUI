@@ -3501,6 +3501,7 @@ const trackerEngine = createTrackerEngine({
   },
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
+  openQuestions: () => taskQuestions.openCardRefs(), // a task's item stays open while a question card about it does
   mantaDecision: trackerHost.mantaDecision,
   autonomyPolicy: trackerHost.autonomyPolicy, // the sorter and chaser are told what the user lets agents do; the settle check applies it
   settleChecks: true, // a question about to reach the user is first looked at by the settle check
