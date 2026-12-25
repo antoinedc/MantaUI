@@ -43,6 +43,18 @@ const offBox = (job) => onMachine(job) && !job.place.local;
 const newestAttempt = (jobs) => jobs.reduce((a, b) => (runAttempt(b.place.key) > runAttempt(a.place.key) ? b : a));
 
 /**
+ * `MANTA_OWN_SERVER_TASKS`, the test-only switch of tasks on the user's own servers: "1" every suitable task, 4 or more of a-z 0-9 - the
+ * pilot's prefix (PR 3 removes it), unset off. → true, the prefix, or false. Anything else is off, and said.
+ */
+function ownTaskSwitch(value, log) {
+  if (value === undefined || value === false) return false;
+  if (value === true || value === "1") return true;
+  if (/^[a-z0-9-]{4,}$/.test(value)) return value;
+  log('[workers] MANTA_OWN_SERVER_TASKS is neither 1 nor 4 or more of a-z, 0-9 and "-": no task goes to the user\'s own server');
+  return false;
+}
+
+/**
  * The server's own fetch of a project's forge, for a machine that asks: a second publisher that takes a folder, with its own bare
  * copies. → `(directory) => { repo, branch }`. The forge login stays here.
  */
@@ -88,17 +100,18 @@ export async function agentDefinition(agent, { readConfig = readOpencodeConfig }
  * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
  * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID), onAccountRefused(why) (the Freestyle account said no).
  */
-export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, askHolder = () => undefined, onAccountRefused = () => {}, ownServers = null, ownTasks = process.env.MANTA_OWN_SERVER_TASKS === "1", settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, askHolder = () => undefined, onAccountRefused = () => {}, ownServers = null, ownTasks = process.env.MANTA_OWN_SERVER_TASKS, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
   // Manta's own copy of the key (`ownFreestyleKey.mjs`), and beside it the one in use
   const keyCopy = join(serverOnlyRoot(), "freestyle-key");
   const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
   const enabled = () => read()?.enabled === true;
   // tasks on the user's own servers: behind a test-only switch; one server for now
+  const ownSwitch = ownTaskSwitch(ownTasks, log);
   let listError = "";
   /** A list that can't be read counts as no server, and is said once: it must not stop the box, at its start or later. */
   const ownList = () => {
     try {
-      return ownTasks && ownServers ? ownServers.list().filter((s) => s.address) : [];
+      return ownSwitch && ownServers ? ownServers.list().filter((s) => s.address) : [];
     } catch (e) {
       if (listError !== e.message) log(`[workers] ${(listError = e.message)}`);
       return [];
@@ -198,7 +211,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   function ensure({ machines = true } = {}) {
     // the machines of the user's own servers are another plugin: the first server starts the coordinator again with it
     const own = ownList();
-    const wantsOwn = own.length > 0 || (ownTasks && existsSync(statePath("coordinator-own-servers.json")));
+    const wantsOwn = own.length > 0 || (ownSwitch && existsSync(statePath("coordinator-own-servers.json")));
     if (link && (withMachines || !machines) && (withOwn || !wantsOwn)) return link;
     // a box only its own servers reach (over a tailnet) has the address they joined with
     const address = enabled() || wantedAtBoot || machines || wantsOwn ? (testOverrides.publicUrl ?? (publicUrl() || own[0]?.address)) : null;
@@ -263,6 +276,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       }),
       settings: read,
       server: ownServer,
+      ownPrefix: typeof ownSwitch === "string" ? ownSwitch : null,
       home: homedir(),
       projectOf: async (directory) => (await (await registry())?.lookup(directory))?.slug ?? null,
       author: async (directory) => {
