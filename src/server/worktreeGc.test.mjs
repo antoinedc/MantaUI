@@ -1323,3 +1323,22 @@ for (const [what, makeOwn] of [
     }
   });
 }
+
+test("REVIEW #642: commits no branch holds, of a task that ended 40 days ago, survive the first run after the update", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("olddetached");
+    git(wt, "checkout", "-q", "--detach");
+    await writeFile(join(wt, "work.txt"), "only copy\n");
+    git(wt, "add", "work.txt");
+    git(wt, "commit", "-q", "-m", "only copy");
+    const sha = git(wt, "rev-parse", "HEAD").trim();
+    const w = world([job(wt, { finishedAt: NOW - 40 * DAY })]);
+    await sweep(w);
+    await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, now: () => NOW, log: () => {} });
+    const held = existsSync(wt) || git(s.repo, "for-each-ref", "--contains", sha) !== "";
+    assert.equal(held, true, "neither a folder nor a reference holds the commit any more");
+  } finally {
+    await s.done();
+  }
+});
