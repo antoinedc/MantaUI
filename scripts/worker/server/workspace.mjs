@@ -27,7 +27,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { isIP } from "node:net";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
-import { OPEN } from "./probe.mjs";
+import { METADATA, OPEN } from "./probe.mjs";
 
 export const PATHS = Object.freeze({
   state: "/var/lib/manta-server",
@@ -278,7 +278,9 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     throw new Error("no free local port for the workspace");
   }
 
-  const resolvers = () => [...readFileSync(resolvConf, "utf8").matchAll(/^nameserver\s+(\S+)/gm)].map((m) => m[1]).filter((a) => isIP(a));
+  const nameServers = () => [...readFileSync(resolvConf, "utf8").matchAll(/^nameserver\s+(\S+)/gm)].map((m) => m[1]).filter((a) => isIP(a));
+  /** The name servers a task may reach. Never the cloud's metadata address: `probe` refuses a server that needs it for names. */
+  const resolvers = () => nameServers().filter((a) => a !== METADATA);
 
   /** Where the box and the name servers are: the only private addresses a task may reach, besides this server's loopback. */
   async function allowed(url) {
@@ -656,7 +658,10 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       for (const marker of probeMarkers) await writeFile(marker, "probe", { mode: 0o644 });
       await mkdir(dropIn(PROBE), { recursive: true });
       const script = `${rel}/app/scripts/worker/server/probe.mjs`;
-      await writeAtomic(join(dropIn(PROBE), "workspace.conf"), `[Service]\nType=oneshot\nRestart=no\nExecStart=\nExecStart=${rel}/node/bin/node ${script} ${probeMarkers.join(" ")}\n`, 0o644);
+      // the walls are tried with the exceptions a task gets for names
+      const open = resolvers();
+      const lines = ["[Service]", "Type=oneshot", "Restart=no", ...(open.length ? [`IPAddressAllow=${open.join(" ")}`] : []), "ExecStart=", `ExecStart=${rel}/node/bin/node ${script} ${[...probeMarkers, ...open].join(" ")}`];
+      await writeAtomic(join(dropIn(PROBE), "workspace.conf"), `${lines.join("\n")}\n`, 0o644);
       await systemctl("daemon-reload");
       try {
         await systemctl("start", unit(PROBE));
@@ -666,6 +671,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
         await systemctl("reset-failed", unit(PROBE));
         throw new Refused(Object.hasOwn(OPEN, status) ? `the walls don't work on this server: ${OPEN[status]}` : `the walls could not be checked on this server: ${e.message}`);
       }
+      if (nameServers().includes(METADATA)) throw new Refused(`the walls don't work on this server: ${OPEN[10]}`);
       await writeFile(wallsFile, "ok", { mode: 0o600 });
       return { walls: true };
     } finally {

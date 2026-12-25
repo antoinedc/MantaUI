@@ -25,6 +25,7 @@ function world(t, { memoryGB = 8 } = {}) {
   const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null, downloads: [] };
   async function run(command, args, { input } = {}) {
     w.calls.push([command, ...args].join(" "));
+    w.onCommand?.(w.calls.at(-1));
     if (w.failOnce === w.calls.at(-1)) {
       w.failOnce = null;
       throw new Error("address already in use");
@@ -216,6 +217,34 @@ test("until the probe proves the walls, nothing is made or started; the probe le
   assert.deepEqual(await w.call("probe"), { walls: true });
   assert.deepEqual(left(), [0, [], ["walls-ok"], false, []]);
   assert.equal((await w.make()).state, "made");
+});
+
+const probeService = async (w) => {
+  w.failOnce = "systemctl start manta-ws@probe_.service";
+  w.status = "1";
+  let dropIn;
+  w.onCommand = (line) => line === "systemctl start manta-ws@probe_.service" && (dropIn = w.dropIn("probe_"));
+  await w.call("probe").catch(() => {});
+  return dropIn;
+};
+
+test("the walls are checked with the name-server exceptions a task gets", async (t) => {
+  const w = world(t);
+  assert.match(await probeService(w), /^IPAddressAllow=127\.0\.0\.53 192\.0\.2\.53$/m);
+});
+
+test("a name server at the cloud's metadata address: joining is refused, and neither start nor prepare opens it", async (t) => {
+  const w = world(t);
+  writeFileSync(join(w.paths.run, "..", "resolv.conf"), "nameserver 169.254.169.254\nnameserver 192.0.2.53\n");
+  await w.make("a");
+  await w.call("start a", ENROL);
+  assert.match(w.dropIn("a"), /IPAddressAllow=203\.0\.113\.7 192\.0\.2\.53\n/);
+  let prepared;
+  w.onCommand = (line) => line === "systemctl start manta-ws@b.service" && (prepared = w.dropIn("b"));
+  await w.call("prepare b --image other", JSON.stringify({ ref: "refs/heads/main", branch: "main", sha256: "a".repeat(64), download: "x".repeat(43), install: "" }));
+  assert.match(prepared, /IPAddressAllow=192\.0\.2\.53\n/);
+  await assert.rejects(w.call("probe"), /the walls don't work on this server: the cloud's metadata address can be reached/);
+  assert.equal(existsSync(join(w.paths.run, "walls-ok")), false);
 });
 
 test("after a restart of the server, nothing is started or woken until the walls are proven again", async (t) => {
