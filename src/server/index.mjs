@@ -129,7 +129,7 @@ import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
 import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
-import { startUploadCleanupPoller } from "./uploads.mjs";
+import { forgetKeptFiles, startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, scanHeldPaths, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
@@ -863,6 +863,8 @@ function machineAddress() {
   const url = publicBaseUrl();
   return process.platform === "darwin" || isPrivateServerUrl(url) ? "" : url;
 }
+// The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
+const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -884,10 +886,10 @@ const workers = await createWorkers({
   onEvent: (raw) => onOpencodeEvent(raw),
   resync: (ids) => resyncAfterReconnect(ids),
   hasForm: (id) => taskQuestions.hasForm(id),
+  askHolder: (kind, id) => pendingAsks.holderOf(kind, id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
+  ownServers,
 });
-// The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
-const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -3577,7 +3579,6 @@ repeatGateBuilt(createRepeatGate({
   loadJobs: () => delegateEngine.loadRecordsStrict(),
   readHistory: (sid) => oc.listRawTimeline(sid, { type: "assistant" }),
   listChildSessions: (sid) => oc.listChildSessions(sid),
-  folderExists: existsSync,
   check: createOutsideCheck({
     redact: async (text) => {
       const r = await trialScanner.redact(text);
@@ -3867,7 +3868,7 @@ if (FAILURE_RECOVERY) {
     facts: createRecoveryFacts({ accounts: accountsService, limits: providerLimits, trackerHost, seats: seatAssigner, readSession: (id) => oc.readSession(id), routines: routinesEngine }),
     actions: {
       resume: async (job, { prompt, model } = {}) =>
-        must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
+        must(await delegateEngine.continueJob(job.id, { prompt: prompt ?? resumePrompt(job), sessionID: job.parentSessionID, requestedBy: "manta", queueIfFull: true, stayOnBox: true, ...(model ? { model } : {}) }), "the box wouldn't continue it"),
       handOffAgain: (a) => handedActions.rerun({ jobId: a.jobId, item: a.itemId }),
       rerunTracked: ({ itemId, project }) => trackerEngine.rerun(userIn(project), { item: itemId, project }),
       runRoutine: (routineId) => routinesEngine.runNow(routineId),
@@ -4401,6 +4402,8 @@ function pumpRest(raw) {
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     // The chat snippets (widgets) of a deleted conversation go with it: they are kept as long as the conversation exists. Logged, never thrown.
     if (evt.type === "session.deleted") forgetWidgetsOfSession(evt.properties?.sessionID).catch((e) => console.warn("[widgets] couldn't remove the snippets of a deleted conversation:", e?.message ?? e));
+    // Its kept attached files too, unless a fork of it names them. What stays or fails here still expires after 30 days (uploads.mjs).
+    if (evt.type === "session.deleted") forgetKeptFiles(evt.properties?.sessionID).catch((e) => console.warn("[uploads] couldn't remove the files of a deleted conversation:", e?.message ?? e));
     try {
       observeLifecycleEvent(evt, raw);
     } catch (e) {

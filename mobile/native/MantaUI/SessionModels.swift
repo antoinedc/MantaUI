@@ -108,6 +108,40 @@ struct MantaWorktree: Codable, Equatable, Sendable {
     var detached: Bool
 }
 
+// MARK: - Manta's own conversation (#589)
+
+/// The folder rule desktop uses (`isLeadConversationWindow`): a chat window of the agents' tmux session running in
+/// Manta's home. That conversation can't be deleted, and Clear goes through Manta's own channel.
+enum MantaOwnChat {
+    static let tmuxSession = "manta-agents"
+    static let slug = "manta"
+
+    static func matches(project: String, window: MantaWindow) -> Bool {
+        guard project == tmuxSession, window.hasChatSession else { return false }
+        var folder = window.paneCurrentPath
+        if folder.hasSuffix("/") { folder.removeLast() }
+        return folder == "agents/manta/home" || folder.hasSuffix("/agents/manta/home")
+    }
+
+    /// The chat menu's Delete. `clearRoute` is nil until the screen has found its window: Delete stays hidden
+    /// until then.
+    static func offersDelete(clearRoute: SessionClearRoute?) -> Bool {
+        clearRoute == .window
+    }
+}
+
+/// Which channel "Clear session" goes through.
+enum SessionClearRoute: Equatable, Sendable {
+    /// `opencode:clear-session`: a new session in the same window.
+    case window
+    /// `agents:clear-chat`: also moves the box's record of Manta's conversation.
+    case mantaChat
+
+    static func of(project: String, window: MantaWindow) -> SessionClearRoute {
+        MantaOwnChat.matches(project: project, window: window) ? .mantaChat : .window
+    }
+}
+
 // MARK: - Background jobs (BET-1213)
 
 /// A background-delegation job record, mirrored from the box's `delegate:list`
@@ -148,12 +182,15 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
     /// box, and when the box's view is malformed or of a kind this build does
     /// not know — rows then look as they did before.
     var view: DelegateJobProgressView? = nil
+    /// Set while the box is recovering a failed job (`status` stays `failed`).
+    /// nil on an older box or with recovery off.
+    var recovery: DelegateJobRecovery? = nil
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, parentSessionID, childSessionID, status
         case name, origin, branch, activity
         case createdAt, startedAt, finishedAt
-        case statusLabel, summary, view
+        case statusLabel, summary, view, recovery
     }
 
     /// Whether the job is still live. `done`/`failed`/`stopped` are terminal;
@@ -166,6 +203,28 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
     /// Whether the job can be stopped: the box's `stopJob` accepts a running
     /// job and a paused one, and nothing else.
     var isStoppable: Bool { status == "running" || status == "paused" }
+
+    /// What the box is doing about a failure, to show on the row; nil unless it
+    /// is recovering or acting. `retry-at` gets its time in the user's zone.
+    func recoveryText(timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
+        guard let recovery, recovery.state == "recovering" || recovery.state == "acting" else { return nil }
+        let text = recovery.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        guard recovery.step == "retry-at", let at = recovery.at else { return text }
+        let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
+        return "\(text) \(Date(timeIntervalSince1970: at / 1000).formatted(style))"
+    }
+}
+
+/// The `recovery` block of a `delegate:list` row (failed-tasks spec §8). The
+/// values stay strings so one a newer box adds does not drop the block.
+struct DelegateJobRecovery: Codable, Equatable, Sendable {
+    var state: String
+    var step: String?
+    /// Epoch milliseconds; `retry-at` only.
+    var at: Double?
+    /// Written by the box.
+    var text: String
 }
 
 extension DelegateJob {
@@ -187,6 +246,7 @@ extension DelegateJob {
         statusLabel = Self.lenientString(c, .statusLabel)
         summary = Self.lenientString(c, .summary)
         view = DelegateJobProgressView(json: (try? c.decodeIfPresent(JSONValue.self, forKey: .view)) ?? nil)
+        recovery = (try? c.decodeIfPresent(DelegateJobRecovery.self, forKey: .recovery)) ?? nil
     }
 
     private static func lenientString(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {

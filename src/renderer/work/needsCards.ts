@@ -71,15 +71,19 @@ function waitDecision(w: NeedsYouItemWait, now: number, leadName: string): Decis
   const labels = w.options ?? [];
   const values = w.optionValues ?? labels;
   const title = itemWaitQuestion(w);
+  // a failure question covers several tasks: it names the first three and counts the rest; each option says what choosing it does
+  const failure = w.reason === "failure" ? w.failure : undefined;
+  const rest = failure ? failure.taskCount - failure.tasks.length : 0;
+  const covered = failure ? failure.tasks.map((t) => (t.number != null ? `#${t.number} ${t.title}` : t.title)).join(", ") + (rest > 0 ? `, and ${rest} more` : "") : null;
   const itemTitle = w.number != null ? `#${w.number} ${w.title}` : w.title;
   return {
     key: `wait:${w.waitId}:${w.holdSeq}`,
     project: w.project,
     title,
-    about: itemTitle && itemTitle !== title ? itemTitle : null,
+    about: covered ?? (itemTitle && itemTitle !== title ? itemTitle : null),
     asked: askedLine(itemWaitAge(w, now), leadName),
     at: w.since,
-    options: labels.map((label, i) => ({ label, value: values[i] ?? label, recommended: label === w.recommended })),
+    options: labels.map((label, i) => ({ label, value: values[i] ?? label, recommended: label === w.recommended, ...(failure?.effects[i] ? { description: failure.effects[i] } : {}) })),
     allowOwn: !w.choiceOnly,
     source: { kind: "wait", wait: w },
     contextKey: w.contextKey ?? null,
@@ -145,11 +149,20 @@ export type Settled = { lead: string; rest: string };
 /** The row left after an answer was sent, and what it leads to. */
 export function answeredRow(d: Decision, shown: string): Settled {
   const lead = `Answer sent · “${shown}”.`;
+  if (d.source.kind === "wait" && d.source.wait.failure) {
+    // what happens now is the chosen option's own sentence from the box; a typed answer has none
+    const { failure } = d.source.wait;
+    const option = d.options.find((o) => o.label === shown);
+    const n = failure.taskCount;
+    const paused = option?.value === "pause" ? `The ${n === 1 ? "routine is" : `${n} routines are`} paused. Turn ${n === 1 ? "it" : "them"} on again in Routines.` : null;
+    return { lead, rest: paused ?? option?.description ?? "Manta picks the next step with your answer." };
+  }
   if (d.source.kind === "wait") return { lead, rest: itemWaitNext(d.source.wait).answer };
   return { lead, rest: `${d.source.question.agentName} gets your answer and carries on.` };
 }
 
 export function dismissedRow(d: Decision): Settled {
+  if (d.source.kind === "wait" && d.source.wait.failure) return { lead: "Dismissed.", rest: "Nothing is started again." };
   if (d.source.kind === "wait") return { lead: "Dismissed.", rest: itemWaitDismissed(d.source.wait).replace(/^Dismissed\.\s*/, "") };
   return { lead: "Dismissed.", rest: `The question from ${d.source.question.agentName} closes.` };
 }

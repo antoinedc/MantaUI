@@ -1,10 +1,10 @@
 // The gate and the check (failed-tasks design §5, brief 3). Fixtures are built from the spec's facts, with invented names.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECK_LIMIT_MS, checkPermissions, createOutsideCheck, describeCalls } from "./outsideCheck.mjs";
+import { CHECK_LIMIT_MS, createOutsideCheck, describeCalls } from "./outsideCheck.mjs";
 import { createRepeatGate } from "./repeatGate.mjs";
 
 const call = (name, input, { status = "completed", output = "ok" } = {}) => ({ type: "tool", name, state: { status, input, content: [{ type: "text", text: output }] } });
@@ -42,6 +42,16 @@ function world(records, { replies = [], folder = null, children = {}, job = {}, 
 
 const outreach = (lines) => [step(call("shell", { command: "python3 campaign.py run" }, { status: "running", output: lines }))];
 const answer = (effect, quote, extra = {}) => ({ effect, kind: "send", done: null, total: null, evidence: [{ quote }], ...extra });
+
+test("part of the record never reached the box: a whole-record read never says it all went out, a resume still reads what it did", async () => {
+  const records = outreach("sent 7 of 7 emails");
+  const w = world(records, { replies: [answer("all", "sent 7 of 7 emails")], job: { recordIncomplete: true } });
+  for (const how of ["retry", "record"]) {
+    assert.equal(await w.verdict(how), "ask", how);
+    assert.equal(w.gate.resultOf("job_1", how).answer.effect, "some", how);
+  }
+  assert.equal(await w.verdict("resume"), "yes");
+});
 
 test("never started: no history, no model call", async () => {
   const w = world([], { job: { childSessionID: null, submittedAt: null } });
@@ -108,34 +118,25 @@ test("'none' without any evidence is unknown", async () => {
   assert.equal(await w.verdict(), "ask");
 });
 
-test("an unreadable log: the check says unknown, so ask", async () => {
+test("a quote that names a file is unknown, even when the file is real and holds it", async () => {
   const folder = await mkdtemp(join(tmpdir(), "gate-"));
-  const w = world(outreach("starting"), { folder, replies: [{ effect: "none", evidence: [{ quote: "0 emails sent", file: "missing.log" }] }] });
-  assert.equal(await w.verdict(), "ask");
+  try {
+    await writeFile(join(folder, "send.log"), "dry run: 0 emails sent\n");
+    for (const quote of ["0 emails sent", "starting"]) {
+      // (the second one is also in the calls: naming a file is refused all the same)
+      const w = world(outreach("starting"), { folder, replies: [{ effect: "none", evidence: [{ quote: quote === "starting" ? "python3 campaign.py" : quote, file: "send.log" }] }] });
+      assert.equal(await w.verdict(), "ask", quote);
+      assert.equal(w.gate.resultOf("job_1", "retry").answer.effect, "unknown", quote);
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
-test("a log quoted from the run's folder is found there; one outside it is not read", async () => {
-  const folder = await mkdtemp(join(tmpdir(), "gate-"));
-  await writeFile(join(folder, "send.log"), "dry run: 0 emails sent\n");
-  const inFolder = world(outreach("starting"), { folder, replies: [{ effect: "none", evidence: [{ quote: "0 emails sent", file: "send.log" }] }] });
-  assert.equal(await inFolder.verdict(), "yes");
-  assert.equal(inFolder.asked[0].directory, folder);
-  const outside = world(outreach("starting"), { folder, replies: [{ effect: "none", evidence: [{ quote: "0 emails sent", file: "../send.log" }] }] });
-  assert.equal(await outside.verdict(), "ask");
-});
-
-test("a detached process still sending: the log is read again, and a growing one asks", async () => {
-  const folder = await mkdtemp(join(tmpdir(), "gate-"));
-  const log = join(folder, "send.log");
-  await writeFile(log, "email 1 sent\n");
-  let reads = 0;
-  const w = world(outreach("started in the background"), {
-    folder,
-    replies: [{ effect: "all", evidence: [{ quote: "email 1 sent", file: "send.log" }] }],
-    checkOpts: { sleep: async () => { reads += 1; await appendFile(log, `email ${reads + 1} sent\n`); } },
-  });
+test("'unknown' is the answer: the model is asked once", async () => {
+  const w = world(outreach("starting"), { replies: [answer("unknown", "x"), answer("none", "python3 campaign.py")] });
   assert.equal(await w.verdict(), "ask");
-  assert.equal(w.asked.length, 2);
+  assert.equal(w.asked.length, 1);
 });
 
 test("the check takes too long, or fails: ask", async () => {
@@ -223,30 +224,17 @@ test("a check refused once is tried again, and the task resumes", async () => {
   assert.equal(tries, 2);
 });
 
-test("the check's session rules: everything denied but read and glob; no folder, nothing at all", () => {
-  const allowed = checkPermissions("/work/run").filter((r) => r.effect === "allow").map((r) => r.action);
-  assert.deepEqual(allowed, ["read", "glob"]);
-  assert.deepEqual(checkPermissions("/work/run")[0], { action: "*", resource: "*", effect: "deny" });
-  assert.deepEqual(checkPermissions(null).filter((r) => r.effect === "allow"), []);
-});
-
-test("a run on a machine is judged on its calls alone: a folder of this box says nothing about it", async () => {
+test("the run's folder exists: the check is given no folder and no permission to read it", async () => {
   const folder = await mkdtemp(join(tmpdir(), "gate-"));
   try {
-    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder, job: { place: { on: "machine", key: "job_1:1" } } });
-    assert.equal(await w.verdict(), "ask");
-    assert.equal(w.asked[0].directory, null);
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
-});
-
-test("a run the local worker did was here: its folder is read like any run's on this server", async () => {
-  const folder = await mkdtemp(join(tmpdir(), "gate-"));
-  try {
-    const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder, job: { place: { on: "machine", local: true, key: "job_1:1" } } });
-    assert.equal(await w.verdict(), "ask");
-    assert.equal(w.asked[0].directory, folder);
+    for (const place of [undefined, { on: "machine", local: true, key: "job_1:1" }]) {
+      const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder, job: { worktree: folder, executionDirectory: folder, place } });
+      assert.equal(await w.verdict(), "ask");
+      assert.equal(w.asked[0].directory, undefined);
+      assert.deepEqual(w.asked[0].permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+      assert.match(w.asked[0].instruction, /You have no file access: judge from the calls below only\./);
+      assert.ok(!w.asked[0].instruction.includes(folder));
+    }
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -301,36 +289,6 @@ test("a secret across the cut is still removed", async () => {
   const text = `${"x ".repeat(30_000)}DB_PASS="${"y".repeat(200)} fake-one${" z".repeat(700)}"`;
   const got = await describeCalls([{ name: "shell", input: "run", output: text, noResult: true }]);
   assert.doesNotMatch(got.text, /fake-one/);
-});
-
-/** What the check may not read in `folder`. */
-async function deniedReads(folder) {
-  const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder });
-  await w.verdict();
-  return new Set(w.asked[0].permissions.filter((r) => r.action === "read" && r.effect === "deny").map((r) => r.resource));
-}
-
-test("the run's folder: links and secret files are not readable", async () => {
-  const folder = await mkdtemp(join(tmpdir(), "gate-"));
-  try {
-    await mkdir(join(folder, "sub"));
-    await mkdir(join(folder, "node_modules"));
-    for (const f of [".envrc", ".ENV", "sub/Secrets.JSON", "sub/send.log"]) await writeFile(join(folder, f), "x");
-    await symlink("/etc", join(folder, "sub", "away"));
-    await symlink(join(folder, ".ENV"), join(folder, "node_modules", "inner.log"));
-    const denied = await deniedReads(folder);
-    for (const r of [".envrc", ".ENV", "sub/Secrets.JSON", "sub/away", "sub/away/*", "node_modules/*", ".git/*", "../*"]) assert.ok(denied.has(r), r);
-    assert.ok(!denied.has("sub/send.log"));
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
-});
-
-test("a folder that can't be listed: no file access", async () => {
-  const w = world([step(call("shell", { command: "deploy" }))], { replies: [{ effect: "unknown" }], folder: "/no/such/folder" });
-  await w.verdict();
-  assert.equal(w.asked[0].directory, null);
-  assert.deepEqual(w.asked[0].permissions.filter((r) => r.effect === "allow"), []);
 });
 
 // an invented key: 25 lines of 64, every line recognisable
@@ -395,21 +353,6 @@ test("ordinary output survives", async () => {
   const got = await inputOf({ url: "x" }, `${kept}\nnotes: |\n  sent 15 of 20`);
   assert.ok(got.includes(kept), got);
   assert.match(got, /sent 15 of 20/);
-});
-
-test("secret files under their usual names are not readable", async () => {
-  const folder = await mkdtemp(join(tmpdir(), "gate-"));
-  try {
-    await mkdir(join(folder, "sub"));
-    const secret = [".npmrc", ".netrc", ".git-credentials", ".pgpass", "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "server.pem", "sub/TLS.KEY", "sub/credentials", "terraform.tfvars"];
-    const plain = ["id_rsa.pub", "keys.md", "monkey", "credentials.test.js", "sub/send.log"];
-    for (const f of [...secret, ...plain]) await writeFile(join(folder, f), "x");
-    const denied = await deniedReads(folder);
-    for (const f of secret) assert.ok(denied.has(f), f);
-    for (const f of plain) assert.ok(!denied.has(f), f);
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
 });
 
 // the 8 routine runs of 23 Dec: the queued launch was refused ("Session folder … no longer exists"), so the record names a session

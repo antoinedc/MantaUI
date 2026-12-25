@@ -22,7 +22,7 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * question, waiting; and connected({ reconnect }) each time the event stream opens. `fetchForge(directory)` → { repo, branch }: the server's own fetch of the forge.
  * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -74,9 +74,10 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   async function take(event) {
     after = event.seq;
     const { type, id } = event;
-    if (type === "forge-fetch" || type === "session-check") {
+    if (type === "forge-fetch" || type === "session-check" || type === "server") {
+      const asked = { "forge-fetch": () => fetchForge(event.directory), "session-check": async () => ({ box: await boxSession(event.sessionId) }), server: async () => ({ answer: await serverCommand(event) }) };
       const answer = await Promise.resolve()
-        .then(async () => (type === "forge-fetch" ? fetchForge(event.directory) : { box: await boxSession(event.sessionId) }))
+        .then(asked[type])
         .then((r) => ({ id, ok: true, ...r }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));
       return void (await call("POST", "/answered", answer));
     }
@@ -114,14 +115,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
 
   const checked = new Map(); // the files of earlier packs
   /** `packSources`: { home, agent, seat } — scanned here, where the secrets are; the files go along with the run. */
-  async function submit({ jobId, attempt, params, login, packSources }) {
+  async function submit({ jobId, attempt, params, login, packSources, server }) {
     const blobs = {};
     let pack;
     if (packSources) {
       const collect = { tx: (fn) => fn(), putBlob: (sha, data) => (blobs[sha] = data.toString("base64")) };
       ({ pack } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
     }
-    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login });
+    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(server ? { server } : {}) });
   }
 
   /** `/worker/v1…` from outside, passed through unread; the caller's address is added for the rate limits. */
@@ -165,7 +166,10 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
     /** `key` = `<jobId>:<attempt>` in every call below. → { ready }: at once; not ready means a build is on its way. */
     prepare: (source) => call("POST", "/prepare", source),
     /** → { machines: running or being made, spentUsd: what today can come to, with one more machine: the project's, or the cheapest }. */
-    capacity: (projectId) => call("GET", projectId ? `/capacity?projectId=${encodeURIComponent(projectId)}` : "/capacity"),
+    capacity: (projectId, server) => {
+      const query = new URLSearchParams({ ...(projectId ? { projectId } : {}), ...(server ? { server: server.id, address: server.address } : {}) }).toString();
+      return call("GET", query ? `/capacity?${query}` : "/capacity");
+    },
     /** → { ok, key, fresh } or { ok: false, code, error }. Again with the same key: the same answer. */
     submit,
     stop: (key) => call("POST", `/runs/${encodeURIComponent(key)}/stop`),

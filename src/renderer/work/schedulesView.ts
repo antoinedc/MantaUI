@@ -52,6 +52,13 @@ export function logoOf(kind: LastRunKind): LogoState {
   }
 }
 
+/** How a run is shown. With recovery on (`recovery`), a failure is recovering, asked about, or just a run that stopped: never red. */
+export function runState(run: Pick<RoutineRun, "status" | "report" | "recovery"> | null | undefined, recovery = false, recovering = run?.recovery): { kind: LastRunKind; label: string | null } {
+  if (recovering) return recovering.state === "asking" ? { kind: "you", label: "Waiting for your answer" } : { kind: "run", label: "Recovering" };
+  const kind = lastRunKind(run);
+  return recovery && kind === "fail" ? { kind: "stopped", label: "Didn’t finish" } : { kind, label: null };
+}
+
 // ---- words for time -------------------------------------------------------------------------------------------------------------------------------------------
 
 /** "Today", "Yesterday", "Tomorrow", else the date: "Dec 14" (`short`) or "Fri 25 Dec" (`long`), in the system's locale. */
@@ -166,10 +173,12 @@ export type ScheduleRow = {
   unreadRunId: string | null;
 };
 
-export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string, unreadAt: number | null = null, unreadRunId: string | null = null): ScheduleRow {
+export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string, unreadAt: number | null = null, unreadRunId: string | null = null, recovery = false): ScheduleRow {
   const inChat = routine.destination.type === "session";
   const paused = isPausedRoutine(routine);
-  const kind = lastRunKind(lastRun);
+  const recovering = routine.recovery ?? lastRun?.recovery;
+  const { kind, label } = runState(lastRun, recovery, recovering);
+  const stopped = label === "Didn’t finish" && lastRun != null;
   const cadence = cadenceWords(routine.cron);
   const when = inChat ? "Runs inside a chat" : paused ? `${cadence} · paused` : routine.nextRunAt != null ? `${cadence} · next ${nextText(routine.nextRunAt, now, locale)}` : cadence;
   return {
@@ -180,7 +189,7 @@ export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undef
     // a paused routine is quiet whatever its last run said: it is not counted in the sidebar either
     logo: paused || inChat ? "idle" : logoOf(kind),
     when,
-    outcome: outcomePhrase(lastRun, now, locale),
+    outcome: recovering ? (label as string) : stopped ? `${dayLabel(at(lastRun as RoutineRun), now, "short", locale)}: stopped` : outcomePhrase(lastRun, now, locale),
     paused,
     inChat,
     unreadAt,
@@ -203,9 +212,9 @@ function unreadRunOf(summary: RoutinesSummary, id: string, unreadAt: number | nu
   return summary.findings.find((run) => run.routineId === id)?.id ?? (last?.endedAt === unreadAt ? last.id : null);
 }
 
-export function scheduleRows(summary: RoutinesSummary, now: number, locale?: string): ScheduleRow[] {
+export function scheduleRows(summary: RoutinesSummary, now: number, locale?: string, recovery = false): ScheduleRow[] {
   const unread = unreadTimes(summary);
-  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale, unread[r.id] ?? null, unreadRunOf(summary, r.id, unread[r.id] ?? null)));
+  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale, unread[r.id] ?? null, unreadRunOf(summary, r.id, unread[r.id] ?? null), recovery));
 }
 
 /** The routines with an unread run come first, the one with the newest unread run at the top; the rest keep the order they had (the project cards). */
@@ -288,11 +297,11 @@ export function runDetail(run: RoutineRun): string {
 export type RunRow = { id: string; kind: LastRunKind; logo: LogoState; when: string; label: string; detail: string; manual: boolean };
 
 /** The runs of a schedule, newest first (the box lists them that way; a page that was joined to an older one is put in order too). */
-export function runRows(runs: readonly RoutineRun[], now: number, locale?: string): RunRow[] {
+export function runRows(runs: readonly RoutineRun[], now: number, locale?: string, recovery = false): RunRow[] {
   return [...runs].sort((a, b) => at(b) - at(a)).map((run) => {
-    const kind = lastRunKind(run);
+    const { kind, label } = runState(run, recovery);
     const ms = at(run);
-    return { id: run.id, kind, logo: logoOf(kind), when: `${dayLabel(ms, now, "long", locale)} at ${clockHM(ms)}`, label: runLabel(run), detail: runDetail(run), manual: run.trigger === "manual" };
+    return { id: run.id, kind, logo: logoOf(kind), when: `${dayLabel(ms, now, "long", locale)} at ${clockHM(ms)}`, label: label ?? runLabel(run), detail: runDetail(run), manual: run.trigger === "manual" };
   });
 }
 

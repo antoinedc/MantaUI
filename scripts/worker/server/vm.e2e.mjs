@@ -630,12 +630,14 @@ async function fetchEngine(home, path) {
 
 async function reboot() {
   console.log("## after a reboot");
-  await until("the running workspace's daemon", () => daemonPid("keep"));
-  check("a running workspace's service is back", daemonPid("keep") > 0);
+  check("no task starts before this boot's walls are proven", !daemonPid("keep") && processesOf("keep").length === 0);
   check("the walls are not taken as proven across a boot, and prove again", must("readings").walls === false && must("probe").walls === true);
+  check("logins are gone (memory only): the box has to send them again", must("get keep").workspace.login === false);
+  must("login keep", TOKEN);
+  await until("the running workspace's daemon", () => daemonPid("keep"));
+  check("the login starts the running workspace again", daemonPid("keep") > 0);
   check("a resting one stays stopped", !daemonPid("nap") && processesOf("nap").length === 0);
   check("the login proxy's port is held again", shTry("systemctl is-active manta-login.socket") === "active" && shTry("systemctl is-active manta-expire.timer") === "active");
-  check("logins are gone (memory only): the box has to send them again", must("get keep").workspace.login === false);
 }
 
 await (process.argv[2] === "reboot" ? reboot : main)().catch((e) => {

@@ -85,6 +85,8 @@ export async function createBox(t, { settings = {}, server = {}, machines = {} }
     const self = {
       workerId,
       tasks,
+      /** One part of a task's conversation, as the worker reports it. */
+      part: (body) => core.emit("conv.part", body),
       /** Every change of limits it was given. */
       limits: [],
       /** The turn of the running task ends; `left`: files that are in no commit. */

@@ -73,6 +73,18 @@ final class MantaActionRPCWireTests: XCTestCase {
         XCTAssertNil(payload()?["confirmed"])
     }
 
+    func testClearMantaChatUsesMantasChannel() async throws {
+        let client = makeClient()
+        CapturingURLProtocol.result = #"{"result": {"sessionId": "ses_new", "windowIndex": 0}}"#
+        let newId = try await client.clearMantaChat(fromSessionId: "ses_old")
+        XCTAssertEqual(newId, "ses_new")
+        assertSingleWrapped()
+        let request = CapturingURLProtocol.cache.last!
+        XCTAssertEqual(request.url?.path, "/rpc/agents:clear-chat")
+        let payload = (CapturingURLProtocol.bodyJSON(request)?["args"] as? [Any])?.first as? [String: String]
+        XCTAssertEqual(payload, ["slug": "manta", "fromSessionId": "ses_old"])
+    }
+
     func testNewWindowSingleWraps() async throws {
         let client = makeClient()
         CapturingURLProtocol.result = #"{"result": {"sessionId": null, "windowIndex": 0, "projects": []}}"#
