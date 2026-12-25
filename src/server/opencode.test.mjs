@@ -2143,6 +2143,7 @@ const PROVIDER_ROUTES = (extra = {}) => ({
     ],
   },
   "GET /api/model/default": { data: { id: "claude-haiku-4-5", modelID: "claude-haiku-4-5", providerID: "anthropic" } },
+  "GET /api/config": { data: [] },
   ...extra,
 });
 
@@ -2437,6 +2438,36 @@ test("getDefaultModel: the default of the first connected provider that has one;
   _setOcTransport(async () => { throw new Error("down"); });
   assert.equal(await getDefaultModel(), null);
   _setOcTransport(null);
+});
+
+// Right after it starts, opencode's /api/model/default names the newest catalogue model until it has applied its config, while
+// /api/config answers with the configured one from the first request (seen on 2.6.7).
+const CONFIG = (...models) => ({ data: [...models.map((model) => ({ type: "document", info: { model } })), { type: "directory", path: "/x" }] });
+const NEWEST = { data: { id: "claude-sonnet-5", modelID: "claude-sonnet-5", providerID: "anthropic" } };
+
+test("getDefaultModel: the configured model, not the newest one opencode names before it has applied its config", async () => {
+  const routes = PROVIDER_ROUTES({ "GET /api/model/default": NEWEST, "GET /api/config": CONFIG({ providerID: "fake", model: "fm" }, { providerID: "anthropic", model: "claude-haiku-4-5" }) });
+  await withV2(routes, async () => {
+    assert.deepEqual(await getDefaultModel(), { providerID: "anthropic", modelID: "claude-haiku-4-5" }, "a later document wins");
+  });
+});
+
+test("getDefaultModel: a configured model this box can't run is not reported; opencode's default is", async () => {
+  // "idle" has the model but no credential; "gone" is in no list
+  const listed = PROVIDER_ROUTES()["GET /api/model"].data;
+  const models = { data: [...listed, { id: "im", modelID: "im", providerID: "idle", name: "im" }] };
+  for (const model of [{ providerID: "idle", model: "im" }, { providerID: "anthropic", model: "gone" }]) {
+    await withV2(PROVIDER_ROUTES({ "GET /api/model": models, "GET /api/model/default": NEWEST, "GET /api/config": CONFIG(model) }), async () => {
+      assert.deepEqual(await getDefaultModel(), { providerID: "anthropic", modelID: "claude-sonnet-5" });
+    });
+  }
+});
+
+test("getDefaultModel: a config read that fails is logged and opencode's default is used", async () => {
+  await warnSilently((warnings) => withV2(PROVIDER_ROUTES({ "GET /api/config": () => new Response("x", { status: 500 }) }), async () => {
+    assert.deepEqual(await getDefaultModel(), { providerID: "anthropic", modelID: "claude-haiku-4-5" });
+    assert.ok(warnings.some((w) => w.includes("configured model")), warnings.join("\n"));
+  }));
 });
 
 test("listModels: normalized models for CONNECTED providers only; overrides applied by providerID/modelID", async () => {
@@ -3064,6 +3095,47 @@ test("subscribeEvents: a non-OK connect retries; stop() ends the loop and aborts
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(attempts, before);
   _setEventStreamTransport(null);
+});
+
+/** Cache the catalogue, let the event stream deliver `frames`, and count how often the next call re-read it. */
+async function catalogueReadsAfter(frames) {
+  let reads = 0;
+  await withV2(PROVIDER_ROUTES({ "GET /api/provider": () => { reads++; return PROVIDER_ROUTES()["GET /api/provider"]; } }), async () => {
+    let send;
+    _setEventStreamTransport(async () => ({ ok: true, body: new ReadableStream({ start(c) { send = () => { for (const f of frames) c.enqueue(new TextEncoder().encode(f)); }; } }) }));
+    let connected;
+    const onConnect = new Promise((r) => { connected = r; });
+    const stop = subscribeEvents(() => {}, { reconnectMs: 60_000, onConnect: connected });
+    await onConnect;
+    await getProviders();
+    send();
+    await new Promise((r) => setTimeout(r, 30));
+    await getProviders();
+    stop();
+    _setEventStreamTransport(null);
+  });
+  return reads - 1;
+}
+
+test("subscribeEvents: model.updated makes the next call re-read the model lists; other events don't", async () => {
+  assert.equal(await catalogueReadsAfter(['data: {"id":"e1","type":"model.updated","data":{}}\n\n']), 1);
+  assert.equal(await catalogueReadsAfter(['data: {"id":"e1","type":"session.text.delta","data":{}}\n\n']), 0);
+});
+
+test("subscribeEvents: model lists read before the stream first connected are re-read (its signal may have been missed)", async () => {
+  let reads = 0;
+  await withV2(PROVIDER_ROUTES({ "GET /api/provider": () => { reads++; return PROVIDER_ROUTES()["GET /api/provider"]; } }), async () => {
+    await getProviders();
+    _setEventStreamTransport(async () => ({ ok: true, body: new ReadableStream({ start() {} }) }));
+    let connected;
+    const onConnect = new Promise((r) => { connected = r; });
+    const stop = subscribeEvents(() => {}, { reconnectMs: 60_000, onConnect: connected });
+    await onConnect;
+    await getProviders();
+    stop();
+    _setEventStreamTransport(null);
+  });
+  assert.equal(reads, 2);
 });
 
 test("a throwing onEvent or onConnect never kills the stream", async () => {
