@@ -12,8 +12,8 @@
 //   { close: { code, reason } }   close the socket
 // The `welcome` itself is built by the gateway (it needs ack, desired build and reconcile list).
 
-import { CLOSE, LOST_AFTER_MS, TIMERS, WAKE_TIMEOUT_MS } from "./constants.mjs";
-import { clearTimer, log, reduceWith, setTimer } from "./effects.mjs";
+import { CLOSE, LOST_AFTER_MS, TIMERS } from "./constants.mjs";
+import { log, reduceWith } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 export function initialWorker({ workerId, kind, status = "creating", lostAfterMs = LOST_AFTER_MS }) {
@@ -58,7 +58,6 @@ function onFrame(s, fx, ev) {
       fx.push({ close: { code: CLOSE.refused, reason: "unknown" } });
       return;
     }
-    clearTimer(s, fx, "wake");
     s.status = "online";
     s.unreachableSince = null;
     s.lastFrameAt = now;
@@ -101,12 +100,12 @@ function onCmd(s, fx, ev) {
       if (LIVE.includes(s.status)) s.status = "pausing";
       return;
     case "paused":
-      if (s.status === "pausing") s.status = "paused";
+      // from waking: a wake that got no hello, and the machine was paused again
+      if (s.status === "pausing" || s.status === "waking") s.status = "paused";
       return;
     case "wake":
       if (s.status !== "paused") return void fx.push(log("warn", `worker ${s.workerId}: wake in ${s.status}`));
       s.status = "waking";
-      setTimer(s, fx, "wake", WAKE_TIMEOUT_MS);
       return;
     case "gone":
       // the machine's provider says it no longer exists: no reason to wait for it (R1 D7)
@@ -152,11 +151,5 @@ function onTick(s, fx, ev) {
   }
 }
 
-function onTimer(s, fx, ev) {
-  if (!s.timers.includes(ev.name)) return;
-  s.timers = s.timers.filter((t) => t !== ev.name);
-  if (ev.name === "wake" && s.status === "waking") goUnreachable(s, fx, ev.now ?? null);
-}
-
 /** @param {ReturnType<typeof initialWorker>} state */
-export const reduceWorker = (state, event) => reduceWith({ frame: onFrame, cmd: onCmd, timer: onTimer, tick: onTick }, `worker ${state.workerId}`, state, event);
+export const reduceWorker = (state, event) => reduceWith({ frame: onFrame, cmd: onCmd, tick: onTick }, `worker ${state.workerId}`, state, event);
