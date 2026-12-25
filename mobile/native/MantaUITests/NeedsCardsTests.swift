@@ -68,6 +68,33 @@ final class NeedsCardsTests: XCTestCase {
                        Settled(lead: "Already settled", rest: "· it was answered on your phone."))
     }
 
+    func testAFailureQuestionSaysWhatEachAnswerDoes() throws {
+        func card(cause: String, values: String, labels: String, effects: String, count: Int = 1) throws -> Decision {
+            let json = """
+            {"questions":[],"count":1,"itemWaits":[{"itemId":null,"number":null,"project":"atlas","title":"Try again?","reason":"failure","text":"","since":5,
+              "waitId":"f1","holdSeq":1,"question":"Try again?","options":\(labels),"optionValues":\(values),"next":{"kind":"apply"},
+              "failure":{"cause":"\(cause)","tasks":[{"itemId":"i","number":7,"title":"Import","project":"atlas"},{"itemId":null,"number":null,"title":"Digest","project":"atlas"}],
+                "taskCount":\(count),"projects":["atlas"],"effects":\(effects)}}]}
+            """
+            return try XCTUnwrap(NeedsCards.cards(try read(json), now: now, leadName: "Manta").decisions.first)
+        }
+        let plain = try card(cause: "restart", values: #"["retry","drop"]"#, labels: #"["Try again","Drop them"]"#,
+                             effects: #"["It starts again now.","They close without a result."]"#, count: 4)
+        XCTAssertEqual(plain.about, "#7 Import, Digest, and 2 more")
+        XCTAssertEqual(plain.options.map(\.description), ["It starts again now.", "They close without a result."])
+        XCTAssertEqual(NeedsCards.answered(plain, shown: "Try again").rest, "It starts again now.")
+        XCTAssertEqual(NeedsCards.answered(plain, shown: "my own words").rest, "Manta picks the next step with your answer.")
+        XCTAssertEqual(NeedsCards.dismissed(plain).rest, "Nothing is started again.")
+
+        let risky = try card(cause: "may-have-sent", values: #"["leave","retry"]"#, labels: #"["Don't run it","Run it again"]"#,
+                             effects: #"["Nothing is repeated.","Something may go out twice."]"#)
+        XCTAssertEqual(risky.options.last?.description, "Something may go out twice.")
+        XCTAssertEqual(NeedsCards.answered(risky, shown: "Run it again").rest, "Manta is acting on your answer.")
+
+        let pause = try card(cause: "folder-missing", values: #"["pause"]"#, labels: #"["Pause the routine"]"#, effects: #"["Nothing starts."]"#)
+        XCTAssertEqual(NeedsCards.answered(pause, shown: "Pause the routine").rest, "The routine is paused. Turn it on again in Routines.")
+    }
+
     func testWhatIsSentForEachKindOfQuestion() throws {
         let (decisions, _) = NeedsCards.cards(try read(sample), now: now, leadName: "Manta")
         let hold = try XCTUnwrap(DecisionReply.of(decisions[0], value: "Drop it", isChoice: true))
