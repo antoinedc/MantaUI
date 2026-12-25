@@ -89,10 +89,10 @@ final class MantaHomeAnswersUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS 'Fixture alert'")).firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 15), "the alert never arrived")
         sleep(8)
-        openNotifications()
+        XCTAssertTrue(iconNumber().contains("1"), "no number on the icon: \(iconNumber())")
+        lock()
         snap("10-alert")
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "the alert isn't in the list")
-        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "the alert isn't on the lock screen")
         app.launch()
         press("More")
         press("Settings")
@@ -102,7 +102,9 @@ final class MantaHomeAnswersUITests: XCTestCase {
         press("Remove")
         XCTAssertTrue(app.buttons["onboarding-manual-toggle"].waitForExistence(timeout: 25), "the box wasn't removed")
         XCUIDevice.shared.press(.home)
-        openNotifications()
+        sleep(1)
+        XCTAssertFalse(iconNumber().contains("1"), "the icon still has a number: \(iconNumber())")
+        lock()
         snap("11-alert-cleared")
         XCTAssertFalse(alert.exists, "the removed box's alert is still there")
         XCTAssertEqual(answers().count, 3)
@@ -142,11 +144,18 @@ final class MantaHomeAnswersUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
-    private func openNotifications() {
-        sleep(1)
-        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0))
-        top.press(forDuration: 0.2, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9)),
-                  withVelocity: .slow, thenHoldForDuration: 0.2)
+    /// The number on the app's icon, as VoiceOver reads it.
+    private func iconNumber() -> String {
+        let icon = springboard.icons["MantaUI"].firstMatch
+        return icon.exists ? "\(icon.value ?? "")" : "no icon"
+    }
+
+    /// The lock screen lists the delivered alerts. The first press sleeps the phone, the second wakes it.
+    private func lock() {
+        let button = NSSelectorFromString("pressLockButton")
+        XCUIDevice.shared.perform(button)
+        sleep(2)
+        XCUIDevice.shared.perform(button)
         sleep(2)
     }
 
