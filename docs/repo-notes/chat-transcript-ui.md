@@ -183,7 +183,7 @@ the box emits `toolOutput` frames for the turn (`/events`), and that the
 **Background messages (a scheduled check, webhook, message from another chat, plugin result, tracker question).** The box already records who sent each
 prompt (`promptOrigins.mjs`); `promptOriginWire.mjs` puts it on the transcript's user messages as `info.origin = {kind, ref?}` (read-only, no model
 call; contract `docs/screens/background-messages/wire-contract.md`, absent for a person, an unknown sender and an older box). The renderer
-(`backgroundMessages.ts` pure planning, `BackgroundMessages.tsx` rows) draws such a message as ONE native `<details>` source row with Manta's reply
+(`backgroundMessages.ts` pure planning, `BackgroundMessageRows.tsx` rows) draws such a message as ONE native `<details>` source row with Manta's reply
 folded under it (first line visible; open = what was sent + the whole reply); a reply that asks (a pending question, or a `question` tool part) stays
 open as an ordinary row. Consecutive background events with nothing from a person, no task result and nothing asking between them fold into one
 "N background updates · <range>" block (one digest line per source, ×N + latest reply, failures first and always listed; open = a source row per
