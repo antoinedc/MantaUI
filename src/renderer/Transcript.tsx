@@ -848,7 +848,7 @@ function TranscriptBody({
   };
 
   // What a folded message needs to keep its place when it opens or closes (FoldedMessage).
-  const foldScroll = useMemo(() => ({ scrollerElRef, followingRef, onFollowingChange }), [scrollerElRef, followingRef, onFollowingChange]);
+  const foldScroll = useMemo(() => ({ virtuosoRef, scrollerElRef, followingRef, onFollowingChange }), [virtuosoRef, scrollerElRef, followingRef, onFollowingChange]);
 
   const virtuosoContext: TranscriptContext = {
     running,
