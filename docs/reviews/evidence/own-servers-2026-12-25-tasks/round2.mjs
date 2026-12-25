@@ -262,7 +262,7 @@ async function reboot(beforeIt = () => {}) {
   if (!(await until(() => ["running", "degraded"].includes(srv("systemctl is-system-running")), 120))) say("the server is not fully up:", srv("systemctl is-system-running"));
 }
 /** One continuation on the same workspace, with both files of the first round, and one result. */
-async function continuedOnce(task) {
+async function continuedOnce(task, workspaces) {
   const two = await until(async () => (await rounds(task.id)).find((j) => j.continues === task.id && j.status === "done"), 420);
   const all = await rounds(task.id);
   check(`${task.tag}: continued once, on the server`, Boolean(two) && all.length === 2 && two.place?.on === "machine", all.map((j) => `${j.status}:${j.place?.key?.split(":")[1] ?? "box"}`).join(" "));
@@ -271,7 +271,7 @@ async function continuedOnce(task) {
   const got = await cards(task.tag);
   check(`${task.tag}: one result reported`, got.length === 1, `${got.length} messages`);
   check(`${task.tag}: it read the file only the workspace has, and the delivered commit`, got[0]?.includes("SEEN LOCAL-ONLY COMMITS 1"), /(CONTINUED|cut off)[^"\\]*/.exec(got[0] ?? "")?.[0] ?? "no text");
-  check(`${task.tag}: in the same workspace, with no new one`, only(task.name) === "LOCAL-ONLY" && [...homes()].at(-1) !== undefined && !(await records()).some((j) => j.rootJobId === task.id && j.place?.on !== "machine"));
+  check(`${task.tag}: in the same workspace, with no new one`, only(task.name) === "LOCAL-ONLY" && homes().size === workspaces, `${homes().size} of ${workspaces} workspaces`);
   check(`${task.tag}: the commit is on the box's branch once`, onBranch(task));
 }
 const restingStayed = () => check("the resting task stayed stopped", state_(resting.name) === "resting" && processes(resting.name) === 0, `${state_(resting.name)}, ${processes(resting.name)} processes`);
@@ -280,7 +280,7 @@ say("== (a)(b) the server reboots under a running task; local programs connect b
 srv("rm -f /root/replying");
 const active = await start("TAG-reboot", `SLOWREPLY ${COMMIT}`);
 await running(active);
-const workspaces = homes().size;
+let workspaces = homes().size;
 await reboot();
 await until(() => srv("test -f /run/manta-login/walls-ok && echo y") === "y", 60);
 say("walls proven; login file", loginFile(active.name), "service", unitState(active.name), "socket", socketState(active.name));
@@ -290,8 +290,7 @@ check("(a) connections after the proof and before the login don't start the work
 check("(a) and the port stays held", after[3] === "active", `socket ${after[3]} ${srv(`systemctl show -p Result --value manta-ws@${active.name}.socket`)}`);
 const bootedAt = Date.now();
 check("(a) it starts once the box gives the login", Boolean(await until(() => unitState(active.name) === "active" && loginFile(active.name) === "yes", 150)), `${((Date.now() - bootedAt) / 1000).toFixed(0)} s later`);
-await continuedOnce(active);
-check("(b) no new workspace was made", homes().size === workspaces, `${homes().size} of ${workspaces}`);
+await continuedOnce(active, workspaces);
 restingStayed();
 
 say("== (c) a reboot while the repeat check says ask");
@@ -310,10 +309,11 @@ say("== (e) the box and the server restart together");
 srv("rm -f /root/replying");
 const both = await start("TAG-both", `SLOWREPLY ${COMMIT}`);
 await running(both);
+workspaces = homes().size;
 await killServer();
 await reboot();
 await startServer();
-await continuedOnce(both);
+await continuedOnce(both, workspaces);
 restingStayed();
 
 say("== the server reboots and the wall proof fails");
