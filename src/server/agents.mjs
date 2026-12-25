@@ -9647,6 +9647,19 @@ export function createAgentsEngine({
   }
 
   /**
+   * Is this session an agent's conversation (any agent, the Architect and a broken definition included: its folder is still
+   * its home)? Such a conversation keeps its own delete. Throws when that can't be told; a session that is gone is not one.
+   */
+  async function isAgentConversation(sessionId) {
+    const rs = await oc.readSession(sessionId);
+    if (rs?.state === "missing") return false;
+    if (rs?.state !== "found") throw new AgentError(CHAT_COULDNT_CHECK);
+    if (rs.session.parentID || isMarkedInternal(rs.session)) return false;
+    const homes = await Promise.all((await scan()).entries.map(async (entry) => ({ slug: entry.slug, homes: await homeSpellings(entry) })));
+    return agentOfDirectory(rs.session.directory, homes) !== null;
+  }
+
+  /**
    * The top-level sessions of these agents' home folders (every spelling of each), from opencode's own database in ONE read: slug → its sessions. null when that store
    * can't be read (or no reader is wired): the caller lists each home through opencode instead.
    */
@@ -10660,6 +10673,7 @@ export function createAgentsEngine({
     chats,
     conversations,
     conversationReplaced,
+    isAgentConversation,
     conversationDeleted,
     deleteConversation,
     handoff,

@@ -7,6 +7,7 @@
 // Pure apart from the injected deps.
 
 import { MANTA_WORKSPACE } from "./workspaceConversation.mjs";
+import { isMantaTaskSession } from "./internalSessionMarker.mjs";
 
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
 
@@ -72,6 +73,13 @@ export const CLOSE_FAILED = "Couldn't close it — the server couldn't stop it."
 export const NO_WINDOW_NAMED = "No window was named.";
 export const SESSION_CHANGED = "That session changed — refresh and try again.";
 export const CONVERSATION_WARNING = "The session was closed, but its conversation couldn't be deleted.";
+export const HANDOFF_BUSY = "Something is still running on this conversation, so nothing was deleted. Try again in a moment.";
+export const AGENT_CHAT_REFUSAL = "This is an agent's conversation, so nothing was deleted. Delete it from the agent's page.";
+export const KEPT_WORK_REFUSAL = "Nothing was deleted: an earlier part of this conversation started work that is kept on its own, and deleting the conversation would remove that too.";
+export const BOUNDARY_UNKNOWN = "Nothing was deleted: Manta couldn't check what else this would remove. Try again.";
+
+/** OpenCode children are listed 500 at most (opencode.mjs): a list that long may not be all of them. */
+const CHILD_LIST_LIMIT = 500;
 
 /** Does the window now at the index differ from the one the user confirmed? Only the keys the client sent are compared. */
 function windowChanged(w, expect) {
@@ -101,7 +109,9 @@ function keptNotice(kept, { chose }) {
  *           wholeThread?: boolean, expect?: { opencodeSessionId?: string|null, worktreePath?: string|null } }} input
  *   `deleteConversation` (single window only) also deletes the window's opencode conversation — iOS's "delete".
  *   `wholeThread` (with `deleteConversation`) deletes every part of the conversation a handoff continued, oldest first,
- *   the live one last; without it only the window's own session goes.
+ *   the live one last; without it only the window's own session goes. It is refused, with nothing changed, from a window
+ *   that doesn't show the live part, while a handoff runs, on an agent's conversation, when an earlier part holds a chat
+ *   kept on its own (a task, a window, a handoff link: OpenCode's delete would take it too), or when that can't be checked.
  *   `expect` binds the call to the window the user confirmed (taken from its row): a window index can be re-used by
  *   another window between the confirm and the call, so every key sent must still match what is at the index, or the
  *   close is refused and nothing is touched. A forced worktree removal additionally needs `expect.worktreePath` to be
@@ -111,7 +121,9 @@ function keptNotice(kept, { chose }) {
  *   cleanOnClose: () => Promise<boolean>,
  *   removeWorktree: (a: {path: string, force: boolean}) => Promise<{removed: boolean, reason?: string}>,
  *   deleteConversation?: (sessionId: string) => Promise<unknown>,
- *   threadOf?: (sessionId: string) => { liveSessionId: string, all: string[] },
+ *   holdThread?: <T>(sessionId: string, run: (hold: { refused: "stale"|"busy" } | { refused?: undefined, parts: string[], isLinked: (id: string) => boolean }) => Promise<T>) => Promise<T>,
+ *   isAgentConversation?: (sessionId: string) => Promise<boolean>,
+ *   childrenOf?: (sessionId: string) => Promise<{ id: string, metadata?: object }[]>,
  *   killWindow: (a: {sessionName: string, windowIndex: number}) => Promise<unknown>,
  *   killSession: (name: string) => Promise<unknown>,
  *   projectMetaDelete: (name: string) => Promise<unknown>,
@@ -120,8 +132,51 @@ function keptNotice(kept, { chose }) {
  * }} d
  */
 export async function closeSession(input, d) {
+  const sid = input?.expect?.opencodeSessionId;
+  if (input?.wholeThread !== true || input.deleteConversation !== true || input.windowIndex == null || !sid) {
+    return runClose(input, d, null); // (without a named conversation a delete is refused there)
+  }
+  if (!d.holdThread) return { ok: false, error: BOUNDARY_UNKNOWN };
+  // No handoff can start on the conversation from here until the last part is gone.
+  return d.holdThread(sid, async (hold) => {
+    if (hold.refused) return { ok: false, error: hold.refused === "busy" ? HANDOFF_BUSY : SESSION_CHANGED };
+    const why = await boundaryRefusal(hold, d);
+    return why ? { ok: false, error: why } : runClose(input, d, hold.parts);
+  });
+}
+
+/**
+ * Why deleting every part would take more than this conversation (or could), or null. Read-only. The live part (last) is
+ * deleted as it is without `wholeThread`; what is checked below is what the EARLIER parts would take with them, live and
+ * archived. A part's own subagents belong to it and go with it.
+ */
+async function boundaryRefusal({ parts, isLinked }, d) {
+  try {
+    for (const id of parts) if (await d.isAgentConversation(id)) return AGENT_CHAT_REFUSAL;
+    const shown = new Set((await d.listProjects()).flatMap((p) => p.windows ?? []).map((w) => w.opencodeSessionId));
+    const parents = parts.slice(0, -1);
+    const seen = new Set(parts);
+    for (const parent of parents) {
+      const children = await d.childrenOf(parent);
+      if (children.length >= CHILD_LIST_LIMIT) return BOUNDARY_UNKNOWN;
+      for (const child of children) {
+        if (shown.has(child.id) || isLinked(child.id) || isMantaTaskSession(child)) return KEPT_WORK_REFUSAL;
+        if (!seen.has(child.id)) {
+          seen.add(child.id);
+          parents.push(child.id); // …and what that one started
+        }
+      }
+    }
+    return null;
+  } catch (e) {
+    (d.warn ?? console.warn)("[close] couldn't check what a conversation delete would remove", e?.message ?? e);
+    return BOUNDARY_UNKNOWN;
+  }
+}
+
+async function runClose(input, d, threadParts) {
   const warn = d.warn ?? ((m, e) => console.warn(m, e?.message ?? e ?? ""));
-  const { project, windowIndex, dirtyWorktree, deleteConversation, wholeThread, expect } = input ?? {};
+  const { project, windowIndex, dirtyWorktree, deleteConversation, expect } = input ?? {};
   // Nothing named (or something that can't be a window) is a refusal the caller can show, never a silent success.
   if (typeof project !== "string" || !project || (windowIndex != null && !Number.isInteger(windowIndex))) {
     return { ok: false, reason: "invalid", message: NO_WINDOW_NAMED, error: NO_WINDOW_NAMED };
@@ -196,9 +251,7 @@ export async function closeSession(input, d) {
   }
   const conversation = single && deleteConversation === true ? expect.opencodeSessionId : null;
   if (conversation && d.deleteConversation) {
-    // Only from the live session: a window that shows an earlier part never takes the rest of the conversation with it.
-    const thread = wholeThread === true ? d.threadOf?.(conversation) : null;
-    const parts = thread?.liveSessionId === conversation ? thread.all : [conversation];
+    const parts = threadParts ?? [conversation];
     let undeleted = false;
     for (const id of parts) {
       try {

@@ -55,6 +55,7 @@ class Rollback extends Error {}
 const PREAMBLE_SEP = "\n\n---\n\n";
 const OP_GENERATE = "handoff-generate";
 const OP_START = "handoff-start";
+const OP_DELETE = "conversation-delete";
 const MAX_POST_ATTEMPTS = 4;
 /** A cheap summary write gets this long before it is abandoned (spec B3). */
 const CONDENSED_TIMEOUT_MS = 60_000;
@@ -2030,6 +2031,27 @@ export function createHandoffEngine(deps = {}) {
 
   const handoffMessageOf = (sessionId) => handoffMessageRule(state, sessionId);
 
+  /**
+   * Run `run` on the whole conversation whose LIVE session is `sessionId`, with no handoff able to start on it or move its
+   * window meanwhile. `run` gets every part, oldest first, or why it can't have them: `stale` (`sessionId` is not the live
+   * end) or `busy` (a handoff, or another operation, is on it).
+   */
+  function withWholeThread(sessionId, run) {
+    return withChainExclusive(sessionId, async () => {
+      const thread = createThreadResolver(state)(sessionId);
+      if (thread.liveSessionId !== sessionId) return run({ refused: "stale" });
+      const starting = Object.values(state.records).some((r) => r.state === "starting" && (r.fromSessionId === sessionId || r.successorId === sessionId));
+      if (starting || state.fences[sessionId] || releasing.has(sessionId)) return run({ refused: "busy" });
+      const token = acquireOperation(sessionId, OP_DELETE);
+      if (!token) return run({ refused: "busy" });
+      try {
+        return await run({ parts: thread.all, isLinked: (id) => Boolean(state.links[id]) });
+      } finally {
+        releaseOperation(sessionId, token);
+      }
+    });
+  }
+
   function chainOf(sessionId) {
     const out = new Set([sessionId]);
     let t = sessionId;
@@ -2998,6 +3020,7 @@ export function createHandoffEngine(deps = {}) {
     thread,
     threadResolver,
     handoffMessageOf,
+    withWholeThread,
     handoffInFlight,
     policyFor,
     summariesFor,

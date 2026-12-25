@@ -233,3 +233,40 @@ test("startup cleanup still drops a conversation with no part left", async () =>
   await engine.sweep(async () => false);
   assert.deepEqual(JSON.parse(w.disk.json).links, {});
 });
+
+test("holding a conversation for delete: only from its live end, and no handoff can start on it meanwhile", async () => {
+  const w = createWorld();
+  started(w);
+  const engine = w.build();
+  assert.deepEqual(await engine.withWholeThread("ses_old", async (h) => h), { refused: "stale" });
+  await engine.withWholeThread("ses_pred", async (h) => {
+    assert.deepEqual(h.parts, ["ses_old", "ses_pred"]);
+    assert.equal(h.isLinked("ses_old"), true);
+    await engine.create({ sessionId: "ses_pred", trigger: "agent", action: "handoff", body: FULL_BODY });
+    await engine.onTurnEnd("ses_pred", { success: true });
+    await settle();
+    assert.equal(w.windows[0].sid, "ses_pred", "the window did not move");
+    assert.equal(w.created.length, 0);
+  });
+});
+
+test("holding a conversation for delete is refused at every step of a start, and works again after it", async () => {
+  const w = createWorld();
+  started(w);
+  const seen = [];
+  let engine;
+  const check = async (at) => {
+    const live = w.windows[0].sid;
+    // never awaited inside the step: a hold queues behind the step's own chain lock
+    seen.push([at, engine.withWholeThread(live, async (h) => h.refused ?? "held")]);
+  };
+  engine = w.build({ hooks: { step: check } });
+  await engine.create({ sessionId: "ses_pred", trigger: "agent", action: "handoff", body: FULL_BODY });
+  await engine.onTurnEnd("ses_pred", { success: true });
+  await settle();
+  const answers = await Promise.all(seen.map(async ([at, p]) => [at, await p]));
+  assert.ok(answers.length > 5);
+  assert.deepEqual(answers.filter(([at, a]) => a === "held" && at !== "committed" && at !== "release-post"), []);
+  const succ = w.windows[0].sid;
+  assert.deepEqual(await engine.withWholeThread(succ, async (h) => h.parts), ["ses_old", "ses_pred", succ]);
+});
