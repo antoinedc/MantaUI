@@ -99,6 +99,8 @@ final class MantaHomeAnswersUITests: XCTestCase {
         for _ in 0..<12 where !(remove.exists && remove.isHittable) { app.swipeUp() }
         remove.tap()
         press("Remove")
+        // The fixture box can't sign a device out, and the app says so.
+        press("OK")
         XCTAssertTrue(app.buttons["onboarding-manual-toggle"].waitForExistence(timeout: 25), "the box wasn't removed")
         XCUIDevice.shared.press(.home)
         lock()
