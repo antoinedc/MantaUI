@@ -1463,3 +1463,27 @@ test("a run on a machine that had sent is asked about at once: the lead isn't to
   assert.equal(r.calls("tellLead").length, 0);
   assert.equal((await questions(r)).length, 1);
 }));
+
+// ---- a retry with no row (the newest run is stopped, lost or running, so the ledger makes none) ---------------------------------------------
+for (const status of ["stopped", "lost", "running"]) {
+  const retryWithNoRow = async (r) => {
+    const item = r.item();
+    r.run("job_1", item, { at: T0 - 10 * MIN, job: { error: "provider error 500" } });
+    r.run("job_2", item, { at: T0 - MIN, status, job: { childSessionID: null, submittedAt: null } });
+    let verdict = "checking";
+    for (let i = 0; i < 5 && verdict === "checking"; i++) {
+      verdict = await r.engine.mayRepeat({ jobId: "job_1", how: "retry" });
+      await new Promise(setImmediate);
+    }
+    assert.deepEqual(r.rows(), [], "the ledger made no row");
+    return verdict;
+  };
+
+  test(`no row, newest run ${status}: an earlier run that sent holds the retry`, () => world(finishedSend(), async (r) => {
+    assert.equal(await retryWithNoRow(r), "hold");
+  }));
+
+  test(`no row, newest run ${status}: earlier runs that sent nothing let it start`, () => world({ realGate: FINDS_NOTHING }, async (r) => {
+    assert.equal(await retryWithNoRow(r), "yes");
+  }));
+}

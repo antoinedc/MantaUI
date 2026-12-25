@@ -159,15 +159,23 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   }
 
   /**
-   * The tracker's retry, a fresh session: "yes" | "checking" | "ask" | "done". From the item's newest row in any state, so a row that
-   * closed keeps what it knew. With no row, the gate alone.
+   * The tracker's retry, a fresh session: "yes" | "checking" | "ask" | "done" | "hold". From the item's newest row in any state, so a row that
+   * closed keeps what it knew. With no row, the task's earlier runs, then the gate; "hold": one of them may have sent something, and no row
+   * here can ask, so the tracker tells.
    */
   async function mayRepeat(a) {
     const itemId = get(SQL.workOfRun, a.jobId)?.item_id;
     switchOn(); // first: a row marked here must not be closed as history by the first pass
     let row = itemId ? get(SQL.rowsOfItem, itemId) : get(SQL.openOfJob, a.jobId, a.jobId);
     if (!row && itemId) { await ledger.jobEnded({ id: a.jobId }); row = get(SQL.rowsOfItem, itemId); }
-    if (!row) return gate.mayRepeat(a);
+    if (!row) {
+      for (const r of itemId ? foundOf({ item_id: itemId }) : []) {
+        const finding = await readRun(r);
+        if (!finding) return "checking";
+        if (finding.effect !== "none") return "hold";
+      }
+      return gate.mayRepeat(a);
+    }
     const told = (verdict) => { if (verdict !== "yes" && verdict !== "checking") run(SQL.reopen, row.id); return verdict; }; // never stopped with nobody told
     const sent = row.routine_id ? [] : foundOf(row).flatMap((r) => r.findings).filter((f) => f.effect !== "none");
     if (sent.length) {
@@ -207,14 +215,20 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     return runs.map((r) => ({ ...r, findings: saved.flatMap((s) => s[r.job_id] ?? []) }));
   }
 
+  /** What the whole record of a run holds; null while the check runs. */
+  async function readRun(r) {
+    // a session id that is missing never reads as "never started": only the box's own end reason does
+    const ran = r.session_id ? { sessionId: r.session_id, started: true } : r.end_reason === "never-started" && !r.continues ? { sessionId: null, started: false } : null;
+    if ((await gate.mayRepeat({ jobId: r.job_id, how: "record", ran })) === "checking") return null;
+    return findingFrom(r.job_id, "record") ?? { how: "record", effect: "unknown" };
+  }
+
   /** Reads the whole record of each run not read yet. "checking": not all yet. `enough`: stops at the first that sent or can't be told. */
   async function readRuns(row, { enough = false } = {}) {
     for (const r of foundOf(row)) {
       if (wholeRead(r)) continue;
-      // a session id that is missing never reads as "never started": only the box's own end reason does
-      const ran = r.session_id ? { sessionId: r.session_id, started: true } : r.end_reason === "never-started" && !r.continues ? { sessionId: null, started: false } : null;
-      if ((await gate.mayRepeat({ jobId: r.job_id, how: "record", ran })) === "checking") return "checking";
-      const finding = findingFrom(r.job_id, "record") ?? { how: "record", effect: "unknown" };
+      const finding = await readRun(r);
+      if (!finding) return "checking";
       save(row, { jobId: r.job_id, finding });
       if (enough && finding.effect !== "none") break;
     }

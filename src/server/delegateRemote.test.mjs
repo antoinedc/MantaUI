@@ -9,6 +9,7 @@ import {
   buildJobPrompt,
   countsTowardCap,
   createDelegateEngine,
+  cutOffEnd,
   loadJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
@@ -499,6 +500,7 @@ test("engine-lost and machine-lost resume the task once", async () => {
     w.engine = w.newEngine();
     const job = await start(w);
     await report(w, job, { outcome: "failed", endCode, resultText: "" });
+    assert.equal(cutOffEnd(w.job(job.id)), true, `${endCode}: still read as cut off, so the tracker retries it`);
     await settled(() => w.jobs.length === 2 && w.jobs[1].launchState === "running");
     assert.deepEqual(resumed, [job.id], endCode);
     assert.equal(texts(w).length, 0, "the cut round's result waits for the resume");
@@ -509,6 +511,21 @@ test("engine-lost and machine-lost resume the task once", async () => {
     assert.equal(resumed.length, 1, "never a second time");
     assert.equal(texts(w).length, 1);
   }
+});
+
+test("a run lost to the engine whose record is complete and sent nothing is resumed", async () => {
+  const w = world();
+  const resumed = [];
+  w.deps.autoResume = async (job) => void resumed.push(job.id);
+  w.deps.mayRepeat = createRepeatGate({
+    loadJobs: async () => w.jobs, folderExists: () => false, check: async () => ({ effect: "unknown" }), log: { log: () => {}, warn: () => {} },
+    readHistory: async () => [{ content: [{ type: "tool", name: "read", state: { status: "completed", input: {}, output: "ok" } }] }],
+  }).mayRepeat;
+  w.engine = w.newEngine();
+  const job = await start(w);
+  await report(w, job, { outcome: "failed", endCode: "engine-lost", resultText: "", complete: true });
+  await settled(() => resumed.length === 1);
+  assert.deepEqual(resumed, [job.id]);
 });
 
 test("prepare-failed on a first attempt runs once on the box, on the same record", async () => {

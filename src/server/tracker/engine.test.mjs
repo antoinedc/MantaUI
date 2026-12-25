@@ -4875,6 +4875,16 @@ for (const [may, why] of [["ask", "part of it may already have gone out"], ["don
   });
 }
 
+test("with failure recovery on, a retry held for want of anywhere else to say it is told to the lead", async (t) => {
+  const { w, id, gate } = await failedOnce(t, { recoveryOwnsFailures: true });
+  gate.may = "hold";
+  await w.engine.dispatchDue();
+  w.now += DAY;
+  await w.engine.sweep();
+  assert.equal(w.launches.length, 1);
+  assert.match(sql(w, "SELECT held FROM item WHERE id=?", id).held, /part of it may already have gone out/);
+});
+
 /** The failed run as the work records it (the binder writes these on a box): what "Run again" reads. */
 const recordFailedRun = (w, itemId, jobId) => w.store.trackerHandle().run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,?,?,?,?,?,?)", jobId, itemId, P, "task", "filed", "Build", "failed", w.now, w.now);
 

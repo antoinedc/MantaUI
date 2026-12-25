@@ -5900,9 +5900,12 @@ async function descendantEvidence(job, active, deps) {
 // restarts the grace.
 export const LOST_RUN_GRACE_MS = 90_000;
 export const LOST_RUN_MESSAGE = "the run was cut off — opencode stopped before it finished";
+/** The same for a run whose machine was lost: what it did last never reached the box. */
+export const LOST_MACHINE_MESSAGE = "the run was cut off — the machine running it was lost. Something may already have been sent.";
+export const LOST_RUN_MESSAGES = [LOST_RUN_MESSAGE, LOST_MACHINE_MESSAGE];
 const LOST_RUN_MAX_RECORDS = 500;
 /** Did the box cut this run off (opencode stopped before it finished, or its turn was interrupted by something that wasn't a stop or a pause)? A stop that opencode answered late (`stopTried`) is still the user's stop. */
-export const cutOffEnd = (job) => job?.status === "failed" && !job.stopTried && (job.error === LOST_RUN_MESSAGE || job.error === "interrupted");
+export const cutOffEnd = (job) => job?.status === "failed" && !job.stopTried && (LOST_RUN_MESSAGES.includes(job.error) || job.error === "interrupted");
 const LOST_RUN_RECORD_TTL_MS = 60 * 60_000;
 const lostRuns = new Map(); // job id -> { firstSeenAt, checks, sessionUpdatedAt, updatedAt }
 
@@ -9238,7 +9241,7 @@ function endOfResult(job, result) {
   if (job.stopRequested || outcome === "stopped" || endCode === "cancelled-before-start") return { status: "stopped", error: "stopped by user" };
   // (a question's turn is interrupted on purpose: the stored decision wins)
   if (outcome === "done" || outcome === "blocked" || (interrupted && job.decision)) return { status: "done", blocked: outcome === "blocked" };
-  if (endCode === "engine-lost" || endCode === "machine-lost") return { status: "failed", error: LOST_RUN_MESSAGE, interrupted: true, lostRun: true };
+  if (endCode === "engine-lost" || endCode === "machine-lost") return { status: "failed", error: endCode === "machine-lost" ? LOST_MACHINE_MESSAGE : LOST_RUN_MESSAGE, interrupted: true, lostRun: true };
   if (endCode === "time-limit") return { status: "failed", error: `reached its time limit of ${formatDuration(withLivenessDefaults(job).ceilingMs)}`, endReason: "time-limit" };
   if (endCode === "stalled") return { status: "failed", error: said ?? stallMessage({}, ""), endReason: "stalled" };
   if (interrupted) return { status: "failed", error: "interrupted", interrupted: true };
@@ -9275,6 +9278,8 @@ async function remoteResult(jobId, attempt, result, deps) {
   const git = result.git;
   const note = offBox(job) ? keptNote(result) : undefined;
   const left = offBox(job) ? leftOnlyThere(result) : undefined;
+  // (part of this record never reached the box: no whole-record read may call its repeat safe. A run cancelled before its start did nothing)
+  const incomplete = offBox(job) && result.complete === false && result.endCode !== "cancelled-before-start";
   const res = await finishV2Job(job, end.status, end.error ?? null, deps, {
     interrupted: !!end.interrupted,
     lostRun: !!end.lostRun,
@@ -9287,7 +9292,7 @@ async function remoteResult(jobId, attempt, result, deps) {
       endHead: /^[0-9a-f]{40}$/.test(git?.headSha ?? "") ? git.headSha : null,
       filesChanged: await remoteFilesChanged(job, result, deps),
       failure: offBox(job) ? remoteFailure(job, result) : undefined,
-      fields: { ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
+      fields: { ...(incomplete ? { recordIncomplete: true } : {}), ...(git?.headSha ? { endHead: git.headSha } : {}), ...(git?.branch ? { branch: git.branch } : {}), place: { ...job.place, ...(note ? { note } : {}), ...(left === undefined ? {} : { onlyThere: left }) } },
     },
   });
   if (!res.ok) throw new Error(`the result of ${job.id} was not stored: ${res.skipped}`);

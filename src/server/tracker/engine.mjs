@@ -155,7 +155,7 @@ export function createTrackerEngine({
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
   recoveryOwnsFailures = false, // failure recovery is on (work/recovery): a failed task raises no hold here, its ledger row recovers and asks
-  mayRepeat = async () => "yes", // ({ jobId, how, ran }) → may a failed task be run again? (work/recovery/repeatGate.mjs): "yes" | "checking" | "ask" | "done"
+  mayRepeat = async () => "yes", // ({ jobId, how, ran }) → may a failed task be run again? (work/recovery/repeatGate.mjs): "yes" | "checking" | "ask" | "done" | "hold" (work/recovery/engine.mjs)
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
@@ -1337,7 +1337,7 @@ export function createTrackerEngine({
       const i = itemRow(row.item_id), lab = labelRow(row.label_id);
       event(i.id, "end-checked", { kind: "system", id: "dispatcher" }, { dispatchId: row.id, jobId: repeated.jobId }); // judged: clearing the hold must not retry it again
       const why = may === "done" ? "what it sends or releases already went out" : "part of it may already have gone out";
-      if (recoveryOwnsFailures) return;
+      if (recoveryOwnsFailures && may !== "hold") return; // ("hold": recovery has no row to ask from)
       hold(i.id, TASK_FAILED, `The task for "${lab.name}" on #${i.number} failed and wasn't started again: ${why}`, { kind: "system", id: "dispatcher" }, null, { labelId: lab.id, round: row.round, subject: lab.name });
     });
     return false;

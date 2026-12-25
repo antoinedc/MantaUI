@@ -5,7 +5,7 @@
 // the failures of the last 24 h that the project status still counts, marked `quiet`.
 import { randomUUID } from "node:crypto";
 import { causeOf, missingFolderIn, signInSuggested } from "../../../shared/failureCause.mjs";
-import { LOST_RUN_MESSAGE, rootJobOf } from "../../delegate.mjs";
+import { LOST_RUN_MESSAGES, rootJobOf } from "../../delegate.mjs";
 import { STANDING_FAILURE } from "../failureRule.mjs";
 
 export const RECOVERY_WINDOW_MS = 4 * 60 * 60_000; // how long recovering may last, from the first failure
@@ -96,7 +96,7 @@ export function createRecoveryLedger({ handle, loadJobs, folderState, usableAcco
       error: job?.error ?? null,
       endReason: job?.endReason ?? r.end_reason,
       failure: { ...job?.failure, provider },
-      lostRun: job?.error === LOST_RUN_MESSAGE,
+      lostRun: LOST_RUN_MESSAGES.includes(job?.error),
       runStartedAt: r.started_at,
       resetsAt: job ? (await read("the plan limit", r.job_id, () => planLimit(job)))?.resetsAt ?? null : null,
       now: now(),

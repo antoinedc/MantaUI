@@ -40,12 +40,17 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     if (!entry) seen.set(key, (entry = { since: now() }));
     if (entry.verdict) return entry.verdict;
     if (entry.running) return "checking";
+    let job;
     const settle = (verdict, answer = null) => {
+      // part of its record never reached the box: a read of the whole record can't say that nothing, or that everything, went out
+      if (job?.recordIncomplete && how !== "resume" && (verdict === "yes" || verdict === "done")) {
+        verdict = "ask";
+        answer = { ...answer, effect: answer?.effect === "all" ? "some" : "unknown", why: "part of its record never reached the box" };
+      }
       Object.assign(entry, { verdict, answer, running: false });
       log.log?.(`[recovery] ${how} of ${jobId}: ${verdict}${answer ? ` (effect ${answer.effect}${answer.why ? `, ${answer.why}` : ""})` : " (nothing that could act outside)"}`);
       return verdict;
     };
-    let job;
     let calls;
     try {
       job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null, parentDirectory: ran.folder });
