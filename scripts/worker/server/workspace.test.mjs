@@ -300,7 +300,7 @@ test("an uninstall that was cut at any of its steps leaves nothing when run agai
   }
 });
 
-test("the programs go last: an uninstall that fails on the state folder can be run again", async (t) => {
+test("the programs go last: an uninstall that fails on the state folder can be run again", { skip: process.getuid?.() === 0 }, async (t) => {
   const w = await installed(t);
   const stuck = join(w.paths.state, "stuck");
   mkdirSync(stuck);
