@@ -175,6 +175,7 @@ let package = Package(
                 "HomeModelTests.swift",
                 "NeedsCardsTests.swift",
                 "PhoneReviewFixesTests.swift",
+                "AnswerRecordTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
