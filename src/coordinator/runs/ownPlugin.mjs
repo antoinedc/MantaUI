@@ -85,12 +85,12 @@ export function createPlugin(args) {
   const logins = new Map();
   /** A server that restarted has lost its logins and started nothing: the task's is given again, which starts it. */
   async function restore(set, runKey, vmId) {
-    const login = logins.get(jobOf(runKey));
-    if (!login) return;
+    if (!logins.get(jobOf(runKey))) return;
     try {
       // (only its service being down calls for it: a server on its way down takes a login that the restart then loses)
       const w = await set.provider.get(vmId);
-      if (w?.state === "running" && !w.active) await set.plugin.login({ key: runKey, token: login.token });
+      // (read now: the login may have been renewed while the server was asked)
+      if (w?.state === "running" && !w.active) await set.plugin.login({ key: runKey, token: logins.get(jobOf(runKey)).token });
     } catch (e) {
       log("warn", `run ${runKey}: its login is not back on its server yet: ${e.message}`);
     }

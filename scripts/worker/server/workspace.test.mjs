@@ -300,6 +300,20 @@ test("a task's service is not started at boot: only behind proven walls, once th
   assert.equal(starts(), 0, "a resting one stays stopped");
 });
 
+test("a task's service needs this boot's walls AND its login, also when its held port asks; preparing needs no login", async (t) => {
+  const w = world(t);
+  const conditions = (name) => w.dropIn(name).split("[Service]")[0].split("\n").filter((l) => l.startsWith("ConditionPathExists="));
+  const both = [`ConditionPathExists=${join(w.paths.run, "walls-ok")}`, `ConditionPathExists=${join(w.paths.run, "a.json")}`];
+  await w.make("a");
+  assert.deepEqual(conditions("a"), both, "made: the port is held, and only these two let a connection start it");
+  await w.call("start a", ENROL);
+  assert.deepEqual(conditions("a"), both, "running: the same after a reboot, when the login file is gone");
+  let prepared;
+  w.onCommand = (line) => line === "systemctl start manta-ws@p.service" && (prepared = conditions("p"));
+  await w.call("prepare p --image other", JSON.stringify({ ref: "refs/heads/main", download: "d1", sha256: "a".repeat(64), install: "" }));
+  assert.deepEqual(prepared, [both[0]]);
+});
+
 test("after a restart of the server, nothing is started or woken until the walls are proven again", async (t) => {
   const w = world(t);
   await w.make();

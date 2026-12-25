@@ -150,6 +150,7 @@ test("a task whose service is down on a server that is back gets the current log
       serverCommand: async ({ argv }) => {
         if (!w.up) throw new Error("the server can't be reached");
         assert.deepEqual(argv, ["get", "t-1"]);
+        await w.during?.();
         return { ok: true, workspace: { name: "t-1", image: "p", state: w.state, active: w.active } };
       },
     },
@@ -175,6 +176,17 @@ test("a task whose service is down on a server that is back gets the current log
   await plugin.checkLost();
   await plugin.checkLost();
   assert.deepEqual(sent, [{ key: "job:1", token: "current" }]);
+  // the login is renewed while the server is being asked about the service: the older one must not be written over it
+  w.active = false;
+  w.during = async () => {
+    w.during = null;
+    await plugin.login({ key: "job:1", token: "renewed" });
+    w.active = false; // (still down when the answer is read)
+  };
+  sent.length = 0;
+  await plugin.checkLost();
+  assert.deepEqual(sent.map((s) => s.token), ["renewed", "renewed"]);
+  sent.splice(0, 2, { key: "job:1", token: "renewed" });
   Object.assign(w, { state: "resting", active: false });
   await plugin.checkLost();
   w.link = "online";
