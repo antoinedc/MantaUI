@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
@@ -746,6 +746,30 @@ test("a commit no branch holds, made by a task that then ended, is there when th
     assert.equal(existsSync(job.worktree), false);
     assert.equal((await nextRound(w, job)).ok, true);
     assert.equal(git(job.worktree, "rev-parse", "HEAD").trim(), sha);
+  });
+});
+
+test("REVIEW #642 round 2: a follow-up is not started without its saved work, untold, when git could only half remove the folder", async () => {
+  await withKept(async (v) => {
+    const { w, start: startHere } = v;
+    const job = await startHere();
+    await writeFile(join(job.worktree, ".gitignore"), "data/\n");
+    git(job.worktree, "add", ".gitignore");
+    git(job.worktree, "commit", "-m", "work");
+    // what a container run as root leaves (or a read-only package cache): ignored files the box's user can't delete
+    const data = join(job.worktree, "data");
+    await mkdir(data);
+    await writeFile(join(data, "f"), "x");
+    await chmod(data, 0o555);
+    await writeFile(join(job.worktree, "new.txt"), "new");
+    try {
+      await warnedResult(() => finishOk(w, job));
+      const res = await warnedResult(() => nextRound(w, job));
+      const told = !res.ok || /refs\/manta\/kept\//.test(sentText(w));
+      assert.equal(existsSync(join(job.worktree, "new.txt")) || told, true, "the round started in a folder without the unsaved work, and nothing says where it is");
+    } finally {
+      await chmod(data, 0o755).catch(() => {});
+    }
   });
 });
 
