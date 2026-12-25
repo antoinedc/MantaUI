@@ -50,6 +50,8 @@ final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Whether the widget's frame may scroll (the expand sheet only).
     private let scrolls: Bool
 
+    private var loads = WidgetSchemeLoads()
+
     init(serverURL: URL?, scrolls: Bool) {
         self.serverURL = serverURL
         self.scrolls = scrolls
@@ -57,6 +59,7 @@ final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let box = WidgetSchemeTaskBox(urlSchemeTask)
+        loads.start(urlSchemeTask)
         guard let requestURL = urlSchemeTask.request.url,
               let route = WidgetRoute(url: requestURL) else {
             fail(urlSchemeTask, box: box)
@@ -83,13 +86,14 @@ final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
     private func fail(_ task: WKURLSchemeTask, box: WidgetSchemeTaskBox) {
         if let url = task.request.url {
             deliver(.failure(MantaError.transport("bad widget request")), url: url, box: box)
-        } else {
+        } else if loads.claim(box.task) {
             box.task.didFailWithError(self.boxed(MantaError.transport("bad widget request")))
         }
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
-        // A one-shot fetch; there is nothing to cancel on stop.
+        // The fetch runs on; its answer is dropped.
+        loads.stop(urlSchemeTask)
     }
 
     /// The auth-exempt box URL for a widget id, used both to fetch the HTML
@@ -119,6 +123,7 @@ final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
     /// from the box passes through UNCHANGED — that is what applies the same
     /// sandbox policy on both clients.
     private func deliver(_ result: Result<(Data, Int, String?), Error>, url: URL, box: WidgetSchemeTaskBox) {
+        guard loads.claim(box.task) else { return }
         switch result {
         case .failure(let error):
             box.task.didFailWithError(self.boxed(error))
