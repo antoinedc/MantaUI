@@ -3576,7 +3576,6 @@ repeatGateBuilt(createRepeatGate({
   loadJobs: () => delegateEngine.loadRecordsStrict(),
   readHistory: (sid) => oc.listRawTimeline(sid, { type: "assistant" }),
   listChildSessions: (sid) => oc.listChildSessions(sid),
-  folderExists: existsSync,
   check: createOutsideCheck({
     redact: async (text) => {
       const r = await trialScanner.redact(text);

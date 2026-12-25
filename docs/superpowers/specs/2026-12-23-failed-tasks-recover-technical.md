@@ -92,10 +92,11 @@ The task record gains `failure: { type, status, provider, model, seatId }` when 
 1. No call in doubt, or only tools that can't act outside (read, search, edit files, todo, read a web page): `yes`, with no model call.
 2. Anything else, any shell command included: run the check.
 
-**The check** is one hidden session that can only read, grep and glob, inside the run's own folders. It has no shell, web, MCP or edit tool, so it can't send. It gets the calls in doubt with their output (secrets removed) and the action kinds from the user's settings: deploy, publish, send, delete, spend.
-- It answers `{ effect: none | all | some | unknown, kind, done, total, evidence[] }`. The box finds each quote in the record or file; an answer whose quotes aren't there is `unknown`.
+**The check** is one hidden session with no tool and no file access, so it can't send, and no log or other file reaches its model. It gets the calls in doubt with their output (secrets removed) and the action kinds from the user's settings: deploy, publish, send, delete, spend.
+- It answers `{ effect: none | all | some | unknown, kind, done, total, evidence[] }`. The box finds each quote in those calls; an answer whose quotes aren't there, or that names a file, is `unknown`.
 - A count is shown only when a verified quote supports it. Otherwise the design's "counts aren't known" text is used.
-- A detached process can still be sending, so an `unknown` or still-growing log is read again once, before the 10 min limit.
+- It is asked once: nothing new can be read, so there is no second ask. A check that could not run is tried again, within the 10 min limit.
+- So a send known only from a log file becomes a question, not an answer.
 
 | Effect | Then |
 |---|---|
