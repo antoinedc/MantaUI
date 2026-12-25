@@ -45,7 +45,8 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
   const images = async () => (await verb(["list"])).images;
   const get = async (ref) => {
     const w = await workspace(ref);
-    return w && view(w);
+    // `active`: its task's service runs
+    return w && { ...view(w), active: w.active };
   };
 
   return {

@@ -138,45 +138,47 @@ test("a follow-up stays where its task's machine is, on either kind", (t) => {
   assert.deepEqual(given, [["on-freestyle", "freestyle"], ["on-server", "server"], ["new", "server"]]);
 });
 
-test("a task whose worker is gone gets the current login again, once, as soon as its server takes it", async (t) => {
+test("a task whose service is down on a server that is back gets the current login again, and only then", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sent = [];
-  const w = { link: "online", up: false };
+  const w = { link: "online", up: true, state: "running", active: true };
   const plugin = createPlugin({
     core: { linkState: () => w.link, giveUp: () => {} },
     store: { getRun: () => ({ run: { status: "running" } }) },
-    events: {},
+    events: {
+      serverCommand: async ({ argv }) => {
+        if (!w.up) throw new Error("the server can't be reached");
+        assert.deepEqual(argv, ["get", "t-1"]);
+        return { ok: true, workspace: { name: "t-1", image: "p", state: w.state, active: w.active } };
+      },
+    },
     config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
     create: ({ provider }) => ({
-      records: () => (provider ? { "job:1": { runKey: "job:1", workerId: "w1", state: "running" } } : {}),
+      records: () => (provider ? { "job:1": { runKey: "job:1", workerId: "w1", vmId: "t-1", state: "running" } } : {}),
       holds: () => Boolean(provider),
-      login: async (next) => {
-        if (provider && !w.up) throw new Error("the server can't be reached");
-        sent.push([provider ? "server" : "freestyle", next]);
-        return true;
-      },
+      login: async (next) => (sent.push(next), (w.active = true)),
       stop: () => {},
     }),
     log: () => {},
   });
   t.after(() => plugin.stop());
-  w.up = true;
   await plugin.login({ key: "job:1", token: "old" });
   await plugin.login({ key: "job:1", token: "current" });
   sent.length = 0;
-  await plugin.checkLost();
-  assert.deepEqual(sent, [], "connected: nothing to restore");
   w.link = "unreachable";
-  w.up = false;
-  await plugin.checkLost(); // the server is still down
+  await plugin.checkLost();
+  assert.deepEqual(sent, [], "its service runs: only the line to the box is down");
+  Object.assign(w, { up: false, active: false });
+  await plugin.checkLost(); // the server is restarting
   w.up = true;
   await plugin.checkLost();
   await plugin.checkLost();
-  assert.deepEqual(sent, [["server", { key: "job:1", token: "current" }]]);
+  assert.deepEqual(sent, [{ key: "job:1", token: "current" }]);
+  Object.assign(w, { state: "resting", active: false });
+  await plugin.checkLost();
   w.link = "online";
+  w.state = "running";
   await plugin.checkLost();
-  w.link = "unreachable";
-  await plugin.checkLost();
-  assert.equal(sent.length, 2, "the next time it goes, again");
+  assert.equal(sent.length, 1, "nothing for a resting one, nor for one whose worker is connected");
 });
