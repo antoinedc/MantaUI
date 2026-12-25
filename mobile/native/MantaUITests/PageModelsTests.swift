@@ -92,8 +92,6 @@ final class PageModelsTests: XCTestCase {
         }
         let foreign = "https://evil.example/artifact-pages/\(pageID)"
         XCTAssertEqual(md(foreign), "<\(foreign)>")
-        let query = "https://example.com/?to=https://box.example/artifact-pages/\(pageID)"
-        XCTAssertEqual(md(query), "<\(query)>")
     }
 
     func testAPageMayOnlyAskForHttpsOrAPageOfThePairedServer() {

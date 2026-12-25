@@ -148,6 +148,7 @@ final class PageOfflineTests: XCTestCase {
     /// makes must not have it at all.
     func testThePageAndItsFramesHaveNoPeerConnection() async throws {
         let handler = coordinator("""
+        <body>
         <script>
           parent.postMessage("page " + typeof RTCPeerConnection + " " + typeof webkitRTCPeerConnection, "*");
           var written = document.createElement("iframe");
