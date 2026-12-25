@@ -92,8 +92,12 @@ final class MantaHandoffThreadUITests: XCTestCase {
         XCTAssertEqual(prompts().count, 1, "something was sent again")
     }
 
+    /// A text in the transcript or a sheet. Replies are text views, which carry their words as the value.
     private func text(_ part: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "(elementType == %d AND label CONTAINS %@) OR (elementType == %d AND value CONTAINS %@ AND identifier != 'composer-input')",
+            XCUIElement.ElementType.staticText.rawValue, part, XCUIElement.ElementType.textView.rawValue, part
+        )).firstMatch
     }
 
     private func prompts() -> [String] {
@@ -130,11 +134,16 @@ final class MantaHandoffThreadUITests: XCTestCase {
         var queue: [any XCUIElementSnapshot] = [root]
         while let element = queue.popLast() {
             queue.append(contentsOf: element.children)
-            guard element.elementType == .staticText, element.frame.height > 0,
-                  root.frame.intersects(element.frame) else { continue }
+            let label: String
+            switch element.elementType {
+            case .staticText: label = element.label
+            case .textView where element.identifier != "composer-input": label = element.value as? String ?? ""
+            default: continue
+            }
+            guard element.frame.height > 0, root.frame.intersects(element.frame) else { continue }
             let y = element.frame.minY.rounded()
             // The same words at the same place are one text, however many elements carry it.
-            if !found.contains(where: { $0.label == element.label && $0.y == y }) { found.append((element.label, y)) }
+            if !found.contains(where: { $0.label == label && $0.y == y }) { found.append((label, y)) }
         }
         return found.sorted { $0.y < $1.y }.map(\.label)
     }
