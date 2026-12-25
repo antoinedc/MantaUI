@@ -53,8 +53,9 @@ export function endLineOf({ messages, resultText }) {
 }
 
 export const REDACTED = "[REDACTED]";
-// A value as a shell writes it: "double" (with \" inside), 'single', or bare; an unterminated quote loses the word after it.
-const VALUE = String.raw`"(?:\\.|[^"\\])*"|'[^']*'|["']?[^\s"']+`;
+// A value as a shell writes it: "double" (with \" inside), 'single', quotes escaped for a command inside a command (\"…\"), or bare; an unterminated
+// quote loses the word after it.
+export const VALUE = String.raw`\\+"(?:(?!\\+")[^\n])*\\+"|\\+'(?:(?!\\+')[^\n])*\\+'|"(?:\\.|[^"\\])*"|'[^']*'|(?:\\+)?["']?[^\s"']+`;
 // credential forms a command line carries that a token-format scanner has no rule for (the value after the marker is replaced, the marker stays)
 const CREDENTIAL_FORMS = [
   new RegExp(String.raw`(\b(?:proxy-)?authorization\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+`, "gi"),
