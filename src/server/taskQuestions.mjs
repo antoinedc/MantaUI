@@ -1048,6 +1048,9 @@ export function createTaskQuestions({
   // deliveries of answers this process has taken in and not finished: message id → { at, run }. The sweep leaves their claims alone while they run.
   const inflight = new Map();
 
+  /** Does an answer to this question go to a chat that a handoff is switching right now? */
+  const intoSwitchingChat = (q) => ownerKind(q) !== "job" && [q.sessionID, q.owner?.parentSessionID].some((sid) => sid && sessions?.isSwitching?.(sid));
+
   /**
    * The user's answer: claim → respond → deliver → record (send-responsiveness spec §4.2).
    * The claim (`delivering`, the answer and the message id, written to the store) is the durable record of the intent: the box answers as soon as it is
@@ -1072,7 +1075,7 @@ export function createTaskQuestions({
         if (closed !== null) return { write: false, result: { refusal: closed, q: wire(q) } };
         const picked = clean(answers, q.questions);
         // the same answer again while it is being sent (a second press, a second window, a retry after a lost response): nothing more to do
-        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q) } };
+        if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID, target: structuredClone(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
         if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
@@ -1087,6 +1090,8 @@ export function createTaskQuestions({
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
+    // (the same answer pressed again during a handoff's switch waits for the first press: success is said only once the journal has it)
+    if (claim.sendingAs && intoSwitchingChat(claim.target)) return inflight.get(claim.sendingAs)?.run ?? { ok: false, error: ALREADY_SENDING, question: claim.unchanged };
     if (claim.unchanged) return { ok: true, question: claim.unchanged };
     if (claim.refusal) return { ok: false, error: claim.refusal, ...(claim.code ? { code: claim.code } : {}), ...(claim.q ? { question: claim.q } : {}) };
 
@@ -1105,8 +1110,7 @@ export function createTaskQuestions({
     inflight.set(claim.messageID, { at: now(), run });
     run.finally(() => inflight.delete(claim.messageID));
     // a chat a handoff is switching keeps the message in its journal: success is said only once it is there, so a restart can't lose it
-    const into = ownerKind(claim.target) === "job" ? [] : [claim.target.sessionID, claim.target.owner?.parentSessionID];
-    if (into.some((sid) => sid && sessions?.isSwitching?.(sid))) return run;
+    if (intoSwitchingChat(claim.target)) return run;
     return { ok: true, sending: true, question: sending, done: run };
   }
 
