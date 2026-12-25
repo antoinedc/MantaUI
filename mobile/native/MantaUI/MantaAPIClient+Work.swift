@@ -104,13 +104,14 @@ extension MantaAPIClient {
 }
 
 extension HomeAPI {
-    static func box(_ api: MantaAPIClient) -> HomeAPI {
+    /// `api` is asked on every call, so a re-paired phone reads the box it is paired with now.
+    static func box(_ api: @escaping @Sendable () -> MantaAPIClient) -> HomeAPI {
         HomeAPI(
-            home: { try await api.workHome() },
-            project: { try await api.workProject($0) },
-            needs: { try await api.needsYou() },
-            ready: { try await api.artifactsReady(project: $0) },
-            send: { try await api.sendDecision($0) },
-            dismiss: { try await api.dismissDecision($0) })
+            home: { try await api().workHome() },
+            project: { try await api().workProject($0) },
+            needs: { try await api().needsYou() },
+            ready: { try await api().artifactsReady(project: $0) },
+            send: { try await api().sendDecision($0) },
+            dismiss: { try await api().dismissDecision($0) })
     }
 }

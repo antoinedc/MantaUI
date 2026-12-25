@@ -337,7 +337,7 @@ struct SessionListView: View {
         case .artifacts(let slug):
             ArtifactsScreen(slug: slug, eventStore: eventStore)
                 .safeAreaInset(edge: .bottom) {
-                    dock(TalkTarget(slug: slug, projectName: slug.map(projectName)))
+                    dock(TalkTarget(slug: slug, projectName: slug.map { projectName($0) }))
                 }
         }
     }

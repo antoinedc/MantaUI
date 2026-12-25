@@ -83,6 +83,8 @@ final class HomeModel {
 
     /// Home's project order, held still while the screen is in front.
     private var order: [String] = []
+    /// The box what is shown came from.
+    private var shownBox: String?
     private var loading = false
     private var loadAgain = false
 
@@ -133,6 +135,9 @@ final class HomeModel {
     }
 
     private func read() async {
+        // Another box was paired: nothing of the last one stays.
+        if let shownBox, shownBox != boxId() { clear() }
+        shownBox = boxId()
         await flushQueue()
         do {
             var needs: NeedsYouRead
@@ -156,6 +161,8 @@ final class HomeModel {
             offline = false
             error = nil
         } catch {
+            // Leaving the screen cancels the read; that says nothing about the box.
+            if Task.isCancelled { return }
             if HomeErrors.isUnreachable(error) {
                 offline = true
             } else {
@@ -163,6 +170,21 @@ final class HomeModel {
                 self.error = HomeErrors.words(error)
             }
         }
+    }
+
+    private func clear() {
+        home = nil
+        project = nil
+        decisions = []
+        others = []
+        ready = []
+        states = [:]
+        order = []
+        expanded = nil
+        loadedAt = nil
+        offline = false
+        error = nil
+        queueError = nil
     }
 
     private func show(_ needs: NeedsYouRead) {

@@ -12,8 +12,8 @@ struct VoiceMicButton: View {
     /// The finger's drag, fed to the held surface the caller draws.
     @Binding var translation: CGSize
     let tokens: Tokens
-    let onStart: () -> Void
-    let onTake: (String) -> Void
+    let onStart: @MainActor () -> Void
+    let onTake: @MainActor (String) -> Void
 
     @Environment(\.layoutDirection) private var layoutDirection
     /// When the current press began — nil while no finger is down. Sets the

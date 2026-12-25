@@ -8,11 +8,11 @@ import UIKit
 
 /// What a press on Home or a project's page asks of the app's navigation.
 struct HomeActions {
-    var open: (HomeRoute) -> Void
+    var open: @MainActor (HomeRoute) -> Void
     /// The conversation the talk bar talks to.
-    var openConversation: (TalkTarget) -> Void
-    var openSession: (String) -> Void
-    var more: () -> Void
+    var openConversation: @MainActor (TalkTarget) -> Void
+    var openSession: @MainActor (String) -> Void
+    var more: @MainActor () -> Void
 }
 
 /// Re-reads when the box says something a work screen shows has changed.
@@ -206,10 +206,10 @@ struct HomeScreen: View {
 
 /// The More sheet: only the screens the phone has.
 struct MoreSheet: View {
-    let onSearch: () -> Void
-    let onArtifacts: () -> Void
-    let onSettings: () -> Void
-    let onClose: () -> Void
+    let onSearch: @MainActor () -> Void
+    let onArtifacts: @MainActor () -> Void
+    let onSettings: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -232,7 +232,7 @@ struct MoreSheet: View {
         .accessibilityLabel("More")
     }
 
-    private func row(_ title: String, _ icon: String, _ tokens: Tokens, _ action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, _ icon: String, _ tokens: Tokens, _ action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
             HomeRow(title: title, tokens: tokens) {
                 Image(systemName: icon).frame(width: 24).foregroundColor(tokens.tx2).accessibilityHidden(true)

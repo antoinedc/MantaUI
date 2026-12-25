@@ -74,7 +74,7 @@ struct TalkDock: View {
     /// The question whose "Say something else" was pressed.
     @Binding var cardVoice: Decision?
     let model: HomeModel?
-    let onOpenConversation: (TalkTarget) -> Void
+    let onOpenConversation: @MainActor (TalkTarget) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
@@ -97,7 +97,8 @@ struct TalkDock: View {
     private let api = MantaAPIClient.live()
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
-    private var prefix: String { "talk:\(target.key):" }
+    /// Names the box too: a take not yet given a conversation is never sent to another box.
+    private var prefix: String { "talk:\(KeychainCredentialStore.shared.boxId ?? ""):\(target.key):" }
     private static let answerPrefix = "answer:"
 
     private var waiting: [VoiceRecording] {
@@ -106,7 +107,7 @@ struct TalkDock: View {
         }
     }
 
-    var body: some View {
+    private var stack: some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
             if let error {
                 Text(error)
@@ -125,16 +126,24 @@ struct TalkDock: View {
                 bar
             }
         }
+    }
+
+    private var recordingDock: some View {
+        stack
         .padding(.horizontal, Metrics.spacing.sp3)
         .padding(.vertical, Metrics.spacing.sp2)
         .modifier(VoiceFeedback(recorder: recorder))
         .modifier(VoiceKeeping(recorder: recorder, outbox: outbox, sessionId: recorder.sessionId,
                                onCapped: take, onError: { error = $0 }))
+    }
+
+    var body: some View {
+        recordingDock
         .task { await setUp() }
-        .onDisappear { sessions.forEach(sender.unwatch) }
+        .onDisappear { for session in sessions { sender.unwatch(session) } }
         .onChange(of: cardVoice?.key) { _, key in
             guard key != nil else { return }
-            startCardVoice()
+            if let cardVoice { startHandsFree(session: Self.answerPrefix + cardVoice.key) }
         }
         .onChange(of: recorder.phase) { _, phase in
             if phase == .idle { cardVoice = nil }
@@ -146,13 +155,16 @@ struct TalkDock: View {
             }
         }
         .onChange(of: outbox.recordings) { _, _ in noteSending() }
+        .onChange(of: model?.offline) { _, offline in
+            if offline == false { retryUnsent() }
+        }
+        .onChange(of: model?.decisions) { _, _ in adoptAnswers() }
         .sheet(item: $answer) { sent in
             TalkAnswerSheet(
                 sent: sent, tokens: tokens,
                 onReply: {
                     answer = nil
-                    start()
-                    recorder.lockTake()
+                    startHandsFree(session: prefix + UUID().uuidString)
                 },
                 onOpen: {
                     answer = nil
@@ -230,7 +242,7 @@ struct TalkDock: View {
 
     private func setUp() async {
         if let kept = TalkConversations.kept(target) { sessions.insert(kept) }
-        sessions.forEach(sender.watch)
+        for session in sessions { sender.watch(session) }
         // What an earlier run of the app kept for this bar: a take still paused, and one not yet sent.
         if let draft = outbox.recordings.first(where: {
             $0.state == .draft && ($0.sessionId.hasPrefix(prefix) || (model != nil && $0.sessionId.hasPrefix(Self.answerPrefix)))
@@ -238,9 +250,8 @@ struct TalkDock: View {
             recorder.sessionId = draft.sessionId
             recorder.restore(draft)
         }
-        for recording in outbox.recordings where recording.state == .waiting && recording.sessionId.hasPrefix(prefix) {
-            retry(recording.id)
-        }
+        retryUnsent()
+        adoptAnswers()
         do {
             let config = try await api.configGet()
             micAvailable = !(ChatJSON.string(config?["groqApiKey"]) ?? "").isEmpty
@@ -249,11 +260,25 @@ struct TalkDock: View {
         }
     }
 
-    private func start() {
-        begin(session: prefix + UUID().uuidString)
+    /// Takes that have no conversation yet (the box was away).
+    private func retryUnsent() {
+        for recording in outbox.recordings where recording.state == .waiting && recording.sessionId.hasPrefix(prefix) {
+            retry(recording.id)
+        }
     }
 
-    private func begin(session: String) {
+    /// A spoken answer an earlier visit didn't finish goes back to its question.
+    private func adoptAnswers() {
+        for recording in outbox.recordings where recording.state == .waiting && answering[recording.id] == nil
+            && recording.sessionId.hasPrefix(Self.answerPrefix) {
+            let key = String(recording.sessionId.dropFirst(Self.answerPrefix.count))
+            guard let decision = model?.decisions.first(where: { $0.key == key }) else { continue }
+            answering[recording.id] = decision
+            if recording.words == nil { transcribeAnswer(recording.id) }
+        }
+    }
+
+    private func start() {
         guard !recorder.isRecording, !starting else { return }
         starting = true
         error = nil
@@ -262,17 +287,16 @@ struct TalkDock: View {
             starting = false
             guard granted else {
                 error = "Microphone permission is required"
-                cardVoice = nil
                 return
             }
-            recorder.sessionId = session
+            recorder.sessionId = prefix + UUID().uuidString
             recorder.start()
         }
     }
 
-    /// "Say something else": hands-free straight away, there is no finger on the mic.
-    private func startCardVoice() {
-        guard let decision = cardVoice, !recorder.isRecording else { return }
+    /// Recording with no finger on the mic ("Say something else", Reply): the hands-free bar straight away.
+    private func startHandsFree(session: String) {
+        guard !recorder.isRecording else { return }
         error = nil
         Task {
             guard await recorder.requestPermission() else {
@@ -280,7 +304,7 @@ struct TalkDock: View {
                 cardVoice = nil
                 return
             }
-            recorder.sessionId = Self.answerPrefix + decision.key
+            recorder.sessionId = session
             recorder.start()
             recorder.lockTake()
         }

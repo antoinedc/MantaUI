@@ -137,7 +137,7 @@ struct HomePrimaryButton: View {
     let title: String
     let tokens: Tokens
     var disabled = false
-    let action: () -> Void
+    let action: @MainActor () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -160,7 +160,7 @@ struct HomeSecondaryButton: View {
     var icon: String? = nil
     let tokens: Tokens
     var disabled = false
-    let action: () -> Void
+    let action: @MainActor () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -184,9 +184,9 @@ struct HomeSecondaryButton: View {
 struct HomeNeedsSection: View {
     @ObservedObject var model: HomeModel
     let tokens: Tokens
-    let projectName: (String?) -> String?
-    let onSayElse: (Decision) -> Void
-    let onOpen: (OtherAction) -> Void
+    let projectName: @MainActor (String?) -> String?
+    let onSayElse: @MainActor (Decision) -> Void
+    let onOpen: @MainActor (OtherAction) -> Void
 
     var body: some View {
         if model.hasNeeds {
@@ -239,7 +239,7 @@ private struct DecisionRow: View {
     let decision: Decision
     let tokens: Tokens
     let project: String?
-    let onSayElse: (Decision) -> Void
+    let onSayElse: @MainActor (Decision) -> Void
 
     @State private var picked: String?
 

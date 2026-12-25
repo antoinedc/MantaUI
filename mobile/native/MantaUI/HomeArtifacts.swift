@@ -20,18 +20,14 @@ final class ArtifactPresser: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     @Published var reading: ArtifactReading?
     @Published var preview: PreviewFile?
-    private let api: MantaAPIClient
+    private var api: MantaAPIClient { .live() }
 
     struct PreviewFile: Identifiable {
         let url: URL
         var id: String { url.path }
     }
 
-    init(api: MantaAPIClient = .live()) {
-        self.api = api
-    }
-
-    func run(_ row: ReadyArtifact, onSeen: @escaping () async -> Void = {}) async {
+    func run(_ row: ReadyArtifact, onSeen: @MainActor () async -> Void = {}) async {
         if busy.contains(row.id) { return }
         busy.insert(row.id)
         defer { busy.remove(row.id) }
@@ -106,7 +102,7 @@ struct ArtifactRowView: View {
     let showProject: Bool
     @ObservedObject var actions: ArtifactPresser
     let tokens: Tokens
-    var onSeen: () async -> Void = {}
+    var onSeen: @MainActor () async -> Void = {}
 
     private var label: String {
         switch row.action {

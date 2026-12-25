@@ -227,6 +227,7 @@ struct ArtifactsScreen: View {
             loaded = true
             error = nil
         } catch {
+            if Task.isCancelled { return }
             self.error = "Couldn’t load the artifacts: \(HomeErrors.words(error))"
             next = nil
         }
@@ -235,6 +236,6 @@ struct ArtifactsScreen: View {
 
 extension HomeModel {
     static func live(scope: String? = nil) -> HomeModel {
-        HomeModel(scope: scope, api: .box(.live()), boxId: { KeychainCredentialStore.shared.boxId ?? "" })
+        HomeModel(scope: scope, api: .box { MantaAPIClient.live() }, boxId: { KeychainCredentialStore.shared.boxId ?? "" })
     }
 }
