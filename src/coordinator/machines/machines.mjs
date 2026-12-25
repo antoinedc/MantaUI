@@ -35,8 +35,8 @@ function whyKept(git) {
 }
 
 /** Refuse what could take today's bill over the limit, were every open machine to run to its cap. */
-export function assertAffordable(state, run, dailyUsd) {
-  if (worstCase(state.data.days, [...state.openRuns(), run], run.since) > dailyUsd) throw new Error(`refused: the daily limit of $${dailyUsd} for machines would be passed`);
+export function assertAffordable(state, run, dailyUsd, { at = run.since, open = state.openRuns() } = {}) {
+  if (worstCase(state.data.days, [...open, run], at) > dailyUsd) throw new Error(`refused: the daily limit of $${dailyUsd} for machines would be passed`);
 }
 
 export function createMachines({
@@ -269,6 +269,35 @@ export function createMachines({
   }
 
   /**
+   * The running task may now take `limitMs`: its machine's own time cap and what that can cost follow. Refused like a new machine when
+   * the daily limit would be passed. No machine running for it: nothing to do, its next start is given the limit.
+   */
+  async function extend(runKey, limitMs) {
+    return told(exclusive(runKey, async () => {
+      const rec = records[runKey];
+      if (rec?.state !== "running") return;
+      const billing = { ...rec.billing, maxRunSeconds: Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS };
+      assertAffordable(state, billing, settings().dailyUsd, { at: now(), open: state.openRuns().filter((r) => r !== rec.billing) });
+      // recorded before the call, with no await since the check: two at once can't both take the last of the day
+      const before = rec.billing;
+      rec.billing = billing;
+      state.save();
+      try {
+        await provider.extend(rec.vmId, { limitMs: billing.maxRunSeconds * 1000 });
+      } catch (e) {
+        // a clear no: the old limit still holds. Anything else may have gone through, so the higher cost stays counted.
+        if (provider.refusal(e) && rec.billing === billing) {
+          rec.billing = before;
+          state.save();
+        }
+        throw e;
+      }
+      rec.limitMs = limitMs;
+      state.save();
+    }));
+  }
+
+  /**
    * The task's model login was refreshed: its rule is replaced. → false when no machine is running that task. It waits for whatever is
    * being done with the machine; of several that wait, the newest is applied and answers them all.
    */
@@ -407,6 +436,7 @@ export function createMachines({
     acquire,
     pause,
     resume,
+    extend,
     login,
     remove,
     isGone,

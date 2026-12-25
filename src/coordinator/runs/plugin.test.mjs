@@ -489,3 +489,49 @@ test("Manta's own key swapped for another account's while a task runs: its machi
   const seen = readFileSync(join(box.dir, "machines.json"), "utf8") + box.logs.join("\n") + readFileSync(`/proc/${box.link.child().pid}/cmdline`, "utf8") + readFileSync(`/proc/${box.link.child().pid}/environ`, "utf8");
   assert.doesNotMatch(seen, /MARKER-key/);
 });
+
+const HOUR_MS = 3_600_000;
+/** What the machine's own time cap was last set to, in seconds. */
+const capOf = (box) => Object.assign({}, box.vms()[0].spec, ...box.vms()[0].patches).maxRunSeconds;
+
+test("more time for a running task reaches its worker and its machine's own cap, and a worker that dials again is told", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const s = server(box);
+  assert.equal((await s.launch("j1")).accepted, true);
+  await running(box);
+  const worker = await box.worker();
+  const spent = (await box.link.capacity()).spentUsd;
+  const before = capOf(box);
+  await s.remote.limits({ place: { key: "j1:1" } }, { ceilingMs: 5 * HOUR_MS });
+  await until(() => worker.limits.length === 1);
+  assert.deepEqual(worker.limits.map((l) => l.ceilingMs), [5 * HOUR_MS]);
+  assert.equal(before, 2 * 3600 + 900);
+  assert.equal(capOf(box), 5 * 3600 + 900, "the task's time and the same margin");
+  assert.ok((await box.link.capacity()).spentUsd > spent, "the longer run is counted");
+
+  // its link drops: nothing is granted that it can't be told
+  worker.down();
+  await until(async () => !(await box.link.limits("j1:1", { ceilingMs: 5 * HOUR_MS })).ok);
+  assert.equal((await box.link.limits("j1:1", { ceilingMs: 6 * HOUR_MS })).ok, false);
+  assert.equal(capOf(box), 5 * 3600 + 900);
+  const given = worker.limits.length;
+  worker.up();
+  await until(() => worker.limits.length > given);
+  assert.equal(worker.limits.at(-1).ceilingMs, 5 * HOUR_MS);
+});
+
+test("more time the daily limit can't pay for is refused, and the task keeps its limit", LONG, async (t) => {
+  const box = await createBox(t, { settings: { dailyUsd: 0.6 } });
+  await box.ready();
+  const s = server(box);
+  assert.equal((await s.launch("j1")).accepted, true);
+  await running(box);
+  const worker = await box.worker();
+  const before = capOf(box);
+  await assert.rejects(s.remote.limits({ place: { key: "j1:1" } }, { ceilingMs: 12 * HOUR_MS }), /daily limit of \$0\.6/);
+  assert.equal(capOf(box), before);
+  await sleep(300);
+  assert.deepEqual(worker.limits, []);
+  await assert.rejects(s.remote.limits({ place: { key: "gone:1" } }, { ceilingMs: HOUR_MS }), /run is over/);
+});

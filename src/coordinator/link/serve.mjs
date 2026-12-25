@@ -203,7 +203,19 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       }
       if (run[2] === "remove" && pluginOf().remove) return send(res, 200, { ok: true, ...(await pluginOf().remove(key)) });
       if (run[2] === "remove") return send(res, 404, { error: "nothing here removes machines" });
-      if (run[2] === "limits") return send(res, 200, { ok: coreOf().limits(key, await readJson(req)) });
+      if (run[2] === "limits") {
+        const next = await readJson(req);
+        const gone = { ok: false, error: "its machine can't be reached, or the run is over" };
+        if (!coreOf().takesLimits(key)) return send(res, 200, gone);
+        // the machine's own time cap first: the daily limit may refuse it, and then nothing has changed
+        try {
+          await pluginOf().limits?.(key, next);
+        } catch (e) {
+          log("warn", `run ${key}: its machine did not take the new limits: ${e.message}`);
+          return send(res, 200, { ok: false, error: e.message });
+        }
+        return send(res, 200, coreOf().limits(key, next) ? { ok: true } : gone);
+      }
       coreOf().command(key, run[2]);
       return send(res, 200, { ok: true });
     }

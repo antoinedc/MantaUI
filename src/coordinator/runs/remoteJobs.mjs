@@ -11,6 +11,8 @@ const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
 const ASK_MS = 2000;
+/** New limits may also go to the machine's provider. */
+const LIMITS_MS = 30_000;
 const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
 
 /** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
@@ -344,6 +346,11 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     },
 
     stop: async (job) => void (await link.stop(job.place.key)),
+    /** Throws unless the run has the new limits, its machine's own time cap included. */
+    async limits(job, limits) {
+      const res = await within(link.limits(job.place.key, limits), LIMITS_MS);
+      if (!res.ok) throw new Error(res.error);
+    },
     pause: async (job) => void (await link.pause(job.place.key)),
     remove: async (job) => void (await link.remove(job.place.key)),
 
