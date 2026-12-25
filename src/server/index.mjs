@@ -129,7 +129,7 @@ import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
 import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
-import { startUploadCleanupPoller } from "./uploads.mjs";
+import { forgetKeptFiles, startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, scanHeldPaths, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
@@ -4390,6 +4390,8 @@ function pumpRest(raw) {
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     // The chat snippets (widgets) of a deleted conversation go with it: they are kept as long as the conversation exists. Logged, never thrown.
     if (evt.type === "session.deleted") forgetWidgetsOfSession(evt.properties?.sessionID).catch((e) => console.warn("[widgets] couldn't remove the snippets of a deleted conversation:", e?.message ?? e));
+    // Its kept attached files too, unless a fork of it names them. What stays or fails here still expires after 30 days (uploads.mjs).
+    if (evt.type === "session.deleted") forgetKeptFiles(evt.properties?.sessionID).catch((e) => console.warn("[uploads] couldn't remove the files of a deleted conversation:", e?.message ?? e));
     try {
       observeLifecycleEvent(evt, raw);
     } catch (e) {

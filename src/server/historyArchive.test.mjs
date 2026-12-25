@@ -2,12 +2,16 @@
 // history file; the shapes are compared with the real one by scripts/opencode-v2/history-archive.e2e.mjs.
 import { test } from "node:test";
 import { strict as assert } from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFixtureSessions, createFixtureDb, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { createHistoryArchive, RETURN_FAILED_MESSAGE, UNREADABLE_MESSAGE } from "./historyArchive.mjs";
 import { archivePath } from "./historyArchiveFile.mjs";
 import { runDbTask } from "./dbOffload.mjs";
+import { forgetKeptFiles } from "./uploads.mjs";
 
 const BASE = "http://oc";
 const seed = () => ({
@@ -212,6 +216,31 @@ test("deleting an archived conversation removes the tree's copy, brings nothing 
     assert.deepEqual(archivedIds(fx), ["ses_other"]);
     assert.deepEqual(oc.calls, []);
   }));
+
+test("an archived conversation's kept files survive the move's own 'deleted'; deleting it for good removes them", async () => {
+  const root = await mkdtemp(join(tmpdir(), "manta-kept-"));
+  const file = join(root, "p", "kept", "ses_root", "1700000000000-1", "a.zip");
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, "x");
+  const forgotten = [];
+  const forget = (id) => forgotten.push(forgetKeptFiles(id, { root }));
+  await world(
+    async ({ history, ask }) => {
+      await history.load();
+      // As the server's event pump does: a swallowed event reaches no reaction.
+      const event = { type: "session.deleted", data: { sessionID: "ses_root" } };
+      if (!history.swallows(event)) forget(event.data.sessionID);
+      await Promise.all(forgotten);
+      assert.equal(existsSync(file), true, "moved to the archive");
+
+      await ask("DELETE", "/api/session/ses_root");
+      await Promise.all(forgotten);
+      assert.equal(existsSync(file), false, "deleted for good");
+    },
+    { deps: { onDeleted: forget } },
+  );
+  await rm(root, { recursive: true });
+});
 
 test("deleting a conversation that is in both files drops the copy first, then asks OpenCode", () =>
   world(

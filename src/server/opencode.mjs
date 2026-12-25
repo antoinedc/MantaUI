@@ -1157,7 +1157,7 @@ async function readModelInputs(sessionId, model, signal) {
  * @param {{ model?: { providerID?: string, modelID?: string }, signal?: AbortSignal }} [opts]
  */
 async function fileInputs(sessionId, attachments, { model, signal } = {}) {
-  const { inline, saved } = await splitPromptAttachments(attachments, { modelInputs: () => readModelInputs(sessionId, model, signal) });
+  const { inline, saved } = await splitPromptAttachments(attachments, { sessionId, modelInputs: () => readModelInputs(sessionId, model, signal) });
   return { saved, files: inline.map((a) => ({ uri: `file://${a.remotePath}`, ...(a.filename ? { name: a.filename } : {}) })) };
 }
 
