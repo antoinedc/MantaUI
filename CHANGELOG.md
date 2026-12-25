@@ -11,6 +11,7 @@ Desktop and Server share one version number (`package.json`); iOS has its own
 ## Unreleased
 
 ### Server
+- Conversations idle for two weeks are now stored compressed. Nothing is deleted; they open as before, sometimes a few seconds later.
 - With `NoNewPrivileges=yes`, the opencode service blocks direct `sudo` by agents. Agents may still gain root through other services.
 
 ## 1.5.0 — Server + Desktop · iOS 1.4.0 — 2026-11-19

@@ -432,18 +432,24 @@ test("a move cut off after a delete keeps the copy, and the next pass finishes i
   );
 });
 
-test("a first delete that fails may still have happened: the copy is kept", () =>
-  world(
+test("a first delete that fails may still have happened: the copy is kept, and the next pass finishes", () => {
+  let fail = true;
+  return world(
     async ({ fx, mover }) => {
       await mover.runNow();
       assert.deepEqual(archivedIds(fx), ["ses_old", "ses_sub", "ses_subsub"]);
+      assert.equal(liveIds(fx).length, 4);
+      fail = false;
+      await mover.runNow();
+      assert.deepEqual(liveIds(fx), ["ses_new"]);
     },
     {
       onRemove: () => {
-        throw new Error("socket hang up");
+        if (fail) throw new Error("socket hang up");
       },
     },
-  ));
+  );
+});
 
 test("a copy left behind of a conversation that may not move is dropped, the live one stays", () =>
   world(
