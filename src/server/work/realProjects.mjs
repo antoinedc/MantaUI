@@ -11,8 +11,8 @@
 // (the status reads keep it then), and everything about it stays readable through `work:project`, `work:activity` and `work:item`.
 //
 // Load rule: the one statement (`SQL`) is one indexed seek per project (a covering item_project range, the partial item_run_live, item_run_ended); the folders
-// are a stat and a read of a `.git` file of at most 2 KB each; the tmux listing is the box's own cached one. The answer is kept for 30 s and read by one caller
-// at a time. This file is not one of the status reads' own (those never touch a file), which is why it is its own module.
+// are a stat and a read of a `.git` file of at most 2 KB each; the tmux listing is the box's own cached one. The answer is kept for 30 s, or until the set of
+// projects with a workspace changes (`openKey`), and read by one caller at a time. This file is not one of the status reads' own (those never touch a file), which is why it is its own module.
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 
@@ -105,11 +105,25 @@ export function classify({ projects, folders, evidence, workspaces }) {
  * @param {() => Promise<string[]>} deps.workspaceFolders the folders of the person's own tmux windows (and each workspace's folder), as the box lists them
  * @param {(folder: string) => Promise<string|null>} deps.slugOfFolder the registered project a folder belongs to (a read: nothing is registered)
  * @param {(path: string) => Promise<{state: string, root?: string}>} [deps.inspect]
- * @returns {() => Promise<Array<{ slug: string, name: string, real: boolean, why: string, foldedInto?: string|null }>>}
+ * @returns {(() => Promise<Array<{ slug: string, name: string, real: boolean, why: string, foldedInto?: string|null }>>) & { openKey: () => Promise<string> }}
  */
 export function createRealProjects({ list, handle, workspaceFolders, slugOfFolder, inspect = inspectFolder, now = Date.now, keepMs = KEEP_MS, windowDays = REAL_WINDOW_DAYS, warn = console.warn }) {
-  let kept = null; // { at, value }
-  let inflight = null;
+  let kept = null; // { at, value, open }
+  let inflight = null; // { open, promise }
+  let open = ""; // the last `openKey` answer
+
+  /** The projects that have a workspace now. */
+  async function openSlugs() {
+    const found = new Set();
+    const queue = [...new Set(await workspaceFolders())];
+    await Promise.all(Array.from({ length: Math.min(LOOKUP_PARALLEL, queue.length) }, async () => {
+      for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
+        const slug = await slugOfFolder(folder);
+        if (slug) found.add(slug);
+      }
+    }));
+    return found;
+  }
 
   async function compute() {
     const projects = await list();
@@ -120,16 +134,7 @@ export function createRealProjects({ list, handle, workspaceFolders, slugOfFolde
     let workspaces = new Set();
     let known = true;
     try {
-      const wanted = new Set(slugs);
-      const found = new Set();
-      const queue = [...new Set(await workspaceFolders())];
-      await Promise.all(Array.from({ length: Math.min(LOOKUP_PARALLEL, queue.length) }, async () => {
-        for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
-          const slug = await slugOfFolder(folder);
-          if (slug && wanted.has(slug)) found.add(slug);
-        }
-      }));
-      workspaces = found;
+      workspaces = await openSlugs();
     } catch (e) {
       // the list of workspaces couldn't be read: no project is hidden for want of one (that would be a guess), and the next read asks again
       known = false;
@@ -139,10 +144,26 @@ export function createRealProjects({ list, handle, workspaceFolders, slugOfFolde
     return { known, out: known ? out : out.map((p) => (p.why === "quiet" ? { ...p, real: true, why: "workspaces-unknown" } : p)) };
   }
 
-  return async function realProjects() {
+  async function realProjects() {
     const t = now();
-    if (kept && t - kept.at < keepMs) return kept.value;
-    inflight ??= compute().then(({ known, out }) => { if (known) kept = { at: now(), value: out }; return out; }).finally(() => { inflight = null; });
-    return inflight;
+    if (kept && kept.open === open && t - kept.at < keepMs) return kept.value;
+    if (inflight?.open !== open) {
+      const mine = open;
+      const promise = compute()
+        .then(({ known, out }) => { if (known) kept = { at: now(), value: out, open: mine }; return out; })
+        .finally(() => { if (inflight?.promise === promise) inflight = null; });
+      inflight = { open: mine, promise };
+    }
+    return inflight.promise;
+  }
+  /** Which projects have a workspace now, as one string: a reader that keeps this list reads it again when this changes. */
+  realProjects.openKey = async () => {
+    try {
+      open = [...(await openSlugs())].sort().join();
+    } catch {
+      open = "unknown"; // the read that this change causes warns, and hides no project for lack of a workspace
+    }
+    return open;
   };
+  return realProjects;
 }

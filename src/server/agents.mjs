@@ -10115,19 +10115,28 @@ export function createAgentsEngine({
    * to that project (a workspace can hold chats of several). Each `{ sessionId, tmuxSession, windowIndex }`; the lead is classified lazily, newest
    * first, so `limit` 1 asks about as few chats as it must. An ended task's or routine run's chat is left out, however recent.
    */
-  async function ledChatsByActivity(project, { limit = Infinity } = {}) {
+  async function ledChatsByActivity(project, { limit = Infinity, projectOf = trackerProjectOf, skipSession = null } = {}) {
     const lead = await leadEntry();
     if (!lead) return [];
     const newest = await chatWindowsByActivity();
     const out = [];
     for (const w of newest) {
-      if (project && (await trackerProjectOf(w.rs.session?.directory)) !== project) continue;
+      if (w.tmuxSession === skipSession || (project && (await projectOf(w.rs.session?.directory)) !== project)) continue;
       const c = await classify(w.sessionId, lead, w.rs);
       if (c.kind !== "led" || c.finishedWork) continue;
       out.push({ sessionId: w.sessionId, tmuxSession: w.tmuxSession, windowIndex: w.windowIndex });
       if (out.length >= limit) break;
     }
     return out;
+  }
+  /**
+   * The workspace holding the project's most recent chat with Manta, never the agents' shared space; null when there is none. A read: the chats'
+   * folders are only looked up, so asking registers no project (`projects:start-target`).
+   */
+  async function projectChatWorkspace(slug) {
+    const projectOf = async (directory) => (directory ? ((await registry?.lookup?.(directory))?.slug ?? null) : null);
+    const [chat] = await ledChatsByActivity(slug, { limit: 1, projectOf, skipSession: AGENTS_TMUX_SESSION });
+    return chat?.tmuxSession ?? null;
   }
   /**
    * Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in).
@@ -10647,6 +10656,7 @@ export function createAgentsEngine({
     dispatch,
     openChat,
     openProjectChat,
+    projectChatWorkspace,
     openSessionChat,
     routineProjectOf,
     routineFolderOf,

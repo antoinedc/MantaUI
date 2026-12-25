@@ -10,6 +10,7 @@
 
 import { useState } from "react";
 import { useStore } from "../store";
+import { useBoxCapability } from "../hooks/useBoxCapabilities";
 import { AGENTS_TMUX_SESSION, leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
 import { MOD_KEY } from "../platform";
@@ -62,6 +63,8 @@ export function WmRail({ page, projectSlug = null, unreadRoutines = 0, onHome, o
   const [opening, setOpening] = useState<string | null>(null);
   const manage = useSessionManage();
   const ctx = useContextMenu();
+  // a box with `project-start-1` offers your projects on the "+" screen too, so "+" is no longer only a new project
+  const addLabel = useBoxCapability("project-start-1") === true ? "New chat or project" : "New project";
 
   // the workspace of a project, asked of the box the way its Conversation tab asks; a sentence says when there is none to act on
   const withWorkspace = (slug: string, name: string, act: (tmuxSession: string) => void) => {
@@ -125,7 +128,7 @@ export function WmRail({ page, projectSlug = null, unreadRoutines = 0, onHome, o
       </button>
       <div className="wm-grp">
         Projects
-        <button type="button" className="wm-addp" title={`New project (${MOD_KEY}N)`} aria-label="New project" onClick={then(onNewProject)}>
+        <button type="button" className="wm-addp" title={`${addLabel} (${MOD_KEY}N)`} aria-label={addLabel} onClick={then(onNewProject)}>
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <path d="M8 3v10M3 8h10" />
           </svg>
