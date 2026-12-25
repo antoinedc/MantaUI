@@ -1,0 +1,14 @@
+## login-after-401
+call 1 -> http://127.0.0.1:8790 | login header: placeholder
+call 2 (started before call 1 was refused) -> http://127.0.0.1:8790 | login header: placeholder
+call 3 (after the 401) -> https://api.anthropic.com | login header: none
+call 4 (the box has renewed the login since; the placeholder is the same) -> https://api.anthropic.com | login header: none
+## follow-up-of-a-freestyle-task
+round 2 is given to: the user's server (a new workspace)
+## ask-ids
+re-read order ses_a,ses_b | live: ses_a ses_a | after re-read: ses_a ses_a
+re-read order ses_b,ses_a | live: ses_a ses_a | after re-read: ses_a ses_a
+## resolver-opens-metadata (fails: the address is opened)
+IPAddressAllow=203.0.113.7 169.254.169.254
+ℹ pass 0
+ℹ fail 1

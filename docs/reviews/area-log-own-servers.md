@@ -8,6 +8,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | #486 PR 1, real-server checks | new feature | signed off | `2026-12-25-owner-review-own-servers-pr1-round4.md`; 0b88d5fa54 | lead merges and releases, then the live check in its section 5 |
 | 2026-12-25 | M1 verdict (tasks on separate machines) | milestone | passed with named limits | `2026-12-25-m1-verdict.md`; two runs, 10 of 10 each; the 23 Dec bugs 1 and 2 fixed (f73f202d1b), 3 softened (7ca290659c) | PR 2 no longer waits for it |
 | 2026-12-25 | #486 PR 2 "Tasks on one server" | new feature | specced, brief ready | `2026-12-25-m1-verdict.md`, section 5 (includes the additions of both PR 1 reviews) | lead launches @dev once PR 1 is on main; on return @tech-lead |
+| 2026-12-25 | #486 PR 2 "Tasks on one server" | new feature | changes requested; safe to merge switched off | `2026-12-25-owner-review-own-servers-pr2.md`; 33aac6a809 | joins branch merges first; @dev: five changes and three machine runs, before the 10 real tasks; on return @tech-lead |
 | 2026-12-25 | #486 PR 3 choice, PR 4 screen | new feature | specced | PR 3 after 10 real tasks compared with the box | after PR 2 |
 
 ## Cause groups
@@ -18,3 +19,5 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | A failure hidden from the person or the box | 2 | reason read from the wrong output; poll blocked by the update's preparation |
 | Proven only on the prepared machine | 1 | libatomic missing on stock servers |
 | Root trusts what it unpacked | 1 | archive owners kept |
+| A safety check run under other conditions than the real thing | 1 | walls proven without the name-server exceptions a task gets |
+| A rule made for the box applied to a user's server | 2 | a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |
