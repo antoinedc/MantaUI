@@ -58,6 +58,7 @@ import {
 import { extractSubagentInfo } from "../shared/streamInterpretation.mjs";
 import { fuzzyMatchModel, suggestModels } from "../shared/modelGuide.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { keptFilesPattern } from "./keptFilesAccess.mjs";
 import { backgroundResultText, isBackgroundSubagent } from "../shared/opencodeV2.mjs";
 import { chooseModel, describeDecision } from "../shared/modelRouter.mjs";
 import { listRoutableModels } from "./opencode.mjs";
@@ -877,6 +878,8 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
     // the research tools and the shared research library: every agent checks what is already known before outside work
     ...SPECIALIST_TASK_TOOLS.map((t) => allow(t, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   return rules;
@@ -929,6 +932,8 @@ export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(
     allow("progress_report", "*"),
     ...ARCHITECT_PLUGIN_TOOLS.map((p) => allow(p, "*")),
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
+    // files attached to the request (promptAttachments.mjs)
+    allow("external_directory", keptFilesPattern()),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
   rules.push(...jobRules(policy, { home, agentDir, projectPatterns, sessionID, noSecrets: true }));
@@ -7892,6 +7897,8 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...initialTitle(input, prompt),
     prompt,
     ...(plainBrief ? { plainBrief } : {}),
+    // the task was given attached files, which only this box has
+    ...(input?.boxFiles ? { boxFiles: true } : {}),
     ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
