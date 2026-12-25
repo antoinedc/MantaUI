@@ -17,8 +17,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createUpdateCheck,
+  lastUpdateUnfinished,
   createManifestFetcher,
   startServerUpdatePoller,
   MANIFEST_URL,
@@ -78,6 +82,34 @@ test("createUpdateCheck: same-version manifest → { available:false }", async (
   });
   const res = await tick();
   assert.equal(res.available, false);
+});
+
+test("createUpdateCheck: an unfinished update offers the running version again, never an older one", async () => {
+  const check = (version, unfinished) =>
+    createUpdateCheck({ fetchManifest: async () => SAME(version), currentVersion: "1.2.3", isUnfinished: () => unfinished }).tick();
+  const res = await check("1.2.3", true);
+  assert.equal(res.available, true);
+  assert.equal(res.version, "1.2.3");
+  assert.equal((await check("1.2.3", false)).available, false);
+  assert.equal((await check("1.2.2", true)).available, false);
+});
+
+test("lastUpdateUnfinished: only with the mark, and not while an updater runs", () => {
+  const home = mkdtempSync(join(tmpdir(), "manta-unfinished-"));
+  const prev = process.env.MANTA_STATE_HOME;
+  process.env.MANTA_STATE_HOME = home;
+  try {
+    mkdirSync(join(home, ".manta"));
+    assert.equal(lastUpdateUnfinished(), false);
+    writeFileSync(join(home, ".manta", "opencode-prepare-unfinished"), "");
+    assert.equal(lastUpdateUnfinished(), true);
+    writeFileSync(join(home, ".manta", "self-update.pid"), `${process.pid}\n`);
+    assert.equal(lastUpdateUnfinished(), false);
+  } finally {
+    if (prev === undefined) delete process.env.MANTA_STATE_HOME;
+    else process.env.MANTA_STATE_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("createUpdateCheck: older manifest → { available:false } (never downgrade)", async () => {

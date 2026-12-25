@@ -628,6 +628,7 @@ struct SessionListView: View {
     }
 
     private func open(_ destination: AlertDestination) async {
+        await PagePresenter.dismiss()
         let landing = await AlertLanding.of(
             destination,
             now: Date().timeIntervalSince1970 * 1000,
@@ -661,11 +662,17 @@ struct SessionListView: View {
             await showArtifacts(of: project)
             sheetRoute = .reading(ArtifactReading(id: id, title: title, body: body))
             await markSeen(id)
-        case .page(let id, let project, let url):
+        case .page(let id, let project, let title):
             await showArtifacts(of: project)
-            guard await UIApplication.shared.open(url) else {
-                showFeedback("Couldn’t open the link.")
-                return
+            // The viewer marks it seen once the page is on screen.
+            if !PagePresenter.open(.artifact(id: id, title: title)) { showFeedback("Couldn’t open the page.") }
+        case .link(let id, let project, let url):
+            await showArtifacts(of: project)
+            if !PagePresenter.open(url: url) {
+                guard await UIApplication.shared.open(url) else {
+                    showFeedback("Couldn’t open the link.")
+                    return
+                }
             }
             await markSeen(id)
         }

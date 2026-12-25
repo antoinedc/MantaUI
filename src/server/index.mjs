@@ -143,7 +143,7 @@ import {
   loadNotes,
   startVoiceSweep,
 } from "./voiceNotes.mjs";
-import { startServerUpdatePoller, createOpencodeUpdateForwarder } from "./serverUpdate.mjs";
+import { startServerUpdatePoller, createOpencodeUpdateForwarder, lastUpdateUnfinished } from "./serverUpdate.mjs";
 import { createCliDetector, upgradeCli } from "./cliUpdates.mjs";
 import { CLAUDE_AUTO_UPDATE_TICK_MS, createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
 import { createClaudeCliVersionSync, startClaudeCliVersionSync } from "./claudeCliVersion.mjs";
@@ -4094,6 +4094,7 @@ const { stop: stopServerUpdatePoller, check: checkServerUpdate } =
     bus,
     currentVersion: SERVER_VERSION,
     notify: push.fireNotify,
+    isUnfinished: lastUpdateUnfinished,
   });
 
 // Boot sync + hourly re-check of the box's `claude --version` into

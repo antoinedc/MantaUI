@@ -978,6 +978,33 @@ final class MantaAPIClient: Sendable {
         return status
     }
 
+    /// `GET /artifact-pages/<id>` from the paired address, signed in, for the
+    /// page viewer. No cookie goes either way, a redirect is not followed, and a
+    /// page that arrives without its sandbox policy is not shown.
+    func pageDocument(id: String) async throws -> PageDocument {
+        guard let url = PageAddress.url(server: serverURL, id: id) else {
+            throw MantaError.transport("bad page address")
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpShouldHandleCookies = false
+        if let token = tokenProvider(), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await session.data(for: request, delegate: NoRedirects())
+        guard let http = response as? HTTPURLResponse else { throw MantaError.transport("no answer") }
+        switch http.statusCode {
+        case 200: break
+        case 401: throw MantaError.authRequired
+        case 404: throw PageGone()
+        case 502, 503, 504: throw MantaError.transport("your box can’t be reached")
+        default: throw MantaError.server("your box answered \(http.statusCode)")
+        }
+        guard let csp = http.value(forHTTPHeaderField: "Content-Security-Policy"), csp.contains("sandbox") else {
+            throw MantaError.server("it arrived without its protection")
+        }
+        return PageDocument(id: id, html: data, csp: csp)
+    }
+
     /// `GET /api/version` — the capability read (WS11 D1). Unlike `serverVersion()`
     /// (an RPC that answers 503 while the box migrates) this route is upgrade-exempt,
     /// so it still answers mid-upgrade. 401 → `authRequired`; any other failure is
@@ -1098,6 +1125,13 @@ final class MantaAPIClient: Sendable {
             try BoxFailed.check(status: http.statusCode, body: data)
         }
         return data
+    }
+}
+
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
