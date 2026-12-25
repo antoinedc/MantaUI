@@ -100,7 +100,7 @@ import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { useComposerController } from "./hooks/useComposerController";
 import { useTranscriptState } from "./hooks/useTranscriptState";
-import { useCatchUp } from "./hooks/useCatchUp";
+import { underDraft, useCatchUp } from "./hooks/useCatchUp";
 import { CatchUpPill } from "./CatchUpPill";
 import { opencodeMessagesTracked } from "./runEpoch";
 import { useTranscriptSelection } from "./hooks/useTranscriptSelection";
@@ -1711,8 +1711,10 @@ export function ChatPanel({
     submitAttachments: Attachment[];
     /** "steer" = Now (Enter, the default); "queue" = After this turn (⌥Enter). */
     delivery?: "steer" | "queue";
+    /** Not the composer's message: if it can't be sent, it goes under the composer's text. */
+    keepDraft?: boolean;
   }) => {
-    const { text, draft, submitAttachments, delivery = "steer" } = args;
+    const { text, draft, submitAttachments, delivery = "steer", keepDraft } = args;
     const plan = planBusySend(text, MANTA_BUILTIN_NAMES, commandsRef.current);
     if (plan.kind === "refuse") {
       setSendError(plan.message);
@@ -1796,8 +1798,9 @@ export function ChatPanel({
           setInput(draft);
           setAgentMentions(sentMentions);
         }
+        if (keepDraft) setInput((prev) => underDraft(prev, text));
         setSendError(
-          (posting ? uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`,
+          (posting ? uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored || !!keepDraft) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`,
         );
       }
     };
@@ -1935,6 +1938,7 @@ export function ChatPanel({
         draft: textOverride === undefined ? input : null,
         submitAttachments,
         delivery: opts?.delivery,
+        keepDraft: opts?.keepDraft,
       });
       return;
     }
@@ -2091,6 +2095,7 @@ export function ChatPanel({
             const copy = decision.copy ?? "Auto couldn't pick a healthy model. The turn was not sent; switch off Auto, reset health below, or pick a model to send.";
             setSendError(copy);
             setVerdictReset({ message: copy, providers: providersFromExcludedKeys(decision.excluded) });
+            if (opts?.keepDraft) setInput((prev) => underDraft(prev, text));
             setRunning(false);
             setMessages((prev) =>
               prev ? prev.filter((m) => m.info.id !== optimisticUserId) : prev,
@@ -2179,7 +2184,8 @@ export function ChatPanel({
       const shown = inputRef.current?.value ?? "";
       const restored = !opts?.keepDraft && (shown === "" || shown === sentText);
       if (restored) setInput(sentText);
-      setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) ?? String((e as Error)?.message ?? e));
+      if (opts?.keepDraft) setInput((prev) => underDraft(prev, text));
+      setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored || !!opts?.keepDraft) ?? String((e as Error)?.message ?? e));
       setRunning(false);
       // Strip the optimistic user entry so the transcript doesn't show a
       // message that never reached the server.

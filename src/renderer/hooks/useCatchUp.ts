@@ -29,6 +29,9 @@ export type CatchUpPillProps = {
   onRetry: () => void;
 };
 
+/** An unsent message placed under the composer's text. */
+export const underDraft = (draft: string, text: string) => (draft ? `${draft}\n\n${text}` : text);
+
 export function useCatchUp(params: {
   sessionId: string;
   isActive: boolean;
@@ -66,7 +69,7 @@ export function useCatchUp(params: {
   // another is already waiting) goes under the composer's text for the person to decide.
   const keepUnsent = useCallback(
     (h: Hold | null) => {
-      if (h?.keepDraft) setInput((prev) => (prev ? `${prev}\n\n${h.textOverride}` : h.textOverride!));
+      if (h?.keepDraft) setInput((prev) => underDraft(prev, h.textOverride!));
     },
     [setInput],
   );

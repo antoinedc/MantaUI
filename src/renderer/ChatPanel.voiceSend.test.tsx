@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useState } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { resetHandoffStore } from "./handoffStore";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { emitStreamAndFlush, installMockApi, mount, resetStore, type Harness, type MockApi, type MockEventBus } from "./testHarness";
 
 // The microphone is the one thing jsdom can't do: a take is started and ended, and hands back a clip.
 vi.mock("./voice", async (importOriginal) => ({
@@ -40,6 +40,7 @@ const note = { id: "vn1", sessionId: "ses_a", transcript: "Recorded words", mime
 describe("ChatPanel — a recording transcribed late", () => {
   let h: Harness | null = null;
   let api: MockApi;
+  let bus: MockEventBus;
   let transcribed: () => void;
 
   beforeEach(() => {
@@ -56,7 +57,7 @@ describe("ChatPanel — a recording transcribed late", () => {
   }
   async function open(overrides: Record<string, unknown> = {}) {
     const reply = new Promise((resolve) => (transcribed = () => resolve({ ok: true, note })));
-    ({ api } = installMockApi({ voiceUploadNote: () => reply, opencodeMessages: () => Promise.resolve([{ info: { id: "a1", sessionID: "ses_a", role: "user", time: { created: 1 } }, parts: [{ id: "a1-t", messageID: "a1", type: "text", text: "earlier" }] }]), ...overrides }));
+    ({ api, bus } = installMockApi({ voiceUploadNote: () => reply, opencodeMessages: () => Promise.resolve([{ info: { id: "a1", sessionID: "ses_a", role: "user", time: { created: 1 } }, parts: [{ id: "a1-t", messageID: "a1", type: "text", text: "earlier" }] }]), ...overrides }));
     resetStore({ groqApiKey: "k", projects: [{ tmuxSession: "proj", defaultCwd: "/x", windows: [{ index: 1, name: "chat-1", opencodeSessionId: "ses_a" }] }] } as never);
     h = mount(<ChatPanel {...props("ses_a")} />);
     await settle();
@@ -159,4 +160,13 @@ describe("ChatPanel — a recording transcribed late", () => {
       expect(textarea().value).toBe(draft);
   });
 
+  it.each([["the chat is idle", false], ["the agent is working", true]])("a take of its own that can't be sent goes under the newer text: %s", async (_, busy) => {
+    await open({ opencodePrompt: () => Promise.reject(new Error("refused")) });
+    await record();
+    await sendTake();
+    if (busy) await emitStreamAndFlush(bus, h!, { sub: "running", sessionId: "ses_a", payload: { running: true } } as never);
+    await type("typed while transcribing");
+    await arrive();
+    expect(textarea().value).toBe("typed while transcribing\n\nRecorded words");
+  });
 });
