@@ -2,39 +2,10 @@ import XCTest
 @testable import MantaUI
 
 // ===========================================================================
-// WS05 — the composer bridge and the review store, driven through their closure
+// WS05 — the review store, driven through its closure
 // seams (a fake box). Needs the app target (Combine / os), so this runs on the Mac
 // with the rest of MantaUITests; the pure logic is in `GitForgeTests` (verify.sh).
 // ===========================================================================
-
-@MainActor
-final class GitComposerBridgeTests: XCTestCase {
-
-    // MARK: composer bridge (A.3a)
-
-    func testBridgeNilForReadOnlyJob() {
-        let composer = ComposerTextController()
-        XCTAssertNotNil(GitComposerBridge.make(readOnly: false, controller: composer))
-        XCTAssertNil(GitComposerBridge.make(readOnly: true, controller: composer), "a read-only chat gets no Send to agent")
-        XCTAssertNil(GitComposerBridge.make(readOnly: false, controller: nil))
-        composer.acceptsInput = false
-        XCTAssertNil(GitComposerBridge.make(readOnly: false, controller: composer), "the controller says it takes no input")
-    }
-
-    func testBridgeRefusesAfterTurningReadOnly() throws {
-        let composer = ComposerTextController()
-        let bridge = try XCTUnwrap(GitComposerBridge.make(readOnly: false, controller: composer))
-        XCTAssertEqual(bridge.insert("first"), .added)
-        XCTAssertEqual(composer.text, "first")
-        // The chat resolves to a read-only job while the sheet is still open.
-        composer.acceptsInput = false
-        XCTAssertEqual(bridge.insert("second"), .readOnly)
-        XCTAssertEqual(composer.text, "first", "nothing was inserted")
-        composer.acceptsInput = true
-        XCTAssertEqual(bridge.insert("third"), .added)
-        XCTAssertEqual(composer.text, "first\n\nthird", "append = existing draft + blank line + text")
-    }
-}
 
 // MARK: - Review store
 

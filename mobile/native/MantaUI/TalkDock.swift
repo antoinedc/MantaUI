@@ -27,10 +27,44 @@ struct TalkConversation: Equatable, Sendable {
     var sessionId: String
 }
 
+/// A project's one conversation, the same rule for what opens and for its menu: the project thread the box
+/// designates (a workspace's `conversation`, kind "project"), else the chat the box opens for the project.
+enum ProjectConversation {
+    /// `projectOf`: the project a chat's folder belongs to (the payload doesn't say which project a thread is for).
+    static func window(slug: String, projects: [MantaProject],
+                       projectOf: (String) async throws -> String?,
+                       boxChat: () async throws -> ChatWindowRef) async throws -> ChatWindowRef {
+        for workspace in projects {
+            guard let thread = workspace.conversation, thread.kind == "project",
+                  let window = workspace.windows.first(where: { $0.opencodeSessionId == thread.sessionId })
+            else { continue }
+            let folder = window.paneCurrentPath.isEmpty ? workspace.defaultCwd : window.paneCurrentPath
+            if try await projectOf(folder) == slug {
+                return ChatWindowRef(tmuxSession: workspace.tmuxSession, windowIndex: window.index)
+            }
+        }
+        return try await boxChat()
+    }
+}
+
 enum TalkConversations {
     /// `box`: the pairing `api` was made from, checked again before the second request.
     static func open(_ target: TalkTarget, api: MantaAPIClient, box: BoxBinding? = nil) async throws -> TalkConversation {
-        let ref = try await target.slug == nil ? api.openMantaChat() : api.openProjectChat(target.slug)
+        let ref: ChatWindowRef
+        if let slug = target.slug {
+            ref = try await ProjectConversation.window(
+                slug: slug, projects: api.projects(),
+                projectOf: { folder in
+                    try box?.check()
+                    return try await api.projectSlug(ofFolder: folder)
+                },
+                boxChat: {
+                    try box?.check()
+                    return try await api.openProjectChat(slug)
+                })
+        } else {
+            ref = try await api.openMantaChat()
+        }
         try box?.check()
         let projects = try await api.projects()
         let window = projects.first { $0.tmuxSession == ref.tmuxSession }?.windows.first { $0.index == ref.windowIndex }
@@ -92,6 +126,17 @@ struct TalkDock: View {
         })
     }
 
+    /// The paused take this dock brings back.
+    private var draft: VoiceRecording? {
+        TalkRecordings.draft(outbox.recordings, boxId: boxId, key: target.key,
+                             scope: model?.scope, answers: model != nil)
+    }
+
+    /// One at a time: the recorder takes it only when idle.
+    private func restoreDraft() {
+        if !starting, let draft { recorder.restore(draft) }
+    }
+
     private func decision(_ key: String) -> Decision? {
         model?.decisions.first { $0.key == key }
     }
@@ -148,8 +193,12 @@ struct TalkDock: View {
             startHandsFree(session: AnswerPlace(boxId: cardVoice.box, project: cardVoice.project, key: cardVoice.key).id)
         }
         .onChange(of: recorder.phase) { _, phase in
-            if phase == .idle { cardVoice = nil }
+            if phase == .idle {
+                cardVoice = nil
+                restoreDraft()
+            }
         }
+        .onChange(of: draft?.id) { _, _ in restoreDraft() }
         .onChange(of: sender.sentCount) { _, _ in
             if let sent = sending, !outbox.recordings.contains(where: { $0.messageID == sent.messageID }) {
                 sending = nil
@@ -249,7 +298,8 @@ struct TalkDock: View {
                         drop(id)
                         onOpenConversation(target)
                     }
-                })
+                },
+                onDiscard: { drop(id) })
         } else {
             VoiceNotePendingRow(
                 peaks: recording.peaks, durationMs: recording.durationMs,
@@ -275,11 +325,7 @@ struct TalkDock: View {
         let remembered = UserDefaults.standard.object(forKey: kept) as? Bool
         micAvailable = TalkMic.available(paired: !box.isEmpty, answer: nil, failure: nil, remembered: remembered)
         // What an earlier run of the app kept for this bar: a take still paused, and one not yet sent.
-        if let draft = TalkRecordings.draft(outbox.recordings, boxId: box, key: target.key,
-                                            scope: model?.scope, answers: model != nil) {
-            recorder.sessionId = draft.sessionId
-            recorder.restore(draft)
-        }
+        restoreDraft()
         Task { await sender.flush() }
         transcribeAnswers()
         guard let bound = MantaAPIClient.paired(), bound.boxId == box else { return }

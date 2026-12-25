@@ -1,8 +1,8 @@
 import XCTest
 @testable import MantaUI
 
-/// WS05 — decoding the box's review views, plus the KEEP-CLIENT logic (composer
-/// policy, draft reconciliation). The rules themselves (placement, copy) are the
+/// WS05 — decoding the box's review views, plus the KEEP-CLIENT logic (draft
+/// reconciliation). The rules themselves (placement, copy) are the
 /// box's and are tested in `src/server/forge/*.test.mjs`. Pure — runs under
 /// `verify.sh`.
 final class GitForgeTests: XCTestCase {
@@ -21,29 +21,6 @@ final class GitForgeTests: XCTestCase {
         let reply = try decode(GitThreadReplyResult.self, #"{ "ok": false, "error": "empty reply", "message": "Write a reply first." }"#)
         XCTAssertEqual(reply, .failed(GitFailure(error: "empty reply", message: "Write a reply first.")))
         XCTAssertEqual(try decode(GitThreadReplyResult.self, #"{ "ok": true, "message": null }"#), .ok)
-    }
-
-    // MARK: composer policy
-
-    func testCanInsertPolicyTruthTable() {
-        for readOnly in [false, true] {
-            for hasController in [false, true] {
-                for accepts in [false, true] {
-                    let expected = !readOnly && hasController && accepts
-                    XCTAssertEqual(
-                        GitComposerPolicy.canInsert(readOnly: readOnly, hasController: hasController, acceptsInput: accepts),
-                        expected,
-                        "readOnly=\(readOnly) controller=\(hasController) accepts=\(accepts)"
-                    )
-                }
-            }
-        }
-    }
-
-    func testSendResultMessages() {
-        XCTAssertNil(GitSendResult.added.failureMessage)
-        XCTAssertEqual(GitSendResult.readOnly.failureMessage, "This chat is read-only.")
-        XCTAssertEqual(GitSendResult.rejected.failureMessage, "Couldn't add it to your message.")
     }
 
     // MARK: session lookup

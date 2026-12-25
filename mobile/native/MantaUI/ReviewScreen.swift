@@ -6,31 +6,7 @@ import SwiftUI
 // verdict and Submit. Everything is the box's: the rows, the anchors and where
 // each note belongs arrive in one `forge:diff` read (G10). The screen renders
 // them and never re-derives a placement.
-//
-// "Send to agent" exists only with a `GitComposerBridge` — nil for a review opened
-// from the inbox and in a read-only background-job chat.
 // ===========================================================================
-
-/// Putting text into the chat's composer from a sheet. Built only when the chat
-/// is writable — otherwise the callers get `nil` and render no "Send to agent".
-struct GitComposerBridge {
-    let insert: @MainActor (String) -> GitSendResult
-
-    /// nil for a read-only chat, no controller, or a controller that takes no
-    /// input (the three layers of the read-only rule). The closure re-checks at
-    /// call time: a chat that turned read-only while a sheet was open inserts
-    /// nothing and says so.
-    @MainActor
-    static func make(readOnly: Bool, controller: ComposerTextController?) -> GitComposerBridge? {
-        guard let controller,
-              GitComposerPolicy.canInsert(readOnly: readOnly, hasController: true, acceptsInput: controller.acceptsInput)
-        else { return nil }
-        return GitComposerBridge { text in
-            guard controller.acceptsInput else { return .readOnly }
-            return controller.insert(text: text, mode: .append) ? .added : .rejected
-        }
-    }
-}
 
 /// The line a comment is being written on.
 struct ReviewCommentTarget: Identifiable, Equatable {
@@ -44,11 +20,10 @@ struct ReviewCommentTarget: Identifiable, Equatable {
 struct ReviewScreen: View {
     let target: GitRef
     /// The chat this review was opened from (nil for the inbox / standalone). Kept
-    /// for call-site clarity; "Send to agent" is gated by `onSendToAgent`, not this.
+    /// for call-site clarity.
     let sessionId: String?
     let title: String?
     let prURL: String?
-    let onSendToAgent: GitComposerBridge?
 
     @StateObject private var store: ReviewStore
     @Environment(\.openURL) private var openURL
@@ -61,17 +36,16 @@ struct ReviewScreen: View {
 
     private static let collapseThreshold = 400
 
-    init(target: GitRef, sessionId: String?, title: String?, prURL: String?, onSendToAgent: GitComposerBridge?) {
+    init(target: GitRef, sessionId: String?, title: String?, prURL: String?) {
         self.target = target
         self.sessionId = sessionId
         self.title = title
         self.prURL = prURL
-        self.onSendToAgent = onSendToAgent
         _store = StateObject(wrappedValue: ReviewStore(target: target))
     }
 
     /// A review for the session's branch, resolved from the open sessions (C2
-    /// `.review` route). No "Send to agent": there is no composer on this path.
+    /// `.review` route).
     static func forSession(_ sessionID: String) -> some View {
         ReviewSessionResolver(sessionID: sessionID)
     }
@@ -95,9 +69,7 @@ struct ReviewScreen: View {
             .sheet(item: $commentTarget) { line in
                 ReviewCommentSheet(
                     line: line,
-                    bridge: onSendToAgent,
-                    onAdd: { text in await store.addComment(anchor: line.anchor, tapped: line.placement, body: text) },
-                    onSent: { store.post(.ok("Added to your message — not sent yet")) }
+                    onAdd: { text in await store.addComment(anchor: line.anchor, tapped: line.placement, body: text) }
                 )
             }
             .sheet(item: $replyTarget) { thread in
@@ -415,22 +387,12 @@ struct ReviewScreen: View {
                 .font(.manta(size: Metrics.type.small))
                 .foregroundColor(tokens.tx1)
                 .textSelection(.enabled)
-            if store.sentToAgent.contains(comment.id) {
-                Text("↳ added to your message · not yet published")
-                    .font(.manta(size: Metrics.type.xs))
-                    .foregroundColor(tokens.tx4)
-            }
             if let failure = store.noteErrors[comment.id] {
                 Text(failure)
                     .font(.manta(size: Metrics.type.xs))
                     .foregroundColor(tokens.danger)
             }
             HStack(spacing: Metrics.spacing.sp2) {
-                if let bridge = onSendToAgent, !store.sentToAgent.contains(comment.id) {
-                    Button("Send to agent") { send(comment, via: bridge) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                }
                 Button("Remove", role: .destructive) { removalTarget = comment }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -445,16 +407,6 @@ struct ReviewScreen: View {
             Button(role: .destructive) { removalTarget = comment } label: {
                 Label("Remove comment", systemImage: "trash")
             }
-        }
-    }
-
-    private func send(_ comment: GitDraftComment, via bridge: GitComposerBridge) {
-        let result = bridge.insert(comment.body)
-        if let failure = result.failureMessage {
-            store.post(.error(failure))
-        } else {
-            store.markSentToAgent(id: comment.id)
-            store.post(.ok("Added to your message — not sent yet"))
         }
     }
 
@@ -532,13 +484,11 @@ struct ReviewScreen: View {
 
 // MARK: - Sheets
 
-/// "Comment on this line": a draft comment, or straight to the chat's composer.
+/// "Comment on this line": a draft comment.
 struct ReviewCommentSheet: View {
     let line: ReviewCommentTarget
-    let bridge: GitComposerBridge?
     /// Add to the review; returns the message to show on failure (nil = added).
     let onAdd: (String) async -> String?
-    let onSent: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -587,14 +537,7 @@ struct ReviewCommentSheet: View {
                         .foregroundColor(tokens.danger)
                 }
 
-                HStack(spacing: Metrics.spacing.sp2) {
-                    if let bridge {
-                        Button("Send to agent") { sendToAgent(bridge) }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(blank || busy)
-                    }
-                    addButton
-                }
+                addButton
                 Spacer(minLength: 0)
             }
             .padding(Metrics.spacing.sp4)
@@ -610,30 +553,14 @@ struct ReviewCommentSheet: View {
         .interactiveDismissDisabled(busy)
     }
 
-    /// "Add to review" — the only action when there is no composer to send to.
-    @ViewBuilder
     private var addButton: some View {
-        let button = Button {
+        Button {
             add()
         } label: {
             if busy { ProgressView() } else { Text("Add to review") }
         }
         .disabled(blank || busy)
-        if bridge == nil {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
-        }
-    }
-
-    private func sendToAgent(_ bridge: GitComposerBridge) {
-        let result = bridge.insert(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        if let failure = result.failureMessage {
-            error = failure
-        } else {
-            onSent()
-            dismiss()
-        }
+        .buttonStyle(.borderedProminent)
     }
 
     private func add() {
@@ -737,7 +664,7 @@ private struct ReviewSessionResolver: View {
 
     var body: some View {
         if let cwd = GitSessionLookup.cwd(for: sessionID, in: sessionStore.projects) {
-            ReviewScreen(target: .cwd(cwd), sessionId: sessionID, title: nil, prURL: nil, onSendToAgent: nil)
+            ReviewScreen(target: .cwd(cwd), sessionId: sessionID, title: nil, prURL: nil)
         } else {
             ContentUnavailableView(
                 "That session is no longer open",

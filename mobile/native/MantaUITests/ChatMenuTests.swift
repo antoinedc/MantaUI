@@ -54,4 +54,44 @@ final class ChatMenuTests: XCTestCase {
         XCTAssertEqual(HandoffPrevious.listed(entries, threaded: false), entries)
         XCTAssertTrue(HandoffPrevious.listed(entries, threaded: true).isEmpty)
     }
+
+    // MARK: the project's conversation
+
+    private func window(_ index: Int, _ session: String, folder: String) -> MantaWindow {
+        MantaWindow(index: index, name: "c", active: false, paneCurrentPath: folder, opencodeSessionId: session, worktreePath: nil)
+    }
+
+    /// Opens the project's conversation the way the button does and says whether its menu is the short one.
+    private func openProject(_ projects: [MantaProject], boxChat: ChatWindowRef) async throws -> (ChatWindowRef, Bool) {
+        let ref = try await ProjectConversation.window(
+            slug: "atlas", projects: projects, projectOf: { $0 == "/atlas" ? "atlas" : nil }, boxChat: { boxChat })
+        let project = try XCTUnwrap(projects.first { $0.tmuxSession == ref.tmuxSession })
+        let opened = try XCTUnwrap(project.windows.first { $0.index == ref.windowIndex })
+        let session = try XCTUnwrap(opened.opencodeSessionId)
+        let short = ChatMenu.isOwnConversation(sessionId: session, project: project, window: opened,
+                                               openedAsProjectConversation: true)
+        return (ref, short)
+    }
+
+    func testTheDesignatedThreadOpensEvenWhenAnotherChatIsMoreActive() async throws {
+        var project = MantaProject(tmuxSession: "w", defaultCwd: "/atlas", windows: [
+            window(0, "ses_thread", folder: "/atlas"), window(1, "ses_busy", folder: "/atlas"),
+        ], attached: false)
+        project.conversation = MantaWorkspaceConversation(sessionId: "ses_thread", kind: "project")
+        let (ref, short) = try await openProject([project], boxChat: ChatWindowRef(tmuxSession: "w", windowIndex: 1))
+        XCTAssertEqual(ref, ChatWindowRef(tmuxSession: "w", windowIndex: 0))
+        XCTAssertTrue(short)
+        // Reached from anywhere else, the thread is still recognised.
+        XCTAssertTrue(ChatMenu.isOwnConversation(sessionId: "ses_thread", project: project, window: project.windows[0]))
+    }
+
+    func testWithNoDesignatedThreadTheBoxsChatOpensWithTheShortMenu() async throws {
+        var project = MantaProject(tmuxSession: "w", defaultCwd: "/atlas", windows: [
+            window(0, "ses_newest", folder: "/atlas"), window(1, "ses_led", folder: "/atlas"),
+        ], attached: false)
+        project.conversation = MantaWorkspaceConversation(sessionId: "ses_newest", kind: "workspace")
+        let (ref, short) = try await openProject([project], boxChat: ChatWindowRef(tmuxSession: "w", windowIndex: 1))
+        XCTAssertEqual(ref, ChatWindowRef(tmuxSession: "w", windowIndex: 1))
+        XCTAssertTrue(short)
+    }
 }

@@ -97,7 +97,6 @@ final class ReviewStore: ObservableObject {
     /// Remove failures, shown on the card they belong to (comment id → message).
     @Published private(set) var noteErrors: [String: String] = [:]
     /// Draft comments the user already put into the chat composer.
-    @Published private(set) var sentToAgent: Set<String> = []
 
     private let client: ReviewClient
     private static let log = Logger(subsystem: "com.antoinedc.mantaui", category: "review")
@@ -235,7 +234,6 @@ final class ReviewStore: ObservableObject {
         do {
             switch try await client.draftComment(target, .delete(id: id)) {
             case .ok(let response):
-                sentToAgent.remove(id)
                 await reconcile(response, tapped: nil)
             case .failed(let failure):
                 noteErrors[id] = failure.display
@@ -272,12 +270,6 @@ final class ReviewStore: ObservableObject {
         if merged.needsRefetch { await reload() }
     }
 
-    /// The comment text went into the chat's composer; remember it so the card
-    /// says so.
-    func markSentToAgent(id: String) {
-        sentToAgent.insert(id)
-    }
-
     // MARK: Submit + reply
 
     /// Publish the draft as ONE review.
@@ -289,7 +281,6 @@ final class ReviewStore: ObservableObject {
             switch try await client.draftSubmit(target, draft?.verdict) {
             case .ok:
                 draft = nil
-                sentToAgent = []
                 rebuildNotes()
                 banner = .ok("Review submitted")
                 await reload()

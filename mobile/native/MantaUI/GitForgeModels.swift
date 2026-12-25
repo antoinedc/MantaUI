@@ -6,8 +6,7 @@ import Foundation
 // SERVER-FIRST (D23/D24): the box computes every rule — the structured review diff
 // with thread and draft placement, the error messages. These types DECODE what the
 // box returns; the only logic kept here is what is genuinely client-side: the
-// composer-insert policy, the draft-placement reconcile after a mutation, and the
-// plural.
+// draft-placement reconcile after a mutation, and the plural.
 //
 // Every wire type is lenient: `decodeIfPresent` + a default for everything but an
 // identity field, so a new or missing field never drops a payload. Unknown enum
@@ -86,31 +85,6 @@ struct GitFailure: Equatable, Sendable {
 
 private func gitOk(_ c: KeyedDecodingContainer<WireKey>) -> Bool {
     c.lenientBool(.ok) ?? false
-}
-
-// MARK: - Composer insert policy (G12, KEEP-CLIENT)
-
-enum GitComposerPolicy {
-    /// Whether "Send to agent" / "Send failures" may be offered at all.
-    static func canInsert(readOnly: Bool, hasController: Bool, acceptsInput: Bool) -> Bool {
-        !readOnly && hasController && acceptsInput
-    }
-}
-
-/// The outcome of putting text into the chat's composer.
-enum GitSendResult: Equatable, Sendable {
-    case added
-    case readOnly
-    case rejected
-
-    /// The line shown when the insert did not happen; nil on success.
-    var failureMessage: String? {
-        switch self {
-        case .added: return nil
-        case .readOnly: return "This chat is read-only."
-        case .rejected: return "Couldn't add it to your message."
-        }
-    }
 }
 
 // MARK: - Which chat window a session lives in

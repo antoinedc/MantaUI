@@ -122,13 +122,15 @@ struct ProjectPageScreen: View {
             Button { actions.openConversation(target) } label: {
                 Label("Conversation", systemImage: "bubble.left.and.bubble.right")
             }
+            .disabled(model.offline)
             Button { actions.open(.artifacts(slug: slug)) } label: {
                 Label("Artifacts", systemImage: "shippingbox")
             }
+            .disabled(model.offline)
             Button { openSessions() } label: {
                 Label("Sessions", systemImage: "rectangle.stack")
             }
-            .disabled(opening)
+            .disabled(opening || model.offline)
         }
     }
 

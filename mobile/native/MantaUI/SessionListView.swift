@@ -365,7 +365,8 @@ struct SessionListView: View {
                 await store.refresh()
                 let name = store.window(session: found.tmuxSession, index: found.windowIndex)?.name ?? "Manta"
                 push(SessionOpenTarget(project: found.tmuxSession, windowIndex: found.windowIndex,
-                                       name: name, sessionId: found.sessionId))
+                                       name: name, sessionId: found.sessionId,
+                                       isProjectConversation: target.slug != nil))
             } catch {
                 showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
             }
@@ -441,7 +442,7 @@ struct SessionListView: View {
         let window = store.window(session: target.project, index: target.windowIndex)
         switch SessionDestination.resolve(sessionId: target.sessionId, window: window) {
         case .chat(let sessionId):
-            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft)
+            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft, isProjectConversation: target.isProjectConversation)
         case .noConversation:
             if window != nil {
                 NoConversationView(
@@ -1711,6 +1712,8 @@ struct SessionOpenTarget: Hashable {
     /// The "start a new session with this" draft that seeds the composer ONCE
     /// (D2). Not identity, like `seed`.
     var draft: NewSessionDraft? = nil
+    /// Opened as a project's conversation, which has the short menu. Not identity, like `seed`.
+    var isProjectConversation = false
 
     static func == (lhs: SessionOpenTarget, rhs: SessionOpenTarget) -> Bool {
         lhs.project == rhs.project && lhs.windowIndex == rhs.windowIndex

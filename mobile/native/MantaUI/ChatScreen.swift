@@ -106,6 +106,8 @@ struct ChatScreen: View {
     /// composer ONCE, when the screen first opens. A clear or handoff swap (which
     /// rebuilds the content below) never re-applies it.
     var draft: NewSessionDraft? = nil
+    /// Opened as a project's conversation (`SessionOpenTarget`).
+    var isProjectConversation = false
     /// The app's one capability reader (owned by `MantaAppRoot`).
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
 
@@ -127,7 +129,8 @@ struct ChatScreen: View {
                 currentSessionId = newId
             },
             seed: seed ?? "",
-            draft: currentSessionId == nil ? draft : nil
+            draft: currentSessionId == nil ? draft : nil,
+            isProjectConversation: isProjectConversation
         )
         .id(sid)
         .onAppear {
@@ -327,6 +330,7 @@ private struct ChatScreenContent: View {
     @State private var webhookCount: Int? = 0
     /// Manta's or a project's own conversation: its menu is the short one.
     @State private var ownConversation = false
+    private let isProjectConversation: Bool
     /// Drives MessagingUI's `TiledView` scroll layer: stays on the newest
     /// message as content streams and the composer/keyboard resize, and stops
     /// following the moment the user scrolls away. This replaces the whole
@@ -386,7 +390,8 @@ private struct ChatScreenContent: View {
     /// pushed subagent screen, when the path is shallower than this.
     @State private var appearDepth = 0
 
-    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil) {
+    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String, String) -> Void, seed: String = "", draft: NewSessionDraft? = nil, isProjectConversation: Bool = false) {
+        self.isProjectConversation = isProjectConversation
         self.title = title
         self.projectName = projectName
         self.eventStore = eventStore
@@ -1073,7 +1078,8 @@ private struct ChatScreenContent: View {
         await MainActor.run {
             sessionWindow = (project.tmuxSession, window.index, cwd, window.worktreePath,
                              SessionClearRoute.of(project: project.tmuxSession, window: window))
-            ownConversation = ChatMenu.isOwnConversation(sessionId: store.sessionId, project: project, window: window)
+            ownConversation = ChatMenu.isOwnConversation(sessionId: store.sessionId, project: project, window: window,
+                                                         openedAsProjectConversation: isProjectConversation)
         }
     }
 

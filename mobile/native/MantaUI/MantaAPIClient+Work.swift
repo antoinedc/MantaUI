@@ -100,6 +100,20 @@ extension MantaAPIClient {
         return try await callRequired("agents:open-project-chat", args: [input], as: ChatWindowRef.self)
     }
 
+    /// The registered project a folder belongs to (`projects:start-target`); nil: none, or the box refused that
+    /// folder (one that is gone, say), which must not keep every other project's conversation from opening.
+    func projectSlug(ofFolder folder: String) async throws -> String? {
+        struct Target: Decodable {
+            struct Project: Decodable { var slug: String }
+            var project: Project?
+        }
+        do {
+            return try await callRequired("projects:start-target", args: [["directory": folder]], as: Target.self).project?.slug
+        } catch MantaError.server {
+            return nil
+        }
+    }
+
     /// Manta's own conversation.
     func openMantaChat() async throws -> ChatWindowRef {
         try await callRequired("agents:open-chat", args: [["slug": "manta"]], as: ChatWindowRef.self)
