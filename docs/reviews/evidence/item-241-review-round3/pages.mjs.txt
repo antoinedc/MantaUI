@@ -1,0 +1,33 @@
+const doc=(css,b)=>`<!doctype html><style>body{margin:0;font:14px/20px sans-serif}${css}</style><body>${b}</body>`;
+const rows=n=>Array.from({length:n},(_,i)=>`<div>row ${i+1}</div>`).join(""),L=rows(60),B=[20,15],P={};
+const tog="<button style='height:30px' onclick=\"c.classList.toggle('o')\">x</button>";
+const btn="<button style='height:30px' onclick=\"s.textContent=++window.n||(window.n=1)\">Go</button><b id=s>0</b>",H=`<div style="height:40px;flex:none">${btn}</div>`;
+// a px panel that scrolls, opened with a transition: its height moves while the card's does
+P.m_accPxScroll={html:doc(".p{max-height:0;overflow-y:auto;transition:max-height .3s}.o .p{max-height:200px}",`<div id=c>${tog}<div class="p l">${L}</div></div>`),steps:[B,B,B,B]};
+P.m_accPxHiddenAuto={html:doc(".p{max-height:0;overflow:hidden;transition:max-height .3s}.o .p{max-height:200px;overflow:auto}",`<div id=c>${tog}<div class="p l">${L}</div></div>`),steps:[B,B,B,B]};
+P.m_accPxHeight={html:doc(".p{height:0;overflow-y:auto;transition:height .3s}.o .p{height:200px}",`<div id=c>${tog}<div class="p l">${L}</div></div>`),steps:[B,B,B,B]};
+P.m_accPxInstant={html:doc(".p{max-height:0;overflow-y:auto}.o .p{max-height:200px}",`<div id=c>${tog}<div class="p l">${L}</div></div>`),steps:[B,B,B,B]};
+P.m_growLog={html:doc(".l{height:100px;overflow:auto;transition:height .3s}.o .l{height:250px}",`<div id=c>${tog}<div class=l>${L}</div></div>`),steps:[B,B,B,B]};
+P.m_growLogInstant={html:doc(".l{height:100px;overflow:auto}.o .l{height:250px}",`<div id=c>${tog}<div class=l>${L}</div></div>`),steps:[B,B,B,B]};
+P.m_gridAcc={html:doc(".g{display:grid;grid-template-rows:0fr;transition:grid-template-rows .3s}.o .g{grid-template-rows:1fr}.l{min-height:0;overflow:auto;max-height:200px}",`<div id=c>${tog}<div class=g><div class=l>${L}</div></div></div>`),steps:[B,B,B,B]};
+P.m_twoCol={html:doc(".l{max-height:180px;overflow:auto}.g{display:grid;grid-template-columns:1fr 1fr}.x{display:none}.o .x{display:block;height:200px}",`<div id=c>${tog}<div class=g><div class=l>${L}</div><div>side</div></div><div class=x>more</div></div>`),steps:[B,B,B,B]};
+// #241 page with a scroll log that stretches
+P.m_minFlexLog={html:doc(".w{min-height:100vh;padding:24px;display:flex;flex-direction:column}.l{flex:1;max-height:600px;overflow:auto}",`<div class=w>${H}<div class=l>${L}</div></div>`),steps:[[40,35],[40,35],[40,35]]};
+P.m_bodyMinFlex={html:doc("body{min-height:100vh;display:flex;flex-direction:column;padding:16px;box-sizing:border-box}.l{flex:1 1 0;max-height:300px;overflow:auto}",`${H}<div class=l>${L}</div>`),steps:[B,B]};
+const chat=(app,list)=>doc(`.a{${app};display:flex;flex-direction:column}.l{${list};overflow-y:auto}`,`<div class=a>${H}<div class=l>${L}</div></div>`);
+P.m_remount80={html:chat("height:80vh","flex:1;max-height:300px"),steps:["remount","remount","wait",B]};
+P.m_remount80s={html:chat("height:80vh","flex:1;max-height:120px"),steps:["remount","remount","wait",B]};
+P.m_remountMax90={html:chat("max-height:90vh","max-height:400px"),steps:["remount","remount",B]};
+P.m_remountItem={html:doc(".w{min-height:100vh;padding:24px}.x{display:none;height:400px}.o .x{display:block}",`<div class=w id=c>${tog}<div class=x>p</div></div>`),steps:[[35,38],[35,38],"remount",[35,38],[35,38]]};
+// the page draws itself again on every click / every second (root.innerHTML = render())
+const rr=(css,every)=>doc(css,`<div id=root></div><script>var n=0,L=${JSON.stringify(L)};function render(){n++;root.innerHTML='<div class=a><div style="height:40px;flex:none"><button style="height:30px" onclick="render()">Go '+n+'</button></div><div class=l>'+L+'</div></div>'}render();${every?`setInterval(render,${every})`:""}</script>`);
+P.m_rerender80={html:rr(".a{height:80vh;display:flex;flex-direction:column}.l{flex:1;max-height:300px;overflow:auto}"),steps:[B,B,B]};
+P.m_rerenderTick={html:rr(".a{height:80vh;display:flex;flex-direction:column}.l{flex:1;max-height:300px;overflow:auto}",1000),steps:["wait","wait"]};
+P.m_rerenderLog={html:rr(".l{max-height:300px;overflow:auto}",1000),steps:["wait","wait"]};
+P.m_shellTick={html:doc(".a{height:80vh;display:flex;flex-direction:column}.l{flex:1;max-height:300px;overflow:auto}",`<div class=a>${H}<div class=l id=l>${L}</div></div><script>setInterval(function(){l.insertAdjacentHTML('beforeend','<div>x</div>')},60)</script>`),steps:["wait"]};
+P.m_clipVhParent={html:doc(".a{height:80vh;display:flex;flex-direction:column}.l{flex:1;min-height:0;overflow:hidden}",`<div class=a>${H}<div class=l>${L}</div></div>`),steps:[B,B]};
+P.m_clipSqueezed={html:doc(".a{max-height:30vh;display:flex;flex-direction:column}.h{height:100px;flex:none}.l{flex:1;min-height:0;overflow:hidden}",`<div class=a><div class=h>${btn}</div><div class=l>${L}</div></div>`),steps:[B,B]};
+P.m_selectList={html:doc("textarea{height:30vh}",`<p>a</p><textarea class=l>${Array(60).fill("x").join("\n")}</textarea><p>end</p>`),steps:["wait"]};
+import fs from "fs"; for (const f of ["start-work"]) P["m_repo_"+f]={html:fs.readFileSync("/work/docs/screens/"+f+"/mockup.html","utf8"),steps:["wait"]};
+P.m_241animLog={html:doc(".w{min-height:100vh;padding:24px}.p{max-height:0;overflow-y:auto;transition:max-height .3s}.o .p{max-height:200px}",`<div class=w id=c>${tog}<div class="p l">${L}</div></div>`),steps:Array(6).fill([35,38])};
+export const PAGES=P;
