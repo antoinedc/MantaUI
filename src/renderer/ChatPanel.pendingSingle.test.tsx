@@ -27,7 +27,7 @@ const TEXT = "see the screenshot";
 const IDLE_SEND_HIDE_MS = 5000;
 
 const attachments: Attachment[] = [
-  { id: "a1", filename: "shot.png", mime: "image/png", remotePath: "/remote/shot.png", status: "ready", source: "drop", asPathRef: false },
+  { id: "a1", filename: "shot.png", mime: "image/png", remotePath: "/remote/shot.png", status: "ready", source: "drop" },
 ];
 
 const canonical = (id: string) => ({

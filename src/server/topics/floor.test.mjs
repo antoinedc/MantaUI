@@ -1,3 +1,5 @@
+import { titleFromText } from "./floor.mjs";
+import { withAttachedFiles } from "../../shared/attachedFiles.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeLive, job, NOW, HOUR, DAY } from "./liveKit.mjs";
@@ -511,4 +513,11 @@ test("a person's turn: the work joins the topic of the message that turn answers
     assert.equal(w.engine.topicOfJob("j1"), null);
     assert.deepEqual(topicsOf(w), []);
   });
+});
+
+test("titleFromText: a message of files only doesn't title a topic with the attached-files note", () => {
+  const note = withAttachedFiles("", [{ path: "/u/a.zip", mime: "application/zip", bytes: 9 }]);
+  assert.equal(titleFromText(note, ""), "");
+  assert.equal(titleFromText(note.slice(0, 60), ""), "");
+  assert.equal(titleFromText(withAttachedFiles("Fix the upload.", [{ path: "/u/a.zip", mime: "a/b", bytes: 1 }])), "Fix the upload.");
 });

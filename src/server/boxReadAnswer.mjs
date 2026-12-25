@@ -1,6 +1,8 @@
 // boxReadAnswer.mjs — the pure half of boxReadContext.mjs: the response envelope, the one response-size budget, and the answer of a read
 // around a message. Apart so the db worker can build that answer (dbTasks `messagesAround`): it imports nothing that reads a database.
 
+import { splitAttachedFiles } from "../shared/attachedFiles.mjs";
+
 export const CONTEXT_LIMITS = Object.freeze({
   searchHitsDefault: 20,
   searchHitsMax: 50,
@@ -254,7 +256,9 @@ export function partCandidates(part) {
   if (part.type === "text") {
     if (part.synthetic || part.ignored) return [];
     if (typeof part.text !== "string" || part.text === "") return [];
-    return [{ field: "text", text: part.text }];
+    // The attached-files note is Manta's, not the person's words: no paths in history search results.
+    const text = splitAttachedFiles(part.text).text;
+    return text === "" ? [] : [{ field: "text", text }];
   }
   if (part.type === "tool") {
     const out = [];

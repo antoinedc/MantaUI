@@ -379,6 +379,51 @@ final class MantaAPIClient: Sendable {
     /// `X-Filename` header (unchanged endpoint, already serving the desktop).
     /// Returns the remote absolute path the box stored.
     func upload(project: String, filename: String, data: Data) async throws -> String {
+        try await uploadRequest(project: project, filename: filename, data: data).path
+    }
+
+    /// Upload a file from disk. A large one goes in pieces read one at a time: a
+    /// tunnel caps one request at 100 MB, and the whole file may not fit in memory.
+    func upload(project: String, filename: String, fileURL: URL) async throws -> String {
+        let pieceBytes = 16 * 1024 * 1024
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        let total = Int(try handle.seekToEnd())
+        try handle.seek(toOffset: 0)
+        func whole() async throws -> String {
+            try handle.seek(toOffset: 0)
+            return try await upload(project: project, filename: filename, data: try handle.readToEnd() ?? Data())
+        }
+        if total <= pieceBytes { return try await whole() }
+
+        let batch = "\(Int(Date().timeIntervalSince1970 * 1000))\(Int.random(in: 0..<1_000_000))"
+        var path = ""
+        var sent = 0
+        while sent < total {
+            guard let piece = try handle.read(upToCount: pieceBytes), !piece.isEmpty else {
+                throw MantaError.transport("the file changed while it was being uploaded")
+            }
+            var headers = ["X-Batch-Id": batch]
+            var name = filename
+            if sent > 0 {
+                headers["X-Upload-Offset"] = String(sent)
+                name = (path as NSString).lastPathComponent
+            }
+            let reply = try await uploadRequest(project: project, filename: name, data: piece, headers: headers)
+            sent += piece.count
+            if reply.size != sent {
+                // A box that doesn't say the size can't take pieces: send the file in one request.
+                if path.isEmpty && reply.size == nil { return try await whole() }
+                throw MantaError.transport("the upload is incomplete")
+            }
+            path = reply.path
+        }
+        return path
+    }
+
+    private func uploadRequest(
+        project: String, filename: String, data: Data, headers: [String: String] = [:]
+    ) async throws -> (path: String, size: Int?) {
         let query = URLQueryItem(name: "session", value: project)
         var url = serverURL.appendingPathComponent("api").appendingPathComponent("upload")
         url.append(queryItems: [query])
@@ -391,6 +436,7 @@ final class MantaAPIClient: Sendable {
         let encodedName = filename.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? filename
         request.setValue(encodedName, forHTTPHeaderField: "X-Filename")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.httpBody = data
 
         let (dataOut, response) = try await session.data(for: request)
@@ -406,7 +452,7 @@ final class MantaAPIClient: Sendable {
         guard let path = object["path"] as? String, !path.isEmpty else {
             throw MantaError.transport("upload returned no path")
         }
-        return path
+        return (path, object["size"] as? Int)
     }
 
     /// `schedule:list` — scheduled-prompt jobs, filtered to the session when a

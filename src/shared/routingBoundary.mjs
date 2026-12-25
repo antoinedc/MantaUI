@@ -27,7 +27,7 @@ export const BOUNDARY = {
 // catalogue shape ({providerID, id}) so the two STOP being two conventions.
 import { endpointKey } from "./endpointKey.mjs";
 // The single "can this endpoint take this attachment" predicate, shared with
-// the router's capability stage and the renderer's send-path refusal. Unknown
+// the router's capability stage. Unknown
 // declared modalities = allow, never "supports nothing" (BET-1267 3e).
 import { acceptsModality } from "./modelGuide.mjs";
 
