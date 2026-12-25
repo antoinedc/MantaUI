@@ -53,16 +53,31 @@ extension MantaAPIClient {
 @MainActor
 enum AppIconNumber {
     /// Set it from the box. A box without `work-reads-1`, or one that can't be reached, leaves it as the last alert set it.
-    static func refresh(client: MantaAPIClient? = nil) async {
-        guard KeychainCredentialStore.shared.boxToken != nil else { return }
+    /// `box`: the pairing `client` was made from.
+    static func refresh(client: MantaAPIClient? = nil, box: BoxBinding? = nil) async {
+        guard KeychainCredentialStore.shared.boxToken != nil, box?.isPaired() != false else { return }
         // (a notification can wake the app before anything asked the box what it can do)
         if BoxCapabilitiesStore.shared.has(.workReads) == nil { await BoxCapabilitiesStore.shared.refresh() }
         guard BoxCapabilitiesStore.shared.has(.workReads) == true else { return }
         do {
-            let needs = try await (client ?? .live()).needsYouCount()
-            try await UNUserNotificationCenter.current().setBadgeCount(needs)
+            let api = client ?? .live()
+            try await BoxAlerts.setNumber(
+                for: box ?? BoxBinding(boxId: "", isPaired: { true }),
+                read: { try await api.needsYouCount() },
+                set: { try await UNUserNotificationCenter.current().setBadgeCount($0) })
         } catch {
             NSLog("[push] couldn't set the icon number: %@", String(describing: error))
+        }
+    }
+}
+
+extension AppIconNumber {
+    /// The box was changed or removed: its delivered alerts and number go, so none can be answered at another.
+    nonisolated static func clearAlerts() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0) { error in
+            if let error { NSLog("[push] couldn't clear the icon number: %@", String(describing: error)) }
         }
     }
 }
@@ -87,10 +102,10 @@ enum NotificationAnswerService {
                 send: { try box.check(); return try await client.answer(ref, with: answer) },
                 questions: { try box.check(); return try await client.openQuestions() },
                 report: report,
-                refreshIcon: { await AppIconNumber.refresh(client: client) })
+                refreshIcon: { await AppIconNumber.refresh(client: client, box: box) })
         } else {
             await report(.refused("The notification couldn’t be read. Open Manta to answer."))
-            _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
+            _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client, box: box) }
         }
     }
 

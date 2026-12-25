@@ -32,6 +32,7 @@ enum HomeErrors {
 
     static func words(_ error: Error) -> String {
         if error is BoxChanged { return "This phone is no longer paired with your box" }
+        if let failed = error as? BoxFailed { return failed.message }
         switch error as? MantaError {
         case .server(let message), .transport(let message): return message
         case .authRequired: return "This phone is no longer paired with your box"
@@ -77,6 +78,12 @@ final class HomeModel {
     private var dismissals: [String: CardState] = [:]
     /// Failed answers whose line was shown on an earlier visit: this one deletes them.
     private var expiring: Set<String> = []
+    /// The records the line on screen is about, and those a visible line has been about.
+    private var lineIds: Set<String> = []
+    private var seenIds: Set<String> = []
+    private var lineVisible = false
+    /// Done rows on screen now.
+    private var visibleRows: Set<String> = []
     private var lookedSent = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -150,7 +157,7 @@ final class HomeModel {
         dismissals = dismissals.filter { if case .settled = $0.value { return false } else { return true } }
         redraw()
         order = []
-        queueError = nil
+        // The line stays until a read says otherwise: one that was never seen must not look told.
         expiring = sender.told(on: scope)
         await load()
         expiring = []
@@ -243,6 +250,34 @@ final class HomeModel {
         earlier = nil
         typing = nil
         lookedSent = false
+        lineIds = []
+        seenIds = []
+        lineVisible = false
+    }
+
+    /// The "Couldn’t send" line came on screen, or left it. Only a line that was on screen counts as told.
+    func lineShown() {
+        lineVisible = true
+        seenIds.formUnion(lineIds)
+    }
+
+    func lineHidden() {
+        lineVisible = false
+        for id in seenIds { sender.told(id, on: scope) }
+        seenIds = []
+    }
+
+    func rowShown(_ key: String) {
+        visibleRows.insert(key)
+    }
+
+    /// A closed question's reason has been on screen: what was kept for it goes.
+    func rowHidden(_ decision: Decision) {
+        let key = decision.key
+        guard visibleRows.remove(key) != nil,
+              case .closed(let why)? = sender.answer(boxId: decision.box, key: key)?.answer?.stage else { return }
+        receipts[key] = .settled(NeedsCards.settled(why))
+        sender.finish(boxId: decision.box, key: key)
     }
 
     /// The visit to a project's page, recorded once.
@@ -269,11 +304,28 @@ final class HomeModel {
                 case .taken: next[place.key] = .accepted(NeedsCards.sending(answer.shown))
                 case .confirm: next[place.key] = .confirm(words: answer.shown)
                 case .failed(let why): next[place.key] = .failed(AnswerWords.sendFailed(why))
+                case .closed(let why): next[place.key] = .settled(NeedsCards.settled(why))
                 }
             }
         }
         next.merge(dismissals) { _, dismissal in dismissal }
         if next != states { states = next }
+        restore()
+    }
+
+    /// An answer the box still has, or hasn't had yet, keeps its row when its list lacks the question, also
+    /// before anything has been read.
+    private func restore() {
+        guard let box = shownBox, box == pairedBox else { return }
+        let cards = sender.answers(of: box).compactMap { _, place, answer -> Decision? in
+            guard scope == nil || scope == place.project,
+                  !decisions.contains(where: { $0.key == place.key }) else { return nil }
+            switch answer.stage {
+            case .waiting, .taken: return answer.card
+            case .confirm, .failed, .closed: return nil
+            }
+        }
+        if !cards.isEmpty { decisions = (decisions + cards).sorted { $0.at < $1.at } }
     }
 
     /// `needs` is this screen's part of `everything`.
@@ -281,33 +333,51 @@ final class HomeModel {
         let time = now().timeIntervalSince1970 * 1000
         let cards = NeedsCards.cards(needs, now: time, leadName: leadName)
         let asked = Set(NeedsCards.cards(everything, now: time, leadName: leadName).decisions.map(\.key))
-        // Answers whose question is gone have no card to say anything on.
-        var lines: [String] = []
-        for (recording, place, answer) in sender.answers(of: shownBox ?? "") where !asked.contains(place.key) {
-            guard scope == nil || scope == place.project else { continue }
-            switch answer.stage {
-            // Nothing to tap: the words go back to the talk bar.
-            case .confirm: sender.unconfirm(boxId: place.boxId, key: place.key)
-            case .failed(let why):
-                if expiring.contains(recording.id) {
-                    sender.remove(recording.id)
-                } else {
-                    lines.append("Couldn’t send “\(answer.shown)”: \(AnswerWords.sentence(why)).")
-                    sender.told(recording.id, on: scope)
-                }
-            case .waiting, .taken: break
-            }
+        // Nothing to tap: the words go back to the talk bar.
+        for (_, place, answer) in sender.answers(of: shownBox ?? "")
+        where answer.stage == .confirm && !asked.contains(place.key) && (scope == nil || scope == place.project) {
+            sender.unconfirm(boxId: place.boxId, key: place.key)
         }
-        queueError = lines.isEmpty ? nil : lines.joined(separator: "\n")
         redraw()
         // A card just answered stays as its done row until the screen is left.
-        let present = Set(cards.decisions.map(\.key))
+        let listed = cards.decisions.map { card -> Decision in
+            var card = card
+            card.box = shownBox ?? ""
+            return card
+        }
+        let present = Set(listed.map(\.key))
         let kept = decisions.filter { d in
             !present.contains(d.key) && states[d.key]?.isDone == true
         }
-        decisions = (cards.decisions + kept).sorted { $0.at < $1.at }
+        decisions = (listed + kept).sorted { $0.at < $1.at }
         others = cards.others
+        sayLines(asked: asked)
         if expanded.map({ !canOpen($0) }) ?? true { expanded = nextOpen() }
+    }
+
+    /// Answers whose question is gone have no card to say why on: a line says it.
+    private func sayLines(asked: Set<String>) {
+        var lines: [String] = []
+        var said: Set<String> = []
+        for (recording, place, answer) in sender.answers(of: shownBox ?? "") where !asked.contains(place.key) {
+            guard scope == nil || scope == place.project else { continue }
+            let why: String
+            switch answer.stage {
+            case .failed(let reason): why = reason
+            // Its row, when there is one, says it.
+            case .closed(let reason) where !decisions.contains(where: { $0.key == place.key }): why = reason
+            case .closed, .confirm, .waiting, .taken: continue
+            }
+            if expiring.contains(recording.id) {
+                sender.finish(boxId: place.boxId, key: place.key)
+            } else {
+                lines.append("Couldn’t send “\(answer.shown)”: \(AnswerWords.sentence(why)).")
+                said.insert(recording.id)
+            }
+        }
+        lineIds = said
+        if lineVisible { seenIds.formUnion(said) }
+        queueError = lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     /// Listed with something left to press: a done row kept until the screen is left is not.
@@ -333,23 +403,31 @@ final class HomeModel {
         return answer
     }
 
+    /// The card a spoken take answers: one read from the box the take was recorded for.
+    func decision(for place: AnswerPlace) -> Decision? {
+        decisions.first { $0.key == place.key && $0.box == place.boxId }
+    }
+
     /// `shown` is what the done row quotes; `take` is the recording it was spoken in.
     func answer(_ decision: Decision, reply: DecisionReply, shown: String, take: String? = nil) async {
         let key = decision.key
-        // For the box the card was read from, not the one paired now.
-        guard let box = shownBox, states[key] != .sending else { return }
-        if let under = sender.answer(boxId: box, key: key), sender.sending.contains(under.id) { return }
-        typing = nil
-        receipts[key] = nil
-        dismissals[key] = nil
-        let id = sender.keep(AnswerPlace(boxId: box, project: decision.project, key: key),
-                             reply: reply, shown: shown, take: take)
-        advance(from: key)
+        // The card's box, whatever is paired or on screen by now.
+        let box = decision.box
+        guard !box.isEmpty, box != shownBox || states[key] != .sending,
+              let id = sender.keep(AnswerPlace(boxId: box, project: decision.project, key: key),
+                                   reply: reply, shown: shown, take: take, card: decision) else { return }
+        if box == shownBox {
+            typing = nil
+            receipts[key] = nil
+            dismissals[key] = nil
+            redraw()
+            advance(from: key)
+        }
         switch await sender.process(id) {
         case .unreachable:
             offline = true
         case .skipped, .done:
-            if case .failed? = sender.outbox.recording(id)?.answer?.stage {
+            if case .failed? = sender.outbox.recording(id)?.answer?.stage, box == shownBox {
                 expanded = key
             } else {
                 await load()
@@ -360,39 +438,41 @@ final class HomeModel {
 
     /// A spoken answer that takes a tap before it is sent.
     func holdForTap(_ decision: Decision, reply: DecisionReply, words: String, take: String? = nil) {
-        guard let box = shownBox else { return }
+        guard !decision.box.isEmpty,
+              sender.keep(AnswerPlace(boxId: decision.box, project: decision.project, key: decision.key),
+                          reply: reply, shown: words, take: take, stage: .confirm, card: decision) != nil
+        else { return }
         dismissals[decision.key] = nil
-        sender.keep(AnswerPlace(boxId: box, project: decision.project, key: decision.key),
-                    reply: reply, shown: words, take: take, stage: .confirm)
+        redraw()
     }
 
     /// "Not yet" on the tap card: nothing was sent, and the words stay on the talk bar.
-    func unconfirm(_ key: String) {
-        guard let box = shownBox else { return }
-        sender.unconfirm(boxId: box, key: key)
+    func unconfirm(_ decision: Decision) {
+        sender.unconfirm(boxId: decision.box, key: decision.key)
     }
 
     func dismiss(_ decision: Decision) async {
         let key = decision.key
-        guard let box = shownBox, states[key] != .sending else { return }
+        let box = decision.box
+        // A card of a box no longer shown has no row here; an answer under way is not to be undone.
+        guard box == shownBox, states[key] != .sending, !sender.isUnderWay(boxId: box, key: key) else { return }
         dismissals[key] = .sending
         redraw()
         do {
             guard let api = sender.connect(box) else { throw BoxChanged() }
-            let reply = try await api.dismiss(decision)
-            if reply?["ok"] == .bool(false) {
-                var reason = "Your box refused it"
-                if case .string(let text)? = reply?["error"] { reason = text }
-                if reply?["code"] == .string("STALE") {
-                    closed(key, on: box, .settled(NeedsCards.settled(reason)))
-                } else {
-                    dismissals[key] = .failed(AnswerWords.dismissFailed(reason))
-                    redraw()
-                }
-                return
+            switch DismissOutcome.of(try await api.dismiss(decision), decision) {
+            case .dismissed:
+                closed(key, on: box, .settled(NeedsCards.dismissed(decision)))
+                await load()
+            case .closed(let reason):
+                closed(key, on: box, .settled(NeedsCards.settled(reason)))
+            case .refused(let reason):
+                dismissals[key] = .failed(AnswerWords.dismissFailed(reason))
+                redraw()
+            case nil:
+                dismissals[key] = .failed(AnswerWords.dismissFailed("Your box gave no clear reply"))
+                redraw()
             }
-            closed(key, on: box, .settled(NeedsCards.dismissed(decision)))
-            await load()
         } catch {
             dismissals[key] = .failed(AnswerWords.dismissFailed(HomeErrors.words(error)))
             redraw()
@@ -423,8 +503,8 @@ extension HomeModel: AnswerListener {
         redraw()
     }
 
-    func answerEnded(_ place: AnswerPlace, shown: String, _ end: AnswerEnd) -> Bool {
-        guard place.boxId == shownBox, let decision = decisions.first(where: { $0.key == place.key }) else { return false }
+    func answerEnded(_ place: AnswerPlace, shown: String, _ end: AnswerEnd) {
+        guard place.boxId == shownBox, let decision = decisions.first(where: { $0.key == place.key }) else { return }
         switch end {
         case .delivered: receipts[place.key] = .settled(NeedsCards.answered(decision, shown: shown))
         case .closed(let why): receipts[place.key] = .settled(NeedsCards.settled(why))
@@ -433,7 +513,6 @@ extension HomeModel: AnswerListener {
             decisions.removeAll { $0.key == place.key }
             if expanded == place.key { expanded = nextOpen() }
         }
-        return true
     }
 }
 

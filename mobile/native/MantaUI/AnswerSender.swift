@@ -20,8 +20,8 @@ enum AnswerEnd: Equatable, Sendable {
 @MainActor
 protocol AnswerListener: AnyObject {
     func answersChanged()
-    /// True when this screen has the question's card, and so shows how it ended.
-    func answerEnded(_ place: AnswerPlace, shown: String, _ end: AnswerEnd) -> Bool
+    /// The box says what became of the question: a screen with its card draws that.
+    func answerEnded(_ place: AnswerPlace, shown: String, _ end: AnswerEnd)
 }
 
 @MainActor
@@ -88,11 +88,23 @@ final class AnswerSender {
         answers(of: boxId).last { $0.place.key == key }?.recording
     }
 
+    /// The question's answer is on the wire, with the box, or over: nothing else may be done with it.
+    func isUnderWay(boxId: String, key: String) -> Bool {
+        answers(of: boxId).contains { recording, place, answer in
+            guard place.key == key else { return false }
+            switch answer.stage {
+            case .taken, .closed: return true
+            case .waiting, .confirm, .failed: return sending.contains(recording.id)
+            }
+        }
+    }
+
     /// Saves an answer before anything is sent, in place of any other to the same question. `take`: the
-    /// recording it was spoken in.
+    /// recording it was spoken in. nil: the question's answer is already under way, and stays as it is.
     @discardableResult
     func keep(_ place: AnswerPlace, reply: DecisionReply, shown: String, take: String? = nil,
-              stage: OutgoingAnswer.Stage = .waiting) -> String {
+              stage: OutgoingAnswer.Stage = .waiting, card: Decision? = nil) -> String? {
+        guard !isUnderWay(boxId: place.boxId, key: place.key) else { return nil }
         let others = answers(of: place.boxId).filter { $0.place.key == place.key }
         let spoken = take.flatMap(outbox.recording)
         var recording = spoken
@@ -103,7 +115,7 @@ final class AnswerSender {
         if spoken != nil { recording.words = shown }
         recording.error = nil
         recording.unheard = nil
-        recording.answer = OutgoingAnswer(reply: reply, shown: shown, stage: stage)
+        recording.answer = OutgoingAnswer(reply: reply, shown: shown, stage: stage, card: card)
         // A full disk: it stays in memory and is still sent, as a recording does.
         try? outbox.save(recording)
         // The new one is saved; now the one it replaces goes.
@@ -169,7 +181,7 @@ final class AnswerSender {
         guard let box = pairedBox() else { return }
         for (recording, _, answer) in answers(of: box) {
             switch answer.stage {
-            case .confirm, .failed: continue
+            case .confirm, .failed, .closed: continue
             case .waiting:
                 if await process(recording.id) == .unreachable { return }
                 if isTaken(recording.id) {
@@ -205,7 +217,7 @@ final class AnswerSender {
         switch answer.stage {
         case .waiting: acknowledged = nil
         case .taken(let at): acknowledged = at
-        case .confirm, .failed: return .skipped
+        case .confirm, .failed, .closed: return .skipped
         }
         guard let api = connect(place.boxId) else { return .skipped }
         busy.insert(id)
@@ -269,27 +281,23 @@ final class AnswerSender {
         func stage(_ stage: OutgoingAnswer.Stage) {
             outbox.update(id) { $0.answer?.stage = stage }
         }
-        /// Every screen hears; true when one of them has the card.
-        func tell(_ end: AnswerEnd) -> Bool {
-            listeners.compactMap(\.screen).map { $0.answerEnded(place, shown: answer.shown, end) }.contains(true)
+        func tell(_ end: AnswerEnd) {
+            for listener in listeners { listener.screen?.answerEnded(place, shown: answer.shown, end) }
         }
         switch outcome {
         case .pending: stage(.taken(at: now()))
         case .confirm: stage(.confirm)
         case .failed(let why): stage(.failed(why))
         case .delivered:
-            _ = tell(.delivered)
+            tell(.delivered)
             finish(boxId: place.boxId, key: place.key)
         case .forgotten:
-            _ = tell(.forgotten)
+            tell(.forgotten)
             finish(boxId: place.boxId, key: place.key)
+        // Kept until it has been on screen.
         case .closed(let why):
-            // With no card to say it on, it is kept until its line has been shown.
-            if tell(.closed(why)) {
-                finish(boxId: place.boxId, key: place.key)
-            } else {
-                stage(.failed(why))
-            }
+            stage(.closed(why))
+            tell(.closed(why))
         }
     }
 }

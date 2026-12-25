@@ -64,6 +64,27 @@ struct AnswerFailure: Equatable, Sendable {
     }
 }
 
+/// Delivered alerts and the icon number belong to one box.
+enum BoxAlerts {
+    /// The pairing went from `previous` to `current` (nil: removed). True when what is on the phone's lock
+    /// screen could now be answered at a box that didn't send it.
+    static func belongToAnotherBox(previous: String?, current: String?) -> Bool {
+        guard let current else { return true }
+        return previous != nil && previous != current
+    }
+
+    /// The icon number, read from `box` and set only while it is still the paired one.
+    static func setNumber(
+        for box: BoxBinding, read: @Sendable () async throws -> Int,
+        set: @Sendable (Int) async throws -> Void
+    ) async throws {
+        try box.check()
+        let number = try await read()
+        try box.check()
+        try await set(number)
+    }
+}
+
 /// Where a tapped alert goes.
 enum AlertDestination: Equatable, Sendable {
     case session(String)

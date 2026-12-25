@@ -20,13 +20,13 @@ private struct LenientList<Element: Decodable & Sendable>: Decodable, Sendable {
     }
 }
 
-struct TaskQuestionView: Decodable, Equatable, Sendable {
-    struct Option: Decodable, Equatable, Sendable {
+struct TaskQuestionView: Codable, Equatable, Sendable {
+    struct Option: Codable, Equatable, Sendable {
         var label: String
         var description: String?
     }
 
-    struct Question: Decodable, Equatable, Sendable {
+    struct Question: Codable, Equatable, Sendable {
         var question: String
         var options: [Option]
         var multiple: Bool?
@@ -44,8 +44,8 @@ struct TaskQuestionView: Decodable, Equatable, Sendable {
     var error: String? = nil
 }
 
-struct ItemWaitView: Decodable, Equatable, Sendable {
-    struct Next: Decodable, Equatable, Sendable {
+struct ItemWaitView: Codable, Equatable, Sendable {
+    struct Next: Codable, Equatable, Sendable {
         var kind: String
         var agentName: String?
         var step: String?
@@ -160,7 +160,7 @@ struct NeedsYouRead: Decodable, Equatable, Sendable {
     }
 }
 
-struct DecisionOption: Equatable, Sendable {
+struct DecisionOption: Codable, Equatable, Sendable {
     var label: String
     /// What is sent.
     var value: String
@@ -168,8 +168,8 @@ struct DecisionOption: Equatable, Sendable {
     var recommended: Bool
 }
 
-struct Decision: Equatable, Sendable, Identifiable {
-    enum Source: Equatable, Sendable {
+struct Decision: Codable, Equatable, Sendable, Identifiable {
+    enum Source: Codable, Equatable, Sendable {
         case wait(ItemWaitView)
         case question(TaskQuestionView)
     }
@@ -186,6 +186,8 @@ struct Decision: Equatable, Sendable, Identifiable {
     /// Is a typed answer of one's own offered.
     var allowOwn: Bool
     var source: Source
+    /// The box it was read from; its actions go to that box or nowhere.
+    var box = ""
 
     var id: String { key }
 

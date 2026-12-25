@@ -119,6 +119,7 @@ struct KeychainCredentialStore: Sendable {
 
     func save(_ credentials: MantaCredentials) throws {
         let data = try JSONEncoder().encode(credentials)
+        let previous = (try? load())?.boxId
         var query = baseQuery()
         var item: CFTypeRef?
         let lookup = SecItemCopyMatching(query as CFDictionary, &item)
@@ -142,6 +143,9 @@ struct KeychainCredentialStore: Sendable {
             throw KeychainError.status(lookup)
         }
         Self.cache.set(.credentials(credentials))
+        if BoxAlerts.belongToAnotherBox(previous: previous, current: credentials.boxId) {
+            AppIconNumber.clearAlerts()
+        }
     }
 
     func delete() throws {
@@ -151,6 +155,7 @@ struct KeychainCredentialStore: Sendable {
             throw KeychainError.status(status)
         }
         Self.cache.set(.absent)
+        AppIconNumber.clearAlerts()
     }
 
     private func baseQuery() -> [String: Any] {

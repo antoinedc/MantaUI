@@ -51,41 +51,6 @@ struct DecisionReply: Codable, Equatable, Sendable {
     }
 }
 
-enum ReplyOutcome: Equatable, Sendable {
-    case accepted
-    /// A spoken answer the box won't act on without a tap; nothing changed.
-    case needsConfirm
-    /// The question moved on.
-    case settled(String)
-    case refused(String)
-
-    static func of(_ reply: [String: JSONValue]?, to sent: DecisionReply) -> ReplyOutcome {
-        guard let reply else { return .refused("Your box gave no clear reply") }
-        if reply["ok"] == .bool(false) {
-            var reason = "Your box refused it"
-            if case .string(let error)? = reply["error"] { reason = error }
-            if reply["code"] == .string("CONFIRM_REQUIRED") { return .needsConfirm }
-            if reply["code"] == .string("STALE") { return .settled(reason) }
-            return .refused(reason)
-        }
-        // A question already answered is returned as it is, whatever was sent.
-        if case .question = sent.target, reply["state"] == .string("answered"),
-           case .array(let stored)? = reply["answer"] {
-            let kept = stored.map { list -> [String] in
-                guard case .array(let words) = list else { return [] }
-                return words.compactMap { if case .string(let s) = $0 { return oneLine(s) } else { return nil } }
-            }
-            if kept != sent.answers.map({ $0.map(oneLine) }) { return .settled("It was already answered") }
-        }
-        return .accepted
-    }
-
-    /// The box stores an answer on one line.
-    private static func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-}
-
 /// "Couldn’t send: <why>. Your choice is kept."
 enum AnswerWords {
     static func sentence(_ reason: String) -> String {
@@ -112,12 +77,16 @@ struct OutgoingAnswer: Codable, Equatable, Sendable {
         case confirm
         /// The box said no, or gave up: why. Never sent again by itself.
         case failed(String)
+        /// The question takes no answer any more: why. Kept until that has been on screen.
+        case closed(String)
     }
 
     var reply: DecisionReply
     /// What the card quotes.
     var shown: String
     var stage: Stage
+    /// The card as it was answered, to draw its row when the box's list no longer has it.
+    var card: Decision?
 }
 
 /// `agents:question-get`.
@@ -159,42 +128,92 @@ enum AnswerOutcome: Equatable, Sendable {
 
     static let undelivered = "Your box didn’t deliver it."
 
-    /// nil: no clear reply, which says nothing.
+    /// The reply to the answer. nil: no clear reply, which says nothing.
     static func of(reply: [String: JSONValue]?, to sent: DecisionReply) -> AnswerOutcome? {
         guard let reply else { return nil }
-        switch ReplyOutcome.of(reply, to: sent) {
-        case .needsConfirm: return .confirm
-        case .settled(let reason): return .closed(reason)
-        case .refused(let reason): return .failed(reason)
-        case .accepted:
-            switch sent.target {
-            // A tracker hold's answer is stored in the call.
-            case .wait: return reply["ok"] == .bool(true) ? .delivered : nil
-            case .question: return of(question: reply, sent: sent)
-            }
-        }
+        return of(wire: reply, sent: sent)
     }
 
-    static func of(_ read: TaskQuestionRead, sent: DecisionReply) -> AnswerOutcome {
+    /// The reply to `agents:question-get`.
+    static func of(_ read: TaskQuestionRead, sent: DecisionReply) -> AnswerOutcome? {
         guard let question = read.question else { return .forgotten }
         if let why = read.closed { return .closed(why) }
-        return of(question: question, sent: sent)
+        return of(wire: question, sent: sent)
     }
 
-    private static func of(question: [String: JSONValue], sent: DecisionReply) -> AnswerOutcome {
-        if case .object? = question["delivering"] { return .pending }
+    /// What either reply says, in this order: a refusal, still being delivered, answered.
+    private static func of(wire: [String: JSONValue], sent: DecisionReply) -> AnswerOutcome? {
+        if wire["ok"] == .bool(false) {
+            var reason = "Your box refused it"
+            if case .string(let error)? = wire["error"] { reason = error }
+            if wire["code"] == .string("CONFIRM_REQUIRED") { return .confirm }
+            if wire["code"] == .string("STALE") { return .closed(reason) }
+            return .failed(reason)
+        }
+        // A tracker hold's answer is stored in the call.
+        if case .wait = sent.target { return wire["ok"] == .bool(true) ? .delivered : nil }
+        if case .object? = wire["delivering"] { return .pending }
         // Marked answered while the task still finishes: the box can reopen it.
-        if question["delivery"] == .string("continue-pending") { return .pending }
-        switch question["state"] {
+        if wire["delivery"] == .string("continue-pending") { return .pending }
+        switch wire["state"] {
         case .string("answered"):
-            // The same answer as sent, however the box stores it.
-            if case .settled = ReplyOutcome.of(question, to: sent) { return .closed("It was already answered") }
-            return .delivered
+            // A question already answered is returned as it is, whatever was sent. Without its answer,
+            // nothing says it was this one.
+            guard case .array(let stored)? = wire["answer"] else { return .pending }
+            let kept = stored.map { list -> [String] in
+                guard case .array(let words) = list else { return [] }
+                return words.compactMap { if case .string(let s) = $0 { return oneLine(s) } else { return nil } }
+            }
+            return kept == sent.answers.map({ $0.map(oneLine) }) ? .delivered : .closed("It was already answered")
         case .string("open"):
-            if case .string(let why)? = question["error"] { return .failed(why) }
+            if case .string(let why)? = wire["error"] { return .failed(why) }
             return .failed(undelivered)
         default:
             return .pending
         }
+    }
+
+    /// The box stores an answer on one line.
+    private static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+/// What a dismissal's reply says. nil: nothing clear, so nothing that is kept may go.
+enum DismissOutcome: Equatable, Sendable {
+    case dismissed
+    case closed(String)
+    case refused(String)
+
+    static func of(_ reply: [String: JSONValue]?, _ decision: Decision) -> DismissOutcome? {
+        guard let reply else { return nil }
+        if reply["ok"] == .bool(false) {
+            var reason = "Your box refused it"
+            if case .string(let text)? = reply["error"] { reason = text }
+            return reply["code"] == .string("STALE") ? .closed(reason) : .refused(reason)
+        }
+        switch decision.source {
+        // A tracker hold replies `ok`; a task's question replies with the question itself.
+        case .wait: return reply["ok"] == .bool(true) ? .dismissed : nil
+        case .question:
+            if reply["state"] == .string("dismissed") { return .dismissed }
+            if reply["state"] == .string("answered"), reply["delivery"] != .string("continue-pending") {
+                return .closed("It was already answered")
+            }
+            return nil
+        }
+    }
+}
+
+/// The box failed the request (HTTP 5xx) without deciding anything about it.
+struct BoxFailed: Error, Equatable {
+    var message: String
+
+    /// Throws for a 5xx reply. An older box's "unknown rpc channel" is a decision, and left to be read.
+    static func check(status: Int, body: Data) throws {
+        guard status >= 500 else { return }
+        let said = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? String
+        if said?.hasPrefix("unknown rpc channel") == true { return }
+        throw BoxFailed(message: said ?? "HTTP \(status)")
     }
 }

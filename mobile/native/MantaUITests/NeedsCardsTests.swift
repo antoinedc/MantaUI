@@ -85,14 +85,14 @@ final class NeedsCardsTests: XCTestCase {
 
     func testTheBoxesReplyIsReadAsItIs() throws {
         let question = DecisionReply(target: .question(id: "sq_1"), answers: [["Yes  please"]], isChoice: true)
-        XCTAssertEqual(ReplyOutcome.of(["ok": .bool(false), "code": .string("CONFIRM_REQUIRED")], to: question), .needsConfirm)
-        XCTAssertEqual(ReplyOutcome.of(["ok": .bool(false), "code": .string("STALE"), "error": .string("Moved on")], to: question),
-                       .settled("Moved on"))
-        XCTAssertEqual(ReplyOutcome.of(["ok": .bool(false), "error": .string("No.")], to: question), .refused("No."))
-        XCTAssertEqual(ReplyOutcome.of(["state": .string("answered"), "answer": .array([.array([.string("Yes please")])])],
-                                       to: question), .accepted)
-        XCTAssertEqual(ReplyOutcome.of(["state": .string("answered"), "answer": .array([.array([.string("No")])])],
-                                       to: question), .settled("It was already answered"))
+        XCTAssertEqual(AnswerOutcome.of(reply: ["ok": .bool(false), "code": .string("CONFIRM_REQUIRED")], to: question), .confirm)
+        XCTAssertEqual(AnswerOutcome.of(reply: ["ok": .bool(false), "code": .string("STALE"), "error": .string("Moved on")], to: question),
+                       .closed("Moved on"))
+        XCTAssertEqual(AnswerOutcome.of(reply: ["ok": .bool(false), "error": .string("No.")], to: question), .failed("No."))
+        XCTAssertEqual(AnswerOutcome.of(reply: ["state": .string("answered"), "answer": .array([.array([.string("Yes please")])])],
+                                        to: question), .delivered)
+        XCTAssertEqual(AnswerOutcome.of(reply: ["state": .string("answered"), "answer": .array([.array([.string("No")])])],
+                                        to: question), .closed("It was already answered"))
         XCTAssertEqual(AnswerWords.sendFailed("Box is busy."), "Couldn’t send: Box is busy. Your choice is kept.")
     }
 }

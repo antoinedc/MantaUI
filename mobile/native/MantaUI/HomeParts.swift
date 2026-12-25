@@ -203,6 +203,8 @@ struct HomeNeedsSection: View {
                     .font(.manta(size: Metrics.type.small))
                     .foregroundColor(tokens.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .onAppear { model.lineShown() }
+                    .onDisappear { model.lineHidden() }
             }
             if !model.decisions.isEmpty || !model.others.isEmpty {
                 HomeCard(tokens: tokens) {
@@ -255,6 +257,8 @@ private struct DecisionRow: View {
     var body: some View {
         if case .settled(let settled) = state {
             HomeDoneRow(settled: settled, tokens: tokens)
+                .onAppear { model.rowShown(decision.key) }
+                .onDisappear { model.rowHidden(decision) }
         } else if case .waiting(let settled) = state {
             HomeDoneRow(settled: settled, tokens: tokens, icon: "clock")
         } else if case .accepted(let settled) = state {
@@ -424,7 +428,7 @@ private struct DecisionRow: View {
                 reply.confirmed = true
                 Task { await model.answer(decision, reply: reply, shown: words) }
             }
-            HomeSecondaryButton(title: "Not yet", tokens: tokens) { model.unconfirm(decision.key) }
+            HomeSecondaryButton(title: "Not yet", tokens: tokens) { model.unconfirm(decision) }
         }
         .padding(Metrics.spacing.sp3)
         .frame(maxWidth: .infinity, alignment: .leading)

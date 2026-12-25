@@ -143,7 +143,7 @@ struct TalkDock: View {
         }
         .onChange(of: cardVoice?.key) { _, key in
             guard key != nil, let cardVoice else { return }
-            startHandsFree(session: AnswerPlace(boxId: boxId, project: cardVoice.project, key: cardVoice.key).id)
+            startHandsFree(session: AnswerPlace(boxId: cardVoice.box, project: cardVoice.project, key: cardVoice.key).id)
         }
         .onChange(of: recorder.phase) { _, phase in
             if phase == .idle { cardVoice = nil }
@@ -365,11 +365,11 @@ struct TalkDock: View {
 
     private func send(_ id: String, words: String?) {
         guard let recording = outbox.recording(id) else { return }
-        guard let question = recording.answerPlace?.key else {
+        guard let place = recording.answerPlace else {
             Task { error = await sender.sendNow(id, words: words) }
             return
         }
-        guard let decision = decision(question) else {
+        guard let decision = model?.decision(for: place) else {
             error = "Can’t reach your box."
             return
         }
@@ -408,8 +408,8 @@ struct TalkDock: View {
                 // The same moment to fix a wrong word as a message gets; with VoiceOver on it waits for a tap.
                 if UIAccessibility.isVoiceOverRunning { return }
                 try? await Task.sleep(for: .seconds(4))
-                guard let now = outbox.recording(id), now.needsTap != true, let question = now.answerPlace?.key,
-                      model?.states[question] == nil, let decision = decision(question) else { return }
+                guard let now = outbox.recording(id), now.needsTap != true, let place = now.answerPlace,
+                      model?.states[place.key] == nil, let decision = model?.decision(for: place) else { return }
                 answerDecision(id, decision, words: words)
             case .noSpeech, .busy: break
             }

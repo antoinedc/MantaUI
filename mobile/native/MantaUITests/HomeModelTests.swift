@@ -53,7 +53,7 @@ final class HomeModelTests: XCTestCase {
         await model.load()
         await model.answer(model.decisions[0], reply: try reply(model.decisions[0]), shown: "Yes")
         XCTAssertEqual(model.states["question:a"], .confirm(words: "Yes"))
-        model.unconfirm("question:a")
+        model.unconfirm(model.decisions[0])
         XCTAssertNil(model.states["question:a"])
     }
 

@@ -187,7 +187,7 @@ final class PhoneReviewFixesTests: XCTestCase {
         await again.load()
         XCTAssertEqual(again.states["question:a"], .confirm(words: "Yes, go"))
         // "Not yet" sends nothing and throws nothing away.
-        again.unconfirm("question:a")
+        again.unconfirm(again.decisions[0])
         XCTAssertEqual(outbox.recording(id)?.words, "Yes, go")
         XCTAssertTrue(answers.sent.isEmpty)
 

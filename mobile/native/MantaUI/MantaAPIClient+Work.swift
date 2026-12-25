@@ -69,21 +69,23 @@ extension MantaAPIClient {
 
     /// The reply is read as it is: `ok: false` is a refusal the card has words for.
     func sendDecision(_ reply: DecisionReply) async throws -> [String: JSONValue]? {
-        try await call(reply.channel, args: [reply.payload], as: [String: JSONValue].self)
+        try await call(reply.channel, args: [reply.payload], as: [String: JSONValue].self, failOnServerError: true)
     }
 
     /// `agents:question-get`; a box without it answers "unknown rpc channel".
     func questionRead(id: String) async throws -> TaskQuestionRead {
-        try await callRequired("agents:question-get", args: [["id": id]], as: TaskQuestionRead.self)
+        try await callRequired("agents:question-get", args: [["id": id]], as: TaskQuestionRead.self, failOnServerError: true)
     }
 
     func dismissDecision(_ decision: Decision) async throws -> [String: JSONValue]? {
         switch decision.source {
         case .question(let question):
-            return try await call("agents:question-dismiss", args: [["id": question.id]], as: [String: JSONValue].self)
+            return try await call("agents:question-dismiss", args: [["id": question.id]], as: [String: JSONValue].self,
+                                  failOnServerError: true)
         case .wait(let wait):
             let input: [String: Any] = ["waitId": wait.waitId ?? "", "holdSeq": wait.holdSeq ?? 0]
-            return try await call("agents:item-wait-dismiss", args: [input], as: [String: JSONValue].self)
+            return try await call("agents:item-wait-dismiss", args: [input], as: [String: JSONValue].self,
+                                  failOnServerError: true)
         }
     }
 
