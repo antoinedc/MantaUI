@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -67,7 +68,7 @@ async function boxWith(t, options = {}) {
   };
   const code = async () => (await box.mintCommand("https://box.example")).command.split("'").at(-2);
   const join_ = async (credential) => (await post("join", { code: await code(), hostname: "h1", credential }))[1];
-  return { box, post, code, join: join_ };
+  return { box, post, code, join: join_, url: `http://127.0.0.1:${http.address().port}` };
 }
 
 test("a code stops working after 15 minutes", async (t) => {
@@ -116,4 +117,28 @@ test("an out-of-date server still gets its commands, Remove included, when the u
   await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
   assert.deepEqual(await removing, { ok: true });
   assert.match(logged.join("\n"), /update to r2 failed: the disk is full/);
+});
+
+test("a command's file is served to that server only, and only while the command waits", async (t) => {
+  const w = await boxWith(t);
+  const first = await w.join();
+  const other = await w.join();
+  const dir = mkdtempSync(join(tmpdir(), "manta-file-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "f"), "bundle-bytes");
+  const answer = w.box.send(first.serverId, ["prepare", "p"], '{"ref":"r"}', { file: join(dir, "f") });
+  let polled = { commands: [] };
+  while (!polled.commands.length) [, polled] = await w.post("poll", { release: "r1", running: [] }, first.credential);
+  const spec = JSON.parse(polled.commands[0].stdin);
+  assert.equal(spec.ref, "r");
+  assert.equal(spec.sha256, createHash("sha256").update("bundle-bytes").digest("hex"));
+  const fetchAs = (credential) => fetch(`${w.url}/worker/v1/server/project/${spec.download}`, { headers: { authorization: `Server ${credential}` } });
+  assert.equal(await (await fetchAs(first.credential)).text(), "bundle-bytes");
+  assert.equal((await fetchAs(other.credential)).status, 404);
+  assert.equal((await fetchAs("nobody")).status, 401);
+  await w.post("result", { id: polled.commands[0].id, body: { ok: true } }, first.credential);
+  assert.deepEqual(await answer, { ok: true });
+  assert.equal((await fetchAs(first.credential)).status, 404);
+  assert.equal(w.box.list()[0].address, "https://box.example");
+  assert.equal(w.box.reachable(first.serverId), true);
 });

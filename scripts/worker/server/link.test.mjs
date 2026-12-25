@@ -42,7 +42,9 @@ async function world(t, { release = "r1", answers = {} } = {}) {
     saved.credential = again.credential;
     return { old: joined.credential };
   };
-  return { box, link, calls, id: joined.serverId, until, rejoin, url };
+  // as systemd starts the link again
+  const restart = () => createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
+  return { box, link, restart, calls, id: joined.serverId, until, rejoin, url };
 }
 
 const verbs = (calls) => calls.map(([argv]) => argv).filter((v) => v !== "readings");
@@ -115,4 +117,19 @@ test("the running link takes up a repair's new credential, so it isn't locked ou
   assert.equal((await poll()).status, 401);
   await box.remove(id);
   assert.equal(await exit, 0);
+});
+
+test("a program that can't be run just after an update is not a failed command: the link starts again and the box sends it anew", async (t) => {
+  const answers = { room: { ok: false, unrun: true, error: "manta-workspace could not be run (ENOENT)" } };
+  const { box, link, restart, id, until } = await world(t, { answers });
+  const exit = link.run();
+  await until(() => box.list()[0].heardAt);
+  let answered = false;
+  box.send(id, ["room"]).then(() => (answered = true), () => {});
+  assert.equal(await exit, 75);
+  assert.equal(answered, false);
+  delete answers.room;
+  const again = box.send(id, ["room"]);
+  restart().run();
+  assert.deepEqual(await again, { ok: true });
 });

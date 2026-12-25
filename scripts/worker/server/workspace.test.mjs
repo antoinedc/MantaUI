@@ -22,7 +22,7 @@ function world(t, { memoryGB = 8 } = {}) {
   mkdirSync(paths.run);
   writeFileSync(join(paths.run, "walls-ok"), "ok");
   writeFileSync(join(root, "resolv.conf"), "nameserver 127.0.0.53\nnameserver 192.0.2.53\n");
-  const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null };
+  const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null, downloads: [] };
   async function run(command, args, { input } = {}) {
     w.calls.push([command, ...args].join(" "));
     if (w.failOnce === w.calls.at(-1)) {
@@ -52,6 +52,10 @@ function world(t, { memoryGB = 8 } = {}) {
     freeDisk: () => 50e9,
     resolveHost: async () => [{ address: "203.0.113.7" }],
     resolvConf: join(root, "resolv.conf"),
+    download: async (name, file, sha256) => {
+      w.downloads.push([name, sha256]);
+      writeFileSync(file, "bundle");
+    },
   });
   w.call = (words, stdin) => ws.call(words.split(" "), async () => stdin);
   w.make = (name = "a") => w.call(`make ${name} --image proj --limit-ms 60000 --keep-ms 5000`);
@@ -429,4 +433,86 @@ test("full disk: rest stops the processes and reports it; remove still removes",
   assert.equal(w.users.size, 0);
   assert.deepEqual(readdirSync(join(w.paths.state, "homes")), []);
   assert.deepEqual(readdirSync(join(w.paths.state, "workspaces")), []);
+});
+
+const SPEC = (install) => JSON.stringify({ ref: "refs/remotes/origin/main", download: "d1", sha256: "a".repeat(64), install });
+const unitFile = (w, name) => w.calls.includes(`systemctl start manta-ws@${name}.service`);
+
+test("prepare installs as the workspace's user inside its walls, keeps the image and its setup, and leaves no workspace", async (t) => {
+  const w = world(t);
+  const answer = await w.call("prepare p --image web", SPEC("pnpm install"));
+  assert.equal(answer.failed, false);
+  assert.match(answer.setup, /pnpm install/);
+  assert.ok(unitFile(w, "p"), "the install runs in the workspace's unit");
+  assert.ok(!w.calls.some((c) => c.startsWith("bash ") || c.startsWith("pnpm")), "root runs no install of the project");
+  assert.deepEqual(w.downloads, [["d1", "a".repeat(64)]]);
+  assert.equal(w.users.size, 0);
+  assert.deepEqual(readdirSync(join(w.paths.state, "homes")), []);
+  assert.deepEqual((await w.call("list")).images, [{ name: "web", setup: answer.setup }]);
+  // again: only its record, nothing fetched
+  assert.equal((await w.call("prepare p --image web", SPEC("pnpm install"))).setup, answer.setup);
+  assert.equal(w.downloads.length, 1);
+  assert.equal((await w.call("make a --image web --limit-ms 60000 --keep-ms 5000")).state, "made");
+  await w.call("drop web");
+  assert.deepEqual((await w.call("list")).images, []);
+});
+
+test("a failed install is noted and the project prepared without it; any other failure prepares nothing", async (t) => {
+  const w = world(t);
+  w.cutAt = "systemctl start manta-ws@p.service";
+  w.status = 1;
+  await assert.rejects(w.call("prepare p --image web", SPEC("npm ci")), /could not be prepared/);
+  assert.equal(w.users.size, 0);
+  assert.deepEqual((await w.call("list")).images, []);
+  w.status = 3;
+  assert.deepEqual(await w.call("prepare p --image web", SPEC("npm ci")), { image: "web", setup: "true", failed: true });
+});
+
+test("a project's description with anything but a plain branch is refused before anything runs", async (t) => {
+  const w = world(t);
+  for (const ref of ["main", "refs/heads/a b", "refs/heads/a;id", "refs/heads/a..b", "refs/heads/$(id)"]) {
+    await assert.rejects(w.call("prepare p --image web", JSON.stringify({ ref, download: "d", sha256: "a".repeat(64), install: "" })), /can't be used/, ref);
+  }
+  assert.deepEqual(w.calls, []);
+});
+
+test("an image nobody used for 14 days goes", async (t) => {
+  const w = world(t);
+  await w.call("prepare p --image web", SPEC(""));
+  w.clock += 13 * 86_400_000;
+  await w.call("expire");
+  assert.equal((await w.call("list")).images.length, 1);
+  w.clock += 2 * 86_400_000;
+  await w.call("expire");
+  assert.deepEqual((await w.call("list")).images, []);
+});
+
+test("10 GB stay free after the copy", async (t) => {
+  const w = world(t);
+  w.imageBytes = 41e9; // 50 GB free
+  await assert.rejects(w.make(), /10 GB stay free/);
+  assert.equal(w.users.size, 0);
+  w.imageBytes = 39e9;
+  assert.equal((await w.make()).state, "made");
+});
+
+test("walls that fail the check stop the running tasks and keep their files", async (t) => {
+  const w = world(t);
+  await w.make("a");
+  await w.call("start a", ENROL);
+  await w.make("b");
+  w.failOnce = "systemctl start manta-ws@probe_.service";
+  w.status = 1;
+  await assert.rejects(w.call("probe"));
+  assert.deepEqual((await w.call("list")).workspaces.map((x) => x.state), ["resting", "resting"]);
+  assert.ok(w.calls.includes("systemctl stop manta-ws@a.service"));
+  assert.equal(readdirSync(join(w.paths.state, "homes")).length, 2);
+});
+
+test("a workspace never started is given its new times and no service", async (t) => {
+  const w = world(t);
+  await w.make();
+  await w.call("rest a --for-ms 9000");
+  assert.equal((await w.call("wake a --limit-ms 70000 --keep-ms 5000")).state, "made");
+  assert.ok(!unitFile(w, "a"));
 });
