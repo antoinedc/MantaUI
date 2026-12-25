@@ -235,8 +235,8 @@ final class ChatSessionStore: ObservableObject {
     /// `PendingPromptStore`; drained one per idle edge — never POSTed while
     /// `running`, which is what used to implicitly abort the in-flight turn.
     @Published private(set) var pendingPrompts: [PendingPrompt] = []
-    /// The rows of `pendingPrompts` that are in the outbox on disk (see `PendingPromptStore.stillOwned`).
-    private var savedPromptIDs: Set<String> = []
+    /// `pendingPrompts` as this screen last read or wrote it (see `PendingPromptStore.merging`).
+    private var savedPrompts: [PendingPrompt] = []
     /// The messages the box is holding for this session — sent while a turn
     /// ran ("Now" / "After this turn") and not yet delivered. Rendered by the
     /// pending card from the box's `inbox` frame + `opencode:inbox`, under the
@@ -683,7 +683,7 @@ final class ChatSessionStore: ObservableObject {
         // a relaunch has already migrated stale `waiting`/`sending` rows to
         // `.failed` via `PendingPromptStore.failStaleOnLaunch`.
         pendingPrompts = PendingPromptStore.prompts(for: sessionId, in: PendingPromptStore.load())
-        savedPromptIDs = Set(pendingPrompts.map(\.id))
+        savedPrompts = pendingPrompts
         Task {
             await fetchTranscript(isFirstLoad: true)
             // Cleared HERE, not inside the fetch: the fetch can return early
@@ -1952,7 +1952,7 @@ final class ChatSessionStore: ObservableObject {
     /// rows (a `.failed`/`.sending` row is never auto-delivered).
     private func drainPendingPromptIfIdle() {
         guard !running, canMutate else { return }
-        dropMovedPrompts()
+        persistPending()
         guard let next = pendingPrompts.first(where: { $0.state == .waiting }) else { return }
         Task { @MainActor in await deliver(next) }
     }
@@ -2009,7 +2009,7 @@ final class ChatSessionStore: ObservableObject {
         guard next != all else { return }
         PendingPromptStore.save(next)
         pendingPrompts = PendingPromptStore.prompts(for: sessionId, in: next)
-        savedPromptIDs = Set(pendingPrompts.map(\.id))
+        savedPrompts = pendingPrompts
         rebuildBlocks()
         drainPendingPromptIfIdle()
     }
@@ -2035,18 +2035,13 @@ final class ChatSessionStore: ObservableObject {
         persistPending()
     }
 
-    /// The conversation's newer session may have taken rows of this one while a send was still in flight here.
-    private func dropMovedPrompts() {
-        let owned = PendingPromptStore.stillOwned(
-            pendingPrompts, sessionId: sessionId, saved: savedPromptIDs, in: PendingPromptStore.load())
-        if owned.count != pendingPrompts.count { pendingPrompts = owned }
-    }
-
-    /// Write this session's rows without erasing any other session's.
+    /// Write this screen's changes without touching any other row, and pick up what others did to its own.
     private func persistPending() {
-        dropMovedPrompts()
-        savedPromptIDs = Set(pendingPrompts.map(\.id))
-        PendingPromptStore.persist(pendingPrompts, sessionId: sessionId)
+        let all = PendingPromptStore.load()
+        let merged = PendingPromptStore.merging(pendingPrompts, saved: savedPrompts, sessionId: sessionId, into: all)
+        if merged.all != all { PendingPromptStore.save(merged.all) }
+        if merged.rows != pendingPrompts { pendingPrompts = merged.rows }
+        savedPrompts = merged.rows
     }
 
     /// Interrupt the running turn.
@@ -2561,7 +2556,7 @@ extension ChatSessionStore {
         resetLiveState()
         PendingPromptStore.save(PendingPromptStore.moving(PendingPromptStore.load(), from: old, to: successor))
         pendingPrompts = PendingPromptStore.prompts(for: successor, in: PendingPromptStore.load())
-        savedPromptIDs = Set(pendingPrompts.map(\.id))
+        savedPrompts = pendingPrompts
         if onScreen {
             eventStore.setFocus(owner: focusOwner, sessions: [successor])
             eventStore.unregisterSession(old)

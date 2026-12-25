@@ -17,7 +17,7 @@ final class MantaHandoffThreadUITests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if testRun?.hasSucceeded == false { snapPicture("handoff-failed") }
+        if (testRun?.totalFailureCount ?? 0) > 0 { snapPicture("handoff-failed") }
     }
 
     @MainActor

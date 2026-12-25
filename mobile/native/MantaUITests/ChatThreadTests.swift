@@ -186,21 +186,41 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertEqual(all.first { $0.id == "5" }?.sessionId, "a", "a send in flight stays with its sender")
     }
 
-    /// The old screen's send ends after the new session took over its other row and sent it.
+    private func held(_ id: String, _ session: String, _ state: PendingPrompt.State) -> PendingPrompt {
+        PendingPrompt(id: id, sessionId: session, text: id, attachments: [], model: nil,
+                      mentions: nil, agent: nil, state: state)
+    }
+
+    /// The old screen's send ends after the new session took over its other row, before and after that one was sent.
     func testAnOldScreenDoesNotBringBackARowTheNewSessionTook() {
-        func row(_ id: String, _ session: String, _ state: PendingPrompt.State) -> PendingPrompt {
-            PendingPrompt(id: id, sessionId: session, text: id, attachments: [], model: nil,
-                          mentions: nil, agent: nil, state: state)
-        }
-        let screen = [row("1", "a", .sending), row("2", "a", .waiting), row("3", "a", .waiting)]
-        let saved: Set<String> = ["1", "2"]
-        let previous = [HandoffPreviousEntry(sessionId: "a", kind: .predecessor)]
-        let taken = PendingPromptStore.adopting(Array(screen.prefix(2)), previous: previous, into: "b")
+        let saved = [held("1", "a", .sending), held("2", "a", .waiting)]
+        let taken = PendingPromptStore.adopting(
+            saved, previous: [HandoffPreviousEntry(sessionId: "a", kind: .predecessor)], into: "b")
         let sent = PendingPromptStore.remove(id: "2", from: taken)
         for disk in [taken, sent] {
-            let rows = PendingPromptStore.stillOwned(screen, sessionId: "a", saved: saved, in: disk)
-            XCTAssertEqual(rows.map(\.id), ["1", "3"], "3 is new and not saved yet")
+            let done = PendingPromptStore.merging([saved[1]], saved: saved, sessionId: "a", into: disk)
+            XCTAssertEqual(done.rows, [], "nothing left to send here")
+            XCTAssertEqual(done.all, disk.filter { $0.id != "1" })
         }
+    }
+
+    /// The same chat reopened while its old screen's send is still out, and a second message sent from the new screen.
+    func testAnOldScreenKeepsAMessageAnotherScreenAdded() {
+        let first = held("1", "a", .sending), second = held("2", "a", .sending)
+        let old = PendingPromptStore.merging([], saved: [first], sessionId: "a", into: [first, second])
+        XCTAssertEqual(old.all, [second])
+        let failed = held("2", "a", .failed)
+        let new = PendingPromptStore.merging([first, failed], saved: [first, second], sessionId: "a", into: old.all)
+        XCTAssertEqual(new.all, [failed], "the refused message stays, the delivered one doesn't come back")
+        XCTAssertEqual(new.rows, [failed])
+    }
+
+    /// A row another screen is sending isn't waiting here any more, so it isn't sent twice.
+    func testAScreenPicksUpWhatAnotherOneDidToItsRow() {
+        let waiting = held("1", "a", .waiting), sending = held("1", "a", .sending)
+        let seen = PendingPromptStore.merging([waiting], saved: [waiting], sessionId: "a", into: [sending])
+        XCTAssertEqual(seen.rows, [sending])
+        XCTAssertEqual(seen.all, [sending])
     }
 
     // MARK: - Late callbacks (review #3)

@@ -84,25 +84,35 @@ enum PendingPromptStore {
         return migrated
     }
 
-    /// Persist ONE session's rows without disturbing any other session's: the
-    /// outbox is a single box-wide list, so writing a session's rows alone would
-    /// erase every other session's failed / uncertain rows (the tap-to-retry
-    /// rows are the only record that a message may not have been sent).
-    static func persist(_ sessionRows: [PendingPrompt], sessionId: String, to defaults: UserDefaults = .standard) {
-        let others = load(defaults).filter { $0.sessionId != sessionId }
-        save(others + sessionRows, to: defaults)
+    /// Write what ONE screen changed since it last saved (`saved`), and nothing else: the outbox is a single box-wide
+    /// list, and another screen may have added, sent or taken over rows meanwhile, also of the same session. A changed
+    /// row that is no longer stored under `sessionId` was taken over or sent elsewhere, so it isn't written back.
+    /// `rows` in the result is what the screen holds from now on: its own changes, and the stored version of the rest.
+    static func merging(_ rows: [PendingPrompt], saved: [PendingPrompt], sessionId: String,
+                        into all: [PendingPrompt]) -> (all: [PendingPrompt], rows: [PendingPrompt]) {
+        let current = Set(rows.map(\.id))
+        let removed = Set(saved.map(\.id)).subtracting(current)
+        var next = all.filter { $0.sessionId != sessionId || !removed.contains($0.id) }
+        var held: [PendingPrompt] = []
+        for row in rows {
+            guard let before = saved.first(where: { $0.id == row.id }) else {
+                next = upsert(row, into: next)
+                held.append(row)
+                continue
+            }
+            guard let stored = next.first(where: { $0.id == row.id && $0.sessionId == sessionId }) else { continue }
+            if row == before {
+                held.append(stored)
+            } else {
+                next = upsert(row, into: next)
+                held.append(row)
+            }
+        }
+        return (next, held)
     }
 
     static func prompts(for sessionId: String, in all: [PendingPrompt]) -> [PendingPrompt] {
         all.filter { $0.sessionId == sessionId }
-    }
-
-    /// A screen's rows without the saved ones that have left `sessionId` since: the conversation's newer session took
-    /// them over (and may have sent them already), so an old screen must neither send them nor write them back.
-    static func stillOwned(_ rows: [PendingPrompt], sessionId: String, saved: Set<String>,
-                           in all: [PendingPrompt]) -> [PendingPrompt] {
-        let owned = Set(prompts(for: sessionId, in: all).map(\.id))
-        return rows.filter { !saved.contains($0.id) || owned.contains($0.id) }
     }
 
     static func upsert(_ prompt: PendingPrompt, into all: [PendingPrompt]) -> [PendingPrompt] {
