@@ -1296,6 +1296,12 @@ export function createTaskQuestions({
 
   /** Is anything of this task still unresolved — waiting, being delivered, or answered but not yet sent? (open proposals never release meanwhile) */
   const hasOpen = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && isLive(q));
+
+  /** What each unresolved card is about, for the tracker's closing pass: its task's item and jobs, or the items a chat's card names. Throws when the cards can't be read. */
+  async function openCardRefs() {
+    const list = await mutate((all) => ({ write: false, result: [...all] }));
+    return list.filter(isLive).map((q) => ({ itemId: q.item?.id ?? null, jobId: q.jobId || null, rootJobId: q.rootJobId || null, project: q.project ?? null, numbers: q.rootJobId ? [] : named(q) }));
+  }
   /** How many questions of this task are waiting for the user (a card each: the same ones `listOpen` lists, so an answer being sent is not counted). */
   const openCountFor = (rootJobId) => primeSync().filter((q) => q.rootJobId === rootJobId && q.state === "open" && !q.delivering).length;
 
@@ -1599,6 +1605,7 @@ export function createTaskQuestions({
     openFor,
     openCountFor,
     hasOpen,
+    openCardRefs,
     hasWithdrawn,
     takeDown,
     putBack,
