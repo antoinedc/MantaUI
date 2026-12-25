@@ -239,15 +239,18 @@ test("holding a conversation for delete: only from its live end, and no handoff 
   started(w);
   const engine = w.build();
   assert.deepEqual(await engine.withWholeThread("ses_old", async (h) => h), { refused: "stale" });
+  let turnEnd;
   await engine.withWholeThread("ses_pred", async (h) => {
     assert.deepEqual(h.parts, ["ses_old", "ses_pred"]);
     assert.equal(h.isLinked("ses_old"), true);
     await engine.create({ sessionId: "ses_pred", trigger: "agent", action: "handoff", body: FULL_BODY });
-    await engine.onTurnEnd("ses_pred", { success: true });
+    // not awaited: a start that got through would queue behind this hold for its commit
+    turnEnd = engine.onTurnEnd("ses_pred", { success: true });
     await settle();
     assert.equal(w.windows[0].sid, "ses_pred", "the window did not move");
     assert.equal(w.created.length, 0);
   });
+  await turnEnd;
 });
 
 test("holding a conversation for delete is refused at every step of a start, and works again after it", async () => {
