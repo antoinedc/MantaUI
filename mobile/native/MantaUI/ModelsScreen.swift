@@ -1,10 +1,8 @@
 import SwiftUI
 
 // ===========================================================================
-// WS09 — Settings → Models. One list: the unidentified-model fix-up (F4), the
-// saved default, every model (F1), unpriced models (F5) and the Insights
-// entries (F2 spend ledger, F3 optimizer). Every string and state comes from the
-// box's views; this file lays them out.
+// WS09 — Settings → Models: the saved default and every model (F1). Every
+// string and state comes from the box's views; this file lays them out.
 //
 // Every control does something and says so: a write ends in a "Saved" line, a
 // specific failure, or the "saved, but the subagent list wasn't updated" line
@@ -13,8 +11,6 @@ import SwiftUI
 
 struct ModelsScreen: View {
     @StateObject private var store = ModelsStore()
-    @StateObject private var unidentified = ModelsUnidentifiedStore()
-    @StateObject private var prices = ModelsPriceStore()
     @ObservedObject private var alerts = UsageAlertsStore.shared
     @Environment(\.colorScheme) private var colorScheme
 
@@ -25,41 +21,28 @@ struct ModelsScreen: View {
 
     var body: some View {
         List {
-            ModelsUnidentifiedSection(store: unidentified)
             modelsSections
-            ModelsPriceSection(store: prices)
-            insightsSection
+            usageNoteSection
         }
         .navigationTitle("Models")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search models")
         .refreshable {
             await store.refresh()
-            await unidentified.refresh()
-            await prices.refresh()
         }
         .task {
             store.start()
-            unidentified.start()
-            prices.start()
         }
         .onDisappear {
             store.stop()
-            unidentified.stop()
         }
         .safeAreaInset(edge: .bottom) {
-            ModelsFeedbackBar(feedback: store.feedback ?? unidentified.feedback, tokens: tokens,
+            ModelsFeedbackBar(feedback: store.feedback, tokens: tokens,
                               retry: { Task { await store.retrySubSync() } },
-                              dismiss: {
-                                  store.dismissFeedback()
-                                  unidentified.dismissFeedback()
-                              })
+                              dismiss: { store.dismissFeedback() })
         }
         .sheet(item: $detail) { target in
             ModelsDetailSheet(store: store, key: target.key)
-        }
-        .sheet(item: $unidentified.editor) { target in
-            ModelsIdentifyForm(store: unidentified, target: target)
         }
     }
 
@@ -130,16 +113,13 @@ struct ModelsScreen: View {
         return rows.filter { $0.searchText.contains(q) }
     }
 
-    // MARK: - Insights
+    // MARK: - Usage
 
-    private var insightsSection: some View {
-        Section {
-            NavigationLink { ModelsLedgerScreen() } label: { Label("Where your spend goes", systemImage: "dollarsign.circle") }
-            NavigationLink { OptimizerScreen() } label: { Label("Token optimizer", systemImage: "gauge.with.dots.needle.67percent") }
-        } header: {
-            Text("Insights")
-        } footer: {
-            if alerts.unsupported {
+    @ViewBuilder
+    private var usageNoteSection: some View {
+        if alerts.unsupported {
+            Section {
+            } footer: {
                 Text("Update your box to get usage alerts.")
             }
         }

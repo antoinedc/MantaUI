@@ -14,6 +14,9 @@ import Foundation
 // `VoiceOutbox` keeps them and does one step at a time (words from the box, then
 // the message); `VoiceSender` decides when each step happens.
 //
+// Answers to questions (tapped, typed or spoken) are records here too, each
+// kept until its box says what became of it; `AnswerSender` sends those.
+//
 // Foundation-only, so it is unit-tested on Linux (Package.swift).
 // ===========================================================================
 
@@ -54,6 +57,17 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     var agent: String?
     var attachments: [SendPromptInput.Attachment]?
 
+    /// The talk bar's placeholder it had before its conversation was found.
+    var talk: String?
+    /// nil: a voice message, or a spoken take not submitted yet. A tapped or typed answer is a record
+    /// with no audio.
+    var answer: OutgoingAnswer?
+
+    var talkPlace: TalkPlace? { TalkPlace(talk ?? sessionId) }
+    var answerPlace: AnswerPlace? { AnswerPlace(sessionId) }
+    /// The box it belongs to, known from the moment a talk bar started it.
+    var box: String? { boxId ?? talkPlace?.boxId ?? answerPlace?.boxId }
+
     /// Heard, and not yet released to be sent.
     var isHeard: Bool { words != nil && messageID == nil }
 
@@ -74,6 +88,118 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// A talk bar's recording, saved as its "conversation" until that is found: the box and
+/// the bar it was spoken to, and for a reply the conversation it replies in.
+struct TalkPlace: Equatable, Sendable {
+    var boxId: String
+    /// "manta", or the project's slug.
+    var key: String
+    var take: String
+    var session: String?
+
+    var slug: String? { key == "manta" ? nil : key }
+    var prefix: String { "talk:\(boxId):\(key):" }
+    var id: String { prefix + take + (session.map { ":" + $0 } ?? "") }
+
+    init(boxId: String, key: String, take: String = UUID().uuidString, session: String? = nil) {
+        self.boxId = boxId
+        self.key = key
+        self.take = take
+        self.session = session
+    }
+
+    init?(_ id: String) {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4 || parts.count == 5, parts[0] == "talk" else { return nil }
+        self.init(boxId: parts[1], key: parts[2], take: parts[3], session: parts.count == 5 ? parts[4] : nil)
+    }
+}
+
+/// The question an answer is for, saved as the record's "conversation".
+struct AnswerPlace: Equatable, Sendable {
+    var boxId: String
+    var project: String?
+    /// The card's key.
+    var key: String
+
+    var id: String { "answer:\(boxId):\(project ?? ""):\(key)" }
+
+    init(boxId: String, project: String?, key: String) {
+        self.boxId = boxId
+        self.project = project
+        self.key = key
+    }
+
+    init?(_ id: String) {
+        let parts = id.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[0] == "answer" else { return nil }
+        self.init(boxId: parts[1], project: parts[2].isEmpty ? nil : parts[2], key: parts[3])
+    }
+
+    /// Only a bar of that box whose screen holds the question: Home (`scope` nil) or its project's page.
+    func shows(boxId: String, scope: String?) -> Bool {
+        self.boxId == boxId && (scope == nil || scope == project)
+    }
+}
+
+/// The conversation a talk bar last reached, kept per box.
+@MainActor
+enum TalkConversationCache {
+    static func kept(boxId: String, key: String, defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: "talkSession.\(boxId).\(key)")
+    }
+
+    /// `boxId` is the box `find` asks, fixed before the request: a late reply is never filed under another one.
+    static func sessionId(boxId: String, key: String, defaults: UserDefaults = .standard,
+                          find: @Sendable () async throws -> String) async throws -> String {
+        do {
+            let found = try await find()
+            defaults.set(found, forKey: "talkSession.\(boxId).\(key)")
+            return found
+        } catch {
+            guard HomeErrors.isUnreachable(error), let last = kept(boxId: boxId, key: key, defaults: defaults) else { throw error }
+            return last
+        }
+    }
+}
+
+/// What a talk bar shows and may act on.
+enum TalkRecordings {
+    /// The waiting recordings of a bar: its own messages, and (`answers`: the screen holds questions) the
+    /// spoken answers whose question is on this screen and not already being handled by its card.
+    static func shown(_ recordings: [VoiceRecording], boxId: String, key: String, scope: String?, answers: Bool,
+                      handled: (String) -> Bool) -> [VoiceRecording] {
+        recordings.filter { recording in
+            // A submitted answer is its card's to show.
+            guard recording.state == .waiting, recording.answer == nil else { return false }
+            if let place = recording.answerPlace {
+                return answers && place.shows(boxId: boxId, scope: scope) && !handled(place.key)
+            }
+            return recording.talkPlace.map { $0.boxId == boxId && $0.key == key } ?? false
+        }
+    }
+
+    /// A take still paused that this bar brings back.
+    static func draft(_ recordings: [VoiceRecording], boxId: String, key: String, scope: String?, answers: Bool) -> VoiceRecording? {
+        recordings.first { recording in
+            guard recording.state == .draft else { return false }
+            if let place = recording.answerPlace { return answers && place.shows(boxId: boxId, scope: scope) }
+            return recording.talkPlace.map { $0.boxId == boxId && $0.key == key } ?? false
+        }
+    }
+}
+
+/// Whether the talk bar's mic works: an already paired box that can't be asked keeps what it said last.
+enum TalkMic {
+    /// `answer`: the box has a transcription key; nil: it didn't say, because `failure`.
+    static func available(paired: Bool, answer: Bool?, failure: Error?, remembered: Bool?) -> Bool {
+        guard paired else { return false }
+        if let answer { return answer }
+        if let failure, !HomeErrors.isUnreachable(failure) { return false }
+        return remembered ?? true
+    }
+}
+
 /// What sending needs from the box and the audio stack.
 struct VoiceTransport: Sendable {
     /// Store and transcribe; returns the transcript.
@@ -83,6 +209,10 @@ struct VoiceTransport: Sendable {
     let join: @Sendable (_ parts: [URL], _ output: URL) async throws -> Void
     /// Post the message (`opencode:prompt`).
     let send: @Sendable (_ prompt: SendPromptInput) async throws -> Void
+    /// The conversation a talk bar's recording goes to (`slug` nil: Manta's own).
+    var conversation: @Sendable (_ slug: String?) async throws -> String = { _ in
+        throw MantaError.server("That conversation couldn’t be opened")
+    }
 }
 
 /// The box no longer has a note it had stored (expired or removed).
@@ -221,8 +351,10 @@ final class VoiceOutbox {
 
     /// The user's Discard: stops a send under way and deletes the audio and its
     /// record. False when the files couldn't be deleted: the row stays, and
-    /// nothing sends it without a tap.
+    /// nothing sends it without a tap. A take submitted as an answer is no longer
+    /// the user's to discard here: it stays until the box says what became of it.
     func discard(_ id: String) -> Bool {
+        guard recording(id)?.answer == nil else { return true }
         sending[id]?()
         // Before deleting: the delete may fail, and the pause may be running out.
         update(id) { $0.needsTap = true }
@@ -243,6 +375,7 @@ final class VoiceOutbox {
         guard sending[id] == nil,
               var recording = self.recording(id),
               recording.state == .waiting, recording.words == nil else { return .busy }
+        let previous = recording
         recording.error = nil
         recording.unheard = nil
         keep(recording)
@@ -266,6 +399,9 @@ final class VoiceOutbox {
             stuck.remove(id)
             keep(recording)
             return words.isEmpty ? .noSpeech : .transcript(words)
+        } catch is BoxChanged {
+            putBack(previous)
+            return .busy
         } catch {
             // Discarded meanwhile: it must not be saved again.
             guard var recording = self.recording(id) else {
@@ -277,6 +413,23 @@ final class VoiceOutbox {
         }
     }
 
+    /// The request was never made (the box changed): the record says what it said before. What the request
+    /// had already done to it (joined audio) stays.
+    private func putBack(_ previous: VoiceRecording) {
+        update(previous.id) {
+            $0.error = previous.error
+            $0.unheard = previous.unheard
+        }
+    }
+
+    /// Its conversation couldn't be found.
+    func unresolved(_ id: String, _ error: Error) {
+        if Self.isRefusal(error) { stuck.insert(id) }
+        update(id) {
+            $0.error = Self.isRefusal(error) ? HomeErrors.words(error) : "not sent yet — saved on this phone"
+        }
+    }
+
     /// Post a released recording's message. It leaves the phone only once the
     /// box has confirmed it.
     func send(_ id: String, using transport: VoiceTransport) async -> VoiceSendResult {
@@ -284,6 +437,7 @@ final class VoiceOutbox {
               var recording = self.recording(id),
               recording.state == .waiting, recording.words != nil, recording.messageID != nil
         else { return .busy }
+        let previous = recording
         recording.error = nil
         keep(recording)
         let request = Task { [prompt = recording.prompt] in try await transport.send(prompt) }
@@ -292,6 +446,9 @@ final class VoiceOutbox {
 
         do {
             try await request.value
+        } catch is BoxChanged {
+            putBack(previous)
+            return .busy
         } catch {
             guard var recording = self.recording(id) else {
                 remove(id)
@@ -499,7 +656,7 @@ final class VoiceSender {
     func take(_ id: String, model: SendPromptInput.Model?, agent: String?,
               attachments: [SendPromptInput.Attachment]) {
         outbox.update(id) {
-            $0.boxId = $0.boxId ?? pairedBox()
+            $0.boxId = $0.box ?? pairedBox()
             $0.model = model
             $0.agent = agent
             $0.attachments = attachments
@@ -511,12 +668,34 @@ final class VoiceSender {
     @discardableResult
     func process(_ id: String) async -> String? {
         guard !busy.contains(id), let recording = outbox.recording(id),
-              recording.state == .waiting, recording.unheard != true,
-              let box = recording.boxId, let transport = connect(box) else { return nil }
+              recording.state == .waiting, recording.unheard != true, recording.answerPlace == nil,
+              let box = recording.box, let transport = connect(box) else { return nil }
         busy.insert(id)
         defer { busy.remove(id) }
         let endBackground = background()
         defer { endBackground() }
+
+        if let place = TalkPlace(recording.sessionId) {
+            let session: String
+            do {
+                if let replied = place.session {
+                    session = replied
+                } else {
+                    session = try await transport.conversation(place.slug)
+                }
+            } catch is BoxChanged {
+                return nil
+            } catch {
+                outbox.unresolved(id, error)
+                return outbox.recording(id)?.error
+            }
+            outbox.update(id) {
+                $0.talk = $0.sessionId
+                $0.sessionId = session
+                $0.boxId = box
+                $0.error = nil
+            }
+        }
 
         if recording.words == nil {
             switch await outbox.deliver(id, using: transport) {
@@ -527,7 +706,7 @@ final class VoiceSender {
         }
         guard let heard = outbox.recording(id), heard.needsTap != true else { return nil }
         if heard.messageID == nil {
-            if watching[heard.sessionId] != nil {
+            if watching[heard.sessionId] != nil || heard.talkPlace.map({ watching[$0.prefix] != nil }) == true {
                 if voiceOver() {
                     waitForTap(id)
                     return nil
@@ -562,7 +741,7 @@ final class VoiceSender {
     func retry(_ id: String) async -> String? {
         outbox.unstick(id)
         outbox.update(id) {
-            $0.boxId = $0.boxId ?? pairedBox()
+            $0.boxId = $0.box ?? pairedBox()
             $0.unheard = nil
             // Retry on a message already released is the tap it waits for.
             if $0.messageID != nil { $0.needsTap = nil }
@@ -593,7 +772,7 @@ final class VoiceSender {
     private func sendRound() async {
         guard let box = pairedBox() else { return }
         let ids = outbox.recordings
-            .filter { $0.state == .waiting && $0.boxId == box }
+            .filter { $0.state == .waiting && $0.box == box && $0.answerPlace == nil }
             .sorted { $0.createdAt < $1.createdAt }
             .map(\.id)
         for id in ids where !outbox.stuck.contains(id) && !busy.contains(id) {

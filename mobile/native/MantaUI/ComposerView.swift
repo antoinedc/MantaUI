@@ -103,9 +103,6 @@ struct ComposerView: View {
     @State private var showDocPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var micAvailable = false
-    /// When the current mic press began — nil while no finger is down. Sets the
-    /// hold-vs-tap boundary at release (BET-1051).
-    @State private var micTouchStart: Date?
     /// The live translation of the mic's ongoing drag, fed to the held surface
     /// overlay so the hint shift + lock-glyph brightening track the finger.
     @State private var micTranslation: CGSize = .zero
@@ -266,15 +263,6 @@ struct ComposerView: View {
         // locked-bar swap without resetting (BET-1051).
         .modifier(VoiceFeedback(recorder: recorder))
         .animation(.smooth(duration: 0.22), value: recorder.phase)
-        // A locked take no longer needs the finger, and an idle one has no gesture at
-        // all: either way the press that started it is over, whether or not the drag's
-        // `onEnded` was ever delivered to a view that had already been removed.
-        .onChange(of: recorder.phase) { _, phase in
-            if phase == .idle || recorder.isHandsFree {
-                micTouchStart = nil
-                micTranslation = .zero
-            }
-        }
         .modifier(VoiceKeeping(recorder: recorder, outbox: voiceOutbox, sessionId: sessionId,
                                onCapped: sendTake, onError: hintState))
         // While this chat is on screen, heard words wait a moment before going.
@@ -1088,81 +1076,8 @@ struct ComposerView: View {
     // MARK: - Voice
 
     private var micButton: some View {
-        Button {
-            // No-op on tap alone; recording is gesture-driven.
-        } label: {
-            ZStack {
-                // The disc is drawn only while RECORDING. At rest the glyph
-                // sits bare on the glass, like the attach control — a resting
-                // dark disc read as a hole in the surface. While recording the
-                // fill is the state indicator, so it stays.
-                if recorder.isRecording {
-                    Circle()
-                        .fill(micIconFill)
-                        .frame(width: Metrics.type.chatHeaderBtn, height: Metrics.type.chatHeaderBtn)
-                }
-                Image(systemName: micIcon)
-                    .font(.system(size: Metrics.type.body, weight: .semibold))
-                    .foregroundColor(micIconColor)
-            }
-            .frame(width: Metrics.type.chatHeaderBtn, height: Metrics.type.chatHeaderBtn)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    if micTouchStart == nil {
-                        micTouchStart = Date()
-                        startRecordingIfPermitted()
-                    }
-                    micTranslation = value.translation
-                    recorder.drag(dx: value.translation.width,
-                                  dy: value.translation.height,
-                                  isRTL: isRTL)
-                }
-                .onEnded { _ in
-                    let heldMs = micTouchStart.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
-                    micTouchStart = nil
-                    withAnimation(.smooth(duration: 0.22)) { micTranslation = .zero }
-                    finishMicRelease(heldMs: heldMs)
-                }
-        )
-        .accessibilityLabel("Record")
-        .accessibilityHint("Tap to record, then slide up to lock or left to cancel")
-        .accessibilityIdentifier("mic-button")
-        .disabled(!micAvailable)
-    }
-
-    /// Map the end of the mic's ONE continuous gesture to the machine input that
-    /// gesture just produced. Decides nothing itself — it only picks the input.
-    private func finishMicRelease(heldMs: Int) {
-        switch recorder.phase {
-        case .recordingHeld:
-            if heldMs < Waveform.Constants.tapHoldMs {
-                recorder.lockTake()                       // a tap → hands-free bar
-            } else if let take = recorder.stop() {        // a hold → send
-                sendTake(take.id)
-            }
-        case .cancelling:
-            recorder.stop()                               // the machine discards
-        case .lockArmed:
-            recorder.commitArmedLock()                // released at the top → hands-free
-        default:
-            break                                         // locked, or never armed
-        }
-    }
-
-    private var micIcon: String {
-        recorder.isRecording ? "mic.fill" : "mic"
-    }
-
-    private var micIconFill: Color {
-        recorder.isRecording ? tokens.accentSolid : tokens.inset
-    }
-
-    private var micIconColor: Color {
-        recorder.isRecording ? tokens.onAccent : tokens.tx2
+        VoiceMicButton(recorder: recorder, available: micAvailable, translation: $micTranslation, tokens: tokens,
+                       onStart: startRecordingIfPermitted, onHandsFree: startHandsFreeRecording, onTake: sendTake)
     }
 
     private func startRecordingIfPermitted() {
@@ -1181,6 +1096,21 @@ struct ComposerView: View {
             recordingStartInFlight = false
             recorder.sessionId = sessionId
             recorder.start()
+        }
+    }
+
+    private func startHandsFreeRecording() {
+        guard micAvailable, !recorder.isRecording, !recordingStartInFlight else { return }
+        recordingStartInFlight = true
+        Task {
+            let granted = await recorder.requestPermission()
+            recordingStartInFlight = false
+            guard granted else {
+                hintState("Microphone permission is required")
+                return
+            }
+            recorder.sessionId = sessionId
+            recorder.startHandsFree()
         }
     }
 

@@ -196,30 +196,6 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(json["writes"] as? Bool, false)
     }
 
-    func testIdentifySearchFilter() throws {
-        let entries = (0..<80).map { ModelsCatalogEntryWire(id: "model-\($0)", name: "Model \($0)", family: $0 % 2 == 0 ? "even" : "odd") }
-        XCTAssertEqual(ModelsIdentifySearch.filter(entries: entries, query: "").count, 30)
-        XCTAssertEqual(ModelsIdentifySearch.filter(entries: entries, query: "  ").count, 30)
-        XCTAssertEqual(ModelsIdentifySearch.filter(entries: entries, query: "model-7").map(\.id), ["model-7", "model-70", "model-71", "model-72", "model-73", "model-74", "model-75", "model-76", "model-77", "model-78", "model-79"])
-        XCTAssertEqual(ModelsIdentifySearch.filter(entries: entries, query: "ODD").count, 40)
-        XCTAssertEqual(ModelsIdentifySearch.filter(entries: entries, query: "model").count, 50, "a typed query is capped at 50")
-        XCTAssertTrue(ModelsIdentifySearch.filter(entries: entries, query: "zzz").isEmpty)
-        let cat = try decode(ModelsCatalogWire.self, Fx.catalog)
-        XCTAssertEqual(cat.entries.count, 2)
-        XCTAssertEqual(ModelsIdentifySearch.filter(entries: cat.entries, query: "opus").map(\.id), ["opus-4"])
-    }
-
-    func testIdentifyCanSaveMatrix() {
-        let entry = ModelsCatalogEntryWire(id: "gpt-5", name: "GPT 5", family: nil)
-        XCTAssertFalse(ModelsIdentifySearch.canSave(selected: nil, priceMode: "free", costIn: "", costOut: ""))
-        XCTAssertFalse(ModelsIdentifySearch.canSave(selected: entry, priceMode: nil, costIn: "1", costOut: "1"))
-        XCTAssertTrue(ModelsIdentifySearch.canSave(selected: entry, priceMode: "free", costIn: "", costOut: ""))
-        XCTAssertTrue(ModelsIdentifySearch.canSave(selected: entry, priceMode: "custom", costIn: "3", costOut: ""))
-        XCTAssertTrue(ModelsIdentifySearch.canSave(selected: entry, priceMode: "custom", costIn: "", costOut: " 15 "))
-        XCTAssertFalse(ModelsIdentifySearch.canSave(selected: entry, priceMode: "custom", costIn: "", costOut: ""))
-        XCTAssertFalse(ModelsIdentifySearch.canSave(selected: entry, priceMode: "custom", costIn: "abc", costOut: "x"))
-    }
-
     // MARK: optimizer:prices / models:set-price
 
     func testDecodePricesWithAndWithoutGroups() throws {

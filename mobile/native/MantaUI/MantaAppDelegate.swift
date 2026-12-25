@@ -136,14 +136,16 @@ final class MantaAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency U
             // are safe to call from any thread, which is what the box does).
             let done = NotificationCompletionHandler(completionHandler)
             Task {
-                let client = MantaAPIClient.background()
+                let bound = MantaAPIClient.paired(session: MantaAPIClient.backgroundSession())
+                let client = bound?.api ?? MantaAPIClient.background()
+                let box = bound?.box ?? BoxBinding(boxId: "", isPaired: { false })
                 do {
                     try await client.permissionReply(requestId: requestID, reply: reply, sessionId: sessionID)
                 } catch {
                     await NotificationAnswerService.report(
                         AnswerFailure(error: error), answer: nil, id: requestID, sessionId: sessionID)
                 }
-                _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client) }
+                _ = await TimeLimit.run(PressBudget().icon) { await AppIconNumber.refresh(client: client, box: box) }
                 done.run()
             }
             return

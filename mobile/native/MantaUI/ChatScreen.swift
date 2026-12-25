@@ -89,7 +89,6 @@ private enum OverflowDestination: String, Identifiable {
     case schedules
     case secrets
     case artifacts
-    case backgroundJobs
     case webhooks
 
     var id: String { rawValue }
@@ -156,6 +155,8 @@ struct ChatScreen: View {
     /// composer ONCE, when the screen first opens. A clear or handoff swap (which
     /// rebuilds the content below) never re-applies it.
     var draft: NewSessionDraft? = nil
+    /// Opened from the talk bar's text: the composer is ready to type in.
+    var focusComposer = false
     /// The app's one capability reader (owned by `MantaAppRoot`).
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
 
@@ -184,7 +185,8 @@ struct ChatScreen: View {
             },
             seed: seed ?? "",
             carryOver: carryOver,
-            draft: currentSessionId == nil ? draft : nil
+            draft: currentSessionId == nil ? draft : nil,
+            focusComposer: currentSessionId == nil && focusComposer
         )
         .id(sid)
     }
@@ -345,6 +347,7 @@ private struct ChatScreenContent: View {
     /// internal `@FocusState`) so a quote action can focus the composer after
     /// prepending (BET-1353).
     @FocusState private var composerFocused: Bool
+    private let focusComposer: Bool
 
     /// How far the under-composer scrim reaches past the safe area, so content
     /// scrolling into the home-indicator strip stays dimmed too.
@@ -362,7 +365,8 @@ private struct ChatScreenContent: View {
     /// pushed subagent screen, when the path is shallower than this.
     @State private var appearDepth = 0
 
-    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String) -> Void, onHandedOff: @escaping (String, HandoffCarryOver) -> Void, seed: String = "", carryOver: HandoffCarryOver? = nil, draft: NewSessionDraft? = nil) {
+    init(sessionId: String, title: String, projectName: String, eventStore: MantaEventStore, capabilities: BoxCapabilitiesStore, path: Binding<NavigationPath>, onCleared: @escaping (String) -> Void, onHandedOff: @escaping (String, HandoffCarryOver) -> Void, seed: String = "", carryOver: HandoffCarryOver? = nil, draft: NewSessionDraft? = nil, focusComposer: Bool = false) {
+        self.focusComposer = focusComposer
         self.title = title
         self.projectName = projectName
         self.eventStore = eventStore
@@ -492,6 +496,12 @@ private struct ChatScreenContent: View {
             // chat was closed: recordings left under them belong here now.
             .onChange(of: handoffStore.previous, initial: true) { _, previous in
                 VoiceOutbox.shared.adopt(previous, into: store.sessionId)
+            }
+            .task {
+                guard focusComposer else { return }
+                // A field focused while the screen is still sliding in doesn't take.
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                composerFocused = true
             }
             // Any successful insert/attach into the composer focuses it.
             .onChange(of: composer.focusRequest) { _, _ in
@@ -895,7 +905,6 @@ private struct ChatScreenContent: View {
             onSchedules: { overflowDestination = .schedules },
             onSecrets: { overflowDestination = .secrets },
             onArtifacts: { overflowDestination = .artifacts },
-            onBackgroundJobs: { overflowDestination = .backgroundJobs },
             onCompact: { store.compact() },
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
@@ -904,7 +913,6 @@ private struct ChatScreenContent: View {
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
             scheduleCount: scheduleCount,
-            backgroundJobs: (total: jobsStore.jobs.count, running: jobsStore.runningCount),
             handoff: handoffStore,
             onOpenPrevious: { entry in
                 pendingPush = .previous(PreviousSessionRoute(
@@ -1038,32 +1046,7 @@ private struct ChatScreenContent: View {
                 sessionId: store.sessionId,
                 onClose: { overflowDestination = nil }
             )
-        case .backgroundJobs:
-            BackgroundJobsSheet(
-                store: jobsStore,
-                onOpenSession: { childSessionID in openJobSession(childSessionID) }
-            )
         }
-    }
-
-    /// A background job's own session, opened as a normal chat screen: the sheet
-    /// dismisses first (a sheet is not for content navigation), then the session
-    /// is pushed onto this screen's stack. Resolving the window can fail (the
-    /// job's window closed, or the box is unreachable) — say so instead of doing
-    /// nothing.
-    private func openJobSession(_ childSessionID: String) {
-        guard let window = jobsStore.window(forChild: childSessionID) else {
-            overflowDestination = nil
-            store.actionHint = "That background job's window is closed"
-            return
-        }
-        pendingPush = .session(SessionOpenTarget(
-            project: window.project,
-            windowIndex: window.index,
-            name: window.name,
-            sessionId: childSessionID
-        ))
-        overflowDestination = nil
     }
 
     /// A task row tapped inside the Activity sheet: dismiss the sheet, then push

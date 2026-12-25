@@ -962,7 +962,7 @@ private struct ArtifactAttachMenuItem: View {
 /// QuickLook as a SwiftUI surface. `QLPreviewController` (not `.quickLookPreview`)
 /// gives multi-item navigation between several artifacts plus a share button
 /// inside the preview for free — a session usually has several.
-private struct QuickLookPreview: UIViewControllerRepresentable {
+struct QuickLookPreview: UIViewControllerRepresentable {
     let urls: [URL]
     let startIndex: Int
 
