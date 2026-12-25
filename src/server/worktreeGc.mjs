@@ -12,7 +12,9 @@
 // worktree may be a checkout somebody works in. A worktree with no record is never touched: nothing says it is a job's.
 //
 // TWO AGES. After 24 hours (the safe pass) only a clean, unlocked worktree goes, and one that isn't is left whole, window included. After 14
-// days uncommitted changes go too. At either age (and at the task's end) a HEAD that no branch, remote branch or tag holds keeps the worktree.
+// days one with uncommitted changes, or a HEAD that no branch, remote branch or tag holds, goes too, AFTER its state is saved on
+// `refs/manta/kept/<task id>` (keptWork.mjs; the task's end does the same at once). What can't be saved whole, or has a person's window on it,
+// stays. The weekly prune drops saved states 30 days after their task ended.
 //
 // WHAT IT DOES TO ONE. Under the engine's lock for that job's session (`reclaimStaleWorktree`, delegate.mjs) it closes the job's own window
 // (only one stamped as the job's: a window a person opened stays), checks that nothing live holds the folder, removes the worktree with
@@ -46,9 +48,11 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseWorktrees, worktreeRootFromEnv, WORKTREE_REMOVE_TIMEOUT_MS } from "./local.mjs";
 import { headIsReferenced } from "./gitState.mjs";
 import { canonicalPath, parseWorktreeLocks, readTaskMark } from "./worktreeLock.mjs";
+import { rootJobOf } from "./delegate.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { scanHeldPaths } from "./tempFolderGc.mjs";
 import { startPoller } from "./startPoller.mjs";
+import { createKeptWork } from "./keptWork.mjs";
 
 export const WORKTREE_GC_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
 /** A clean worktree goes this long after its task ended: sessions get follow-ups minutes to hours after that. */
@@ -149,6 +153,7 @@ export async function sweepStaleWorktrees({
   maxRunMs = WORKTREE_GC_MAX_RUN_MS,
   loadJobsStrict,
   held = scanHeldPaths,
+  keptWork = createKeptWork({ git }),
   home = homedir(),
   tmp = tmpdir(),
   fs = {},
@@ -266,8 +271,13 @@ export async function sweepStaleWorktrees({
       const parent = dirname(ctx.real);
       if ((parent !== dirname(main) && parent !== worktreeRoot) || !basename(ctx.real).startsWith(`${basename(main)}-`)) return "outside-root";
       ctx.main = main;
-      if (!(await headIsReferenced((a) => git(["-C", ctx.real, ...a])))) return "unreferenced-commits";
-      if (!ctx.force) {
+      const referenced = await headIsReferenced((a) => git(["-C", ctx.real, ...a]));
+      if (!referenced && !ctx.force) return "unreferenced-commits";
+      if (ctx.force) {
+        const status = await git(["--no-optional-locks", "-C", ctx.real, "status", "--porcelain", "--untracked-files=normal"]);
+        ctx.unsaved = !referenced || !!String(status.stdout ?? "").trim();
+        if (ctx.unsaved) return await keptWork.blocker(ctx.real);
+      } else {
         if (parseWorktreeLocks(listed).has(canonicalPath(ctx.real))) return "locked";
         const status = await git(["--no-optional-locks", "-C", ctx.real, "status", "--porcelain", "--untracked-files=normal"]);
         if (String(status.stdout ?? "").trim()) return "dirty";
@@ -287,16 +297,22 @@ export async function sweepStaleWorktrees({
     const remove = async () => {
       if (ctx.gone) return;
       const rm = (force) => git(["-C", ctx.main, "worktree", "remove", ...(force ? ["--force"] : []), ctx.real], { timeoutMs: WORKTREE_GC_REMOVE_TIMEOUT_MS });
-      try {
-        await rm(false);
-      } catch (e) {
-        if (!ctx.force || !isWorktreeDirtyError(e?.message)) throw e;
-        ctx.dirty = true;
-        await rm(true);
+      if (!ctx.unsaved) {
+        try {
+          return await rm(false).then(() => null);
+        } catch (e) {
+          if (!ctx.force || !isWorktreeDirtyError(e?.message)) throw e;
+        }
       }
+      // uncommitted work goes on the task's reference before the folder does; what can't be saved keeps the folder
+      const why = await keptWork.save({ worktree: ctx.real, taskId: rootJobOf(job), endedAt: job.finishedAt });
+      if (why) return why;
+      ctx.dirty = true;
+      await rm(true);
+      return null;
     };
 
-    return { guard, afterClose, remove };
+    return { guard, afterClose, remove, needsSave: () => ctx.unsaved };
   }
 
   for (const job of candidates) {
@@ -306,7 +322,7 @@ export async function sweepStaleWorktrees({
     }
     // `force`: past `maxAgeMs`, uncommitted changes go too. Before that only a clean worktree is removed, and nothing is touched otherwise.
     const ctx = { real: null, main: null, gone: false, dirty: false, force: false };
-    const { guard, afterClose, remove } = stepsFor(job.worktree, ctx, job);
+    const { guard, afterClose, remove, needsSave } = stepsFor(job.worktree, ctx, job);
 
     try {
       const r = await engine.reclaimStaleWorktree(job.id, {
@@ -317,6 +333,7 @@ export async function sweepStaleWorktrees({
         guard,
         afterClose,
         remove,
+        needsSave,
       });
       if (r?.reclaimed) {
         res.removed++;
@@ -414,11 +431,12 @@ export async function pruneWorktreeMetadata({
   maxAgeMs = WORKTREE_GC_MAX_AGE_MS,
   maxRunMs = WORKTREE_GC_MAX_RUN_MS,
   maxRepos = WORKTREE_GC_MAX_PRUNE_REPOS,
+  keptWork = createKeptWork({ git }),
   env = process.env,
   log = (l) => console.log(l),
 } = {}) {
   const startedAt = now();
-  const res = { pruned: 0, failed: 0, skipped: 0, line: "" };
+  const res = { pruned: 0, failed: 0, skipped: 0, expired: 0, line: "" };
   const common = new Set();
   let skippedUnderRoot = 0;
   const { root: worktreeRoot, error: rootError } = await readWorktreeRoot(env);
@@ -436,6 +454,7 @@ export async function pruneWorktreeMetadata({
     if (now() > startedAt + maxRunMs) break;
     const expire = `--expire=${dayCount(maxAgeMs)}.days.ago`;
     try {
+      res.expired += await keptWork.expire(gitDir, now()); // saved work of tasks that ended over 30 days ago
       // Dry run first: a data volume that did not mount makes every worktree on it look gone, and a real prune would forget them all.
       const dry = await git(["-C", gitDir, "worktree", "prune", "--dry-run", "--verbose", expire]); // git reports on stderr
       const doubt = await unmountedDoubt(gitDir, `${dry.stdout ?? ""}\n${dry.stderr ?? ""}`, worktreeRoot);
@@ -451,7 +470,7 @@ export async function pruneWorktreeMetadata({
       firstError ??= `${gitDir}: ${e?.message ?? e}`;
     }
   }
-  res.line = `[worktree-gc] prune: ${res.pruned} repositories pruned, ${res.failed} failed, ${res.skipped - skippedUnderRoot} skipped (parent folder missing)${skippedUnderRoot ? `, ${skippedUnderRoot} skipped (missing under MANTA_WORKTREE_ROOT)` : ""}, ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
+  res.line = `[worktree-gc] prune: ${res.pruned} repositories pruned, ${res.failed} failed, ${res.skipped - skippedUnderRoot} skipped (parent folder missing)${skippedUnderRoot ? `, ${skippedUnderRoot} skipped (missing under MANTA_WORKTREE_ROOT)` : ""}${res.expired ? `, ${res.expired} saved states older than 30 days dropped` : ""}, ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
   try {
     log(res.line);
   } catch {
