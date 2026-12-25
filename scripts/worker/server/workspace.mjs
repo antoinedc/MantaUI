@@ -167,7 +167,6 @@ const PREPARE = [
   'git -C project fetch -q /tmp/project.bundle "+$2:refs/remotes/origin/$3"',
   'git -C project checkout -q -B "$3" "refs/remotes/origin/$3"',
   "git -C project remote add origin manta-no-remote:",
-  "rm /tmp/project.bundle",
   'mkdir -p "$HOME/.local/bin"',
   '(npm install -g --no-audit --no-fund --prefix "$HOME/.local" corepack && "$HOME/.local/bin/corepack" enable --install-directory "$HOME/.local/bin") || echo "pnpm and yarn were not set up" >&2',
   "failed=0",

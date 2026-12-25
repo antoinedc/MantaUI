@@ -101,6 +101,12 @@ const ended = async (key, seconds = 300) => {
   return results.get(key);
 };
 
+if (process.env.DIAG) {
+  await link.prepare({ projectId: "pnpm", repoDir: repos.pnpm, server: where });
+  await sleep(40_000);
+  console.log(sh("journalctl -u 'manta-ws@*' -o cat --no-pager | tail -40"), "\n", sh("cat /var/lib/manta-server/images/*.json 2>/dev/null || true"));
+  process.exit(0);
+}
 say("== prepare: a pnpm project, and a failing install");
 await Promise.all([prepared("pnpm"), prepared("broken")]);
 say("images", sh("cat /var/lib/manta-server/images/*.json"));
