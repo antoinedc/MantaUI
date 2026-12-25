@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { createDelegateEngine, MAX_RUNNING_JOBS, startJob } from "../../server/delegate.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "../../server/fixtures/delegateWorldFakes.mjs";
 import { createWorkers } from "../../server/workers.mjs";
+import { createRepeatGate } from "../../server/work/recovery/repeatGate.mjs";
 import { createBox, until } from "./rig.mjs";
 
 const LONG = { timeout: 90_000 };
@@ -213,4 +214,35 @@ test("a tracker task refused, asked again, then stopped before it starts: the co
   await pending;
   await sleep(300);
   assert.deepEqual(box.results.filter((r) => r.key === key).map((r) => r.endCode), ["cancelled-before-start"]);
+});
+
+test("a machine lost after its link dropped: what it did then is unknown, so it isn't resumed and the failure says so (recovery off)", LONG, async (t) => {
+  const w = await handOff(t, { prepareFails: null, start: false });
+  const resumed = [];
+  w.deps.autoResume = async (job) => void resumed.push(job.id);
+  const history = async (sid) => (await w.box.engine(`/api/session/${sid}/message`)).body.data ?? [];
+  w.deps.mayRepeat = createRepeatGate({ loadJobs: async () => w.jobs, readHistory: history, folderExists: () => false, check: async () => ({ effect: "none" }), log: { log: () => {}, warn: () => {} } }).mayRepeat;
+  w.engine = createDelegateEngine(w.deps);
+  const res = await startJob({ prompt: "Send the digest", name: "digest", parentSessionID: PARENT, parentDirectory: w.box.repo, isolation: "worktree", agent: "agent-dev", model: "anthropic/claude-haiku-4-5", actor: "agent" }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const worker = await w.box.worker();
+  const job = w.job();
+  await until(() => [...worker.tasks.values()].some((a) => a.step === "launch"), 20_000);
+  let seq = 1; // (the prompt is the first message)
+  const did = (name, input) => {
+    const id = `m${++seq}`;
+    return worker.part({ convId: job.place.conv ?? `job-${job.id}`, sessionId: job.childSessionID, messageId: id, messageSeq: seq, partId: `${id}:0`, ordinal: 0, rev: 1, final: true, part: { id, type: "assistant", content: [{ type: "tool", name, state: { status: "completed", input, output: "ok" } }] } });
+  };
+  await did("read", { filePath: "a.txt" });
+  await until(async () => JSON.stringify(await history(job.childSessionID)).includes("a.txt"));
+  worker.down();
+  await did("shell", { command: "python send.py" }); // never reaches the box
+  w.box.control({ gone: [w.box.vms()[0].id] });
+  await w.box.sweep();
+  await until(() => resumed.length + w.calls.synth.length > 0, 20_000);
+  assert.ok(!JSON.stringify(await history(job.childSessionID)).includes("send.py"), "the send is not in the record");
+  assert.deepEqual(resumed, []);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.job().status, "failed");
+  assert.ok(w.calls.synth[0].body.text.includes("Error: the run was cut off — the machine running it was lost. Something may already have been sent."), w.calls.synth[0].body.text);
 });

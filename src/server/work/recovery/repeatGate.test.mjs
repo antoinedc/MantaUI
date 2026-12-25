@@ -43,6 +43,16 @@ function world(records, { replies = [], folder = null, children = {}, job = {}, 
 const outreach = (lines) => [step(call("shell", { command: "python3 campaign.py run" }, { status: "running", output: lines }))];
 const answer = (effect, quote, extra = {}) => ({ effect, kind: "send", done: null, total: null, evidence: [{ quote }], ...extra });
 
+test("part of the record never reached the box: a whole-record read never says it all went out, a resume still reads what it did", async () => {
+  const records = outreach("sent 7 of 7 emails");
+  const w = world(records, { replies: [answer("all", "sent 7 of 7 emails")], job: { recordIncomplete: true } });
+  for (const how of ["retry", "record"]) {
+    assert.equal(await w.verdict(how), "ask", how);
+    assert.equal(w.gate.resultOf("job_1", how).answer.effect, "some", how);
+  }
+  assert.equal(await w.verdict("resume"), "yes");
+});
+
 test("never started: no history, no model call", async () => {
   const w = world([], { job: { childSessionID: null, submittedAt: null } });
   assert.equal(await w.verdict(), "yes");
