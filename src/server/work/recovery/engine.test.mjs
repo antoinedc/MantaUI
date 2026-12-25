@@ -672,3 +672,52 @@ test("signed in after the time is up and the start refused: not told it is signe
   const wait = await stays(r);
   assert.equal(wait.question, "Digest didn't finish after 1 try: its sign-in had expired. Try again?");
 }));
+
+// ---- review 2: nothing is handed on or asked before what went out was looked at ------------------------------------------------------------
+const SIX_OF_TEN = { effect: "some", kind: "send", done: 6, total: 10, evidence: ["6 sent"] };
+
+test("an unknown cause: what went out is looked at before the lead or the user hears of it", () => world({ mayRepeat: "checking" }, async (r) => {
+  r.run("job_1", r.item(), { routine: "rtn_1", job: { error: "provider error 500" } });
+  await r.pass();
+  await r.pass(MIN);
+  assert.deepEqual([r.calls("tellLead").length, (await r.engine.waits()).length], [0, 0], "still checking");
+  r.world.mayRepeat = "ask";
+  r.world.answers.set("job_1", SIX_OF_TEN);
+  await r.pass(MIN);
+  await r.pass(MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?");
+  assert.deepEqual(wait.options, ["Don't send them"], "a routine can't send only the rest, and is not started afresh");
+  assert.equal(r.calls("tellLead").length + r.calls("runRoutine").length, 0);
+}));
+
+test("the last failed try had sent something: asked with what went out, not Try again", () => world({}, async (r) => {
+  const item = r.item();
+  let clock = T0;
+  for (const [n, delay] of [15, 45, 120].entries()) {
+    r.run(`job_${n + 1}`, item, { at: clock, endReason: "time-limit" });
+    clock += delay * MIN;
+    r.at(clock);
+    await r.pass();
+    clock += MIN;
+    r.at(clock);
+  }
+  r.world.mayRepeat = "ask";
+  r.world.answers.set("job_4", SIX_OF_TEN);
+  r.run("job_4", item, { at: clock, endReason: "time-limit" });
+  await r.pass();
+  await r.pass(61 * MIN);
+  const [wait] = await r.engine.waits();
+  assert.equal(wait.question, "Digest was cut off while sending. 6 of 10 went out; the other 4 may have too. Send those 4?");
+  assert.deepEqual(wait.options, ["Don't send them", "Send the 4"]);
+}));
+
+test("Try again after a check found it all went out: the resumed session is told", () => world({ sent: "This step had already taken effect: deployed v3. Don't repeat it." }, async (r) => {
+  r.run("job_1", r.item(), { job: { error: "provider error 500" } });
+  await r.pass();
+  await r.pass(61 * MIN);
+  const [wait] = await r.engine.waits();
+  await r.engine.answer({ waitId: wait.waitId, holdSeq: wait.holdSeq, choice: "retry" });
+  const [[, , options]] = r.calls("resume");
+  assert.match(options.prompt, /already taken effect: deployed v3\. Don't repeat it\./);
+}));

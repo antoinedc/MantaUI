@@ -153,8 +153,29 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
 
   const storedOptions = (q) => parse(q.options, {});
 
-  /** Puts `row` into the open question of its group, or a new one. A task that joins changes the count, not the token. */
-  async function ask(row, jobs, { cause = row.cause, tried = null, paused = false } = {}) {
+  /** Is it known that something of the failed run may have gone out? */
+  const inDoubt = (row) => ["ask", "done-unproven"].includes(parse(row.outside_effect, null)?.verdict);
+
+  /** What already went out is looked at before a failure is handed on or asked. False: not looked at yet, or it all went out. */
+  async function checked(row, jobs) {
+    if (inDoubt(row)) return true;
+    const job = jobOf(row, jobs);
+    const may = await allowed(row, job, (await canResume(row, job)) ? "resume" : "retry");
+    if (may === "done") settle(row, "already-done");
+    return may === "yes" || may === "ask";
+  }
+
+  /**
+   * Puts `row` into the open question of its group, or a new one. A task that joins changes the count, not the token.
+   * `actionRefused`: the person was asked already, and what they chose couldn't be done.
+   */
+  async function ask(row, jobs, { cause = row.cause, tried = null, paused = false, actionRefused = false } = {}) {
+    // a question that only asks to sign in, or to pause routines, can't start anything
+    const startsNothing = (cause === "signed-out" && !(await causeGone(cause, row.subject))) || (cause === "folder-missing" && row.routine_id && !paused);
+    if (!actionRefused && !startsNothing) {
+      if (!(await checked(row, jobs))) return;
+      row = get(SQL.row, row.id);
+    }
     const seen = parse(row.outside_effect, null);
     if (seen && (seen.verdict === "ask" || seen.verdict === "done-unproven")) cause = seen.why ? "check-failed" : "may-have-sent";
     // the sign-in or folder may be back already: such a question doesn't wait for it, and never says "signed out" then
@@ -246,7 +267,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   async function askAgain(row, jobs, key, why) {
     log.warn?.(`[recovery] ${key} for ${row.id} didn't work: ${why}`);
     const tried = [...new Set([...parse(row.tried, []), key])];
-    await ask(row, jobs, { tried });
+    await ask(row, jobs, { tried, actionRefused: true });
   }
 
   const startedSince = async (row, at, jobs) => {
@@ -263,7 +284,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     if (row.routine_id) return actions.runRoutine(row.routine_id);
     const job = jobOf(row, jobs);
     const tracked = row.item_id && get(SQL.launchedBy, row.latest_job_id);
-    if (await canResume(row, job)) return actions.resume(job, { prompt: prompt ?? (note ? `${resumePrompt(job)}\n\n${note}` : undefined), model });
+    if (await canResume(row, job)) return actions.resume(job, { prompt: note ? `${prompt ?? resumePrompt(job)}\n\n${note}` : prompt, model });
     if (model || prompt) throw new Error("its session is gone");
     if (tracked) return actions.rerunTracked({ itemId: row.item_id, project: row.project_slug });
     return actions.handOffAgain({ jobId: row.latest_job_id, itemId: row.item_id });
@@ -302,6 +323,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
         return void settle(row, "answered");
       }
       if (await startedSince(row, said.at, jobs)) return void run(SQL.set, "retrying", null, now(), row.id);
+      const note = gate.sentBy(row.latest_job_id, "resume"); // what the check found had gone out, for a session that goes on
       if (said.value?.kind === "account") {
         const job = jobOf(row, jobs);
         if (row.step !== "cache") {
@@ -312,13 +334,13 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
           return void run(SQL.step, "cache", now(), row.id);
         }
         if (now() < row.step_at + PLUGIN_CACHE_MS) return;
-        await startAgain(row, jobs, { prompt: "The user chose another account for this task. Carry on where you stopped." });
+        await startAgain(row, jobs, { prompt: "The user chose another account for this task. Carry on where you stopped.", note });
       } else if (said.value?.kind === "model") {
-        await startAgain(row, jobs, { prompt: "The user chose another model for this task. Carry on where you stopped.", model: { providerID: said.value.providerID, modelID: said.value.modelID } });
+        await startAgain(row, jobs, { prompt: "The user chose another model for this task. Carry on where you stopped.", model: { providerID: said.value.providerID, modelID: said.value.modelID }, note });
       } else if (key === "send-rest") {
         const seen = parse(row.outside_effect, {});
         await startAgain(row, jobs, { prompt: `Your run was cut off. This part had already gone out, don't repeat it: ${(seen.evidence ?? []).join(" | ")}. The user approved sending the rest, although some of it may have gone out too. Do only the rest.` });
-      } else await startAgain(row, jobs);
+      } else await startAgain(row, jobs, { note });
       run(SQL.set, "retrying", null, now(), row.id);
     } catch (e) {
       await askAgain(row, jobs, key, e?.message ?? e);
@@ -381,6 +403,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   /** Nothing left to try by itself: the project's lead gets a while to look, then the person is asked. */
   async function look(row, jobs, deadline) {
     if (row.step !== "look") {
+      if (!(await checked(row, jobs))) return;
+      row = get(SQL.row, row.id);
+      if (inDoubt(row)) return ask(row, jobs); // the lead isn't told to start again what may have gone out
       await actions.tellLead({ project: row.project_slug, messageId: `msg_recovery_look_${row.id}_${row.failures}`, text: `A task failed and Manta has nothing left to try by itself (${row.cause}; run ${row.latest_job_id}). Look into it within an hour: start it again or close its item. After that the user is asked.` });
       return void run(SQL.step, "look", now(), row.id);
     }
