@@ -34,7 +34,7 @@ export const ACTIONS = Object.freeze(["suggest", "handoff"]);
  * @param {{ mode: string, trigger: string, action?: string, unattended?: boolean }} a
  * @returns {{ produce: "none"|"card"|"start", kind: "suggest"|"auto", how?: "clear", disposition?: "armed"|"send" }}
  */
-export function entryPlan({ mode, trigger, action, unattended = false } = {}) {
+export function entryPlan({ mode, trigger, action, unattended = false, start = false } = {}) {
   if (!TRIGGERS.includes(trigger)) throw new Error(`unknown trigger "${String(trigger)}"`);
   const m = normalizeMode(mode);
   if (trigger === "auto") {
@@ -47,13 +47,16 @@ export function entryPlan({ mode, trigger, action, unattended = false } = {}) {
     if (m === "auto" && (action === "handoff" || unattended === true)) return { produce: "start", kind: "auto", how: "clear", disposition: "send" };
     return { produce: "card", kind: "suggest" };
   }
-  // `/handoff` and the "Hand off" button: always a card, whatever the mode.
+  // `/handoff` and the "Hand off" button: an app that asks to `start` gets the handoff itself; an older one gets a card to review.
+  if (start) return { produce: "start", kind: "auto", how: "clear", disposition: "send" };
   return { produce: "card", kind: "suggest" };
 }
 
 // ---- §4.3 budget -------------------------------------------------------------
 
 export const WINDOW_FRACTION = 0.6;
+/** How long a handoff may pause the composer, from its first pause: two writes of 120 s and 60 s to start. */
+export const PAUSE_MAX_MS = 5 * 60_000;
 export const COOLDOWN_MS = 30 * 60_000;
 
 /**
