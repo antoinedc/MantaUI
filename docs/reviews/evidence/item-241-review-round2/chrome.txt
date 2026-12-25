@@ -1,0 +1,135 @@
+max50vh         main  1238, 1238, 1238   list 619
+max50vh         r1    82, 82, 82   list 41
+max50vh         head  1238, 1238, 1238   list 619
+max60vh         main  1238, 1238, 1238   list 743
+max60vh         r1    104, 104, 104   list 62
+max60vh         head  1238, 1238, 1238   list 743
+max70vh         main  1238, 1238, 1238   list 867
+max70vh         r1    139, 139, 139   list 97
+max70vh         head  1238, 1238, 1238   list 867
+short60vh       main  338, 338   list 203
+short60vh       r1    104, 104   list 62
+short60vh       head  338, 338   list 203
+h50vh           main  1238, 1238, 1238   list 619
+h50vh           r1    82, 82, 82   list 41
+h50vh           head  1238, 1238, 1238   list 619
+calc20head40    main  1238, 1258, 1278, 1298   list 1278
+calc20head40    r1    312, 332, 352, 372   list 352
+calc20head40    head  1238, 1258, 1278, 1298   list 1278
+calc40head40    main  1238, 1238, 1238, 1238   list 1198
+calc40head40    r1    292, 292, 292, 292   list 252
+calc40head40    head  1238, 1238, 1238, 1238   list 1198
+calc60head40    main  1238, 1238, 1238, 1238   list 1178
+calc60head40    r1    40(13 msgs), 40(13 msgs), 40(13 msgs), 40(13 msgs)   list 0
+calc60head40    head  1238, 1238, 1238, 1238   list 1178
+calc100head40   main  1238, 1238, 1238, 1238   list 1138
+calc100head40   r1    40, 40, 40, 40   list 0
+calc100head40   head  1238, 1238, 1238, 1238   list 1138
+modal           main  1314, 1314, 1314, 1314, 1314   list 1051
+modal           r1    179(13 msgs), 179(13 msgs), 179(13 msgs), 179(13 msgs), 179(13 msgs)   list 143
+modal           head  1314, 1314, 1314, 1314, 1314   list 1051
+log300append    main  1218, 1238, 1258, 1278, 1298   list 300
+log300append    r1    300, 300, 300, 300, 300   list 300
+log300append    head  300, 300, 300, 300, 300   list 300
+log300margin    main  1234, 1254, 1274, 1294, 1314   list 300
+log300margin    r1    316, 316, 316, 316, 316   list 300
+log300margin    head  316, 316, 316, 316, 316   list 300
+item241         main  340, 478, 526, 574, 622, 670 
+item241         r1    340, 478, 340, 478, 340, 478 
+item241         head  340, 478, 340, 478, 340, 478 
+plainLog120     main  1214, 1214, 1214, 1214, 1214   list 120
+plainLog120     r1    136, 136, 136, 136, 136   list 120
+plainLog120     head  136, 136, 136, 136, 136   list 120
+varInline       main  1238, 1238, 1238, 1238, 1238 
+varInline       r1    104, 104, 104, 104, 104 
+varInline       head  1238, 1238, 1238, 1238, 1238 
+nestedMedia     main  1238, 1238, 1238, 1238, 1238   list 1178
+nestedMedia     r1    40(13 msgs), 40(13 msgs), 40(13 msgs), 40(13 msgs), 40(13 msgs)   list 0
+nestedMedia     head  1238, 1238, 1238, 1238, 1238   list 1178
+shell           main  1238, 1238, 1238, 1238, 1238   list 1198
+shell           r1    1238, 1238, 1238, 1238, 1238   list 1198
+shell           head  1238, 1238, 1238, 1238, 1238   list 1198
+zeroAtStart     main  1238, 1238, 1238, 1238, 1238   list 938
+zeroAtStart     r1    40, 40, 40, 40, 40   list 0
+zeroAtStart     head  1238, 1238, 1238, 1238, 1238   list 938
+varPxLog        main  1214, 1214, 1214, 1214, 1214   list 120
+varPxLog        r1    136, 136, 136, 136, 136   list 120
+varPxLog        head  136, 136, 136, 136, 136   list 120
+varVhList       main  1238, 1238, 1238, 1238, 1238   list 743
+varVhList       r1    104, 104, 104, 104, 104   list 62
+varVhList       head  1238, 1238, 1238, 1238, 1238   list 743
+chat100max400   main  1238, 1238, 1238, 1238, 1238   list 400
+chat100max400   r1    292, 292, 292, 292, 292   list 212
+chat100max400   head  292, 292, 292, 292, 292   list 212
+chat100pad      main  1254, 1254, 1254, 1254, 1254   list 400
+chat100pad      r1    292, 292, 292, 292, 292   list 180
+chat100pad      head  292, 292, 292, 292, 292   list 180
+chat80max300    main  1238, 1238, 1238, 1238, 1238   list 300
+chat80max300    r1    80, 80, 80, 80, 80   list 0
+chat80max300    head  80, 80, 80, 80, 80   list 0
+chatMax90       main  1238, 1238, 1238, 1238, 1238   list 400
+chatMax90       r1    80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs)   list 0
+chatMax90       head  80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs)   list 0
+chatMax90h      main  1238, 1238, 1238, 1238, 1238   list 300
+chatMax90h      r1    80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs)   list 0
+chatMax90h      head  80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs), 80(13 msgs)   list 0
+chatCalc        main  1238, 1238, 1238, 1238, 1238   list 400
+chatCalc        r1    80, 80, 80, 80, 80   list 0
+chatCalc        head  80, 80, 80, 80, 80   list 0
+chatCalcBody    main  1270, 1270, 1270, 1270, 1270   list 400
+chatCalcBody    r1    292, 292, 292, 292, 292   list 180
+chatCalcBody    head  292, 292, 292, 292, 292   list 180
+chat100noOwn    main  1238, 1238, 1238, 1238, 1238   list 1158
+chat100noOwn    r1    1238, 1238, 1238, 1238, 1238   list 1158
+chat100noOwn    head  1238, 1238, 1238, 1238, 1238   list 1158
+chatMin0        main  1238, 1238, 1238, 1238, 1238   list 910
+chatMin0        r1    1238, 1238, 1238, 1238, 1238   list 910
+chatMin0        head  1238, 1238, 1238, 1238, 1238   list 910
+gridShell       main  1238, 1238, 1238, 1238   list 300
+gridShell       r1    340, 340, 340, 340   list 300
+gridShell       head  340, 340, 340, 340   list 300
+jsVh            main  1238, 1238, 1238   list 743
+jsVh            r1    104, 104, 104   list 62
+jsVh            head  104, 104, 104   list 62
+minmax          main  1238, 1238, 1238   list 400
+minmax          r1    104, 104, 104   list 62
+minmax          head  1238, 1238, 1238   list 400
+hoverVh         main  1238, 1238, 1238   list 200
+hoverVh         r1    240, 240, 240   list 200
+hoverVh         head  240, 240, 240   list 200
+toggleBig       main  1238, 1238, 1238, 1238, 1238   list 200
+toggleBig       r1    240, 208, 240, 208(18 msgs), 240(19 msgs)   list 200
+toggleBig       head  240, 1238, 240, 1238, 240   list 200
+keyframesVh     main  1238, 1238   list 120
+keyframesVh     r1    160, 160   list 120
+keyframesVh     head  1238, 1238   list 120
+preCode         main  1651, 1651, 1651, 1651, 1651 
+preCode         r1    327, 327, 327, 327, 327 
+preCode         head  327, 327, 327, 327, 327 
+table           main  1437, 1437, 1437, 1437, 1437 
+table           r1    234, 234, 234, 234, 234 
+table           head  234, 234, 234, 234, 234 
+textarea        main  120, 120, 120, 120, 120 
+textarea        r1    120, 120, 120, 120, 120 
+textarea        head  120, 120, 120, 120, 120 
+absMenu         main  198, 198, 198, 198, 198 
+absMenu         r1    198, 198, 198, 198, 198 
+absMenu         head  198, 198, 198, 198, 198 
+heroPad         main  340, 340, 340, 340 
+heroPad         r1    340, 340, 340, 340 
+heroPad         head  340, 340, 340, 340 
+maxInMin        main  1252, 1300, 1348, 1396   list 698
+maxInMin        r1    340, 340, 340, 340   list 170
+maxInMin        head  1252, 1252, 1252, 1252   list 626
+acc             main  228, 230, 228, 230, 228 
+acc             r1    32, 230, 32, 230, 32 
+acc             head  32, 230, 32, 230, 32 
+accVh           main  228, 230, 228, 230, 228 
+accVh           r1    32, 230, 32, 230, 32 
+accVh           head  32, 230, 32, 230, 32 
+accVhScroll     main  228, 228, 228, 228, 228 
+accVhScroll     r1    32, 55, 33, 53(17 msgs), 33(22 msgs) 
+accVhScroll     head  32, 228, 33, 228, 32(16 msgs) 
+details         main  228, 230, 228, 230 
+details         r1    32, 230, 32, 230 
+details         head  32, 230, 32, 230 

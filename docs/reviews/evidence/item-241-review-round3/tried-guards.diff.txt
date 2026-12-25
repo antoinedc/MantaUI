@@ -1,0 +1,22 @@
+--- head.mjs	2026-12-25 19:12:21.411849866 +0100
++++ guard2.mjs	2026-12-25 19:22:48.057652280 +0100
+@@ -58,7 +58,7 @@
+   if (parent === window) return;
+   var d = document.documentElement, last = -1, lastW = -1, meas = -1, measH = -1, dirty = true, waiting = 0;
+   var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, actedAt = 0;
+-  var boxes = new WeakMap();
++  var boxes = new WeakMap(), anyFollows = false;
+   var named = /^manta-start:([0-9]+)$/.exec(window.name), start = named ? +named[1] : window.innerHeight, holding = false, varSet = false, mo = null;
+   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
+   function content() {
+@@ -92,8 +92,8 @@
+     return hidden && !viewportSized(e);
+   }
+   function followsFrame(e) {
+-    var was = boxes.get(e), now = { h: window.innerHeight, w: window.innerWidth, c: e.clientHeight, s: e.scrollHeight, follows: was && was.follows };
+-    if (was && !now.follows && now.h !== was.h && now.w === was.w && now.s === was.s && now.c !== was.c) now.follows = dirty = true;
++    var was = boxes.get(e), now = { h: window.innerHeight, w: window.innerWidth, c: e.clientHeight, s: e.scrollHeight, follows: was ? was.follows : anyFollows };
++    if (was && !now.follows && !e.getAnimations().length && now.h !== was.h && now.w === was.w && now.s === was.s && now.c !== was.c) now.follows = anyFollows = dirty = true;
+     boxes.set(e, now);
+     return now.follows;
+   }

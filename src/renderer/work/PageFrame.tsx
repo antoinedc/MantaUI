@@ -43,8 +43,8 @@ export async function openPageLink(href: string): Promise<string | null> {
 /** What a parent can do with the frame: say something to the page's script, and ask where the frame is (to place a popover over a spot, and to say which rectangle a screenshot may take). */
 export type PageFrameHandle = { post(message: FramePinsMessage | FrameEndSpaceMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
 
-export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the page has left the room it was asked for at its end */ onEndSpace?: (px: number) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean }>(function PageFrame(
-  { src: written, title, onLoad, onHeight, onPins, onEndSpace, linksOff = false, lazy = false },
+export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; /** the frame's `window.name`, read by the box's height script */ name?: string; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the page has left the room it was asked for at its end */ onEndSpace?: (px: number) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean }>(function PageFrame(
+  { src: written, title, name, onLoad, onHeight, onPins, onEndSpace, linksOff = false, lazy = false },
   handle,
 ) {
   const serverUrl = useStore((s) => s.serverUrl);
@@ -106,6 +106,7 @@ export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: strin
       key={src}
       ref={frame}
       className="wm-pframe"
+      name={name}
       src={src}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
