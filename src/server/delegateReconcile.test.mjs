@@ -434,7 +434,7 @@ test("restore: a branch checked out in another folder is said by that folder, no
   sh("worktree", "add", other, "job/fix");
 
   const res = await send(w);
-  assert.deepEqual([res.status, res.error], [409, `couldn't put that job's worktree back: branch job/fix is checked out in ${other}`]);
+  assert.deepEqual([res.status, res.code, res.error], [409, "NO_FOLDER", `couldn't put that job's worktree back: branch job/fix is checked out in ${other}`]);
   assert.equal(w.jobs.length, 1, "rolled back");
 
   leftoverRound(w);

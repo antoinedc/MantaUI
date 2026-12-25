@@ -2041,3 +2041,14 @@ test("a worktree something is still using is not removed: the follow-up stays on
   const round = await follow(w, job.id);
   assert.deepEqual([round.place, round.worktree, w.calls.rmWorktree.length - removed, w.remote.named("nextRound").length], [undefined, job.worktree, 0, 0]);
 });
+
+test("more time for a task on a machine is asked of the machines before it is recorded", async () => {
+  const w = world();
+  const job = await start(w);
+  const asked = [];
+  w.deps.remote.limits = async (to, limits) => void asked.push([to.place.key, limits.ceilingMs, w.job(job.id).ceilingMs]);
+  const res = await w.engine.extendJob(job.id, { minutes: 30, reason: "almost there", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(asked, [[job.place.key, job.ceilingMs + 30 * 60_000, job.ceilingMs]]);
+  assert.equal(w.job(job.id).ceilingMs, job.ceilingMs + 30 * 60_000);
+});

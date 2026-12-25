@@ -4822,7 +4822,7 @@ async function stopTaskCommands(job, deps) {
   const ids = new Set(named.map((c) => c.id));
   const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
   const commands = mergeById(job.stopOwed.commands ?? [], named);
-  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory });
+  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory, sessionId: x.sessionID });
   const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])];
   const commandsAtEnd = commands.length
     ? { checked: true, stopped: why, running: commands.map(({ command, startedAt }) => ({ command, startedAt })) }
@@ -7336,7 +7336,7 @@ async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}
         let error = restored.error; // an unmounted disk: the message is complete as it is
         if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
         else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
-        return { ok: false, status: 409, error };
+        return { ok: false, status: 409, error, ...(restored.unmounted ? {} : { code: "NO_FOLDER" }) };
       }
       undo.worktreeRestored = true;
       if (restored.recreatedAt) {
@@ -10144,7 +10144,37 @@ async function sweepLiveness(skipIds, deps) {
  * @param {string} id
  * @param {{ minutes: number, reason: string, sessionID: string }} input `sessionID` is the caller's own session
  */
-export async function extendJob(id, input, deps = {}) {
+export function extendJob(id, input, deps = {}) {
+  // one at a time per job: a second extension adds to what the first one's machine has taken
+  const turn = (extending.get(id) ?? Promise.resolve()).then(() => extendNow(id, input, deps));
+  const settled = turn.catch(() => {}).then(() => void (extending.get(id) === settled && extending.delete(id)));
+  extending.set(id, settled);
+  return turn;
+}
+
+const extending = new Map(); // job id → its newest extension, settled
+
+/** A task on a machine is stopped by its worker, not by this record: the worker takes the new limit first, outside the jobs lock. */
+async function extendNow(id, input, deps) {
+  const first = await writeExtension(id, input, deps);
+  if (!first.machine) return first;
+  const { machine, ceilingMs } = first;
+  try {
+    const to = machine.place.local ? deps.local : deps.remote;
+    if (!to) throw new Error(NOT_CONNECTED);
+    await to.limits(machine, { ceilingMs });
+  } catch (e) {
+    console.warn(`[delegate] the new time limit of ${id} did not reach its machine:`, e?.message ?? e);
+    return { ok: false, status: 502, error: `the task's machine did not take the new time limit (${e?.message ?? e}), so the limit is unchanged. Try again` };
+  }
+  return writeExtension(id, input, deps, machine.place.key);
+}
+
+/**
+ * Checks and records an extension under the jobs lock. A task on a machine is only recorded once that machine has it (`takenBy`,
+ * its run's key); before that → `{ machine, ceilingMs }`, what to ask of it.
+ */
+async function writeExtension(id, input, deps, takenBy) {
   const { load = loadJobs, save = saveJobs, now = () => Date.now() } = deps;
   const minutes = input?.minutes;
   const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
@@ -10166,6 +10196,10 @@ export async function extendJob(id, input, deps = {}) {
     const ceilingMs = base.ceilingMs + minutes * 60_000;
     if (ceilingMs > EXTEND_MAX_CEILING_MS) {
       return { ok: false, status: 409, error: "that would let the job run past 12 hours, which is the most it can have" };
+    }
+    if (onMachine(job) && job.place.key !== takenBy) {
+      if (job.launchState !== "running") return { ok: false, status: 409, error: "that job is still being started on its machine. Try again in a minute" };
+      return { machine: job, ceilingMs };
     }
     const next = { ...base, ceilingMs, extensions: [...base.extensions, { at: now(), minutes, reason }].slice(-20) };
     jobs[idx] = next;

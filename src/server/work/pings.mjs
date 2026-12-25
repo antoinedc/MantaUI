@@ -166,7 +166,9 @@ export function createPings({ send, viewing = () => false, requestTitle = () => 
       return true;
     },
     /** The ask was answered, dismissed, settled or went away: it never pings (and a project with nothing held drops its timer). */
-    withdraw(id) {
+    withdraw(id, sessionId = null) {
+      // (another chat's answer: a task machine writes the ids in its events)
+      if (sessionId && [...decisions.values()].some((s) => { const of = s.items.get(id)?.sessionId; return of && of !== sessionId; })) return;
       for (const state of decisions.values()) {
         if (!state.items.has(id)) continue;
         state.items.delete(id);

@@ -270,6 +270,27 @@ test("a kept machine woken for a follow-up that never got submitted is paused ag
   assert.equal(w.vm().state, "paused");
 });
 
+test("two tasks given more time at once can't both take the last of the day; a clear no gives the cost back, an unclear one doesn't", async () => {
+  const w = world();
+  await w.acquire("a:1");
+  await w.acquire("b:1");
+  const cost = (key) => w.saved().machines[key].billing.maxRunSeconds;
+  w.settings.dailyUsd = 4.5;
+  const got = await Promise.allSettled([w.m.extend("a:1", 5 * HOUR), w.m.extend("b:1", 5 * HOUR)]);
+  assert.deepEqual(got.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.match(got.find((r) => r.reason).reason.message, /daily limit/);
+  w.settings.dailyUsd = 30;
+  const old = cost("b:1");
+  const { updateVm } = w.f.client;
+  w.f.client.updateVm = async () => { throw Object.assign(new Error("no"), { status: 401 }); };
+  await assert.rejects(w.m.extend("b:1", 6 * HOUR));
+  assert.equal(cost("b:1"), old);
+  w.f.client.updateVm = async () => { throw new Error("timed out"); };
+  await assert.rejects(w.m.extend("b:1", 6 * HOUR));
+  assert.equal(cost("b:1"), 6 * 3600 + 900);
+  w.f.client.updateVm = updateVm;
+});
+
 test("a paused machine's disk and saved memory count against the daily limit", async () => {
   const w = world({ settings: { dailyUsd: 2 } });
   await w.acquire("a:1");

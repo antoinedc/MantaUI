@@ -1,12 +1,12 @@
 // The project's Sessions tab (UI build plan row 12, P5; round 9 §3, mockup `#sessions`): what used to sit under the project in the sidebar, in three groups. Conversations: the project's own,
-// marked "Main", then the chats you started. Agent sessions: the running ones first, each with the breathing logo, then the finished ones folded under "N finished since …". Terminals.
-// New chat and New terminal are in the header. A chat's or terminal's row has Close, Rename and Pin on its context menu (right-click, Shift+F10 or the menu key with the row focused): the actions of
+// marked "Main", then the chats you started. Agent sessions: the running ones first, each with the breathing logo, then the finished ones folded under "N finished since …".
+// New chat is in the header. A chat's row has Close, Rename and Pin on its context menu (right-click, Shift+F10 or the menu key with the row focused): the actions of
 // the old sidebar; a pinned row is listed first in its group and says so. A row that has nothing to open is not a button. A group with nothing in it is not drawn (Conversations always has Main).
 //
 // Reads: the workspace (`sessionsWorkspace.ts`), the windows (the store), the box's `agents:tasks` (App's one read, fresh by the box's hints). No polling: "running for 28 min" moves on the
 // clock tick, which is a render and never a read.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { FleetTasks } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { errText } from "../agents/agentsView";
@@ -17,7 +17,7 @@ import { useContextMenu, type MenuAction, type MenuTriggers } from "./ContextMen
 import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
-import { newChat, newTerminal } from "./sessionsActions";
+import { newChat } from "./sessionsActions";
 import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
 import { useSessionManage } from "./useSessionManage";
@@ -28,21 +28,14 @@ export type SessionsActions = {
   /** A chat you started. */
   openChat: (sessionId: string) => void;
   openAgent: (key: string) => void;
-  openTerminal: (tmuxSession: string, windowIndex: number) => void;
   /** Back to the tab from a session opened under it. */
   back: () => void;
 };
 
-function Row({ logo, tico, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; tico?: boolean; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
+function Row({ logo, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
   const body = (
     <>
-      {tico ? (
-        <span className="wm-tico" aria-hidden="true">
-          &gt;_
-        </span>
-      ) : (
-        <StatusLogo state={logo ?? "idle"} />
-      )}
+      <StatusLogo state={logo ?? "idle"} />
       <span className="wm-sr-t">
         {title}
         {sub ? <small>{sub}</small> : null}
@@ -82,7 +75,6 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const ws = useProjectWorkspace(slug);
   const { project } = ws;
   const { catalogue, agentName, now } = useSessionWords();
-  const [terminal, setTerminal] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const manage = useSessionManage();
   const ctx = useContextMenu();
   const pinned = useStore((s) => s.pinnedWindows);
@@ -96,30 +88,17 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const since = visitOf(slug).earlier?.since ?? null;
   const agentRows = agentSessions(tasks.data, slug, now, catalogue, agentName, since);
 
-  const addTerminal = async () => {
-    if (!ws.workspace) return;
-    setTerminal({ busy: true, error: null });
-    try {
-      const cwd = wins.main?.path || project?.defaultCwd || "~";
-      const index = await newTerminal(ws.workspace.tmuxSession, cwd);
-      setTerminal({ busy: false, error: null });
-      actions.openTerminal(ws.workspace.tmuxSession, index);
-    } catch (e) {
-      setTerminal({ busy: false, error: errText(e) });
-    }
-  };
-
   // a window's menu: Rename, Pin / Unpin, Close; a pinned row is first in its group and tagged
   const tmux = ws.workspace?.tmuxSession ?? null;
   const isPinned = (index: number) => tmux != null && pinned.includes(windowPinId(tmux, index));
   const pinnedFirst = <T extends { windowIndex: number }>(rows: T[]): T[] => [...rows].sort((a, b) => Number(isPinned(b.windowIndex)) - Number(isPinned(a.windowIndex)));
-  const menuOf = (kind: "chat" | "terminal", w: { windowIndex: number; name: string }): MenuTriggers | undefined => {
+  const menuOf = (w: { windowIndex: number; name: string }): MenuTriggers | undefined => {
     if (tmux == null) return undefined;
     const on = isPinned(w.windowIndex);
     const actions: MenuAction[] = [
       { key: "rename", label: "Rename", onSelect: () => manage.renameWindow(tmux, w.windowIndex, w.name) },
       { key: "pin", label: on ? "Unpin" : "Pin", onSelect: () => void togglePin(windowPinId(tmux, w.windowIndex)).catch((e: unknown) => pushAppToast({ tone: "error", message: `Couldn’t ${on ? "unpin" : "pin"} ${w.name}: ${errText(e)}` })) },
-      { key: "close", label: kind === "chat" ? "Close chat" : "Close terminal", danger: true, onSelect: () => manage.closeWindow(tmux, w.windowIndex, w.name) },
+      { key: "close", label: "Close chat", danger: true, onSelect: () => manage.closeWindow(tmux, w.windowIndex, w.name) },
     ];
     return ctx.bind(`${w.name} actions`, actions);
   };
@@ -136,21 +115,11 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
             <h1>Sessions</h1>
             <span className="wm-sp" />
             {ws.workspace && (
-              <>
-                <Button tone="default" onClick={() => newChat(ws.workspace!.tmuxSession)}>
-                  New chat
-                </Button>
-                <Button tone="default" onClick={() => void addTerminal()} disabled={terminal.busy} aria-busy={terminal.busy || undefined}>
-                  {terminal.busy ? "Opening…" : "New terminal"}
-                </Button>
-              </>
+              <Button tone="default" onClick={() => newChat(ws.workspace!.tmuxSession)}>
+                New chat
+              </Button>
             )}
           </div>
-          {terminal.error && (
-            <p className="wm-err" role="alert">
-              {terminal.error}
-            </p>
-          )}
           {failed != null ? (
             <div className="wm-card">
               <ReadState loading={false} error={failed} subject={`${name}’s sessions`} onRetry={() => (ws.error != null ? ws.retry() : void tasks.reload())} />
@@ -177,7 +146,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
                     />
                   )}
                   {pinnedFirst(wins.chats).map((c) => (
-                    <Row key={c.windowIndex} logo="idle" name={c.name} tag={isPinned(c.windowIndex) ? "Pinned" : undefined} menu={menuOf("chat", c)} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
+                    <Row key={c.windowIndex} logo="idle" name={c.name} tag={isPinned(c.windowIndex) ? "Pinned" : undefined} menu={menuOf(c)} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
                   ))}
                 </div>
               </section>
@@ -200,21 +169,6 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
                         ))}
                       </details>
                     )}
-                  </div>
-                </section>
-              )}
-              {wins.terminals.length > 0 && (
-                <section aria-labelledby="wm-ses-term">
-                  <h2 id="wm-ses-term">Terminals</h2>
-                  <div className="wm-card">
-                    {pinnedFirst(wins.terminals).map((t) => (
-                      <Row key={t.windowIndex} tico name={t.name} tag={isPinned(t.windowIndex) ? "Pinned" : undefined} menu={menuOf("terminal", t)} title={
-                          <>
-                            <b>{t.name}</b> <span className="wm-muted">· {t.path}</span>
-                          </>
-                        }
-                        onOpen={() => actions.openTerminal(ws.workspace!.tmuxSession, t.windowIndex)} />
-                    ))}
                   </div>
                 </section>
               )}
