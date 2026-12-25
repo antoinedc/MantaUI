@@ -19,12 +19,18 @@ async function world(t, { release = "r1", answers = {} } = {}) {
   const { command } = await box.mintCommand("https://box.example");
   const joined = await (await fetch(`${url}/worker/v1/server/join`, { method: "POST", body: JSON.stringify({ code: command.split("'").at(-2), hostname: "h" }) })).json();
   const calls = [];
+  let uninstalled = false; // link.json went with the server's state
   const ws = async (argv, stdin) => {
     calls.push([argv.join(" "), stdin]);
+    if (argv[0] === "uninstall") uninstalled = true;
     return answers[argv[0]] ?? { ok: true };
   };
   const saved = { url, credential: joined.credential };
-  const link = createLink({ link: () => ({ ...saved }), ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
+  const read = () => {
+    if (uninstalled) throw Object.assign(new Error("no link.json"), { code: "ENOENT" });
+    return { ...saved };
+  };
+  const link = createLink({ link: read, ws, release: () => release, log: () => {}, pause: () => new Promise((r) => setTimeout(r, 10)) });
   const until = async (fn) => {
     for (let i = 0; i < 500 && !fn(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(fn(), "timed out");
@@ -51,6 +57,14 @@ test("a command of the box runs once and its answer arrives; removing uninstalls
   assert.deepEqual(verbs(calls), ["probe", "login a", "uninstall"]);
   assert.equal(calls.find(([v]) => v === "login a")[1], "TOKEN");
   assert.deepEqual(box.list(), []);
+});
+
+test("the answer to an uninstall is sent although link.json is gone by then", async (t) => {
+  const { box, link, id, until } = await world(t);
+  const exit = link.run();
+  await until(() => box.list()[0].heardAt);
+  assert.deepEqual(await box.send(id, ["uninstall"], undefined, { timeoutMs: 3000 }), { ok: true });
+  assert.equal(await exit, 0);
 });
 
 test("a server on another release than the box is told to install the box's, then starts again on it", async (t) => {

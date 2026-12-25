@@ -240,6 +240,17 @@ test("uninstall leaves no workspace, unit, user, file or release", async (t) => 
   assert.ok(w.calls.includes("systemctl disable --quiet --now manta-link.service"));
 });
 
+test("uninstall takes away what a cut wall proof left", async (t) => {
+  const w = world(t);
+  mkdirSync(join(w.paths.units, "manta-ws@probe_.service.d"), { recursive: true });
+  writeFileSync(join(w.paths.rootHome, ".manta-probe"), "probe");
+  w.users.add("mw-probe_");
+  await w.call("uninstall");
+  assert.equal(w.users.size, 0);
+  assert.deepEqual([readdirSync(w.paths.units), readdirSync(w.paths.rootHome)], [[], []]);
+  assert.ok(w.calls.includes("systemctl stop manta-ws@probe_.service"));
+});
+
 /** A server with something of everything uninstall takes away. */
 async function installed(t) {
   const w = world(t);

@@ -1,7 +1,7 @@
 // join.sh's refusals, with stand-ins for the programs it asks. What it installs is release.test.mjs's and vm.e2e.mjs's.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,13 @@ function world(t, { uid = 0, arch = "x86_64", memoryKB = 4_000_000, free = 50e9,
   if (systemd) mkdirSync(join(root, "run/systemd/system"), { recursive: true });
   writeFileSync(join(root, "meminfo"), `MemTotal:       ${memoryKB} kB\n`);
   const run = ({ umask = "022" } = {}) => spawnSync("bash", ["-c", `umask ${umask}; sed "s/@BOX_ID@/box-1/" "$1" | bash -s -- https://box.example CODE`, "sh", SCRIPT], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, MANTA_JOIN_ROOT: root, MANTA_JOIN_MEMINFO: join(root, "meminfo") } });
-  return { root, run, stub };
+  // as a user's terminal: its own process group, which Ctrl-C and a lost SSH session signal as a whole
+  const start = () => {
+    const child = spawn("bash", ["-s", "--", "https://box.example", "CODE"], { detached: true, stdio: "pipe", env: { PATH: `${bin}:/usr/bin:/bin`, MANTA_JOIN_ROOT: root, MANTA_JOIN_MEMINFO: join(root, "meminfo") } });
+    child.stdin.end(readFileSync(SCRIPT, "utf8").replaceAll("@BOX_ID@", "box-1"));
+    return child;
+  };
+  return { root, run, start, stub };
 }
 
 for (const [what, options, message] of [
@@ -144,4 +150,71 @@ test("a repair needs only a release's room, not a first join's", (t) => {
   };
   assert.equal(repair(3e9).status, 22); // as far as the download
   assert.match(repair(1e9).stderr, /at least 2 GB of free disk/);
+});
+
+/** A server already added to this box, as link.json has it. */
+function added(w, serverId) {
+  mkdirSync(join(w.root, "var/lib/manta-server"), { recursive: true });
+  writeFileSync(join(w.root, "var/lib/manta-server/link.json"), JSON.stringify({ serverId, credential: "c", boxId: "box-1" }));
+}
+const noted = (w, name) => (existsSync(join(w.root, name)) ? readFileSync(join(w.root, name), "utf8") : "");
+
+test("a failed re-add of a server the box had removed leaves no row, and the server keeps what it has", (t) => {
+  const w = joining(t, "exit 22");
+  added(w, "srv-old"); // the box answers with a new row, srv-1
+  assert.equal(w.run().status, 22);
+  assert.equal(noted(w, "left"), "left\n");
+  assert.ok(existsSync(join(w.root, "var/lib/manta-server/link.json")));
+});
+
+test("a failed repair keeps the server's row", (t) => {
+  const w = joining(t, "exit 22");
+  added(w, "srv-1");
+  assert.equal(w.run().status, 22);
+  assert.equal(noted(w, "left"), "");
+});
+
+/** The setup gets as far as making the release current, then `stop` happens to the whole process group. */
+async function interrupted(t, signal, { before } = {}) {
+  const releases = (w) => join(w.root, "opt/manta-releases");
+  const w = joining(t, `: >"$out"`);
+  w.stub("tar", `[ "$1" != -xJf ] || { mkdir -p "$5/bin"; cp "${w.root}/node-stub" "$5/bin/node"; }`);
+  writeFileSync(
+    join(w.root, "node-stub"),
+    `#!/bin/sh
+case "$1" in
+  --version) exit 0;;
+  */release.mjs) cd "${releases(w)}" && mv r1.new r1 && ln -sfn r1 current; : >"${w.root}/installing"; sleep 30;;
+  */manta-workspace) echo "$2" >>"${w.root}/uninstalled"; echo '{"ok":true}';;
+esac
+`,
+    { mode: 0o755 },
+  );
+  before?.(w);
+  const child = w.start();
+  t.after(() => child.exitCode ?? child.signalCode ?? process.kill(-child.pid, "SIGKILL"));
+  const closed = new Promise((resolve) => child.once("exit", resolve));
+  for (let i = 0; i < 500 && !existsSync(join(w.root, "installing")); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(existsSync(join(w.root, "installing")), "the setup never started");
+  // a lost session takes the terminal with it
+  if (signal === "SIGHUP") for (const pipe of [child.stdout, child.stderr]) pipe.destroy();
+  process.kill(-child.pid, signal);
+  await closed;
+  return w;
+}
+
+for (const [what, signal] of [["Ctrl-C", "SIGINT"], ["a lost SSH session", "SIGHUP"]]) {
+  test(`${what} while installing leaves no row and nothing on the server`, async (t) => {
+    const w = await interrupted(t, signal);
+    assert.equal(noted(w, "left"), "left\n");
+    assert.equal(noted(w, "uninstalled"), "uninstall\n");
+    assert.equal(existsSync(join(w.root, "opt/manta-releases")), false);
+  });
+}
+
+test("Ctrl-C while installing a repair keeps the row and the server", async (t) => {
+  const w = await interrupted(t, "SIGINT", { before: (x) => added(x, "srv-1") });
+  assert.equal(noted(w, "left"), "");
+  assert.equal(noted(w, "uninstalled"), "");
+  assert.ok(existsSync(join(w.root, "opt/manta-releases/current")));
 });

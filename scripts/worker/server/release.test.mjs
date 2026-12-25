@@ -105,6 +105,22 @@ test("a server whose walls don't work is refused: the box is told, and nothing r
   assert.ok(!w.calls.includes("systemctl restart manta-link.service"));
 });
 
+for (const [what, serverId, told] of [
+  ["a re-add of a server the box had removed drops the new row", "srv-old", [["https://box.example/worker/v1/server/leave", "Server cred"]]],
+  ["a repair keeps the row", "srv-1", []],
+]) {
+  test(`refused for its walls, ${what} and uninstalls nothing`, async (t) => {
+    const w = world(t);
+    writeFileSync(linkFile(w.paths), JSON.stringify({ url: "https://box.example", serverId, credential: "old" }));
+    staged(w);
+    w.fail = /manta-workspace probe/;
+    await assert.rejects(setup(JOINED, { paths: w.paths, exec: w.exec, fetchImpl: w.fetch }), /it failed/);
+    assert.deepEqual(w.fetched, told);
+    assert.ok(!w.calls.some((c) => c.endsWith("manta-workspace uninstall")));
+    assert.ok(existsSync(join(w.paths.releases, "r2")));
+  });
+}
+
 test("another Node is unpacked as root's too", async (t) => {
   const w = world(t);
   await update({ ...SPEC, nodeVersion: "24.2.0" }, { paths: w.paths, exec: w.exec, fetchImpl: async (url) => new Response(String(url).includes("nodejs.org") ? "node" : w.tar), lock: (_, fn) => fn() });

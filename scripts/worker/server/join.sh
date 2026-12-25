@@ -14,7 +14,7 @@ field() { sed -n "s/.*\"$1\":\"\([A-Za-z0-9._-]*\)\".*/\1/p" <<<"$2"; }
 main() {
   # a task's user must be able to read what is installed, however strict root's own setting is
   umask 022
-  # url, releases, known, credential and staging are not local: the clean-up reads them after main is gone
+  # url, releases, linked, row, server_id, credential and staging are not local: the clean-up reads them after main is gone
   url=${1:?the address of your Manta box is missing}
   local code=${2:?the code is missing}
   local box_id='@BOX_ID@' root=${MANTA_JOIN_ROOT:-} # tests only
@@ -45,12 +45,16 @@ main() {
   for auth in "$root"/root/.manta/auth.json "$root"/home/*/.manta/auth.json; do
     if [ -f "$auth" ] && grep -qF "\"$box_id\"" "$auth"; then die "This is your Manta box. It already runs tasks."; fi
   done
-  known=""
+  # linked: this server was already added; row: the box's name for it then
+  linked="" row=""
+  local known=""
   if [ -f "$state/link.json" ]; then
     local old
     old=$(cat "$state/link.json")
     [ "$(field boxId "$old")" = "$box_id" ] || die "This server is already used by another Manta box."
     known=$(field credential "$old")
+    row=$(field serverId "$old")
+    linked=1
   fi
 
   local host answer
@@ -59,7 +63,7 @@ main() {
   answer=$(printf '{"code":"%s","hostname":"%s","credential":"%s"}' "$code" "$host" "$known" |
     curl -sS --max-time 120 -H 'content-type: application/json' --data-binary @- "$url/worker/v1/server/join") ||
     die "Your Manta box could not be reached at $url."
-  local release release_sum node node_sum server_id why
+  local release release_sum node node_sum why
   credential=$(field credential "$answer")
   if [ -z "$credential" ]; then
     why=$(sed -n 's/.*"error":"\([^"]*\)".*/\1/p' <<<"$answer")
@@ -72,14 +76,25 @@ main() {
   node_sum=$(field nodeSha256 "$answer")
 
   staging=$releases/$release.new
-  # a failure from here to the setup leaves nothing: the box is told, and what was unpacked goes
+  # From here until the setup has ended well, a failure, Ctrl-C or a lost session ends here: the row the box made for this join
+  # goes (a first join, or a server the box had removed), and a server that was not added before is left as it was.
   cleanup() {
+    set +e
+    trap '' HUP INT TERM PIPE # a second Ctrl-C, or a terminal that is gone, doesn't cut this short
+    # the setup cleaned up itself, and said what it could not
+    [ -d "$releases" ] || return
     rm -rf "$staging"
-    if [ -z "$known" ]; then
+    if [ "$server_id" != "$row" ]; then
       curl -sS --max-time 20 -X POST -H @<(printf 'authorization: Server %s\n' "$credential") "$url/worker/v1/server/leave" >/dev/null ||
         echo "Your Manta box was not told; remove this server in Manta." >&2
-      rmdir "$releases" 2>/dev/null || true
     fi
+    [ -z "$linked" ] || return
+    local current=$releases/current
+    if [ -e "$current" ]; then
+      "$current/node/bin/node" "$current/app/scripts/worker/server/manta-workspace" uninstall >/dev/null ||
+        { echo "Not everything could be cleaned up. To finish, run: sudo $current/node/bin/node $current/app/scripts/worker/server/manta-workspace uninstall" >&2; return; }
+    fi
+    rm -rf "$releases"
   }
   trap cleanup EXIT
   rm -rf "$staging"
@@ -100,11 +115,10 @@ main() {
   rm "$staging/release.tgz"
 
   echo "Installing..."
-  # from here the setup cleans up after itself
-  trap - EXIT
   printf '{"url":"%s","serverId":"%s","credential":"%s","boxId":"%s","releaseId":"%s","releaseSha256":"%s","nodeVersion":"%s","nodeSha256":"%s"}' \
     "$url" "$server_id" "$credential" "$box_id" "$release" "$release_sum" "$node" "$node_sum" |
     "$staging/node/bin/node" "$staging/app/scripts/worker/server/release.mjs" setup
+  trap - EXIT
 }
 
 # (all in a function: a download cut short runs nothing)

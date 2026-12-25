@@ -483,6 +483,20 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     return { expired: done };
   }
 
+  const probeHome = join(homes, PROBE);
+  const probeTemp = join(temps, PROBE);
+  const probeMarkers = [join(paths.rootHome, ".manta-probe"), join(paths.run, ".probe")];
+  /** What a wall proof made goes: after it, before the next one, and with an uninstall (one that was cut leaves it). */
+  async function cleanProbe() {
+    if (existsSync(dropIn(PROBE))) await systemctl("stop", unit(PROBE));
+    await rm(dropIn(PROBE), { recursive: true, force: true });
+    await systemctl("daemon-reload");
+    for (const path of [...probeMarkers, probeHome, probeTemp]) await rm(path, { recursive: true, force: true });
+    await lock("place", async () => {
+      if (await userExists(PROBE)) await exec("userdel", [user(PROBE)]);
+    });
+  }
+
   /**
    * Starts the probe under the real walls (the template and walls.conf every workspace has) and keeps the answer until the next
    * boot. Nothing of it stays behind, whatever happens.
@@ -490,29 +504,17 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function probe() {
     await rm(wallsFile, { force: true });
     const rel = release();
-    const home = join(homes, PROBE);
-    const temp = join(temps, PROBE);
-    const markers = [join(paths.rootHome, ".manta-probe"), join(paths.run, ".probe")];
-    const clean = async () => {
-      if (existsSync(dropIn(PROBE))) await systemctl("stop", unit(PROBE));
-      await rm(dropIn(PROBE), { recursive: true, force: true });
-      await systemctl("daemon-reload");
-      for (const path of [...markers, home, temp]) await rm(path, { recursive: true, force: true });
-      await lock("place", async () => {
-        if (await userExists(PROBE)) await exec("userdel", [user(PROBE)]);
-      });
-    };
-    await clean(); // what a cut run left
+    await cleanProbe(); // what a cut run left
     try {
       await lock("place", () => exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/usr/sbin/nologin", user(PROBE)]));
-      await mkdir(home, { recursive: true });
-      await mkdir(temp, { recursive: true });
+      await mkdir(probeHome, { recursive: true });
+      await mkdir(probeTemp, { recursive: true });
       await mkdir(paths.run, { recursive: true });
       // readable by anyone: that the probe can't read them is then the walls' doing, as far as the folders allow
-      for (const marker of markers) await writeFile(marker, "probe", { mode: 0o644 });
+      for (const marker of probeMarkers) await writeFile(marker, "probe", { mode: 0o644 });
       await mkdir(dropIn(PROBE), { recursive: true });
       const script = `${rel}/app/scripts/worker/server/probe.mjs`;
-      await writeAtomic(join(dropIn(PROBE), "workspace.conf"), `[Service]\nType=oneshot\nRestart=no\nExecStart=\nExecStart=${rel}/node/bin/node ${script} ${markers.join(" ")}\n`, 0o644);
+      await writeAtomic(join(dropIn(PROBE), "workspace.conf"), `[Service]\nType=oneshot\nRestart=no\nExecStart=\nExecStart=${rel}/node/bin/node ${script} ${probeMarkers.join(" ")}\n`, 0o644);
       await systemctl("daemon-reload");
       try {
         await systemctl("start", unit(PROBE));
@@ -525,7 +527,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       await writeFile(wallsFile, "ok", { mode: 0o600 });
       return { walls: true };
     } finally {
-      await clean();
+      await cleanProbe();
     }
   }
 
@@ -551,6 +553,7 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
 
   async function takeAway() {
+    await cleanProbe();
     for (const name of names()) await lock(`ws-${name}`, () => verbs.remove({ name }));
     const installed = (unit) => existsSync(join(paths.units, unit));
     for (const unit of ["manta-expire.timer", "manta-login.socket"]) if (installed(unit)) await systemctl("disable", "--quiet", "--now", unit);

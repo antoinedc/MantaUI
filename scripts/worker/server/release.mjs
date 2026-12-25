@@ -1,7 +1,8 @@
 // Releases on a server of the user's own, under <releases>/<id>/{app,node,opencode}, with `current` naming the one in use.
 //
 //   release.mjs setup   the first install, run by join.sh from the unpacked release (the join's answer on standard input). A failure
-//                       leaves nothing behind (unless the server was already one of this box's, which is then only repaired).
+//                       leaves nothing behind (unless the server was already one of this box's, which is then only repaired; the box
+//                       drops a row it made for this join). join.sh does the same when this is cut.
 //   update()            `manta-workspace release`: the new one is installed beside the old, checks itself, connects to the box once,
 //                       then becomes current; on any failure the old one stays.
 import { createHash } from "node:crypto";
@@ -154,6 +155,8 @@ export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetc
 export async function setup(joined, { paths = PATHS, exec = run, staging = join(paths.releases, `${joined.releaseId}.new`), fetchImpl = fetch } = {}) {
   const want = parseSpec(joined);
   const repair = existsSync(linkFile(paths));
+  // the box made a row for this join: a first one, or a server it had removed
+  const newRow = !repair || readLink(paths).serverId !== joined.serverId;
   try {
     const target = join(paths.releases, want.releaseId);
     if (currentRelease(paths) !== want.releaseId) {
@@ -168,15 +171,16 @@ export async function setup(joined, { paths = PATHS, exec = run, staging = join(
     await exec("systemctl", ["enable", "--quiet", "manta-link.service"]);
     await exec("systemctl", ["restart", "manta-link.service"]);
   } catch (e) {
+    const left = [];
+    // the box drops the row it made
+    if (newRow) await fetchImpl(`${base(joined.url)}/leave`, { method: "POST", headers: { authorization: `Server ${joined.credential}` } }).catch((x) => left.push(`the box was not told (${x.message})`));
+    // and a server that was not added before is as it was
     if (!repair) {
-      const left = [];
-      // the box drops the row it made, and the server is as it was
-      await fetchImpl(`${base(joined.url)}/leave`, { method: "POST", headers: { authorization: `Server ${joined.credential}` } }).catch((x) => left.push(`the box was not told (${x.message})`));
       const current = join(paths.releases, "current");
       if (existsSync(current)) await workspaceVerb(exec, current, "uninstall").catch((x) => left.push(x.message));
       await rm(paths.releases, { recursive: true, force: true });
-      if (left.length) e.message = `${e.message}\nNot everything could be cleaned up: ${left.join("; ")}`;
     }
+    if (left.length) e.message = `${e.message}\nNot everything could be cleaned up: ${left.join("; ")}`;
     throw e;
   }
 }
