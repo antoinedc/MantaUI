@@ -2119,7 +2119,7 @@ for (const sent of [true, false]) {
     w.deps.sentBy = gate.sentBy;
     w.engine = w.newEngine();
     const job = await start(w);
-    const finished = { type: "tool", id: "call_0", name: "shell", time: { ran: T0 }, state: { status: "completed", input: { command: sent ? "python send.py" : "ls" }, output: sent ? "sent 10 of 10 digests" : "a.txt" } };
+    const finished = { type: "tool", id: "call_0", name: sent ? "shell" : "read", time: { ran: T0 }, state: { status: "completed", input: { command: sent ? "python send.py" : "ls" }, output: sent ? "sent 10 of 10 digests" : "a.txt" } };
     w.timelines.set(job.childSessionID, [{ type: "assistant", time: { created: T0 }, finish: "tool-calls", content: [finished] }]);
     await report(w, job, { outcome: "failed", endCode: "machine-lost", resultText: "", git: null });
     for (let i = 0; i < 5; i++) {
