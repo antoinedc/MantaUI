@@ -1738,6 +1738,22 @@ describe("ChatPanel attachment auto-submit (BET-1124)", () => {
     h = null;
   });
 
+  it("sends a file the model can't read, with no words, instead of refusing it", async () => {
+    const attachments: Attachment[] = [
+      { id: "a1", filename: "clip.mp4", mime: "video/mp4", remotePath: "/remote/clip.mp4", status: "ready", source: "drop" },
+    ];
+    h = mount(
+      <ChatPanel {...PROPS} autoSubmit={{ text: "", model: { providerID: "anthropic", modelID: "claude-x" }, attachments }} />,
+    );
+    await h.flush();
+
+    const calls = api.calls["opencodePrompt"] ?? [];
+    expect(calls.length).toBe(1);
+    expect(calls[0]?.[1]).toBe("");
+    expect(calls[0]?.[3]).toEqual([{ remotePath: "/remote/clip.mp4", mime: "video/mp4", filename: "clip.mp4" }]);
+    expect(h.text()).not.toContain("doesn't accept");
+  });
+
   it("seeds the composer strip and carries attachments through the first prompt", async () => {
     const attachments: Attachment[] = [
       {
