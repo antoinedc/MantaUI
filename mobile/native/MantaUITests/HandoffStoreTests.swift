@@ -5,6 +5,7 @@ import XCTest
 // HandoffStore reliability, against scripted `handoff:list` answers (Mac-only: the
 // store needs Combine/SwiftUI). The pure decisions are in HandoffModelsTests.
 //
+//  - a record the box no longer lists is dropped, but not one learned while the read was in flight;
 //  - the first read of a chat's handoff state is retried on a 2s / 4s / 8s backoff;
 //  - on a box without `chain.predecessors` a failed hop of the per-hop walk is not
 //    remembered as walked, so the next refresh completes the list;
@@ -151,6 +152,44 @@ final class HandoffStoreTests: XCTestCase {
 
     private func settle() async {
         try? await Task.sleep(for: .milliseconds(150))
+    }
+
+    // MARK: - Records the box deleted
+
+    private let preparing = #"{"id":"hof_1","fromSessionId":"ses_a","trigger":"auto","state":"generating"}"#
+
+    private func listing(_ records: String) -> String {
+        #"{"result":{"records":[\#(records)],"links":null}}"#
+    }
+
+    func testACardTheBoxNoLongerListsGoesAway() async {
+        HandoffListStub.script(list, [.ok(listing(preparing)), .ok(listing(""))])
+        let store = makeStore(WaitLog())
+
+        store.refresh()
+        let shown = await eventually { store.pinned.map(\.id) == ["hof_1"] }
+        XCTAssertTrue(shown)
+
+        store.refresh()
+        let dropped = await eventually { store.pinned.isEmpty }
+        XCTAssertTrue(dropped, "the box deleted it: the card must not stay on Preparing")
+    }
+
+    func testACardCreatedWhileAReadIsInFlightSurvivesThatReadsAnswer() async {
+        HandoffListStub.script(list, [.hold])
+        HandoffListStub.script("handoff:create:ses_a", [.ok(#"{"result":{"handoff":\#(preparing)}}"#)])
+        let store = makeStore(WaitLog())
+
+        store.refresh()
+        let reading = await eventually { HandoffListStub.count(self.list) == 1 }
+        XCTAssertTrue(reading)
+        store.create(trigger: "user")
+        let created = await eventually { store.records["hof_1"] != nil }
+        XCTAssertTrue(created)
+
+        HandoffListStub.release(list, with: listing(""))
+        await settle()
+        XCTAssertEqual(store.records.keys.sorted(), ["hof_1"])
     }
 
     // MARK: - The first read is retried

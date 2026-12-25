@@ -38,6 +38,26 @@ final class HandoffModelsTests: XCTestCase {
                       how: how, disposition: disposition, text: text, createdAt: createdAt)
     }
 
+    // MARK: - Records the box deleted
+
+    func testARecordOfThisChatMissingFromAFreshListIsDropped() {
+        let cached = [
+            "gone": record("gone", trigger: "auto", state: .generating),
+            "listed": record("listed", state: .ready),
+            "late": record("late", state: .requested),
+            "agent": record("agent", trigger: "agent", state: .ready),
+            "incoming": record("incoming", from: "ses_z", successor: "ses_a", state: .committed),
+        ]
+        let dropped = HandoffReconcile.vanished(
+            viewing: "ses_a", cached: cached,
+            known: ["gone", "listed", "agent", "incoming"],
+            listed: [record("listed", state: .ready)]
+        )
+        // "late" was learned after the request was sent; the agent's record backs a
+        // transcript card; "incoming" belongs to the chat it came from.
+        XCTAssertEqual(dropped, ["gone"])
+    }
+
     // MARK: - Decoding
 
     func testRecordDecodesTheContractShape() throws {
