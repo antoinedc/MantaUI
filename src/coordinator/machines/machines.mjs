@@ -230,6 +230,8 @@ export function createMachines({
   async function pause(runKey, { git = null, keep = workLeftOn(git) } = {}) {
     return exclusive(runKey, async () => {
       const rec = need(runKey);
+      // its delete failed: it is tried again, the machine never comes back
+      if (rec.state === "doomed") return discard(rec).then(() => ({ note: null }));
       return rec.state === "paused" ? kept(rec) : pauseRecord(rec, keep, git);
     });
   }
