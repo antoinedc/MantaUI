@@ -952,6 +952,9 @@ const routinesEngine = createRoutinesEngine({
     git: (args) => gitRun(args),
   },
   push,
+  // what the user set to "Never" holds in routine runs, named agent or not (both are built further down, so read at call time)
+  autonomyPolicy: () => autonomyPolicy(),
+  projectActions: { listed: (a) => projectActions.listed(a) },
   // Agents Phase 2: a routine can run as an agent. The agents engine is created further down, so it is read at call time
   // (an async wrapper: a call before it exists is a rejection the routine handles, never a synchronous throw).
   agents: {
