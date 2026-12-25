@@ -81,7 +81,7 @@ struct SearchScreen: View {
             // dropped mid-dismiss.
             if let hit = pendingJump {
                 pendingJump = nil
-                navigator.open(.message(sessionID: hit.routeSessionId, messageID: hit.messageId))
+                navigator.open(.message(sessionID: hit.routeSessionId, messageID: hit.messageId, partID: hit.sessionId))
             }
         }
     }

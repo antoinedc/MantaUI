@@ -300,6 +300,8 @@ final class ChatSessionStore: ObservableObject {
     /// Whether a user action may change this conversation right now.
     var canMutate: Bool { !isReadOnly && mutationPolicy == .allowed }
 
+    private static let earlierFailedHint = "Couldn't load earlier messages — check the connection"
+
     /// How many of the most recent messages the first fetch asks for. A session
     /// open used to pull the ENTIRE history — hundreds of KB on a long session,
     /// almost all of it scrolled far out of view. One screenful is ~3-6 blocks,
@@ -332,7 +334,12 @@ final class ChatSessionStore: ObservableObject {
     /// A successful read of the live part since it became live.
     private var liveFetched = false
     private var readingThread = false
-    private var walkingFocus = false
+    /// The token of the jump being walked through the earlier parts.
+    private var walkingFocus: Int?
+    /// The session holding the message being jumped to, when the link said which.
+    private var focusPartID: String?
+    /// The box has never been able to say which sessions form this conversation.
+    private var threadLookupFailed = false
     /// The automatic read of an earlier part failed: "Load earlier" is the retry, not every refresh.
     private var openReadFailed = false
     /// A jump that landed on a handoff message: the screen shows it and clears this.
@@ -724,13 +731,22 @@ final class ChatSessionStore: ObservableObject {
         }
         guard hasEarlier, !loadingEarlier else { return }
         loadingEarlier = true
-        if case .read(let part, let limit)? = thread?.earlierStep(
-            liveComplete: !windowHasEarlier, initial: Self.initialMessageLimit, step: Self.earlierMessageStep) {
+        switch earlierStep {
+        case .read(let part, let limit):
             Task {
                 await readPart(part, limit: limit)
                 loadingEarlier = false
             }
             return
+        case .lookUp:
+            Task {
+                await readThread()
+                loadingEarlier = false
+                openEarlierPartIfShort()
+            }
+            return
+        case .widenLive, nil:
+            break
         }
         messageLimit += ChatSessionStore.earlierMessageStep
         Task {
@@ -1746,6 +1762,8 @@ final class ChatSessionStore: ObservableObject {
     // MARK: - Pending messages (the box's inbox)
 
     private func handleInboxFrame(_ frame: InboxFrameEvent) {
+        // Delivered on a later turn of the main queue: the conversation may have moved on since it was filtered.
+        guard frame.sessionId == sessionId else { return }
         if inboxTracker.offerFrame(frame.payload, retired: &InboxRetiredEpochs.shared.epochs) {
             applyInbox()
         }
@@ -1976,6 +1994,18 @@ final class ChatSessionStore: ObservableObject {
         if !running {
             Task { @MainActor in await deliver(prompt) }
         }
+    }
+
+    /// Bring over the messages still held under sessions this one replaced while the chat wasn't open.
+    func adoptHeld(_ previous: [HandoffPreviousEntry]) {
+        guard !isReadOnly else { return }
+        let all = PendingPromptStore.load()
+        let next = PendingPromptStore.adopting(all, previous: previous, into: sessionId)
+        guard next != all else { return }
+        PendingPromptStore.save(next)
+        pendingPrompts = PendingPromptStore.prompts(for: sessionId, in: next)
+        rebuildBlocks()
+        drainPendingPromptIfIdle()
     }
 
     /// Set a pending row's state, persisting and publishing it.
@@ -2337,7 +2367,8 @@ extension ChatSessionStore {
     /// Open the transcript at `messageID`: a slice of the history that starts at
     /// it. Latest call wins. The screen stops following the tail the moment this
     /// returns (the phase is set synchronously), before any row changes.
-    func focus(messageID: String) {
+    func focus(messageID: String, in part: String? = nil) {
+        focusPartID = part
         focusToken += 1
         highlightedToken = nil
         focusedRowID = nil
@@ -2387,17 +2418,19 @@ extension ChatSessionStore {
         case .none, .failed:
             return
         }
-        if thread?.shown.contains(where: { $0.messages.contains { $0.info.id == target } }) == true {
+        if thread?.visible.contains(where: { $0.messages.contains { $0.info.id == target } }) == true {
             presentFocus(target: target, token: token)
             return
         }
+        // Held by an earlier part: the live one only has to be read whole, however long it is.
+        let elsewhere = focusPartID.map { $0 != sessionId } ?? false
         let plan = ChatCardFocusPlanner.next(
             target: target,
             messageIDs: messages.map(\.info.id),
             limit: limit,
             hasEarlier: windowHasEarlier,
-            cap: ChatCardFocusPlanner.defaultCap,
-            step: Self.earlierMessageStep
+            cap: elsewhere ? Int.max : ChatCardFocusPlanner.defaultCap,
+            step: elsewhere ? ChatCardFocusPlanner.defaultCap : Self.earlierMessageStep
         )
         switch plan {
         case .present:
@@ -2442,10 +2475,14 @@ extension ChatSessionStore {
     /// "Load earlier" is offered when the window is a view onto longer history, or
     /// while a slice hides loaded messages above the target.
     fileprivate func publishHasEarlier() {
-        let moreParts = thread?.earlierStep(
-            liveComplete: !windowHasEarlier, initial: Self.initialMessageLimit, step: Self.earlierMessageStep) != nil
+        let moreParts = earlierStep != nil
         let value = windowHasEarlier || focusSliceOffset > 0 || moreParts
         if hasEarlier != value { hasEarlier = value }
+    }
+
+    fileprivate var earlierStep: ChatThreadStep? {
+        ChatThread.loadStep(thread, lookupFailed: threadLookupFailed, liveComplete: !windowHasEarlier,
+                            initial: Self.initialMessageLimit, step: Self.earlierMessageStep)
     }
 
     /// Highlight the target row once per jump — but only when the target itself
@@ -2489,9 +2526,13 @@ extension ChatSessionStore {
     /// The conversation continues in `successor`. The screen stays: what is loaded of the live part becomes an
     /// earlier part (on a box with `handoff-thread-1`), and everything that describes the current session starts
     /// again. An older box shows the new session only, as before.
-    func move(to successor: String) {
-        guard !isReadOnly, !successor.isEmpty, successor != sessionId else { return }
+    func move(to successor: String, from source: String) {
+        guard !isReadOnly, ChatThread.allowsMove(thread, current: sessionId, from: source, to: successor) else { return }
         let old = sessionId
+        // A jump still looking for its message carries on in the successor.
+        var jump: String?
+        if case .locating(let id, _) = focusPhase { jump = id }
+        let jumpPart = focusPartID ?? old
         if capabilities.has(.handoffThread) == true {
             var next = thread ?? ChatThread(liveSessionId: old)
             next.move(to: successor, leaving: ChatThreadPart(
@@ -2523,6 +2564,7 @@ extension ChatSessionStore {
         Task { await refreshVoiceNotes() }
         // Its last reply may have finished after it was last read.
         refetchEarlierPartSoon(old)
+        if let jump { focus(messageID: jump, in: jumpPart) }
     }
 
     /// Everything that is about the current session, not the conversation.
@@ -2537,6 +2579,7 @@ extension ChatSessionStore {
         windowHasEarlier = false
         liveFetched = false
         openReadFailed = false
+        threadLookupFailed = false
         messages = []
         presentedMessages = []
         transcript = []
@@ -2613,8 +2656,9 @@ extension ChatSessionStore {
             var next = thread ?? ChatThread(liveSessionId: sid)
             let newer = next.adopt(info)
             thread = next
+            threadLookupFailed = false
             if let newer {
-                move(to: newer)
+                move(to: newer, from: sid)
                 return
             }
             remapEarlier()
@@ -2622,8 +2666,12 @@ extension ChatSessionStore {
             rebuildBlocks()
             openEarlierPartIfShort()
         } catch {
-            // Asked again at the next reconnect or turn; nothing on screen is wrong meanwhile.
             NSLog("[thread] couldn't read the conversation of %@: %@", sid, String(describing: error))
+            // With no answer yet, earlier history is unknown: say so, and let "Load earlier" ask again.
+            guard sid == sessionId, thread == nil else { return }
+            threadLookupFailed = true
+            actionHint = Self.earlierFailedHint
+            publishHasEarlier()
         }
     }
 
@@ -2655,7 +2703,7 @@ extension ChatSessionStore {
             read = .gone(part)
         } catch {
             NSLog("[thread] couldn't read the earlier part %@: %@", part, String(describing: error))
-            if !quiet { actionHint = "Couldn't load earlier messages — check the connection" }
+            if !quiet { actionHint = Self.earlierFailedHint }
             return false
         }
         // Dictated notes dress their rows; without them the words still show.
@@ -2686,7 +2734,7 @@ extension ChatSessionStore {
 
     /// The earlier parts' rows (from the focused message on, while a jump into them is showing).
     fileprivate func remapEarlier() {
-        var parts = thread?.shown ?? []
+        var parts = thread?.visible ?? []
         var sliced: String?
         earlierSliced = false
         if case .presented = focusPhase, let target = focusTargetID {
@@ -2737,34 +2785,33 @@ extension ChatSessionStore {
 
     /// The target isn't in the live part: load earlier parts one at a time until it shows.
     fileprivate func walkFocus(target: String, token: Int) {
-        guard !walkingFocus else { return }
-        walkingFocus = true
+        guard walkingFocus != token else { return }
+        walkingFocus = token
         Task {
-            defer { walkingFocus = false }
-            let cap = ChatCardFocusPlanner.defaultCap
+            defer { if walkingFocus == token { walkingFocus = nil } }
             if thread == nil { await readThread() }
             guard thread != nil else {
                 failFocus(.fetchFailed(token: token), clear: false)
                 return
             }
             while case .locating(let id, let current) = focusPhase, id == target, current == token {
-                if thread?.shown.contains(where: { $0.messages.contains { $0.info.id == target } }) == true {
+                switch thread?.jump(to: target, in: focusPartID, cap: ChatCardFocusPlanner.defaultCap) {
+                case .present:
                     presentFocus(target: target, token: token)
                     recomputePresented()
                     remap()
                     resolveFocusHighlight()
                     return
-                }
-                if let oldest = thread?.shown.first, !oldest.complete, oldest.limit >= cap {
+                case .tooFarBack:
                     failFocus(.tooFarBack(token: token), clear: true)
                     return
-                }
-                guard case .read(let part, let limit)? = thread?.earlierStep(liveComplete: true, initial: cap, step: cap) else {
+                case .read(let part, let limit):
+                    guard await readPart(part, limit: limit) else {
+                        failFocus(.fetchFailed(token: token), clear: false)
+                        return
+                    }
+                case .notFound, nil:
                     failFocus(.notFound(token: token), clear: false)
-                    return
-                }
-                guard await readPart(part, limit: limit) else {
-                    failFocus(.fetchFailed(token: token), clear: false)
                     return
                 }
             }

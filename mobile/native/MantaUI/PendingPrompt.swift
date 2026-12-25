@@ -116,6 +116,21 @@ enum PendingPromptStore {
         }
     }
 
+    /// Handoffs made while the chat wasn't open: the rows left under every session it replaced belong to `session`
+    /// now, once each and in the state they were in. A send still in flight stays with its sender until it ends.
+    static func adopting(_ all: [PendingPrompt], previous: [HandoffPreviousEntry],
+                         into session: String) -> [PendingPrompt] {
+        let replaced = Set(previous.filter { $0.kind == .predecessor }.map(\.sessionId))
+        var held = Set(all.filter { $0.sessionId == session }.map(\.id))
+        return all.compactMap { prompt in
+            guard replaced.contains(prompt.sessionId), prompt.state != .sending else { return prompt }
+            guard held.insert(prompt.id).inserted else { return nil }
+            var moved = prompt
+            moved.sessionId = session
+            return moved
+        }
+    }
+
     static func remove(id: String, from all: [PendingPrompt]) -> [PendingPrompt] {
         all.filter { $0.id != id }
     }

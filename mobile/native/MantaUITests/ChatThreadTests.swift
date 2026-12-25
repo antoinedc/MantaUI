@@ -166,6 +166,122 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertEqual(HandoffPrevious.listed(entries, threaded: false).map(\.sessionId), ["a", "x"])
     }
 
+    // MARK: - Held messages after handoffs made while away (review #1)
+
+    func testHeldMessagesOfEveryReplacedSessionAppearOnceAndStayFailed() {
+        func row(_ id: String, _ session: String, _ state: PendingPrompt.State) -> PendingPrompt {
+            PendingPrompt(id: id, sessionId: session, text: id, attachments: [], model: nil,
+                          mentions: nil, agent: nil, state: state)
+        }
+        let held = [row("1", "a", .failed), row("2", "b", .waiting), row("3", "x", .failed),
+                    row("4", "c", .failed), row("5", "a", .sending), row("1", "c", .failed)]
+        let previous = [HandoffPreviousEntry(sessionId: "b", kind: .predecessor),
+                        HandoffPreviousEntry(sessionId: "a", kind: .predecessor),
+                        HandoffPreviousEntry(sessionId: "x", kind: .branchedFrom)]
+        let all = PendingPromptStore.adopting(held, previous: previous, into: "c")
+        let shown = PendingPromptStore.prompts(for: "c", in: all)
+        XCTAssertEqual(shown.map(\.id).sorted(), ["1", "2", "4"])
+        XCTAssertEqual(shown.first { $0.id == "1" }?.state, .failed)
+        XCTAssertEqual(all.first { $0.id == "3" }?.sessionId, "x", "a branch origin is its own conversation")
+        XCTAssertEqual(all.first { $0.id == "5" }?.sessionId, "a", "a send in flight stays with its sender")
+    }
+
+    // MARK: - Late callbacks (review #3)
+
+    func testALateSwitchNeverMovesTheChatBackwards() {
+        let t = thread(["a", "b", "c"])
+        XCTAssertFalse(ChatThread.allowsMove(t, current: "c", from: "a", to: "b"))
+        XCTAssertFalse(ChatThread.allowsMove(t, current: "c", from: "c", to: "b"))
+        XCTAssertFalse(ChatThread.allowsMove(nil, current: "c", from: "a", to: "b"))
+        XCTAssertTrue(ChatThread.allowsMove(nil, current: "a", from: "a", to: "b"))
+        XCTAssertTrue(ChatThread.allowsMove(t, current: "a", from: "a", to: "c"))
+        XCTAssertTrue(ChatThread.allowsMove(t, current: "c", from: "c", to: "d"))
+    }
+
+    // MARK: - Two handoffs while away (review #4)
+
+    private func ids(_ parts: [ChatThreadPart]) -> [String] { parts.flatMap { $0.messages.map(\.info.id) } }
+
+    private func window(_ session: String, total: Int, limit: Int) throws -> ChatThreadPart {
+        let all = try (0..<total).map { try message("\(session)\($0)", session: session) }
+        return .read(session, messages: Array(all.suffix(limit)), limit: limit)
+    }
+
+    func testAPartialMiddlePartIsCompletedBeforeWhatIsAboveIt() throws {
+        var t = thread(["a"])
+        XCTAssertEqual(t.adopt(info(["a", "b", "c"])), "c")
+        t.move(to: "c", leaving: try window("a", total: 3, limit: 30))
+        t.apply(try window("b", total: 45, limit: 30))
+        XCTAssertEqual(t.visible.map(\.sessionId), ["b"], "a's messages would leave a hole above b's")
+        XCTAssertEqual(t.earlierStep(liveComplete: true, initial: 30, step: 50), .read(sessionId: "b", limit: 80))
+        t.apply(try window("b", total: 45, limit: 80))
+        XCTAssertEqual(ids(t.visible), ids([try window("a", total: 3, limit: 30), try window("b", total: 45, limit: 80)]))
+        XCTAssertNil(t.earlierStep(liveComplete: true, initial: 30, step: 50))
+    }
+
+    func testAnOlderOrNarrowerReadNeverShrinksAPart() throws {
+        var t = thread(["a", "b"])
+        t.apply(try window("a", total: 45, limit: 80))
+        t.apply(try window("a", total: 45, limit: 30))
+        t.apply(try window("a", total: 40, limit: 80))
+        XCTAssertEqual(t.visible.first?.messages.count, 45)
+        XCTAssertEqual(t.visible.first?.complete, true)
+    }
+
+    func testADeletedMiddlePartKeepsItsPlaceAndAllowsTheOneAbove() throws {
+        var t = thread(["a", "b", "c"])
+        t.apply(try window("a", total: 2, limit: 30))
+        t.apply(.gone("b"))
+        XCTAssertEqual(t.visible.map(\.sessionId), ["a", "b"])
+    }
+
+    // MARK: - Links to the conversation on screen (review #5)
+
+    func testALinkIntoTheConversationOnScreenKeepsItAndAnOlderLookupIsDropped() {
+        var routes = ThreadRoutes()
+        let old = routes.begin()
+        XCTAssertEqual(routes.landing(old, asked: "b", live: "c", onScreen: ["a", "b", "c"]), .stay)
+        XCTAssertEqual(routes.landing(old, asked: "b", live: "c", onScreen: ["c"]), .stay)
+        XCTAssertEqual(routes.landing(old, asked: "x", live: "y", onScreen: ["c"]), .open)
+        let new = routes.begin()
+        XCTAssertNil(routes.landing(old, asked: "x", live: "y", onScreen: []), "the slow older link")
+        XCTAssertEqual(routes.landing(new, asked: "z", live: "z", onScreen: []), .open)
+    }
+
+    // MARK: - A jump past a long part (review #6)
+
+    func testAJumpReadsALongPartInBetweenWholeAndReachesTheTarget() throws {
+        var t = thread(["a", "b", "c"])
+        var reads: [String] = []
+        for _ in 0..<10 {
+            guard case .read(let part, let limit) = t.jump(to: "a2", in: "a", cap: 500) else { break }
+            reads.append(part)
+            t.apply(try window(part, total: part == "b" ? 700 : 10, limit: limit))
+        }
+        XCTAssertEqual(reads, ["b", "b", "a"])
+        XCTAssertEqual(t.jump(to: "a2", in: "a", cap: 500), .present)
+    }
+
+    func testAJumpStillStopsAtTheCapInItsOwnPartAndSaysWhenNothingIsThere() throws {
+        var t = thread(["a", "b"])
+        t.apply(try window("a", total: 700, limit: 500))
+        XCTAssertEqual(t.jump(to: "a2", in: "a", cap: 500), .tooFarBack)
+        XCTAssertEqual(t.jump(to: "a2", in: nil, cap: 500), .tooFarBack)
+        t.apply(try window("a", total: 3, limit: 1000))
+        var short = thread(["a", "b"])
+        short.apply(try window("a", total: 3, limit: 500))
+        XCTAssertEqual(short.jump(to: "nope", in: "a", cap: 500), .notFound)
+    }
+
+    // MARK: - A failed thread lookup (review #7)
+
+    func testAFailedLookupKeepsEarlierHistoryRetryable() {
+        XCTAssertEqual(ChatThread.loadStep(nil, lookupFailed: true, liveComplete: true, initial: 30, step: 50), .lookUp)
+        XCTAssertEqual(ChatThread.loadStep(nil, lookupFailed: true, liveComplete: false, initial: 30, step: 50), .widenLive)
+        XCTAssertNil(ChatThread.loadStep(nil, lookupFailed: false, liveComplete: true, initial: 30, step: 50))
+        XCTAssertNil(ChatThread.loadStep(thread(["a"]), lookupFailed: false, liveComplete: true, initial: 30, step: 50))
+    }
+
     // MARK: - Search
 
     func testSearchAsksForTheThreadAndOpensTheLiveSession() throws {

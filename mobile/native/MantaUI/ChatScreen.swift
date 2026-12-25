@@ -557,6 +557,7 @@ private struct ChatScreenContent: View {
                 jobsStore.startAutoRefresh()
                 Task { await jobsStore.refresh() }
                 MantaPushRouter.shared.visibleSessionID = store.sessionId
+                MantaPushRouter.shared.visibleThreadIDs = store.threadSessionIDs
                 UsageAlertsStore.shared.activeSessionId = store.sessionId
                 Task { try? await api.reportFocus(sessionId: store.sessionId, visible: true) }
                 clearDeliveredNotifications(for: store.sessionId)
@@ -568,9 +569,10 @@ private struct ChatScreenContent: View {
                 if let notice = composer.consumeSeedNotice() { store.actionHint = notice }
             }
             // The box's replacement chain, however many handoffs happened while this
-            // chat was closed: recordings left under them belong here now.
+            // chat was closed: recordings and held messages left under them belong here now.
             .onChange(of: handoffStore.previous, initial: true) { _, previous in
                 VoiceOutbox.shared.adopt(previous, into: store.sessionId)
+                store.adoptHeld(previous)
             }
             .task {
                 guard focusComposer else { return }
@@ -616,7 +618,7 @@ private struct ChatScreenContent: View {
             .onChange(of: navigator.pending) { _, _ in
                 consumeMessageRoute()
             }
-            .modifier(ThreadFollowing(store: store, tokens: tokens, onParts: consumeMessageRoute, onMoved: sessionMoved))
+            .modifier(ThreadFollowing(store: store, tokens: tokens, onParts: threadChanged, onMoved: sessionMoved))
             // F10: the transcript must NOT follow the tail while a message is focused.
             .onChange(of: store.focusPhase) { _, phase in
                 handleFocusPhase(phase)
@@ -629,6 +631,7 @@ private struct ChatScreenContent: View {
                 accountsStore.stop()
                 jobsStore.stopAutoRefresh()
                 MantaPushRouter.shared.visibleSessionID = nil
+                MantaPushRouter.shared.visibleThreadIDs = []
                 if UsageAlertsStore.shared.activeSessionId == store.sessionId { UsageAlertsStore.shared.activeSessionId = nil }
                 approvalStore.stop()
                 Task { try? await api.reportFocus(sessionId: nil, visible: false) }
@@ -1017,7 +1020,8 @@ private struct ChatScreenContent: View {
     /// what a committed replacement / branch / loaded draft does here.
     private func wireHandoff() {
         handoffStore.onHint = { store.actionHint = $0 }
-        handoffStore.onSwitchToSuccessor = { store.move(to: $0) }
+        let source = handoffStore.sessionId
+        handoffStore.onSwitchToSuccessor = { store.move(to: $0, from: source) }
         handoffStore.onOpenBranch = { openHandoffBranch($0) }
         handoffStore.onDraft = { loadHandoffDraft($0) }
     }
@@ -1038,6 +1042,7 @@ private struct ChatScreenContent: View {
         wireChatCards()
         if scenePhase == .active {
             MantaPushRouter.shared.visibleSessionID = new
+            MantaPushRouter.shared.visibleThreadIDs = store.threadSessionIDs
             UsageAlertsStore.shared.activeSessionId = new
             Task { try? await api.reportFocus(sessionId: new, visible: true) }
             clearDeliveredNotifications(for: new)
@@ -1865,13 +1870,21 @@ private struct ChatScreenContent: View {
 
     // MARK: - Jump to a message (F10)
 
+    private func threadChanged() {
+        if MantaPushRouter.shared.visibleSessionID == store.sessionId {
+            MantaPushRouter.shared.visibleThreadIDs = store.threadSessionIDs
+        }
+        consumeMessageRoute()
+    }
+
     /// Consume a `.message` route aimed at THIS chat: focus the message. Other
     /// sessions' routes are left for their own screens.
     private func consumeMessageRoute() {
-        guard case .message(let sessionID, let messageID)? = navigator.pending,
+        guard case .message(let sessionID, let messageID, let partID)? = navigator.pending,
               store.threadSessionIDs.contains(sessionID) else { return }
         navigator.pending = nil
-        store.focus(messageID: messageID)
+        // A link naming a session points at a message of that session unless it says otherwise.
+        store.focus(messageID: messageID, in: partID ?? sessionID)
     }
 
     /// While a message is focused the transcript must not chase the tail; on

@@ -30,6 +30,8 @@ final class MantaPushRouter: ObservableObject {
     /// none is. Written by ChatScreen appear/disappear; read by the notification
     /// delegate (foreground suppression) and mirrored to the box (/push/focus).
     @Published var visibleSessionID: String?
+    /// Every session of the conversation that screen shows: a link to any of them is a link to it.
+    var visibleThreadIDs: Set<String> = []
 
     private init() {}
 
