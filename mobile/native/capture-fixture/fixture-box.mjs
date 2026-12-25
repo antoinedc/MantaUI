@@ -222,6 +222,7 @@ function workRpc(channel, args) {
       return { ok: true };
     case "agents:needs-you":
       return { questions: open };
+    case "agents:open-chat":
     case "agents:open-project-chat":
       return { tmuxSession: PROJECT, windowIndex: 0 };
     case "artifacts:ready":

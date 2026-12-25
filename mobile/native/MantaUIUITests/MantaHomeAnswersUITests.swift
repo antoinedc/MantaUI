@@ -76,19 +76,22 @@ final class MantaHomeAnswersUITests: XCTestCase {
         let bar = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Manta' AND NOT label BEGINSWITH 'Talk'")).firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 25), "no talk bar")
         bar.tap()
-        sleep(4)
+        XCTAssertTrue(app.buttons["Session actions"].waitForExistence(timeout: 20), "the talk bar opened no conversation")
+        sleep(2)
         snap("9-talk-keyboard")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard isn't up")
         app.terminate()
 
         // An alert of the box, and the box removed.
         XCUIDevice.shared.press(.home)
         control("work-push")
-        sleep(6)
-        openNotifications()
         let alert = springboard.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS 'Fixture alert'")).firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 10), "the alert never arrived")
+        XCTAssertTrue(alert.waitForExistence(timeout: 15), "the alert never arrived")
+        sleep(8)
+        openNotifications()
         snap("10-alert")
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "the alert isn't in the list")
         XCUIDevice.shared.press(.home)
         app.launch()
         press("More")
@@ -100,7 +103,6 @@ final class MantaHomeAnswersUITests: XCTestCase {
         XCTAssertTrue(app.buttons["onboarding-manual-toggle"].waitForExistence(timeout: 25), "the box wasn't removed")
         XCUIDevice.shared.press(.home)
         openNotifications()
-        sleep(2)
         snap("11-alert-cleared")
         XCTAssertFalse(alert.exists, "the removed box's alert is still there")
         XCTAssertEqual(answers().count, 3)
@@ -141,8 +143,11 @@ final class MantaHomeAnswersUITests: XCTestCase {
     }
 
     private func openNotifications() {
-        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.005))
-        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)))
+        sleep(1)
+        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0))
+        top.press(forDuration: 0.2, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9)),
+                  withVelocity: .slow, thenHoldForDuration: 0.2)
+        sleep(2)
     }
 
     /// Tells the fixture box what to do; every answer it was sent so far.
