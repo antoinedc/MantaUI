@@ -399,7 +399,12 @@ struct BackgroundJobsSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if let line = job.view.flatMap(BackgroundJobProgressFormat.headlineLine) {
+                if let recovery = job.recoveryText() {
+                    // Wraps, never cut. Takes the place of the failed run's last line.
+                    Text(verbatim: recovery)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if let line = job.view.flatMap(BackgroundJobProgressFormat.headlineLine) {
                     Text(verbatim: line.text)
                         .font(.caption)
                         .foregroundStyle(line.needsDecision ? tokens.warn : Color.secondary)
@@ -468,6 +473,7 @@ struct BackgroundJobsSheet: View {
     }
 
     private func dotColor(_ job: DelegateJob) -> Color {
+        if job.recoveryText() != nil { return tokens.accent }
         switch job.status {
         case "running": return tokens.accent
         case "paused": return tokens.warn
