@@ -76,7 +76,7 @@ Every run that had begun and that the engine itself would start again asks inste
 
 ## Found, not fixed
 
-- **A headless routine run has no task record,** so the engine asks "couldn't check" even when its session was never created. The routine resume already treats that as safe; the engine does not.
+- **The 25 routine failures of set D get no recovery on a real box.** Recovery only sees failures that have a run row, and only a background task gets one. These runs (outside a project, or failed before their task was made) ask nothing and stay failed, as today. The replay gave them stand-in rows, so set D and the totals that include it show what would happen if such runs had a row.
 - **A failure that waits long enough to lose its task record** (a plan limit of several days) would then ask "couldn't check".
 
 ## Every case
