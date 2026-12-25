@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttp } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +11,7 @@ import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
+import { createOwnServers } from "./ownServers.mjs";
 import { _setWorkerTestOverrides, agentDefinition, createForgeFetch, createWorkers } from "./workers.mjs";
 
 const temp = (t) => {
@@ -329,6 +331,33 @@ test("tasks on the user's own server: off without the test switch, on with it an
   const [{ config }] = on.seen.starts;
   assert.match(config.plugin, /ownPlugin\.mjs$/);
   assert.deepEqual(config.machines.own.servers, [{ id: "srv1", address: "https://box.example" }]);
+});
+
+test("a joined server that never called gets no task; after its first call it can, without a box restart", async (t) => {
+  const dir = temp(t);
+  const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 10, log: () => {} });
+  const http = createHttp((req, res) => box.handle(req, res, req.url));
+  await new Promise((r) => http.listen(0, "127.0.0.1", r));
+  t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
+  const post = async (name, body, credential) => (await fetch(`http://127.0.0.1:${http.address().port}/worker/v1/server/${name}`, { method: "POST", headers: credential ? { authorization: `Server ${credential}` } : {}, body: JSON.stringify(body) })).json();
+  const { workers, seen } = await world(t, { ownServers: box, ownTasks: true });
+  workers.start();
+  const { command } = await box.mintCommand("https://box.example");
+  const { credential, serverId } = await post("join", { code: command.split("'").at(-2), hostname: "h" });
+  assert.equal(workers.remote(), undefined);
+  await post("poll", { release: "r1" }, credential);
+  assert.ok(workers.remote());
+  await workers.remote().free();
+  assert.deepEqual(seen.starts.at(-1).config.machines.own.servers, [{ id: serverId, address: "https://box.example" }]);
+});
+
+test("a server list that can't be read does not stop the box's start", async (t) => {
+  const logged = [];
+  const broken = { list: () => { throw new Error("the list of own servers can't be read (not JSON)"); }, reachable: () => false };
+  const { workers } = await world(t, { settings: ON, ownServers: broken, ownTasks: true, log: (l) => logged.push(l) });
+  workers.start();
+  assert.ok(workers.remote());
+  assert.equal(logged.filter((l) => /own servers can't be read/.test(l)).length, 1);
 });
 
 test("a question whose id another task holds is ignored", async (t) => {

@@ -96,3 +96,44 @@ test("a lost run's result says it may still run there, and nothing is asked of t
   await plugin.result({ key: "other:1", endCode: "done" });
   assert.deepEqual(w.results, [["server", "job:1"], ["freestyle", "other:1"]]);
 });
+
+test("a server's changed address is what its next task is given", async (t) => {
+  const w = world(t);
+  const sets = [];
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const plugin = createPlugin({
+    core: {},
+    store: {},
+    events: {},
+    config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
+    create: ({ provider, config }) => (provider && sets.push(config.machines), { holds: () => false, admit: () => null, records: () => ({}), stop() {} }),
+    log: () => {},
+  });
+  t.after(() => plugin.stop());
+  plugin.admit({ jobId: "j2", server: { id: "s1", address: "https://moved.example" } });
+  assert.deepEqual(sets.map((m) => m.url), ["https://moved.example"]);
+});
+
+test("a follow-up stays where its task's machine is, on either kind", (t) => {
+  const given = [];
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const plugin = createPlugin({
+    core: {},
+    store: {},
+    events: {},
+    config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
+    create: ({ provider }) => {
+      const kind = provider ? "server" : "freestyle";
+      return { holds: (job) => job === `on-${kind}`, admit: (s) => void given.push([s.jobId, kind]), records: () => ({}), stop() {} };
+    },
+    log: () => {},
+  });
+  t.after(() => plugin.stop());
+  const server = { id: "s1", address: "https://box.example" };
+  plugin.admit({ jobId: "on-freestyle", attempt: 2, server }); // the box names the server whenever one is reachable
+  plugin.admit({ jobId: "on-server", attempt: 2 }); // ... and none when it isn't
+  plugin.admit({ jobId: "new", attempt: 1, server });
+  assert.deepEqual(given, [["on-freestyle", "freestyle"], ["on-server", "server"], ["new", "server"]]);
+});

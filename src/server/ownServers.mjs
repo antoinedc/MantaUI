@@ -232,7 +232,10 @@ export function createOwnServers({
     delete server.silentSince;
     if (server.credentialHash === held) {
       changed ||= !!(server.join || server.earlierHash);
-      if (server.join) server.addId = server.join.addId;
+      if (server.join) {
+        server.addId = server.join.addId;
+        server.address = server.join.address;
+      }
       delete server.join;
       delete server.earlierHash;
     } else if (server.join?.first) {
@@ -331,9 +334,10 @@ export function createOwnServers({
     if (known) known.earlierHash = held;
     const credential = secret();
     const server = known ?? { id: `srv-${randomBytes(8).toString("hex")}`, addedAt: now() };
-    // where this server reaches the box: its tasks' workers dial the same
-    Object.assign(server, { address, hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
-    server.join = { addId: used.addId, at: now(), first: known ? !!known.join?.first : true };
+    // where this server reaches the box: its tasks' workers dial the same. A repair's address is in its note until it is proven
+    server.address ??= address;
+    Object.assign(server, { hostname: String(body.hostname ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "server", credentialHash: hash(credential) });
+    server.join = { addId: used.addId, address, at: now(), first: known ? !!known.join?.first : true };
     if (!known) d.servers.push(server);
     await save();
     reply(res, 200, { serverId: server.id, credential, boxId: boxId(), ...wanted });

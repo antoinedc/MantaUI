@@ -94,7 +94,16 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const read = createWorkerSettings({ file: settingsFile, absent: () => (existsSync(keyCopy) ? OWN_ACCOUNT : null), log });
   const enabled = () => read()?.enabled === true;
   // tasks on the user's own servers: behind a test-only switch; one server for now
-  const ownList = () => (ownTasks && ownServers ? ownServers.list().filter((s) => s.address) : []);
+  let listError = "";
+  /** A list that can't be read counts as no server, and is said once: it must not stop the box, at its start or later. */
+  const ownList = () => {
+    try {
+      return ownTasks && ownServers ? ownServers.list().filter((s) => s.address) : [];
+    } catch (e) {
+      if (listError !== e.message) log(`[workers] ${(listError = e.message)}`);
+      return [];
+    }
+  };
   const ownServer = () => {
     const [first] = ownList();
     return first ? { id: first.id, address: first.address, reachable: ownServers.reachable(first.id) } : null;

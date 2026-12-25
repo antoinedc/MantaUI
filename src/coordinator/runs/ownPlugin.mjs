@@ -54,12 +54,16 @@ export function createPlugin(args) {
       renameSync(`${index}.tmp`, index);
     }
     let set = sets.get(id);
-    if (set) return set;
+    if (set) {
+      // (a repair may have moved where the server reaches this box: read at its next enrolment)
+      set.machines.url = set.address = address;
+      return set;
+    }
     const call = (argv, stdin, options = {}) => events.serverCommand({ serverId: id, argv, stdin, ...options });
     const provider = createOwnServerProvider({ call, box: base.box, log });
     const settings = { projects: {}, maxMachines: Infinity, dailyUsd: Infinity };
     const machines = { url: address, box: base.box, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings };
-    set = { id, address, provider, settings, plugin: create({ ...args, provider, config: { ...config, machines } }) };
+    set = { id, address, machines, provider, settings, plugin: create({ ...args, provider, config: { ...config, machines } }) };
     sets.set(id, set);
     return set;
   }
@@ -123,6 +127,11 @@ export function createPlugin(args) {
     admit(submission) {
       const { server, ...rest } = submission;
       const job = rest.jobId;
+      // a follow-up stays where its task's machine is, also one of Freestyle's
+      if (main.holds(job)) {
+        chosen.delete(job);
+        return main.admit(rest);
+      }
       if (server) {
         setOf(server);
         chosen.set(job, server.id);
@@ -137,7 +146,7 @@ export function createPlugin(args) {
       await recipe(set, projectId, workdir.localPath);
       // the task runs the very setup its server's copy was prepared with: nothing is installed twice, and a failed install isn't retried as fatal
       const setup = await set.provider.prepared(set.plugin.image(projectId));
-      if (setup) store.tx(() => store.putRun({ ...store.getRun(key), params: { ...row.params, workdir: { ...workdir, setup } } }));
+      store.tx(() => store.putRun({ ...store.getRun(key), params: { ...row.params, workdir: { ...workdir, setup: setup ?? "true" } } }));
       return set.plugin.submitted(key, login);
     },
     async result(row) {

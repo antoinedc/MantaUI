@@ -389,3 +389,40 @@ test("after a box restart, a joined server that has not called yet is still list
   assert.deepEqual(w.box.list().map((s) => [s.id, s.address, s.contact]), [[serverId, "https://box.example", "reconnecting"]]);
   assert.equal(w.box.reachable(serverId), false);
 });
+
+const joinFrom = async (w, address, credential) => {
+  const code = (await w.box.mintCommand(address)).command.split("'").at(-2);
+  return (await w.post("join", { code, hostname: "h1", credential }))[1];
+};
+
+test("a repair changes the server's address only at its first call with the new credential: a failed one keeps the old", async (t) => {
+  const time = clock();
+  const w = await boxWith(t, time);
+  const first = await joinFrom(w, "https://box.example");
+  await w.poll(first.credential);
+  const address = () => w.box.list()[0].address;
+  await joinFrom(w, "https://moved.example", first.credential);
+  assert.equal(address(), "https://box.example");
+  await w.poll(first.credential); // the repair failed on the server: it goes on as before
+  time.pass(30 * MINUTE);
+  w.restart();
+  assert.equal(address(), "https://box.example");
+  const repair = await joinFrom(w, "https://moved.example", first.credential);
+  assert.equal(address(), "https://box.example");
+  await w.poll(repair.credential);
+  assert.equal(address(), "https://moved.example");
+});
+
+test("a server under repair stays listed and still takes the box's commands", async (t) => {
+  const w = await boxWith(t);
+  const first = await w.join();
+  await w.poll(first.credential);
+  await w.join(first.credential);
+  assert.deepEqual(w.box.list().map((s) => [s.id, s.address]), [[first.serverId, "https://box.example"]]);
+  assert.equal(w.box.reachable(first.serverId), true);
+  const answer = w.box.send(first.serverId, ["room"]);
+  const [, { commands }] = await w.post("poll", { release: "r1" }, first.credential);
+  assert.deepEqual(commands.map((c) => c.argv), [["room"]]);
+  await w.post("result", { id: commands[0].id, body: { ok: true } }, first.credential);
+  assert.deepEqual(await answer, { ok: true });
+});

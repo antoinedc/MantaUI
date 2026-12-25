@@ -264,8 +264,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const s = settings();
     const directory = job.parentDirectory;
     const branch = branchOf(job);
-    // (a server's task runs the setup its prepared copy recorded: the coordinator puts it in)
-    const setup = own ? "true" : recipeOf(s, slug).setup;
+    // (a server's task runs the setup its prepared copy recorded: the coordinator puts it in. A follow-up of a Freestyle task may
+    // name a server too, and keeps the project's own)
+    const setup = recipeOf(s, slug)?.setup ?? "true";
     // the record's own: the engine finds the round in the conversation by it
     const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
     const params = {
