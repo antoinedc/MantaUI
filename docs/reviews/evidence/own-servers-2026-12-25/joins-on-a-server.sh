@@ -69,7 +69,7 @@ limit() {
   rm -f /root/clock; box; until_heard; take_away
 }
 
-cut() {
+cut_answer() {
   echo "# F THE COMMAND CUT WHILE THE BOX PREPARES ITS ANSWER"
   rel r9; box; local c w m; c=$(adm /mint); m=$(mark)
   bash -c "$c" & w=$!
@@ -97,5 +97,5 @@ manta_starts() {
   pkill -f src/server/index.mjs
 }
 
-for part in ${*:-first independent running restart limit cut control manta_starts}; do $part; done
+for part in ${*:-first independent running restart limit cut_answer control manta_starts}; do $part; done
 echo "# DONE"
