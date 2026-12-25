@@ -339,6 +339,31 @@ describe("ChatPanel — one conversation across a handoff", () => {
     expect(row().querySelector("summary")!.textContent).toContain("Hide message");
   });
 
+  it("keeps Load earlier focusable while it reads, so a keyboard reader can press it again", async () => {
+    chain = ["ses_a", "ses_b", "ses_c"];
+    transcripts.ses_c = [user("ses_c", "c1", "newest words")];
+    let release!: () => void;
+    const slow = new Promise((resolve) => (release = () => resolve(transcripts.ses_a)));
+    let readsOfA = 0;
+    await open("ses_c", {
+      overrides: {
+        opencodeMessages: (id: string) => (id === "ses_a" ? (readsOfA++, slow) : Promise.resolve(transcripts[id])),
+      },
+    });
+    loadButton()!.focus();
+    await click(loadButton());
+    const busy = [...h!.container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Loading…")!;
+    // a `disabled` button loses the focus in a browser
+    expect(busy.disabled).toBe(false);
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(busy);
+    await click(busy);
+    expect(readsOfA).toBe(1);
+    await act(async () => release());
+    await settle();
+    expect(text()).toContain("first request");
+  });
+
   it("an older box is never asked for parts: the old messages go once the new session has its own", async () => {
     chain = ["ses_a"];
     await open("ses_a", { caps: ["chat-cards-1"] });

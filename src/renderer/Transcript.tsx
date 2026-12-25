@@ -247,7 +247,8 @@ export function LoadEarlierHeader({
         type="button"
         tone="default"
         onClick={onLoadEarlier}
-        disabled={loadingEarlier}
+        // Not `disabled`: that drops the keyboard focus, and there is usually more to load.
+        ariaDisabled={loadingEarlier}
       >
         {loadingEarlier ? "Loading…" : "Load earlier messages"}
       </Button>
