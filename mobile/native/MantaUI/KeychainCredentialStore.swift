@@ -81,6 +81,13 @@ struct KeychainCredentialStore: Sendable {
     var boxId: String? { (try? load())?.boxId }
     var serverURL: URL? { (try? load()).flatMap { URL(string: $0.serverUrl) } }
 
+    /// The stored token, only for the address it belongs to: a client kept across a re-pair never
+    /// sends the new box's token to the old box.
+    func token(for serverURL: URL) -> String? {
+        guard let stored = try? load(), URL(string: stored.serverUrl) == serverURL else { return nil }
+        return stored.boxToken
+    }
+
     func load() throws -> MantaCredentials? {
         let cache = Self.cache
         let (cached, generation) = cache.snapshot()
@@ -112,6 +119,7 @@ struct KeychainCredentialStore: Sendable {
 
     func save(_ credentials: MantaCredentials) throws {
         let data = try JSONEncoder().encode(credentials)
+        let previous = (try? load())?.boxId
         var query = baseQuery()
         var item: CFTypeRef?
         let lookup = SecItemCopyMatching(query as CFDictionary, &item)
@@ -135,6 +143,9 @@ struct KeychainCredentialStore: Sendable {
             throw KeychainError.status(lookup)
         }
         Self.cache.set(.credentials(credentials))
+        if BoxAlerts.belongToAnotherBox(previous: previous, current: credentials.boxId) {
+            AppIconNumber.clearAlerts()
+        }
     }
 
     func delete() throws {
@@ -144,6 +155,7 @@ struct KeychainCredentialStore: Sendable {
             throw KeychainError.status(status)
         }
         Self.cache.set(.absent)
+        AppIconNumber.clearAlerts()
     }
 
     private func baseQuery() -> [String: Any] {

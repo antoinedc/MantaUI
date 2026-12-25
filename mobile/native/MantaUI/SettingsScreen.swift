@@ -200,7 +200,7 @@ struct SettingsScreen: View {
     }
 
     private var searchResults: some View {
-        let hits = SettingsSchema.search(query)
+        let hits = SettingsSchema.search(query).filter { SettingsOnPhone.shows($0.id) }
         return VStack(alignment: .leading, spacing: 0) {
             if accountsMatchesQuery {
                 accountsEntry
@@ -306,7 +306,7 @@ struct SettingsScreen: View {
     private var modelsMatchesQuery: Bool {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return false }
-        return "models default subagent picker spend cost optimizer prices identify".contains(q)
+        return "models default subagent picker".contains(q)
     }
 
     private var modelsEntry: some View {
@@ -318,7 +318,7 @@ struct SettingsScreen: View {
                     Text("Models")
                         .font(.manta(size: Metrics.type.body, weight: .medium))
                         .foregroundColor(tokens.tx1)
-                    Text("Default, picker, subagents, spend and optimizer")
+                    Text("Default, picker and subagents")
                         .font(.manta(size: Metrics.type.small))
                         .foregroundColor(tokens.tx3)
                 }
@@ -341,7 +341,7 @@ struct SettingsScreen: View {
     }
 
     private func sectionView(_ section: SettingSection) -> some View {
-        let entries = SettingsSchema.entries(in: section.id)
+        let entries = SettingsSchema.entries(in: section.id).filter { SettingsOnPhone.shows($0.id) }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Metrics.spacing.sp2) {
                 Text(section.label)

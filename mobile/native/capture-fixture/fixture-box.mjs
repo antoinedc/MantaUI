@@ -16,9 +16,11 @@
 // server URL http://127.0.0.1:8787, then the session list / chat / overflow
 // sheet render from these fixtures.
 
+import fs from "node:fs";
 import http from "node:http";
 import crypto from "node:crypto";
 import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
 
 const PORT = Number(process.env.FIXTURE_PORT || 8787);
 const HOST = "127.0.0.1";
@@ -185,11 +187,84 @@ const SECRETS = [
   },
 ];
 
+// Home (`work-reads-1`), driven by MantaHomeAnswersUITests. Off unless FIXTURE_WORK=1, so the older drivers
+// still land on the session list. /__control: work-offline, work-online, work-fail, work-deliver, work-push.
+const WORK = process.env.FIXTURE_WORK === "1";
+const work = { offline: false, failing: false, answers: [] };
+const QUESTIONS = ["Which login should we keep?", "Ship the export today?", "Rename the plan page?"].map((question, i) => ({
+  id: `q${i + 1}`,
+  project: "demo",
+  agentName: "Dev",
+  taskName: "Tidy the account pages",
+  questions: [{
+    question,
+    options: [
+      { label: `First choice ${i + 1} (Recommended)`, description: "The safe one." },
+      { label: `Second choice ${i + 1}`, description: "The quick one." },
+    ],
+  }],
+  state: "open",
+  askedAt: Date.now() - (3 - i) * 3_600_000,
+}));
+
+function workRpc(channel, args) {
+  const open = QUESTIONS.filter((q) => q.state === "open" && !q.delivering);
+  const facts = { needs: open.length };
+  switch (channel) {
+    case "work:home":
+      return {
+        box: { needs: open.length, ready: 0, facts },
+        projects: [{ slug: "demo", name: "Demo", status: open.length ? "needs-you" : "quiet", facts, strip: [] }],
+      };
+    case "work:project":
+      return { project: "demo", facts, now: [] };
+    case "work:looked":
+      return { ok: true };
+    case "agents:needs-you":
+      return { questions: open };
+    case "agents:open-chat":
+    case "agents:open-project-chat":
+      return { tmuxSession: PROJECT, windowIndex: 0 };
+    case "artifacts:ready":
+      return { rows: [] };
+    case "agents:question-get": {
+      const q = QUESTIONS.find((one) => one.id === args[0]?.id);
+      // A delivery that fails: the box had taken the answer, gives up, and opens the question again.
+      if (q?.delivering && work.failing) {
+        delete q.delivering;
+        q.error = "The task stopped before your answer arrived";
+      }
+      return { question: q ?? null };
+    }
+    case "agents:question-answer": {
+      const q = QUESTIONS.find((one) => one.id === args[0]?.id);
+      if (!q) return { ok: false, error: "No such question" };
+      work.answers.push({ id: q.id, answers: args[0].answers });
+      if (q.state === "answered") return q;
+      delete q.error;
+      if (work.failing) q.delivering = { at: Date.now() };
+      else Object.assign(q, { state: "answered", answer: args[0].answers });
+      return q;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function pushAlert() {
+  const file = `/tmp/manta-fixture-push-${PORT}.json`;
+  fs.writeFileSync(file, JSON.stringify({ aps: { alert: { title: "Fixture alert", body: QUESTIONS[2].questions[0].question }, badge: 1 } }));
+  execFile("xcrun", ["simctl", "push", process.env.FIXTURE_SIMULATOR || "booted", "com.antoinedc.mantaui", file],
+    (error) => console.error(`[push] ${error ?? "sent"}`));
+}
+
 function rpcResult(result) {
   return JSON.stringify({ result: result === undefined ? null : result });
 }
 
 function rpc(channel, args) {
+  const answer = WORK ? workRpc(channel, args) : undefined;
+  if (answer !== undefined) return answer;
   switch (channel) {
     case "tmux:list":
       return PROJECTS;
@@ -269,6 +344,18 @@ const server = http.createServer((req, res) => {
   console.error(`[req] ${req.method} ${req.url}`);
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const { pathname } = url;
+
+  // Unreachable: every call but the driver's own breaks off.
+  if (work.offline && pathname !== "/__control") {
+    req.socket.destroy();
+    return;
+  }
+
+  if (WORK && pathname === "/api/version") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["work-reads-1"] }));
+    return;
+  }
 
   // S2 pairing — the app claims after a human enters the code + server URL.
   if (pathname === "/auth/pair" && req.method === "POST") { // (like the real box: POST with `X-Manta-Pair: 1`)
@@ -407,11 +494,27 @@ const server = http.createServer((req, res) => {
             segments: [],
           }));
           break;
+        case "work-offline":
+          work.offline = true;
+          currentSocket?.destroy();
+          break;
+        case "work-online":
+          work.offline = false;
+          break;
+        case "work-fail":
+          work.failing = true;
+          break;
+        case "work-deliver":
+          work.failing = false;
+          break;
+        case "work-push":
+          pushAlert();
+          break;
         default:
           break;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, action }));
+      res.end(JSON.stringify({ ok: true, action, answers: work.answers }));
     });
     return;
   }
@@ -459,7 +562,7 @@ function wsSend(obj) {
 // client to attach; we never have to decode a client frame.
 server.on("upgrade", (req, socket) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
-  if (url.pathname !== "/events") {
+  if (url.pathname !== "/events" || work.offline) {
     socket.destroy();
     return;
   }

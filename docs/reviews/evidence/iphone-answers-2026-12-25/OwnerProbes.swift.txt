@@ -1,0 +1,67 @@
+
+@MainActor
+final class OwnerProbes: XCTestCase {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("owner-\(UUID())")
+    private func push(_ model: HomeModel, _ card: Decision) async {
+        let answer = DecisionReply.of(card, value: "Yes", isChoice: true)!
+        await model.answer(card, reply: answer, shown: "Yes")
+    }
+
+    func testOwnerLateCardActionAfterReadingNewBoxDoesNotCrossBoxes() async {
+        let box = FakeAnswerBox()
+        let sender = box.sender(VoiceOutbox(root: root))
+        let home = HomeModel(sender: sender)
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        await home.load()
+        let boxACard = home.decisions[0]
+        box.paired = "box2"
+        box.needs = NeedsYouRead(questions: [askedQuestion("b")])
+        await home.load()
+        await push(home, boxACard)
+        XCTAssertTrue(box.received.isEmpty, "an action captured from A must never send to B")
+    }
+
+    func testOwnerRelaunchStillPendingHasVisibleRowAndNeverResends() async {
+        let box = FakeAnswerBox()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        box.reply = FakeAnswerBox.delivering
+        let first = HomeModel(sender: box.sender(VoiceOutbox(root: root)))
+        await first.load()
+        let card = first.decisions[0]
+        box.needs = NeedsYouRead()
+        await push(first, card)
+        let reopened = HomeModel(sender: box.sender(VoiceOutbox(root: root)))
+        await reopened.appeared()
+        XCTAssertEqual(box.sent.count, 1)
+        XCTAssertEqual(VoiceOutbox(root: root).recordings.count, 1)
+        XCTAssertTrue(reopened.hasNeeds)
+        XCTAssertEqual(reopened.decisions.map(\.key), ["question:a"])
+    }
+
+    func testOwnerTwoScreenActionsBeforeAndAfterAcknowledgement() async {
+        let box = FakeAnswerBox()
+        box.needs = NeedsYouRead(questions: [askedQuestion("a")])
+        box.reply = FakeAnswerBox.delivering
+        let sender = box.sender(VoiceOutbox(root: root))
+        let home = HomeModel(sender: sender)
+        let project = HomeModel(scope: "atlas", sender: sender)
+        await home.load()
+        await project.load()
+        let card = home.decisions[0]
+        let otherCard = project.decisions[0]
+        let sameReply = DecisionReply.of(otherCard, value: "Yes", isChoice: true)!
+        box.duringSend = { await project.answer(otherCard, reply: sameReply, shown: "Yes") }
+        await push(home, card)
+        XCTAssertEqual(box.sent.count, 1, "the simultaneous send should coalesce")
+        box.duringSend = nil
+        await push(project, otherCard)
+        XCTAssertEqual(box.sent.count, 1, "an acknowledged send should also coalesce a delayed second action")
+    }
+
+    func testOwnerDifferentContinuePendingAnswerIsNotClosedEarly() {
+        let answer = DecisionReply(target: .question(id: "a"), answers: [["Yes"]], isChoice: true)
+        var wire = FakeAnswerBox.answered("No")
+        wire["delivery"] = .string("continue-pending")
+        XCTAssertEqual(AnswerOutcome.of(reply: wire, to: answer), .pending)
+    }
+}

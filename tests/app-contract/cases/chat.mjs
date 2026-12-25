@@ -35,7 +35,8 @@ export const cases = [
       await ctx.rpc("opencode:message", [one.id, "msg_does_not_exist"], { name: "one message, unknown id" });
       await ctx.rpc("opencode:context", [one.id], { name: "context meter" });
       await ctx.rpc("opencode:cache", [one.id], { name: "cache pill", volatile: ["body.result.idleMs", "body.result.staleAt", "body.result.lastCompleted"], mode: "schema" });
-      await ctx.rpc("opencode:inbox", [one.id], { name: "pending inbox" });
+      // rev counts the changes the box saw, which depends on how the first one raced the first read: apps only compare it with itself
+      await ctx.rpc("opencode:inbox", [one.id], { name: "pending inbox", volatile: ["body.result.rev"] });
       await ctx.rpc("opencode:permissions", [one.id], { name: "open permissions" });
       await ctx.rpc("opencode:questions", [one.id], { name: "open questions (none)" });
       await ctx.rpc("opencode:session-agent", [one.id], { name: "session agent" });
@@ -47,7 +48,8 @@ export const cases = [
       const files = await ctx.rpc("opencode:find-files", [{ directory: one.cwd, query: "READ" }], { name: "file typeahead" });
       ctx.expect(files.result.includes("README.md"), "file typeahead finds README.md in the project");
       await ctx.rpc("opencode:references", [], { name: "references", mode: "schema" });
-      await ctx.rpc("opencode:models", [], { name: "model list", mode: "schema" });
+      // the catalogue is OpenCode's and changes under us: not every model has these (the apps decode each as optional)
+      await ctx.rpc("opencode:models", [], { name: "model list", mode: "schema", optional: ["family", "variants", "reasoning"] });
       await ctx.rpc("opencode:default-model", [], { name: "default model" });
       await ctx.rpc("opencode:model-catalog", [], { name: "model catalogue", mode: "status" });
       await ctx.rpc("model-prefs:get", [], { name: "model prefs", mode: "schema" });
@@ -106,7 +108,7 @@ export const cases = [
     id: "chat-question",
     area: "chat",
     title: "a chat asked a question: the turn went on, the box holds the question, and the answer reaches the chat as a message",
-    surfaces: ["rpc:agents:questions", "rpc:agents:question-answer", "rpc:opencode:questions", "event:taskQuestion"],
+    surfaces: ["rpc:agents:questions", "rpc:agents:question-answer", "rpc:agents:question-get", "rpc:opencode:questions", "event:taskQuestion"],
     async run(ctx) {
       await fixture(ctx);
       const sid = ctx.session("alpha/Chat two").id;
@@ -126,6 +128,8 @@ export const cases = [
       ev.close();
       const left = (await ctx.client.rpc("agents:questions")).body.result;
       ctx.expect(!left.some((x) => x.id === q.id), "an answered question is no longer open");
+      const became = await ctx.rpc("agents:question-get", [{ id: q.id }], { name: "what became of the answered question", mode: "schema" });
+      ctx.expect(became.result?.question?.id === q.id && became.result.question.state === "answered" && became.result.closed === null, `an answered question reads as answered, got ${JSON.stringify(became.body)?.slice(0, 400)}`);
     },
   },
   {
@@ -164,7 +168,7 @@ export const cases = [
         return r?.items?.length ? r : null;
       }, { what: "the queued message to show in the inbox" });
       const item = inbox.items[0];
-      await ctx.rpc("opencode:inbox", [sid], { name: "the pending inbox", unordered: [] });
+      await ctx.rpc("opencode:inbox", [sid], { name: "the pending inbox", volatile: ["body.result.rev"] });
       const steered = await ctx.rpc("opencode:inbox-set-delivery", [{ sessionId: sid, id: item.id, delivery: "steer" }], { name: "change delivery to steer", mode: "schema" });
       ctx.expect(steered.status === 200, `set-delivery answered ${steered.status} ${JSON.stringify(steered.body)}`);
       const cancelled = await ctx.rpc("opencode:inbox-cancel", [{ sessionId: sid, id: item.id, restore: true }], { name: "cancel the queued message", mode: "schema" });

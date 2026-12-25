@@ -6,10 +6,10 @@ final class MantaAPIClient: Sendable {
     private let session: URLSession
 
     init(serverURL: URL,
-         tokenProvider: @escaping @Sendable () -> String? = { KeychainCredentialStore.shared.boxToken },
+         tokenProvider: (@Sendable () -> String?)? = nil,
          session: URLSession = .shared) {
         self.serverURL = serverURL
-        self.tokenProvider = tokenProvider
+        self.tokenProvider = tokenProvider ?? { KeychainCredentialStore.shared.token(for: serverURL) }
         self.session = session
     }
 
@@ -1036,8 +1036,10 @@ final class MantaAPIClient: Sendable {
         return try JSONDecoder().decode(type, from: resultData)
     }
 
-    func call<D: Decodable>(_ channel: String, args: [Any], as type: D.Type) async throws -> D? {
-        let data = try await transport(channel: channel, args: args)
+    /// `failOnServerError`: a 5xx throws `BoxFailed`, so it is never read as the box's answer.
+    func call<D: Decodable>(_ channel: String, args: [Any], as type: D.Type,
+                            failOnServerError: Bool = false) async throws -> D? {
+        let data = try await transport(channel: channel, args: args, failOnServerError: failOnServerError)
         return try Self.decode(data, as: type)
     }
 
@@ -1046,8 +1048,9 @@ final class MantaAPIClient: Sendable {
     /// caller that folds that into an empty collection cannot tell a box that
     /// answered "nothing" from one that did not answer at all — which is how a
     /// box full of sessions came up blank, and reported as a success.
-    func callRequired<D: Decodable>(_ channel: String, args: [Any], as type: D.Type) async throws -> D {
-        guard let value = try await call(channel, args: args, as: type) else {
+    func callRequired<D: Decodable>(_ channel: String, args: [Any], as type: D.Type,
+                                    failOnServerError: Bool = false) async throws -> D {
+        guard let value = try await call(channel, args: args, as: type, failOnServerError: failOnServerError) else {
             throw MantaError.transport("\(channel) returned no result")
         }
         return value
@@ -1076,7 +1079,7 @@ final class MantaAPIClient: Sendable {
         return object
     }
 
-    private func transport(channel: String, args: [Any]) async throws -> Data {
+    private func transport(channel: String, args: [Any], failOnServerError: Bool = false) async throws -> Data {
         let request = try Self.makeRequest(serverURL: serverURL, channel: channel, args: args, token: tokenProvider())
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode == 401 {
@@ -1089,6 +1092,9 @@ final class MantaAPIClient: Sendable {
         if let http = response as? HTTPURLResponse,
            UpgradeStatus.isUpgradeRefusal(statusCode: http.statusCode, body: data) {
             UpgradeRefusalNotice.post()
+        }
+        if failOnServerError, let http = response as? HTTPURLResponse {
+            try BoxFailed.check(status: http.statusCode, body: data)
         }
         return data
     }

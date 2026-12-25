@@ -3510,6 +3510,15 @@ test("research tools: the read-only and worktree rulesets allow research and the
   }
 });
 
+test("a read-only specialist's task gets no shell from the rules added to its base, at launch and on resume (the base reaches jobRules)", async () => {
+  const shellAllows = (rules) => rules.filter((r) => ["bash", "shell"].includes(r.permission) && r.action === "allow");
+  const w = specialistWorld();
+  const id = await pausedJob(w, autonomyInput(w, { isolation: "none" }));
+  assert.deepEqual(shellAllows(w.job(id).permission), [], "at launch");
+  assert.equal((await resumeJob(id, w.deps)).ok, true);
+  assert.deepEqual(shellAllows(w.job(id).permission), [], "on resume");
+});
+
 test("research tools: a launched specialist job — read-only, worktree, or with an approval-edited grant list — carries them; the base is persisted with them", async () => {
   const ro = specialistWorld();
   const roId = await start(ro, autonomyInput(ro, { isolation: "none" }));

@@ -1,0 +1,176 @@
+import Foundation
+
+// ===========================================================================
+// Wire shapes of the work reads Home and a project's page use (`work:home`,
+// `work:project`, `work:counts`, `artifacts:ready`), mirroring
+// `src/shared/workTypes.ts`. Foundation-only, unit-tested on Linux.
+// ===========================================================================
+
+struct WorkWait: Decodable, Equatable, Sendable {
+    var kind: String
+    var provider: String?
+    var count: Int
+    var until: Double?
+    var reason: String?
+}
+
+struct SentenceFacts: Decodable, Equatable, Sendable {
+    var running = 0
+    var queued = 0
+    var launchable = 0
+    var finishedSinceLook = 0
+    var needs = 0
+    var ready = 0
+    var failedOpen = 0
+    var waits: [WorkWait] = []
+
+    init(running: Int = 0, queued: Int = 0, launchable: Int = 0, finishedSinceLook: Int = 0,
+         needs: Int = 0, ready: Int = 0, failedOpen: Int = 0, waits: [WorkWait] = []) {
+        self.running = running
+        self.queued = queued
+        self.launchable = launchable
+        self.finishedSinceLook = finishedSinceLook
+        self.needs = needs
+        self.ready = ready
+        self.failedOpen = failedOpen
+        self.waits = waits
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case running, queued, launchable, finishedSinceLook, needs, ready, failedOpen, waits
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        running = try c.decodeIfPresent(Int.self, forKey: .running) ?? 0
+        queued = try c.decodeIfPresent(Int.self, forKey: .queued) ?? 0
+        launchable = try c.decodeIfPresent(Int.self, forKey: .launchable) ?? 0
+        finishedSinceLook = try c.decodeIfPresent(Int.self, forKey: .finishedSinceLook) ?? 0
+        needs = try c.decodeIfPresent(Int.self, forKey: .needs) ?? 0
+        ready = try c.decodeIfPresent(Int.self, forKey: .ready) ?? 0
+        failedOpen = try c.decodeIfPresent(Int.self, forKey: .failedOpen) ?? 0
+        waits = try c.decodeIfPresent([WorkWait].self, forKey: .waits) ?? []
+    }
+}
+
+struct WorkHome: Decodable, Equatable, Sendable {
+    struct Box: Decodable, Equatable, Sendable {
+        var needs: Int
+        var ready: Int
+        var facts: SentenceFacts
+    }
+
+    struct Project: Decodable, Equatable, Sendable, Identifiable {
+        var slug: String
+        var name: String
+        /// `needs-you`, `failed`, `blocked`, `on-track`, `quiet`; a newer box may send another.
+        var status: String
+        var facts: SentenceFacts
+        var strip: [Int]
+        var id: String { slug }
+    }
+
+    var box: Box
+    var projects: [Project]
+}
+
+/// A failed task being recovered; the box writes the words.
+struct WorkRecovery: Decodable, Equatable, Sendable {
+    var state: String
+    var step: String
+    var at: Double?
+    var text: String
+}
+
+struct WorkNowRow: Decodable, Equatable, Sendable, Identifiable {
+    /// Both null for a running job with no linked item.
+    var itemId: String?
+    var number: Int?
+    var jobId: String?
+    var title: String
+    var agent: String?
+    var agentName: String?
+    var startedAt: Double
+    var recovery: WorkRecovery?
+    var id: String { itemId ?? jobId ?? "\(startedAt):\(title)" }
+}
+
+struct WorkEarlier: Decodable, Equatable, Sendable {
+    struct Counts: Decodable, Equatable, Sendable {
+        var shipped: Int?
+        var checks: Int?
+        var decisions: Int?
+        var failed: Int?
+        var failedThenPassed: Int?
+        var failedRetried: Int?
+    }
+
+    struct Named: Decodable, Equatable, Sendable {
+        var number: Int?
+        var title: String
+    }
+
+    struct Names: Decodable, Equatable, Sendable {
+        var kind: String
+        var items: [Named]
+        var more: Int
+    }
+
+    var since: Double
+    var counts: Counts
+    var names: Names?
+    var total: Int
+}
+
+struct WorkProject: Decodable, Equatable, Sendable {
+    var project: String
+    var facts: SentenceFacts
+    var earlier: WorkEarlier?
+    var now: [WorkNowRow]
+}
+
+/// One thing an agent made for the person (`artifacts:ready`).
+struct ReadyArtifact: Decodable, Equatable, Sendable, Identifiable {
+    var id: String
+    var project: String
+    var projectName: String
+    var runId: String?
+    var routineId: String?
+    var routineName: String?
+    /// `text`, `link`, `file`, `report`, `page`.
+    var kind: String
+    var source: String?
+    var title: String
+    var preview: String?
+    /// `copy`, `open`, `download`, `read`.
+    var action: String
+    var url: String?
+    var expiresAt: Double?
+    var agent: String?
+    var agentName: String?
+    var createdAt: Double
+    var ready: Bool
+}
+
+struct ArtifactsReadyResult: Decodable, Equatable, Sendable {
+    var rows: [ReadyArtifact]
+}
+
+/// `artifacts:get`: what an action needs beyond the row.
+struct ArtifactContent: Decodable, Equatable, Sendable {
+    struct File: Decodable, Equatable, Sendable {
+        var name: String?
+        var mime: String?
+        var path: String?
+    }
+
+    struct Page: Decodable, Equatable, Sendable {
+        var url: String?
+    }
+
+    var body: String?
+    /// `available`, `expired`, `missing`.
+    var availability: String
+    var file: File?
+    var page: Page?
+}
