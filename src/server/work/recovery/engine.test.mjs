@@ -628,3 +628,47 @@ test("the time running out while a chosen account is waited for doesn't ask: the
   assert.deepEqual(await r.engine.waits(), []);
   assert.equal(r.calls("resume").length, 1);
 }));
+
+// ---- review 2: a question stays until what IT asks about changes --------------------------------------------------------------------------
+const signedOutJob = { error: "401 revoked", failure: { status: 401, provider: "anthropic" } };
+/** The one open question, and that further passes leave it (same id). */
+const stays = async (r) => {
+  const [first, ...more] = await r.engine.waits();
+  assert.equal(more.length, 0);
+  for (let i = 0; i < 4; i++) await r.pass(MIN);
+  assert.deepEqual((await r.engine.waits()).map((w) => w.waitId), [first.waitId]);
+  return first;
+};
+
+test("signing in doesn't take down a question about what went out", () => world({ usable: 0 }, async (r) => {
+  r.world.verdicts.set("job_1|resume", "ask"); // the box's Resume found it
+  r.world.answers.set("job_1", { effect: "some", kind: "send", done: 6, total: 10, evidence: ["6 sent"] });
+  r.run("job_1", r.item(), { job: signedOutJob });
+  await r.pass();
+  const [before] = await r.engine.waits();
+  assert.match(before.question, /6 of 10 went out/);
+  r.world.usable = 1;
+  assert.equal((await stays(r)).waitId, before.waitId);
+}));
+
+test("a paused routine is not told it is signed out once the account works", () => world({ usable: 0, paused: true }, async (r) => {
+  r.run("job_1", r.item(), { routine: "rtn_1", job: signedOutJob });
+  await r.pass();
+  r.world.usable = 1;
+  await r.pass(MIN);
+  await r.pass(MIN);
+  const wait = await stays(r);
+  assert.equal(wait.question, "Digest didn't finish after 1 try: its sign-in had expired. Try again?");
+  assert.deepEqual(wait.options, ["Try again", "Drop it"]);
+}));
+
+test("signed in after the time is up and the start refused: not told it is signed out, and asked once", () => world({ usable: 0 }, async (r) => {
+  r.run("job_1", r.item(), { job: signedOutJob });
+  await r.pass();
+  r.world.usable = 1;
+  r.world.fail.resume = "the box is busy";
+  await r.pass(5 * HOUR);
+  await r.pass(MIN);
+  const wait = await stays(r);
+  assert.equal(wait.question, "Digest didn't finish after 1 try: its sign-in had expired. Try again?");
+}));

@@ -21,6 +21,7 @@ export const RESTART_GRACE_MS = 10 * 60_000; // how long the restart Resume has 
 export const ROUTINE_SOON_MS = 15 * 60_000;
 const ON_AT = "recovery_engine_on_at";
 const SIGN_IN = new Set(["signed-out", "sign-in-expired"]);
+const BLOCKERS = new Set(["signed-out", "folder-missing"]); // the causes that can go away by themselves
 
 const ACTIVE = "state IN ('recovering','retrying','asking','acting')";
 export const SQL = Object.freeze({
@@ -156,9 +157,14 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
   async function ask(row, jobs, { cause = row.cause, tried = null, paused = false } = {}) {
     const seen = parse(row.outside_effect, null);
     if (seen && (seen.verdict === "ask" || seen.verdict === "done-unproven")) cause = seen.why ? "check-failed" : "may-have-sent";
+    // the sign-in or folder may be back already: such a question doesn't wait for it, and never says "signed out" then
+    const over = BLOCKERS.has(cause) && (await causeGone(cause, row.subject));
+    if (over && cause === "signed-out") cause = "sign-in-expired";
+    const waits = BLOCKERS.has(cause) && !over && !paused;
     const own = paused || cause === "may-have-sent" || cause === "check-failed" || cause === "refused" || cause === "unknown";
     const work = row.item_id ?? row.root_job_id;
     let key = own ? `${row.project_slug}|${cause}|${work}` : row.group_key ?? `${row.project_slug}|${cause}`;
+    if (over) key = `${row.project_slug}|${cause}|fixed`; // never joins a question that still waits
     if (tried) key = `${key}|after|${tried.join(",")}`;
     const open = get(SQL.openQuestion, key);
     const rows = [...(open ? all(SQL.members, open.id) : []), tried ? { ...row, tried: JSON.stringify(tried) } : row];
@@ -171,7 +177,7 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       if (tried) run(SQL.tried, JSON.stringify(tried), row.id);
       if (!q) {
         const id = `fq_${randomUUID()}`;
-        run(SQL.addQuestion, id, key, JSON.stringify({ cause, text: built.text, options: built.options, since: now(), quiet: !!row.quiet }), JSON.stringify(tried ?? []));
+        run(SQL.addQuestion, id, key, JSON.stringify({ cause, waits, text: built.text, options: built.options, since: now(), quiet: !!row.quiet }), JSON.stringify(tried ?? []));
         return void run(SQL.join, id, row.id);
       }
       const before = storedOptions(q);
@@ -381,11 +387,10 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     if (now() >= Math.min(row.step_at + LEAD_MS, Math.max(deadline ?? Infinity, row.step_at))) await ask(row, jobs);
   }
 
-  /** Signed in again, or the folder is back: what the question was about has gone. */
-  async function causeGone(row) {
-    if (row.cause === "signed-out") return (await facts.usableAccounts(row.subject)) > 0;
-    if (row.cause === "folder-missing") return facts.folderExists(row.subject);
-    return false;
+  /** Signed in again, or the folder is back. */
+  async function causeGone(cause, subject) {
+    if (cause === "signed-out") return (await facts.usableAccounts(subject)) > 0;
+    return facts.folderExists(subject);
   }
 
   async function refused(row, jobs, job) {
@@ -508,7 +513,9 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
       return ask(row, jobs, { cause: "unknown" }); // it never started: never a second blind start
     }
     if (row.state === "asking") {
-      if (await causeGone(row)) return void tx(() => run("UPDATE recovery SET state='recovering', step=NULL, step_at=NULL, question_id=NULL, claimed_by=NULL WHERE id=?", row.id));
+      // only a question about the sign-in or the folder is taken down when that is back
+      const asked = storedOptions(get(SQL.questionById, row.question_id) ?? {});
+      if (asked.waits && (await causeGone(asked.cause, row.subject))) return void tx(() => run("UPDATE recovery SET state='recovering', step=NULL, step_at=NULL, question_id=NULL, claimed_by=NULL WHERE id=?", row.id));
       return;
     }
     // the fix the person chose didn't hold (the same cause again at once): ask again, without it. One that held for a while is forgotten
