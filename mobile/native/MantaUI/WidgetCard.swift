@@ -13,9 +13,9 @@ import UIKit
 // dimmed bitmap of a chart and a working chart look identical and people tap
 // a picture expecting it to respond.
 //
-// Every state occupies the IDENTICAL reserved box (size from the declared
-// width/height/aspectRatio — never measured from content), so nothing reflows
-// when a widget activates, dies or restores.
+// Every state occupies the IDENTICAL box (`WidgetMetrics`: the height the page
+// reported, else the declared size, at most 600 pt with a fade), so nothing
+// reflows when a widget activates, dies or restores.
 //
 // The card reads liveness from the box-wide `WidgetLiveStore` via the SwiftUI
 // environment. A read-only surface (subagent drill-in, capture fixture) leaves
@@ -93,23 +93,28 @@ struct LiveWidgetCard: View {
             content: {
                 switch state {
                 case .live:
-                    WidgetLiveWebView(ref: ref, liveStore: store, onReady: { _ in })
+                    WidgetBox(ref: ref, reportedHeight: store.height(for: ref.id), tokens: tokens) {
+                        WidgetLiveWebView(ref: ref, liveStore: store, onReady: { _ in })
+                    }
                 case .snapshot:
                     WidgetDormantSurface(
                         ref: ref, tokens: tokens, state: .snapshot,
                         snapshot: store.snapshot(for: ref.id),
+                        reportedHeight: store.height(for: ref.id),
                         onActivate: { store.activate(ref.id) }
                     )
                 case .placeholder:
                     WidgetDormantSurface(
                         ref: ref, tokens: tokens, state: .placeholder,
                         snapshot: nil,
+                        reportedHeight: store.height(for: ref.id),
                         onActivate: { store.activate(ref.id) }
                     )
                 case .stopped:
                     WidgetDormantSurface(
                         ref: ref, tokens: tokens, state: .stopped,
                         snapshot: nil,
+                        reportedHeight: store.height(for: ref.id),
                         onActivate: {
                             store.clearStopped(ref.id)
                             store.activate(ref.id)
@@ -144,7 +149,7 @@ struct InertWidgetCard: View {
             content: {
                 WidgetDormantSurface(
                     ref: ref, tokens: tokens, state: .placeholder,
-                    snapshot: nil, onActivate: {}
+                    snapshot: nil, reportedHeight: nil, onActivate: {}
                 )
             }
         )
@@ -232,32 +237,51 @@ struct WidgetCardChrome<Body: View>: View {
 
 // MARK: - Reserved box + dormant states
 
-/// The reserved box: identical size for every state, so nothing reflows. The
-/// width caps at `--inline-max-w`; the height comes from the widget's declared
-/// height/aspectRatio (or a default), never from rendered content.
+/// The card's body box: identical size for every state, so nothing reflows. The
+/// width caps at `--inline-max-w`; the height is `WidgetMetrics`' one rule, with
+/// a fade at the bottom when the cap cuts the widget short.
 struct WidgetBox<Content: View>: View {
     let ref: WidgetRef
+    let reportedHeight: CGFloat?
+    let tokens: Tokens
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .frame(maxWidth: Metrics.type.inlineMaxW)
-            .modifier(WidgetBoxSizeModifier(ref: ref))
+        WidgetHeightLayout(ref: ref, reportedHeight: reportedHeight) {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay { fade }
+    }
+
+    private var fade: some View {
+        GeometryReader { geo in
+            if WidgetMetrics.isClipped(ref: ref, reported: reportedHeight,
+                                       availableWidth: geo.size.width, maxWidth: Metrics.type.inlineMaxW) {
+                LinearGradient(colors: [tokens.inset.opacity(0), tokens.inset],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: Metrics.spacing.sp8)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
-/// Applies `WidgetMetrics.sizing` (a fixed height or a ratio) to the box.
-private struct WidgetBoxSizeModifier: ViewModifier {
+/// Sizes its one child from the width it is offered, through `WidgetMetrics`.
+private struct WidgetHeightLayout: Layout {
     let ref: WidgetRef
+    let reportedHeight: CGFloat?
 
-    func body(content: Content) -> some View {
-        switch WidgetMetrics.sizing(ref: ref) {
-        case .height(let h):
-            content.frame(height: h)
-        case .aspectRatio(let ratio):
-            content.aspectRatio(ratio, contentMode: .fit)
-        }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(proposal.width ?? Metrics.type.inlineMaxW, Metrics.type.inlineMaxW)
+        let height = WidgetMetrics.height(ref: ref, reported: reportedHeight,
+                                          availableWidth: width, maxWidth: Metrics.type.inlineMaxW)
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -268,10 +292,11 @@ struct WidgetDormantSurface: View {
     let tokens: Tokens
     let state: WidgetState
     let snapshot: UIImage?
+    let reportedHeight: CGFloat?
     let onActivate: () -> Void
 
     var body: some View {
-        WidgetBox(ref: ref) { bodyContent }
+        WidgetBox(ref: ref, reportedHeight: reportedHeight, tokens: tokens) { bodyContent }
             .contentShape(Rectangle())
             .onTapGesture { onActivate() }
             .accessibilityLabel(accessibilityLabel)

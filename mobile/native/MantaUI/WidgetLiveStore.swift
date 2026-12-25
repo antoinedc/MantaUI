@@ -39,6 +39,11 @@ final class WidgetLiveStore: ObservableObject {
     /// pressure) — they render the labelled `stopped` state, never a blank box.
     @Published private(set) var stoppedIDs: Set<String> = []
 
+    /// The height each widget's page last reported, kept by id so every state
+    /// and a recycled cell use the same one.
+    @Published private(set) var heights: [String: CGFloat] = [:]
+    private var heightBook = WidgetHeightBook()
+
     /// Widgets currently on screen (their cards reported via `setOnScreen`).
     /// Rule 2 of the live window: nothing ever goes dead while it is on screen.
     private var onScreen: Set<String> = []
@@ -127,6 +132,24 @@ final class WidgetLiveStore: ObservableObject {
         liveIDs = WidgetLiveWindow.resolve(existing: liveIDs, arriving: nil, onScreen: onScreen)
     }
 
+    /// A live inline widget reported its content's height.
+    func reportHeight(_ id: String, _ height: CGFloat) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let wait = heightBook.offer(id: id, height: height, now: now) {
+            Task {
+                // Never cancelled, so the sleep cannot throw early.
+                try? await Task.sleep(for: .seconds(wait))
+                heightBook.flush(id: id, now: ProcessInfo.processInfo.systemUptime)
+                publishHeight(id)
+            }
+        }
+        publishHeight(id)
+    }
+
+    private func publishHeight(_ id: String) {
+        if heights[id] != heightBook.applied[id] { heights[id] = heightBook.applied[id] }
+    }
+
     /// Store a dormant widget's captured bitmap for the `snapshot` state.
     func captureSnapshot(id: String, image: UIImage) {
         snapshots[id] = image
@@ -161,6 +184,7 @@ final class WidgetLiveStore: ObservableObject {
     func ref(for id: String) -> WidgetRef? { widgets[id] }
     func isLive(_ id: String) -> Bool { liveIDs.contains(id) }
     func snapshot(for id: String) -> UIImage? { snapshots[id] }
+    func height(for id: String) -> CGFloat? { heights[id] }
     func isStopped(_ id: String) -> Bool { stoppedIDs.contains(id) }
 }
 

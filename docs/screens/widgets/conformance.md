@@ -23,3 +23,10 @@ now resolve from the linked `src/renderer/tokens.css`.
 
 When a renderer lands, switch the rows from the mockup to the app's real demo
 state and re-review — tracked as BET-1327.
+
+## iPhone card height (#562)
+
+Differs from the mockup's fixed reserved box: the live iOS card takes the height
+the box's script reports (declared size only until then, width only = 16:9), is
+at most 600 pt with a fade at the bottom, and keeps that height in every state.
+The expand button shows the rest. Not yet seen on a Simulator or a device.
