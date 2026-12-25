@@ -193,7 +193,8 @@ export type QuestionContextText = {
   ledHere: Array<{ at: string; text: string }>;
   rule?: string;
   options: Array<{ label: string; cost?: string; effect: string; recommended: boolean }>;
-  ifItWaits: string;
+  /** Absent on a failure's question where the box's records don't say. */
+  ifItWaits?: string;
 };
 /** The label "The agent's own words": the fallback when nothing was written (or could be). `agentOwn` is null when even that was unavailable. */
 export type FallbackContextText = { agentOwn: string | null };
