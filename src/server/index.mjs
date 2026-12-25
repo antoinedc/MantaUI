@@ -835,7 +835,7 @@ oc.setPromptOrigins({
   },
 });
 const promptDelivery = createPromptDelivery({
-  // The admission seam: resolves to the live session, parks behind a fence.
+  // The admission seam: resolves to the live session, waits out a handoff's switch.
   sendPrompt: (args) => handoffEngine.admitPrompt(args),
   resolveTarget: (sid) => handoffEngine.resolveAdmissionTarget(sid),
   getSessionStatus: (sid) => oc.getSessionStatus(sid),
@@ -1791,7 +1791,7 @@ const delegateEngine = createDelegateEngine({
   runCommandOnChild: (input) => oc.runCommand(input),
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
-  // parent's result lands in its successor, a fenced one is held.
+  // parent's result lands in its successor, one mid-switch waits for it (or fails and is retried).
   postSynthetic: async (sid, body) => {
     const posted = await handoffEngine.admitSynthetic(sid, body);
     void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result"); // a result reached the chat: if its last turn ended badly it is woken

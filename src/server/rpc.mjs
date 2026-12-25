@@ -1845,8 +1845,8 @@ export function buildHandlers({
         if (userInput?.topicId) topics?.live?.validateSend(userInput);
         if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
         // Auto-handoff §6.1: the admission resolver runs before anything else — a
-        // replaced conversation's message goes to its successor, a fenced one is
-        // held. The result carries `deliveredTo`.
+        // replaced conversation's message goes to its successor; during a switch it
+        // waits, or is refused so the sender keeps it. The result carries `deliveredTo`.
         const result = handoff && userInput ? await handoff.admitPrompt(userInput) : await oc.sendPrompt(userInput);
         // Shared knowledge §3.1: a session is pinned to its project at its first user prompt, from the directory it
         // has NOW (a background job was created under its parent and moved into its worktree), for the session the

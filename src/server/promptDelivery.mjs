@@ -70,8 +70,8 @@ function sameModel(a, b) {
  * @param {((sessionId:string)=>{target:string, fenced?:boolean})|null} [deps.resolveTarget]
  *        Auto-handoff admission resolver (§6.1): follows replacement links to the
  *        live session. SYNCHRONOUS; queues, busy tracking and receipts are keyed
- *        by the id it returns. The injected `sendPrompt` owns holding a message
- *        while a transition fence is up and answers `{held:true}` for it.
+ *        by the id it returns. While a handoff switches the chat, the injected
+ *        `sendPrompt` waits for it, or throws `handoffSwitching` (see the header).
  * @param {((sessionId:string)=>Promise<"busy"|"retry"|"idle">)|null} [deps.getSessionStatus]
  *        Asks opencode for a session's real status (stale-busy re-check).
  * @param {() => number} [deps.now] Injectable clock (ms).
