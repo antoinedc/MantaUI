@@ -27,48 +27,14 @@ struct TalkConversation: Equatable, Sendable {
     var sessionId: String
 }
 
-/// A project's one conversation, the same rule for what opens and for its menu: the project thread the box
-/// designates (a workspace's `conversation`, kind "project"), else the chat the box opens for the project.
-enum ProjectConversation {
-    /// `projectOf`: the project a chat's folder belongs to (the payload doesn't say which project a thread is for).
-    static func window(slug: String, projects: [MantaProject],
-                       projectOf: (String) async throws -> String?,
-                       boxChat: () async throws -> ChatWindowRef) async throws -> ChatWindowRef {
-        for workspace in projects {
-            guard let thread = workspace.conversation, thread.kind == "project",
-                  let window = workspace.windows.first(where: { $0.opencodeSessionId == thread.sessionId })
-            else { continue }
-            let folder = window.paneCurrentPath.isEmpty ? workspace.defaultCwd : window.paneCurrentPath
-            if try await projectOf(folder) == slug {
-                return ChatWindowRef(tmuxSession: workspace.tmuxSession, windowIndex: window.index)
-            }
-        }
-        return try await boxChat()
-    }
-}
-
 enum TalkConversations {
     /// `box`: the pairing `api` was made from, checked again before the second request.
     static func open(_ target: TalkTarget, api: MantaAPIClient, box: BoxBinding? = nil) async throws -> TalkConversation {
-        let ref: ChatWindowRef
-        if let slug = target.slug {
-            ref = try await ProjectConversation.window(
-                slug: slug, projects: api.projects(),
-                projectOf: { folder in
-                    try box?.check()
-                    return try await api.projectSlug(ofFolder: folder)
-                },
-                boxChat: {
-                    try box?.check()
-                    return try await api.openProjectChat(slug)
-                })
-        } else {
-            ref = try await api.openMantaChat()
-        }
+        let ref = try await target.slug == nil ? api.openMantaChat() : api.openProjectChat(target.slug)
         try box?.check()
         let projects = try await api.projects()
         let window = projects.first { $0.tmuxSession == ref.tmuxSession }?.windows.first { $0.index == ref.windowIndex }
-        guard let sessionId = window?.opencodeSessionId, !sessionId.isEmpty else {
+        guard let sessionId = ref.sessionId ?? window?.opencodeSessionId, !sessionId.isEmpty else {
             throw MantaError.server("That conversation couldn’t be opened")
         }
         return TalkConversation(tmuxSession: ref.tmuxSession, windowIndex: ref.windowIndex, sessionId: sessionId)

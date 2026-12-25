@@ -537,18 +537,25 @@ struct VoiceUnheardRow: View {
             Text("Words not recognized")
                 .font(.manta(size: Metrics.type.xs, design: .monospaced))
                 .foregroundColor(tokens.danger)
-            HStack(spacing: Metrics.spacing.sp2) {
-                VoiceCardButton(title: "Try again", tokens: tokens, action: onTryAgain)
-                VoiceCardButton(title: "Type instead", tokens: tokens, action: onType)
-                if onDiscard != nil {
-                    VoiceCardButton(title: "Discard", tokens: tokens) { confirmingDiscard = true }
-                }
+            // Large text stacks the actions instead of pushing one off the screen.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Metrics.spacing.sp2) { actions }
+                VStack(alignment: .leading, spacing: Metrics.spacing.sp2) { actions }
             }
         }
         .voiceCardChrome(tokens)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice-unheard")
         .discardRecordingConfirmation($confirmingDiscard) { onDiscard?() }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        VoiceCardButton(title: "Try again", tokens: tokens, action: onTryAgain)
+        VoiceCardButton(title: "Type instead", tokens: tokens, action: onType)
+        if onDiscard != nil {
+            VoiceCardButton(title: "Discard", tokens: tokens) { confirmingDiscard = true }
+        }
     }
 }
 

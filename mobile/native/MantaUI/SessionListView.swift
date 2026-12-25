@@ -34,6 +34,8 @@ struct SessionListView: View {
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
     @Environment(\.colorScheme) private var colorScheme
 
+    /// A project's or Manta's conversation is being asked for.
+    @State private var openingConversation = false
     @State private var searchText = ""
     // ONE sheet binding. Three separate `.sheet` modifiers used to sit on the
     // same view, and SwiftUI honours only one of them — which is why the `+`
@@ -358,7 +360,10 @@ struct SessionListView: View {
     }
 
     private func openConversation(_ target: TalkTarget) {
+        guard !openingConversation else { return }
+        openingConversation = true
         Task {
+            defer { openingConversation = false }
             do {
                 let api = MantaAPIClient.paired()?.api ?? .live()
                 let found = try await TalkConversations.open(target, api: api)

@@ -49,41 +49,36 @@ final class ChatMenuTests: XCTestCase {
 
     // MARK: the project's conversation
 
-    private func window(_ index: Int, _ session: String, folder: String) -> MantaWindow {
-        MantaWindow(index: index, name: "c", active: false, paneCurrentPath: folder, opencodeSessionId: session, worktreePath: nil)
+    func testTheProjectsConversationIsTheSessionTheBoxNamedWithTheShortMenu() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProjectChatStub.self]
+        let api = MantaAPIClient(serverURL: URL(string: "https://box.example")!, tokenProvider: { "tok" },
+                                 session: URLSession(configuration: config))
+
+        let found = try await TalkConversations.open(TalkTarget(slug: "atlas"), api: api)
+        // The window shows another, busier session: the box's answer wins.
+        XCTAssertEqual(found, TalkConversation(tmuxSession: "w", windowIndex: 1, sessionId: "ses_thread"))
+
+        let projects = try await api.projects()
+        let project = try XCTUnwrap(projects.first)
+        XCTAssertTrue(ChatMenu.isOwnConversation(sessionId: found.sessionId, project: project, window: project.windows[0],
+                                                 openedAsProjectConversation: true))
+    }
+}
+
+private final class ProjectChatStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let body = request.url?.absoluteString.contains("open-project-chat") == true
+            ? #"{"result":{"sessionId":"ses_thread","tmuxSession":"w","windowIndex":1}}"#
+            : #"{"result":[{"tmuxSession":"w","defaultCwd":"/atlas","attached":false,"windows":[{"index":1,"name":"c","active":false,"paneCurrentPath":"/atlas","opencodeSessionId":"ses_busy"}]}]}"#
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 
-    /// Opens the project's conversation the way the button does and says whether its menu is the short one.
-    private func openProject(_ projects: [MantaProject], boxChat: ChatWindowRef) async throws -> (ChatWindowRef, Bool) {
-        let ref = try await ProjectConversation.window(
-            slug: "atlas", projects: projects, projectOf: { $0 == "/atlas" ? "atlas" : nil }, boxChat: { boxChat })
-        let project = try XCTUnwrap(projects.first { $0.tmuxSession == ref.tmuxSession })
-        let opened = try XCTUnwrap(project.windows.first { $0.index == ref.windowIndex })
-        let session = try XCTUnwrap(opened.opencodeSessionId)
-        let short = ChatMenu.isOwnConversation(sessionId: session, project: project, window: opened,
-                                               openedAsProjectConversation: true)
-        return (ref, short)
-    }
-
-    func testTheDesignatedThreadOpensEvenWhenAnotherChatIsMoreActive() async throws {
-        var project = MantaProject(tmuxSession: "w", defaultCwd: "/atlas", windows: [
-            window(0, "ses_thread", folder: "/atlas"), window(1, "ses_busy", folder: "/atlas"),
-        ], attached: false)
-        project.conversation = MantaWorkspaceConversation(sessionId: "ses_thread", kind: "project")
-        let (ref, short) = try await openProject([project], boxChat: ChatWindowRef(tmuxSession: "w", windowIndex: 1))
-        XCTAssertEqual(ref, ChatWindowRef(tmuxSession: "w", windowIndex: 0))
-        XCTAssertTrue(short)
-        // Reached from anywhere else, the thread is still recognised.
-        XCTAssertTrue(ChatMenu.isOwnConversation(sessionId: "ses_thread", project: project, window: project.windows[0]))
-    }
-
-    func testWithNoDesignatedThreadTheBoxsChatOpensWithTheShortMenu() async throws {
-        var project = MantaProject(tmuxSession: "w", defaultCwd: "/atlas", windows: [
-            window(0, "ses_newest", folder: "/atlas"), window(1, "ses_led", folder: "/atlas"),
-        ], attached: false)
-        project.conversation = MantaWorkspaceConversation(sessionId: "ses_newest", kind: "workspace")
-        let (ref, short) = try await openProject([project], boxChat: ChatWindowRef(tmuxSession: "w", windowIndex: 1))
-        XCTAssertEqual(ref, ChatWindowRef(tmuxSession: "w", windowIndex: 1))
-        XCTAssertTrue(short)
-    }
+    override func stopLoading() {}
 }

@@ -40,7 +40,7 @@ enum ChatMenuItem: Equatable, Sendable {
 /// desktop's short menu; every other chat starts with the desktop's four actions.
 enum ChatMenu {
     /// Is this session Manta's own conversation or a project's, as the box names it for a workspace?
-    /// `openedAsProjectConversation`: what a project's Conversation opened (`ProjectConversation`), which with no
+    /// `openedAsProjectConversation`: what a project's Conversation opened (the box chose it), which with no
     /// designated thread is a chat the payload doesn't name.
     static func isOwnConversation(sessionId: String, project: MantaProject, window: MantaWindow,
                                   openedAsProjectConversation: Bool = false) -> Bool {

@@ -888,7 +888,7 @@ async function chatWindowsScenario(f) {
   const byProject = await f.engine.ledChatsByProject([RONDA]);
   return { ronda, anywhere, byProject, windows: windows.length };
 }
-const SCENARIO_ANSWERS = { ronda: { tmuxSession: "ws", windowIndex: 1 }, anywhere: { tmuxSession: "ws", windowIndex: 300 }, byProject: { [RONDA]: "ses_ronda_old" }, windows: 300 };
+const SCENARIO_ANSWERS = { ronda: { sessionId: "ses_ronda_old", tmuxSession: "ws", windowIndex: 1 }, anywhere: { sessionId: "ses_w299", tmuxSession: "ws", windowIndex: 300 }, byProject: { [RONDA]: "ses_ronda_old" }, windows: 300 };
 
 test("the chat windows' pass with the one-read dep: 300 windows make no opencode session read and give the answers the per-window path gives; no warning either way", async () => {
   let world = null, reads = 0, dbReads = 0;
@@ -1255,7 +1255,7 @@ test("a project's chat is never a finished task's or routine run's window, howev
   f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
   assert.equal(await f.engine.classifySession("ses_task_done"), "led", "a person may still continue in it");
   assert.equal(await f.engine.classifySession("ses_run"), "led");
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_main", tmuxSession: "ws", windowIndex: 1 });
   assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_main" });
 }, { extra: {
   jobSessionState: async (sid) => (sid === "ses_task_done" ? "ended" : "none"),
@@ -1272,13 +1272,13 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
     { index: 1, opencodeSessionId: "ses_old_tab", paneCurrentPath: f.folders[RONDA] },
     { index: 2, opencodeSessionId: "ses_new_tab", paneCurrentPath: f.folders[RONDA] },
   ] }, { tmuxSession: "ws2", defaultCwd: other, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }] });
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 }, "by activity, out of index order");
-  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { tmuxSession: "ws2", windowIndex: 1 }, "no project: the most active anywhere");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_old_tab", tmuxSession: "ws", windowIndex: 1 }, "by activity, out of index order");
+  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { sessionId: "ses_other", tmuxSession: "ws2", windowIndex: 1 }, "no project: the most active anywhere");
   // a chat of the project in another workspace counts for it
   f.world.tmuxProjects[0].windows = [];
   at("ses_elsewhere", f.folders[RONDA], 7_000);
   f.world.tmuxProjects[1].windows.push({ index: 4, opencodeSessionId: "ses_elsewhere", paneCurrentPath: f.folders[RONDA] });
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws2", windowIndex: 4 });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_elsewhere", tmuxSession: "ws2", windowIndex: 4 });
   // none qualifies: a new chat in the project's folder (its workspace, else the agents')
   f.world.tmuxProjects[1].windows = [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }];
   const made = await f.engine.openProjectChat({ project: RONDA });
@@ -1291,6 +1291,58 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   assert.equal(f.world.newWindows.at(-1).cwd, f.world.home);
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
+
+// The project's Conversation button: the designated project thread (topics: `liveChatOf`) wins over recency.
+async function designated(fn, liveChatOf) {
+  return run(async (f) => {
+    const dir = f.folders[RONDA];
+    const at = (sid, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
+    at("ses_thread", 1_000);
+    at("ses_thread_next", 1_500); // the thread after a handoff
+    at("ses_busy", 9_000);
+    const windows = (...sids) => sids.map((sid, i) => ({ index: i + 1, opencodeSessionId: sid, paneCurrentPath: dir }));
+    const show = (...sids) => f.world.tmuxProjects.splice(0, Infinity, { tmuxSession: "ws", defaultCwd: dir, windows: windows(...sids) });
+    return fn(f, show);
+  }, { extra: { topicsLead: { projectChatOf: async () => null, liveChatOf, topicInChat: () => ({ ok: false }) } } });
+}
+
+test("Open the project's conversation: the designated thread, not the busier chat", () => designated(async (f, show) => {
+  show("ses_thread", "ses_busy");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_thread", tmuxSession: "ws", windowIndex: 1 });
+  assert.equal(f.world.newWindows.length, 0);
+}, async () => "ses_thread"));
+
+test("Open the project's conversation after a handoff: the live session, in a window of its own when the window still shows the earlier one", () => designated(async (f, show) => {
+  show("ses_thread", "ses_busy");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_thread_next", tmuxSession: "ws", windowIndex: 3 });
+  assert.equal(f.world.newWindows.at(-1).existingSessionId, "ses_thread_next");
+}, async () => "ses_thread_next"));
+
+test("Open the project's conversation when no window shows the designated thread: it is opened in one", () => designated(async (f, show) => {
+  show("ses_busy");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_thread", tmuxSession: "ws", windowIndex: 3 });
+  assert.equal(f.world.newWindows.at(-1).existingSessionId, "ses_thread");
+}, async () => "ses_thread"));
+
+test("Open the project's conversation with no designated thread, or one whose conversation was deleted: the most active chat", async () => {
+  for (const thread of [null, "ses_deleted"]) {
+    await designated(async (f, show) => {
+      show("ses_thread", "ses_busy");
+      assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { sessionId: "ses_busy", tmuxSession: "ws", windowIndex: 2 });
+      assert.equal(f.world.newWindows.length, 0);
+    }, async () => thread);
+  }
+});
+
+test("Open the project's conversation while the project chats can't be told: an error, and nothing is opened", async () => {
+  for (const liveChatOf of [async () => undefined, async () => { throw new Error("store unreadable"); }]) {
+    await designated(async (f, show) => {
+      show("ses_busy");
+      await assert.rejects(f.engine.openProjectChat({ project: RONDA }), (e) => e.name === "AgentError" && /Couldn't check this conversation/.test(e.message));
+      assert.equal(f.world.newWindows.length, 0);
+    }, liveChatOf);
+  }
+});
 
 const sweeps = { n: 0, fail: false, left: [] };
 test("Needs you's open for a question in a chat with no window: that very conversation opens in a window of its project's workspace; an open one is reused; a task's session and a gone chat are refused with a sentence", () => run(async (f) => {

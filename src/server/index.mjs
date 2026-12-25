@@ -3114,7 +3114,7 @@ const agentsEngine = createAgentsEngine({
   checkupSummaries,
   topicsLead: {
     projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
-    liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : null), // routines: the project's chat
+    liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : undefined), // routines and Conversation: the project's chat; undefined = not built yet
     topicInChat,
   }, // topics lead (phase 3c)
   projectOverview: readProjectBriefing,

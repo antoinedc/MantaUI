@@ -1,5 +1,5 @@
 {"generatedBy":"tests/app-contract/inventory.mjs",
-"summary":{"surfaces":441,"byConsumer":{"desktop":369,"ios":239,"tools":58},"byKind":{"rpc":283,"http":84,"event":68,"pty":6,"sse":0},"withCase":402,"appUsedWithCase":"350/386"},
+"summary":{"surfaces":441,"byConsumer":{"desktop":369,"ios":238,"tools":58},"byKind":{"rpc":283,"http":84,"event":68,"pty":6,"sse":0},"withCase":402,"appUsedWithCase":"350/386"},
 "surfaces":[
 {"id":"event:accounts.moved","surface":"event","name":"accounts.moved","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
 {"id":"event:accounts.updated","surface":"event","name":"accounts.updated","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
@@ -358,7 +358,7 @@
 {"id":"rpc:progress:get","surface":"rpc","name":"progress:get","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient.swift"],"case":"chat-read"},
 {"id":"rpc:project:create-scratch","surface":"rpc","name":"project:create-scratch","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Sessions.swift"],"case":"files"},
 {"id":"rpc:project:meta:delete","surface":"rpc","name":"project:meta:delete","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"projects-mutate"},
-{"id":"rpc:projects:start-target","surface":"rpc","name":"projects:start-target","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Work.swift"],"case":"projects-read"},
+{"id":"rpc:projects:start-target","surface":"rpc","name":"projects:start-target","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"projects-read"},
 {"id":"rpc:pty:kill","surface":"rpc","name":"pty:kill","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Accounts.swift"],"case":"pty-rpc"},
 {"id":"rpc:pty:resize","surface":"rpc","name":"pty:resize","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"pty-rpc"},
 {"id":"rpc:pty:spawn","surface":"rpc","name":"pty:spawn","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Accounts.swift"],"case":"pty-rpc"},
