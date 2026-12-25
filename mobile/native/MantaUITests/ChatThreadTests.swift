@@ -154,7 +154,7 @@ final class ChatThreadTests: XCTestCase {
 
     // MARK: - What the one-conversation view replaces (spec §9)
 
-    func testAThreadedBoxDropsTheContinuationNoticeAndEarlierRowsButKeepsBranches() {
+    func testAThreadedBoxKeepsOnlyTheBranchNotice() {
         let continued = HandoffLinks(replaces: "a")
         XCTAssertNil(HandoffPrevious.notice(links: continued, title: { _ in "Old" }, handedOffTokens: nil, threaded: true))
         XCTAssertNotNil(HandoffPrevious.notice(links: continued, title: { _ in "Old" }, handedOffTokens: nil, threaded: false))
@@ -162,7 +162,7 @@ final class ChatThreadTests: XCTestCase {
                                               handedOffTokens: nil, threaded: true)?.text, "Branched from Old")
         let entries = [HandoffPreviousEntry(sessionId: "a", kind: .predecessor),
                        HandoffPreviousEntry(sessionId: "x", kind: .branchedFrom)]
-        XCTAssertEqual(HandoffPrevious.listed(entries, threaded: true).map(\.sessionId), ["x"])
+        XCTAssertTrue(HandoffPrevious.listed(entries, threaded: true).isEmpty)
         XCTAssertEqual(HandoffPrevious.listed(entries, threaded: false).map(\.sessionId), ["a", "x"])
     }
 

@@ -46,12 +46,4 @@ final class ChatMenuTests: XCTestCase {
         XCTAssertEqual(project.conversation?.sessionId, "ses_p")
         XCTAssertEqual(project.conversation?.kind, "project")
     }
-
-    func testPreviousSessionsAreNotListedWhenTheBoxThreadsThem() {
-        let lineage: [(sessionId: String, links: HandoffLinks?)] = [("ses_b", HandoffLinks(replaces: "ses_a"))]
-        let entries = HandoffPrevious.entries(lineage: lineage)
-        XCTAssertFalse(entries.isEmpty)
-        XCTAssertEqual(HandoffPrevious.listed(entries, threaded: false), entries)
-        XCTAssertTrue(HandoffPrevious.listed(entries, threaded: true).isEmpty)
-    }
 }
