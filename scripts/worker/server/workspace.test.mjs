@@ -32,6 +32,7 @@ function world(t, { memoryGB = 8 } = {}) {
       w.users.add(args.at(-1));
     }
     if (command === "userdel") w.users.delete(args[0]);
+    if (command === "cp" && w.stall && args[3].includes("/homes/a.new")) await w.stall;
     if (command === "cp") cpSync(args[2], args[3], { recursive: true });
     if (command === "pgrep") return { status: 1 };
     return { status: 0 };
@@ -157,6 +158,35 @@ test("systemd holds each workspace's port before anything runs in it; a port tak
   assert.equal(/:(\d+)\n/.exec(socketFile())[1], /LOOPBACK_PORT=(\d+)\n/.exec(w.dropIn("a"))[1]);
   await w.call("remove a");
   assert.ok(!existsSync(join(w.paths.units, "manta-ws@a.socket.d")));
+});
+
+test("a long copy holds up only its own workspace: another is made, and readings are answered", { timeout: 20000 }, async (t) => {
+  const w = world(t);
+  let release;
+  w.stall = new Promise((r) => (release = r));
+  const slow = w.make("a");
+  while (!w.calls.some((c) => c.startsWith("cp "))) await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await w.make("b")).state, "made");
+  const readings = await w.call("readings");
+  assert.deepEqual([readings.running, readings.max, readings.memoryTotal, readings.memoryAvailable, readings.diskFree], [2, 4, 8e9, 4e9, 50e9]);
+  assert.ok(readings.cores >= 1 && readings.load >= 0);
+  // the same workspace again waits for the first, so nothing of it is made twice
+  let again = null;
+  const second = w.make("a").then((r) => (again = r));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(again, null);
+  release();
+  await Promise.all([slow, second]);
+  assert.equal(again.state, "made");
+  assert.equal(w.calls.filter((c) => c.startsWith("useradd")).length, 2);
+});
+
+test("two made at once never take the same port or the last place", async (t) => {
+  const w = world(t, { memoryGB: 4.09 });
+  const made = await Promise.allSettled(["a", "b", "c"].map((n) => w.make(n)));
+  assert.equal(made.filter((r) => r.status === "fulfilled").length, 2);
+  const ports = made.flatMap((r) => (r.status === "fulfilled" ? [/PORT=(\d+)/.exec(w.dropIn(r.value.name))[1]] : []));
+  assert.equal(new Set(ports).size, 2);
 });
 
 test("wake cut at the service's start: the new times hold, so expire can't delete a workspace that may be running", async (t) => {

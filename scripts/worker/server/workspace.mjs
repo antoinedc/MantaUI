@@ -5,6 +5,9 @@
 // Everything may be cut anywhere and run again: the record is written before what it names exists, and deleted after it is gone.
 // How long a workspace runs, rests and is kept is always the caller's: nothing here assumes what it is used for.
 //
+// Locks (flock, freed by the kernel however a verb ends): `place` covers only what two workspaces share (a place, a port, the list of
+// users) and is never held over a copy, an install or a download; each workspace's verbs run under its own lock; readings take none.
+//
 // Root never writes or reads inside a workspace's folder once it belongs to its user (the task owns the links in it): those writes
 // run as that user.
 //
@@ -16,10 +19,11 @@
 //   <run>/<name>.json              the login proxy's file of a workspace; memory only
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statfsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
+import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
 
 export const PATHS = Object.freeze({
@@ -40,10 +44,32 @@ const LOGIN_USER = "manta-login";
 const HOME = "/home/manta-worker";
 
 export class Refused extends Error {}
+export class Busy extends Error {}
+const BUSY_STATUS = 75;
+
+/**
+ * `lock(name, fn)`: `fn` under the lock file `<dir>/.<name>.lock`. A `flock` child holds it for as long as its standard input is
+ * open, so it ends with this process too.
+ */
+export const fileLock = (dir, waitSeconds = 900) => async (name, fn) => {
+  const child = spawn("flock", ["--wait", String(waitSeconds), "--conflict-exit-code", String(BUSY_STATUS), join(dir, `.${name}.lock`), "sh", "-c", "echo; exec cat"], { stdio: ["pipe", "pipe", "inherit"] });
+  const exited = new Promise((resolve) => child.once("close", resolve));
+  await new Promise((resolve, reject) => {
+    child.once("error", (e) => reject(new Error(`flock could not be run (${e.code})`)));
+    child.stdout.once("data", resolve);
+    exited.then((status) => reject(status === BUSY_STATUS ? new Busy("the server is busy with another verb; try again") : new Error(`the lock ${name} can't be taken (flock ended with ${status})`)));
+  });
+  try {
+    return await fn();
+  } finally {
+    child.stdin.end();
+    await exited;
+  }
+};
 
 /** `--limit-ms`: how long it may run. `--keep-ms`: how long its files are kept once that limit stopped it. `--for-ms`: how long it rests. */
-const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [] };
-const NAMELESS = ["list", "room", "expire"];
+const FLAGS = { make: ["--image", "--limit-ms", "--keep-ms"], start: [], rest: ["--for-ms"], wake: ["--limit-ms", "--keep-ms"], remove: [], get: [], list: [], room: [], login: [], expire: [], readings: [] };
+const NAMELESS = ["list", "room", "expire", "readings"];
 
 /** argv → { verb, name, image, limitMs, keepMs, forMs }. Nothing but the exact shape passes; a refusal never quotes the input. */
 export function parseArgs(argv) {
@@ -126,7 +152,7 @@ export async function writeAtomic(file, text, mode = 0o600) {
   await rename(`${file}.tmp`, file);
 }
 
-export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true } = {}) {
+export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true } = {}) {
   const records = join(paths.state, "workspaces");
   const homes = join(paths.state, "homes");
   const images = join(paths.state, "images");
@@ -152,7 +178,8 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   }
   const save = (rec) => writeAtomic(recordFile(rec.name), JSON.stringify(rec));
   const names = () => (existsSync(records) ? readdirSync(records) : []).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((n) => NAME.test(n)).sort();
-  const all = () => Promise.all(names().map(read));
+  // (one may be removed between the listing and the read)
+  const all = async () => (await Promise.all(names().map(read))).filter(Boolean);
 
   async function need(name) {
     const rec = await read(name);
@@ -169,6 +196,13 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const busy = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
     const full = mem.available < GB || disk() < 10 * GB;
     return { room: full ? 0 : Math.max(0, max - busy), max };
+  }
+
+  /** What Manta chooses a server by. No lock is taken: it must answer during a long copy or install. */
+  async function readings() {
+    const mem = memory();
+    const running = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
+    return { memoryTotal: mem.total, memoryAvailable: mem.available, load: load(), cores: cores(), diskFree: disk(), running, max: capacity(mem.total) };
   }
 
   function release() {
@@ -274,28 +308,38 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await rm(join(homes, rec.name), { recursive: true, force: true });
     await rm(join(homes, `${rec.name}.new`), { recursive: true, force: true });
     await rm(join(temps, rec.name), { recursive: true, force: true });
-    if (await userExists(rec.name)) await exec("userdel", [user(rec.name)]);
+    await lock("place", async () => {
+      if (await userExists(rec.name)) await exec("userdel", [user(rec.name)]);
+    });
     await rm(`${recordFile(rec.name)}.tmp`, { force: true });
     await rm(recordFile(rec.name), { force: true });
   }
 
   async function make({ name, image, limitMs, keepMs }) {
-    let old = await read(name);
+    const old = await read(name);
     if (old && !["making", "removing"].includes(old.state)) {
       if (old.image !== image) throw new Refused(`workspace ${name} exists, made from another image`);
       return view(old);
     }
     const source = join(images, image);
     if (!existsSync(source)) throw new Refused(`there is no image ${image}`);
-    const rel = release();
     if (old) await destroy(old);
-    else if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
-    if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
-    const port = await freePort(new Set((await all()).map((r) => r.port)));
-    const rec = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
-    await save(rec);
+    // the place, the port and the user are taken in one step; the long copy that follows holds no lock but this workspace's
+    const rec = await lock("place", async () => {
+      // looked up under the lock: a release that no record names is deleted under it
+      const rel = release();
+      if (await userExists(name)) throw new Refused(`a user ${user(name)} is already on this server, and Manta did not make it`);
+      if ((await room()).room < 1) throw new Refused("this server has no room for another workspace");
+      const port = await freePort(new Set((await all()).map((r) => r.port)));
+      const made = { name, state: "making", image, release: rel, port, placeholder: `manta-placeholder-${randomBytes(32).toString("hex")}`, limitMs, keepMs, createdAt: now(), expiresAt: now() + limitMs };
+      await save(made);
+      await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
+      await holdPort(made);
+      await save(made);
+      return made;
+    });
+    const rel = rec.release;
 
-    await exec("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", user(name)]);
     const home = join(homes, name);
     const half = `${home}.new`;
     await rm(half, { recursive: true, force: true });
@@ -313,7 +357,6 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     await rm(temp, { recursive: true, force: true });
     await mkdir(temp, { recursive: true, mode: 0o700 });
     await chmod(temp, 0o1777);
-    await holdPort(rec);
     await writeDropIn(rec);
     rec.state = "made";
     await save(rec);
@@ -350,8 +393,12 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
   async function wake({ name, limitMs, keepMs }) {
     const rec = await need(name);
     if (!rec.url) throw new Refused(`workspace ${name} was never started`);
-    if (rec.state === "resting" && (await room()).room < 1) throw new Refused("this server has no room to wake a workspace");
-    return begin(rec, rec.url, { limitMs, keepMs });
+    if (rec.state !== "resting") return begin(rec, rec.url, { limitMs, keepMs });
+    // waking takes a place again
+    return lock("place", async () => {
+      if ((await room()).room < 1) throw new Refused("this server has no room to wake a workspace");
+      return begin(rec, rec.url, { limitMs, keepMs });
+    });
   }
 
   async function rest({ name, forMs }) {
@@ -393,13 +440,17 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     const failed = [];
     for (const name of names()) {
       try {
-        const rec = await read(name);
-        if (rec.state === "making" || rec.state === "removing") await destroy(rec);
-        else if (rec.expiresAt > now()) continue;
-        // it may hold work saved nowhere else, which only the box knows: stopped, not deleted
-        else if (rec.state === "running") await rest({ name, forMs: rec.keepMs });
-        else await destroy(rec);
-        done.push(name);
+        await lock(`ws-${name}`, async () => {
+          // read under its lock: one being made is waited for, not taken for one left half made
+          const rec = await read(name);
+          if (!rec) return;
+          if (rec.state === "making" || rec.state === "removing") await destroy(rec);
+          else if (rec.expiresAt > now()) return;
+          // it may hold work saved nowhere else, which only the box knows: stopped, not deleted
+          else if (rec.state === "running") await rest({ name, forMs: rec.keepMs });
+          else await destroy(rec);
+          done.push(name);
+        });
       } catch (e) {
         failed.push(`${name}: ${e.message}`);
       }
@@ -421,15 +472,21 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     get,
     list: async () => ({ workspaces: (await all()).map(view) }),
     room,
+    readings,
     login,
     expire,
   };
+  /** These change one workspace: one at a time for each name. */
+  const OWN = new Set(["make", "start", "wake", "rest", "remove", "login"]);
 
   return {
     /** `stdin()` → the whole of standard input, asked for only by the verbs that take something secret. */
     call: async (argv, stdin) => {
       const args = parseArgs(argv);
-      return verbs[args.verb](args, stdin);
+      if (!OWN.has(args.verb)) return verbs[args.verb](args, stdin);
+      // standard input is taken before the lock: a caller slow to send it holds up nobody
+      const input = ["start", "login"].includes(args.verb) ? await stdin() : undefined;
+      return lock(`ws-${args.name}`, () => verbs[args.verb](args, async () => input));
     },
   };
 }
