@@ -119,7 +119,7 @@ function beforeStartingAgain(row, runs) {
  * @param {{ remediesFor: (job: object) => Promise<object|null> }} deps.refusals
  * @param {object} deps.facts `usableAccounts(provider)`, `limitResetsAt(job)`, `projectFolderExists(project)`, `folderExists(path)`, `hasAccounts(provider)`, `sessionExists(sessionId)`, `routineSchedule(routineId)` (`{ enabled, nextRunAt }`, null when deleted)
  * @param {object} deps.actions `resume(job, { prompt, model })`, `handOffAgain({ jobId, itemId })`, `rerunTracked({ itemId, project })`, `runRoutine(routineId)`,
- *   `routineRanSince(routineId, at)`, `pauseRoutine(routineId)`, `dropItem({ itemId, project })`, `chooseAccount(sessionId, { provider, seatId, byUser })`, `tellLead({ project, messageId, text })`
+ *   `routineRanSince(routineId, at)`, `pauseRoutine(routineId)`, `sayFailed(runId)`, `dropItem({ itemId, project })`, `chooseAccount(sessionId, { provider, seatId, byUser })`, `tellLead({ project, messageId, text })`
  * @param {() => void} [deps.onChange] the Needs-you entries or a count may have moved
  */
 export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals, facts, actions, onChange = () => {}, now = Date.now, log = console }) {
@@ -626,7 +626,10 @@ export function createRecoveryEngine({ handle, ledger, loadJobs, gate, refusals,
     const routine = row.routine_id ? await facts.routineSchedule(row.routine_id) : null;
     if (row.routine_id) {
       if (!routine) return void settle(row, "superseded"); // deleted since
-      if (routine.enabled && routine.nextRunAt != null && routine.nextRunAt - now() < ROUTINE_SOON_MS) return void settle(row, "next-run");
+      if (routine.enabled && routine.nextRunAt != null && routine.nextRunAt - now() < ROUTINE_SOON_MS) {
+        settle(row, "next-run"); // nobody is asked about this run, so its failure is said after all
+        return void (await actions.sayFailed(row.run_id));
+      }
     }
     const job = jobOf(row, jobs);
     const there = await canResume(row, job);
