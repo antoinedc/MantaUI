@@ -5,7 +5,7 @@ VERDICT: CHANGES
 COMMIT: 3e72dafa (branch needs-build-add-your-own-servers-job_32bf50a6-e456-4aff-a4b4-20f37f5486e5)
 CORPUS: evidence/own-servers-2026-12-25/ (two scripts, run by me on throwaway VMs), plus the shipped machine test
 UNVERIFIED: after a reboot; a server without eBPF (simulated only); a server behind a router; a box behind its public address
-CHANGES: 1 to 6 below
+CHANGES: 1 to 8 below (7 and 8 come from @reviewer, round 1; 3, 4 and 5 were found by both)
 NEXT: the @dev brief in section 5; on return, @tech-lead
 ```
 
@@ -56,7 +56,16 @@ What fails is the edges of joining and leaving: most stock servers can't join, a
 
 6. **A repair asks for 20 GB free again.** READ, `join.sh`. A server in use can hold less than that, and then the command that should repair it refuses. Ask 20 GB for a first join only; for a repair, only what a release needs (about 2 GB).
 
+7. **An ordinary user of the server could take over root** (@reviewer). READ: the four `tar` calls in `join.sh` and `release.mjs`.
+   - Unpacked as root, files keep the archive's owner number. Node's is 1000, usually the first person's account on a server. That user could rewrite programs that root runs.
+   - Fix: `--no-same-owner` in all four. I missed this one.
+
+8. **A failed download leaves everything behind** (@reviewer). REPRODUCED in bash: when a command fails, the cleanup runs after the function's variables are gone and stops at "unbound variable".
+   - Fix: the cleanup must not depend on the function's local variables. Test it with a real failing download, not only with `die`.
+
 ## 3. Not blocking
+
+- With root's umask at 027 a fit server is refused (@reviewer).
 
 - An answer that isn't ours (a proxy's error page) makes `join.sh` end with an empty line. Say that the box gave an unexpected answer.
 - `.ws-<name>.lock` files stay after a workspace is removed: one empty file per task. Delete them in the hourly cleanup, under the lock.
@@ -75,17 +84,22 @@ What fails is the edges of joining and leaving: most stock servers can't join, a
 - Settles the note from #672: ignore a new question or permission request whose id another task already holds, in the live event and in the re-read. It is a condition for the first task on a user's server.
 - `make` keeps 10 GB free after the copy.
 
+**For PR 3: the designer's five requests** (`docs/screens/servers/contract.md`, branch `needs-design-add-your-own-server`). All accepted; they replace spec §7 where they differ.
+- Reasons as codes, `until` and `addedAt` in each row, `addId` and `tailnetOnly` with the command, `joined` in the change event.
+- Remove answers once the removal has begun. "Removing" is stored with the server, so it survives a restart of the box, and the box goes on with it by itself.
+
 ## 5. Brief for @dev
 
 - **Goal:** any supported server can join, and joining, repairing, updating and removing can each fail or meet another without leaving a server that is broken or can't be removed.
 - **Start from:** the branch above. Merge main first (no conflict on 25 Dec).
 - **Read first:** this review, `2026-12-25-tech-review-own-servers.md`.
-- **Build:** changes 1 to 6 and section 3. Each reproduced change gets a test that fails without the fix.
+- **Build:** changes 1 to 8 and section 3. The round that started on 25 Dec from @reviewer's list covers 3, 4, 5, 7 and 8; **1, 2 and 6 are new**. Each reproduced change gets a test that fails without the fix.
 - **Settled:** everything in the tech review; the library is asked for, not shipped to the server.
 - **Out of bounds:** PR 2 work, new user-facing controls, installing packages on the user's server.
 - **Done when**
   - `other-distributions.sh`: Debian 12, Rocky 9 and Fedora 41 as they come are refused with the package's name and nothing left; with it installed, they join and are removed cleanly.
   - `join-update-remove.sh`: step 1 shows the wall's reason; step 5 answers a command; step 7 ends with nothing left.
+  - No file under `/opt/manta-releases` belongs to anyone but root. A download that fails leaves nothing and no row on the box.
   - An uninstall cut at each of its steps, then run again, leaves nothing.
   - A repair cut after the join: the old link still polls, and another server can join from the same address.
   - `vm.e2e.mjs`, both phases, the second after a real reboot.
