@@ -752,7 +752,7 @@ test("a commit no branch holds, made by a task that then ended, is there when th
   });
 });
 
-test("REVIEW #642 round 2: a follow-up is not started without its saved work, untold, when git could only half remove the folder", async () => {
+test("REVIEW #642 round 2: a follow-up is not started without its saved work, untold, when git could only half remove the folder", { skip: process.getuid?.() === 0 }, async () => {
   await withKept(async (v) => {
     const { w, start: startHere } = v;
     const job = await startHere();
