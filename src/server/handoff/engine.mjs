@@ -592,6 +592,36 @@ export function createHandoffEngine(deps = {}) {
   }
 
   /**
+   * `resend`: the sender never heard what became of this message id. V2 dedupes a repeated id only inside one session,
+   * so before it is forwarded past the part it was sent to, ask the parts behind the target (and the target itself
+   * while a fence would forward it) whether they already hold it. Returns that part, or null. A part that can't be
+   * asked throws: sending then could run the instruction twice.
+   */
+  async function partHolding(parts, messageId) {
+    for (const part of parts) {
+      // Inbox first: an item only ever moves from the inbox into the transcript.
+      const inbox = await oc.listInbox(part).catch((e) => {
+        if (e?.status === 404) return []; // a deleted session holds nothing
+        throw e;
+      });
+      if (inbox.some((item) => item.id === messageId)) return part;
+      const { state: found } = await oc.readMessage(part, messageId);
+      if (found === "found") return part;
+      if (found !== "missing") throw new Error("Couldn't check whether this message already arrived — try again.");
+    }
+    return null;
+  }
+
+  /** The parts a message for `sessionId` would be forwarded past. Synchronous: a first send never waits on the check. */
+  function forwardedPast(sessionId) {
+    const { target, fenced } = resolveAdmissionTarget(sessionId);
+    const parts = [];
+    for (let part = sessionId; part !== target && !parts.includes(part); part = state.links[part].replacedBy) parts.push(part);
+    if (fenced) parts.push(target);
+    return parts;
+  }
+
+  /**
    * A message to a session — the one entry point every prompt/synthetic writer
    * goes through (promptDelivery's send, the rpc send handler, delegate's result
    * post). The FIRST synchronous action is the resolve + reserve.
@@ -601,6 +631,11 @@ export function createHandoffEngine(deps = {}) {
    * @returns {Promise<{ deliveredTo: string, held?: boolean, messageId?: string }>}
    */
   async function admit(kind, sessionId, rawArgs) {
+    const passed = kind === "prompt" && rawArgs?.resend === true && rawArgs.messageID ? forwardedPast(sessionId) : [];
+    if (passed.length) {
+      const holder = await partHolding(passed, rawArgs.messageID);
+      if (holder) return { deliveredTo: holder };
+    }
     const { target, fenced } = resolveAdmissionTarget(sessionId); // sync, before any await
     const cont = state.continuations[target];
     // An automatic handoff is being written: a result waits for the successor instead of starting a turn that throws the

@@ -91,6 +91,9 @@ final class MantaAPIClient: Sendable {
         if let delivery = input.delivery {
             argsDict["delivery"] = delivery
         }
+        if let resend = input.resend {
+            argsDict["resend"] = resend
+        }
         if let spoken = input.spoken {
             argsDict["spoken"] = ["noteId": spoken.noteId, "recordedAt": spoken.recordedAt]
         }
