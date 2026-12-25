@@ -50,6 +50,11 @@ final class MantaAPIClient: Sendable {
         return try await call("opencode:messages", args: args, as: [OpencodeMessage].self) ?? []
     }
 
+    /// `thread:get` — the sessions forming the conversation `sessionId` belongs to (`handoff-thread-1`).
+    func thread(sessionId: String) async throws -> ChatThreadInfo {
+        try await callRequired("thread:get", args: [sessionId], as: ChatThreadInfo.self)
+    }
+
     /// `opencode:context` — the transcript-derived context breakdown for a
     /// session, same shape as the live `stream/context` frame's payload
     /// (`computeContextBreakdown`: `freshInput`, `cacheRead`, `cacheWrite`,

@@ -44,6 +44,7 @@ enum BoxCapability: String, CaseIterable, Sendable {
     case transcriptRuns = "transcript-runs-1"
     case workReads = "work-reads-1"
     case questionAct = "question-act-1"
+    case handoffThread = "handoff-thread-1"
 }
 
 struct BoxCapabilities: Equatable, Sendable {

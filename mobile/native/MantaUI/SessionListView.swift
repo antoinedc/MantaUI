@@ -65,6 +65,8 @@ struct SessionListView: View {
     /// The session a `.message` route last put on screen, so a repeat doesn't
     /// rebuild the stack under the chat.
     @State private var routedSessionID: String?
+    /// Which incoming link is the newest: an older lookup that answers late is dropped.
+    @State private var routes = ThreadRoutes()
     @State private var handledInitialRoute = false
     /// The row that carries the `fill` background while its session is OPEN.
     /// Cleared the moment you come back to the list: a highlight there reads as
@@ -460,6 +462,7 @@ struct SessionListView: View {
     private func push(_ target: SessionOpenTarget) {
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
         routedSessionID = target.sessionId
+        _ = routes.begin()
         path.append(target)
     }
 
@@ -471,10 +474,10 @@ struct SessionListView: View {
         case .session(let key):
             navigator.pending = nil
             Task { await openSessionRoute(windowKey: key) }
-        case .message(let sessionID, _):
+        case .message(let sessionID, _, _):
             // Put the chat on screen and LEAVE the route pending: the chat screen
             // consumes it (scroll + highlight) and clears it.
-            openMessageRoute(sessionID: sessionID)
+            openMessageRoute(sessionID)
         case .settings(let section):
             navigator.pending = nil
             Task { await presentSettings(section: section) }
@@ -486,6 +489,7 @@ struct SessionListView: View {
     }
 
     private func openSessionRoute(windowKey: String) async {
+        _ = routes.begin()
         sheetRoute = nil
         showSettings = false
         var target = SessionRouteLogic.window(forKey: windowKey, in: store.projects)
@@ -507,19 +511,63 @@ struct SessionListView: View {
         path = next
     }
 
-    private func openMessageRoute(sessionID: String) {
+    /// Every session of the conversation whose chat is on screen.
+    private var onScreenThread: Set<String> {
+        guard !path.isEmpty, let visible = MantaPushRouter.shared.visibleSessionID else { return [] }
+        return MantaPushRouter.shared.visibleThreadIDs.union([visible])
+    }
+
+    private func openMessageRoute(_ sessionID: String) {
         sheetRoute = nil
         showSettings = false
+        // The chat already on screen (it may have moved on since it was opened) takes the route itself.
+        if onScreenThread.contains(sessionID) {
+            _ = routes.begin()
+            return
+        }
         guard routedSessionID != sessionID || path.isEmpty else { return }
         routedSessionID = sessionID
-        var next = NavigationPath()
-        if let found = SessionRouteLogic.window(forSessionID: sessionID, in: store.projects) {
-            if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
-            next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: sessionID))
-        } else {
-            next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: sessionID))
+        let ticket = routes.begin()
+        Task {
+            let live = await liveSessionID(of: sessionID)
+            let landing = routes.landing(ticket, asked: sessionID, live: live, onScreen: onScreenThread)
+            // Nothing is pushed for it unless it opens, so the same link must still work next time.
+            if landing != .open, routedSessionID == sessionID { routedSessionID = nil }
+            switch landing {
+            case nil:
+                return
+            case .stay:
+                // The chat didn't know this session as its own: hand it the jump under the name it has.
+                // The newest link to that session counts: one tapped meanwhile waited for this lookup.
+                if case .message(sessionID, let latest, let part)? = navigator.pending {
+                    navigator.open(.message(sessionID: live, messageID: latest, partID: part ?? sessionID))
+                }
+                return
+            case .open:
+                break
+            }
+            var next = NavigationPath()
+            if let found = SessionRouteLogic.window(forSessionID: live, in: store.projects) {
+                if !found.project.isEmpty { store.noteOpened(project: found.project, index: found.windowIndex) }
+                next.append(SessionOpenTarget(project: found.project, windowIndex: found.windowIndex, name: found.name, sessionId: live))
+            } else {
+                next.append(SessionOpenTarget(project: "", windowIndex: 0, name: "session", sessionId: live))
+            }
+            path = next
         }
-        path = next
+    }
+
+    /// A link to a session the conversation has since left opens its live one (`handoff-thread-1`).
+    private func liveSessionID(of sessionId: String) async -> String {
+        guard SessionRouteLogic.window(forSessionID: sessionId, in: store.projects) == nil,
+              BoxCapabilitiesStore.shared.has(.handoffThread) == true else { return sessionId }
+        do {
+            return try await MantaAPIClient.live().thread(sessionId: sessionId).liveSessionId
+        } catch {
+            // The chat asks again when it opens, and moves to the live session then.
+            NSLog("[thread] couldn't resolve %@: %@", sessionId, String(describing: error))
+            return sessionId
+        }
     }
 
     /// UIKit refuses a new presentation while another is still dismissing, so
@@ -622,6 +670,16 @@ struct SessionListView: View {
 
     /// The chat a notification came from, under the name and project the list knows it by.
     private func openSession(_ sessionId: String) {
+        let ticket = routes.begin()
+        guard !onScreenThread.contains(sessionId) else { return }
+        Task {
+            let live = await liveSessionID(of: sessionId)
+            guard routes.landing(ticket, asked: sessionId, live: live, onScreen: onScreenThread) == .open else { return }
+            pushSession(live)
+        }
+    }
+
+    private func pushSession(_ sessionId: String) {
         if let project = store.projects.first(where: { $0.windows.contains { $0.opencodeSessionId == sessionId } }),
            let window = project.windows.first(where: { $0.opencodeSessionId == sessionId }) {
             push(SessionOpenTarget(project: project.tmuxSession, windowIndex: window.index, name: window.name, sessionId: sessionId))

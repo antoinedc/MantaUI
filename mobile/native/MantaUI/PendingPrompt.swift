@@ -21,7 +21,8 @@ struct PendingPrompt: Equatable, Codable, Identifiable, Sendable {
     }
 
     let id: String
-    let sessionId: String
+    /// Moves with the conversation when it continues in a new session.
+    var sessionId: String
     let text: String
     let attachments: [SendPromptInput.Attachment]
     let model: SendPromptInput.Model?
@@ -83,13 +84,31 @@ enum PendingPromptStore {
         return migrated
     }
 
-    /// Persist ONE session's rows without disturbing any other session's: the
-    /// outbox is a single box-wide list, so writing a session's rows alone would
-    /// erase every other session's failed / uncertain rows (the tap-to-retry
-    /// rows are the only record that a message may not have been sent).
-    static func persist(_ sessionRows: [PendingPrompt], sessionId: String, to defaults: UserDefaults = .standard) {
-        let others = load(defaults).filter { $0.sessionId != sessionId }
-        save(others + sessionRows, to: defaults)
+    /// Write what ONE screen changed since it last saved (`saved`), and nothing else: the outbox is a single box-wide
+    /// list, and another screen may have added, sent or taken over rows meanwhile, also of the same session. A changed
+    /// row that is no longer stored under `sessionId` was taken over or sent elsewhere, so it isn't written back.
+    /// `rows` in the result is what the screen holds from now on: its own changes, and the stored version of the rest.
+    static func merging(_ rows: [PendingPrompt], saved: [PendingPrompt], sessionId: String,
+                        into all: [PendingPrompt]) -> (all: [PendingPrompt], rows: [PendingPrompt]) {
+        let current = Set(rows.map(\.id))
+        let removed = Set(saved.map(\.id)).subtracting(current)
+        var next = all.filter { $0.sessionId != sessionId || !removed.contains($0.id) }
+        var held: [PendingPrompt] = []
+        for row in rows {
+            guard let before = saved.first(where: { $0.id == row.id }) else {
+                next = upsert(row, into: next)
+                held.append(row)
+                continue
+            }
+            guard let stored = next.first(where: { $0.id == row.id && $0.sessionId == sessionId }) else { continue }
+            if row == before {
+                held.append(stored)
+            } else {
+                next = upsert(row, into: next)
+                held.append(row)
+            }
+        }
+        return (next, held)
     }
 
     static func prompts(for sessionId: String, in all: [PendingPrompt]) -> [PendingPrompt] {
@@ -103,6 +122,31 @@ enum PendingPromptStore {
             return out
         }
         return all + [prompt]
+    }
+
+    /// The conversation `old` continues in `new`: its held rows go with it.
+    static func moving(_ all: [PendingPrompt], from old: String, to new: String) -> [PendingPrompt] {
+        all.map { prompt in
+            guard prompt.sessionId == old else { return prompt }
+            var moved = prompt
+            moved.sessionId = new
+            return moved
+        }
+    }
+
+    /// Handoffs made while the chat wasn't open: the rows left under every session it replaced belong to `session`
+    /// now, once each and in the state they were in. A send still in flight stays with its sender until it ends.
+    static func adopting(_ all: [PendingPrompt], previous: [HandoffPreviousEntry],
+                         into session: String) -> [PendingPrompt] {
+        let replaced = Set(previous.filter { $0.kind == .predecessor }.map(\.sessionId))
+        var held = Set(all.filter { $0.sessionId == session }.map(\.id))
+        return all.compactMap { prompt in
+            guard replaced.contains(prompt.sessionId), prompt.state != .sending else { return prompt }
+            guard held.insert(prompt.id).inserted else { return nil }
+            var moved = prompt
+            moved.sessionId = session
+            return moved
+        }
     }
 
     static func remove(id: String, from all: [PendingPrompt]) -> [PendingPrompt] {

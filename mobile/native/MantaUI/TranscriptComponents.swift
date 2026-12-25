@@ -904,6 +904,10 @@ enum TranscriptBlock: Equatable, Sendable {
     /// card from the record its marker names. Keyed by the PART id, so it is
     /// stable across a refetch.
     case handoff(HandoffToolRef)
+    /// Where the conversation continued in a new session: the thin "Handoff" row, keyed by that session.
+    case handoffRow(TranscriptHandoffRow)
+    /// An earlier part of the conversation whose session no longer exists.
+    case sessionDeleted(String)
     /// A user turn that was produced by a `/command` or skill: drawn as one
     /// collapsed `› /name args` band instead of the expanded template. Keyed by
     /// the user message id.
@@ -926,7 +930,7 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .reasoning, .turnFooter: return nil
+             .handoffRow, .sessionDeleted, .reasoning, .turnFooter: return nil
         }
     }
 }

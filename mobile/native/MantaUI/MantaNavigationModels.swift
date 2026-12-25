@@ -6,7 +6,8 @@ import Foundation
 enum MantaRoute: Hashable, Sendable {
     /// windowKey = "<project>#<windowIndex>"
     case session(windowKey: String)
-    case message(sessionID: String, messageID: String)
+    /// `partID` = the session of the conversation that holds the message, when the link knows it.
+    case message(sessionID: String, messageID: String, partID: String? = nil)
     case review(sessionID: String)
     case settings(section: String?)
 }

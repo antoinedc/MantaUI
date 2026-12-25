@@ -142,6 +142,15 @@ struct TranscriptWidgetView: Codable, Equatable, Sendable {
     }
 }
 
+/// The row where a conversation continued in a new session (`sessionId`).
+struct TranscriptHandoffRow: Equatable, Sendable, Identifiable {
+    let sessionId: String
+    /// The handoff text behind the row; nil when no message holds it (nothing to open).
+    let text: String?
+
+    var id: String { sessionId }
+}
+
 /// `message.view`.
 struct TranscriptMessageView: Codable, Equatable, Sendable {
     var turn: TranscriptTurnView?
@@ -153,17 +162,21 @@ struct TranscriptMessageView: Codable, Equatable, Sendable {
     /// The runs of tool calls this message touches (D11): the full view on the run's placement message, a reference
     /// elsewhere. A malformed entry is skipped, never the whole list.
     var runs: [TranscriptRunEntry]
+    /// This message holds the handoff text: it is drawn as the thin "Handoff" row.
+    var handoff: Bool?
 
     init(turn: TranscriptTurnView? = nil, truncation: TranscriptTruncationView? = nil, media: [TranscriptMediaView] = [],
-         runs: [TranscriptRunEntry] = [], widgets: [TranscriptWidgetView] = []) {
+         runs: [TranscriptRunEntry] = [], widgets: [TranscriptWidgetView] = [],
+         handoff: Bool? = nil) {
         self.turn = turn
         self.truncation = truncation
         self.media = media
         self.widgets = widgets
         self.runs = runs
+        self.handoff = handoff
     }
 
-    private enum CodingKeys: String, CodingKey { case turn, truncation, media, widgets, runs }
+    private enum CodingKeys: String, CodingKey { case turn, truncation, media, widgets, runs, handoff }
 
     init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -172,6 +185,7 @@ struct TranscriptMessageView: Codable, Equatable, Sendable {
             media = []
             widgets = []
             runs = []
+            handoff = nil
             return
         }
         turn = (try? c.decodeIfPresent(TranscriptTurnView.self, forKey: .turn)) ?? nil
@@ -179,6 +193,7 @@ struct TranscriptMessageView: Codable, Equatable, Sendable {
         media = ((try? c.decodeIfPresent(LossyList<TranscriptMediaView>.self, forKey: .media)) ?? nil)?.items ?? []
         widgets = ((try? c.decodeIfPresent(LossyList<TranscriptWidgetView>.self, forKey: .widgets)) ?? nil)?.items ?? []
         runs = ((try? c.decodeIfPresent(LossyList<TranscriptRunEntry>.self, forKey: .runs)) ?? nil)?.items ?? []
+        handoff = (try? c.decodeIfPresent(Bool.self, forKey: .handoff)) ?? nil
     }
 }
 

@@ -4624,8 +4624,6 @@ const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcS
     handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
-    // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
-    if (reconnect) oc.invalidateProvidersCache({ restarted: true });
     // Every connect (the first too) then reconciles with opencode: after a restart the box knows no sessions yet, so
     // this is what finds the running turns and pending asks it would otherwise never hear about.
     const resynced = reconnect
