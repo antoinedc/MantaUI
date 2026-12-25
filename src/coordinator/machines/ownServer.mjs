@@ -82,8 +82,12 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       if (!id.startsWith(prefix)) return void log("error", `image ${id} is not this box's: not deleted`);
       await verb(["drop", id]);
     },
-    /** What a task runs after its checkout on the image: the server recorded it when it prepared it. */
-    prepared: async (image) => (await images()).find((i) => i.name === image)?.setup,
+    /** What a task runs after its checkout on the image, and whether the install failed: the server recorded both when it prepared it. */
+    async prepared(image) {
+      const found = (await images()).find((i) => i.name === image);
+      // (an older server says nothing of a failure)
+      return { setup: found?.setup, failed: found?.failed === true };
+    },
 
     async make({ name, image, limitMs, login, made }) {
       checkLogin(login);
