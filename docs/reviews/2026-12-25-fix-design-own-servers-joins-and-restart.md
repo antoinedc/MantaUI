@@ -81,8 +81,8 @@ No outside tool applies: this is our own bookkeeping.
 ## 5. Brief for @dev
 
 - **To:** @dev. **Goal:** the box lists, repairs and removes a server only on proof from that server.
-- **This is not PR 2.** One small PR of its own. It needs neither the M1 verdict nor PR 2. If a PR 2 build is running, leave it alone; whichever merges
-  second takes main in.
+- **This is not PR 2.** PR 2 (tasks on one server) is already being built by job_645e0faa: don't start, continue or repeat it. This is one small PR of its own,
+  from main, and it needs nothing from PR 2. Both touch `ownServers.mjs`; whichever merges second takes main in.
 - **Read first:** this note; `src/server/ownServers.mjs`; `scripts/worker/server/{join.sh,release.mjs,link.mjs}`.
 - **Build**
   1. `ownServers.mjs`: decisions 1, 2, 4 and point 7. An expired note is handled wherever the store is read (list, join, a server's call), without a timer.
