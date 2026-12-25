@@ -4251,3 +4251,12 @@ export function uncertainChatSendCopy(error: unknown): string | null {
     ? "Couldn't confirm this was sent — check pending messages"
     : null;
 }
+
+/** A message the user sent is folded to this many lines (the iPhone's `UserPromptClamp.lineLimit`). */
+export const SENT_MESSAGE_FOLD_LINES = 4;
+
+/** Whether a laid-out text is longer than the fold. Half a line of slack: a line holding a smaller monospace link stands a pixel or two
+ *  taller than `lineHeight`, and only a real fifth line may offer "Show more". */
+export function exceedsFold(textHeight: number, lineHeight: number): boolean {
+  return textHeight > lineHeight * (SENT_MESSAGE_FOLD_LINES + 0.5);
+}

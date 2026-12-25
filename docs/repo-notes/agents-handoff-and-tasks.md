@@ -93,4 +93,4 @@ Spec `docs/superpowers/specs/2026-12-25-handoff-one-conversation.md`. A handoff 
 - `useTranscriptState` keeps the live part; `useThreadParts` holds the parts above it (`thread:get`, only with `handoff-thread-1`). Actions on an earlier message use that message's own session id; context meter, todos, running state and naming read the live part.
 - The handoff message is a `HandoffRow` (native `<details>`). A part whose message isn't marked (`view.handoff`) gets a plain "Handoff" line and its text stays visible: never guess from headings.
 - "Load earlier" holds the reader's place itself (`holdPlace.ts`): Virtuoso estimates added rows from the first row, which here is often the thin handoff line.
-- Delete sends `wholeThread` only with `handoff-delete-1`.
+- Delete removes one session, as before the handoff work; deleting a whole conversation is not built (the box's `wholeThread` is not asked for).

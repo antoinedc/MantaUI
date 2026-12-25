@@ -98,7 +98,7 @@ describe("highlightMatchesIn / flashMessageRow with query", () => {
     (globalThis as { CSS?: unknown }).CSS = { highlights: new Map() };
     class FakeHighlight {
       ranges: Range[];
-      constructor(ranges: Range[] = []) {
+      constructor(...ranges: Range[]) {
         this.ranges = ranges;
       }
     }

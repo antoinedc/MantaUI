@@ -61,10 +61,10 @@ test("off does nothing; on, a task is handed over; a dead service is taken back 
   assert.equal(await local.claim({ ...job("agent"), agent: "agent-other" }), null);
   const first = job("j1");
   first.place = await local.claim(first);
-  assert.deepEqual(first.place, { on: "machine", local: true, key: "j1:1", session: "ses_j1" });
+  assert.deepEqual(first.place, { on: "machine", local: true, key: "j1:1000000", session: "ses_j1" });
   assert.equal(await local.hand(first), true);
   for (let i = 0; i < 200 && !results.length; i++) await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual(results, [["j1:1", "done"]]);
+  assert.deepEqual(results, [["j1:1000000", "done"]]);
   // a run that is over takes no new limit, and that is said
   await assert.rejects(local.limits(first, { ceilingMs: 3_600_000 }), /run is over/);
 
@@ -134,8 +134,8 @@ test("switched off while a task is being handed over: the run is withdrawn, and 
   const second = job("j2");
   second.place = await local.claim(second);
   assert.equal(await local.hand(second), true);
-  for (let i = 0; i < 100 && !statuses.some(([key, s]) => key === "j2:1" && s === "terminal"); i++) await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual(statuses.filter(([key, s]) => key === "j1:1" && ["offered", "assigned", "running"].includes(s)), [], "the new worker takes nothing of the old launch");
+  for (let i = 0; i < 100 && !statuses.some(([key, s]) => key === "j2:1000000" && s === "terminal"); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(statuses.filter(([key, s]) => key === "j1:1000000" && ["offered", "assigned", "running"].includes(s)), [], "the new worker takes nothing of the old launch");
 });
 
 test("the service is written from the shared template, private, with nothing of this server's environment but PATH", async (t) => {

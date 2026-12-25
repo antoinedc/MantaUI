@@ -1,4 +1,5 @@
 import { planHighlightRanges } from "./chatUtils";
+import { revealIfFolded } from "./foldReveal";
 
 export const FLASH_MS = 1200;
 const FLASH_CLASS = "manta-message-flash";
@@ -7,14 +8,29 @@ export const FLASH_POLL_MS = 50;
 
 export const SEARCH_HIGHLIGHT_NAME = "manta-search-hit";
 
+/** The keys that scroll a list. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+/** Abort `controller` as soon as the reader scrolls the transcript (wheel, touch, scrollbar, keys). Aborting it removes the listeners. */
+function abortOnReaderScroll(controller: AbortController): void {
+  const listen = { capture: true, passive: true, signal: controller.signal };
+  // any press in the list, the scrollbar included
+  for (const type of ["wheel", "touchstart", "pointerdown"] as const) {
+    window.addEventListener(type, (e) => (e.target as Element).closest?.(".manta-transcript") && controller.abort(), listen);
+  }
+  // keys scroll the list without the focus being inside it; keys typed in a field do not
+  window.addEventListener("keydown", (e) => SCROLL_KEYS.has(e.key) && !(e.target as Element).closest?.("input, textarea, [contenteditable]") && controller.abort(), listen);
+}
+
 /**
  * Paint `query` inside `el` using the CSS Custom Highlight API, and return a
- * function that clears it. No-ops (returning a no-op cleaner) when the browser
- * has no Custom Highlight API, or when there is nothing to match.
+ * function that clears it. A first match hidden in a folded message unfolds it,
+ * unless `signal` is aborted first.
+ * Paints nothing (returning a no-op cleaner) when the browser has no Custom
+ * Highlight API, or when there is nothing to match.
  */
-export function highlightMatchesIn(el: Element, query: string): () => void {
+export function highlightMatchesIn(el: Element, query: string, signal = new AbortController().signal): () => void {
   const noop = () => {};
-  if (typeof CSS === "undefined" || !("highlights" in CSS)) return noop;
   if (!query || query.trim().length === 0) return noop;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
@@ -35,13 +51,15 @@ export function highlightMatchesIn(el: Element, query: string): () => void {
     range.setEnd(nodes[r.endNode], r.endOffset);
     return range;
   });
+  revealIfFolded(ranges[0], signal);
+  if (typeof CSS === "undefined" || !("highlights" in CSS)) return noop;
   // `Highlight` is non-standard-ish (Chromium). Match the runtime we feature-
   // detect for: only register when the constructor is present too.
   const Hl = (globalThis as { Highlight?: unknown }).Highlight as
-    | (new (ranges?: Range[]) => Highlight)
+    | (new (...ranges: Range[]) => Highlight)
     | undefined;
   if (typeof Hl !== "function") return noop;
-  CSS.highlights.set(SEARCH_HIGHLIGHT_NAME, new Hl(ranges));
+  CSS.highlights.set(SEARCH_HIGHLIGHT_NAME, new Hl(...ranges));
   return () => {
     CSS.highlights.delete(SEARCH_HIGHLIGHT_NAME);
   };
@@ -76,6 +94,9 @@ export function flashMessageRow(
   let removeTimer: number | null = null;
   let pollTimer: number | null = null;
   let clearHighlight: (() => void) | null = null;
+  // A fold still waiting to open is called off by cancelling the flash or by the reader scrolling; the flash's own expiry does not do it.
+  const reveal = new AbortController();
+  if (query) abortOnReaderScroll(reveal);
   const deadline = Date.now() + FLASH_WAIT_MS;
   // Escape with CSS.escape where available (Chromium); jsdom ships no CSS.escape,
   // so fall back to the raw id there. Message ids are opaque strings from
@@ -94,7 +115,7 @@ export function flashMessageRow(
 
   const applyFlash = (el: Element) => {
     el.classList.add(flashClass);
-    if (query) clearHighlight = highlightMatchesIn(el, query);
+    if (query) clearHighlight = highlightMatchesIn(el, query, reveal.signal);
     removeTimer = window.setTimeout(() => {
       el.classList.remove(flashClass);
       clearHighlight?.();
@@ -120,6 +141,7 @@ export function flashMessageRow(
 
   return () => {
     cancelled = true;
+    reveal.abort();
     if (pollTimer !== null) clearTimeout(pollTimer);
     if (removeTimer !== null) clearTimeout(removeTimer);
     find()?.classList.remove(flashClass);
