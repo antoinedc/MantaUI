@@ -6,6 +6,7 @@
 | 2026-12-25 | #565 last recovery fixes, round 3 | repeats after a fresh start | changes requested (mergeable switched off) | 2026-12-25-owner-review-lost-machine-resume.md, 2bc330bb | @dev: incomplete machine record; retry with no row. Tests not re-run by owner |
 | 2026-12-25 | #565 incomplete machine records, retry with no row, round 4 | repeats after a fresh start | signed off to merge switched off; one change before the switch | 65afb8be; 2026-12-25-owner-review-recovery-round4.md | lead merges; @dev: the outside check never opens files (#712), then owner review |
 | 2026-12-25 | #712 the outside check opens no files, round 5 | repeats after a fresh start | signed off | 340d2ded; 2026-12-25-owner-review-outside-check-no-files.md | lead merges, closes #712; brief 7's last commit may then turn recovery on |
+| 2026-12-25 | #565 desktop screens, brief 7 | recovery screens | signed off to merge switched off; the switch waits for the question's context | c190df54; 2026-12-25-owner-review-recovery-desktop.md | lead merges (main's `delegate.mjs`); @dev: box sends the context of a failure question, then owner review, then the switch-on commit |
 
 ## Cause groups
 
