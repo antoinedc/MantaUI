@@ -1,7 +1,7 @@
 // #486 PR 2 on a throwaway machine that is both the box and the user's server: the real routes, the real coordinator process with the
 // own-server plugin, a real join, and tasks. The model is not real: a planted token is refused by the provider, which ends each run.
 // It CHANGES the machine. Run by run.sh.
-import { execFileSync } from "node:child_process";
+import { exec, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createOwnServers } from "/work/src/server/ownServers.mjs";
@@ -25,7 +25,8 @@ await new Promise((r) => server.listen(8787, "0.0.0.0", r));
 
 say("join");
 const { command } = await own.mintCommand(URL_);
-console.log(sh(`${command} 2>&1 | tail -5`));
+// not `sh`: the join calls back to this process
+console.log(await new Promise((r) => exec(`{ ${command}\n} 2>&1 | tail -15`, { maxBuffer: 1e7, shell: "/bin/bash" }, (e, out) => r(out))));
 for (let i = 0; i < 120 && !own.list()[0]?.readings; i++) await sleep(1000);
 const [{ id }] = own.list();
 say("joined", JSON.stringify(own.list()[0].readings));
