@@ -57,8 +57,8 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  */
 export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
   const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
-  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it. */
-  /** `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
+  /** `plainBrief`: what was asked, on a record whose `prompt` also holds the project notes and the chat around it.
+   *  `boxFiles`: files were attached to the task, so no reading of the brief is needed (a name with spaces would be misread). */
   const boxOnly = (job) => (job.boxFiles ? "attached files" : boxOnlyPath(job.plainBrief ?? job.prompt, { home, project: job.parentDirectory, realpath }));
   const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
 
