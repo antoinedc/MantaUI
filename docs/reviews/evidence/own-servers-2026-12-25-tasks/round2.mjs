@@ -50,9 +50,9 @@ createServer(async (req, res) => {
   const all = JSON.stringify(body.messages ?? []);
   const last = body.messages?.at(-1);
   const answered = Array.isArray(last?.content) && last.content.some((c) => c.type === "tool_result");
-  if (names.length && existsSync("/root/refuse-once")) {
+  if (existsSync("/root/refuse-once")) {
     rmSync("/root/refuse-once");
-    note({ login, turn: true, status: 401 });
+    note({ login, turn: names.length > 0, status: 401 });
     res.writeHead(401, { "content-type": "application/json" });
     return res.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "refused once" } }));
   }
@@ -181,21 +181,23 @@ const refused = await start(COMMIT);
 const first = await ended(refused.key);
 let calls = modelLog().slice(seen);
 say("model calls:", calls.map((c) => `${c.turn ? "turn" : "title"}:${c.status}:${c.login ? "login" : "NO-LOGIN"}`).join(" "));
-check("refused once", calls.filter((c) => c.status === 401).length === 1);
+check("the first call is refused, once", calls[0]?.status === 401 && calls.filter((c) => c.status === 401).length === 1);
 check("accepted after it: the task ends done with its commit on the box", first?.outcome === "done" && onBranch(refused), `${first?.outcome} ${first?.endCode}`);
-check("every call came through the proxy with the login", calls.length > 1 && calls.every((c) => c.login));
+check("every later call came through the proxy with the login", calls.filter((c, i) => i && c.turn && c.login).length === 2, "the tool call and the reply after it");
 check("no call left directly", direct() === 0, `${direct()} to 127.0.0.1:443`);
 
-async function reboot(task) {
-  srv("rm -f /root/replying");
+/** `task` was started after /root/replying was removed. */
+async function reboot(task, beforeIt = () => {}) {
   if (!(await until(() => srv("test -f /root/replying && echo y") === "y", 120))) say("the slow reply never started");
   check("running, with work in its workspace", unitState(task.name) === "active" && Boolean(work(task.name)));
+  beforeIt();
   say("reboot");
   sh("docker restart -t 30 srv >/dev/null");
   if (!(await until(() => ["running", "degraded"].includes(srv("systemctl is-system-running")), 120))) say("the server is not fully up:", srv("systemctl is-system-running"));
 }
 
 say("== (b) the server reboots under a running task");
+srv("rm -f /root/replying");
 const active = await start(`SLOW ${COMMIT}`);
 seen = 0;
 await reboot(active);
@@ -214,18 +216,18 @@ calls = modelLog().slice(seen);
 say("model calls after the boot:", calls.map((c) => `${c.turn ? "turn" : "title"}:${c.status}:${c.login ? "login" : "NO-LOGIN"}`).join(" ") || "none");
 say("the interrupted task:", second ? `${second.outcome} ${second.endCode ?? ""} ${second.endReason ?? ""}` : "no result");
 check("its calls after the boot come through the proxy with the login", calls.every((c) => c.login) && direct() === 0, `${calls.length} calls, ${direct()} direct`);
-check("its workspace and work are kept", Boolean(work(active.name)) || onBranch(active), work(active.name) || (onBranch(active) ? "on the box's branch" : "gone"));
+check("its workspace and work are kept", Boolean(work(active.name)), `${work(active.name) || "gone"}; commit on the box's branch: ${onBranch(active) ? "yes" : "no"}`);
 check("the task has an outcome", Boolean(second));
 check("the resting task stayed stopped", state(resting.name) === "resting" && processes(resting.name) === 0, `${state(resting.name)}, ${processes(resting.name)} processes`);
 check("no login on the server's disk", srv(`grep -rl ${TOKEN.slice(0, 20)} /etc /var /home /opt /root /srv 2>/dev/null | head -5`) === "");
 
 say("== (b) the server reboots and the wall proof fails");
-const walled = await start(`SLOW ${COMMIT}`);
 srv("rm -f /root/replying");
-await until(() => srv("test -f /root/replying && echo y") === "y", 120);
-srv("printf '[Service]\\nIPAddressDeny=\\n' > /etc/systemd/system/manta-ws@.service.d/zz-nowall.conf");
-seen = modelLog().length;
-await reboot(walled);
+const walled = await start(`SLOW ${COMMIT}`);
+await reboot(walled, () => {
+  srv("printf '[Service]\\nIPAddressDeny=\\n' > /etc/systemd/system/manta-ws@.service.d/zz-nowall.conf");
+  seen = modelLog().length;
+});
 let ran = false;
 const third = await until(() => ((ran ||= unitState(walled.name) === "active"), results.has(walled.key)), 300);
 check("a failed proof starts nothing", !ran && processes(walled.name) === 0 && srv("test -f /run/manta-login/walls-ok && echo y") !== "y", ran ? "its service ran" : "never active");
