@@ -59,6 +59,7 @@ import {
   answerSpanOf,
   ROUTINE_FOLDER_REFUSAL,
 } from "./routines.mjs";
+import { readCutCommands } from "./delegate.mjs";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -66,7 +67,7 @@ const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
 // (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
-function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false, projectFolders = null, delivery = false } = {}) {
+function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false, projectFolders = null, delivery = false, extra = {} } = {}) {
   const w = {
     t: at(8, 0),
     sharedLoads: 0,
@@ -219,6 +220,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
   w.itemIds = { "#3": "itm_three", itm_three: "itm_three" }; // the tracker's items of the routine's project, by the ref a person gives
   w.projectNameOf = null; // (directory) → the project a folder shows under (production: the project registry); null: none
   w.engine = createRoutinesEngine({
+    ...extra,
     itemIdOf: async ({ item }) => w.itemIds[item] ?? null,
     projectNameOf: async (directory) => (w.projectNameOf ? w.projectNameOf(directory) : null),
     load: async () => {
@@ -4361,4 +4363,179 @@ test("pages: a lookup that fails is logged and the report is still complete: `pa
   assert.equal(got.pagesError, "The run's pages couldn't be read.");
   assert.equal(got.run.report.title.length > 0, true, "the report is there");
   assert.ok(w.logs.some((l) => /couldn.t read the pages a run delivered/.test(l)));
+});
+
+// ---------------------------------------------------------------------------
+// a run cut off by a restart carries on (failed-tasks design, brief 4)
+// ---------------------------------------------------------------------------
+
+/** The run's task was cut off; the box resumes it (`deferred`, as delegate.settleCutRound leaves it). */
+async function cutJob(w, run) {
+  const job = w.jobsDb.get(w.run(run.id).jobId);
+  Object.assign(job, { status: "failed", error: "cut off", autoResumedFrom: job.id, completionDelivery: "deferred" });
+  await w.engine.settleFromJob({ ...job });
+  return job;
+}
+/** The round the box resumed it as. */
+function resumeRound(w, job, patch = {}) {
+  const round = { ...job, id: `${job.id}_2`, continues: job.id, status: "running", error: null, completionDelivery: null, completionMessageId: "msg_round", ...patch };
+  w.jobsDb.set(round.id, round);
+  Object.assign(job, { supersededBy: round.id, completionDelivery: "not-needed" });
+  return round;
+}
+
+test("a cut-off project run stays open and follows the resumed task: one run, one report, one card", async () => {
+  const { w, r, run } = await jobRun();
+  const job = await cutJob(w, run);
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).status, "running");
+  const round = resumeRound(w, job);
+  await w.engine.sweep();
+  assert.deepEqual([w.run(run.id).status, w.run(run.id).jobId], ["running", round.id]);
+  await w.report(run.sessionID, { items: [item("a")] });
+  await w.endJob(run.id);
+  assert.equal(w.run(run.id).status, "done");
+  assert.equal(w.runs(r.id).length, 1);
+  assert.equal((await w.engine.routineResult({ ...round, status: "done" })).post, true);
+});
+
+test("the resumed task's end settles the run even when no sweep saw the round", async () => {
+  const { w, run } = await jobRun();
+  const round = resumeRound(w, await cutJob(w, run), { status: "done", result: "I looked." });
+  await w.engine.settleFromJob({ ...round });
+  assert.deepEqual([w.run(run.id).status, w.run(run.id).jobId], ["done", round.id]);
+});
+
+test("a refused resume fails the run", async () => {
+  const { w, run } = await jobRun();
+  const job = await cutJob(w, run);
+  job.completionDelivery = "pending";
+  await w.engine.routineResult({ ...job });
+  assert.equal(w.run(run.id).status, "failed");
+});
+
+test("a project run is resumed only while no other run stands for it", async () => {
+  const { w, r, run } = await jobRun();
+  const job = w.jobsDb.get(run.jobId);
+  assert.equal(await w.engine.routineResumes(job), true);
+  w.t = at(9, 0, 0, 31) - 10 * MIN; // the next scheduled run is 10 minutes away
+  assert.equal(await w.engine.routineResumes(job), false);
+  w.t = at(9, 5);
+  await nextJobRun(w, r);
+  assert.equal(await w.engine.routineResumes(job), false);
+});
+
+/** A headless run whose session OpenCode left idle with no outcome: a restart killed its turn. */
+async function cutHeadless({ gate = async () => "yes", recovery, directory = "/other" } = {}) {
+  const asked = [];
+  const w = makeWorld({ extra: { mayRepeat: async (a) => (asked.push(a), gate(a)), recovery } });
+  w.dirs.add(directory);
+  const r = await w.make({ directory });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  w.sessions.get(run.sessionID).time = { updated: w.t };
+  w.userMessages.set(run.sessionID, [{ id: "u" }]);
+  return { w, r, run, asked };
+}
+/** Two sweeps a grace apart. */
+async function judge(w) {
+  await w.engine.sweep();
+  w.t += 2 * MIN;
+  await w.engine.sweep();
+  await w.engine.drain();
+}
+
+test("a cut-off headless run in no project is resumed once, in the same session, with a new 30 minutes", async () => {
+  const { w, run, asked } = await cutHeadless();
+  w.t += 27 * MIN;
+  await judge(w);
+  assert.equal(w.prompts.length, 2);
+  const [, resume] = w.prompts;
+  assert.equal(resume.sessionId, run.sessionID);
+  assert.match(resume.text, /OpenCode restarted[\s\S]*process you started may still be running[\s\S]*routine_report/);
+  assert.equal(asked[0].how, "resume");
+  w.t += 20 * MIN;
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).status, "running", "past the first 30 minutes");
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "done");
+  assert.equal(w.created.length, 1);
+});
+
+test("a headless run OpenCode announces as cut by its own shutdown is resumed, not cancelled", async () => {
+  const { w, run } = await cutHeadless();
+  await w.engine.observeRaw({ type: "session.execution.interrupted", data: { sessionID: run.sessionID, reason: "shutdown" } });
+  assert.equal(w.run(run.id).status, "running");
+  await judge(w);
+  assert.equal(w.prompts.length, 2);
+});
+
+test("a second cut of a headless run is not resumed", async () => {
+  const { w, run } = await cutHeadless();
+  await judge(w);
+  await judge(w);
+  assert.equal(w.prompts.length, 2);
+  assert.equal(w.run(run.id).status, "failed");
+});
+
+test("the gate is asked before a headless resume: it waits while checking and fails the run when it says ask", async () => {
+  let verdict = "checking";
+  const { w, run } = await cutHeadless({ gate: async () => verdict });
+  w.t += 29 * MIN;
+  await judge(w);
+  assert.deepEqual([w.prompts.length, w.run(run.id).status], [1, "running"]);
+  verdict = "ask";
+  await w.engine.sweep();
+  assert.deepEqual([w.prompts.length, w.run(run.id).status], [1, "failed"]);
+});
+
+test("a headless run whose next scheduled run is due is not resumed", async () => {
+  const { w, r, run } = await cutHeadless();
+  w.t = at(9, 0, 0, 31) - 10 * MIN;
+  await judge(w);
+  assert.equal(w.run(run.id).status, "failed");
+  assert.equal(w.prompts.length, 1);
+  assert.equal(w.runs(r.id).length, 1);
+});
+
+test("a box restart between writing the resume and sending it sends that one message", async () => {
+  const { w, run } = await cutHeadless();
+  w.failures.send.push({ message: "timeout" });
+  const lists = w.userMessages;
+  lists.set(run.sessionID, []);
+  await judge(w);
+  assert.equal(w.prompts.length, 1);
+  const { messageId } = w.run(run.id).resume;
+  await w.engine.sweep();
+  assert.equal(w.prompts.length, 2);
+  assert.equal(w.prompts[1].messageID, messageId);
+  await w.engine.sweep();
+  assert.equal(w.prompts.length, 2);
+});
+
+test("a failed run the recovery ledger still holds may report late; that closes it", async () => {
+  const held = new Set();
+  const closed = [];
+  const { w, run } = await cutHeadless({ recovery: { holdsRun: (id) => held.has(id), closeRun: (id) => (held.delete(id), closed.push(id)) } });
+  w.t += 5 * MIN;
+  await w.engine.sweep();
+  await w.engine.observeRaw({ type: "session.execution.failed", data: { sessionID: run.sessionID } });
+  w.t += HOUR;
+  await assert.rejects(w.report(run.sessionID), /already finished/);
+  held.add(run.id);
+  await w.report(run.sessionID);
+  assert.deepEqual([w.run(run.id).status, w.run(run.id).error, closed], ["done", null, [run.id]]);
+});
+
+test("a headless resume lists the commands the restart killed", async () => {
+  const killed = { type: "assistant", content: [{ type: "tool", id: "t1", name: "shell", time: { created: 1, ran: 1 }, state: { status: "running", input: { command: "npm run export" }, metadata: {} } }] };
+  const reads = { listRawTimeline: async (_sid, { type }) => (type === "assistant" ? [killed] : []), listInbox: async () => [], redactText: async (t) => t };
+  const w = makeWorld({ extra: { mayRepeat: async () => "yes", cutCommands: (job) => readCutCommands(job, reads) } });
+  w.dirs.add("/other");
+  const r = await w.make({ directory: "/other" });
+  await w.tickAt(at(9, 0, 10));
+  w.sessions.get(w.runs(r.id)[0].sessionID).time = { updated: w.t };
+  await judge(w);
+  assert.match(w.prompts[1].text, /- npm run export/);
 });

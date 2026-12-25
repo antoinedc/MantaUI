@@ -602,6 +602,11 @@ private struct ChatScreenContent: View {
                 }
                 wasBlockingCardPresent = decision.present
             }
+            // A snippet card that takes its content's height grows its row
+            // after the list last scrolled.
+            .onReceive(WidgetLiveStore.shared.heightChanges) { _ in
+                keepBottomAfterCardResize()
+            }
             // BET-673: fire one success haptic when a turn completes while the
             // user has scrolled up (scroll-to-bottom chip showing) and the scene
             // is active and haptics are enabled. The store coalesces multi-message
@@ -894,7 +899,6 @@ private struct ChatScreenContent: View {
             onCompact: { store.compact() },
             onClear: { Task { await clearSession() } },
             onFork: { Task { await forkSession() } },
-            onOpenTerminal: { Task { await openTerminal() } },
             onDelete: { Task { await deleteSession() } },
             settingsStore: settingsStore,
             onToggleTrust: { _ in flipTrustMode() },
@@ -908,21 +912,9 @@ private struct ChatScreenContent: View {
                 ))
             },
             // A background job's own session is read-only: Compact / Clear / Fork /
-            // Delete / Trust / Rename / Mode are hidden (WS02 M-02-2).
+            // Delete / Trust / Rename are hidden (WS02 M-02-2).
             isReadOnlyJob: store.isBackgroundJobReadOnly,
             onRename: { beginRename() },
-            mode: sessionWindow == nil ? nil : SessionModeStore.read(sessionID: store.sessionId),
-            launchers: sessionStore.launchers,
-            launcherCatalog: sessionStore.launcherCatalog,
-            onSelectMode: { newMode in
-                guard newMode != .chat, let window = sessionWindow else { return }
-                navigator.switchMode(
-                    windowKey: MantaNavigator.windowKey(project: projectName, windowIndex: window.index),
-                    sessionID: store.sessionId,
-                    to: newMode
-                )
-            },
-            onRetryLaunchers: { Task { await sessionStore.refreshLaunchers() } },
             onWebhooks: { overflowDestination = .webhooks }
         )
         .task {
@@ -1258,20 +1250,6 @@ private struct ChatScreenContent: View {
                 return
             }
             await forkSession(seed: block)
-        }
-    }
-
-    /// "Open terminal" — push the terminal screen for the session's tmux
-    /// window. The target carries NO opencode session id, so SessionListView's
-    /// navigationDestination routes it to the native terminal instead of the
-    /// chat screen.
-    private func openTerminal() async {
-        guard let w = sessionWindow else {
-            store.actionHint = "Can't open terminal — session's window not found. Go back and reopen from the list."
-            return
-        }
-        await MainActor.run {
-            path.append(SessionOpenTarget(project: projectName, windowIndex: w.index, name: title, sessionId: nil))
         }
     }
 
@@ -1841,6 +1819,22 @@ private struct ChatScreenContent: View {
         case .none, .failed:
             scrollPosition.autoScrollsToBottomOnAppend = true
             scrollPosition.scrollsToBottomOnReplace = true
+        }
+    }
+
+    /// Called before the row is resized, so `showScrollToBottom` still says
+    /// where the reader was.
+    private func keepBottomAfterCardResize() {
+        guard ChatCardFocusPolicy.keepsBottomOnResize(
+            scrolledUp: showScrollToBottom, phase: store.focusPhase) else { return }
+        Task {
+            // The row takes its new height on a later layout pass, which the
+            // list does not announce; the scroll has to come after it. The
+            // sleep is never cancelled, so it cannot throw early.
+            try? await Task.sleep(for: .milliseconds(100))
+            // A message may have been focused in the meantime.
+            guard ChatCardFocusPolicy.allowsBottomJump(phase: store.focusPhase) else { return }
+            scrollPosition.scrollTo(edge: .bottom, animated: false)
         }
     }
 

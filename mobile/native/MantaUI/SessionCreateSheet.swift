@@ -77,7 +77,6 @@ struct SessionCreateSheet: View {
     @State private var nameEdited = false
     @State private var folder = ""
     @State private var sessionName = ""
-    @State private var openAs: SessionMode = .chat
     @State private var scratchName = ""
     @State private var scratchRoot = ""
     /// The box's preview of the scratch folder name and its one hint (`sessions:propose-name`).
@@ -128,7 +127,6 @@ struct SessionCreateSheet: View {
         f.worktreeBranch = worktreeBranch
         f.checkedRepoCount = setup.checked.count
         f.fanOutCount = fanOut?.count ?? 0
-        f.openAs = openAs
         f.draft = carriedDraft
         f.dropCarryOver = dropCarryOver
         return f
@@ -147,8 +145,6 @@ struct SessionCreateSheet: View {
 
     private var batchRunning: Bool { setup.batch?.isRunning == true }
     private var batchFinished: Bool { setup.batch != nil && !batchRunning }
-
-    private var cliChoicesAuthoritative: Bool { store.launcherCatalog.authoritativeIDs != nil }
 
     /// The folder the box will create under the scratch root, and the one hint under the field — both the
     /// box's preview (WS11 D5 / S1).
@@ -301,10 +297,6 @@ struct SessionCreateSheet: View {
                 Button("Don't carry over") { dropCarryOver = true }
             } header: {
                 Text("Carried over")
-            } footer: {
-                if plan.mode != .chat {
-                    Text("Terminal sessions don't take a first message")
-                }
             }
         }
     }
@@ -314,7 +306,6 @@ struct SessionCreateSheet: View {
         Section {
             sessionNameField
             folderRow
-            openAsPicker
         } header: {
             Text("Session")
         } footer: {
@@ -358,7 +349,6 @@ struct SessionCreateSheet: View {
             } else {
                 Section {
                     sessionNameField
-                    openAsPicker
                 } header: {
                     Text("Session")
                 } footer: {
@@ -397,9 +387,6 @@ struct SessionCreateSheet: View {
             } header: {
                 Text("Start something new")
             }
-            Section {
-                openAsPicker
-            }
         }
     }
 
@@ -422,30 +409,6 @@ struct SessionCreateSheet: View {
             }
         }
         .buttonStyle(.plain)
-    }
-
-    /// "Open as": Chat (default), Terminal, then each installed AI CLI — only
-    /// once the box has confirmed which are installed. While the check is
-    /// loading or failed the picker offers Chat and Terminal, and a failure
-    /// carries a working retry.
-    @ViewBuilder
-    private var openAsPicker: some View {
-        Picker("Open as", selection: $openAs) {
-            Text("Chat").tag(SessionMode.chat)
-            Text("Terminal").tag(SessionMode.terminal)
-            if cliChoicesAuthoritative {
-                ForEach(store.launchers) { launcher in
-                    Text(launcher.label).tag(SessionMode.cli(launcherID: launcher.id))
-                }
-            }
-        }
-        .pickerStyle(.menu)
-        if case .failed = store.launcherCatalog, !cliChoicesAuthoritative {
-            Button("Couldn't check which AI CLIs are installed — Try again") {
-                Task { await store.refreshLaunchers() }
-            }
-            .font(.footnote)
-        }
     }
 
     @ViewBuilder
@@ -512,7 +475,6 @@ struct SessionCreateSheet: View {
             if !worktreeTouched { worktreeOn = false }
             Task { await setup.runProbe() }
         }
-        openAs = .chat
     }
 
     private func defaultFolder(for project: String) -> String {
@@ -528,7 +490,6 @@ struct SessionCreateSheet: View {
         boxWorktreeDefault = await store.readWorktreePerSession()
         applyInitialSelection()
         if target == .newProject { await setup.runProbe() }
-        if store.launcherCatalog.authoritativeIDs == nil { await store.refreshLaunchers() }
     }
 
     private func applyInitialSelection() {

@@ -1419,6 +1419,27 @@ test("S3: a follow-up ask answered inside the window never pings", async (t) => 
   }
 });
 
+test("S3: a reply naming another chat leaves a follow-up ask to ping", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_named");
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  try {
+    await firePush({ id: "named_e0", type: "permission.asked", properties: { sessionID: "ses_named", id: "per_other_first" } });
+    await firePush({ id: "named_e1", type: "question.asked", properties: { sessionID: "ses_named", id: "que_named", questions: [{ question: "Ship it?", options: [] }] } });
+    await firePush({ id: "named_e2", type: "question.replied", properties: { sessionID: "ses_other", requestID: "que_named" } });
+    t.mock.timers.tick(WINDOW);
+    await flushAsync();
+    assert.equal(seen.length, 2);
+    assert.match(seen[1].body, /Ship it/);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
 test("S3: a lone ask is named for its project, carries the question as the body, and keeps what answers it from the notification", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_lone");

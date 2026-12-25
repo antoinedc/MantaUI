@@ -30,7 +30,7 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     return "ask";
   };
 
-  /** `ran`: `{ sessionId, started }` as the run's end recorded it, for a job record that has been cleaned up since. */
+  /** `ran`: `{ sessionId, started, folder? }` as the run recorded it, for a run with no job record (a headless routine run, or a record cleaned up since). */
   async function mayRepeat({ jobId, how, ran = null }) {
     const key = `${jobId}|${how}`;
     let entry = seen.get(key);
@@ -45,10 +45,11 @@ export function createRepeatGate({ loadJobs, readHistory, listChildSessions = as
     let job;
     let calls;
     try {
-      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null });
+      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId) ?? (ran && { childSessionID: ran.sessionId, submittedAt: ran.started ? 1 : null, parentDirectory: ran.folder });
       if (!job) return settle("ask", { effect: "unknown", why: "its record is gone" });
-      // never started: there is nothing to have sent
-      if (!job.childSessionID || job.submittedAt === null) return settle("yes");
+      // never started: there is nothing to have sent. `never_started` is what the box writes once it has proven that a launch made no
+      // session, or prompted none (a later round of a task has the earlier rounds' session, so it is judged on that)
+      if (!job.childSessionID || job.submittedAt === null || (job.launchState === "never_started" && !job.continues)) return settle("yes");
       calls = callsInDoubt(await historyOf(job.childSessionID), how);
     } catch (e) {
       log.warn?.(`[recovery] couldn't read what ${jobId} did: ${e?.message ?? e}`);

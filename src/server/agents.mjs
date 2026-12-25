@@ -49,6 +49,7 @@ import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { BOX_ID } from "./knowledge/identity.mjs";
+import { foldersUsed } from "./workedFolders.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
@@ -224,6 +225,7 @@ const FLEET_FILE = ".fleet.json";
 const LEARNED_STATE_FILE = ".learned.json"; // quote and rule hashes of the rules the user undid (outside the agents' folders: Undo restores those)
 const LEARNED_DIR = ".learned"; // `<slug>/<scope>.md`: the rules themselves, beside the change store and never in a snapshot
 const REVIEWED_MAX = 200;
+const WORKED_FOLDERS_MAX = 100; // distinct folders of one session looked at to tell which project it works in
 
 /** `2026-W48` — the ISO week (UTC) of an instant. */
 export function isoWeekKey(ms) {
@@ -1379,6 +1381,153 @@ function parseJsonOrNull(text) {
 
 async function readJsonOptional(fs, path) {
   return parseJsonOrNull(await readOptional(fs, path));
+}
+
+// ---- has an item's work landed? (the tracker's closing check) ----
+
+// The tracker asks whether an item's work landed on every pass, and each full answer spawns several git processes from this large
+// process (a main-thread cost on a busy box). An answer depends only on the commit asked about and the tip of the default branch, so it is
+// kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
+// and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
+// Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
+/** One box's landed check with its own memory of answers. `recheckMs` 0 keeps nothing (tests). */
+export function createLandedCheck({ recheckMs = 60_000 } = {}) {
+  const LANDED_VERSIONS_MAX = 5_000;
+  const UNCACHED_PER_PASS = 20;
+  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
+  const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
+  const ancestry = new Map(); // `${directory}\0${commit}\0${other}` → git's answer to "is commit an ancestor of other" (0 yes, 1 no)
+  /**
+   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
+   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
+   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
+   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
+   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `pass.tips` (a Map) is shared by the
+   * items of one pass so a repository's tip is read once; without it the call reads its own.
+   */
+  async function trackerLanded(project, versions, pass) {
+    if (!Array.isArray(versions) || versions.length === 0) return false;
+    // At most `UNCACHED_PER_PASS` items of one pass may need git for more than a tip read, so a merge never starts hundreds of git calls:
+    // past that the item says "not landed" and `pass.skipped`, and is asked again in a later pass.
+    let counted = false;
+    const spend = () => {
+      if (counted || typeof pass?.uncached !== "number") return true;
+      if (pass.uncached >= UNCACHED_PER_PASS) { pass.skipped = true; return false; }
+      pass.uncached += 1;
+      counted = true;
+      return true;
+    };
+    const rounds = await lastOfEachLine(versions, spend);
+    if (!rounds) return false;
+    const tips = pass?.tips instanceof Map ? pass.tips : new Map();
+    const keep = recheckMs > 0; // 0 = nothing is kept (tests)
+    const cachedPositives = [];
+    let checkedNow = false;
+    for (const v of rounds) {
+      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
+      const key = `${v.directory}\0${v.commitSha}`;
+      if (keep && landedVersions.has(key)) {
+        cachedPositives.push({ v, key });
+        continue;
+      }
+      const target = await defaultTargetTip(v.directory, tips);
+      if (!target) return false;
+      if (keep && notLandedOn.get(key) === target.id) return false;
+      if (!spend()) return false;
+      checkedNow = true;
+      const answer = await landedOn(v, target.tip);
+      if (answer === true) {
+        if (keep) rememberIn(landedVersions, key, target.id);
+        notLandedOn.delete(key);
+        continue;
+      }
+      if (answer === false && keep) rememberIn(notLandedOn, key, target.id);
+      return false;
+    }
+    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
+    // default branch may have been rewound or force-pushed since. Each is read again before the item is closed on it, unless it was found on this very tip.
+    if (checkedNow) {
+      for (const { v, key } of cachedPositives) {
+        const target = await defaultTargetTip(v.directory, tips);
+        if (target && landedVersions.get(key) === target.id) continue;
+        const answer = target ? await landedOn(v, target.tip) : null;
+        if (answer === true) {
+          rememberIn(landedVersions, key, target.id);
+          continue;
+        }
+        landedVersions.delete(key);
+        if (answer === false) rememberIn(notLandedOn, key, target.id);
+        return false;
+      }
+    }
+    return true;
+  }
+  /**
+   * The versions no other version already contains. Several rounds of one piece of work merged as ONE squash leave no patch of the earlier round
+   * on the default branch: only the last commit of a line can be found there, and it holds the earlier ones. null when git didn't answer.
+   */
+  async function lastOfEachLine(versions, spend) {
+    const unique = [...new Map(versions.map((v) => [v.commitSha, v])).values()];
+    if (unique.length < 2 || !unique.every((v) => typeof v.directory === "string" && v.directory && /^[0-9a-f]{40}$/.test(v.commitSha ?? ""))) return unique;
+    const out = [];
+    for (const v of unique) {
+      let contained = false;
+      for (const other of unique) {
+        if (other === v) continue;
+        const key = `${other.directory}\0${v.commitSha}\0${other.commitSha}`;
+        let code = ancestry.get(key);
+        if (code === undefined) {
+          if (!spend()) return null;
+          code = await gitExitCode(["-C", other.directory, "merge-base", "--is-ancestor", v.commitSha, other.commitSha]);
+          if (code === "error") return null;
+          if (code === 0 || code === 1) rememberIn(ancestry, key, code); // (commits never change: kept for good)
+        }
+        if (code === 0) { contained = true; break; }
+      }
+      if (!contained) out.push(v);
+    }
+    return out;
+  }
+  /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
+  async function landedOn(v, tip) {
+    const code = await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
+    if (code === 0) return true;
+    if (code === "error") return null;
+    return squashProbe(v.directory, v.commitSha, tip);
+  }
+  function rememberIn(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > LANDED_VERSIONS_MAX) map.delete(map.keys().next().value); // the oldest goes
+  }
+  /** `{ ref, tip, id }` of a repository's default branch (`id` = "ref@tip"), read once per `tips` map; null when it can't be told. */
+  function defaultTargetTip(directory, tips) {
+    let read = tips.get(directory);
+    if (!read) {
+      read = readDefaultTargetTip(directory);
+      tips.set(directory, read);
+    }
+    return read;
+  }
+  async function readDefaultTargetTip(directory) {
+    const out = await gitStdout(["-C", directory, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]);
+    if (out === null) return null;
+    const refs = new Map();
+    for (const line of out.split("\n")) {
+      const [name, symref, oid] = line.split(" ");
+      if (name && /^[0-9a-f]{40}$/.test(oid ?? "")) refs.set(name, { symref, oid });
+    }
+    // The remote's default branch: `origin/HEAD` points at a branch that is there (a broken pointer isn't listed).
+    const remote = refs.get("refs/remotes/origin/HEAD");
+    if (remote?.symref) return { ref: remote.symref, tip: remote.oid, id: `${remote.symref}@${remote.oid}` };
+    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
+    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
+    // (a remote list git couldn't give is unverified too)
+    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
+    const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
+    return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
+  }
+  return trackerLanded;
 }
 
 /**
@@ -3649,6 +3798,54 @@ export function createAgentsEngine({
     const name = projectNameOf(p);
     const folder = await usableFolder(p);
     return folder ? { id, name, folder } : { error: `${name} has no folder on this box` };
+  }
+
+  /**
+   * False when no task can ever start in this project: it is Box, or none of its registered folders is on disk. Plain folder checks, no git:
+   * a git that didn't answer in time says nothing about the folder. A project the registry has no record of is left as it is. Throws when
+   * the registry can't be read.
+   */
+  async function hasFolder(slug) {
+    const record = await registry?.get?.(slug);
+    if (!record) return true;
+    if (record.canonicalId === BOX_ID) return false;
+    for (const path of record.paths ?? []) {
+      const there = await fs.stat(path).then((s) => s.isDirectory(), (e) => e?.code !== "ENOENT" && e?.code !== "ENOTDIR");
+      if (there) return true;
+    }
+    return false;
+  }
+
+  /** The projects with a folder that these folders belong to. A read: nothing is registered. */
+  async function projectsAt(folders) {
+    const found = new Set();
+    for (const folder of [...new Set(folders)].slice(0, WORKED_FOLDERS_MAX)) {
+      // (a file's path is no folder: its own folder is asked then)
+      const hit = (await registry?.lookup?.(folder)) ?? (await registry?.lookup?.(dirname(folder)));
+      if (hit?.slug && (await hasFolder(hit.slug))) found.add(hit.slug);
+    }
+    return found;
+  }
+
+  /**
+   * The project a task recorded under Box really works in, or null when the facts don't name exactly one: its own worktree, else the folders
+   * its session ran commands in and changed files in, else (when none of those is a project's) the files it only looked at.
+   */
+  async function projectWorkedIn(job, sessionID) {
+    try {
+      let found = await projectsAt([job.worktree, job.executionDirectory].filter((d) => typeof d === "string" && d));
+      if (!found.size) {
+        const session = await foundSession(sessionID);
+        const { worked, seen } = foldersUsed(await oc.listMessages(sessionID, { limit: 200 }), session?.directory ?? job.parentDirectory ?? home, home);
+        found = await projectsAt(worked);
+        if (!found.size) found = await projectsAt(seen);
+      }
+      return found.size === 1 ? [...found][0] : null;
+    } catch (e) {
+      // the filing still goes through, under no project: the tracker then asks for one
+      log.warn?.(`[agents] couldn't tell which project the task of ${sessionID} works in: ${e?.message ?? e}`);
+      return null;
+    }
   }
 
   const firstBriefLine = (brief) => String(brief ?? "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, CHAT_BRIEF_LINE_MAX) ?? "";
@@ -8129,6 +8326,11 @@ export function createAgentsEngine({
     } catch (e) {
       log.warn?.(`[agents] couldn't read the autonomy settings for the tracker's questions: ${e?.message ?? e}`);
     }
+    // a project with no folder is no choice: no task could start there
+    const placeable = [];
+    if (tracked.waits.some((w) => w.reason === "no-project")) {
+      for (const [slug, name] of names) if (await hasFolder(slug).catch(() => true)) placeable.push([slug, name]); // (unreadable: offered, and the answer is checked again)
+    }
     return tracked.waits.map((w) => {
       const { agents, next, actKind, actOption, ...rest } = w;
       const out = { ...rest, act: actOf(actKind, policy, actOption), ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
@@ -8142,7 +8344,7 @@ export function createAgentsEngine({
         out.optionValues = [...(agents ?? []), "manta"];
       }
       if (w.reason === "no-project") {
-        const projects = [...names].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
+        const projects = [...placeable].map(([slug, name]) => ({ slug, name })).sort((a, b) => a.name.localeCompare(b.name));
         out.options = projects.map((p) => p.name);
         out.optionValues = projects.map((p) => p.slug);
       }
@@ -9786,7 +9988,8 @@ export function createAgentsEngine({
     // was cleaned up), and then from the tracker's own launch row, which stays: the session the row names now, as the agent the row names, while
     // the round it launched is open. A row Manta handled binds nothing here (its own turn path exists).
     let late = null;
-    const ended = jobs.find((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
+    // (the newest: the rounds of a step share one session)
+    const ended = jobs.findLast((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
     if (ended) {
       const root = ended.rootJobId ?? ended.id;
       late = { agent: ended.agent, number: null, caller: { kind: "duty", late: true, project: ended.tracker.project, itemId: ended.tracker.itemId, labelId: ended.tracker.labelId, round: ended.tracker.round, id: slugOfJob(ended) ?? "agent", jobId: ended.id, filerKind: "agent", filerId: slugOfJob(ended) ?? "agent", capKey: root } };
@@ -9815,7 +10018,10 @@ export function createAgentsEngine({
     }
     if (job) {
       // never its execution folder: a task on a machine runs out of a checkout under Manta's own folders
-      const project = await storedProjectId(job);
+      let project = await storedProjectId(job);
+      // a task started from Manta's own chat is recorded under Box, where no task can start: what it files belongs to the project it works in
+      // (a real project whose folder is missing stays named: its finding never goes to another project)
+      if (op === "file" && !b.project && (!project || (await registry?.get?.(project))?.canonicalId === BOX_ID)) project = (await projectWorkedIn(job, b.sessionID)) ?? project;
       return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id, ...(job.routine ? { routineId: job.routine.routineId } : {}) } };
     }
     let rs;
@@ -9892,105 +10098,7 @@ export function createAgentsEngine({
       return null;
     }
   }
-  // The tracker asks whether an item's work landed on every pass, and each full answer spawns several git processes from this large
-  // process (a main-thread cost on a busy box). An answer depends only on the commit asked about and the tip of the default branch, so it is
-  // kept against that TIP, not for a time: a commit found not landed on tip T is not asked about again while the default branch is still at T,
-  // and one found landed stays landed (up to LANDED_VERSIONS_MAX, the oldest dropped; read again when the default branch has moved, see below).
-  // Each repository's tip is read once per pass (`pass.tips`, one git call). An answer git didn't give (too slow) is never kept.
-  const LANDED_VERSIONS_MAX = 5_000;
-  const landedVersions = new Map(); // `${directory}\0${commitSha}` → the default branch's "ref@tip" it was found landed on, oldest first
-  const notLandedOn = new Map(); // same key → the "ref@tip" it was found NOT landed on
-  /**
-   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
-   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
-   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
-   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
-   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing. `pass.tips` (a Map) is shared by the
-   * items of one pass so a repository's tip is read once; without it the call reads its own.
-   */
-  async function trackerLanded(project, versions, pass) {
-    if (!Array.isArray(versions) || versions.length === 0) return false;
-    const tips = pass?.tips instanceof Map ? pass.tips : new Map();
-    const keep = trackerLandedRecheckMs > 0; // 0 = nothing is kept (tests)
-    const cachedPositives = [];
-    let checkedNow = false;
-    for (const v of versions) {
-      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
-      const key = `${v.directory}\0${v.commitSha}`;
-      if (keep && landedVersions.has(key)) {
-        cachedPositives.push({ v, key });
-        continue;
-      }
-      const target = await defaultTargetTip(v.directory, tips);
-      if (!target) return false;
-      if (keep && notLandedOn.get(key) === target.id) return false;
-      checkedNow = true;
-      const answer = await landedOn(v, target.tip);
-      if (answer === true) {
-        if (keep) rememberIn(landedVersions, key, target.id);
-        notLandedOn.delete(key);
-        continue;
-      }
-      if (answer === false && keep) rememberIn(notLandedOn, key, target.id);
-      return false;
-    }
-    // The verdict just became "landed" through a version that was checked now: the kept answers it rests on were found true at some earlier time, and the
-    // default branch may have been rewound or force-pushed since. Each is read again before the item is closed on it, unless it was found on this very tip.
-    if (checkedNow) {
-      for (const { v, key } of cachedPositives) {
-        const target = await defaultTargetTip(v.directory, tips);
-        if (target && landedVersions.get(key) === target.id) continue;
-        const answer = target ? await landedOn(v, target.tip) : null;
-        if (answer === true) {
-          rememberIn(landedVersions, key, target.id);
-          continue;
-        }
-        landedVersions.delete(key);
-        if (answer === false) rememberIn(notLandedOn, key, target.id);
-        return false;
-      }
-    }
-    return true;
-  }
-  /** true / false, or null when git didn't answer: is the commit in (or squash-merged into) the commit `tip`? */
-  async function landedOn(v, tip) {
-    const code = await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, tip]);
-    if (code === 0) return true;
-    if (code === "error") return null;
-    return squashProbe(v.directory, v.commitSha, tip);
-  }
-  function rememberIn(map, key, value) {
-    map.delete(key);
-    map.set(key, value);
-    if (map.size > LANDED_VERSIONS_MAX) map.delete(map.keys().next().value); // the oldest goes
-  }
-  /** `{ ref, tip, id }` of a repository's default branch (`id` = "ref@tip"), read once per `tips` map; null when it can't be told. */
-  function defaultTargetTip(directory, tips) {
-    let read = tips.get(directory);
-    if (!read) {
-      read = readDefaultTargetTip(directory);
-      tips.set(directory, read);
-    }
-    return read;
-  }
-  async function readDefaultTargetTip(directory) {
-    const out = await gitStdout(["-C", directory, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]);
-    if (out === null) return null;
-    const refs = new Map();
-    for (const line of out.split("\n")) {
-      const [name, symref, oid] = line.split(" ");
-      if (name && /^[0-9a-f]{40}$/.test(oid ?? "")) refs.set(name, { symref, oid });
-    }
-    // The remote's default branch: `origin/HEAD` points at a branch that is there (a broken pointer isn't listed).
-    const remote = refs.get("refs/remotes/origin/HEAD");
-    if (remote?.symref) return { ref: remote.symref, tip: remote.oid, id: `${remote.symref}@${remote.oid}` };
-    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
-    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
-    // (a remote list git couldn't give is unverified too)
-    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
-    const locals = ["refs/heads/main", "refs/heads/master"].filter((r) => refs.has(r));
-    return locals.length === 1 ? { ref: locals[0], tip: refs.get(locals[0]).oid, id: `${locals[0]}@${refs.get(locals[0]).oid}` } : null;
-  }
+  const trackerLanded = createLandedCheck({ recheckMs: trackerLandedRecheckMs });
   /**
    * The chats Manta leads, most recently active first, across every workspace's windows (activity is the session's own last update, not the
    * window's number: a user who goes back to an older tab is working in it). With a `project`, only chats whose OWN folder is verified to belong
@@ -10345,9 +10453,12 @@ export function createAgentsEngine({
       const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
-    // A launch that follows a failed run of the same step goes on where it stopped: same session, folder (uncommitted files too) and branch.
+    // A launch that follows a failed run of the same step, or an earlier round of it, goes on there: same session, folder (uncommitted
+    // files too) and branch.
     const records = spec.resume ? ((await delegate.loadRecordsStrict()) ?? []) : [];
-    const cut = records.find((j) => j.id === spec.resume) ?? null;
+    let cut = records.find((j) => j.id === spec.resume) ?? null;
+    // a task continued after it ended (an answer to its question) goes on in its newest run
+    for (let next; cut?.supersededBy && (next = records.find((j) => j.id === cut.supersededBy)); ) cut = next;
     const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
     // the box's task cap has no code of its own: the tracker is told it was capacity (not the budget) so it can say why a task waits
     const notStarted = (res) => ({ ok: false, ...(res?.code ? { code: res.code } : res?.error === CAP_ERROR ? { code: "CAPACITY" } : {}), ...(res?.noMachine ? { noMachine: true } : {}), error: handoffError(res?.error, "The task couldn't be started") });
@@ -10357,7 +10468,8 @@ export function createAgentsEngine({
       if (records.some((j) => j.id === spec.ids.jobId)) return { ok: false, code: "ALREADY_STARTED", error: "a task with these ids already exists" };
       if (await canGoOn(cut, spec, writer)) {
         const res = await delegate.continueJob(cut.id, {
-          prompt: `${spec.prompt}\n\nThe last run of this task was cut off before it finished. You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          prompt: `${spec.prompt}\n\n${cut.status === "failed" ? "The last run of this task was cut off before it finished." : "This is a new round of your earlier task."} You are in the same folder, on the same branch: check \`git status\` and \`git log\`, and carry on from there instead of starting over.`,
+          ...(agent.meta.model ? { model: agent.meta.model } : {}),
           sessionID: spec.trackerSessionId,
           premint: spec.ids,
           messageID: spec.ids.launchMessageId,
@@ -10369,13 +10481,17 @@ export function createAgentsEngine({
           admit,
         });
         if (!res?.ok && res?.error === TRACKER_NOT_WANTED) return { ok: false, code: "NOT_WANTED", error: TRACKER_NOT_WANTED };
-        if (!res?.ok) return notStarted(res);
-        await countLaunchForProject(spec.handler, project.id);
-        return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+        // (its folder can't be made again: a new task starts from its commits, below)
+        if (!res?.ok && res?.code !== "NO_FOLDER") return notStarted(res);
+        if (res.ok) {
+          await countLaunchForProject(spec.handler, project.id);
+          return { ok: true, jobId: res.job.id, sessionId: res.job.childSessionID, ...(res.uncertain ? { uncertain: true } : {}) };
+        }
       }
     }
-    // a new task for a run that left commits still starts from them
-    const base = writer && cut?.branch && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : null;
+    // a new task for a run that left commits still starts from them (the task list may have dropped that run: then from the recorded commit)
+    // (a run the user stopped may have left commits nobody wants: then from the earlier round's commit)
+    const base = !writer ? null : cut?.branch && cut.status !== "stopped" && cut.endHead && cut.endHead !== cut.baseSha ? cut.branch : (spec.earlier?.commitSha ?? null);
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
     let targetProject;
     if (!resolveDirectoryOwner((await tmux.listProjects()) ?? [], project.folder)) {
@@ -10395,7 +10511,7 @@ export function createAgentsEngine({
     const seat = await seatForProject(agent, project.id);
     const learned = await learnedBlockForProject(spec.handler, project.id);
     const job = {
-      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\nAn earlier run of this task was cut off. Your branch starts from its commits (branch ${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
+      prompt: buildDispatchPrompt({ text: base ? `${spec.prompt}\n\n${spec.earlier ? "An earlier round of this task left commits. Your branch starts from them" : "An earlier run of this task was cut off. Your branch starts from its commits"} (${base}): check \`git log\` and carry on from there.` : spec.prompt, seat, learned }),
       ...(base ? { base } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: spec.trackerSessionId,
@@ -10432,11 +10548,12 @@ export function createAgentsEngine({
   }
 
   /**
-   * Can a failed run be continued as it is? It edited its own branch from this tracker conversation, its session is still there (a session
-   * that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started under.
+   * Can an earlier run be continued as it is? The same agent edited its own branch from this tracker conversation, its session is still
+   * there (a session that can't be read is tried, and the continuation says why it failed) and the autonomy settings are those it started
+   * under. Never a run the user stopped. One that is still working is left to the continuation to refuse, so the launch waits for it.
    */
   async function canGoOn(cut, spec, writer) {
-    if (!writer || cut.status !== "failed" || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
+    if (!writer || cut.status === "stopped" || cut.agent !== agentKey(spec.handler) || !cut.worktree || !cut.childSessionID || cut.submittedAt == null) return false;
     if (cut.parentSessionID !== spec.trackerSessionId || cut.autonomyKey !== autonomy.policyKey(await autonomyPolicy())) return false;
     if (cut.place?.on === "machine") return true; // its session isn't in this box's OpenCode
     let rs;
@@ -10508,7 +10625,7 @@ export function createAgentsEngine({
   async function trackerModelOf(slug) {
     return (await find(slug))?.meta?.model ?? null;
   }
-  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, hasFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,

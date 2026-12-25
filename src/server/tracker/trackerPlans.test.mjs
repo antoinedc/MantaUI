@@ -27,7 +27,7 @@ function trackerStore(path) {
   h.tx(() => {
     h.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('lab_1',?,'L1','[\"h1\"]','[]')", P);
     h.run(`${seq(items)} INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at,held)
-      SELECT 'itm_'||n, '${P}', n, 'Item '||n, 'why', 'box', 'launch', 'open', '{}', 'k'||n, ${NOW} - n*60000, ${NOW} - n*30000,
+      SELECT 'itm_'||n, '${P}', n, 'Item '||n, 'why', CASE WHEN n>${LABELLED} AND n<=${ENDED} THEN 'agent' ELSE 'box' END, 'launch', 'open', '{}', 'k'||n, ${NOW} - n*60000, ${NOW} - n*30000,
         CASE WHEN n<=${ENDED} THEN NULL WHEN n%3=0 THEN '{"reason":"stuck","text":"x","manta":{"leadAt":1}}' WHEN n%3=1 THEN '{"reason":"scope","text":"x","labelId":"lab_1","round":1}' ELSE '{"reason":"scope","text":"x"}' END FROM c`);
     h.run(`${seq(ENDED)} INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at)
       SELECT 'dsp_'||n, 'itm_'||n, 'lab_1', 1, 'ended', 'h1', 'job_'||n, 'ses_'||n, 'm'||n, 'c'||n, ${NOW} FROM c`);

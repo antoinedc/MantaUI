@@ -200,6 +200,24 @@ test("a status that arrives while the list is being read wins over the list", as
   assert.deepEqual(host.running(), []);
 });
 
+test("a machine that names one of this box's command ids gets neither its reads nor its stop", async () => {
+  coordinator.sessions = [remoteSession("ses_r", { running: true })];
+  coordinator.pending.commands = [shell("sh_local", "ses_r")];
+  await start();
+  oc.rememberSessionDirectory("ses_r", "/w");
+  // named in the machine's list of running commands, and in a tool call of its task
+  const listed = await oc.listRunningShells({ directory: "/w" });
+  assert.deepEqual(listed.map((s) => [s.id, s.sessionID]), [["sh_local", "ses_local"]], "the machine's claim of a listed id is refused");
+  coordinator.output = "the machine's text";
+  await oc.readShellOutput({ shellID: "sh_local", directory: "/w", sessionId: "ses_r" });
+  engine.length = 0;
+  coordinator.asked.length = 0;
+  await oc.readShellOutput({ shellID: "sh_local", directory: "/w", sessionId: "ses_local" });
+  await oc.removeShell({ id: "sh_local", directory: "/w", sessionId: "ses_local" });
+  assert.deepEqual(engine.map((r) => [r.method, r.path.split("?")[0]]), [["GET", "/api/shell/sh_local/output"], ["DELETE", "/api/shell/sh_local"]]);
+  assert.equal(coordinator.asked.length, 0);
+});
+
 test("stopping a remote command says it wasn't stopped, and asks neither engine", async () => {
   coordinator.sessions = [remoteSession("ses_r", { running: true })];
   coordinator.pending.commands = [shell("sh_r", "ses_r")];
@@ -208,9 +226,9 @@ test("stopping a remote command says it wasn't stopped, and asks neither engine"
   await oc.listRunningShells({ directory: "/w" });
   engine.length = 0;
   coordinator.asked.length = 0;
-  await assert.rejects(oc.removeShell({ id: "sh_r", directory: "/w" }), /runs on a task machine.*Stopping the task stops it/);
+  await assert.rejects(oc.removeShell({ id: "sh_r", directory: "/w", sessionId: "ses_r" }), /runs on a task machine.*Stopping the task stops it/);
   assert.deepEqual([engine.length, coordinator.asked.length], [0, 0]);
-  await oc.removeShell({ id: "sh_local", directory: "/w" });
+  await oc.removeShell({ id: "sh_local", directory: "/w", sessionId: "ses_local" });
   assert.deepEqual(engine.map((r) => [r.method, r.path.split("?")[0]]), [["DELETE", "/api/shell/sh_local"]]);
 });
 
@@ -220,17 +238,17 @@ test("a remote command's output is read where it runs; no answer is an error, ne
   await start();
   await oc.listRunningShells({ directory: "/w" });
   coordinator.output = "tick\n";
-  assert.equal((await oc.readShellOutput({ shellID: "sh_r", directory: "/w" })).output, "tick\n");
-  // one the pending list hasn't shown yet, asked for by its session
+  assert.equal((await oc.readShellOutput({ shellID: "sh_r", directory: "/w", sessionId: "ses_r" })).output, "tick\n");
+  // one the pending list has never shown
   assert.equal((await oc.readShellOutput({ shellID: "sh_new", directory: "/w", sessionId: "ses_r" })).output, "tick\n");
   assert.deepEqual(engine.filter((r) => r.path.startsWith("/api/shell/")), []);
   coordinator.output = "";
   coordinator.asked.length = 0;
-  await assert.rejects(oc.readShellOutput({ shellID: "sh_r", directory: "/w" }), /404/);
+  await assert.rejects(oc.readShellOutput({ shellID: "sh_r", directory: "/w", sessionId: "ses_r" }), /404/);
   assert.match(coordinator.asked[0].url, /^\/engine\/api\/shell\/sh_r\/output\?/);
   coordinator.down = true;
-  await assert.rejects(oc.readShellOutput({ shellID: "sh_r", directory: "/w" }), /not reachable/);
-  await assert.rejects(oc.removeShell({ id: "sh_new", directory: "/w" }), /task machine/);
+  await assert.rejects(oc.readShellOutput({ shellID: "sh_r", directory: "/w", sessionId: "ses_r" }), /not reachable/);
+  await assert.rejects(oc.removeShell({ id: "sh_new", directory: "/w", sessionId: "ses_r" }), /task machine/);
 });
 
 test("the live tail and a refetched transcript ask for a remote command's output by its session", async () => {

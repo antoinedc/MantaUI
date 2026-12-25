@@ -53,7 +53,6 @@ import { rowUpdateState, isCliTarget, desktopUpdateBusy } from "../shared/update
 import { useCachedResource } from "./useCachedResource";
 import { MantaLoader } from "./MantaLoader";
 import {
-  useLaunchers,
   useRegistryUrls,
 } from "./settingsShared";
 import type {
@@ -831,23 +830,6 @@ export function Settings({
     }
   };
 
-  // Launcher flags (custom control — instant apply per flag).
-  const [availableLaunchers, setAvailableLaunchers] = useLaunchers();
-  // The box owns the saved choice and its default: flip the box value, show the
-  // updated row it returns, and say so if it refuses (WS11 D3).
-  const setLauncherFlag = (launcherId: string, flagKey: string, checked: boolean) => {
-    const before = availableLaunchers;
-    setAvailableLaunchers((list) =>
-      list.map((l) => (l.id === launcherId ? { ...l, flags: l.flags.map((f) => (f.key === flagKey ? { ...f, value: checked } : f)) } : l)),
-    );
-    window.api.launchersSetFlag({ id: launcherId, key: flagKey, value: checked })
-      .then((row) => setAvailableLaunchers((list) => list.map((l) => (l.id === row.id ? row : l))))
-      .catch((e: unknown) => {
-        setAvailableLaunchers(before);
-        push({ id: `err-launcher-${Date.now()}`, message: errorDisclosure("Couldn't save launcher flag.", e) });
-      });
-  };
-
   // Plugins (desktop-only Mac-local toggle + registry list).
   const [pluginsOn, setPluginsOn] = useState(false);
   // The registry list goes through the shared cache (BET-1057).
@@ -1441,27 +1423,6 @@ export function Settings({
               <Button onClick={() => void onAddReference()} disabled={!refAlias.trim() || !refTarget.trim()} tone="default">Add</Button>
             </div>
           </GroupCard>
-          {availableLaunchers.some((l) => l.flags.length > 0) && (
-            <GroupCard title="CLI launch options">
-              <div className="text-body text-text-faint">Flags used when launching an AI CLI (e.g. Claude Code) directly in a session's terminal. Only CLIs detected on this server are shown.</div>
-              <div className="space-y-4">
-                {availableLaunchers.filter((l) => l.flags.length > 0).map((l) => (
-                  <div key={l.id} className="space-y-2">
-                    <div className="text-body font-medium text-text">{l.label}</div>
-                    {l.flags.map((f) => (
-                      <SettingsRow key={f.key} name={f.label}>
-                        {f.value === undefined ? (
-                          <UpdateBoxNote className="text-meta text-text-faint" />
-                        ) : (
-                          <Checkbox checked={f.value} onChange={(v) => setLauncherFlag(l.id, f.key, v)} ariaLabel={f.label} />
-                        )}
-                      </SettingsRow>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            </GroupCard>
-          )}
         </>
       );
     }

@@ -450,34 +450,42 @@ async function runOnce({ taskClass, meta, tier, context, directory, deps, operat
     }
   };
   try {
+    const dispatch = (wait) => oc.runEphemeralSession({
+      directory,
+      title: `${meta.titlePrefix ?? deps.titlePrefix ?? KNOWLEDGE_TITLE_PREFIX}${taskClass}`,
+      // Only a class that names an agent overrides the primitive's own default (the `title` agent).
+      ...(meta.agent ? { agent: meta.agent } : {}),
+      ...(meta.denyTools === true ? { denyTools: true } : {}),
+      ...(deps.permissions ? { permissions: deps.permissions } : {}),
+      // Per-class wait (only classes that declare one; the others keep the
+      // primitive's own default).
+      ...(wait != null
+        ? {
+          timeoutMs: wait,
+          pollIntervalMs: EPHEMERAL_POLL_INTERVAL_MS,
+          maxAttempts: deps.dispatchGate ? Math.max(1, Math.floor(wait / EPHEMERAL_POLL_INTERVAL_MS)) : Math.ceil(wait / EPHEMERAL_POLL_INTERVAL_MS),
+        }
+        : {}),
+      // §4.1: the operation record's label must match the `operation` reported to `onOperation`
+      // (the task class or the explicit op), not the title tag.
+      operation: operation ?? taskClass,
+      instruction,
+      model,
+      onCreated: async (s) => {
+        sid = s;
+        await activeAdd(s, { activeStore });
+      },
+    });
     let res;
     try {
-      res = await oc.runEphemeralSession({
-        directory,
-        title: `${meta.titlePrefix ?? deps.titlePrefix ?? KNOWLEDGE_TITLE_PREFIX}${taskClass}`,
-        // Only a class that names an agent overrides the primitive's own default (the `title` agent).
-        ...(meta.agent ? { agent: meta.agent } : {}),
-        ...(meta.denyTools === true ? { denyTools: true } : {}),
-        ...(deps.permissions ? { permissions: deps.permissions } : {}),
-        // Per-class wait (only classes that declare one; the others keep the
-        // primitive's own default).
-        ...(waitMs != null
-          ? {
-            timeoutMs: waitMs,
-            pollIntervalMs: EPHEMERAL_POLL_INTERVAL_MS,
-            maxAttempts: deps.dispatchGate ? Math.max(1, Math.floor(waitMs / EPHEMERAL_POLL_INTERVAL_MS)) : Math.ceil(waitMs / EPHEMERAL_POLL_INTERVAL_MS),
-          }
-          : {}),
-        // §4.1: the operation record's label must match the `operation` reported to `onOperation`
-        // (the task class or the explicit op), not the title tag.
-        operation: operation ?? taskClass,
-        instruction,
-        model,
-        onCreated: async (s) => {
-          sid = s;
-          await activeAdd(s, { activeStore });
-        },
-      });
+      res = await dispatch(waitMs);
+      if (res?.ok === false && res.createFailed === true) {
+        // #62: the session could not even be created, so nothing was sent and no model call was spent: make the call once more.
+        // It is the same dispatch, not a new one: no second allowance, no second budget check, and the failed try books no cost.
+        // What is already sent is never retried (only a create failure carries the flag), and the wait for its reply is cut to the caller's time left (creating the session has its own limit).
+        const left = deps.dispatchGate ? deps.dispatchGate.remainingMs() : null;
+        if (left == null || left > 0) res = await dispatch(left == null ? waitMs : (waitMs ? Math.min(waitMs, left) : left));
+      }
     } catch (e) {
       await report(null); // the prompt was (probably) sent: charge the instruction estimate
       throw e;

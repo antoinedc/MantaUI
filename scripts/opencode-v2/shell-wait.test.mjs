@@ -76,9 +76,10 @@ describe("a chat the lead leads", () => {
 
   test("no request to the box is made for a tool call", async () => {
     const p = await led();
+    // (the command guard asks about every shell command: lib/commandGuard.ts)
     const n = p.asked.length;
     await p.call("ses_led", wait());
-    assert.equal(p.asked.length, n);
+    assert.deepEqual(p.asked.slice(n), ["/api/agent/command-check"]);
   });
 });
 
