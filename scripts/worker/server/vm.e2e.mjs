@@ -169,6 +169,7 @@ const usersService = (unit, js) => execFileSync("systemd-run", ["--quiet", `--un
 async function processorShares(enrolFile) {
   for (const name of ["p", "q"]) {
     must(`make ${name} --image proj --limit-ms 3600000 --keep-ms 3600000`);
+    must(`login ${name}`, `${TOKEN}\n`);
     must(`start ${name}`, enrolFile());
     await until(`${name}'s engine`, () => engineUp(name), 120_000);
   }
