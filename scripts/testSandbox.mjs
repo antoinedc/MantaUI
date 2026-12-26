@@ -160,3 +160,6 @@ process.env.MANTA_FREEZE_SNAPSHOTS = "1";
 
 // A test's box that isn't there answers at once: the tools don't wait for it to come back from a restart (manta/lib/server.ts).
 process.env.MANTA_SERVER_WAIT_MS ??= "0";
+
+// A task on an own server runs with the box's login proxy set; a test must not inherit it.
+delete process.env.MANTA_CLAUDE_LOGIN_PROXY;
