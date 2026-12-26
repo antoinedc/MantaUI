@@ -44,6 +44,7 @@ export const UNSAFE_SERVER = "the server's safety check failed";
 
 /** What the task is, whoever has room: → why it can only run on the box, or null. */
 function unsuitable(job, boxOnly) {
+  if (job.onBox) return "the lead kept it on the box";
   if (job.isolation !== "worktree") return "the task has no worktree of its own";
   if (job.launch?.model?.providerID !== "anthropic") return "not a Claude model";
   if (job.routine) return "a routine";
