@@ -51,6 +51,16 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 | unused `clean_failed` | Not removed (danger) | Manta couldn't clean it up. It gets no tasks. Try Remove again. |
 | unused, unknown reason | Not taking tasks (warn) | New tasks go elsewhere. |
 
+**The box (always the first row).** The server the user already has is listed with nothing to press; it replaces the empty state.
+Same look and readings line as the others. Its name, with "This box" quiet beside it. No Remove and no other control (unpairing stays on the Box page).
+
+| State | Pill (tone) | Reason line |
+|---|---|---|
+| running < places | Ready (ok) | Your chats run here, and tasks when no other server takes them. |
+| running ≥ places | Full (quiet) | New tasks wait here until one of these ends, unless another server has room. |
+
+`servers:list` always carries it: `box: { name, running, places, cpuPct, memUsedPct, diskFreeGb }`. An added server with the box's name shows "added …".
+
 - **Readings:** "2 of 10 tasks running · Processor 25% used · Memory 38% used · 182 GB disk free". Leave out what is `null`; never show 0 for unknown.
   All unknown on a ready server: "No readings yet". With no contact, show only the tasks running. Processor is load ÷ cores, at most 100%.
 - **Times:** the user's clock; add the day when it isn't today.
@@ -59,7 +69,7 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 - **Add panel after the command is used:** no command and no Copy; the texts are in the mockup (setting itself up, repairing, stopped).
   When the panel is closed meanwhile, only the list and the line beside the button tell the end.
 - **Order:** the order they were added. Rows never move by load.
-- **Whole page:** loading, empty, couldn't load, older box, can't add (reason beside the disabled button). All in the mockup, as are the Add panel's and dialogs' sentences.
+- **Whole page:** loading, only the box, couldn't load, older box, can't add (reason beside the disabled button; the box's row still shows). All in the mockup, as are the Add panel's and dialogs' sentences.
 
 ## What the box must send (for @tech-lead; changes to spec §7)
 1. `reason` is one of the codes above, not a sentence: the app words it, and an unknown code has a fallback.

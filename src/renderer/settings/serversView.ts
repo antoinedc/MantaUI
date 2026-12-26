@@ -1,7 +1,7 @@
 // Settings → Servers (#486): the words and rules of the page, pure. Design: docs/screens/servers/ (mockup.html wins on wording),
 // as changed by docs/reviews/2026-12-26-dev-brief-own-servers-pr3.md.
 
-import type { ServerRow, ServersList } from "../../shared/servers";
+import type { ServerBox, ServerRow, ServersList } from "../../shared/servers";
 import type { PillTone } from "../work/settingsParts";
 
 /** The user's clock; the day is added when it isn't today. */
@@ -61,7 +61,7 @@ export function describeServer(s: ServerRow, now: number): { tone: PillTone; wor
 }
 
 /** The readings line: what is unknown is left out, never shown as 0. With no contact, only the tasks running. */
-export function serverReadings(s: ServerRow): string[] {
+export function serverReadings(s: Pick<ServerRow, "running" | "places" | "cpuPct" | "memUsedPct" | "diskFreeGb" | "since" | "state">): string[] {
   const running =
     s.since !== undefined || s.places === null ? (s.running ? `${tasks(s.running)} running` : null) : `${s.running} of ${tasks(s.places)} running`;
   const parts = [
@@ -71,6 +71,13 @@ export function serverReadings(s: ServerRow): string[] {
     s.since === undefined && s.diskFreeGb !== null ? `${s.diskFreeGb} GB disk free` : null,
   ].filter((p): p is string => p !== null);
   return !parts.length && s.state === "ready" ? ["No readings yet"] : parts;
+}
+
+/** The box itself, the first row: it takes what no server takes. */
+export function describeBox(box: ServerBox): { tone: PillTone; word: string; why: string } {
+  return box.running >= box.places
+    ? { tone: "quiet", word: "Full", why: "New tasks wait here until one of these ends, unless another server has room." }
+    : { tone: "ok", word: "Ready", why: "Your chats run here, and tasks when no other server takes them." };
 }
 
 export const canRemove = (s: ServerRow): boolean => s.state !== "reconnecting" && (s.state !== "removing" || s.since !== undefined);

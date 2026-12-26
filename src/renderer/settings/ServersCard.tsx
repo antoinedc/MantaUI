@@ -11,7 +11,7 @@ import { Button } from "../Button";
 import { Callout } from "../Callout";
 import { isUnknownChannelError } from "../chatUtils";
 import { UpdateBoxNote } from "../components/UpdateBoxNote";
-import { AddPanel, CleanupDialog, RemoveDialog, ServerListRow, type PanelState } from "./ServersParts";
+import { AddPanel, BoxListRow, CleanupDialog, RemoveDialog, ServerListRow, type PanelState } from "./ServersParts";
 import { WHY_NOT, doneText, follow, serverTime, type Watch } from "./serversView";
 
 const POLL_MS = 30_000;
@@ -219,7 +219,7 @@ export function ServersCard() {
     void mint();
   };
 
-  const names = list?.servers.map((s) => s.name) ?? [];
+  const names = list ? [list.box.name, ...list.servers.map((s) => s.name)] : [];
   const addedIfTwin = (s: ServerRow) => (names.filter((n) => n === s.name).length > 1 ? serverTime(s.addedAt, Date.now()) : undefined);
   const askedNow = asking ? list?.servers.find((s) => s.id === asking) : undefined;
   if (askedNow) askedRef.current = askedNow; // (kept while the dialog fades out)
@@ -252,7 +252,6 @@ export function ServersCard() {
   };
 
   const cant = list && !list.canAdd ? WHY_NOT[list.whyNot ?? "no_address"] : null;
-  const empty = list !== null && !list.servers.length && !panel;
   const addControl = (
     <span ref={addWrap}>
       <Button tone={panel ? "default" : "primary"} onClick={toggleAdd} disabled={!!cant} ariaExpanded={!!panel} describedBy={cant ? "servers-cant" : undefined} hook="manta-servers-add">
@@ -296,7 +295,7 @@ export function ServersCard() {
         <p role="status" className={said && !said.hidden ? `min-w-0 flex-[1_1_260px] text-label ${said.bad ? "text-danger" : "text-ok"}` : "sr-only"}>
           {said?.text ?? ""}
         </p>
-        {list && !older && !empty && (
+        {list && !older && (
           <>
             {cant && (
               <p id="servers-cant" className="min-w-0 flex-[1_1_260px] text-meta text-text-muted">
@@ -320,22 +319,9 @@ export function ServersCard() {
           ))}
         </ul>
       )}
-      {!older && empty && (
-        <div className="wm-card">
-          <div className="text-center">
-            {cant ? (
-              <p id="servers-cant" className="mx-auto mb-4 mt-4 max-w-[52ch] text-body text-text-muted">
-                {cant}
-              </p>
-            ) : (
-              <p className="mx-auto mb-4 mt-4 max-w-[52ch] text-body text-text-muted">No servers yet. Tasks run on your box.</p>
-            )}
-            <div className="mb-4">{addControl}</div>
-          </div>
-        </div>
-      )}
-      {!older && list && list.servers.length > 0 && (
+      {!older && list && (
         <ul className="wm-card" aria-label="Your servers">
+          <BoxListRow box={list.box} />
           {list.servers.map((s) => (
             <ServerListRow key={s.id} server={s} twin={addedIfTwin(s) !== undefined} removing={removing.has(s.id)} onRemove={() => setAsking(s.id)} />
           ))}

@@ -23,7 +23,7 @@ async function open(section: "box" | "servers") {
     configGet: () => Promise.resolve({}),
     getServerVersion: () => Promise.resolve({ version: "0" }),
     getClientVersion: () => Promise.resolve({ version: "0" }),
-    serversList: () => Promise.resolve({ canAdd: true, servers: [], adding: [] }),
+    serversList: () => Promise.resolve({ canAdd: true, servers: [], adding: [], box: { name: "my-box", running: 0, places: 4, cpuPct: null, memUsedPct: null, diskFreeGb: null } }),
   });
   h = mount(<Settings onClose={() => {}} initialSection={section} />);
   await h.flush();
@@ -41,7 +41,7 @@ describe("Settings → Servers in the window", () => {
   it("opens the page", async () => {
     await open("servers");
     expect(h!.text()).toContain("Handed-off tasks that use a Claude model can run on servers of your own.");
-    expect(h!.text()).toContain("No servers yet. Tasks run on your box.");
+    expect(h!.text()).toContain("This box");
   });
 
   it("says Unpair this box on the Box page and in its dialog, and still unpairs", async () => {

@@ -77,7 +77,7 @@ describe("serverReadings", () => {
 });
 
 describe("follow: the Add panel's table", () => {
-  const list = (over: Partial<ServersList> = {}): ServersList => ({ canAdd: true, servers: [], adding: [], ...over });
+  const list = (over: Partial<ServersList> = {}): ServersList => ({ canAdd: true, servers: [], adding: [], box: { name: "my-box", running: 0, places: 4, cpuPct: null, memUsedPct: null, diskFreeGb: null }, ...over });
   const watch = (over: Partial<Watch> = {}): Watch => ({ addId: "x", expiresAt: 0, knownIds: new Set(), seen: null, ...over });
 
   it("waits, then is setting up, then added", () => {

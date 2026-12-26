@@ -2,15 +2,15 @@
 
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Check, Copy, X } from "lucide-react";
-import type { ServerRow } from "../../shared/servers";
+import type { ServerBox, ServerRow } from "../../shared/servers";
 import { Button } from "../Button";
 import { Callout } from "../Callout";
 import { ConfirmModal } from "../ConfirmModal";
 import { IconButton } from "../IconButton";
 import { Modal } from "../Modal";
 import { getMantaPreload } from "../preloadAccess";
-import { StatePill } from "../work/settingsParts";
-import { canRemove, describeServer, serverReadings, serverTime } from "./serversView";
+import { StatePill, type PillTone } from "../work/settingsParts";
+import { canRemove, describeBox, describeServer, serverReadings, serverTime } from "./serversView";
 
 /** "Copy command": says "Copied", or that it couldn't and selects the command (`target`) so the user can copy it by hand. */
 export function CopyCommand({ command, target, primary = true, focus = false }: { command: string; target: RefObject<HTMLElement>; primary?: boolean; focus?: boolean }) {
@@ -146,36 +146,50 @@ export function AddPanel({ panel, joining, headingRef, onClose, onRetry }: {
   );
 }
 
+/** What every row shows: the name, a quiet note beside it, the pill, the readings and the reason. */
+function RowText({ name, note, tone, word, why, readings }: { name: string; note?: string; tone: PillTone; word: string; why: string; readings: string[] }) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <b tabIndex={-1} data-server-name className="min-w-0 text-body font-[550] [overflow-wrap:anywhere]">
+          {name}
+        </b>
+        {note && <small className="text-meta text-text-faint">{note}</small>}
+        <StatePill tone={tone}>{word}</StatePill>
+      </div>
+      {readings.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-x-4 text-meta text-text-faint">
+          {readings.map((r) => (
+            <span key={r}>{r}</span>
+          ))}
+        </div>
+      )}
+      {why && <p className="mt-1 max-w-[62ch] text-meta text-text-muted">{why}</p>}
+    </div>
+  );
+}
+
+/** The box the user already has: always first, with no control (unpairing is on the Box page). */
+export function BoxListRow({ box }: { box: ServerBox }) {
+  return (
+    <li data-box-row>
+      <RowText name={box.name} note="This box" {...describeBox(box)} readings={serverReadings({ ...box, state: "ready" })} />
+    </li>
+  );
+}
+
 export function ServerListRow({ server, twin, removing, onRemove }: {
   server: ServerRow;
-  /** Another server has the same name: say when this one was added. */
+  /** Another row has the same name: say when this one was added. */
   twin: boolean;
   /** Its Remove request is under way. */
   removing: boolean;
   onRemove: () => void;
 }) {
   const now = Date.now();
-  const { tone, word, why } = describeServer(server, now);
-  const readings = serverReadings(server);
   return (
     <li data-server-id={server.id} className="flex items-start justify-between gap-4">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <b tabIndex={-1} data-server-name className="min-w-0 text-body font-[550] [overflow-wrap:anywhere]">
-            {server.name}
-          </b>
-          {twin && <small className="text-meta text-text-faint">added {serverTime(server.addedAt, now)}</small>}
-          <StatePill tone={tone}>{word}</StatePill>
-        </div>
-        {readings.length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-x-4 text-meta text-text-faint">
-            {readings.map((r) => (
-              <span key={r}>{r}</span>
-            ))}
-          </div>
-        )}
-        {why && <p className="mt-1 max-w-[62ch] text-meta text-text-muted">{why}</p>}
-      </div>
+      <RowText name={server.name} note={twin ? `added ${serverTime(server.addedAt, now)}` : undefined} {...describeServer(server, now)} readings={serverReadings(server)} />
       {canRemove(server) && (
         <div className="shrink-0">
           <Button tone="default" onClick={onRemove} loading={removing} ariaLabel={`Remove ${server.name}`} hook="manta-servers-remove">

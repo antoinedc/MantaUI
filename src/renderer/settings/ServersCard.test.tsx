@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { ServerRow, ServersList } from "../../shared/servers";
+import type { ServerBox, ServerRow, ServersList } from "../../shared/servers";
 import { mount, installMockApi, type Harness } from "../testHarness";
 import { ServersCard } from "./ServersCard";
 import { serverTime } from "./serversView";
@@ -13,7 +13,8 @@ import { serverTime } from "./serversView";
 const row = (name: string, over: Partial<ServerRow> = {}): ServerRow => ({
   id: name, name, addedAt: new Date(2026, 11, 24, 14, 2).getTime(), addId: null, state: "ready", running: 0, places: 10, cpuPct: 12, memUsedPct: 31, diskFreeGb: 182, unsaved: [], ...over,
 });
-const listOf = (servers: ServerRow[] = [], over: Partial<ServersList> = {}): ServersList => ({ canAdd: true, servers, adding: [], ...over });
+const theBox: ServerBox = { name: "my-box", running: 1, places: 4, cpuPct: 20, memUsedPct: 40, diskFreeGb: 90 };
+const listOf = (servers: ServerRow[] = [], over: Partial<ServersList> = {}): ServersList => ({ canAdd: true, servers, adding: [], box: theBox, ...over });
 
 let h: Harness | null = null;
 afterEach(() => {
@@ -62,6 +63,7 @@ const text = () => document.body.textContent ?? "";
 const said = () => h!.container.querySelector('p[role="status"]')!.textContent;
 const rows = () => all("li[data-server-id]");
 const rowOf = (id: string) => rows().find((r) => r.dataset.serverId === id)!;
+const boxRow = () => document.body.querySelector<HTMLElement>("li[data-box-row]")!;
 const panel = () => document.body.querySelector<HTMLElement>(".manta-servers-panel");
 const dialog = () => all('[role="dialog"]').at(-1) ?? null;
 const button = (label: string, root: ParentNode = document.body) =>
@@ -151,14 +153,34 @@ describe("the list", () => {
     expect(reads()).toBe(3);
   });
 
-  it("shows loading, then empty; no command is made before Add server is pressed", async () => {
+  it("with no server added shows only the box, with no Remove; no command is made before Add server is pressed", async () => {
     let answer!: (l: ServersList) => void;
     const box = await open(listOf(), { serversList: () => new Promise((r) => (answer = r)) });
     expect(document.querySelector('[aria-label="Loading servers"]')).toBeTruthy();
     await act(async () => answer(listOf()));
-    expect(text()).toContain("No servers yet. Tasks run on your box.");
+    expect(all('ul[aria-label="Your servers"] > li')).toEqual([boxRow()]);
+    expect([...boxRow().querySelectorAll("b, small, .wm-pill, span:not(.wm-pill), p")].map((e) => e.textContent)).toEqual([
+      "my-box", "This box", "Ready", "1 of 4 tasks running", "Processor 20% used", "Memory 40% used", "90 GB disk free",
+      "Your chats run here, and tasks when no other server takes them.",
+    ]);
+    expect(boxRow().querySelector("button")).toBeNull();
     expect(button("Add server")).toBeTruthy();
     expect(box.api.calls.serversAddCommand).toBeUndefined();
+  });
+
+  it("says the box is full at its places, leaves unknown readings out, and keeps it first", async () => {
+    await open(listOf([row("alpha")], { box: { ...theBox, running: 4, cpuPct: null, memUsedPct: null, diskFreeGb: null } }));
+    expect(all('ul[aria-label="Your servers"] > li')[0]).toBe(boxRow());
+    const pill = boxRow().querySelector(".wm-pill")!;
+    expect([pill.getAttribute("data-tone"), pill.textContent]).toEqual(["quiet", "Full"]);
+    expect(boxRow().querySelector("p")!.textContent).toBe("New tasks wait here until one of these ends, unless another server has room.");
+    expect(boxRow().textContent).not.toContain("Processor");
+  });
+
+  it("says when an added server with the box's name was added", async () => {
+    await open(listOf([row("my-box")]));
+    expect(rowOf("my-box").textContent).toContain(`added ${serverTime(row("my-box").addedAt, Date.now())}`);
+    expect(boxRow().textContent).not.toContain("added");
   });
 
   it("says why it couldn't load, and Try again reads again", async () => {
@@ -184,6 +206,7 @@ describe("the list", () => {
     const box = await open(listOf([], { canAdd: false, whyNot }));
     expect(text()).toContain(why);
     expect(button("Add server")!.disabled).toBe(true);
+    expect(boxRow()).toBeTruthy();
     await box.changed(listOf([row("alpha")], { canAdd: false, whyNot }));
     expect(text()).toContain(why);
     expect(button("Add server")!.disabled).toBe(true);
