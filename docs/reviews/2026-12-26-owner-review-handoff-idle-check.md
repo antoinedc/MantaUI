@@ -19,7 +19,7 @@ The simulator runs an hour of its own clock in about 25 ms, while the limit was 
 
 ## Ending a `ready` handoff that is marked as writing
 - **It can't end one that should stay.** Only a press sets the mark. It is removed when the press fails, gives way, becomes a suggestion or starts, so `ready` with the mark means "about to start by itself". Ordinary cards, cards left by a press that gave up, and branch cards don't have it. In the simulation, a press that had become a suggestion before the clear was left alone.
-- **It can't lose a held result.** The handoff is ended, what was held goes to the chat in order, and only then does the clear or delete run; if a result can't be delivered yet, the clear or delete is refused. In 2,400 forced runs (clear and delete, 0% and 20% hanging reads) no accepted result was lost, doubled or left held.
+- **It can't lose a held result.** The handoff is ended, what was held goes to the chat in order, and only then does the clear or delete run; if a result can't be delivered yet, the clear or delete is refused. In 1,812 runs stopped at exactly that point (clear and delete, 0% and 20% hanging reads) no accepted result was lost, doubled or left held.
 - **A correction to the previous review:** it called delete safe. Main could leave a result held for good when it arrived around the delete (1 of 600). This fix closes that too.
 
 ## Side effect, wanted
