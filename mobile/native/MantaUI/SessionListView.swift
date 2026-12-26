@@ -64,9 +64,6 @@ struct SessionListView: View {
     @State private var settingsSection: String?
     /// The project close the user is being asked to confirm.
     @State private var closeProjectPrompt: CloseProjectPrompt?
-    /// The session a `.message` route last put on screen, so a repeat doesn't
-    /// rebuild the stack under the chat.
-    @State private var routedSessionID: String?
     /// Which incoming link is the newest: an older lookup that answers late is dropped.
     @State private var routes = ThreadRoutes()
     @State private var handledInitialRoute = false
@@ -196,7 +193,6 @@ struct SessionListView: View {
             // Back on the list means nothing is open, so nothing is highlighted — and no chat needs heavy frames.
             eventStore.clearAllFocus()
             openRow = nil
-            routedSessionID = nil
             // …and it is the one moment the list is on screen again after an
             // unknown amount of time inside a session, during which windows may
             // have been created, renamed or killed. Nothing else fetches on this
@@ -468,7 +464,6 @@ struct SessionListView: View {
     /// Push a session and record it as recently opened.
     private func push(_ target: SessionOpenTarget) {
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        routedSessionID = target.sessionId
         _ = routes.begin()
         path.append(target)
     }
@@ -511,7 +506,6 @@ struct SessionListView: View {
         var next = NavigationPath()
         openRow = SessionRowEntry.id(project: target.project, windowIndex: target.windowIndex)
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        routedSessionID = target.sessionId
         next.append(SessionOpenTarget(
             project: target.project, windowIndex: target.windowIndex, name: target.name, sessionId: target.sessionId
         ))
@@ -532,14 +526,10 @@ struct SessionListView: View {
             _ = routes.begin()
             return
         }
-        guard routedSessionID != sessionID || path.isEmpty else { return }
-        routedSessionID = sessionID
-        let ticket = routes.begin()
+        guard let ticket = routes.lookUp(sessionID) else { return }
         Task {
             let live = await liveSessionID(of: sessionID)
             let landing = routes.landing(ticket, asked: sessionID, live: live, onScreen: onScreenThread)
-            // Nothing is pushed for it unless it opens, so the same link must still work next time.
-            if landing != .open, routedSessionID == sessionID { routedSessionID = nil }
             switch landing {
             case nil:
                 return

@@ -66,15 +66,28 @@ struct ThreadRoutes: Sendable {
     }
 
     private var latest = 0
+    /// The session being looked up for a message link. Only while it is: a chat left behind has to open again,
+    /// whatever is still on the stack. A chat on screen is the caller's `onScreen`.
+    private var lookingUp: String?
 
     mutating func begin() -> Int {
         latest += 1
+        lookingUp = nil
         return latest
     }
 
+    /// nil: that session is being looked up already, and the first lookup opens it.
+    mutating func lookUp(_ sessionID: String) -> Int? {
+        guard lookingUp != sessionID else { return nil }
+        let ticket = begin()
+        lookingUp = sessionID
+        return ticket
+    }
+
     /// nil = a newer link or navigation came in while this one was being looked up.
-    func landing(_ ticket: Int, asked: String, live: String, onScreen: Set<String>) -> Landing? {
+    mutating func landing(_ ticket: Int, asked: String, live: String, onScreen: Set<String>) -> Landing? {
         guard ticket == latest else { return nil }
+        lookingUp = nil
         return onScreen.contains(asked) || onScreen.contains(live) ? .stay : .open
     }
 }

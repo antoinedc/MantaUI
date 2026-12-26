@@ -415,7 +415,8 @@ extension ToolActivity {
             blocksByMessage[id] = blocksByMessage[id] ?? []
             for part in visibleAssistantParts(msg) {
                 // A `handoff` call is a card of its own, not a line inside a run.
-                if HandoffToolRef.isHandoffTool(part) {
+                // A finished routine create / update is a card too.
+                if HandoffToolRef.isHandoffTool(part) || RoutineToolRef.from(part: part) != nil {
                     blocksByMessage[id, default: []].append(.part(part))
                     continue
                 }

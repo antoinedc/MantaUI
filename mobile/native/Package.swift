@@ -123,6 +123,9 @@ let package = Package(
                 "PageModels.swift",
                 "FileBrowsing.swift",
                 "ProseSafety.swift",
+                "ArtifactMatch.swift",
+                "RoutineCardModels.swift",
+                "TaskWords.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
@@ -191,6 +194,8 @@ let package = Package(
                 "PageModelsTests.swift",
                 "FileBrowsingTests.swift",
                 "ProseSafetyTests.swift",
+                "ReplyCardTests.swift",
+                "TaskWordsTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )

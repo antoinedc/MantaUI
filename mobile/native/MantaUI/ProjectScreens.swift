@@ -14,6 +14,8 @@ struct ProjectPageScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var model: HomeModel
     @State private var cardVoice: Decision?
+    @StateObject private var sheets = ProjectSheets()
+    @AccessibilityFocusState private var focus: String?
     @State private var opening = false
     @State private var error: String?
 
@@ -58,6 +60,8 @@ struct ProjectPageScreen: View {
                      showsBar: false, onOpenConversation: actions.openConversation)
         }
         .toolbar { sections }
+        .modifier(ProjectSheetPresentation(slug: slug, sheets: sheets, model: model, eventStore: eventStore,
+                                           actions: actions, onClose: { focus = $0 }))
         .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
         .task { await model.appeared() }
         // Looked at: once the page has had something on screen for a moment (the desktop's rule and call).
@@ -90,30 +94,34 @@ struct ProjectPageScreen: View {
                 }
             }
         }
-        if let lines = WorkWords.earlierLines(model.earlier) {
-            HomeSectionTitle(text: "Earlier", tokens: tokens)
-            HomeCard(tokens: tokens) {
-                HomeRow(title: lines.line1, subtitle: lines.line2, tokens: tokens) {
-                    HomeStatusLogo(status: "done", tokens: tokens)
-                } trailing: {
-                    EmptyView()
-                }
-                .accessibilityElement(children: .combine)
-            }
+        if let project = model.project {
+            ProjectWorkLines(project: project, earlier: model.earlier, sheets: sheets,
+                             focus: $focus, tokens: tokens)
         }
     }
 
+    @ViewBuilder
     private func nowRow(_ row: WorkNowRow) -> some View {
         let minutes = WorkWords.durationText(Date().timeIntervalSince1970 * 1000 - row.startedAt)
         // A task being recovered says so in the box's words.
         let subtitle = row.recovery?.text
             ?? [row.agentName ?? row.agent, minutes].compactMap { $0 }.joined(separator: " · ")
-        return HomeRow(title: row.title, subtitle: subtitle, tokens: tokens) {
+        let line = HomeRow(title: row.title, subtitle: subtitle, tokens: tokens) {
             HomeStatusLogo(status: row.recovery == nil ? "on-track" : "blocked", tokens: tokens)
         } trailing: {
-            EmptyView()
+            if row.itemId != nil { HomeChevron(tokens: tokens) }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.title), \(row.recovery == nil ? "Running" : "Waiting"), \(subtitle)")
+        if let item = row.itemId {
+            Button {
+                sheets.open(OpenTask(item: item, title: TaskWords.heading(row.number, row.title)), from: row.id)
+            } label: { line }
+                .buttonStyle(.plain)
+                .accessibilityFocused($focus, equals: row.id)
+        } else {
+            line
+        }
     }
 
     @ToolbarContentBuilder
