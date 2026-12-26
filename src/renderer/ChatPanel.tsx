@@ -83,6 +83,7 @@ import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shar
 // only for the /clear model carry-forward.
 import { readSessionAuto, sessionBoxSelection, setSessionChoice } from "./modelPrefs";
 import { copySessionPrefs } from "./handoffCarry";
+import { handoffAnnouncement, type HandoffRowState } from "./handoff";
 import { useShallow } from "zustand/react/shallow";
 import { MantaLoader } from "./MantaLoader";
 import { MeasureColumn } from "./MeasureColumn";
@@ -142,7 +143,7 @@ import { useAgentConversations } from "./agents/useAgentConversations";
 import {
   DeletedSessionNotice,
   EarlierPartFold,
-  HandoffTailCards,
+  HandoffStateRow,
   PreviousSessionBar,
 } from "./HandoffParts";
 import {
@@ -553,6 +554,17 @@ export function ChatPanel({
   const everLoadedRef = useRef(false);
   everLoadedRef.current ||= !!messages;
 
+  // ===== Handoff pause (spec 2026-12-25-handoff-one-conversation.md §4) =====
+  // The box says when typing is paused; the app never works it out or times it. An older box is never paused.
+  const runCapability = useBoxCapability("handoff-run-1");
+  const paused = runCapability === true && thread.handoff?.paused === true;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  // Said once each, politely: the start, the end and a failure (the row itself is not a live region).
+  const [handoffNews, setHandoffNews] = useState("");
+  const announcedHandoffRef = useRef<HandoffRowState["state"] | null>(null);
+
   // ===== Composer controller =====
   // The ONE reusable composer container — input + prompt history, typeahead,
   // voice, attachments (upload lifecycle / drop / paste / screenshots), model
@@ -580,6 +592,7 @@ export function ChatPanel({
     // Attachments upload to the session's tmux project (SSH/HTTP).
     uploadProjectName: tmuxSession,
     refreshing,
+    paused,
     sendError: null, // read from useSseBus's own state below, not the controller
     setSendError: setSendErrorBridge,
     scheduleCount: schedules.length,
@@ -870,12 +883,16 @@ export function ChatPanel({
     enabled: !readOnlyView,
     interactive: !jobOwnership,
     sessionChoice,
-    setInput,
-    setAttachments,
     setSendError,
+    boxRow: thread.handoff,
   });
   const handoffRef = useRef(handoff);
   handoffRef.current = handoff;
+  useEffect(() => {
+    const news = handoffAnnouncement(announcedHandoffRef.current, handoff.row, !!inputRef.current?.value.trim());
+    announcedHandoffRef.current = handoff.row?.state ?? null;
+    if (news !== null) setHandoffNews(news);
+  }, [handoff.row, inputRef]);
   // The model and plan choice follow the conversation into its new session (never over a choice that one already has).
   const prefsRef = useRef({ sid: sessionId, choice: sessionChoice });
   useLayoutEffect(() => {
@@ -1516,6 +1533,11 @@ export function ChatPanel({
     const onRunClear = (e: Event) => {
       const detail = (e as CustomEvent).detail as { sessionId?: string } | undefined;
       if (detail?.sessionId !== sessionId) return;
+      // Paused, the draft can't be borrowed to type the command: clear directly, which the box arbitrates with the handoff.
+      if (pausedRef.current) {
+        void clearSessionRef.current().catch((err: unknown) => setSendError(String((err as Error)?.message ?? err)));
+        return;
+      }
       setInput("/clear");
       setTimeout(() => {
         submitRef.current?.();
@@ -1523,7 +1545,7 @@ export function ChatPanel({
     };
     window.addEventListener("manta-run-clear", onRunClear);
     return () => window.removeEventListener("manta-run-clear", onRunClear);
-  }, [sessionId, setInput]);
+  }, [sessionId, setInput, setSendError]);
 
   // Review pane → composer bridge (BET-792). A draft note's "Send to agent"
   // appends the note text to the composer input WITHOUT sending — it fills the
@@ -1873,6 +1895,12 @@ export function ChatPanel({
     // Files alone are a message too.
     const text = (textOverride ?? input).trim();
     if (!text && splitSendableAttachments(submitAttachments).sent.length === 0) return;
+    // A handoff is running: nothing is sent. The composer's own text stays where it is; a message of its own goes under it.
+    if (pausedRef.current) {
+      if (opts?.keepDraft) setInput((prev) => underDraft(prev, text));
+      return;
+    }
+    const appCommand = MANTA_BUILTIN_NAMES.has(/^\/(\S+)/.exec(text)?.[1] ?? "");
     // "@agent …" (Agents Phase 1): the request becomes a task for that agent,
     // NOT a prompt to this chat's model. Decided before the busy branch and
     // before any optimistic row, so none of those paths ever sees it. Slash
@@ -1884,6 +1912,7 @@ export function ChatPanel({
         return;
       }
       if (pick) {
+        handoffRef.current.messageSent();
         // Instant feedback: the card shows and the composer clears now; the box
         // takes a few seconds to set the task up. A refusal puts the text back.
         const agentName = packageAgentsRef.current?.find((a) => a.slug === pick.slug)?.name || pick.slug;
@@ -1923,6 +1952,18 @@ export function ChatPanel({
     // mid-turn must apply to the turn that actually runs (BET-949). Only send
     // it when plan is genuinely available AND on.
     const planAgent = plan.available && plan.on ? plan.agent : undefined;
+    // The app's own commands are not messages.
+    if (!appCommand) handoffRef.current.messageSent();
+    // `/handoff` while the agent works: the box takes it now and hands off when the turn ends.
+    const midTurnHandoff = running && runCapability === true && textOverride === undefined ? /^\/handoff(?:\s+([\s\S]*))?$/.exec(text) : null;
+    if (midTurnHandoff) {
+      setInput("");
+      setSendError(null);
+      appendPromptHistory(tmuxSession, windowIndex, text);
+      setHistoryEpoch((e) => e + 1);
+      await handoffRef.current.create("user", midTurnHandoff[1]);
+      return;
+    }
     // "Run in background" ticked (or the command always runs there): idle or
     // busy, the run goes to its own session and never steers this turn. Only
     // the composer's own text qualifies — a voice / bridge override has no box.
@@ -2200,7 +2241,7 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, canStartNew]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, canStartNew, runCapability]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
@@ -2489,6 +2530,8 @@ export function ChatPanel({
   // opencodeClearSession swaps in a new session id; the model override is
   // carried forward so the user doesn't re-pick after every clear.
   const clearSession = useCallback(async () => {
+    // A clear can end a handoff under way: that row going is not "done".
+    announcedHandoffRef.current = null;
     if (agentChat && !canStartNew) {
       // A specialist's conversation: nothing starts another (the box refuses it too). A typed /clear says so instead of doing nothing.
       setSendError(`${agentChat.name} has no new conversations: ask Manta in a project chat`);
@@ -2776,13 +2819,15 @@ export function ChatPanel({
   const onPanelDragEnter = useCallback((e: React.DragEvent) => {
     if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
     e.preventDefault();
+    // Paused: nothing can be attached, so no "Drop to attach".
+    if (pausedRef.current) return;
     dragDepth.current++;
     setDragHover(true);
   }, []);
   const onPanelDragOver = useCallback((e: React.DragEvent) => {
     if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
+    e.dataTransfer.dropEffect = pausedRef.current ? "none" : "copy";
   }, []);
   const onPanelDragLeave = useCallback((e: React.DragEvent) => {
     if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
@@ -3412,11 +3457,20 @@ export function ChatPanel({
     return next;
   }, [jobs, partIds, joined, jobOwnership, pendingAgentTasks]);
 
-  // Server-path handoff cards live in the transcript tail (after the todos), not
-  // the pinned stack; memoized on the records so streaming never re-renders them.
-  const handoffCardsNode = useMemo(
-    () => (handoff.pinned.length > 0 ? <HandoffTailCards records={handoff.pinned} /> : undefined),
-    [handoff.pinned],
+  // The handoff row lives in the transcript tail (after the todos), not
+  // the pinned stack; memoized on the row so streaming never re-renders it.
+  const { startSuggested } = handoff;
+  const handOffFromRow = useCallback(
+    (id: string) => {
+      // The button goes away with the row's next state: the cursor moves to the message box.
+      inputRef.current?.focus();
+      return startSuggested(id);
+    },
+    [startSuggested, inputRef],
+  );
+  const handoffRowNode = useMemo(
+    () => (handoff.row ? <HandoffStateRow row={handoff.row} onHandOff={handOffFromRow} /> : undefined),
+    [handoff.row, handOffFromRow],
   );
 
   const cards = useMemo<PinnedCardRender[]>(() => {
@@ -3666,6 +3720,7 @@ export function ChatPanel({
       onDrop={onPanelDrop}
     >
       {/* Header dropped — manta's outer chrome already shows project/window. */}
+      <div className="sr-only" role="status" data-testid="handoff-announcer">{handoffNews}</div>
 
       {/* Drop overlay: dotted border + tinted bg only while files are over */}
       {/* the panel. pointer-events-none so the inner DOM still receives the */}
@@ -3807,7 +3862,7 @@ export function ChatPanel({
             onRejectQuestion={dismissAnyQuestion}
             planCard={routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : planCard}
             backgroundCards={backgroundCards}
-            handoffCards={handoffCardsNode}
+            handoffRow={handoffRowNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             history={readOnlyView || routineRun ? undefined : thread}
             scrollerElRef={scrollerElRef}

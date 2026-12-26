@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpencodeMessage, StreamEnvelope } from "../../shared/types";
+import type { HandoffRowState } from "../handoff";
 import { isOptimisticUserId } from "../chatUtils";
 import { subscribeHandoff } from "../handoffStore";
 import { opencodeMessagesTracked } from "../runEpoch";
@@ -35,6 +36,8 @@ export type ThreadHistory = {
 export type ThreadParts = ThreadHistory & {
   /** The sessions before the live one, oldest first, loaded or not. */
   ids: string[];
+  /** What the handoff of this conversation is doing, as the box last said (a box with `handoff-run-1` shows it). */
+  handoff: HandoffRowState | null;
   /** Read, one part at a time, until `messageId` is loaded. false: it isn't in the conversation, or a read failed. */
   loadUntil: (messageId: string) => Promise<boolean>;
 };
@@ -139,11 +142,17 @@ export function useThreadParts(params: {
 
   // ----- which sessions form the conversation -----
   const [threadFailed, setThreadFailed] = useState(false);
+  // Kept through a session change: the panel is the same conversation, and the new session's read replaces it.
+  const [handoff, setHandoff] = useState<HandoffRowState | null>(null);
+  const readSeq = useRef(0);
   const readThread = useCallback(async (): Promise<Step> => {
     if (!enabled || capability !== true) return "none";
+    const seq = ++readSeq.current;
     try {
       const thread = await window.api.threadGet(sessionId);
-      if (sidRef.current !== sessionId) return "none";
+      // An answer a later read has overtaken would undo it.
+      if (sidRef.current !== sessionId || seq !== readSeq.current) return "none";
+      setHandoff(thread.handoff ?? null);
       const at = thread.parts.findIndex((p) => p.sessionId === sessionId);
       const before = thread.parts.slice(0, Math.max(0, at)).map((p) => p.sessionId);
       update((s) => ({
@@ -154,7 +163,11 @@ export function useThreadParts(params: {
       return "ok";
     } catch (e) {
       console.warn("[thread] couldn't read the conversation's parts:", e);
-      if (sidRef.current === sessionId) setThreadFailed(true);
+      if (sidRef.current === sessionId && seq === readSeq.current) {
+        setThreadFailed(true);
+        // A pause nobody can confirm must not stay: the row remains, the composer comes back.
+        setHandoff((h) => (h?.paused ? { ...h, paused: false } : h));
+      }
       return "failed";
     }
   }, [enabled, capability, sessionId, update]);
@@ -321,6 +334,7 @@ export function useThreadParts(params: {
     error: error ?? (threadFailed ? LOAD_EARLIER_FAILED : null),
     onLoad,
     ids: state.ids,
+    handoff: enabled ? handoff : null,
     loadUntil,
   };
 }

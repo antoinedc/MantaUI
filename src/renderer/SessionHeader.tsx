@@ -891,8 +891,8 @@ function ContextPill({
             </div>
           )}
 
-          {/* Hand off (auto-handoff §9): ask the box for a handoff prompt. The card
-              it produces appears above the composer, so the popover closes. */}
+          {/* Hand off (auto-handoff §9): ask the box for a handoff prompt. The row
+              it starts appears in the thread, so the popover closes. */}
           {onHandOff && (
             <div className="mt-4 pt-3 border-t border-border-subtle">
               <Button
