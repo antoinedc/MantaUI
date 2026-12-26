@@ -34,8 +34,8 @@ export function describeServer(s: ServerRow, now: number): { tone: PillTone; wor
         ? out("run", "Removing", s.running ? `Finishing ${tasks(s.running)}, then Manta cleans it up.` : "Cleaning up.")
         : out("danger", "Removing", `No contact since ${at(s.since)}, so it isn’t cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand.`);
     case "unreachable": {
-      const its = s.running === 1 ? "its task goes" : `its ${s.running} tasks go`;
-      const next = s.running && s.until !== undefined ? `If it isn’t back by ${at(s.until)}, ${its} on elsewhere. ` : "New tasks go elsewhere. ";
+      const its = s.running === 1 ? "its task is" : `its ${s.running} tasks are`;
+      const next = s.running && s.until !== undefined ? `If it isn’t back by ${at(s.until)}, ${its} stopped and your chat is told. ` : "New tasks go elsewhere. ";
       return out(
         "danger",
         s.since === undefined ? "No contact" : `No contact since ${at(s.since)}`,
@@ -95,7 +95,7 @@ export interface Watch {
 export type Followed =
   | { kind: "waiting" }
   | { kind: "setting-up"; name: string; again: boolean }
-  | { kind: "done"; name: string; again: boolean; unsafe: boolean }
+  | { kind: "done"; name: string; again: boolean; unsafe: boolean; leaving: boolean }
   | { kind: "stopped"; name: string }
   /** A newer command is at work on the same server: nothing to tell. */
   | { kind: "superseded" };
@@ -109,14 +109,16 @@ export function follow(watch: Watch, list: ServersList): Followed {
     const again = watch.seen?.again ?? watch.knownIds.has(row.id);
     // (after a repair the box checks the server again while it shows `updating`: it isn't repaired before that ends)
     if (again && row.state === "updating") return { kind: "setting-up", name: row.name, again };
-    return { kind: "done", name: row.name, again, unsafe: again && row.reason === "not_isolated" };
+    return { kind: "done", name: row.name, again, unsafe: again && row.reason === "not_isolated", leaving: again && (row.state === "removing" || row.reason === "clean_failed") };
   }
   if (!watch.seen) return { kind: "waiting" };
   const { name } = watch.seen;
   return list.adding.some((a) => a.name === name) ? { kind: "superseded" } : { kind: "stopped", name };
 }
 
-export function doneText(done: { name: string; again: boolean; unsafe: boolean }): string {
+export function doneText(done: { name: string; again: boolean; unsafe: boolean; leaving: boolean }): string {
+  // (a repair doesn’t take back a removal)
+  if (done.leaving) return `${done.name} is connected again, but you removed it, so it gets no tasks.`;
   if (done.unsafe) return `${done.name} is connected again, but it isn’t safe for tasks.`;
   return done.again ? `${done.name} was already here. Its connection is repaired.` : `${done.name} was added.`;
 }

@@ -17,7 +17,7 @@ export interface ServerRow {
   reason?: ServerReason;
   /** Since when it has been out of contact. */
   since?: number;
-  /** `unreachable`: when its running tasks go on elsewhere. `starts_failed`: when it is tried again. */
+  /** `unreachable`: when its running tasks are stopped and the chat is told. `starts_failed`: when it is tried again. */
   until?: number;
   /** Tasks running there. */
   running: number;

@@ -187,7 +187,7 @@ const tasks=(n)=>`${n} task${n===1?'':'s'}`, clock=(ms)=>new Date(ms).toLocaleTi
 
 /* ---------- the wording: one place, the same table as contract.md ---------- */
 function describe(s){
-  const its=s.running===1?'its task goes':`its ${s.running} tasks go`;
+  const its=s.running===1?'its task is':`its ${s.running} tasks are`;
   switch(s.state){
     case 'ready': return ['ok','Ready', s.reason==='update_failed'?'The last update didn’t work. It keeps running the previous version, and Manta tries again by itself.':''];
     case 'full': return ['quiet','Full','New tasks go elsewhere until one of these ends.'];
@@ -197,7 +197,7 @@ function describe(s){
     case 'removing': return s.since
       ? ['danger','Removing',`No contact since ${s.since}, so it isn’t cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand.`]
       : ['run','Removing', s.running?`Finishing ${tasks(s.running)}, then Manta cleans it up.`:'Cleaning up.'];
-    case 'unreachable': return ['danger',`No contact since ${s.since}`, (s.running?`If it isn’t back by ${s.until}, ${its} on elsewhere. `:'New tasks go elsewhere. ')+'Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'];
+    case 'unreachable': return ['danger',`No contact since ${s.since}`, (s.running?`If it isn’t back by ${s.until}, ${its} stopped and your chat is told. `:'New tasks go elsewhere. ')+'Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'];
     case 'unused': return {
       low_memory:['warn','Low on memory','Less than 1 GB is free. It takes new tasks again when there’s more.'],
       low_disk:['warn','Low on disk','It needs 10 GB free to take new tasks. Free up some space on it.'],
@@ -319,7 +319,7 @@ function ask(sid){
   const s=find(sid), d=$('dlg'), silent=!!s.since, lost=s.unsaved, which=twin(s);
   const list=lost.length?`<ul>${lost.slice(0,5).map((t)=>`<li>${esc(t)}</li>`).join('')}${lost.length>5?`<li>and ${lost.length-5} more</li>`:''}</ul>`:'';
   const body=silent
-    ?`<p>Manta has no contact with it, so it can’t clean it up. Its access ends now${s.running?`, and ${s.running===1?'its task goes':`its ${s.running} tasks go`} on elsewhere`:''}. Next you get a command to clean it up yourself.</p>${list?`<p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>${list}`:''}`
+    ?`<p>Manta has no contact with it, so it can’t clean it up. Its access ends now.${s.running?` Its ${s.running===1?'task is':`${s.running} tasks are`} stopped. Your chat is told and can continue ${s.running===1?'it from its':'them from their'} last saved work.`:''} Next you get a command to clean it up yourself.</p>${list?`<p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>${list}`:''}`
     :`<p>${s.running?`Its ${s.running===1?'running task finishes':`${s.running} running tasks finish`} first, and it gets no new ones. Then `:''}Manta deletes everything it put there. Your own programs and files stay.</p>${list?`<p>This work is on that server only and will be lost:</p>${list}`:''}`;
   d.innerHTML=`<h3 id="dlg-h">Remove ${esc(s.name)}?</h3><div class="body">${which}${body}</div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="yes">${list&&!silent?'Remove and lose this work':'Remove'}</button></footer>`;
   d.closedBy='closerequest'; d.onclick=(e)=>{const a=e.target.closest('[data-d]')?.dataset.d;if(a==='yes'){remove(s,silent)}else if(a==='cancel'||e.target===d&&!inside(e,d)) d.close()};

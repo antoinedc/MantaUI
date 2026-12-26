@@ -113,7 +113,7 @@ export function ServersCard() {
           watches.current.delete(watch.addId);
           if (now.kind === "done") {
             if (shown) closePanel();
-            setSaid({ text: doneText(now), bad: now.unsafe });
+            setSaid({ text: doneText(now), bad: now.unsafe || now.leaving });
           } else if (now.kind === "stopped") {
             setSaid({ text: `The setup on ${now.name} stopped. Its terminal says why.`, bad: true, hidden: shown });
             if (shown) void mint({ stopped: now.name }); // the used command is dead: the panel shows the next one (or why not)

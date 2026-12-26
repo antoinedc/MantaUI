@@ -393,7 +393,7 @@ describe("Remove", () => {
       serversRemove: () => Promise.resolve({ ok: true, cleanupCommand: "sudo clean-it" }),
     });
     await press("Remove alpha");
-    expect(dialog()!.textContent).toContain("Manta has no contact with it, so it can’t clean it up. Its access ends now, and its task goes on elsewhere. Next you get a command to clean it up yourself.");
+    expect(dialog()!.textContent).toContain("Manta has no contact with it, so it can’t clean it up. Its access ends now. Its task is stopped. Your chat is told and can continue it from its last saved work. Next you get a command to clean it up yourself.");
     expect(dialog()!.textContent).toContain("It’s deleted when you run the command, or 7 days after the server is back online:");
     box.box.list = listOf();
     await press("Remove", dialog()!);

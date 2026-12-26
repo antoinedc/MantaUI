@@ -234,8 +234,8 @@ export function RemoveDialog({ open, server, added, onConfirm, onCancel }: {
           {silent ? (
             <>
               <p>
-                Manta has no contact with it, so it can’t clean it up. Its access ends now
-                {running ? `, and ${running === 1 ? "its task goes" : `its ${running} tasks go`} on elsewhere` : ""}. Next you get a command to clean it up yourself.
+                Manta has no contact with it, so it can’t clean it up. Its access ends now.
+                {running ? ` Its ${running === 1 ? "task is" : `${running} tasks are`} stopped. Your chat is told and can continue ${running === 1 ? "it from its" : "them from their"} last saved work.` : ""} Next you get a command to clean it up yourself.
               </p>
               {lost && <p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>}
             </>

@@ -38,8 +38,8 @@ describe("describeServer: each row of the state table", () => {
     ["removing with tasks", { state: "removing", running: 2 }, ["run", "Removing", "Finishing 2 tasks, then Manta cleans it up."]],
     ["removing, idle", { state: "removing" }, ["run", "Removing", "Cleaning up."]],
     ["removing, silent", { state: "removing", since: AT_1402 }, ["danger", "Removing", `No contact since ${t}, so it isn’t cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand.`]],
-    ["unreachable with tasks", { state: "unreachable", since: AT_1402, until: AT_1402 + 600_000, running: 2 }, ["danger", `No contact since ${t}`, `If it isn’t back by ${until}, its 2 tasks go on elsewhere. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.`]],
-    ["unreachable with one task", { state: "unreachable", since: AT_1402, until: AT_1402 + 600_000, running: 1 }, ["danger", `No contact since ${t}`, `If it isn’t back by ${until}, its task goes on elsewhere. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.`]],
+    ["unreachable with tasks", { state: "unreachable", since: AT_1402, until: AT_1402 + 600_000, running: 2 }, ["danger", `No contact since ${t}`, `If it isn’t back by ${until}, its 2 tasks are stopped and your chat is told. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.`]],
+    ["unreachable with one task", { state: "unreachable", since: AT_1402, until: AT_1402 + 600_000, running: 1 }, ["danger", `No contact since ${t}`, `If it isn’t back by ${until}, its task is stopped and your chat is told. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.`]],
     ["unreachable, idle", { state: "unreachable", since: AT_1402 }, ["danger", `No contact since ${t}`, "New tasks go elsewhere. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection."]],
     ["low memory", { state: "unused", reason: "low_memory" }, ["warn", "Low on memory", "Less than 1 GB is free. It takes new tasks again when there’s more."]],
     ["low disk", { state: "unused", reason: "low_disk" }, ["warn", "Low on disk", "It needs 10 GB free to take new tasks. Free up some space on it."]],
@@ -83,7 +83,7 @@ describe("follow: the Add panel's table", () => {
   it("waits, then is setting up, then added", () => {
     expect(follow(watch(), list())).toEqual({ kind: "waiting" });
     expect(follow(watch(), list({ adding: [{ addId: "x", name: "new", again: false }] }))).toEqual({ kind: "setting-up", name: "new", again: false });
-    expect(follow(watch(), list({ servers: [row({ name: "new", addId: "x" })] }))).toEqual({ kind: "done", name: "new", again: false, unsafe: false });
+    expect(follow(watch(), list({ servers: [row({ name: "new", addId: "x" })] }))).toEqual({ kind: "done", name: "new", again: false, unsafe: false, leaving: false });
   });
   it("says stopped when a join it saw is neither under way nor on a row", () => {
     expect(follow(watch({ seen: { name: "new", again: false } }), list())).toEqual({ kind: "stopped", name: "new" });
@@ -98,5 +98,9 @@ describe("follow: the Add panel's table", () => {
     expect(fine.kind === "done" && doneText(fine)).toBe("alpha was already here. Its connection is repaired.");
     const unsafe = follow(known, list({ servers: [row({ addId: "x", state: "unused", reason: "not_isolated" })] }));
     expect(unsafe.kind === "done" && doneText(unsafe)).toBe("alpha is connected again, but it isn’t safe for tasks.");
+    for (const removed of [row({ addId: "x", state: "removing" }), row({ addId: "x", state: "unused", reason: "clean_failed" })]) {
+      const done = follow(known, list({ servers: [removed] }));
+      expect(done.kind === "done" && doneText(done)).toBe("alpha is connected again, but you removed it, so it gets no tasks.");
+    }
   });
 });

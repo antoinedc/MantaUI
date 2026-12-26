@@ -42,7 +42,7 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 | updating | Updating (run) | Its running tasks go on. New ones go elsewhere until it's done. (No tasks: New tasks go elsewhere until it's done.) |
 | removing | Removing (run) | Finishing N tasks, then Manta cleans it up. / Cleaning up. **No Remove button** |
 | removing + `since` | Removing (danger) | No contact since T, so it isn't cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand. |
-| unreachable | No contact since T (danger) | [If it isn't back by U, its N tasks go on elsewhere. \| New tasks go elsewhere.] Check that it's on and online. If it is, run a new Add server command on it to repair the connection. |
+| unreachable | No contact since T (danger) | [If it isn't back by U, its N tasks are stopped and your chat is told. \| New tasks go elsewhere.] Check that it's on and online. If it is, run a new Add server command on it to repair the connection. |
 | unused `low_memory` | Low on memory (warn) | Less than 1 GB is free. It takes new tasks again when there's more. |
 | unused `low_disk` | Low on disk (warn) | It needs 10 GB free to take new tasks. Free up some space on it. |
 | unused `starts_failed` | Tasks didn't start (warn) | The last two couldn't start here and went elsewhere. Manta tries this server again at U. |
@@ -121,7 +121,7 @@ Same look and readings line as the others. Its name, with "This box" quiet besid
 - Ctrl-C during the setup: no row at any moment; the panel says it stopped and shows a new command that works.
 - The setup killed so that it can't report: no row, and after 15 minutes the box has dropped it.
 - Box restarted with one healthy and one long-silent server: Reconnecting then Ready, without Remove meanwhile; the other keeps its old "No contact since".
-- A known server running the command: one row, "X was already here. Its connection is repaired."
+- A known server running the command: one row, "X was already here. Its connection is repaired." One that is being removed, or wasn't cleaned up: "X is connected again, but you removed it, so it gets no tasks."
 - 15 minutes with the panel open: a new command, the note above it, and Copy copies the new one. With the panel closed, none is made.
 - A blocked clipboard says so and selects the command.
 - Escape and a click outside don't close the clean-up dialog.
