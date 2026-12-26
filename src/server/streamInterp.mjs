@@ -65,6 +65,7 @@ import {
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { activityTarget, activityTimeoutMs } from "./jobLiveness.mjs";
 import { createRunLedger } from "./runLedger.mjs";
+import { isHiddenTool } from "./hiddenAsk.mjs";
 import { isDelegateTool, isHandoffToolPart, isAgentChangeToolPart } from "./transcriptRuns.mjs";
 import { buildContextPayload } from "./sessionContext.mjs";
 import { randomUUID } from "node:crypto";
@@ -368,7 +369,7 @@ export function createStreamInterpreter({
   });
   const LEDGER_OUTPUT_MAX = 4096;
   function ledgerTool(sid, tool) {
-    if (!tool?.name || tool.name === "todo_write" || tool.name === "todowrite") return;
+    if (!tool?.name || tool.name === "todo_write" || tool.name === "todowrite" || isHiddenTool(tool.name)) return;
     const part = {
       type: "tool",
       id: tool.idx,
@@ -541,6 +542,7 @@ export function createStreamInterpreter({
   // tool's input is; `toolPresentationHint` carries it, same as the transcript
   // part's `state.title`.
   function announceTool(sid, tool, status) {
+    if (isHiddenTool(tool.name)) return; // no chat shows it: none of its frames goes out
     emit(sid, "toolStarted", {
       sessionId: sid,
       idx: tool.idx,
@@ -586,7 +588,7 @@ export function createStreamInterpreter({
 
   // Deliver `text` as incremental tool output, honouring the per-tool cap.
   function emitToolText(sid, tool, text) {
-    if (!text) return;
+    if (!text || isHiddenTool(tool.name)) return;
     if (tool.truncated) {
       tool.sent += text.length; // cap already hit: advance silently
       return;
@@ -701,6 +703,11 @@ export function createStreamInterpreter({
     if (ok && isDelegateTool(tool.name)) {
       const out = toolOutputText(tool.v2Name, d.content);
       if (out) tool.output = out.length > LEDGER_OUTPUT_MAX ? out.slice(0, LEDGER_OUTPUT_MAX) : out;
+    }
+    if (isHiddenTool(tool.name)) {
+      noteMessageChanged(sid, d.assistantMessageID ?? tool.messageID);
+      releaseEndedTool(st, tool);
+      return;
     }
     ledgerTool(sid, tool);
     emit(sid, "toolEnded", { sessionId: sid, idx: tool.idx, ok, ...(tool.truncated ? { truncated: true } : {}) });

@@ -52,7 +52,8 @@
 // first request of each reply. The topic line (consolidated work, phase 3c: GET /api/topics/lead/turn-context — the topic of the message
 // being answered and the project's active topics; empty outside a project chat) rides after the running work, the same way: a STATE asked
 // afresh at each reply's first request and then repeated byte-identical for the rest of that reply. For all three, a failed ask
-// reuses the session's last text byte-identical, else adds nothing, for the whole reply (never a retry in the middle of it).
+// reuses the session's last text byte-identical, else adds nothing, for the whole reply (never a retry in the middle of it). The ask record's
+// lines (spec 2026-12-26-asks §2.3, GET /api/asks/note: open asks, undecided messages; empty outside the trial) are one more such state, last.
 // Never throws, never delays a request beyond the timeout.
 
 import { append, firstToHear, lruSet, processWide, remember } from "./briefing.ts";
@@ -99,6 +100,8 @@ export interface LeadDeps {
   work?: boolean;
   /** Ask the box for the topic line of the reply (the real plugin does; a bare lead brief does not). */
   topics?: boolean;
+  /** Ask the box for the open asks and the undecided messages (the real plugin does; a bare lead brief does not). */
+  asks?: boolean;
   /** What is remembered per chat (the real plugin keeps ONE for the opencode process). */
   memory?: LeadMemory;
 }
@@ -118,6 +121,7 @@ export function createLeadMemory() {
     lastNotes: new Map<string, string>(),
     lastWork: new Map<string, string>(),
     lastTopics: new Map<string, string>(),
+    lastAsks: new Map<string, string>(),
     forgets: 0, // bumped by every forget: an answer fetched across one is not cached (it may be stale)
   };
 }
@@ -126,7 +130,7 @@ export type LeadMemory = ReturnType<typeof createLeadMemory>;
 export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
   const memory = deps.memory ?? createLeadMemory();
-  const { decided, notes, lastBrief, lastNotes, lastWork, lastTopics } = memory;
+  const { decided, notes, lastBrief, lastNotes, lastWork, lastTopics, lastAsks } = memory;
   // NOT in the memory: a new copy of the add-on asks the box again, so a changed team list or rule reaches a chat that is already open
   const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
   const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
@@ -232,6 +236,8 @@ export function createLead(deps: LeadDeps) {
     if (work) state.push(work);
     const topics = deps.topics ? await blockText(lastTopics, "/api/topics/lead/turn-context", sessionID) : "";
     if (topics) state.push(topics);
+    const asks = deps.asks ? await blockText(lastAsks, "/api/asks/note", sessionID) : "";
+    if (asks) state.push(asks);
     const note = state.length > 0 ? [BOX_NOTE_START, ...state.map((t) => t.trim()), BOX_NOTE_END].join("\n\n") : "";
     return { blocks: [brief], note, keep: memory.forgets === before };
   }
@@ -308,6 +314,7 @@ export function createLead(deps: LeadDeps) {
       lastNotes.delete(sessionID);
       lastWork.delete(sessionID);
       lastTopics.delete(sessionID);
+      lastAsks.delete(sessionID);
     }
   }
 
@@ -363,6 +370,7 @@ export function createDefaultLead() {
     notes: true,
     work: true,
     topics: true,
+    asks: true,
     memory: processWide("manta.lead-memory", createLeadMemory),
   });
 }

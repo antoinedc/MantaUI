@@ -56,6 +56,7 @@ import {
   restoreFromBackup,
 } from "./claudeAuth.mjs";
 import { annotateView, annotateSingle } from "./transcriptView.mjs";
+import { withoutHiddenCalls, withoutHiddenTurnFooters } from "./hiddenAsk.mjs";
 import { readRecentOrAll } from "./recentMessages.mjs";
 import { hardenGitArgs } from "./gitHardening.mjs";
 // BET-418 §A removed the BET-380 background-job permission/question routing;
@@ -776,13 +777,14 @@ export const RUN_LOOKBACK = 40;
 
 /** The canonical window a run-ledger rebuild reads: the 100-message tail PLUS the lookback, so a turn's first run keeps its true id. */
 export const REBUILD_WINDOW = 100 + RUN_LOOKBACK;
-export const listMessagesForRebuild = (sessionId) => listMessages(sessionId, { limit: REBUILD_WINDOW });
+export const listMessagesForRebuild = (sessionId) => listMessages(sessionId, { limit: REBUILD_WINDOW, client: true }); // it feeds the live run summaries
 
 /** Fetch a session's message transcript, in the `{info, parts}[]` shape every client reads.
  *
  *  @param {string} sessionId
- *  @param {{limit?: number, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal, handoffMessage?: object|null}} [opts]
+ *  @param {{limit?: number, client?: boolean, slim?: boolean, view?: boolean, running?: boolean, ledger?: object|null, signal?: AbortSignal, handoffMessage?: object|null}} [opts]
  *    signal — cancels the transcript requests (the timeline pages and the session lookup) once it aborts.
+ *    client — this read goes to a client: the calls no chat shows are left out (hiddenAsk.mjs).
  *    limit — return only the most recent N messages (the TAIL, chronological).
  *      Omit for the whole history (the desktop's "Load earlier" / refetches).
  *    view  — add `message.view` (turn footer, truncation — WS11 D8; more per step): what the transcript MEANS,
@@ -799,8 +801,9 @@ export async function listMessages(sessionId, opts = {}) {
   const meta = {};
   const signal = opts.signal;
   const timeline = await readTimeline(sessionId, { limit: limit != null && wantView ? limit + RUN_LOOKBACK : limit, meta, signal });
-  const all = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId, signal) });
+  const read = mapTimeline(timeline, { sessionID: sessionId, directory: await directoryForTitles(sessionId, signal) });
   signal?.throwIfAborted();
+  const { messages: all, ids: hiddenIn } = opts.client === true ? withoutHiddenCalls(read) : { messages: read, ids: new Set() };
   let mapped = limit != null && all.length > limit ? all.slice(all.length - limit) : all;
   const context = wantView && mapped.length < all.length ? all : null;
   await hydrateRunningShells(mapped, sessionId);
@@ -816,7 +819,8 @@ export async function listMessages(sessionId, opts = {}) {
         handoffMessage: opts.handoffMessage ?? null,
       })
     : stripped;
-  return opts.slim ? slimTranscript(viewed) : viewed;
+  const shown = withoutHiddenTurnFooters(viewed, hiddenIn);
+  return opts.slim ? slimTranscript(shown) : shown;
 }
 
 const isMessageRecord = (m) => isConversation(m) || (m?.type === "synthetic" && m?.metadata?.source === "subagent");
@@ -885,7 +889,7 @@ export async function listMessagesSince(sessionId, { after = null, max = 2000, i
  *  Returns null on miss/error so the caller can fall back to a full refetch.
  *  @param {string} sessionId
  *  @param {string} messageId
- *  @param {{view?: boolean, ledger?: object|null, handoffMessage?: object|null}} [opts]
+ *  @param {{view?: boolean, client?: boolean, ledger?: object|null, handoffMessage?: object|null}} [opts]
  */
 export async function getMessage(sessionId, messageId, opts = {}) {
   try {
@@ -893,7 +897,8 @@ export async function getMessage(sessionId, messageId, opts = {}) {
     if (record === null) return null;
     const [mapped] = stampOrigins(stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf));
     if (!mapped) return null;
-    const stripped = stripDuplicateToolOutput(mapped);
+    const whole = stripDuplicateToolOutput(mapped);
+    const stripped = opts?.client === true ? withoutHiddenCalls([whole]).messages[0] : whole;
     return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null, handoffMessage: opts.handoffMessage ?? null }) : stripped;
   } catch {
     return null;

@@ -87,3 +87,10 @@ test("cards that can't be read: the message says so instead of looking like none
   assert.match(x.w.accepted(out.successorId)[0].text, /couldn't read the open cards; check before asking/);
   await x.cleanup();
 });
+
+test("the successor's first message carries the project's open asks", async () => {
+  const w = standardWorld();
+  const engine = w.build({ openAsks: async () => ["- ask_1: Slow calendar on phones"] });
+  const out = await engine.start((await readyRecord(w, { engine })).id, { how: "clear", disposition: "send" });
+  assert.match(w.accepted(out.successorId)[0].text, /ask_1: Slow calendar on phones/);
+});

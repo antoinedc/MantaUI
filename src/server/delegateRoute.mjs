@@ -62,11 +62,11 @@ export async function delegateSteerResponse(engine, id, body, { listMessages }) 
   if (!job || job.status !== "running") return null;
   const refused = await refuseUnverifiedCall(listMessages, "delegate_send", { ...body, sessionID, id }, { doing: "sending to this job", undone: "sent" });
   if (refused) return refused;
-  const result = await engine.steerOwnedJob(id, { sessionID, prompt: body?.prompt });
+  const result = await engine.steerOwnedJob(id, { sessionID, prompt: body?.prompt, now: body?.now });
   // it ended while the call was verified: this is a steer, never a follow-up round, so the chat is told and nothing is started
   if (result.notRunning) return { status: 409, body: { ok: false, error: "that job just finished, so it can't take a message — its result is coming back, or send it another round once it has" } };
   if (!result.ok) return { status: result.status ?? 409, body: { ok: false, error: result.error } };
-  return { status: 200, body: { ok: true, steered: true } };
+  return { status: 200, body: { ok: true, steered: true, ...(result.askNote ? { askNote: result.askNote } : {}) } };
 }
 
 /** `GET /api/delegate?sessionID=`: the session's jobs, each with `title` = the plain-language title (never the slug in `name`). */

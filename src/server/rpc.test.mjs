@@ -2839,10 +2839,11 @@ test("opencode:messages passes the interpreter's running flag (never the client'
   deps.oc.getMessage = async (sid, mid, opts) => ((gotOpts = opts), null);
   const handlers = buildHandlers({ ...deps, streamInterp: { getState: (sid) => (sid === "ses_run" ? { running: true } : undefined) } });
   await handlers["opencode:messages"]("ses_run", { view: true, running: false });
-  await handlers["opencode:messages"]("ses_idle", { view: true });
-  assert.deepEqual(seen, [{ view: true, running: true, ledger: null }, { view: true, running: false, ledger: null }]);
-  await handlers["opencode:message"]("ses_run", "m1", { view: true });
-  assert.deepEqual(gotOpts, { view: true, ledger: null });
+  await handlers["opencode:messages"]("ses_idle", { view: true, client: false });
+  // client: true whatever the caller sends: the calls no chat shows are dropped from every client read
+  assert.deepEqual(seen, [{ view: true, running: true, ledger: null, client: true }, { view: true, running: false, ledger: null, client: true }]);
+  await handlers["opencode:message"]("ses_run", "m1", { view: true, client: false });
+  assert.deepEqual(gotOpts, { view: true, ledger: null, client: true });
 });
 
 // ---- routines:* channels (spec §5.1) ----------------------------------------

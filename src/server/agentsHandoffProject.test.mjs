@@ -775,3 +775,19 @@ test("the delegate's jobSessionState: live while running or paused, ended once e
     assert.equal(await d.jobSessionState(JOB_CHILD), "live", "and without the flag too — still no record in the store, the index decides first");
   });
 });
+
+test("a handoff and its fix round pass the ask and sub-line to the task, and the answer says when it couldn't be tied", async () => {
+  const f = await fixture();
+  try {
+    const r = await f.engine.handoff({ ...hCall(f, { project: RONDA }), ask: "ask_1", now: "Looking into it" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(started(f)[0].askRef, { ask: "ask_1", now: "Looking into it" });
+    assert.equal("askNote" in r, false);
+    f.world.records[0].status = "done";
+    const round = await f.engine.handoff({ ...hCall(f, { continueJob: f.world.records[0].id }), now: "Fixing the review findings" });
+    assert.equal(round.ok, true, round.error);
+    assert.deepEqual(f.calls.continueJob[0].input.askRef, { ask: undefined, now: "Fixing the review findings" });
+  } finally {
+    await f.cleanup();
+  }
+});

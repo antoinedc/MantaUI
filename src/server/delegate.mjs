@@ -1051,7 +1051,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -1080,6 +1080,14 @@ const topicStampOf = (input) => ({
 });
 /** The item a launch names, as the record keeps it (`{ item, project }`), or nothing. */
 const itemRefOf = (input) => (typeof input?.itemRef?.item === "string" && input.itemRef.item ? { itemRef: { item: input.itemRef.item, project: typeof input.itemRef.project === "string" ? input.itemRef.project : null } } : {});
+/**
+ * What a launch says about the ask it serves (spec 2026-12-26-asks §2.4): the ask it names, its sub-line, and the run it carries on when the
+ * record itself has no `continues`. Kept on the record as `askRef`, or nothing.
+ */
+const askRefOf = (input) => {
+  const ref = Object.fromEntries(["ask", "now", "continues"].filter((k) => typeof input?.askRef?.[k] === "string" && input.askRef[k]).map((k) => [k, input.askRef[k]]));
+  return Object.keys(ref).length ? { askRef: ref } : {};
+};
 /** The routine run a launch is the work of (`{routineId, runId}`), or null. Stamped on the record, the child session's metadata and the wire. */
 function routineRefOf(input) {
   const r = input?.routine;
@@ -1099,7 +1107,8 @@ const trackerAllows = (job, { specialist = false, architect = false } = {}) =>
     ? (trackerRefOf(job) ? TRACKER_TOOLS : SPECIALIST_TRACKER_TOOLS).map((permission) => ({ permission, pattern: "*", action: "allow" }))
     : [];
 
-const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
+// (`askNote`: the sentence a launch's answer carries when it couldn't be tied to an ask, or its sub-line was refused)
+const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job), ...(res.job.askNote ? { askNote: res.job.askNote } : {}) } : res);
 
 export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readAllProgress = defaultReadAllProgress, jobViews = null } = {}) {
   const jobs = await load();
@@ -2846,6 +2855,8 @@ export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
     await reconcileCutRounds(deps);
     await reconcileTaskQuestions(deps);
     await sweepRunItems(deps);
+    await sweepRunAsks(deps);
+    if (deps.sweepAsks) await deps.sweepAsks().catch((e) => console.warn("[delegate] looking for quiet asks failed:", e?.message ?? e));
 
     const jobs = await peekJobs(deps); // (looked at, never changed: the shared snapshot)
     if (jobs.length === 0) return;
@@ -3595,7 +3606,11 @@ export async function steerOwnedJob(id, input, deps = {}) {
   }
   const out = await deliverToTask(rootJobOf(job), input.prompt, { messageID: mintMessageId(), steerOnly: true }, deps);
   if (out?.error) return { ok: false, status: 502, error: out.error };
-  if (out?.delivery === "steer") return { ok: true, steered: true };
+  if (out?.delivery === "steer") {
+    // The ask record takes a sub-line only when a run is first tied, so a steer can't change it: in a trial project that is said.
+    const tie = input.now && typeof deps.linkAsk === "function" ? await deps.linkAsk({ kind: "run", ref: job.id, fromSession: input.sessionID }) : null;
+    return { ok: true, steered: true, ...(tie?.how ? { askNote: 'The sub-line was not changed: change a running job\'s sub-line with the ask tool ({op:"now"}).' } : {}) };
+  }
   return { ok: false, status: 409, error: "that job is between steps or about to finish, so it can't take a message right now — try again in a moment, or wait for its result" };
 }
 
@@ -4349,11 +4364,11 @@ async function patchJob(id, patch, deps = {}, { onlyIf } = {}) {
 
 const BIND_TIMEOUT_MS = 2_000; // a launch never waits longer than this for its item: the record is pending and the sweep binds it
 /** `work` (a promise) as it settles, or a rejection after `ms` (the bind goes on in the background and is idempotent, so the sweep finds it done or does it). */
-function withinBindTime(work, ms, id) {
+function withinBindTime(work, ms, id, what = "binding it to an item") {
   let timer;
   // Not unref'd: this timer is what settles a binder that never answers, and it is cleared as soon as the race settles. Unref'd, a process with nothing else
   // running (a one-shot, a test) exits mid-await instead of timing out.
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`binding ${id} to an item took more than ${ms} ms`)), ms); });
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} (${id}) took more than ${ms} ms`)), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
@@ -4365,6 +4380,87 @@ function withinBindTime(work, ms, id) {
  */
 async function bindRunFor(job, deps, ctx = {}) {
   if (!job || job.id == null) return job;
+  return linkRunAsk(await bindRunItem(job, deps, ctx), deps);
+}
+
+const NOT_TIED = "This launch is not tied to an ask.";
+
+/**
+ * Ties a run's record to its ask (spec 2026-12-26-asks §2.4; `deps.linkAsk` is `asks.link`), after the record is saved and its item bound, so
+ * the item's own ask can be inherited. An item the box filed for this run takes the run's ask. It never refuses or delays a launch: a failure
+ * marks the record `askPending` and the sweep tries again. Outside the trial projects `linkAsk` answers nothing and the record is untouched.
+ * Safe to repeat: the first ask written wins and only that write touches the sub-line. `how: "waiting"` is tied too: the launch named an ask
+ * that the same step is still opening, and saving it fills the row.
+ */
+async function linkRunAsk(job, deps) {
+  if (typeof deps.linkAsk !== "function" || !job || job.id == null || completionOwnerOf(job) !== "manta") return job; // (a result the box doesn't own, e.g. a built-in helper: not ours to tie)
+  (deps.asksSeen ??= new Set()).add(job.id);
+  const ask = async (input) => {
+    try {
+      return await withinBindTime(Promise.resolve(deps.linkAsk(input)), deps.bindTimeoutMs ?? BIND_TIMEOUT_MS, job.id, "tying it to its ask");
+    } catch (e) {
+      console.warn(`[delegate] couldn't tie ${input.kind} ${input.ref} to an ask:`, e?.message ?? e);
+      return { ask: null, how: null, error: "Couldn't record which ask this belongs to" };
+    }
+  };
+  // (an adopted session's own parent is the one that started it; `parentSessionID` may be a window further up)
+  const fromSession = job.sessionParentID ?? job.parentSessionID ?? "";
+  const res = await ask({ kind: "run", ref: job.id, fromSession, named: job.askRef?.ask, continues: job.continues ?? job.askRef?.continues, item: job.item?.id ?? job.tracker?.itemId, now: job.askRef?.now });
+  let error = res?.error;
+  const named = res?.ask ?? (res?.how === "waiting" ? job.askRef?.ask : undefined);
+  // (from the launching conversation: a row waiting for its ask is filled only from the conversation that opens it)
+  if (named && job.item?.how === "filed") error = (await ask({ kind: "item", ref: job.item.id, fromSession, named }))?.error;
+  const note = error ?? (res?.nowRefused ? `The sub-line was refused: ${res.nowRefused}.` : res?.how === "none" ? NOT_TIED : undefined);
+  const pending = error ? true : undefined;
+  if (job.askNote === note && job.askPending === pending) return job;
+  const stamp = { askNote: note, askPending: pending };
+  try {
+    return (await patchJob(job.id, stamp, deps)) ?? { ...job, ...stamp };
+  } catch (e) {
+    console.warn(`[delegate] couldn't stamp the ask on ${job.id}:`, e?.message ?? e);
+    return { ...job, ...stamp };
+  }
+}
+
+/**
+ * The sweep's repair: a run whose link failed is tried again, and a run still going that this process hasn't tied yet (a stop between saving
+ * its record and tying it) is tied once. Both calls are safe to repeat: the first link written wins.
+ */
+async function sweepRunAsks(deps) {
+  if (typeof deps.linkAsk !== "function") return;
+  const seen = (deps.asksSeen ??= new Set());
+  for (const job of (await peekJobs(deps)) ?? []) {
+    if (job.askPending || (!isTerminal(job) && !seen.has(job.id))) await linkRunAsk(job, deps);
+  }
+}
+
+const IDLE_ASK_MS = 2 * 60 * 60_000;
+
+/**
+ * §2.3: an open ask with nothing running, no card and no timer for two hours is LOGGED as one the lead would have been woken for (the trial
+ * counts these lines; nothing is started). Once per quiet spell (`logged`).
+ */
+export async function logIdleAsks({ openAsks, linksOf, loadRecords, card, hasTimer, logged = new Map(), now = () => Date.now(), log = console }) {
+  const asks = await openAsks();
+  if (!asks.length) return;
+  const records = new Map(((await loadRecords()) ?? []).map((j) => [j.id, j]));
+  for (const a of asks) {
+    let last = a.updated_at;
+    let busy = false;
+    for (const l of linksOf(a.id)) {
+      const run = l.kind === "run" ? records.get(l.ref) : null;
+      if (run && !isTerminal(run)) busy = true;
+      if (l.kind === "card" && (await card(l.ref))?.state === "open") busy = true;
+      last = Math.max(last, l.at, run?.finishedAt ?? 0);
+    }
+    if (busy || now() - last < IDLE_ASK_MS || logged.get(a.id) === last || (await hasTimer(a))) continue;
+    logged.set(a.id, last);
+    log.log(`[asks] would have woken the lead: ${a.id} (${a.project_slug}), nothing since ${new Date(last).toISOString()}`);
+  }
+}
+
+/** The item part of `bindRunFor`. */
+async function bindRunItem(job, deps, ctx) {
   let stamp;
   try {
     const out = typeof deps.bindRun === "function" ? await withinBindTime(deps.bindRun(job, ctx), deps.bindTimeoutMs ?? BIND_TIMEOUT_MS, job.id) : null;
@@ -4401,7 +4497,10 @@ async function sweepRunItems(deps) {
   if (typeof deps.workSweep !== "function") return;
   try {
     const { stamps = [] } = (await deps.workSweep(await peekJobs(deps))) ?? {};
-    for (const s of stamps) await patchJob(s.id, s.patch, deps);
+    for (const s of stamps) {
+      const job = await patchJob(s.id, s.patch, deps);
+      if (job && s.patch.item) await linkRunAsk(job, deps); // bound late: the item's ask can be inherited now
+    }
   } catch (e) {
     console.warn("[work] the run sweep failed:", e?.message ?? e);
   }
@@ -7233,7 +7332,8 @@ function namesOtherWork(old, ticket) {
 // the same current autonomy before reaching this point.
 function startAfresh(old, input, deps) {
   const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
-  return startJob({ ...old, ...input, itemRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
+  const askRef = { ...input.askRef, continues: old.id }; // a new record, still the same work
+  return startJob({ ...old, ...input, itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
     prompt: input.prompt, plainBrief: input.plainBrief, permission: old.basePermission ?? permissionBeforeNever(old), model: input.model ?? old.launch?.model,
     effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
@@ -7396,6 +7496,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
         effort: _eff,
+        // what an earlier round named and was told about its ask; this round's own is below, and the ask itself comes from `continues`
+        askRef: _ar, askPending: _ap, askNote: _an,
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
         autoResumedFrom, stopTried, cutWarning, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
@@ -7426,6 +7528,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...topicStampOf(input),
         // the item this round names, when it names one (else the box takes the item of the run it continues)
         ...itemRefOf(input),
+        ...askRefOf(input),
         // the tracker's relaunch of its own task: the ref of this launch, not the earlier one's
         ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
         // (the local worker's place belongs to its one round: a follow-up of it starts with none)
@@ -8179,6 +8282,7 @@ function askerFieldsOf(input) {
     // a routine run's own task (routines as background jobs of the project chat): the run whose report it files
     ...(routineRefOf(input) ? { routine: routineRefOf(input) } : {}),
     ...itemRefOf(input),
+    ...askRefOf(input),
     ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
     ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
     ...(input?.allowPr === false ? { allowPr: false } : {}),

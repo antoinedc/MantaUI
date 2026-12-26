@@ -1,12 +1,13 @@
 // OpenCode V1 named tool exports. For a standalone copy, see INSTALL.md.
 import { tool } from "@opencode-ai/plugin";
-import { createTools, BASE_DESCRIPTION, EFFORT_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
+import { createTools, ASK_DESCRIPTION, BASE_DESCRIPTION, EFFORT_DESCRIPTION, NOW_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
 import { call, serverUrl } from "../opencode-plugins-v2/manta/lib/server.ts";
 import { requestFields } from "./request-fields";
 
 const baseUrl = serverUrl(); // V1 resolves its target when the tools load.
 const definitions = createTools((method, path, body) => call(method, path, body, baseUrl));
 const z = tool.schema;
+const askFields = { ask: z.string().optional().describe(ASK_DESCRIPTION), now: z.string().optional().describe(NOW_DESCRIPTION) };
 
 export const delegate = tool({
   description: definitions.delegate.description,
@@ -91,6 +92,7 @@ export const delegate = tool({
       .describe("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
     base: z.string().optional().describe(BASE_DESCRIPTION),
     ...requestFields(),
+    ...askFields,
   },
   execute: (args, context) => {
     const identity = context as typeof context & { callID?: string; id?: string };
@@ -117,6 +119,7 @@ export const delegate_send = tool({
           "this round; it keeps its earlier context, but state the new task, paths and constraints explicitly.",
       ),
     ...requestFields(),
+    ...askFields,
   },
   execute: (args, context) => {
     const identity = context as typeof context & { callID?: string; id?: string };

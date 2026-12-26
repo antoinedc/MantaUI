@@ -126,6 +126,7 @@ export function createProductionHandoff(p) {
     // The repair's evidence: the job store read strictly (an unreadable file is an error, not "no jobs").
     loadJobsStrict: async () => readJobsStrict(p.jobStorePath),
     onLinksChanged: () => p.onLinksChanged?.(),
+    ...(p.openAsks ? { openAsks: p.openAsks } : {}),
     gather: {
       measureContext: async (sid) => {
         const found = selectLatestTokenUsage(await readRecentOrAll(oc, sid, selectLatestTokenUsage));

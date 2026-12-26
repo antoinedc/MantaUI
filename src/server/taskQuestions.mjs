@@ -153,6 +153,8 @@ export function createTaskQuestions({
   afterCapture = null, // (question, form) → called once a question has been stored and its form answered: the settle check (spec 2026-12-15 §5.4) hangs here
   schedule = (fn, ms) => setTimeout(fn, ms).unref?.(), // (a test seam: the reply retries wait on it)
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
+  linkAsk = null, // `asks.link`: which ask a new card belongs to
+  linkTimeoutMs = 5_000,
   itemFacts = null, // ({ itemId } | { project, number }) → { id, number, project, state, mergedInto, closedAt } | null (the tracker's read)
   post = null, // (sessionID, text, messageID) → one message of Manta's into a chat (the clearing notes); throws when it can't be sent
   log = console,
@@ -558,6 +560,23 @@ export function createTaskQuestions({
   }
 
   /**
+   * Ties a card just stored to its ask (asks spec §2.4), from the session that asked. Before the form is answered, while the reply that raised it
+   * is still the current one. It never stops a card: a failure or a slow store is logged.
+   */
+  async function tieCard(id, fromSession) {
+    if (!linkAsk) return;
+    let timer;
+    try {
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`took more than ${linkTimeoutMs} ms`)), linkTimeoutMs); });
+      await Promise.race([linkAsk({ kind: "card", ref: id, fromSession }), late]);
+    } catch (e) {
+      log.warn?.(`[task-questions] couldn't tie the card ${id} to its ask: ${errorText(e)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * The shared capture: stores the question open (unless this session already has the same one open), answers the form with the placeholder, then
    * records that the reply happened. `base` is the record's owner-specific part. `reply: false` (a form whose turn is already over, nothing left
    * to reply to) and `bypassLimit` (it is lost otherwise) are for a question kept after its turn died.
@@ -565,7 +584,7 @@ export function createTaskQuestions({
    * @returns {Promise<{captured: true, id: string} | {captured: false, reason: "free-text" | "no-question" | "limit" | "store"}>}
    *   `captured:false` means NOTHING was stored or replied: the caller takes the old path.
    */
-  async function store(form, base, { reply = true, bypassLimit = false } = {}) {
+  async function store(form, base, { reply = true, bypassLimit = false, asker = form.sessionID } = {}) {
     // (a form whose turn is over gets no reply, so a form that forbids typing is no obstacle: its answer is a message either way)
     if (reply && !acceptsFreeText(form)) return { captured: false, reason: "free-text" };
     const decision = decisionFromForm(form, now());
@@ -610,6 +629,7 @@ export function createTaskQuestions({
     }
     if (stored === "limit") return { captured: false, reason: "limit" };
     if (stored === "stored") context?.raiseQuestion(rec); // its context text is written later, in the 60 s pass (the same question asked again, `dup`, is not raised twice)
+    if (stored === "stored") await tieCard(rec.id, asker);
 
     // the placeholder goes to the form, no lock held: the session's turn goes on.
     let replied = reply ? "no" : "n/a";
@@ -672,7 +692,7 @@ export function createTaskQuestions({
       project,
       taskName: displayTitle(job),
       childSessionID: form.sessionID,
-    });
+    }, { asker: subagent ? job.childSessionID : form.sessionID }); // a task's subagent asks for the task
   }
 
   const sessionBase = (form, ctx) => ({
@@ -691,8 +711,10 @@ export function createTaskQuestions({
    * A question form raised in a session no job owns: a chat (one Manta leads, the user's own), an agent's conversation, or a subagent of either.
    * `ctx`: `{ kind: "chat" | "agent-chat" | "subagent", parentSessionID, title, agentSlug?, agentName, project?, subagent?: { title, parentSessionID } }`.
    */
+  // a subagent asks for the chat it belongs to
+  const askerOf = (form, ctx) => (ctx.kind === "subagent" ? (ctx.parentSessionID ?? form.sessionID) : form.sessionID);
   function captureSession(form, ctx) {
-    return store(form, sessionBase(form, ctx));
+    return store(form, sessionBase(form, ctx), { asker: askerOf(form, ctx) });
   }
 
   /**
@@ -701,7 +723,7 @@ export function createTaskQuestions({
    * would be lost). The user's answer then reaches the chat like any other. `ctx` is `captureSession`'s.
    */
   function keepAborted(form, ctx) {
-    return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true });
+    return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true, asker: askerOf(form, ctx) });
   }
 
   /**
@@ -740,6 +762,7 @@ export function createTaskQuestions({
     }
     if (id !== rec.id) return { ok: true, id };
     context?.raiseQuestion(wire(rec));
+    await tieCard(rec.id, sessionID);
     hint(rec);
     return { ok: true, id: rec.id };
   }
