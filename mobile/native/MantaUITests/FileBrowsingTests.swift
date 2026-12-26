@@ -283,7 +283,8 @@ final class FileBrowsingTests: XCTestCase {
     func testAFileThatCannotBeFetchedSaysWhy() async {
         for (error, words): (Error, String) in [
             (unreachable, "your box can’t be reached."), (MantaError.server("permission denied"), "no permission to read it."),
-            (MantaError.server("not found"), "it no longer exists."), (MantaError.server("file unavailable"), "file unavailable"),
+            (MantaError.server("not found"), "it no longer exists."),
+            (MantaError.server("not a file"), "it isn’t a file."), (MantaError.server("file unavailable"), "file unavailable"),
         ] {
             let model = await viewer("a.ts", error: error)
             XCTAssertEqual(model.content, .failed("Couldn’t open this file: \(words)"))

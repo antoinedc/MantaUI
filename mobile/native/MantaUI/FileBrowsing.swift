@@ -85,7 +85,9 @@ enum FilesRules {
     static func fileWords(_ error: Error) -> String {
         switch error as? MantaError {
         case .server("permission denied"): return "no permission to read it."
-        case .server("not found"), .server("not a file"): return "it no longer exists."
+        case .server("not found"): return "it no longer exists."
+        // A link to a folder lands here.
+        case .server("not a file"): return "it isn’t a file."
         default: return words(error)
         }
     }

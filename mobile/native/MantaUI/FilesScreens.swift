@@ -230,7 +230,7 @@ struct FileViewerScreen: View {
             CodeLines(lines: lines, tokens: tokens)
         case .markdown(let text):
             ScrollView {
-                MantaProse(text: text, tokens: tokens)
+                MantaProse(text: text, tokens: tokens, linksThroughOpenURL: true)
                     .padding(.vertical, Metrics.spacing.sp3)
             }
             .environment(\.openURL, OpenURLAction { url in
