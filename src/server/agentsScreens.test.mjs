@@ -3,13 +3,14 @@
 // A real temp folder stands in for ~/.manta/agents; opencode, tmux, the delegate, routines and the library are fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat } from "node:fs/promises";
+import fsPromises, { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
 import { researchBlock } from "./work/researchLink.mjs";
+import { createResearchLibrary } from "./researchLibrary.mjs";
 import { latency } from "./latencyStats.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
@@ -2271,6 +2272,60 @@ test("page reads: a silent folder listed first doesn't cost a quicker one behind
   try {
     assert.deepEqual((await soon(f.engine.fleetTasks())).projects.map((p) => p.slug), [SITE_SLUG]);
     assert.deepEqual((await soon(f.engine.needsYou())).chatPermissions.map((p) => [p.id, p.project]), [["p1", null], ["p2", SITE_SLUG]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+/** `fs/promises` that records every file read. */
+const countingFs = (reads) => ({ ...fsPromises, readFile: (file, ...rest) => (reads.push(String(file)), fsPromises.readFile(file, ...rest)) });
+
+test("profile: the research library is read once however many changes, entries and seats there are, and each agent file once", async () => {
+  const libDir = await mkdtemp(join(tmpdir(), "agents-lib-"));
+  const reads = [];
+  const fs = countingFs(reads);
+  const saved = (id, topic, scope = "global", checkedAt = T0) => ({ id, topic, scope, summary: "s", findings: [], shelfLifeDays: 30, shelfLifeWhy: "w", checkedAt, checkedBy: "dev" });
+  await writeFile(join(libDir, "library.json"), JSON.stringify({ version: 1, entries: [saved("rl_a", "Alpha"), saved("rl_new", "Beta"), saved("rl_api", "Gamma", { project: API }), saved("rl_other", "Delta", { project: "elsewhere-cccccccccc" })] }));
+  const library = createResearchLibrary({ root: libDir, fs, now: () => T0 });
+  const f = await fixture({ extra: { fs, library } });
+  try {
+    await f.engine.init();
+    await addAgents(f, [["scout", "Scout"]]);
+    for (const project of [SITE, API]) await f.engine.seatAdd({ slug: "dev", project });
+    const change = (i, slug, basis) => ({ id: `ac_${slug}${i}`, sessionID: "s", slug, state: "applied", kind: "update", createdAt: T0 - i, decidedAt: T0 - i, basis });
+    const basis = [{ id: "rl_a", topic: "Alpha" }, { id: "rl_replaced", topic: "beta" }, { id: "rl_api", topic: "Gamma" }, { id: "rl_other", topic: "Delta" }, { id: "rl_gone", topic: "Epsilon" }];
+    await f.putChanges([...Array.from({ length: 30 }, (_, i) => change(i, "dev", basis)), change(0, "scout", [basis[0]])]);
+    reads.length = 0;
+    const profile = await f.engine.profile("dev");
+    assert.equal(reads.filter((p) => p.endsWith("library.json")).length, 1);
+    for (const slug of ["dev", "scout", "manta", "architect"]) assert.equal(reads.filter((p) => p === join(f.root, slug, "agent.md")).length, 1, slug);
+    const row = (id, topic, extra = {}) => ({ id, topic, sourceCount: 0, ageDays: 0, status: "fresh", thin: true, ...extra });
+    const gone = (id, topic) => ({ id, topic, sourceCount: null, ageDays: null, status: "missing", thin: false });
+    assert.deepEqual(profile.research, [
+      row("rl_a", "Alpha", { usedBy: ["Scout"] }),
+      row("rl_new", "Beta"), // saved again since: found by its topic
+      row("rl_api", "Gamma"), // a project entry, seen through the second seat
+      gone("rl_other", "Delta"), // another project's entry is not visible
+      gone("rl_gone", "Epsilon"),
+    ]);
+  } finally {
+    await f.cleanup();
+    await rm(libDir, { recursive: true, force: true });
+  }
+});
+
+test("the tracker's seat check reads only the agent it asks about", async () => {
+  const reads = [];
+  const f = await fixture({ extra: { fs: countingFs(reads) } });
+  try {
+    await f.engine.init();
+    await addAgents(f, [["scout", "Scout"], ["herald", "Herald"]]);
+    await f.engine.seatAdd({ slug: "dev", project: SITE });
+    reads.length = 0;
+    assert.equal(await f.engine.trackerHost.hasSeat(SITE, "dev"), true);
+    assert.deepEqual(reads.filter((p) => p.endsWith("agent.md")), [join(f.root, "dev", "agent.md")]);
+    assert.equal(await f.engine.trackerHost.hasSeat(SITE, "../dev"), false);
+    assert.equal(await f.engine.trackerHost.hasSeat(SITE, "nobody"), false);
   } finally {
     await f.cleanup();
   }
