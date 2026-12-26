@@ -45,6 +45,7 @@ enum BoxCapability: String, CaseIterable, Sendable {
     case workReads = "work-reads-1"
     case questionAct = "question-act-1"
     case handoffThread = "handoff-thread-1"
+    case handoffRun = "handoff-run-1"
     case failureRecovery = "failure-recovery-1"
 }
 

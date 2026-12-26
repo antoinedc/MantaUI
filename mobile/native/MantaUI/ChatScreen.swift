@@ -204,8 +204,6 @@ struct ChatSessionStores {
         jobOwnership.onHint = nil
         jobOwnership.onPolicy = nil
         handoff.onHint = nil
-        handoff.onDraft = nil
-        handoff.onOpenBranch = nil
         handoff.onSwitchToSuccessor = nil
     }
 }
@@ -490,7 +488,6 @@ private struct ChatScreenContent: View {
                 store.start()
                 wireHandoff()
                 handoffStore.start()
-                restoreHandoffDraft()
                 modelStore.load()
                 modelStore.loadAgentsIfNeeded()
                 seedPlanModeFromBox()
@@ -560,6 +557,7 @@ private struct ChatScreenContent: View {
                 consumeMessageRoute()
             }
             .modifier(ThreadFollowing(store: store, tokens: tokens, onParts: threadChanged, onMoved: sessionMoved))
+            .modifier(HandoffFollowing(store: store, handoff: handoffStore, composer: composer))
             // F10: the transcript must NOT follow the tail while a message is focused.
             .onChange(of: store.focusPhase) { _, phase in
                 handleFocusPhase(phase)
@@ -655,11 +653,6 @@ private struct ChatScreenContent: View {
             }
             .onChange(of: store.turnCompletionCount) { _, _ in
                 if handoffStore.armedPreamble != nil { handoffStore.refresh() }
-            }
-            // The local copy of a loaded handoff draft has done its job once the
-            // composer is empty again (sent, or cleared by the user).
-            .onChange(of: composer.text) { _, text in
-                if text.isEmpty { handoffStore.clearLocalDraft() }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Mirror foreground state to the box so it suppresses redundant
@@ -767,6 +760,7 @@ private struct ChatScreenContent: View {
                     } else {
                     ComposerView(
                         sessionId: store.sessionId,
+                        paused: store.handoffPaused,
                         projectName: projectName,
                         api: api,
                         store: store,
@@ -787,6 +781,7 @@ private struct ChatScreenContent: View {
                         onSlashClear: { Task { await clearSession() } },
                         onSlashFork: { Task { await forkSession() } },
                         onSlashHandoff: { goal in handoffStore.create(trigger: "user", goal: goal) },
+                        onMessageSent: { handoffStore.messageSent(row: store.handoffRow) },
                         historyTmuxSession: sessionWindow?.name,
                         historyWindowIndex: sessionWindow?.index,
                         text: $composer.text,
@@ -956,13 +951,11 @@ private struct ChatScreenContent: View {
     // MARK: - Auto-handoff
 
     /// Connect the handoff store to this screen: where its hints surface, and
-    /// what a committed replacement / branch / loaded draft does here.
+    /// what a committed replacement does here.
     private func wireHandoff() {
         handoffStore.onHint = { store.actionHint = $0 }
         let source = handoffStore.sessionId
         handoffStore.onSwitchToSuccessor = { store.move(to: $0, from: source) }
-        handoffStore.onOpenBranch = { openHandoffBranch($0) }
-        handoffStore.onDraft = { loadHandoffDraft($0) }
     }
 
     /// The conversation continued in a new session (§6.4): the screen, the composer and a recording stay; what
@@ -972,7 +965,6 @@ private struct ChatScreenContent: View {
         scope.move(to: new)
         wireHandoff()
         handoffStore.start()
-        restoreHandoffDraft()
         modelStore.load()
         modelStore.loadAgentsIfNeeded()
         accountsStore.start()
@@ -987,33 +979,6 @@ private struct ChatScreenContent: View {
             clearDeliveredNotifications(for: new)
         }
         Task { await resolveWindow() }
-    }
-
-    /// A branch this device started: copy the model choice, then open it. (Only
-    /// the initiating device gets here — the store gates on that.)
-    private func openHandoffBranch(_ branchId: String) {
-        modelStore.rebind(to: branchId)
-        path.append(SessionOpenTarget(
-            project: projectName,
-            windowIndex: sessionWindow?.index ?? 0,
-            name: "\(title) handoff",
-            sessionId: branchId
-        ))
-    }
-
-    /// A draft from "Edit first": already persisted locally by the store. An
-    /// existing composer text is appended BELOW it, never overwritten (§8).
-    private func loadHandoffDraft(_ draft: String) {
-        composer.text = HandoffComposerCarry.appendBelow(draft, composer.text)
-        composerFocused = true
-        store.actionHint = "Handoff draft loaded — edit it, then send"
-    }
-
-    /// A draft that was loaded but never sent (the app was killed, or the chat
-    /// was left): put it back, below anything already typed.
-    private func restoreHandoffDraft() {
-        guard let local = handoffStore.restoreLocalDraft(), !composer.text.contains(local) else { return }
-        composer.text = HandoffComposerCarry.appendBelow(local, composer.text)
     }
 
     // MARK: - Trust mode (BET-748 gap #14)
@@ -1149,6 +1114,7 @@ private struct ChatScreenContent: View {
     /// and re-point it at the new id; the transcript comes back empty because
     /// the session really is new.
     private func clearSession() async {
+        if store.refusedWhilePaused() { return }
         guard let w = sessionWindow else {
             store.actionHint = "Can't clear — session's window not found. Go back and reopen from the list."
             return
@@ -1185,6 +1151,7 @@ private struct ChatScreenContent: View {
     /// present ("Quote in new session", BET-1353), is the composer draft the
     /// fork opens with — carried across the route via `SessionOpenTarget.seed`.
     private func forkSession(seed: String? = nil) async {
+        if store.refusedWhilePaused() { return }
         guard let w = sessionWindow else {
             store.actionHint = "Can't fork — session's window not found. Go back and reopen from the list."
             return
@@ -1302,9 +1269,6 @@ private struct ChatScreenContent: View {
         // Deliver the box-wide widget live store to widget cards so liveness
         // can ride on the store rather than the cell (BET-1326).
         .environment(\.widgetLiveStore, WidgetLiveStore.shared)
-        // Delivers the handoff store to `handoff` tool-part cards (same route as
-        // the widget store); read-only surfaces leave it unset.
-        .environment(\.handoffStore, handoffStore)
     }
     /// How far above the bottom the user must scroll for the down-arrow to
     /// appear. Same magnitude MessagingUI uses internally for its own "near
@@ -1605,11 +1569,9 @@ private struct ChatScreenContent: View {
                     onRetry: { Task { await jobOwnership.resolve() } }
                 )
             }
-            // Handoff cards for this chat (preparing / ready / starting / failed)
-            // and the armed successor's carried-over context. Only drawn when
-            // there is something to show, so an empty stack adds no spacing.
-            if !handoffStore.pinned.isEmpty || handoffStore.carriedContext != nil {
-                HandoffPinnedCards(store: handoffStore, tokens: tokens)
+            // An older box's armed successor: the carried-over context that rides the next message.
+            if let preamble = handoffStore.carriedContext {
+                HandoffCarriedContextCard(store: handoffStore, text: preamble, tokens: tokens)
             }
             if !store.isBackgroundJobReadOnly {
                 // Weekly-limit banner (BET-824): one pinned dismissible card, once
@@ -1880,7 +1842,8 @@ private struct ChatScreenContent: View {
             },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
             onOpenTask: { openTask($0) },
-            onToggleTodos: { store.toggleTodos() }
+            onToggleTodos: { store.toggleTodos() },
+            onHandOff: { handoffStore.handOff(recordId: $0) }
         )
     }
 
@@ -1905,6 +1868,7 @@ private struct ChatScreenContent: View {
     }
 
     private func handleBuildHere(_ question: QuestionRequest, feedback: String) {
+        if store.refusedWhilePaused() { return }
         // Port of the desktop's buildHere: answer "Yes" (switches to the build
         // agent), flip local plan state off so the BUILD model becomes active,
         // then re-send the plan text ourselves (feedback appended) with that
@@ -2515,5 +2479,32 @@ struct PlanCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// What a handoff changes around the thread: the row of a box without `handoff-run-1` (from its records), and what
+/// VoiceOver says.
+private struct HandoffFollowing: ViewModifier {
+    @ObservedObject var store: ChatSessionStore
+    @ObservedObject var handoff: HandoffStore
+    let composer: ComposerTextController
+    @State private var voice = HandoffAnnouncer()
+
+    private var records: HandoffReading? {
+        guard handoff.loadedRecords else { return nil }
+        return HandoffReading(sessionId: handoff.sessionId, row: HandoffThreadState.fromRecords(
+            Array(handoff.records.values), sessionId: handoff.sessionId))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: records, initial: true) { _, reading in
+                if let reading { store.setRecordsHandoff(reading.row, sessionId: reading.sessionId) }
+            }
+            .onChange(of: store.handoffReading, initial: true) { _, reading in
+                guard let reading,
+                      let words = voice.announce(reading.row, sessionId: reading.sessionId, draft: composer.text) else { return }
+                UIAccessibility.post(notification: .announcement, argument: words)
+            }
     }
 }

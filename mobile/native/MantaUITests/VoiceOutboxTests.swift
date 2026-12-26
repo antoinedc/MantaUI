@@ -175,6 +175,49 @@ final class VoiceOutboxTests: XCTestCase {
         XCTAssertEqual(files(recording), ["meta.json"])
     }
 
+    // MARK: - A take and a paused composer (handoff spec §4)
+
+    private func makeSender(_ outbox: VoiceOutbox, _ box: FakeVoiceBox) -> VoiceSender {
+        VoiceSender(outbox: outbox, pairedBox: { "box" }, connect: { _ in box.transport },
+                    voiceOver: { false }, background: { {} }, hold: {})
+    }
+
+    func testATakeEndingWhilePausedGoesToTheDraftAndStaysThereAfterAFailure() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.failure(offline), .success("say this")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+
+        sender.takeForDraft(recording.id)
+        await sender.process(recording.id)
+        await sender.retry(recording.id)
+        await sender.flush()
+        await sender.sendNow(recording.id)
+
+        XCTAssertEqual(box.prompts.count, 0, "never posted")
+        XCTAssertEqual(outbox.recording(recording.id)?.draftWords, "say this")
+        XCTAssertEqual(outbox.recording(recording.id)?.isHeard, false, "no Heard card offers to send it")
+        XCTAssertEqual(VoiceOutbox(root: root).recording(recording.id)?.draftWords, "say this", "kept across a restart")
+    }
+
+    func testATakeSubmittedBeforeThePauseIsPostedOnceAcrossTheSwitch() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("already sent")]
+        let sender = makeSender(outbox, box)
+        let recording = try record(outbox)
+        sender.take(recording.id, model: nil, agent: nil, attachments: [])
+        // The conversation moves on while the message is on its way.
+        box.duringSend = { outbox.reassign(from: "ses_a", to: "ses_b") }
+
+        await sender.process(recording.id)
+        await sender.flush()
+
+        XCTAssertEqual(box.prompts.map(\.text), ["already sent"])
+        XCTAssertNil(outbox.recording(recording.id))
+    }
+
     func testARecordingWithNoSpeechStays() async throws {
         let outbox = makeOutbox()
         let box = FakeVoiceBox()

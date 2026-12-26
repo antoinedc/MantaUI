@@ -51,6 +51,8 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     var unheard: Bool?
     /// Never sends by itself: the user tapped Fix, or VoiceOver is on.
     var needsTap: Bool?
+    /// Ended while the composer was paused: its words go to the draft and it is never posted.
+    var toDraft: Bool?
     /// The message's id, set when it is released to be sent; every resend reuses it.
     var messageID: String?
     var model: SendPromptInput.Model?
@@ -69,7 +71,10 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     var box: String? { boxId ?? talkPlace?.boxId ?? answerPlace?.boxId }
 
     /// Heard, and not yet released to be sent.
-    var isHeard: Bool { words != nil && messageID == nil }
+    var isHeard: Bool { words != nil && messageID == nil && toDraft != true }
+
+    /// Heard, and waiting for the composer to take its words.
+    var draftWords: String? { toDraft == true && messageID == nil ? words : nil }
 
     /// The message. "steer" or no delivery, never "queue"; no delivery is what
     /// makes the box apply a chosen model or plan agent.
@@ -663,6 +668,14 @@ final class VoiceSender {
         }
     }
 
+    /// A take that ended while the composer was paused: transcribed, never posted.
+    func takeForDraft(_ id: String) {
+        outbox.update(id) {
+            $0.boxId = $0.box ?? pairedBox()
+            $0.toDraft = true
+        }
+    }
+
     /// Take one recording as far as it can go by itself. Returns what to tell
     /// the user when a step failed.
     @discardableResult
@@ -704,7 +717,7 @@ final class VoiceSender {
             case .noSpeech, .busy: return nil
             }
         }
-        guard let heard = outbox.recording(id), heard.needsTap != true else { return nil }
+        guard let heard = outbox.recording(id), heard.needsTap != true, heard.toDraft != true else { return nil }
         if heard.messageID == nil {
             if watching[heard.sessionId] != nil || heard.talkPlace.map({ watching[$0.prefix] != nil }) == true {
                 if voiceOver() {

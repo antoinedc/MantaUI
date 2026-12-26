@@ -180,3 +180,36 @@ final class MantaHandoffThreadUITests: XCTestCase {
         XCTFail("never reached the end of the thread")
     }
 }
+
+// Pictures of each state of the row and the paused composer, to set beside docs/screens/handoff/proposal.html.
+// Against the capture-fixture box with FIXTURE_HANDOFF=1 FIXTURE_HANDOFF_RUN=1, on a fresh install; skipped otherwise.
+final class MantaHandoffRowUITests: XCTestCase {
+    @MainActor
+    func testPicturesOfEachRowState() throws {
+        guard !MantaPairFixture.code.isEmpty, !MantaPairFixture.server.isEmpty,
+              fixtureControl("handoff-state")["run"] as? Bool == true else {
+            throw XCTSkip("no fixture box with handoff-run-1")
+        }
+        let app = XCUIApplication()
+        pairFixtureBox(app)
+        let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Chat,'")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 25), "the chat isn't listed")
+        chat.tap()
+        let composer = app.textViews["composer-input"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 25))
+        composer.tap()
+        composer.typeText("Good. And the email?")
+
+        for state in ["suggested", "waiting", "running", "failed"] {
+            _ = fixtureControl("handoff-row-\(state)")
+            let row = app.descendants(matching: .any)["handoff-state-\(state)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 15), "no \(state) row")
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard went down")
+            snapPicture("handoff-row-\(state)")
+            if state == "running" {
+                XCTAssertTrue(app.staticTexts["composer-paused-why"].exists)
+                XCTAssertFalse(app.buttons["send-button"].exists)
+            }
+        }
+    }
+}

@@ -1,16 +1,10 @@
 import XCTest
 @testable import MantaUI
 
-// Auto-handoff — the pure half (spec 2026-10-26-auto-handoff §3, §6.4, §7, §8,
-// §9, §11, §15): wire decoding, the tool-part marker, badge/enablement/pinning,
-// the "should this chat switch" decision, draft + composer carry-over, mode, the
-// previous-sessions list. No view, no box.
-
-private final class MemoryKV: HandoffKeyValueStore {
-    var values: [String: String] = [:]
-    func string(forKey key: String) -> String? { values[key] }
-    func set(_ value: String?, forKey key: String) { values[key] = value }
-}
+// Handoff — the pure half: wire decoding, the thread's row and its words, what
+// VoiceOver says, the read-only edit of a paused composer, the "should this chat
+// switch" decision, composer carry-over, mode, the previous-sessions list. No
+// view, no box.
 
 private struct Chip: Identifiable, Equatable {
     let id: Int
@@ -53,9 +47,9 @@ final class HandoffModelsTests: XCTestCase {
             known: ["gone", "listed", "agent", "incoming"],
             listed: [record("listed", state: .ready)]
         )
-        // "late" was learned after the request was sent; the agent's record backs a
-        // transcript card; "incoming" belongs to the chat it came from.
-        XCTAssertEqual(dropped, ["gone"])
+        // "late" was learned after the request was sent; "incoming" belongs to the
+        // chat it came from.
+        XCTAssertEqual(dropped, ["gone", "agent"])
     }
 
     // MARK: - Decoding
@@ -106,15 +100,11 @@ final class HandoffModelsTests: XCTestCase {
         XCTAssertNil(list.continuation)
     }
 
-    func testContinuationKeepsTheRevisionExactlyAsSent() throws {
-        let numeric = try decode(HandoffListResult.self, #"{"records":[],"continuation":{"draft":"d","draftRevision":3}}"#)
-        XCTAssertEqual(numeric.continuation?.draft, "d")
-        XCTAssertEqual(numeric.continuation?.draftRevision, .number(3))
-        let text = try decode(HandoffListResult.self, #"{"records":[],"continuation":{"preamble":"p","draftRevision":"r7"}}"#)
-        XCTAssertEqual(text.continuation?.draftRevision, .string("r7"))
-        XCTAssertTrue(text.continuation?.hasPreamble == true)
-        let none = try decode(HandoffListResult.self, #"{"records":[],"continuation":{"draftRevision":null}}"#)
-        XCTAssertNil(none.continuation?.draftRevision)
+    func testContinuationCarriesTheHeldHandoffText() throws {
+        let held = try decode(HandoffListResult.self, #"{"records":[],"continuation":{"preamble":"p"}}"#)
+        XCTAssertEqual(held.continuation?.preamble, "p")
+        XCTAssertTrue(held.continuation?.hasPreamble == true)
+        let none = try decode(HandoffListResult.self, #"{"records":[],"continuation":{"preamble":""}}"#)
         XCTAssertFalse(none.continuation?.hasPreamble == true)
     }
 
@@ -131,77 +121,118 @@ final class HandoffModelsTests: XCTestCase {
         XCTAssertNil(HandoffBusEvent.from(frame: broken))
     }
 
-    // MARK: - Tool part marker
+    // MARK: - Tool part
 
-    func testMarkerIsParsedAndStripped() {
-        let output = "Handoff prompt ready below.\n<!-- manta-handoff:hof_a1B2-c3 -->"
-        XCTAssertEqual(HandoffToolMarker.id(in: output), "hof_a1B2-c3")
-        XCTAssertEqual(HandoffToolMarker.stripped(output), "Handoff prompt ready below.")
-        XCTAssertNil(HandoffToolMarker.id(in: "no marker here"))
-        XCTAssertNil(HandoffToolMarker.id(in: "<!-- manta-handoff: -->"))
-        XCTAssertEqual(HandoffToolMarker.stripped("plain"), "plain")
-    }
-
-    func testToolRefReadsTheMarkerFromTheCompletedPart() {
-        let part = ToolPartFixture.make(tool: "handoff", status: "completed",
-                                        output: "Handoff queued — it happens when this turn ends. End your turn now.\n<!-- manta-handoff:hof_z9 -->")
-        let ref = HandoffToolRef.from(part: part)
-        XCTAssertEqual(ref?.handoffId, "hof_z9")
-        XCTAssertEqual(ref?.statusLine, "Handoff queued — it happens when this turn ends. End your turn now.")
-        XCTAssertEqual(ref?.toolStatus, "completed")
-        XCTAssertEqual(ref?.partId, part.id)
-    }
-
-    func testToolRefForARunningPartHasNoRecordYet() {
-        let ref = HandoffToolRef.from(part: ToolPartFixture.make(tool: "handoff", status: "running", output: nil))
-        XCTAssertNotNil(ref)
-        XCTAssertNil(ref?.handoffId)
-        XCTAssertEqual(ref?.toolStatus, "running")
-    }
-
-    func testOtherToolsAreNotHandoffs() {
-        XCTAssertNil(HandoffToolRef.from(part: ToolPartFixture.make(tool: "bash", status: "completed", output: "x")))
-        XCTAssertFalse(HandoffToolRef.isHandoffTool(OpencodePart(type: "text", id: "p", messageID: "m", text: "handoff")))
-    }
-
-    // MARK: - Badge, enablement, pinning
-
-    func testBadgeForEveryState() {
-        func badge(_ s: HandoffState, successor: String? = nil) -> HandoffBadge {
-            HandoffCardLogic.badge(for: record(successor: successor, state: s))
+    func testAHandoffToolCallDrawsNothingUnlessItFailed() {
+        for status in ["pending", "running", "completed"] {
+            XCTAssertTrue(HandoffTool.drawsNothing(ToolPartFixture.make(tool: "handoff", status: status, output: "x")), status)
         }
-        XCTAssertEqual(badge(.requested).label, "Preparing")
-        XCTAssertEqual(badge(.generating).tone, .progress)
-        XCTAssertEqual(badge(.ready), HandoffBadge(label: "Ready", tone: .ok, opensSuccessor: false))
-        XCTAssertEqual(badge(.starting).label, "Starting")
-        XCTAssertEqual(badge(.failed).tone, .danger)
-        XCTAssertEqual(badge(.cancelled).tone, .neutral)
-        // "started → tap to open" only when there is a successor to open.
-        XCTAssertTrue(badge(.committed, successor: "ses_b").opensSuccessor)
-        XCTAssertFalse(badge(.committed).opensSuccessor)
-        XCTAssertEqual(badge(.other("weird")).label, "weird")
+        XCTAssertFalse(HandoffTool.drawsNothing(ToolPartFixture.make(tool: "handoff", status: "error", output: "no")))
+        XCTAssertFalse(HandoffTool.drawsNothing(ToolPartFixture.make(tool: "bash", status: "completed", output: "x")))
     }
 
-    func testActionsAreEnabledOnlyInReady() {
-        for state: HandoffState in [.requested, .generating, .starting, .committed, .failed, .cancelled, .other("x")] {
-            XCTAssertFalse(HandoffCardLogic.actionsEnabled(record(state: state)), "\(state)")
+    // MARK: - The row and the pause (spec 2026-12-25 §4)
+
+    func testEveryRowOfTheBoxIsRead() throws {
+        func row(_ json: String) throws -> HandoffThreadState? {
+            try decode(ChatThreadInfo.self, #"{"threadId":"t","liveSessionId":"ses_a","parts":[{"sessionId":"ses_a"}]"# + json + "}").handoff
         }
-        XCTAssertTrue(HandoffCardLogic.actionsEnabled(record(state: .ready)))
-        XCTAssertTrue(HandoffCardLogic.showsRetry(record(state: .failed)))
-        XCTAssertFalse(HandoffCardLogic.showsRetry(record(state: .ready)))
+        XCTAssertNil(try row(""))
+        XCTAssertEqual(try row(#","handoff":{"id":"h","state":"suggested","paused":false}"#),
+                       HandoffThreadState(id: "h", state: .suggested))
+        XCTAssertEqual(try row(#","handoff":{"id":"h","state":"waiting","paused":false}"#),
+                       HandoffThreadState(id: "h", state: .waiting))
+        XCTAssertEqual(try row(#","handoff":{"id":"h","state":"running","paused":true}"#),
+                       HandoffThreadState(id: "h", state: .running, paused: true))
+        XCTAssertEqual(try row(#","handoff":{"id":"h","state":"failed","paused":false,"reason":"No answer"}"#),
+                       HandoffThreadState(id: "h", state: .failed, reason: "No answer"))
     }
 
-    func testPinnedKeepsServerRecordsForThisSessionOldestFirst() {
-        let records = [
-            record("a", state: .ready, createdAt: 30),
-            record("b", state: .failed, createdAt: 10),
-            record("c", state: .generating, createdAt: 20),
-            record("agent", trigger: "agent", state: .ready, createdAt: 5),      // inline tool card instead
-            record("done", state: .committed, createdAt: 1),                      // started: not pinned
-            record("other", from: "ses_other", state: .ready, createdAt: 2),      // another session
-            record("gone", state: .cancelled, createdAt: 3),
-        ]
-        XCTAssertEqual(HandoffCardLogic.pinned(records: records, sessionId: "ses_a").map(\.id), ["b", "c", "a"])
+    func testARowThisBuildCannotReadNeverCostsTheConversation() throws {
+        let info = try decode(ChatThreadInfo.self, """
+        {"threadId":"t","liveSessionId":"ses_a","parts":[{"sessionId":"ses_a"}],"handoff":{"id":"h","state":"hibernating","paused":true}}
+        """)
+        XCTAssertNil(info.handoff)
+        XCTAssertEqual(info.liveSessionId, "ses_a")
+    }
+
+    func testAnOlderBoxOffersItsSuggestionAndNeverPauses() {
+        func row(_ records: [HandoffRecord]) -> HandoffThreadState? {
+            HandoffThreadState.fromRecords(records, sessionId: "ses_a")
+        }
+        XCTAssertEqual(row([record("h", trigger: "auto", state: .ready)]), HandoffThreadState(id: "h", state: .suggested))
+        XCTAssertEqual(row([record("h", trigger: "agent", state: .ready)]), HandoffThreadState(id: "h", state: .suggested))
+        XCTAssertEqual(row([record("h", state: .starting, how: "clear")]), HandoffThreadState(id: "h", state: .running))
+        // The newest of the suggestions and failures speaks.
+        XCTAssertEqual(row([record("old", state: .ready, createdAt: 1), record("new", state: .failed, createdAt: 2)]),
+                       HandoffThreadState(id: "new", state: .failed))
+        for quiet: HandoffState in [.requested, .generating, .committed, .cancelled, .other("x")] {
+            XCTAssertNil(row([record(state: quiet)]), "\(quiet)")
+        }
+        XCTAssertNil(row([record(from: "ses_other", state: .ready)]))
+        XCTAssertNil(row([record(state: .starting, how: "new-session")]))
+    }
+
+    func testTheWords() {
+        XCTAssertEqual(HandoffWords.failed("The model did not answer."),
+                       "Couldn’t hand off: The model did not answer. You can keep writing.")
+        XCTAssertEqual(HandoffWords.failed(nil), "Couldn’t hand off. You can keep writing.")
+        XCTAssertEqual(HandoffWords.pausedWhy(draft: "half a thought"), "Your draft is kept. You can write again in a moment.")
+        XCTAssertEqual(HandoffWords.pausedWhy(draft: ""), "You can write again in a moment.")
+    }
+
+    // MARK: - VoiceOver
+
+    private func running(_ id: String = "h", paused: Bool = true) -> HandoffThreadState {
+        HandoffThreadState(id: id, state: .running, paused: paused)
+    }
+
+    func testTheStartAndTheEndAreEachSaidOnce() {
+        var voice = HandoffAnnouncer()
+        XCTAssertNil(voice.announce(nil, sessionId: "ses_a", draft: ""))
+        XCTAssertEqual(voice.announce(running(), sessionId: "ses_a", draft: "d"),
+                       "Handing off. Your draft is kept. You can write again in a moment.")
+        XCTAssertNil(voice.announce(running(), sessionId: "ses_a", draft: "d"))
+        // The pause reached its deadline: the row stays, nothing new to say.
+        XCTAssertNil(voice.announce(running(paused: false), sessionId: "ses_a", draft: "d"))
+        XCTAssertEqual(voice.announce(nil, sessionId: "ses_b", draft: "d"), "Handoff done. You can write again.")
+        XCTAssertNil(voice.announce(nil, sessionId: "ses_b", draft: "d"))
+    }
+
+    func testARowThatGoesBackToWaitingIsNotDone() {
+        var voice = HandoffAnnouncer()
+        XCTAssertNil(voice.announce(nil, sessionId: "ses_a", draft: ""))
+        XCTAssertNotNil(voice.announce(running(), sessionId: "ses_a", draft: ""))
+        XCTAssertNil(voice.announce(HandoffThreadState(id: "h", state: .waiting), sessionId: "ses_a", draft: ""))
+        XCTAssertNil(voice.announce(running(), sessionId: "ses_a", draft: ""), "the start was said already")
+        XCTAssertEqual(voice.announce(nil, sessionId: "ses_b", draft: ""), "Handoff done. You can write again.")
+    }
+
+    func testAFailureIsSaidOnceAndAnOldOneNotAtAll() {
+        let failed = HandoffThreadState(id: "h", state: .failed, reason: "No answer")
+        var voice = HandoffAnnouncer()
+        XCTAssertNil(voice.announce(nil, sessionId: "ses_a", draft: ""))
+        XCTAssertNotNil(voice.announce(running(), sessionId: "ses_a", draft: ""))
+        XCTAssertEqual(voice.announce(failed, sessionId: "ses_a", draft: ""),
+                       "Couldn’t hand off: No answer. You can keep writing.")
+        XCTAssertNil(voice.announce(failed, sessionId: "ses_a", draft: ""))
+        var reopened = HandoffAnnouncer()
+        XCTAssertNil(reopened.announce(failed, sessionId: "ses_a", draft: ""))
+    }
+
+    func testARowThatOnlyLeavesIsNotSaidToBeDone() {
+        var voice = HandoffAnnouncer()
+        XCTAssertNotNil(voice.announce(running(), sessionId: "ses_a", draft: ""))
+        XCTAssertNil(voice.announce(nil, sessionId: "ses_a", draft: ""))
+    }
+
+    // MARK: - The read-only text box
+
+    func testAnEditWhilePausedPutsTheCaretBackWhereItWasMade() {
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hello, world"), 5)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "hellox"), 5)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "hell"), 4)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "👍 ok", typed: "👍 nok"), 3)
     }
 
     func testBodyCollapsesPastTwelveLines() {
@@ -214,30 +245,16 @@ final class HandoffModelsTests: XCTestCase {
         XCTAssertEqual(HandoffCardLogic.visibleText(long, expanded: true), long)
     }
 
-    func testSourceLabels() {
-        XCTAssertEqual(HandoffCardLogic.sourceLabel(record(trigger: "agent", state: .ready)), "agent")
-        XCTAssertEqual(HandoffCardLogic.sourceLabel(record(trigger: "auto", state: .ready)), "auto")
-        XCTAssertEqual(HandoffCardLogic.sourceLabel(record(trigger: "button", state: .ready)), "button")
-        XCTAssertEqual(HandoffCardLogic.sourceLabel(record(trigger: "user", state: .ready)), "you")
-    }
-
     // MARK: - Reconciliation (§6.4)
 
     func testReplacementSwitchesWhateverDeviceShowsThePredecessor() {
         let commit = record(successor: "ses_b", state: .committed, how: "clear").commit
-        XCTAssertEqual(HandoffReconcile.action(viewing: "ses_a", commit: commit, awaitingBranch: []), .switchTo("ses_b"))
+        XCTAssertEqual(HandoffReconcile.action(viewing: "ses_a", commit: commit), .switchTo("ses_b"))
     }
 
-    func testBranchOnlyOpensOnTheDeviceThatStartedIt() {
-        let commit = record("hof_9", successor: "ses_c", state: .committed, how: "new-session").commit
-        XCTAssertEqual(HandoffReconcile.action(viewing: "ses_a", commit: commit, awaitingBranch: ["hof_9"]), .openBranch("ses_c"))
-        XCTAssertEqual(HandoffReconcile.action(viewing: "ses_a", commit: commit, awaitingBranch: []), .none)
-        XCTAssertEqual(HandoffReconcile.action(viewing: "ses_a", commit: commit, awaitingBranch: ["other"]), .none)
-    }
-
-    func testNothingHappensUnlessCommittedWithASuccessorForThisChat() {
+    func testNothingHappensUnlessCommittedAsAReplacementForThisChat() {
         func act(_ r: HandoffRecord, viewing: String = "ses_a") -> HandoffReconcile.Action {
-            HandoffReconcile.action(viewing: viewing, commit: r.commit, awaitingBranch: ["hof_1"])
+            HandoffReconcile.action(viewing: viewing, commit: r.commit)
         }
         XCTAssertEqual(act(record(successor: "ses_b", state: .starting, how: "clear")), .none)
         XCTAssertEqual(act(record(state: .committed, how: "clear")), .none)
@@ -245,6 +262,8 @@ final class HandoffModelsTests: XCTestCase {
         // Already on the successor.
         XCTAssertEqual(act(record(successor: "ses_a", state: .committed, how: "clear")), .none)
         XCTAssertEqual(act(record(successor: "ses_b", state: .committed, how: nil)), .none)
+        // A branch moves no phone.
+        XCTAssertEqual(act(record(successor: "ses_b", state: .committed, how: "new-session")), .none)
     }
 
     func testReplacementLinkSwitchesOnLoadOrReconnect() {
@@ -269,59 +288,6 @@ final class HandoffModelsTests: XCTestCase {
         let added = [Chip(id: 1, name: "a"), Chip(id: 2, name: "b")]
         XCTAssertEqual(HandoffComposerCarry.appendAttachments(base, added).map(\.id), [1, 2])
         XCTAssertEqual(HandoffComposerCarry.appendAttachments([Chip](), added).map(\.id), [1, 2])
-    }
-
-    // MARK: - Draft consumption (§7)
-
-    func testRevisionKey() {
-        XCTAssertEqual(HandoffDraftStorage.revisionKey(.number(3)), "3")
-        XCTAssertEqual(HandoffDraftStorage.revisionKey(.number(2.5)), "2.5")
-        XCTAssertEqual(HandoffDraftStorage.revisionKey(.string("r7")), "r7")
-        XCTAssertEqual(HandoffDraftStorage.revisionKey(.null), "")
-    }
-
-    func testLocalDraftRoundTripsAndClears() {
-        let kv = MemoryKV()
-        let draft = HandoffLocalDraft(sessionId: "ses_b", recordId: "hof_1", revision: "3", text: "edit me")
-        XCTAssertNil(HandoffDraftStorage.load(sessionId: "ses_b", from: kv))
-        HandoffDraftStorage.save(draft, in: kv)
-        XCTAssertEqual(HandoffDraftStorage.load(sessionId: "ses_b", from: kv), draft)
-        XCTAssertNil(HandoffDraftStorage.load(sessionId: "ses_other", from: kv))
-        HandoffDraftStorage.clear(sessionId: "ses_b", in: kv)
-        XCTAssertNil(HandoffDraftStorage.load(sessionId: "ses_b", from: kv))
-    }
-
-    func testConsumedRevisionIsRememberedPerRecord() {
-        let kv = MemoryKV()
-        XCTAssertFalse(HandoffDraftStorage.isConsumed(recordId: "hof_1", revision: "3", in: kv))
-        HandoffDraftStorage.markConsumed(recordId: "hof_1", revision: "3", in: kv)
-        XCTAssertTrue(HandoffDraftStorage.isConsumed(recordId: "hof_1", revision: "3", in: kv))
-        // A NEW revision of the same draft is not consumed yet.
-        XCTAssertFalse(HandoffDraftStorage.isConsumed(recordId: "hof_1", revision: "4", in: kv))
-        XCTAssertFalse(HandoffDraftStorage.isConsumed(recordId: "hof_2", revision: "3", in: kv))
-    }
-
-    func testPendingDraftIsTheUnconsumedOneOnTheRecordThatCarriesIt() {
-        let carrier = record("hof_1", from: "ses_a", successor: "ses_b", state: .committed, how: "clear", disposition: "draft")
-        let unrelated = record("hof_2", from: "ses_a", successor: "ses_b", state: .committed, how: "clear", disposition: "send")
-        let continuation = HandoffContinuation(draft: "edit me", draftRevision: .number(3))
-
-        let pending = HandoffDraftStorage.pending(sessionId: "ses_b", records: [unrelated, carrier],
-                                                  continuation: continuation, isConsumed: { _, _ in false })
-        XCTAssertEqual(pending, HandoffLocalDraft(sessionId: "ses_b", recordId: "hof_1", revision: "3", text: "edit me"))
-
-        // Already consumed (here) → nothing to load.
-        XCTAssertNil(HandoffDraftStorage.pending(sessionId: "ses_b", records: [carrier], continuation: continuation,
-                                                 isConsumed: { id, rev in id == "hof_1" && rev == "3" }))
-        // No draft / no revision / no carrying record → nothing.
-        XCTAssertNil(HandoffDraftStorage.pending(sessionId: "ses_b", records: [carrier],
-                                                 continuation: HandoffContinuation(preamble: "p"), isConsumed: { _, _ in false }))
-        XCTAssertNil(HandoffDraftStorage.pending(sessionId: "ses_b", records: [carrier],
-                                                 continuation: HandoffContinuation(draft: "d"), isConsumed: { _, _ in false }))
-        XCTAssertNil(HandoffDraftStorage.pending(sessionId: "ses_b", records: [unrelated], continuation: continuation,
-                                                 isConsumed: { _, _ in false }))
-        XCTAssertNil(HandoffDraftStorage.pending(sessionId: "ses_other", records: [carrier], continuation: continuation,
-                                                 isConsumed: { _, _ in false }))
     }
 
     // MARK: - Mode (§9)
@@ -441,8 +407,7 @@ final class HandoffModelsTests: XCTestCase {
                        "Couldn't start — the handoff isn't ready yet")
         XCTAssertEqual(HandoffFailure.message(MantaError.transport("offline"), doing: "Couldn't start"),
                        "Couldn't start — check the connection")
-        XCTAssertTrue(HandoffFailure.isExpired(MantaError.server("expired")))
-        XCTAssertFalse(HandoffFailure.isExpired(MantaError.transport("expired")))
+        XCTAssertEqual(HandoffFailure.message(MantaError.server("expired"), doing: "x"), "This handoff has expired")
         XCTAssertTrue(HandoffFailure.isAlreadyStarted(MantaError.server("already_started")))
         XCTAssertFalse(HandoffFailure.isAlreadyStarted(MantaError.server("busy")))
     }

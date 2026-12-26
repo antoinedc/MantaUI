@@ -382,7 +382,7 @@ extension ToolActivity {
     /// - A tool/patch part draws in the block of its `view.runId`; the block sits where the run's FIRST in-window part is
     ///   (later messages that add to it draw nothing). With reasoning shown a run that reasoning split draws one block per
     ///   SEGMENT; hidden, the segments collapse into ONE block at the first.
-    /// - Anything else that draws (non-blank text, shown reasoning, a handoff card, unknown parts) is its own block. A
+    /// - Anything else that draws (non-blank text, shown reasoning, a routine card, unknown parts) is its own block. A
     ///   whitespace-only text part is paragraph noise and draws nothing.
     /// - A call with no run id (an older box, or a membership a rebuild retired) joins ONE neutral line per message — it is
     ///   never dropped.
@@ -414,9 +414,10 @@ extension ToolActivity {
             let id = msg.info.id
             blocksByMessage[id] = blocksByMessage[id] ?? []
             for part in visibleAssistantParts(msg) {
-                // A `handoff` call is a card of its own, not a line inside a run.
-                // A finished routine create / update is a card too.
-                if HandoffToolRef.isHandoffTool(part) || RoutineToolRef.from(part: part) != nil {
+                // A `handoff` call draws nothing (the thread's handoff row speaks for it); a failed one is an
+                // ordinary tool line. A finished routine create / update is a card of its own.
+                if HandoffTool.drawsNothing(part) { continue }
+                if RoutineToolRef.from(part: part) != nil {
                     blocksByMessage[id, default: []].append(.part(part))
                     continue
                 }

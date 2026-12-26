@@ -255,9 +255,12 @@ function workRpc(channel, args) {
 // unless FIXTURE_HANDOFF=1. Three parts: A (deleted), B (more messages than the first window, so "Load earlier"
 // is needed) and C (live). /__control: handoff (hand the live session off, as the box commits one), handoff-state.
 // Event shapes and their order follow src/server/handoff/engine.mjs (start, runStart, commit).
+// With FIXTURE_HANDOFF_RUN=1 the box also lists `handoff-run-1`: it answers the row and the pause in thread:get, and
+// /__control handoff-row-{suggested,waiting,running,failed,none} puts each state at the end of the thread.
 const HANDOFF = process.env.FIXTURE_HANDOFF === "1";
+const HANDOFF_RUN = HANDOFF && process.env.FIXTURE_HANDOFF_RUN === "1";
 const DELETED_PART = "session-handoff-a";
-const thread = { parts: [], messages: {}, marked: {}, records: [], running: null, prompts: [], seq: 0 };
+const thread = { parts: [], messages: {}, marked: {}, records: [], running: null, row: null, prompts: [], seq: 0 };
 
 function threadMessage(sessionID, role, text) {
   const id = `msg_fixture_${String(++thread.seq).padStart(4, "0")}`;
@@ -309,8 +312,27 @@ function startTurn(sessionID) {
   wsSend({ kind: "stream", sub: "running", sessionId: sessionID, payload: { running: true, since: Date.now() } });
 }
 
+const ROW_RECORD_STATE = { suggested: "ready", waiting: "requested", running: "generating", failed: "failed" };
+
+/** Put one state of the handoff row at the end of the thread ("none" takes it away). */
+function handoffRow(state) {
+  const id = "hof_fixture_row";
+  const record = {
+    id, fromSessionId: liveSession(), kind: "suggest", trigger: "user", state: ROW_RECORD_STATE[state] ?? "cancelled",
+    text: "Carry on where the last part stopped.", createdAt: Date.now(), updatedAt: Date.now(),
+    ...(state === "failed" ? { reason: "the model didn\u2019t answer." } : {}),
+  };
+  thread.records = [...thread.records.filter((r) => r.id !== id), record];
+  thread.row = ROW_RECORD_STATE[state]
+    ? { id, state, paused: state === "running", ...(record.reason ? { reason: record.reason } : {}) }
+    : null;
+  handoffEvent(record);
+  return record;
+}
+
 function handOff() {
   if (thread.running) return;
+  thread.row = null;
   const from = liveSession();
   const n = thread.records.length + 1;
   const successorId = `session-handoff-next-${n}`;
@@ -367,8 +389,16 @@ function handoffRpc(channel, args) {
         threadId: thread.parts[0],
         liveSessionId: liveSession(),
         parts: thread.parts.filter((id) => id !== thread.running?.successorId).map((sessionId) => ({ sessionId })),
-        handoff: thread.running ? { id: thread.running.id, state: "running", paused: false } : null,
+        handoff: thread.running ? { id: thread.running.id, state: "running", paused: HANDOFF_RUN } : thread.row,
       };
+    case "handoff:create":
+      // A press with `start` begins writing at once; without it the box only offers a suggestion.
+      return { handoff: handoffRow(args[0]?.start ? "running" : "suggested") };
+    case "handoff:start":
+      handOff();
+      return { handoff: thread.running };
+    case "handoff:dismiss":
+      return { handoff: handoffRow("none") };
     case "handoff:list":
       return handoffList(args[0]?.sessionId);
     case "opencode:messages": {
@@ -501,7 +531,7 @@ const server = http.createServer((req, res) => {
 
   if (HANDOFF && pathname === "/api/version") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["handoff-thread-1", "transcript-view-1"] }));
+    res.end(JSON.stringify({ version: "0.0.0-fixture", capabilities: ["handoff-thread-1", "transcript-view-1", ...(HANDOFF_RUN ? ["handoff-run-1"] : [])] }));
     return;
   }
 
@@ -663,13 +693,20 @@ const server = http.createServer((req, res) => {
         case "work-push":
           pushAlert();
           break;
+        case "handoff-row-suggested":
+        case "handoff-row-waiting":
+        case "handoff-row-running":
+        case "handoff-row-failed":
+        case "handoff-row-none":
+          if (HANDOFF) handoffRow(action.slice("handoff-row-".length));
+          break;
         case "handoff":
           if (HANDOFF) handOff();
           break;
         default:
           break;
       }
-      const handoff = HANDOFF ? { liveSessionId: liveSession(), prompts: thread.prompts } : {};
+      const handoff = HANDOFF ? { liveSessionId: liveSession(), prompts: thread.prompts, run: HANDOFF_RUN } : {};
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, action, answers: work.answers, ...handoff }));
     });

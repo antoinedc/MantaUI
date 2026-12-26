@@ -78,7 +78,7 @@ extension TranscriptBlock {
         // it stable while the list inside changes.
         case .todos: return TranscriptBlock.todosRowID
         // The tool part's id — unique per call and reproduced by every refetch.
-        case .handoff(let ref): return "hof-" + ref.partId
+        case .handoff: return "handoff-state"
         // The session the row opens, so a plain row that gains its text is updated in place.
         case .handoffRow(let row): return "hand-" + row.sessionId
         case .sessionDeleted(let sessionId): return "gone-" + sessionId
@@ -196,6 +196,8 @@ final class TranscriptCardActions {
     /// Expand / collapse the todo card. nil → the card draws without a header
     /// button.
     let onToggleTodos: (() -> Void)?
+    /// "Hand off" on a suggested handoff, by record id. Only the live chat has a suggestion to show.
+    let onHandOff: ((String) -> Void)?
 
     init(
         buildModelName: String,
@@ -208,7 +210,8 @@ final class TranscriptCardActions {
         onQuote: ((String, QuoteDestination) -> Void)? = nil,
         onOpenActivity: ((String) -> Void)? = nil,
         onOpenTask: ((TaskPill) -> Void)? = nil,
-        onToggleTodos: (() -> Void)? = nil
+        onToggleTodos: (() -> Void)? = nil,
+        onHandOff: ((String) -> Void)? = nil
     ) {
         self.buildModelName = buildModelName
         self.onPermissionReply = onPermissionReply
@@ -221,6 +224,7 @@ final class TranscriptCardActions {
         self.onOpenActivity = onOpenActivity
         self.onOpenTask = onOpenTask
         self.onToggleTodos = onToggleTodos
+        self.onHandOff = onHandOff
     }
 }
 
@@ -454,8 +458,8 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
         TodoCardView(content: content, tokens: tokens, onToggle: actions.onToggleTodos)
             .padding(.horizontal, Metrics.spacing.sp3)
             .padding(.bottom, Metrics.spacing.sp3)
-    case .handoff(let ref):
-        HandoffToolCardView(ref: ref, tokens: tokens)
+    case .handoff(let state):
+        HandoffStateRow(state: state, tokens: tokens, onHandOff: actions.onHandOff)
             .padding(.horizontal, Metrics.spacing.sp3)
             .padding(.bottom, Metrics.spacing.sp3)
     case .handoffRow(let row):
