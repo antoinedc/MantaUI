@@ -91,7 +91,8 @@ final class PageOfflineTests: XCTestCase {
     }
 
     private func until(_ what: String, _ done: () -> Bool) async throws {
-        for _ in 0..<200 {
+        // A cold web view on a busy build machine has needed over 10 s.
+        for _ in 0..<1200 {
             if done() { return }
             try await Task.sleep(for: .milliseconds(50))
         }
