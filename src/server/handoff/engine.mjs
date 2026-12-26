@@ -163,6 +163,7 @@ export function createHandoffEngine(deps = {}) {
     quietDelayMs = 500,
     cooldownMs = COOLDOWN_MS,
     lookupTimeoutMs = 2000,
+    inboxTimeoutMs = 8000, // the idle check's inbox read, when its caller has no deadline of its own
     // ---- cold-cache handoff (spec B1/B5): all injected, all with safe defaults ----
     cacheTtlMs = async () => DEFAULT_CACHE_TTL_MS, // effective prompt-cache TTL, ms
     summaryModel = async () => null, // the Summary model iff its status is ok, else null — NEVER the session's own model
@@ -902,7 +903,7 @@ export function createHandoffEngine(deps = {}) {
       try {
         const active = await oc.listActive();
         if (Array.isArray(active) && active.includes(sessionId)) continue;
-        const inbox = await oc.listInbox(sessionId, { signal });
+        const inbox = await oc.listInbox(sessionId, { signal: signal ?? AbortSignal.timeout(inboxTimeoutMs) });
         if (Array.isArray(inbox) && inbox.length > 0) continue;
         return "quiet";
       } catch (e) {
@@ -3237,7 +3238,7 @@ export function createHandoffEngine(deps = {}) {
     let ended = starting.length > 0;
     for (const r of recordsFor(sid)) {
       if (starting.includes(r) || r.internal.plan?.how !== "clear") continue;
-      if (!["requested", "generating"].includes(r.state) && !(r.state === "ready" && runs.has(r.id))) continue;
+      if (!["requested", "generating"].includes(r.state) && !(r.state === "ready" && (runs.has(r.id) || r.internal.writing))) continue;
       runs.get(r.id)?.abort();
       awaitedTurns.delete(r.id);
       if (r.state === "generating") ops.delete(sid);

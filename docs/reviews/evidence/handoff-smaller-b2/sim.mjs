@@ -7,6 +7,9 @@ const { stubRpcDeps } = await import(`${TREE}/src/server/fixtures/rpcStubDeps.mj
 const { TEMPLATE_HEADINGS } = await import(`${TREE}/src/server/handoff/text.mjs`);
 const BODY = TEMPLATE_HEADINGS.map((h) => `## ${h}\nabout ${h}`).join("\n\n");
 export function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+// Time limits run on the simulated clock too: with a real timer a simulated hour ends before the limit fires.
+let clock = null;
+AbortSignal.timeout = (ms) => { const ac = new AbortController(); clock.at(ms, () => ac.abort(new DOMException("timed out", "TimeoutError"))); return ac.signal; };
 const http = (s) => Object.assign(new Error(`opencode ${s}`), { status: s });
 
 export function createSim({ seed = 1, lat = [5, 300], write = [20_000, 90_000], turn = [5_000, 120_000], pLost = 0, pHang = 0, over = 250_000 } = {}) {
@@ -14,6 +17,7 @@ export function createSim({ seed = 1, lat = [5, 300], write = [20_000, 90_000], 
   const between = ([a, b]) => a + r() * (b - a);
   const S = { t: 1_000_000, q: [], n: 0, sessions: new Map(), landed: new Map(), opening: new Set(), window: { sid: "ses_p" }, restamps: [], disk: null, held: [], gen: 0, creates: [], deletes: [], r, between, cleared: [], log: [] };
   S.at = (ms, fn) => { S.q.push({ at: S.t + ms, n: S.n++, fn }); };
+  clock = S;
   S.wait = (ms) => new Promise((res) => S.at(ms, res));
   S.settle = async () => { for (let i = 0; i < 12; i++) await new Promise((x) => setImmediate(x)); };
   S.run = async (until) => { await S.settle(); while (S.q.length) { let bi = 0; for (let i = 1; i < S.q.length; i++) { const a = S.q[i], b = S.q[bi]; if (a.at < b.at || (a.at === b.at && a.n < b.n)) bi = i; } if (S.q[bi].at > until) break; const [e] = S.q.splice(bi, 1); S.t = Math.max(S.t, e.at); e.fn(); await S.settle(); } S.t = Math.max(S.t, until); };
