@@ -77,7 +77,7 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
         await rm(dir, { recursive: true, force: true });
       }
     },
-    images: async () => (await images()).map(({ name }) => ({ id: name, name, ours: name.startsWith(prefix) })),
+    images: async () => (await images()).map(({ name, failed }) => ({ id: name, name, ours: name.startsWith(prefix), failed: failed === true })),
     async dropImage({ id }) {
       if (!id.startsWith(prefix)) return void log("error", `image ${id} is not this box's: not deleted`);
       await verb(["drop", id]);
