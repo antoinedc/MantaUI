@@ -399,6 +399,40 @@ test("a server is busy while the coordinator has a task on it, and unknown is no
   await assert.rejects(workers.serverBusy("srv1"), /gone/);
 });
 
+test("a server is busy while a launch is on its way to it, before the coordinator counts the task", async (t) => {
+  const dir = temp(t);
+  const credentialFile = join(dir, "login.json");
+  writeFileSync(credentialFile, JSON.stringify({ claudeAiOauth: { accessToken: "MARKER-login" } }));
+  process.env.MANTA_OPENCODE_CONFIG = join(dir, "opencode.json");
+  t.after(() => delete process.env.MANTA_OPENCODE_CONFIG);
+  writeFileSync(process.env.MANTA_OPENCODE_CONFIG, JSON.stringify({ agent: { "agent-dev": { prompt: "Build it." } } }));
+  const submitted = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const link = serverLink({
+    ownServers: async () => ({ srv1: { running: 0 } }),
+    prepare: async () => ({ ready: true }),
+    holder: async () => null,
+    submit: async () => (submitted.resolve(), answer.promise),
+  });
+  const { workers } = await world(t, {
+    ownServers: oneServer,
+    start: () => link,
+    git: async () => ({ stdout: "x" }),
+    seats: () => ({ resolve: async () => ({ live: false, credentialFile }) }),
+  });
+  workers.start();
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", place: { on: "machine", key: "a:1" } };
+  const launch = workers.remote().launch(job, { model: { providerID: "anthropic", modelID: "m" }, prompt: "fix", baseCommit: "0".repeat(40) });
+  // (a launch that ends before it is sent fails here instead of hanging)
+  await Promise.race([submitted.promise, launch.then((r) => assert.fail(`not sent: ${r.why}`))]);
+  const busy = await workers.serverBusy("srv1");
+  // answered before anything is asserted: a launch left on its way holds the run open for its two minutes
+  answer.resolve({ ok: true });
+  assert.equal((await launch).accepted, true);
+  assert.equal(busy, true);
+  assert.equal(await workers.serverBusy("srv1"), false);
+});
+
 test("a removed server is named to the coordinator; a list that can't be read names nothing", async (t) => {
   const told = [];
   let ids = () => ["srv1"];
