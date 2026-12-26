@@ -6,6 +6,7 @@
 // `config.machines.own`: { servers: [{ id, address }], listed: the ids the box lists now, or null when its list can't be read,
 // lostMs?, acquireMs? }. The way to a server is the server process's (`events.serverCommand`).
 import { dirname, join } from "node:path";
+import { clearImmediate, setImmediate } from "node:timers";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { gitRun } from "../../server/gitExec.mjs";
 import { BadInput } from "../../shared/workerProtocol/frames.mjs";
