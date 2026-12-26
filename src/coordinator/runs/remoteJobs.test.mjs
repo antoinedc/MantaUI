@@ -696,3 +696,40 @@ for (const how of ["launch", "follow-up"]) {
 test("a follow-up of a Freestyle task keeps 45 s also while a server is named", async (t) => {
   assert.deepEqual(await answeredAfter(t, 45_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
 });
+
+// ---- a server whose safety check fails (its readings say `walls: false`) ----
+
+const serverWith = (walls) => () => ({ id: "srv1", address: "https://box.example", reachable: true, walls: walls() });
+const FAILED = "the server's safety check failed";
+
+test("a server whose safety check failed gets no launch, no queued task and no follow-up, and gets them once it passes", async () => {
+  let walls = false;
+  const { remote, asked, ofServer } = pilot({ server: serverWith(() => walls), ownPrefix: null });
+  assert.equal(await remote.room(task), "no");
+  assert.equal(await remote.free(), false);
+  assert.deepEqual(await remote.launch(task, opts), { accepted: false, why: FAILED });
+  assert.deepEqual(await remote.nextRound({ ...roundTwo, branch: "task" }, { text: "again" }), { accepted: false, why: FAILED });
+  assert.deepEqual(asked, []);
+
+  walls = true;
+  assert.equal(await remote.room(task), "yes");
+  assert.equal(await remote.free(), true);
+  assert.equal((await remote.launch(task, opts)).accepted, true);
+  assert.equal((await remote.nextRound(roundTwo, { text: "again" })).accepted, true);
+  assert.deepEqual(ofServer().filter((n) => n === "submit"), ["submit", "submit"]);
+});
+
+test("readings that are missing, or say nothing of the check, change nothing", async () => {
+  const { remote } = pilot({ server: serverWith(() => undefined), ownPrefix: null });
+  assert.equal(await remote.room(task), "yes");
+  assert.equal(await remote.free(), true);
+  assert.equal((await remote.launch(task, opts)).accepted, true);
+  assert.equal((await remote.nextRound(roundTwo, { text: "again" })).accepted, true);
+});
+
+test("a failed check: a listed project's follow-up names the server as unsafe, for the coordinator to keep it off", async () => {
+  const sent = [];
+  const { remote } = setup({ submit: async (s) => (sent.push(s.server), { ok: true, fresh: true }) }, { server: serverWith(() => false) });
+  await remote.nextRound(roundTwo, { text: "again" });
+  assert.deepEqual(sent, [{ id: "srv1", address: "https://box.example", walls: false }]);
+});

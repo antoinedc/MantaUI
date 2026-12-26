@@ -16,6 +16,9 @@ const ACQUIRE_MS = 120_000;
 const CHECK_MS = 15_000;
 const LIVE = ["online", "idle"];
 export const LOST_NOTE = "Its server was silent for 10 minutes. The task may still run there until the server hears from this box: what it does outside could happen twice.";
+export const UNSAFE_NOTE = "Its server's safety check failed and the task was stopped there.";
+/** The reason a run is given up with; the core keeps it as the run's `endReason`, so it outlives a restart of this process. */
+const UNSAFE_REASON = "stopped: its server's safety check failed";
 const installFailedText = (install) => `Note from Manta: this project's packages did not install when its copy for this server was prepared, so they may be missing. If your work needs them, run \`${install}\` first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.`;
 const INSTALL_FAILED_NOTE = "The project's packages did not install on the server, so checks that need them may not have run.";
 // (npm 12 runs no install script without the flag)
@@ -122,9 +125,12 @@ export function createPlugin(args) {
           log("warn", `run ${runKey}: this box's own address does not answer, so its silent server is waited for`);
           continue;
         }
-        if (LIVE.includes(core.linkState(workerId))) continue;
-        log("warn", `run ${runKey}: its server was silent for 10 minutes: the task is taken off it`);
-        core.giveUp(runKey, workerId, "silent for 10 minutes"); // ends the run and revokes the worker, in one step
+        // a server whose safety check fails stops its tasks but still answers: that is the cause then, not silence
+        const unsafe = await set.provider.readings().then((r) => r.walls === false, (e) => (log("warn", `run ${runKey}: its server's readings can't be asked: ${e.message}`), false));
+        if (LIVE.includes(core.linkState(workerId)) || store.getRun(runKey)?.run.status === "terminal") continue;
+        const reason = unsafe ? UNSAFE_REASON : "silent for 10 minutes";
+        log("warn", `run ${runKey}: ${unsafe ? "its server's safety check failed" : "its server was silent for 10 minutes"}: the task is taken off it`);
+        core.giveUp(runKey, workerId, reason); // ends the run and revokes the worker, in one step
       }
     }
     for (const workerId of silentSince.keys()) if (!seen.has(workerId)) silentSince.delete(workerId);
@@ -160,7 +166,11 @@ export function createPlugin(args) {
         chosen.delete(job);
         return main.admit(rest);
       }
-      if (server) {
+      if (server?.walls === false) {
+        // a follow-up of a task on a server: that server takes none (a run already stored is left as it is)
+        if (holder(job) && !store.getRun(`${job}:${rest.attempt}`)) return { code: "unsafe", error: "its server's safety check failed" };
+        chosen.delete(job);
+      } else if (server) {
         setOf(server);
         chosen.set(job, server.id);
       } else chosen.delete(job);
@@ -192,7 +202,8 @@ export function createPlugin(args) {
       const set = ownOf(row.key);
       if (!set) return main.result(row);
       // nothing to pause on a server that is silent: the sweep stops the workspace, its files kept, once it is heard again
-      const out = row.endCode === "machine-lost" && set.plugin.records()[row.key] ? { note: LOST_NOTE } : await set.plugin.result(row);
+      const note = row.endReason === `worker ${UNSAFE_REASON}` ? UNSAFE_NOTE : LOST_NOTE;
+      const out = row.endCode === "machine-lost" && set.plugin.records()[row.key] ? { note } : await set.plugin.result(row);
       if (!store.getRun(row.key)?.installFailed) return out;
       // any note replaces the box's own warning about unsaved files, so none is started here when there are some
       if (!out.note && workLeftOn(row.git)) return out;

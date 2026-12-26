@@ -154,7 +154,7 @@ test("a server of the user's own: what the task is first, then whether the serve
   const job = { isolation: "worktree", launch: { model: { providerID: "anthropic" } }, agent: "agent-anything" };
   const facts = { reachable: true, snapshotReady: true, room: 1, baseExists: true, boxOnly: null };
   assert.equal(placeOnServer(job, facts).on, "machine");
-  for (const [change, why] of [[{ reachable: false }, /reached/], [{ snapshotReady: false }, /prepared/], [{ room: 0 }, /full/], [{ baseExists: false }, /base commit/], [{ boxOnly: "/x" }, /only on the box/]]) {
+  for (const [change, why] of [[{ reachable: false }, /reached/], [{ walls: false }, /safety check failed/], [{ snapshotReady: false }, /prepared/], [{ room: 0 }, /full/], [{ baseExists: false }, /base commit/], [{ boxOnly: "/x" }, /only on the box/]]) {
     const placed = placeOnServer(job, { ...facts, ...change });
     assert.equal(placed.on, "box");
     assert.match(placed.why, why);

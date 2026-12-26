@@ -19,7 +19,7 @@ const KIND = "byo";
 const KEEP_MS = 7 * 86_400_000;
 
 /** How long the server may take for a verb: an install and a copy are long, a question about room is asked at every launch. */
-const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000 };
+const TIMEOUT_MS = { prepare: 15 * 60_000, make: 10 * 60_000, wake: 5 * 60_000, rest: 5 * 60_000, remove: 5 * 60_000, start: 60_000, login: 60_000, room: 5000, readings: 5000 };
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 
@@ -58,6 +58,8 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
       return /has no room/.test(error?.message) ? "full" : null;
     },
     checkLogin,
+    /** → the server's own readings, `walls` (its safety check since it started) among them. */
+    readings: () => verb(["readings"]),
     sizes: ({ cpu, memoryGiB }) => ({ cpu, memoryGiB, storageGiB: STORAGE_GIB }),
     async room({ id } = {}) {
       const { room } = await verb(["room"]);
