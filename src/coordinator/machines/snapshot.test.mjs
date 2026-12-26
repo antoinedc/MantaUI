@@ -8,6 +8,8 @@ import { test } from "node:test";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
 import { createFreestyleProvider } from "./freestyle.mjs";
 import { createImages } from "./images.mjs";
+import { createOwnServerProvider } from "./ownServer.mjs";
+import { parsePrepare } from "../../../scripts/worker/server/workspace.mjs";
 import { openState } from "./state.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "d-s-"));
@@ -224,4 +226,80 @@ test("a part that can't be sent fails the build and leaves no machine", async ()
   await assert.rejects(w.ensure(), /upload refused/);
   assert.equal(w.f.vms.size, 0);
   assert.equal(w.s.ready("proj"), null);
+});
+
+/** The repo with a detached HEAD one commit (another lock file) past `main`, which is what `origin/<branch>` points at. */
+function detach(dir, branch) {
+  if (branch) git(dir, "update-ref", `refs/remotes/origin/${branch}`, "main");
+  git(dir, "checkout", "-q", "--detach");
+  commit(dir, { "package-lock.json": '{"detached":true}' });
+}
+
+for (const [title, branch, head] of [
+  ["origin/HEAD", "trunk", true],
+  ["only origin/main", "main", false],
+  ["only origin/master", "master", false],
+])
+  test(`a detached HEAD builds from the remote's default branch (${title})`, async () => {
+    const w = world();
+    detach(w.repo, branch);
+    if (head) git(w.repo, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${branch}`);
+    let command;
+    w.f.hooks.exec = (id, cmd) => (command = cmd);
+    const snap = await w.s.ensure("proj", { repoDir: w.repo, ref: "HEAD" });
+    assert.ok(command.includes(`BASE_REF='refs/remotes/origin/${branch}' BRANCH='${branch}' `), command);
+    // its lock file is the default branch's, not the detached commit's: the same image as for that branch
+    assert.equal((await w.ensure()).id, snap.id);
+  });
+
+test("a detached HEAD asks the remote for its default branch when origin/HEAD is unset", async () => {
+  const w = world();
+  const remote = tmp();
+  git(w.repo, "init", "-q", "--bare", "-b", "trunk", remote);
+  git(w.repo, "remote", "add", "origin", remote);
+  git(w.repo, "push", "-q", "origin", "main:trunk", "main");
+  detach(w.repo, null);
+  let command;
+  w.f.hooks.exec = (id, cmd) => (command = cmd);
+  await w.s.ensure("proj", { repoDir: w.repo, ref: "HEAD" });
+  assert.match(command, /BASE_REF='refs\/remotes\/origin\/trunk' BRANCH='trunk' /);
+});
+
+test("a detached HEAD on the user's own server is sent the remote's default branch, in a form it installs from", async () => {
+  const w = world();
+  detach(w.repo, "main");
+  let sent;
+  const call = async ([verb], stdin, { file } = {}) => {
+    if (verb === "list") return { ok: true, images: [], workspaces: [] };
+    if (verb === "prepare") {
+      const { ref } = JSON.parse(stdin);
+      const spec = parsePrepare(JSON.stringify({ ...JSON.parse(stdin), download: "d", sha256: "0".repeat(64) }));
+      const clone = tmp();
+      git(clone, "init", "-q");
+      git(clone, "fetch", "-q", file, `+${ref}:refs/remotes/origin/${spec.branch}`);
+      sent = { ref, branch: spec.branch, lock: String(git(clone, "show", `refs/remotes/origin/${spec.branch}:package-lock.json`)) };
+    }
+    return { ok: true };
+  };
+  const s = createImages({ provider: createOwnServerProvider({ call, box: "box-1" }), state: openState(w.file), releaseRoot: () => w.release, settings: () => w.settings });
+  await s.ensure("proj", { repoDir: w.repo, ref: "HEAD" });
+  assert.deepEqual(sent, { ref: "refs/remotes/origin/main", branch: "main", lock: "{}" });
+});
+
+test("a detached HEAD with no remote default branch is refused", async () => {
+  const w = world();
+  detach(w.repo, null);
+  git(w.repo, "update-ref", "refs/remotes/origin/feature", "main");
+  await assert.rejects(w.s.ensure("proj", { repoDir: w.repo, ref: "HEAD" }), { message: `HEAD is not a branch of ${w.repo}` });
+  assert.equal(w.creates().length, 0);
+});
+
+test("a folder on a branch builds that branch, whatever the remote's default is", async () => {
+  const w = world();
+  git(w.repo, "update-ref", "refs/remotes/origin/main", "main");
+  git(w.repo, "checkout", "-q", "-b", "feature");
+  let command;
+  w.f.hooks.exec = (id, cmd) => (command = cmd);
+  await w.s.ensure("proj", { repoDir: w.repo, ref: "HEAD" });
+  assert.match(command, /BASE_REF='refs\/heads\/feature' BRANCH='feature' /);
 });

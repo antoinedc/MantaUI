@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
 import { gitRun } from "../../server/gitExec.mjs";
+import { defaultBranchOf } from "../../server/jobBase.mjs";
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { recipeOf } from "../runs/settings.mjs";
 import { assertAffordable } from "./machines.mjs";
@@ -47,11 +48,23 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
   const again = new Map(); // projectId → { copy, done }: its failed install being tried again, while `copy` still serves launches
   const out = async (dir, ...args) => (await git(["-C", dir, ...args], { timeoutMs: 300000 })).stdout.trim();
 
+  /**
+   * For a detached HEAD: the remote's default branch as jobs find it (origin/HEAD, else asked of the remote); when neither says,
+   * origin's main, else master. → its remote-tracking ref, or "" when this repository has none.
+   */
+  async function remoteDefault(repoDir) {
+    const { branch } = await defaultBranchOf(git, repoDir, "origin");
+    const names = (branch ? [branch] : ["main", "master"]).map((b) => `refs/remotes/origin/${b}`);
+    const there = (await out(repoDir, "for-each-ref", "--format=%(refname)", ...names)).split("\n");
+    return names.find((n) => there.includes(n)) ?? "";
+  }
+
   async function plan(projectId, { repoDir, ref }) {
     const recipe = recipeOf(settings(), projectId);
     if (!recipe?.setup) throw new Error(`project ${projectId} has no machine recipe (a setup command) in the settings`);
     const size = { cpu: recipe.cpu ?? DEFAULT_SIZE.cpu, memoryGiB: recipe.memoryGiB ?? DEFAULT_SIZE.memoryGiB };
-    const fullRef = await out(repoDir, "rev-parse", "--symbolic-full-name", ref);
+    const named = await out(repoDir, "rev-parse", "--symbolic-full-name", ref);
+    const fullRef = named === "HEAD" ? await remoteDefault(repoDir) : named;
     if (!fullRef.startsWith("refs/")) throw new Error(`${ref} is not a branch of ${repoDir}`);
     const root = releaseRoot();
     const assets = ["provision.sh", "manta-worker.service"].map((n) => readFileSync(new URL(n, ASSETS)));
