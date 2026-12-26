@@ -33,7 +33,7 @@ Checked with throwaway tests (not committed), using the real coordinator and job
 | More time asked while a follow-up wakes | Harmless. It is refused at once with "still being started, try again in a minute" and nothing changes. The 30 s message is not reached this way |
 | Older coordinator meets the new question | Can't happen in an update: the server process starts its own coordinator, which ends with it. The user's server never sees the question. A failed question sends the task to the box, once |
 
-**Ran here:** 341 related tests in 10 files, 0 failed.
+**Ran here:** 398 related tests in 11 files, 0 failed.
 
 ## Notes (none blocks)
 
