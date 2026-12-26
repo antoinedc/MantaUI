@@ -513,3 +513,15 @@ test("a server that says its safety check has not passed carries since when, and
   await poll({ walls: true }, "r2");
   assert.equal(w.box.list()[0].updateFailed, false);
 });
+
+test("servers joined before the update are listed after it, with nothing to redo", async (t) => {
+  // the store as main wrote it (59c3b0900d): a proven server, one that has been silent, and one being repaired
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const credential = "c".repeat(43);
+  const row = (id, over = {}) => ({ id, addedAt: 1000, address: "https://box.example", hostname: id, credentialHash: hash(id), addId: "a1", ...over });
+  const w = await boxWith(t);
+  writeFileSync(w.file, JSON.stringify({ codes: [], servers: [row("srv-one", { credentialHash: hash(credential) }), row("srv-silent", { silentSince: 2000 }), row("srv-repair", { join: { addId: "a2", address: "https://box.example", at: Date.now(), first: false }, earlierHash: hash("old") })], removed: [] }));
+  w.restart();
+  assert.deepEqual(w.box.list().map((s) => [s.id, s.hostname, s.removing, s.cleanFailed]), ["srv-one", "srv-silent", "srv-repair"].map((id) => [id, id, false, false]));
+  assert.equal(await w.poll(credential), 200, "its credential still works");
+});

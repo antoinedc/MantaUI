@@ -1,6 +1,9 @@
 // The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove` and the
 // `servers.changed` hint. Types: `src/shared/servers.ts`.
+import { statfs as fsStatfs } from "node:fs/promises";
+import nodeOs, { homedir } from "node:os";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
+import { worktreeRootFromEnv } from "./local.mjs";
 import { serverAddressOk } from "./ownServers.mjs";
 
 const CANT_ADD = {
@@ -36,11 +39,42 @@ function rowOf({ id, hostname, addedAt, addId, state, reason, since, until, runn
 /** What a change of is worth telling: not the readings. */
 const signature = ({ servers, adding }) => JSON.stringify([servers.map((s) => [s.id, s.name, s.addId, s.state, s.reason]), adding]);
 
+/** Where the tasks' folders are: the worktree root when one is set, else beside the projects, in the home folder. */
+const tasksFolder = () => worktreeRootFromEnv(process.env) ?? homedir();
+
 /**
- * `views()`: `workers.servers()`. `address()`: where a server would reach this box, "" without one. `publish()`: sends
+ * The box itself, as the list shows it: read at each call, never stored. `runningTasks()`: the tasks counted against the box's own
+ * limit, `places`. A reading of the machine that fails is null.
+ */
+export async function readBox({ runningTasks, places, platform = process.platform, os = nodeOs, statfs = fsStatfs, folder = tasksFolder, log = (line) => console.warn(`[servers] ${line}`) }) {
+  const reading = async (what, read) => {
+    try {
+      const value = await read();
+      return Number.isFinite(value) ? value : null;
+    } catch (e) {
+      log(`the box's ${what} can't be read: ${e?.message ?? e}`);
+      return null;
+    }
+  };
+  return {
+    name: os.hostname(),
+    running: await runningTasks(),
+    places,
+    cpuPct: await reading("processor load", () => percent(os.loadavg()[0] / os.availableParallelism())),
+    // (a Mac's free memory leaves out its file cache: the number would mislead)
+    memUsedPct: platform === "darwin" ? null : await reading("memory", () => percent(1 - os.freemem() / os.totalmem())),
+    diskFreeGb: await reading("free disk space", async () => {
+      const { bavail, bsize } = await statfs(folder());
+      return Math.floor((bavail * bsize) / GB);
+    }),
+  };
+}
+
+/**
+ * `views()`: `workers.servers()`. `box()`: `readBox`. `address()`: where a server would reach this box, "" without one. `publish()`: sends
  * `servers.changed`.
  */
-export function createServersApi({ ownServers, views, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
+export function createServersApi({ ownServers, views, box, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
   let told;
   let checking = false;
   let again = false;
@@ -73,7 +107,8 @@ export function createServersApi({ ownServers, views, address, publish, platform
   };
 
   return {
-    list: () => read().then((list) => (tell(list), list)).catch(failed("list", "Manta could not read your servers. Try again.")),
+    // (the box is read here only: not for `changed`, whose numbers alone tell nothing)
+    list: () => read().then(async (list) => (tell(list), { ...list, box: await box() })).catch(failed("list", "Manta could not read your servers. Try again.")),
     async addCommand() {
       try {
         const why = whyNot();

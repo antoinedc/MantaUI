@@ -38,7 +38,22 @@ export interface ServerJoining {
   again: boolean;
 }
 
+/** The box itself: always in the list, never added, never removed. */
+export interface ServerBox {
+  /** Its hostname. */
+  name: string;
+  /** Tasks running on the box itself, as counted against its limit (not those on servers or Freestyle). */
+  running: number;
+  places: number;
+  /** Load ÷ cores, at most 100. The three readings are `null` when one can't be had or means nothing. */
+  cpuPct: number | null;
+  memUsedPct: number | null;
+  /** The disk the tasks' folders are on: whole GB, rounded down. */
+  diskFreeGb: number | null;
+}
+
 export interface ServersList {
+  box: ServerBox;
   canAdd: boolean;
   /** Set when `canAdd` is false. */
   whyNot?: "macos" | "no_address";

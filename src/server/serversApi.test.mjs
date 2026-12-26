@@ -6,12 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOwnServers } from "./ownServers.mjs";
-import { createServersApi } from "./serversApi.mjs";
+import { createServersApi, readBox } from "./serversApi.mjs";
 
 const GB = 1e9;
 const view = (over = {}) => ({ id: "s1", hostname: "box-two", addedAt: 5, addId: "a1", contact: "heard", state: "ready", running: 1, unsaved: ["Fix it"], readings: { max: 4, load: 3, cores: 2, memoryAvailable: 3 * GB, memoryTotal: 8 * GB, diskFree: 40.9 * GB }, ...over });
 
-function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", ...own } = {}) {
+const BOX = { name: "this-box", running: 2, places: 10, cpuPct: 25, memUsedPct: 40, diskFreeGb: 12 };
+
+function api({ views = [view()], adding = [], platform = "linux", address = "https://box.example", box = async () => BOX, ...own } = {}) {
   const published = [];
   const logged = [];
   const world = { views, adding };
@@ -19,6 +21,7 @@ function api({ views = [view()], adding = [], platform = "linux", address = "htt
     ownServers: { adding: () => world.adding, ...own },
     views: async () => (typeof world.views === "function" ? world.views() : world.views),
     address: () => address,
+    box,
     publish: () => published.push(true),
     platform,
     log: (l) => logged.push(l),
@@ -120,7 +123,7 @@ test("with the box's own list: a join, a repair and a removal are each told, and
   const published = [];
   let servers = null;
   const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "s.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 10, log: () => {}, changed: () => void servers.changed() });
-  servers = createServersApi({ ownServers: box, views: async () => box.list().map((s) => ({ ...s, state: s.removing ? "removing" : "ready", running: 0, unsaved: [] })), address: () => "https://box.example", publish: () => published.push(true), platform: "linux" });
+  servers = createServersApi({ box: async () => BOX, ownServers: box, views: async () => box.list().map((s) => ({ ...s, state: s.removing ? "removing" : "ready", running: 0, unsaved: [] })), address: () => "https://box.example", publish: () => published.push(true), platform: "linux" });
   const http = createServer((req, res) => box.handle(req, res, req.url));
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
   t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
@@ -141,4 +144,52 @@ test("with the box's own list: a join, a repair and a removal are each told, and
   assert.equal(repairing, 1, "a repair under way");
   assert.equal((await told(() => post("poll", { release: "r1" }, again.credential)))[0], 1, "repaired");
   assert.equal((await told(() => servers.remove({ id: first.serverId })))[0], 1, "removing");
+});
+
+/** A machine as `os` and `statfs` tell it: 4 cores at load 1, 6 of 16 GiB available, 12.9 GB free. */
+const machine = (over = {}) => ({
+  runningTasks: async () => 3,
+  places: 10,
+  platform: "linux",
+  os: { hostname: () => "this-box", loadavg: () => [1, 0, 0], availableParallelism: () => 4, totalmem: () => 16 * 2 ** 30, freemem: () => 6 * 2 ** 30 },
+  statfs: async (path) => (assert.equal(path, "/tasks"), { bavail: 12_900, bsize: 1_000_000 }),
+  folder: () => "/tasks",
+  log: () => {},
+  ...over,
+});
+
+test("the list always has the box itself, with no server added too", async () => {
+  const list = await api({ views: [] }).servers.list();
+  assert.deepEqual([list.servers, list.box], [[], BOX]);
+});
+
+test("the box's readings: its tasks against its limit, processor, memory, and the disk of the tasks' folders", async () => {
+  assert.deepEqual(await readBox(machine()), { name: "this-box", running: 3, places: 10, cpuPct: 25, memUsedPct: 63, diskFreeGb: 12 });
+  const busy = machine({ os: { ...machine().os, loadavg: () => [40, 0, 0] } });
+  assert.equal((await readBox(busy)).cpuPct, 100);
+});
+
+test("a reading that fails or means nothing is null, and the rest still come", async () => {
+  const fail = () => {
+    throw new Error("no");
+  };
+  const logged = [];
+  const broken = await readBox(machine({ os: { ...machine().os, loadavg: fail, totalmem: fail }, statfs: async () => fail(), log: (l) => logged.push(l) }));
+  assert.deepEqual(broken, { name: "this-box", running: 3, places: 10, cpuPct: null, memUsedPct: null, diskFreeGb: null });
+  assert.equal(logged.length, 3);
+  assert.equal((await readBox(machine({ folder: fail }))).diskFreeGb, null);
+  // a Mac counts its file cache as used memory: the number would mislead
+  const mac = await readBox(machine({ platform: "darwin" }));
+  assert.deepEqual([mac.cpuPct, mac.memUsedPct, mac.diskFreeGb], [25, null, 12]);
+});
+
+test("the box is read only when the list is asked for, and its numbers alone tell nothing", async () => {
+  let reads = 0;
+  const { servers, published } = api({ box: async () => ({ ...BOX, running: ++reads }) });
+  await servers.changed();
+  assert.equal(reads, 0);
+  const before = published.length;
+  await servers.list();
+  await servers.list();
+  assert.deepEqual([reads, published.length - before], [2, 0]);
 });
