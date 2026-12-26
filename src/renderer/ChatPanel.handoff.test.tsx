@@ -11,11 +11,10 @@ import { act } from "react";
 import type { HandoffEventPayload, HandoffRecord, HandoffSessionInfo } from "../shared/api";
 import { ChatPanel } from "./ChatPanel";
 import { readPlanSaved, writePlanSaved } from "./chatShared";
-import { writeCarry } from "./handoffCarry";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { resetHandoffStore } from "./handoffStore";
 import { useStore } from "./store";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { installMockApi, mount, resetStore, typeInto, type Harness, type MockApi } from "./testHarness";
 
 const SID = "ses_old";
 const PROPS = { sessionId: SID, tmuxSession: "proj", windowIndex: 1, cwd: "/x", isActive: true, projectName: "proj", winName: "chat-1", mode: "chat" as const };
@@ -102,13 +101,7 @@ describe("ChatPanel — auto-handoff", () => {
     return h;
   }
   const textarea = () => h!.container.querySelector("textarea") as HTMLTextAreaElement;
-  async function type(value: string) {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(textarea(), value);
-      textarea().dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  }
+  const type = (value: string) => typeInto(textarea(), value);
   async function enter() {
     await act(async () => {
       textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -127,118 +120,8 @@ describe("ChatPanel — auto-handoff", () => {
     await h!.flush();
   }
 
-  describe("handoff card (server path)", () => {
-    it("shows a ready server-path record above the composer, and its actions call the box", async () => {
-      lists[SID] = { records: [rec()], links: null, continuation: null };
-      await open({
-        handoffStart: () => Promise.resolve({ handoff: rec({ state: "committed", how: "clear", successorId: "ses_new", updatedAt: 11 }) }),
-      });
-      const card = h!.container.querySelector('[data-testid="handoff-card"]');
-      expect(card).not.toBeNull();
-      expect(card!.textContent).toContain("ship it");
-      // above the composer in document order
-      expect(card!.compareDocumentPosition(textarea()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      await click(byText("Clear & start", h!.container));
-      expect(api.calls.handoffStart).toEqual([[{ id: "hof_a", how: "clear", disposition: "send" }]]);
-    });
-
-    it("sits in the transcript tail right after the todo checklist — not in the pinned card stack", async () => {
-      lists[SID] = { records: [rec()], links: null, continuation: null };
-      const todoMsg = {
-        info: { id: "m_todo", sessionID: SID, role: "assistant", time: { created: 1, completed: 2 } },
-        parts: [
-          {
-            id: "p_todo",
-            messageID: "m_todo",
-            type: "tool",
-            tool: "todowrite",
-            state: { status: "completed", input: { todos: [{ content: "TODO_ITEM_X", status: "pending", priority: "high" }] }, output: "" },
-          },
-        ],
-      };
-      await open({ opencodeMessages: () => Promise.resolve([assistantMsg("m1", 5000), todoMsg]) });
-      const card = h!.container.querySelector('[data-testid="handoff-card"]')!;
-      const todo = [...h!.container.querySelectorAll("span")].find((d) => d.textContent === "Todo")!;
-      expect(card).not.toBeNull();
-      expect(h!.text()).toContain("TODO_ITEM_X");
-      // todo checklist → handoff card → composer, in document order
-      expect(todo.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(card.compareDocumentPosition(textarea()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      // the tail is the transcript's: the card shares its container with the todo checklist
-      const todoCard = todo.closest(".rounded-sm")!;
-      expect(card.parentElement!.parentElement).toBe(todoCard.parentElement);
-    });
-
-    it("dismissing hides the card, calls the box, and a refusal keeps it with the error", async () => {
-      lists[SID] = { records: [rec()], links: null, continuation: null };
-      await open({
-        handoffDismiss: () => {
-          lists[SID] = { records: [rec({ state: "dismissed", updatedAt: 11 })], links: null, continuation: null, dismissed: true };
-          return Promise.resolve({ handoff: rec({ state: "dismissed", updatedAt: 11 }) });
-        },
-      });
-      await click(h!.container.querySelector('button[aria-label="Dismiss handoff"]'));
-      expect(api.calls.handoffDismiss).toEqual([[{ id: "hof_a" }]]);
-      expect(h!.container.querySelector('[data-testid="handoff-card"]')).toBeNull();
-    });
-
-    it("a dismiss the box refuses leaves the card and says why", async () => {
-      lists[SID] = { records: [rec()], links: null, continuation: null };
-      await open({ handoffDismiss: () => Promise.reject(new Error("offline")) });
-      await click(h!.container.querySelector('button[aria-label="Dismiss handoff"]'));
-      expect(h!.container.querySelector('[data-testid="handoff-card"]')).not.toBeNull();
-      expect(h!.container.querySelector('[data-testid="handoff-notice"]')?.textContent).toBe("offline");
-    });
-
-    it("does not show agent-path records here (they are the tool part)", async () => {
-      lists[SID] = { records: [rec({ trigger: "agent" })], links: null, continuation: null };
-      await open();
-      expect(h!.container.querySelector('[data-testid="handoff-card"]')).toBeNull();
-    });
-
-    it("follows the record when the box announces it started", async () => {
-      lists[SID] = { records: [rec()], links: null, continuation: null };
-      await open();
-      expect(h!.container.querySelector('[data-testid="handoff-badge"]')?.textContent).toBe("ready");
-      lists[SID] = { records: [rec({ state: "starting", updatedAt: 11 })], links: null, continuation: null };
-      await bus.emit({ id: "hof_a", fromSessionId: SID, state: "starting" });
-      await h!.flush();
-      expect(h!.container.querySelector('[data-testid="handoff-badge"]')?.textContent).toBe("starting");
-      expect(byText("Clear & start", h!.container)!.disabled).toBe(true);
-    });
-  });
-
-  describe("inline card (agent path)", () => {
-    const toolMsg = {
-      info: { id: "m_h", sessionID: SID, role: "assistant", time: { created: 1, completed: 2 } },
-      parts: [
-        { id: "p_bash", messageID: "m_h", type: "tool", tool: "bash", state: { status: "completed", input: { command: "ls" }, output: "a" } },
-        {
-          id: "p_hand",
-          messageID: "m_h",
-          type: "tool",
-          tool: "handoff",
-          state: { status: "completed", input: { action: "suggest", body: "x" }, output: "Handoff prompt ready below.\n<!-- manta-handoff:hof_inl -->" },
-        },
-      ],
-    };
-
-    it("renders the `handoff` tool part as the card — standing alone, not folded into a tool group", async () => {
-      await open({
-        opencodeMessages: () => Promise.resolve([toolMsg]),
-        handoffGet: () => Promise.resolve({ handoff: rec({ id: "hof_inl", trigger: "agent" }) }),
-      });
-      const card = h!.container.querySelector('[data-testid="handoff-card"]');
-      expect(card).not.toBeNull();
-      expect(api.calls.handoffGet).toEqual([[{ id: "hof_inl" }]]);
-      expect(h!.text()).not.toContain("manta-handoff");
-      // the preceding bash call is still an ordinary tool row; the card is not inside any collapsed group
-      expect(card!.closest("[aria-expanded='false']")).toBeNull();
-    });
-  });
-
   describe("/handoff", () => {
-    it("is intercepted: creates a ready card via handoff:create and sends nothing to the model", async () => {
+    it("is intercepted: asks for a handoff via handoff:create and sends nothing to the model", async () => {
       await open();
       await type("/handoff focus on the auth bug");
       await enter();
@@ -266,12 +149,12 @@ describe("ChatPanel — auto-handoff", () => {
     it("is offered in the slash palette", async () => {
       await open();
       await type("/hand");
-      expect(document.body.textContent).toContain("Write a handoff prompt");
+      expect(document.body.textContent).toContain("Continue in a fresh session [goal]");
     });
   });
 
   describe("Hand off button (context popover)", () => {
-    it("creates a ready card with trigger button", async () => {
+    it("asks for a handoff with trigger button", async () => {
       await open({ opencodeMessages: () => Promise.resolve([assistantMsg("m1", 5000)]), opencodeContext: () => Promise.resolve(BOX_CONTEXT) });
       await click(h!.container.querySelector(".manta-ctx-pill"));
       await click(byText("Hand off"));
@@ -361,17 +244,15 @@ describe("ChatPanel — auto-handoff", () => {
       await type("half-typed thought");
       await bus.emit({ ...commit, id: "hof_carry" });
       expect(readPlanSaved("ses_new")).toBe(true);
-      expect(localStorage.getItem("manta:handoff:carry:ses_new")).toBeNull();
       expect(textarea().value).toBe("half-typed thought");
     });
 
-    it("says so and carries nothing when the switch fails", async () => {
+    it("says so and keeps the text when the switch fails", async () => {
       refresh.mockRejectedValueOnce(new Error("offline"));
       await open();
       await type("keep this");
       await bus.emit({ ...commit, id: "hof_fail" });
       expect(sendErrorText()).toContain("the switch failed");
-      expect(localStorage.getItem("manta:handoff:carry:ses_new")).toBeNull();
       expect(textarea().value).toBe("keep this");
     });
   });
@@ -460,55 +341,6 @@ describe("ChatPanel — auto-handoff", () => {
       await open();
       await click(h!.container.querySelector('button[aria-label="Session actions"]'));
       expect(document.body.textContent).not.toContain("Previous sessions");
-    });
-  });
-
-  describe("composer carry-over + draft consumption into the successor", () => {
-    const editRec = rec({ id: "hof_d", fromSessionId: "ses_prev", successorId: SID, state: "committed", how: "clear", disposition: "draft", createdAt: 5, updatedAt: 5 });
-
-    it("loads the carried composer text", async () => {
-      writeCarry(SID, { text: "typed before the switch", attachments: [] });
-      await open();
-      expect(textarea().value).toBe("typed before the switch");
-      expect(localStorage.getItem(`manta:handoff:carry:${SID}`)).toBeNull();
-    });
-
-    it("persists the draft locally BEFORE telling the box, then loads it above carried text", async () => {
-      lists[SID] = { records: [editRec], links: { replaces: "ses_prev" }, continuation: { draft: "EDITED HANDOFF", draftRevision: 1 } };
-      writeCarry(SID, { text: "my unsent note", attachments: [] });
-      let localCopyWhenConsumed: string | null = null;
-      await open({
-        handoffDraftConsumed: () => {
-          localCopyWhenConsumed = localStorage.getItem(`manta:handoff:carry:${SID}`);
-          return Promise.resolve();
-        },
-      });
-      expect(api.calls.handoffDraftConsumed).toEqual([[{ id: "hof_d", draftRevision: 1 }]]);
-      expect(localCopyWhenConsumed).toContain("EDITED HANDOFF");
-      expect(textarea().value).toBe("EDITED HANDOFF\n\nmy unsent note");
-    });
-
-    it("loads a revision once, however often the session is refetched", async () => {
-      lists[SID] = { records: [editRec], links: { replaces: "ses_prev" }, continuation: { draft: "EDITED", draftRevision: 1 } };
-      await open();
-      await bus.emit({ id: "hof_d", fromSessionId: "ses_prev", successorId: SID, state: "committed", how: "clear", disposition: "draft" });
-      await h!.flush();
-      expect(api.calls.handoffDraftConsumed).toHaveLength(1);
-      expect(textarea().value).toBe("EDITED");
-    });
-
-    it("skips a draft the box already reports as consumed", async () => {
-      lists[SID] = { records: [editRec], links: { replaces: "ses_prev" }, continuation: { draft: "EDITED", draftRevision: 1, draftConsumed: true } };
-      await open();
-      expect(api.calls.handoffDraftConsumed).toBeUndefined();
-      expect(textarea().value).toBe("");
-    });
-
-    it("still loads the draft if the box can't be told, and says so", async () => {
-      lists[SID] = { records: [editRec], links: { replaces: "ses_prev" }, continuation: { draft: "EDITED", draftRevision: 2 } };
-      await open({ handoffDraftConsumed: () => Promise.reject(new Error("offline")) });
-      expect(textarea().value).toBe("EDITED");
-      expect(sendErrorText()).toMatch(/couldn't mark it as used/);
     });
   });
 });

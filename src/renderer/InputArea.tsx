@@ -16,7 +16,7 @@
 // above the transcript. The composer shell is now a real bordered input with
 // a focus state instead of hairline dividers around a naked textarea.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Mic, Square } from "lucide-react";
 import { MOTION_BASE, MOTION_EASE } from "./chatMotion";
@@ -56,6 +56,7 @@ import { backgroundBoxVisible, backgroundRequested, type SlashToken } from "./ba
 import { BackgroundRunBox, SlashHighlight } from "./SlashComposerParts";
 import { VOICE_MAX_DURATION_MS } from "../shared/waveform.mjs";
 import { HandoffModeToggle } from "./HandoffParts";
+import { PAUSED_WHY, PAUSED_WHY_DRAFT } from "./handoff";
 // Re-exported so existing `import { TypeaheadPopup } from "./InputArea"` call
 // sites (Composer) keep working after the leaf component moved to ./ComposerParts.
 export { TypeaheadPopup } from "./ComposerParts";
@@ -204,6 +205,7 @@ export function InputArea({
   sendHeld = false,
   onCancelHeldSend,
   slash,
+  paused = false,
 }: {
   input: string;
   setInput: (v: string) => void;
@@ -332,6 +334,9 @@ export function InputArea({
   // cancels the hold. Supplied only by the session composer.
   sendHeld?: boolean;
   onCancelHeldSend?: () => void;
+  // The box paused this composer while it runs a handoff: same box, the draft visible and read-only, a line saying
+  // writing comes back; nothing can be sent, attached or recorded until the box says so.
+  paused?: boolean;
   // Slash-command highlight + the "Run in background" box (v2-next Stage B).
   // Supplied only by a surface that runs slash commands itself (the session
   // composer): the host resolves the token against its command list and owns
@@ -344,6 +349,8 @@ export function InputArea({
   };
 }) {
   const resources = composerResources({ agentChat, scheduleCount, webhookCount });
+  const whyId = useId();
+  const hasDraft = input.trim() !== "" || attachments.length > 0;
   const { voiceEnabled, voiceRecording, voiceProcessing, voiceAnnouncement } =
     voice;
   const {
@@ -415,7 +422,7 @@ export function InputArea({
           the composer for review. Positioned + sized by `.mobile-ptt-fab` in
           mobile.css; only rendered in the mobile shell with a Groq key set.
           Desktop voice stays keyboard-driven (CmdOrCtrl+Shift+M / Enter / Esc). */}
-      {voiceEnabled && isMobileShell && (
+      {voiceEnabled && isMobileShell && !paused && (
         <MicButton
           phase={voicePhase}
           onStart={voiceStart}
@@ -450,6 +457,7 @@ export function InputArea({
       <div
         className={
           "manta-composer-input-row mb-2 rounded-lg border bg-bg-soft flex flex-col gap-2 px-4 py-3 transition-colors duration-200 " +
+          (paused ? "manta-composer-paused " : "") +
           // Resting border is `border-subtle`, the SAME token the tool cards
           // use. It was `border-strong`, which is a control-boundary tone —
           // on the light canvas that reads as a noticeably heavier rule than
@@ -522,11 +530,15 @@ export function InputArea({
         <textarea
           ref={inputRef}
           value={input}
+          readOnly={paused}
+          aria-describedby={paused ? whyId : undefined}
           onChange={(e) => setInput(e.target.value)}
           onScroll={(e) => {
             if (highlightRef.current) highlightRef.current.scrollTop = e.currentTarget.scrollTop;
           }}
           onKeyDown={(e) => {
+            // Paused: the text and cursor stay as they are (no send, history or plan toggle). Stop and Tab still work.
+            if (paused && e.key !== "Escape") return;
             // ⇧Tab toggles plan mode (BET-949). The composer textarea owns its
             // focus, so overriding reverse tab-traversal here is safe — this is
             // composer-scoped, not a window binding. Gated on availability so a
@@ -614,7 +626,10 @@ export function InputArea({
           placeholder={running ? BUSY_PLACEHOLDER : (placeholder ?? "Reply, or describe the next task…")}
           rows={1}
           spellCheck={false}
-          className="block w-full resize-none bg-transparent text-text text-prose focus:outline-none placeholder:text-text-faint font-sans min-w-0"
+          className={
+            "block w-full resize-none bg-transparent text-prose focus:outline-none placeholder:text-text-faint font-sans min-w-0 " +
+            (paused ? "text-text-faint cursor-default caret-transparent" : "text-text")
+          }
           style={{
             maxHeight: "140px",
             lineHeight: "1.5",
@@ -641,7 +656,7 @@ export function InputArea({
               key="send"
               type="button"
               onClick={() => (sendHeld ? onCancelHeldSend?.() : submit())}
-              disabled={sending || (sendBusy && !sendHeld)}
+              disabled={paused || sending || (sendBusy && !sendHeld)}
               aria-busy={sending || undefined}
               aria-label={
                 sending
@@ -682,6 +697,8 @@ export function InputArea({
                       ? "w-7 h-7 rounded-sm grid place-items-center bg-raised text-accent-tx hover:bg-fill-hover "
                     : "w-7 h-7 rounded-sm grid place-items-center bg-accent text-on-accent hover:bg-accent/90 disabled:opacity-50 ") +
                 "shrink-0 transition-colors " +
+                // out of reach while paused, but still there: the box keeps its size
+                (paused ? "invisible " : "") +
                 "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
               }
             >
@@ -742,7 +759,13 @@ export function InputArea({
           now owns only composing controls. Transient key hints (busy send, voice)
           live on the TrustRow below so they never re-wrap this row. */}
       <div className="py-1 flex items-center justify-between gap-3 flex-wrap">
-        <span className="flex items-center gap-3 min-w-0 flex-wrap">
+        {/* Paused: the controls that start something stay in place but out of reach, under the line that says why. */}
+        <span className={"flex items-center gap-3 min-w-0 flex-wrap " + (paused ? "relative grow [&>:not(.manta-paused-why)]:invisible" : "")}>
+          {paused && (
+            <span id={whyId} className="manta-paused-why absolute inset-0 flex items-center text-meta leading-tight text-text-faint" data-testid="handoff-paused-why">
+              {hasDraft ? PAUSED_WHY_DRAFT : PAUSED_WHY}
+            </span>
+          )}
           {!lite && (
           <ModelPicker
             modelLabel={modelLabel}

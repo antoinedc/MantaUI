@@ -46,6 +46,12 @@
   font-size: 14px;
   line-height: 1.5;
 }
+/* Paused while a handoff runs: same size, the fill of something not to be written in (a take still shows its signal, below). */
+.wm-composer-box:has(> .manta-composer-paused) {
+  border-color: var(--border-subtle);
+  background: var(--fill);
+  box-shadow: none;
+}
 /* The row's own states (a take being recorded, paused, a background refresh) keep their signal, now on the box that holds it. */
 .wm-composer-box:has(> .manta-recording) {
   border-color: var(--danger);

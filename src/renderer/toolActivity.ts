@@ -157,7 +157,7 @@ export type TranscriptLayout = {
 };
 
 const partView = (p: OpencodePart): PartView | undefined => (p as { view?: PartView }).view;
-// A handoff card, a completed routine card and Manta's agent-change card each draw as a block of their own: never part of a run.
+// A `handoff` call (nothing, or its error), a completed routine card and Manta's agent-change card each stand on their own: never part of a run.
 const isRunPart = (p: OpencodePart): boolean =>
   (p.type === "tool" && !isHandoffToolPart(p) && !isAgentChangePart(p) && routineToolKind(p) == null) || p.type === "patch";
 const FALLBACK_VIEW: RunSummaryView = { label: "Tool activity", calls: 0, failed: 0, tone: "ok", live: null };
@@ -169,7 +169,7 @@ const FALLBACK_VIEW: RunSummaryView = { label: "Tool activity", calls: 0, failed
  *   (later messages that add to it draw nothing). With reasoning shown a run that reasoning split draws one block per
  *   SEGMENT; hidden, the segments collapse into one block at the first.
  * - Anything else that draws (non-blank text, shown reasoning, media/file, unknown parts) is its own block. A
- *   whitespace-only text part is paragraph noise and draws nothing. A `handoff` call is a card of its own.
+ *   whitespace-only text part is paragraph noise and draws nothing. A `handoff` call stands alone (it draws only if it errored).
  * - A tool part with no `runId` (an older box) draws as a part; with `runsAvailable === false` each assistant message's calls
  *   collapse into ONE neutral line instead.
  * - While `running`, a run block that nothing follows is withheld as `trailing`.

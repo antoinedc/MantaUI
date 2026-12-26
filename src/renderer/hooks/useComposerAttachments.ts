@@ -49,8 +49,10 @@ export function useComposerAttachments(params: {
   // The parent-owned attachments array setter (chips live with the parent so
   // the host's send path reads them without a second copy).
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
+  /** The composer is paused (a handoff is running): nothing new is attached, by any door. */
+  paused?: boolean;
 }): ComposerAttachments {
-  const { uploadProjectName, setAttachments } = params;
+  const { uploadProjectName, setAttachments, paused = false } = params;
 
   // The single owner of the "uploading" → "ready"/"error" transition — every
   // upload path routes its completion through this (duplication gate, BET-732).
@@ -66,7 +68,7 @@ export function useComposerAttachments(params: {
 
   const addDroppedFiles = useCallback(
     async (files: FileList | File[]) => {
-      if (!uploadProjectName) return;
+      if (!uploadProjectName || paused) return;
       const list = Array.from(files);
       if (list.length === 0) return;
       type Pending = { file: File; lp: string; mime: string; id: string };
@@ -132,7 +134,7 @@ export function useComposerAttachments(params: {
       );
       await Promise.all([pathBatch, byteBatch]);
     },
-    [uploadProjectName, patchAttachment, setAttachments],
+    [uploadProjectName, paused, patchAttachment, setAttachments],
   );
 
   const removeAttachment = useCallback(
@@ -146,7 +148,7 @@ export function useComposerAttachments(params: {
   // Clipboard paste of image/* → same chip + upload path as drag-drop.
   const onPaste = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      if (!uploadProjectName) return;
+      if (!uploadProjectName || paused) return;
       const items = Array.from(e.clipboardData.items);
       const imageItems = items.filter((item) => item.type.startsWith("image/"));
       if (imageItems.length === 0) return;
@@ -175,7 +177,7 @@ export function useComposerAttachments(params: {
         }
       }
     },
-    [uploadProjectName, patchAttachment, setAttachments],
+    [uploadProjectName, paused, patchAttachment, setAttachments],
   );
 
   // Pending screenshots the OS detector saw — only the active surface acts on
