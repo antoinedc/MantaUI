@@ -584,13 +584,20 @@ export function resolveCwdOrThrow(cwd) {
   return dir;
 }
 
+// tmux expands formats (`#…`) in `-s`, `-n`, `-c` and in a rename's new name. Every such argument goes through this,
+// so it is kept as written. `##` means `#`, except in a run right before `[` (a style),
+// which tmux keeps verbatim. `-t` targets and `set-option` values are not expanded: never escape those.
+function literal(text) {
+  return text.replace(/#+\[?/g, (m) => (m.endsWith("[") ? m : m + m));
+}
+
 // Create a session and return the index of its initial window. `cwd` MUST be
 // an absolute path — callers run it through `resolveCwdOrThrow` first.
 async function newSessionGetIndex(name, cwd, windowName, chatMode) {
   const { stdout } = await run("tmux", [
-    "new-session", "-d", "-s", name, "-c", cwd,
+    "new-session", "-d", "-s", literal(name), "-c", literal(cwd),
     "-P", "-F", "#{window_index}",
-    ...(windowName ? ["-n", windowName] : []),
+    ...(windowName ? ["-n", literal(windowName)] : []),
     ...(chatMode ? ["sh", "-c", CHAT_HOLDER_CMD] : []),
   ]);
   const idx = Number(stdout.trim());
@@ -625,9 +632,9 @@ export async function newWindowGetIndex(sessionName, windowName, cwd, chatMode =
   const { stdout } = await run("tmux", [
     "new-window",
     "-t", exactSessionTarget(sessionName),
-    "-n", windowName,
+    "-n", literal(windowName),
     "-P", "-F", "#{window_index}",
-    "-c", dir,
+    "-c", literal(dir),
     ...(chatMode ? ["sh", "-c", CHAT_HOLDER_CMD] : []),
   ]);
   const idx = Number(stdout.trim());
@@ -772,8 +779,8 @@ export async function restoreChatWindow({ createSession = false, sessionName,
     // new-window -t <sess>:<N> creates at an EXPLICIT index and works out of
     // order (5 then 3 is fine) — appending is not required.
     await run("tmux", [
-      "new-window", "-t", `${sessionName}:${windowIndex}`, "-n", windowName,
-      "-c", dir, "sh", "-c", CHAT_HOLDER_CMD,
+      "new-window", "-t", `${sessionName}:${windowIndex}`, "-n", literal(windowName),
+      "-c", literal(dir), "sh", "-c", CHAT_HOLDER_CMD,
     ]);
   }
   // The stamp is what makes it a chat window — without it the renderer shows
@@ -794,7 +801,7 @@ export async function restoreChatWindow({ createSession = false, sessionName,
 }
 
 export async function renameSession({ oldName, newName }) {
-  await run("tmux", ["rename-session", "-t", oldName, newName]);
+  await run("tmux", ["rename-session", "-t", oldName, literal(newName)]);
   // BET-348: keep the sidecar in sync with the rename — otherwise the
   // renamed session would lose its "Manta-owned" mark and the renderer
   // would misclassify it as a pre-existing window on the next listing.
@@ -819,7 +826,7 @@ export async function renameSession({ oldName, newName }) {
 export async function createStampedChatWindow({ sessionName, tempName, cwd, sessionId }) {
   const dir = resolveCwdOrThrow(cwd);
   const { stdout } = await run("tmux", [
-    "new-window", "-t", exactSessionTarget(sessionName), "-n", tempName, "-P", "-F", "#{window_index}", "-c", dir,
+    "new-window", "-t", exactSessionTarget(sessionName), "-n", literal(tempName), "-P", "-F", "#{window_index}", "-c", literal(dir),
     "sh", "-c", CHAT_HOLDER_CMD,
     ";",
     "set-window-option", "-t", `${sessionName}:=${tempName}`, "@manta-session-id", sessionId,
@@ -848,7 +855,7 @@ export async function findWindowBySessionId(sessionId, listFn = listProjects) {
 }
 
 export async function renameWindow({ sessionName, windowIndex, newName }) {
-  await run("tmux", ["rename-window", "-t", `${sessionName}:${windowIndex}`, newName]);
+  await run("tmux", ["rename-window", "-t", `${sessionName}:${windowIndex}`, literal(newName)]);
   return listProjects();
 }
 export async function killSession(sessionName) {
@@ -967,7 +974,7 @@ export async function stampViewArmed(sessionName, windowIndex) {
 /** Re-root a retained chat holder after its job's worktree was removed. */
 export async function rebaseHolder(sessionName, windowIndex, cwd) {
   const dir = resolveCwdOrThrow(cwd);
-  await run("tmux", ["respawn-pane", "-k", "-c", dir, "-t", `${sessionName}:${windowIndex}`, "sleep", "infinity"]);
+  await run("tmux", ["respawn-pane", "-k", "-c", literal(dir), "-t", `${sessionName}:${windowIndex}`, "sleep", "infinity"]);
 }
 
 /**
