@@ -12,6 +12,33 @@ const UNKNOWN_RUN_GRACE_MS = 300000; // between acquire and the run's submission
 export const SWEEP_MS = 600000;
 const PROBE_MS = 30000; // how often the provider is asked about a machine whose link is silent
 const NAMED_FILES = 3;
+/** The steps of making and of waking a machine, in order: each one's name once done, and what a time-out says while it runs. */
+const MAKE_STEPS = [["account", "asking the account"], ["made", "making it"], ["checked", "checking it"], ["started", "starting its worker"], ["enrolled", "waiting for its worker"], ["engine", "waiting for its engine"]];
+const WAKE_STEPS = [["prepared", "preparing it"], ["started", "starting it"], ["engine", "waiting for its worker"]];
+const tenths = (ms) => (ms / 1000).toFixed(1);
+
+/** The time one launch spends on its `steps`. */
+function stopwatch(steps) {
+  const from = Date.now();
+  const ended = new Map(); // step → when
+  return {
+    done: (name) => void ended.set(name, Date.now()),
+    /** What it is at: the first step not ended. */
+    step: () => steps.find(([name]) => !ended.has(name))?.[1],
+    /** `what` and the whole time, then each ended step's own. Durations only. */
+    line(what) {
+      let at = from;
+      const took = [];
+      for (const [name] of steps) {
+        if (!ended.has(name)) continue;
+        const end = Math.max(at, ended.get(name)); // a worker may enrol before its start command returns
+        took.push(`${name} ${tenths(end - at)}`);
+        at = end;
+      }
+      return `${what} ${tenths(Date.now() - from)} s${took.length ? ` (${took.join(", ")})` : ""}`;
+    },
+  };
+}
 /** `runKey` is `<jobId>:<attempt>`; a task machine is made for one job. */
 const jobOf = (runKey) => {
   const at = runKey.lastIndexOf(":");
@@ -41,7 +68,7 @@ export function assertAffordable(state, run, dailyUsd, { at = run.since, open = 
 
 export function createMachines({
   provider, core, state, settings, enrol, lookup, images,
-  acquireMs = 20000, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
+  acquireMs = 30000, probeMs = PROBE_MS, now = Date.now, ulid = newUlid, log = () => {},
   // the account's part (`account.mjs`), and whether any run of a job is live
   refused = () => {}, stamp = () => null, settle = () => {}, jobLive = () => false,
 }) {
@@ -49,6 +76,7 @@ export function createMachines({
   const busy = new Map(); // runKey an operation of this process is working on → resolves when it is done; the sweep leaves those alone
   const logins = new Map(); // runKey → the login waiting its turn: { next, done }
   const hellos = new Map(); // workerId → resolve
+  const enrolments = new Map(); // workerId → notes when a new machine's worker enrolled
   const probes = new Map(); // workerId → the next question to the provider about a silent machine (null while one is out)
   let timer = null;
   let sweeping = 0;
@@ -101,10 +129,10 @@ export function createMachines({
       clearTimeout(timeout);
     }
   }
-  const tooLate = () => `no machine within ${acquireMs / 1000} s`;
+  const tooLate = (clock) => () => `no machine within ${acquireMs / 1000} s (${clock.step()})`;
 
   /** `work(signal, hello)` before `until`, or an error; `hello` resolves when the worker says hello. */
-  async function withinDeadline(workerId, until, work, late = tooLate) {
+  async function withinDeadline(workerId, until, work, late) {
     const abort = new AbortController();
     const hello = new Promise((resolve) => hellos.set(workerId, resolve));
     try {
@@ -156,22 +184,35 @@ export function createMachines({
       if (!image) throw new Error(`no snapshot of project ${projectId} is ready`);
       provider.checkLogin(login);
       const until = Date.now() + acquireMs;
-      const room = await timebox(provider.room(), acquireMs, tooLate());
+      const clock = stopwatch(MAKE_STEPS);
+      const failed = (e) => {
+        log("warn", `run ${runKey}: ${clock.line("no machine after")}`);
+        throw e;
+      };
+      const room = await timebox(provider.room(), acquireMs, tooLate(clock)).catch(failed);
+      clock.done("account");
       // no await from here to the record: two acquires can't both take the last place
       const maxRunSeconds = Math.ceil(limitMs / 1000) + RUN_MARGIN_SECONDS;
-      const billing = assertRoom(room, image, maxRunSeconds);
+      let billing;
+      try {
+        billing = assertRoom(room, image, maxRunSeconds);
+      } catch (e) {
+        failed(e);
+      }
       const workerId = ulid();
       const size = { memoryGiB: image.memoryGiB, storageGiB: image.storageGiB };
       const rec = { runKey, workerId, vmId: null, slug: provider.machineName("task", workerId), projectId, state: "creating", createdAt: now(), limitMs, size, billing };
       if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
+      enrolments.set(workerId, () => clock.done("enrolled"));
       try {
         await withinDeadline(workerId, until, async (signal, hello) => {
           const made = (id) => {
             // a machine that arrives after we gave up is deleted the moment it does
             if (signal.aborted && records[runKey]?.vmId !== id) provider.remove(id).catch(() => {});
             signal.throwIfAborted();
+            clock.done("made");
             rec.vmId = id;
             state.save();
           };
@@ -185,16 +226,23 @@ export function createMachines({
             return make();
           });
           signal.throwIfAborted();
+          clock.done("checked");
           core.addWorker({ id: workerId, kind, jobId, lostAfterMs: limitMs + 1800000 });
           const { url, code } = await enrol({ workerId, vmId: id });
           signal.throwIfAborted();
           await provider.start(id, { url, code, workerId }, { timeoutMs: acquireMs });
+          clock.done("started");
           await hello;
-        });
+          clock.done("engine");
+        }, tooLate(clock));
       } catch (e) {
+        log("warn", `run ${runKey}: ${clock.line("no machine after")}`);
         await discardWithin(rec);
         throw e;
+      } finally {
+        enrolments.delete(workerId);
       }
+      log("info", `run ${runKey}: ${clock.line("machine ready in")}`);
       rec.state = "running";
       state.save();
       images.started(projectId, image.id).catch((e) => log("warn", `old snapshot of ${projectId} not deleted: ${e.message}`));
@@ -256,24 +304,27 @@ export function createMachines({
       if (stamp()) rec.account = stamp();
       records[runKey] = rec;
       state.save();
-      let waitingFor = "preparing it";
+      const clock = stopwatch(WAKE_STEPS);
       try {
         await withinDeadline(rec.workerId, Date.now() + acquireMs, async (signal, hello) => {
           const ready = () => {
             signal.throwIfAborted();
             core.worker(rec.workerId, "wake");
-            waitingFor = "starting it";
+            clock.done("prepared");
           };
           await provider.wake(rec.vmId, { limitMs: maxRunSeconds * 1000, ageMs: now() - rec.createdAt, tag: runKey, login, ready });
-          waitingFor = "waiting for its worker";
+          clock.done("started");
           await hello;
-        }, () => `${tooLate()} (${waitingFor})`);
+          clock.done("engine");
+        }, tooLate(clock));
       } catch (e) {
+        log("warn", `run ${runKey}: ${clock.line("no machine after")}`);
         // one that holds nothing unsaved is not tried again: the next round gets a new one
         if (rec.keep) await pauseRecord(rec, true, null, deleteAt).catch((x) => log("error", `run ${runKey}: its machine is not paused again: ${x.message}`));
         else await discardWithin(rec);
         throw e;
       }
+      log("info", `run ${runKey}: ${clock.line("machine ready in")}`);
       return { workerId: rec.workerId, vmId: rec.vmId };
     }
   }
@@ -455,6 +506,7 @@ export function createMachines({
     idle: () => !sweeping && busy.size === 0 && Object.values(records).every((r) => r.state === "paused"),
     /** Wire the coordinator core's `host.onWorker` here. */
     onWorker(name, workerId) {
+      if (name === "enrolled") return void enrolments.get(workerId)?.();
       if (name === "online") hellos.get(workerId)?.();
       if (name === "unreachable") {
         if (!probes.has(workerId)) ask(workerId).catch((e) => log("error", e.message));

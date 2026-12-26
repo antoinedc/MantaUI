@@ -613,3 +613,137 @@ for (const cut of ["deleteVm", "createVm"]) {
     w.m.stop();
   });
 }
+
+// ---- the step a late machine was at, and the one timing line ----
+const NEVER = () => new Promise(() => {});
+const timing = (w) => w.logs.filter((l) => / machine (ready in|after) /.test(l));
+/** Lets everything that waits on no mocked timer happen. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
+/** → `{ done, error, machine }` of an acquire, filled in when it ends. */
+function started(promise) {
+  const run = { done: false };
+  promise.then(
+    (machine) => Object.assign(run, { done: true, machine }),
+    (e) => Object.assign(run, { done: true, error: e.message }),
+  );
+  return run;
+}
+const enrolled = (w) => w.m.onWorker("enrolled", JSON.parse(w.vm().execs.find((e) => e.stdin).stdin).workerId);
+const online = (w) => w.m.onWorker("online", JSON.parse(w.vm().execs.find((e) => e.stdin).stdin).workerId);
+
+test("a new machine that is too late says which step it was at, and is removed", async () => {
+  for (const [hook, step] of [["createVm", "making it"], ["listRules", "checking it"], ["exec", "starting its worker"], [null, "waiting for its worker"]]) {
+    const w = world({ hello: false, acquireMs: 100 });
+    if (hook) w.f.hooks[hook] = NEVER;
+    await assert.rejects(w.acquire(), (e) => e.message.endsWith(`(${step})`));
+    assert.equal(w.f.vms.size, 0);
+  }
+});
+
+test("an account that never answers: too late while asking it, and nothing is recorded or made", async () => {
+  const w = world({ acquireMs: 100 });
+  w.f.hooks.listVms = NEVER;
+  await assert.rejects(w.acquire(), { message: "no machine within 0.1 s (asking the account)" });
+  assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 0);
+  assert.throws(() => w.saved(), /ENOENT/);
+  assert.deepEqual(timing(w).map((l) => l.replace(/after [\d.]+ s/, "after N s")), ["warn run job-1:1: no machine after N s"]);
+});
+
+test("a worker that enrolled and never said hello: too late while waiting for its engine", async () => {
+  const w = world({ hello: false, acquireMs: 100 });
+  w.f.hooks.exec = (_vm, _command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("enrolled", JSON.parse(o.stdin).workerId)));
+  await assert.rejects(w.acquire(), { message: "no machine within 0.1 s (waiting for its engine)" });
+  assert.equal(w.f.vms.size, 0);
+});
+
+test("the second make after a full account is 'making it' again", async () => {
+  const w = world({ acquireMs: 100 });
+  await rests(w, "old:1", SAVED);
+  let creates = 0;
+  w.f.hooks.createVm = () => {
+    if (++creates === 1) throw Object.assign(new Error("limit"), { status: 429, code: "LIMIT_EXCEEDED" });
+    return NEVER();
+  };
+  await assert.rejects(w.acquire("job-1:1"), { message: "no machine within 0.1 s (making it)" });
+});
+
+test("a new machine has 30 s: a hello at 25 s gives the task its machine, one still missing at 30 s is refused once and the machine deleted", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  for (const late of [false, true]) {
+    const w = world({ hello: false, acquireMs: undefined });
+    const run = started(w.acquire());
+    await settle();
+    t.mock.timers.tick(25_000);
+    await settle();
+    assert.equal(run.done, false);
+    if (!late) online(w);
+    else t.mock.timers.tick(5_000);
+    await settle();
+    assert.equal(run.done, true);
+    assert.equal(run.error, late ? "no machine within 30 s (waiting for its worker)" : undefined);
+    assert.equal(w.f.vms.size, late ? 0 : 1);
+    assert.equal(w.f.calls.filter(([n]) => n === "deleteVm").length, late ? 1 : 0);
+  }
+});
+
+/** Each step of a launch takes its part of mocked time: account 0.3 s, made 0.6, checked 0.2, started 1.1. */
+function slowSteps(t, w) {
+  w.f.hooks.listVms = () => t.mock.timers.tick(300);
+  w.f.hooks.createVm = () => t.mock.timers.tick(600);
+  w.f.hooks.listRules = () => t.mock.timers.tick(200);
+  w.f.hooks.exec = (_vm, _command, o) => void (o?.stdin && t.mock.timers.tick(1100));
+}
+
+test("a new machine that is ready writes one line with each step's time, and one that fails one with the steps reached", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const w = world({ hello: false, acquireMs: undefined });
+  slowSteps(t, w);
+  const run = started(w.acquire());
+  await settle();
+  t.mock.timers.tick(1400);
+  enrolled(w);
+  t.mock.timers.tick(3600);
+  online(w);
+  await settle();
+  assert.equal(run.error, undefined);
+  assert.deepEqual(timing(w), ["info run job-1:1: machine ready in 7.2 s (account 0.3, made 0.6, checked 0.2, started 1.1, enrolled 1.4, engine 3.6)"]);
+
+  const failed = world({ hello: false, acquireMs: undefined });
+  slowSteps(t, failed);
+  const late = started(failed.acquire());
+  await settle();
+  t.mock.timers.tick(27_800);
+  await settle();
+  assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
+  assert.deepEqual(timing(failed), ["warn run job-1:1: no machine after 30.0 s (account 0.3, made 0.6, checked 0.2, started 1.1)"]);
+  assert.doesNotMatch([...w.logs, ...failed.logs].join("\n"), /MARKER|box\.example/);
+});
+
+test("a wake writes one line with its own steps, ready or not", async (t) => {
+  const w = world({ acquireMs: undefined });
+  const { workerId } = await w.acquire();
+  await w.m.pause("job-1:1", { keep: true, git: LEFT });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  w.f.hooks.updateRule = () => t.mock.timers.tick(400);
+  w.f.hooks.startVm = () => t.mock.timers.tick(900);
+  w.f.hooks.exec = undefined;
+  w.logs.length = 0;
+  const run = started(w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR }));
+  await settle();
+  t.mock.timers.tick(2000);
+  w.m.onWorker("online", workerId);
+  await settle();
+  assert.equal(run.error, undefined);
+  assert.deepEqual(timing(w), ["info run job-1:2: machine ready in 3.3 s (prepared 0.4, started 0.9, engine 2.0)"]);
+
+  await w.m.pause("job-1:2", { keep: true, git: LEFT });
+  w.logs.length = 0;
+  const late = started(w.m.resume("job-1:2", { runKey: "job-1:3", login: LOGIN, limitMs: HOUR }));
+  await settle();
+  t.mock.timers.tick(28_700);
+  await settle();
+  assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
+  assert.deepEqual(timing(w), ["warn run job-1:3: no machine after 30.0 s (prepared 0.4, started 0.9)"]);
+});
