@@ -7,14 +7,14 @@ import { mkdtemp, mkdir, readFile, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAgentsEngine, parseAgentMd, AgentError, AGENT_CHANGE_OFF } from "./agents.mjs";
+import { createAgentsEngine, parseAgentMd, checkDraft, AgentError, AGENT_CHANGE_OFF } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const T0 = Date.parse("2026-11-25T12:00:00Z");
 const MODELS = ["anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"];
 
-async function fixture({ level = "auto" } = {}) {
+async function fixture({ level = "auto", deps = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-settings-"));
   const root = join(base, "agents");
   const templatesDir = join(base, "templates");
@@ -25,6 +25,7 @@ async function fixture({ level = "auto" } = {}) {
   const engine = createAgentsEngine({
     ...baseEngineDeps({ root, templatesDir, config, w }),
     listApprovedModels: async () => MODELS,
+    ...deps,
     oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo" } }) },
     delegate: { startJob: async () => ({ ok: true, job: { id: "job" } }), loadRecords: async () => [], loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [], newSession: async () => ({ windowIndex: 0 }), newWindow: async () => ({ windowIndex: 1 }) },
@@ -209,5 +210,75 @@ test("approvedModels: the models the Model select offers (sorted); an unreadable
     assert.deepEqual(await engine.approvedModels(), []);
   } finally {
     await rm(base, { recursive: true, force: true });
+  }
+});
+
+// ---- the default effort, saved beside the model ----
+const EFFORTS = { "anthropic/claude-sonnet-5-5": ["low", "high"], "openai/gpt-6-sol": ["low", "medium"], "openai/gpt-6-sol-fast": ["low", "medium"] };
+const effortFixture = () => fixture({ deps: { listApprovedModels: async () => [...MODELS, "openai/gpt-6-sol-fast"], listModelEfforts: async (key) => EFFORTS[key] ?? null } });
+const set = (f, field, value, slug = "dev") => f.engine.settingsSet({ slug, field, value });
+const metaOf = async (f, slug = "dev") => parseAgentMd(await f.file(slug)).meta;
+
+test("effort saves beside the model, with a history record, and only a level the model offers", async () => {
+  const f = await effortFixture();
+  try {
+    await f.engine.init();
+    await assert.rejects(set(f, "effort", "high"), /Pick a model first/);
+    await set(f, "model", "anthropic/claude-sonnet-5-5");
+    await assert.rejects(set(f, "effort", "medium"), /no effort level "medium"; it has low, high/);
+    const out = await set(f, "effort", "high");
+    assert.equal(out.outcome, "saved");
+    assert.deepEqual(out.change.origin, { kind: "settings", field: "effort" });
+    assert.equal(out.change.summary, "Effort: Default → high.");
+    assert.match(await f.file("dev"), /^effort: high$/m);
+    assert.equal((await f.engine.list()).find((a) => a.slug === "dev").effort, "high");
+    assert.equal(await f.engine.effortOfAgentKey("agent-dev"), "high");
+    assert.equal(await f.engine.effortOfAgentKey("general"), null);
+    await set(f, "effort", null);
+    assert.doesNotMatch(await f.file("dev"), /^effort:/m);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a model change keeps the effort the new model offers, else clears it; undo restores both", async () => {
+  const f = await effortFixture();
+  try {
+    await f.engine.init();
+    await set(f, "model", "openai/gpt-6-sol");
+    await set(f, "effort", "low");
+    await set(f, "model", "openai/gpt-6-sol-fast");
+    assert.equal((await metaOf(f)).effort, "low");
+    await set(f, "effort", "medium");
+    const { change } = await set(f, "model", "anthropic/claude-sonnet-5-5");
+    assert.equal((await metaOf(f)).effort, undefined);
+    assert.match(change.summary, /Effort: medium → Default\./);
+    await f.engine.undo(change.id);
+    const back = await metaOf(f);
+    assert.deepEqual([back.model, back.effort], ["openai/gpt-6-sol-fast", "medium"]);
+    await set(f, "model", null);
+    assert.equal((await metaOf(f)).effort, undefined, "Auto has no effort");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the Architect's effort is the user's too; a draft from an agent can't set one; a routine's headless run carries it", async () => {
+  const f = await effortFixture();
+  try {
+    await f.engine.init();
+    await set(f, "model", "openai/gpt-6-sol", "architect");
+    assert.equal((await set(f, "effort", "low", "architect")).outcome, "saved");
+    assert.match(checkDraft({ effort: "low" }, { create: false }).error, /Unknown field "effort"/);
+    await set(f, "model", "openai/gpt-6-sol");
+    await set(f, "effort", "medium");
+    const agentModel = await f.engine.routineAgent("dev", "", { headlessModel: null });
+    assert.deepEqual(agentModel.model, { providerID: "openai", modelID: "gpt-6-sol", variant: "medium" });
+    const own = await f.engine.routineAgent("dev", "", { headlessModel: { providerID: "anthropic", modelID: "claude-sonnet-5-5" } });
+    assert.equal(own.model, undefined);
+    assert.match(own.effortNote, /no effort level "medium"/);
+    assert.equal((await f.engine.routineAgent("dev", "")).model, undefined);
+  } finally {
+    await f.cleanup();
   }
 });

@@ -4,17 +4,17 @@
 
 import type { AgentInfo, AutonomyLevel } from "../../shared/types";
 
-export type EditableField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
+export type EditableField = "name" | "description" | "useWhen" | "notFor" | "model" | "effort" | "isolation";
 
 /** The box's limits (agents.mjs: NAME_MAX, DESCRIPTION_MAX, ROUTING_MAX). */
 export const SETTINGS_MAX = { name: 40, description: 200, useWhen: 200, notFor: 200 } as const;
 
-const ALL_FIELDS: ReadonlyArray<EditableField> = ["name", "description", "useWhen", "notFor", "model", "isolation"];
+const ALL_FIELDS: ReadonlyArray<EditableField> = ["name", "description", "useWhen", "notFor", "model", "effort", "isolation"];
 
-/** A specialist edits every field; the Architect only its model (the rest changes through Manta, always on a click); Manta nothing. */
+/** A specialist edits every field; the Architect only its model and effort (the rest changes through Manta, always on a click); Manta nothing. */
 export function editableFields(info: Pick<AgentInfo, "role">): ReadonlyArray<EditableField> {
   if (info.role === "lead") return [];
-  if (info.role === "architect") return ["model"];
+  if (info.role === "architect") return ["model", "effort"];
   return ALL_FIELDS;
 }
 
@@ -34,26 +34,18 @@ export function fieldValue(info: AgentInfo, field: EditableField): string {
       return info.notFor ?? "";
     case "model":
       return info.model ?? "";
+    case "effort":
+      return info.effort ?? "";
     case "isolation":
       return info.isolation;
   }
 }
 
-/** Nothing to send: the trimmed draft is what the agent already has. */
-export const isUnchanged = (info: AgentInfo, field: EditableField, draft: string): boolean => draft.trim() === fieldValue(info, field);
-
 /** What goes to the box: trimmed text; an empty routing line or Auto is null (cleared). */
 export function toWire(field: EditableField, draft: string): string | null {
   const t = draft.trim();
-  if (t === "" && (field === "useWhen" || field === "notFor" || field === "model")) return null;
+  if (t === "" && (field === "useWhen" || field === "notFor" || field === "model" || field === "effort")) return null;
   return t;
-}
-
-/** The Model select: Auto first, then the approved models, plus the current one when it is no longer approved (so the control never lies). */
-export function modelOptions(approved: ReadonlyArray<string>, current: string): Array<{ value: string; label: string }> {
-  const values = [...new Set([...approved].sort())];
-  if (current && !values.includes(current)) values.push(current);
-  return [{ value: "", label: "Auto" }, ...values.map((v) => ({ value: v, label: v }))];
 }
 
 const ordinal = (n: number): string => {

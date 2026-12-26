@@ -1688,3 +1688,96 @@ for (const phase of ["whether there is a machine", "the machine itself"]) {
     assert.equal(w.calls.send.length, 0, "nothing was started on the box either");
   });
 }
+
+// ---- an agent's default effort (its agent.md): the task's own effort, then the agent's, then the model's ----
+const agentWorld = (effort, extra = {}) => effortWorld({ agentEffort: async (key) => (key === "agent-dev" ? effort : null), pathExists: async () => true, ...extra });
+
+test("an agent's default effort goes on a task that names none: handed off, started from its conversation, or a routine run", async () => {
+  for (const input of [
+    chatInput({ agent: "agent-dev", model: "openai/gpt-a" }),
+    chatInput({ agent: "agent-dev", model: GPT_A, startedFrom: "agent-chat" }),
+    { ...routineInput(), agent: "agent-dev" },
+  ]) {
+    const w = agentWorld("high");
+    const res = await startJob(input, w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(w.calls.send[0].model, HIGH);
+    assert.equal(res.job.effort, "high");
+  }
+});
+
+test("the task's own effort beats the agent's; a model level already set and another agent are left alone", async () => {
+  const w = agentWorld("high");
+  await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-a", effort: "low" }), w.deps);
+  assert.equal(w.calls.send[0].model.variant, "low");
+  const v = agentWorld("high");
+  await startJob(chatInput({ agent: "agent-dev", model: { ...GPT_A, variant: "low" } }), v.deps);
+  assert.equal(v.calls.send[0].model.variant, "low");
+  const o = agentWorld("high");
+  await startJob(chatInput({ agent: "agent-seo", model: "openai/gpt-a" }), o.deps);
+  assert.equal(o.calls.send[0].model.variant, undefined);
+});
+
+test("a model without the agent's level runs on the model's default and says so", async () => {
+  const w = agentWorld("high");
+  const res = await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-b" }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.calls.send[0].model.variant, undefined);
+  assert.match(res.effortNote, /no effort level "high"/);
+});
+
+test("a fix round keeps its task's effort, whatever the agent's default has become", async () => {
+  let dflt = "high";
+  const w = agentWorld(null, { agentEffort: async () => dflt });
+  const first = (await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-a" }), w.deps)).job;
+  await endRound(w, first);
+  dflt = "low";
+  const next = await continueJob(first.id, { prompt: "again", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal(w.calls.send[1].model.variant, "high");
+});
+
+test("an agent pinned to a fast twin runs on the twin, with its default effort", async () => {
+  const models = [...EFFORT_MODELS, { providerID: "openai", id: "gpt-a-fast", variants: [{ id: "high" }] }];
+  const w = agentWorld("high", { listModels: async () => models });
+  const res = await startJob(chatInput({ agent: "agent-dev", model: "openai/gpt-a-fast" }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.calls.send[0].model, { providerID: "openai", modelID: "gpt-a-fast", variant: "high" });
+});
+
+test("an agent's default effort that can't be checked is left out, and the task still launches", async () => {
+  const unreadable = async () => { throw new Error("model list unavailable"); };
+  for (const [extra, input] of [
+    [{ listModels: unreadable }, { model: GPT_A }],
+    [{ listModels: async () => [] }, {}],
+    [{ agentEffort: unreadable }, { model: GPT_A }],
+  ]) {
+    const w = agentWorld("high", extra);
+    const res = await startJob(chatInput({ agent: "agent-dev", ...input }), w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(w.calls.send[0].model?.variant, undefined);
+    assert.equal("effort" in res.job, false);
+  }
+});
+
+test("a queued task with the agent's default effort starts without it when it can't be checked by then", async () => {
+  let readable = true;
+  const listModels = async () => { if (!readable) throw new Error("model list unavailable"); return EFFORT_MODELS; };
+  const w = world({ running: MAX_RUNNING_JOBS, extra: { listModels, getTaskModel: async () => GPT_A, agentEffort: async () => "high" } });
+  const res = await startJob(chatInput({ agent: "agent-dev", model: GPT_A }), w.deps);
+  assert.equal(res.queued, true);
+  assert.equal(res.job.effort, "high");
+  readable = false;
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.send.length === 1);
+  assert.equal(w.calls.send[0].model.variant, undefined);
+  assert.equal(w.job(res.job.id).effort, undefined);
+});
+
+test("an effort given for the task is still refused when it can't be checked", async () => {
+  const w = agentWorld("high", { listModels: async () => { throw new Error("model list unavailable"); } });
+  const res = await startJob(chatInput({ agent: "agent-dev", model: { ...GPT_A }, effort: "low" }), w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Couldn't check effort "low"/);
+  noLaunch(w);
+});

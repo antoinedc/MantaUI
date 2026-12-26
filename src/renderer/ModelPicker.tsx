@@ -17,7 +17,7 @@ import { ChevronDown, Sparkles, Zap, ZapOff } from "lucide-react";
 import type { OpencodeModel } from "../shared/types";
 import { type ModelSelection, resolveActiveModel } from "./chatShared";
 import { resolveFastToggle, titleCase } from "./chatUtils";
-import { useModelsPicker } from "./modelsPicker";
+import { buildAllowedView, useModelsPicker } from "./modelsPicker";
 import { SplitChip } from "./Chip";
 import { EffortMenu } from "./EffortMenu";
 import { ModelMenu } from "./ModelMenu";
@@ -75,6 +75,12 @@ export function ModelPicker({
   // BET-1274 10d: the routing preset's display label ("Balanced"), threaded to
   // the Auto row's sub-line so Auto can name the user's balance setting.
   presetLabel,
+  // A setting that may only be given some models (an agent's: the approved list). Omitted = the box's picker list.
+  allowed,
+  optInModels,
+  hideDefaultRow,
+  modelTitle = "Pick model for next prompt",
+  hideUnresolvedEffort = false,
 }: {
   modelLabel: string | null;
   models: OpencodeModel[] | null;
@@ -88,8 +94,16 @@ export function ModelPicker({
   // BET-1139: "providerID/modelID" strings of deprecated models the user has
   // explicitly opted back in to. Empty/absent = every deprecated model shows
   // disabled. Shared with the subagent path and the store's `optInModels`.
-  /** @deprecated The box decides which deprecated models are enabled; ignored. */
+  /** With `allowed`: the deprecated models already opted in. Otherwise the box decides and this is ignored. */
   optInModels?: string[];
+  /** The "providerID/modelID" keys that may be picked; the ⚡ twin needs to be one of them too. */
+  allowed?: ReadonlyArray<string>;
+  /** No "Server default" row in the menu. */
+  hideDefaultRow?: boolean;
+  /** No effort segment when the catalogue has loaded and there is no model to take one from (Auto): nothing is coming. */
+  hideUnresolvedEffort?: boolean;
+  /** The model segment's tooltip. */
+  modelTitle?: string;
   // Persist an opt-in (BET-1139) — flips a deprecated model's disabled row to
   // a normal selectable one.
   onOptInModel?: (key: string) => void;
@@ -134,7 +148,11 @@ export function ModelPicker({
   // (`activeModel` below deliberately resolves against the FULL list — an
   // already-selected model must keep displaying its own name even if it was
   // later deactivated.)
-  const pickerView = useModelsPicker(models);
+  const boxView = useModelsPicker(models);
+  const pickerView = useMemo(
+    () => (allowed ? buildAllowedView(models, allowed, optInModels ?? []) : boxView),
+    [models, allowed, optInModels, boxView],
+  );
   const selectableModels = pickerView.selectableModels;
 
   // The dropdown's candidate set, decided by the box (`models:picker`): models
@@ -223,7 +241,7 @@ export function ModelPicker({
     ? LOADING_TITLE
     : auto && activeModel
       ? `Auto · ${activeModel.name} (${activeModel.providerID})`
-      : "Pick model for next prompt";
+      : modelTitle;
 
   return (
     <div className="overflow-visible min-w-0">
@@ -251,7 +269,7 @@ export function ModelPicker({
           )
         }
         right={
-          rightUnresolved ? (
+          hideUnresolvedEffort && !loading && rightUnresolved ? undefined : rightUnresolved ? (
             <span className="flex items-center gap-1">
               <SkeletonBar width={30} />
               <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-text-quiet" />
@@ -372,6 +390,7 @@ export function ModelPicker({
           onSelectAuto={onSelectAuto}
           autoReason={autoReason ?? undefined}
           presetLabel={presetLabel}
+          hideDefaultRow={hideDefaultRow}
         />
       )}
 

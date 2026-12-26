@@ -1008,7 +1008,7 @@ const routinesEngine = createRoutinesEngine({
   // Agents Phase 2: a routine can run as an agent. The agents engine is created further down, so it is read at call time
   // (an async wrapper: a call before it exists is a rejection the routine handles, never a synchronous throw).
   agents: {
-    routineAgent: async (slug, directory) => agentsEngine.routineAgent(slug, directory),
+    routineAgent: async (slug, directory, opts) => agentsEngine.routineAgent(slug, directory, opts),
     // Agent screens §5.4: the monthly refresh runs as a delegate task started by the agents engine; the same wrappers (read at call time)
     refresh: async (slug, ctx) => agentsEngine.refresh(slug, ctx),
     // the weekly team check-up ("fleet-checkup"): the Architect's round over the fact sheet, and the highlights the run's report opens with
@@ -1790,6 +1790,8 @@ const delegateEngine = createDelegateEngine({
   listModels: (overrides) => oc.listModels(overrides),
   // the model a task with none pinned runs on, in its own folder: what an asked-for effort level is checked against
   getTaskModel: (directory, agent) => oc.getTaskModel(directory, agent),
+  // an agent's default effort, for a task that names none (the agents engine is built below; only launches call this)
+  agentEffort: (key) => agentsEngine.effortOfAgentKey(key),
   // BET-1220: routing inputs for the subagent model decision in startJob.
   // configGet supplies the modelRouting policy (absent on a conversation that
   // has not asked to route → the spawn passes the incumbent through);
@@ -3273,6 +3275,10 @@ const agentsEngine = createAgentsEngine({
     });
     if (failed) throw failed;
     return approved.map((m) => `${m.providerID}/${m.id}`);
+  },
+  listModelEfforts: async (key) => {
+    const found = (await oc.listModels({}, { strict: true })).find((m) => `${m.providerID}/${m.id}` === key);
+    return found ? (found.variants ?? []).map((v) => v.id) : null;
   },
   publish: (payload) => {
     bus.publish({ kind: "agentChange", payload });

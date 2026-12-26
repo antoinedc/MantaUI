@@ -315,9 +315,11 @@ export function SplitChip({
       <button ref={leftBtnRef} type="button" onClick={onLeftClick} title={leftTitle} className={leftClass} {...leftListbox} {...leftAria}>
         {left}
       </button>
-      <button ref={rightBtnRef} type="button" onClick={onRightClick} title={rightTitle} className={rightClass} {...rightListbox} {...rightAria}>
-        {right}
-      </button>
+      {right !== undefined && (
+        <button ref={rightBtnRef} type="button" onClick={onRightClick} title={rightTitle} className={rightClass} {...rightListbox} {...rightAria}>
+          {right}
+        </button>
+      )}
       {extra !== undefined && (
         <button
           type="button"

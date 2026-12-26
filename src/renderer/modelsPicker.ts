@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ModelsPickerResult, OpencodeModel } from "../shared/types";
-import { isUnknownChannelError } from "./chatUtils";
+import { baseModelId, isDeprecated, isFastModelId, isUnknownChannelError } from "./chatUtils";
 
 
 /** True when an RPC failed because the box has no such channel (an older box). */
@@ -66,6 +66,36 @@ export function buildPickerView(
     delegateGroups: mapGroups(picker.delegateGroups, byKey),
     unsupported: false,
   };
+}
+
+/**
+ * The picker restricted to `allowed` ("providerID/modelID" keys: an agent may only be set to an approved model). It treats the rest
+ * the way the composer does: a deprecated model nobody opted in to is listed disabled ("Enable deprecated"), any other is not listed.
+ * A `-fast` twin is reached through the ⚡ segment, and only when it is allowed itself.
+ */
+export function buildAllowedView(
+  models: OpencodeModel[] | null,
+  allowed: ReadonlyArray<string>,
+  optedIn: ReadonlyArray<string>,
+): ModelsPickerView {
+  if (!models) return buildPickerView(null, null);
+  const ok = new Set(allowed);
+  const opted = new Set(optedIn);
+  const locked = models.filter(
+    (m) => m.enabled !== false && isDeprecated(m) && !ok.has(modelKey(m)) && !opted.has(modelKey(m)),
+  );
+  const selectable = models.filter((m) => ok.has(modelKey(m)));
+  const byProvider = new Map<string, OpencodeModel[]>();
+  for (const m of models) {
+    if (selectable.includes(m) || locked.includes(m)) byProvider.set(m.providerID, [...(byProvider.get(m.providerID) ?? []), m]);
+  }
+  const groups = [...byProvider.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([provider, ms]): [string, OpencodeModel[]] => {
+      const ids = new Set(ms.map((m) => m.id));
+      return [provider, ms.filter((m) => !(isFastModelId(m.id) && ids.has(baseModelId(m.id))))];
+    });
+  return { groups, disabledKeys: locked.map(modelKey), selectableModels: selectable, delegateGroups: groups, unsupported: false };
 }
 
 /**
