@@ -355,6 +355,7 @@ test("a run takes the ask of the run it continues, unless another is named, then
   assert.deepEqual(await link({ kind: "item", ref: "itm_2", fromSession: "ses_lead", item: "itm_1" }), { ask: a, how: "parent" });
   assert.deepEqual(await link({ kind: "run", ref: "job_4", fromSession: "ses_tracker", item: "itm_2" }), { ask: a, how: "item" });
   assert.deepEqual(await link({ kind: "card", ref: "sq_1", fromSession: "ses_child" }), { ask: a, how: "asker" });
+  w.reply("ses_lead", "tool-calls"); // a new reply, which names no ask
   assert.deepEqual(await link({ kind: "run", ref: "job_5", fromSession: "ses_lead" }), { ask: null, how: "none" });
   assert.deepEqual(await link({ kind: "run", ref: "job_5", fromSession: "ses_lead", named: b }), { ask: b, how: "named" });
 });
@@ -532,6 +533,64 @@ test("a waiting launch keeps its sub-line, and a reply that names two asks fills
   ]);
   const listed = (await w.call([{ op: "list" }])).results[0].asks.find((a) => a.title === "Slow calendar");
   assert.equal(listed.line, "Looking for the cause");
+});
+
+const links = (w) => w.rows("SELECT ref,ask_id,how FROM ask_link ORDER BY ref").map((r) => [r.ref, r.ask_id, r.how]);
+const unnamed = (w, kind, ref, extra = {}) => w.engine.link({ kind, ref, fromSession: "ses_lead", ...extra });
+
+test("a run and an item that name no ask take the one ask of their reply, opened after or before them", async (t) => {
+  for (const askFirst of [false, true]) {
+    const w = box(t);
+    w.runs = [{ id: "job_1", status: "running", name: "calendar" }];
+    w.says("the calendar is slow on phones");
+    w.reply("ses_lead", "tool-calls");
+    const made = async () => [await unnamed(w, "run", "job_1", { now: "Looking for the cause" }), await unnamed(w, "item", "itm_1")];
+    if (!askFirst) assert.deepEqual(await made(), Array(2).fill({ ask: null, how: "none" }));
+    const id = (await w.call([open("Slow calendar")])).results[0].ask;
+    if (askFirst) assert.deepEqual(await made(), Array(2).fill({ ask: id, how: "reply" }));
+    assert.deepEqual(links(w), [["itm_1", id, "reply"], ["job_1", id, "reply"]], `askFirst=${askFirst}`);
+    assert.equal((await w.call([{ op: "list" }])).results[0].asks[0].line, "Looking for the cause");
+    await assert.rejects(w.call([{ op: "finish", ask: id, result: "done" }]), /job_1\) is still running/);
+  }
+});
+
+test("a run that names no ask stays untied when its reply names two, ended the only one, or is an earlier reply", async (t) => {
+  const w = box(t);
+  const id = await opened(w);
+  w.reply("ses_lead", "tool-calls");
+  await unnamed(w, "run", "job_1");
+  w.reply();
+  w.says("add exports and rename the plan");
+  await unnamed(w, "run", "job_2");
+  await w.call([open("Export of orders"), open("New plan name")]);
+  w.reply();
+  w.says("the calendar is fine now");
+  await unnamed(w, "run", "job_3");
+  await w.call([{ op: "finish", ask: id, result: "It opens at once", messages: ["calendar is fine"] }]);
+  await unnamed(w, "run", "job_4");
+  assert.deepEqual(links(w), ["job_1", "job_2", "job_3", "job_4"].map((ref) => [ref, "", "none"]));
+});
+
+test("a run linked again after a restart never takes the ask of a later reply", async (t) => {
+  const w = box(t);
+  const id = await opened(w);
+  w.result();
+  w.reply("ses_lead", "tool-calls");
+  const at = w.clock;
+  await unnamed(w, "run", "job_1", { at }); // recorded, untied
+  w.reply();
+  w.says("still slow");
+  await w.call([{ op: "add", ask: id }]);
+  for (const ref of ["job_1", "job_2"]) assert.deepEqual(await unnamed(w, "run", ref, { at }), { ask: null, how: "none" }, ref); // job_2: never recorded before
+  await w.call([{ op: "now", ask: id, now: "Looking for the cause" }]);
+  assert.deepEqual(links(w), [["job_1", "", "none"], ["job_2", "", "none"]]);
+});
+
+test("a run that names no ask is still recorded when the conversation can't be read", async (t) => {
+  const w = box(t);
+  w.timelineBroken = true;
+  assert.deepEqual(await unnamed(w, "run", "job_1"), { ask: null, how: "none" });
+  assert.deepEqual(links(w), [["job_1", "", "none"]]);
 });
 
 test("every sub-line change is kept with its run, a new run without one clears it, and idle counts from the run's end", async (t) => {

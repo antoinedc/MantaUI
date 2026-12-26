@@ -54,14 +54,15 @@ async function world(t, { trial = [PROJECT] } = {}) {
     linkAsk: (input) => w.asks.link(input),
   };
   /** The lead writes down what the user asked, in the reply it is making. */
-  w.open = async (title = "Slow calendar on phones", callID = "call_1") => {
+  w.open = async (title = "Slow calendar on phones", callID = "call_1", startedAt = clock + 2) => {
     const ops = [{ op: "open", title }];
     origins.record({ messageID: "msg_user", sessionID: PARENT, origin: "user" });
     const input = { sessionID: PARENT, messageID: "msg_reply", callID, ops };
     w.timeline = [
       { id: "msg_user", type: "user", text: "the calendar is slow", time: { created: ++clock } },
-      { id: "msg_reply", type: "assistant", finish: "tool-calls", time: { created: ++clock }, parts: [{ type: "tool", tool: "ask", callID, state: { status: "running", input: { ops } } }] },
+      { id: "msg_reply", type: "assistant", finish: "tool-calls", time: { created: startedAt }, parts: [{ type: "tool", tool: "ask", callID, state: { status: "running", input: { ops } } }] },
     ];
+    clock = Math.max(clock, startedAt);
     if (trial.length) return (await w.asks.apply(input)).results[0].ask;
     return null;
   };
@@ -275,6 +276,17 @@ test("a launch in the same step as its ask names it by title, is not called unti
   assert.equal(w.askOf("run", res.job.id), ask);
   assert.equal(w.askOf("item", "itm_boxfiled"), ask);
   assert.equal(w.nowText(ask), "Looking into it");
+});
+
+test("a launch before its ask that names none is tied with its filed item once the same reply opens the ask", async (t) => {
+  const w = await world(t);
+  w.deps.bindRun = async () => ({ item: { id: "itm_boxfiled", number: 9, project: PROJECT, how: "filed" } });
+  const startedAt = w.deps.now();
+  const res = await w.launch();
+  assert.equal(w.askOf("run", res.job.id), "");
+  const ask = await w.open("Slow calendar on phones", "call_1", startedAt);
+  assert.equal(w.askOf("run", res.job.id), ask);
+  assert.equal(w.askOf("item", "itm_boxfiled"), ask);
 });
 
 test("the sweep after a restart ties nothing twice and leaves the current sub-line", async (t) => {

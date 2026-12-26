@@ -181,25 +181,27 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
   /** The asks the `ask` calls of these assistant messages named. */
   const namedBy = (sessionID, replyIds) => [...new Set(replyIds.flatMap((id) => store.saved(replyKey(sessionID, id))?.value ?? []))];
 
+  /** New work never goes to an ask this reply ended; a card or a delivery may. */
+  const takesReplyAsk = (kind, askId) => kind === "card" || kind === "delivery" || store.ask(askId).state === "open";
+
   /**
-   * Fill what was recorded before its ask: runs and items that named it by its title, and, when the reply names exactly one ask, the
-   * cards and deliveries made since the reply started. `saved`: the ids of the asks of this call.
+   * Fill what was recorded before its ask: runs and items that named it by its title, and, when the reply names exactly one ask, what
+   * was made since the reply started and named none. `saved`: the ids of the asks of this call.
    */
   function fill(sessionID, saved, replyAsks, replyStart) {
     const rows = store.unfilled(sessionID);
+    const unnamed = replyAsks.length === 1 ? rows.filter((l) => l.how === "none" && l.at >= replyStart && takesReplyAsk(l.kind, replyAsks[0])) : [];
+    for (const l of unnamed) store.fill(l.kind, l.ref, replyAsks[0], "reply");
     for (const id of saved) {
       const a = store.ask(id);
-      const mine = rows.filter((l) => l.how === "waiting" && plain(l.wanted) === plain(a.title));
-      for (const l of mine) store.fill(l.kind, l.ref, id, "named");
+      const named = rows.filter((l) => l.how === "waiting" && plain(l.wanted) === plain(a.title));
+      for (const l of named) store.fill(l.kind, l.ref, id, "named");
+      const mine = [...named, ...(id === replyAsks[0] ? unnamed : [])].sort((x, y) => x.at - y.at);
       const started = mine.filter((l) => l.kind === "run");
       const said = started.filter((l) => l.now_text).at(-1);
       // A sub-line written in this reply is as new as the run, so it stays.
       if (said) store.update(id, { now_text: said.now_text }, said.ref);
       else if (started.length && !(a.now_at >= replyStart)) store.update(id, { now_text: null }, started.at(-1).ref);
-    }
-    if (replyAsks.length !== 1) return;
-    for (const l of rows) {
-      if ((l.kind === "card" || l.kind === "delivery") && l.at >= replyStart) store.fill(l.kind, l.ref, replyAsks[0], "reply");
     }
   }
 
@@ -330,7 +332,7 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     return noteText({ asks, undecided: waiting, withProject: scope.own });
   }
 
-  async function resolveLink({ kind, ref, fromSession, named, continues, item }, where) {
+  async function resolveLink({ kind, ref, fromSession, named, continues, item, at }, where) {
     const linked = (k, r) => (r ? store.link(k, r)?.ask_id || null : null);
     const found = (askId, how) => (askId ? { askId, how } : null);
     const known = (id) => (id && store.ask(id) ? id : null);
@@ -349,24 +351,31 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       const match = () => projects.flatMap((p) => store.openAsks(p, -1)).find((a) => plain(a.title) === plain(name))?.id;
       return found(match(), "named") ?? { askId: "", how: "waiting", wanted: name, late: () => found(match(), "named") };
     };
-    // A card or delivery of a lead's reply takes the one ask the reply names; it may be named after the card is made.
+    // What a lead's reply makes without naming an ask takes the one ask the reply names; that may come after it is made.
     const byReply = async () => {
       if (!fromSession || !(await where()).led) return null;
-      const replyIds = replyMessages(await timeline(fromSession, { maxPages: TIMELINE_PAGES }));
+      const records = await timeline(fromSession, { maxPages: TIMELINE_PAGES });
+      const replyIds = replyMessages(records);
+      if (at < Math.min(...records.filter((r) => replyIds.includes(r.id)).map((r) => r.time?.created ?? Infinity))) return null; // made before this reply
       const one = () => {
         const asks = namedBy(fromSession, replyIds);
-        return asks.length === 1 ? found(asks[0], "reply") : null;
+        return asks.length === 1 && takesReplyAsk(kind, asks[0]) ? found(asks[0], "reply") : null;
       };
       return one() ?? { askId: "", how: "none", late: one };
     };
+    // A launch is recorded even when the conversation can't be read.
+    const byReplyIfRead = () => byReply().catch((e) => {
+      warn(`[asks] couldn't read the reply that made ${kind} ${ref}:`, e?.message ?? e);
+      return null;
+    });
     const rules = {
       // A continued run keeps its ask unless it names another one (its own ask's title, open or not, is not another).
       run: [async () => {
         const old = linked("run", continues);
         const hit = await byName();
         return hit && !(hit.how === "waiting" && old && plain(store.ask(old).title) === plain(named)) ? hit : found(old, "continues");
-      }, async () => found(await launcher(), "launcher"), async () => found(linked("item", item), "item")],
-      item: [byName, async () => found(await launcher(), "filer"), async () => found(linked("item", item), "parent")],
+      }, async () => found(await launcher(), "launcher"), async () => found(linked("item", item), "item"), byReplyIfRead],
+      item: [byName, async () => found(await launcher(), "filer"), async () => found(linked("item", item), "parent"), byReplyIfRead],
       card: [async () => found(await launcher(), "asker"), byReply],
       delivery: [async () => found(await launcher(), "asker"), byReply],
     };
@@ -392,7 +401,8 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
 
   /**
    * What a run, item, card or delivery inherits (§2.4), written once its record is saved. `item`: a run's item, or an item's parent.
-   * `named`: an ask's id or title. `now`: the launch's sub-line. Never throws: a failure is answered as `{ ask: null, error }` and
+   * `named`: an ask's id or title. `now`: the launch's sub-line. `at`: when the record was made, if not just now (a restart links the live
+   * runs again): only the reply that made it can tie it. Never throws: a failure is answered as `{ ask: null, error }` and
    * logged, so it never blocks a launch.
    */
   async function link(input) {
@@ -402,12 +412,13 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       const trial = await trialProjects();
       if (!trial.length) return { ask: null, how: null };
       const existing = store.link(kind, ref);
+      const at = input.at ?? existing?.at ?? now();
       // Asked only when a rule needs it: a record that already has its ask never waits on it.
       let asked;
       const where = () => (asked ??= (async () => ({ trial, ...(fromSession ? await facts(fromSession) : { led: false, project: null, own: false }) }))());
       let hit = existing?.ask_id
         ? { askId: existing.ask_id, how: existing.how }
-        : await resolveLink({ ...input, fromSession, named: input.named ?? existing?.wanted }, where);
+        : await resolveLink({ ...input, fromSession, named: input.named ?? existing?.wanted, at }, where);
       const project = hit.askId ? store.ask(hit.askId)?.project_slug : (await where()).project;
       // Manta's own chat has no project: what waits there for its ask is kept.
       if (!trial.includes(project) && !(!hit.askId && (await where()).own)) return { ask: null, how: null };
@@ -419,7 +430,7 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       const replyStart = newRun && said === null ? await replyStarted(fromSession) : Infinity;
       store.tx(() => {
         hit = hit.late?.() ?? hit; // the ask may have been saved while this was reading
-        store.putLink({ kind, ref, askId: hit.askId, fromSession, how: hit.how, wanted: hit.askId ? null : (hit.wanted ?? null), nowText: said });
+        store.putLink({ kind, ref, askId: hit.askId, fromSession, how: hit.how, wanted: hit.askId ? null : (hit.wanted ?? null), nowText: said, at });
         // A new run's sub-line replaces the last one. Without one, only a sub-line written in this reply describes it: older text goes.
         if (newRun && hit.askId && !(said === null && store.ask(hit.askId).now_at >= replyStart)) store.update(hit.askId, { now_text: said }, ref);
       });
