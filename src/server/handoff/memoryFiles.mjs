@@ -2,8 +2,10 @@
 //
 // Every step a real write goes through is a place the process can die (`dieAt = n` stops everything from the nth
 // step on: the promise never settles, as in a dead process). `powerCut()` additionally loses what was never made
-// durable: a record file written without a flush comes back empty, and a rename into the record folder that the
-// folder was not synced after is undone. The main file is not flushed, as before this store.
+// durable: a rename into the record folder that the folder was not synced after is undone. The main file is not
+// flushed, as before this store.
+//
+// The main file lands as soon as it is written (no extra turns of the event loop), like the engine tests' plain disk.
 
 export function memoryFiles() {
   let unsynced = new Map(); // id -> what the name held before (undefined = nothing)
@@ -52,47 +54,47 @@ export function memoryFiles() {
     listRecords: () => [...fs.records.keys()].map((id) => `${id}.json`),
     readRecord: (name) => fs.records.get(name.slice(0, -".json".length)),
     async writeMain(data) {
-      await step(); // the temp file is being written
+      if (dies()) await hang(); // the temp file is being written
       if (fs.refuseMain) throw new Error("disk full");
-      await step(); // before the rename
+      if (dies()) await hang(); // before the rename
       fs.main = data;
       fs.bytes += Buffer.byteLength(data);
-      await step(); // after the rename
+      if (dies()) await hang(); // after the rename
     },
     async writeRecord(id, data) {
-      await step(); // the temp file is being written
+      if (dies()) await hang(); // the temp file is being written
       if (held) {
         held.reach();
         await held.wait;
       }
       if (fs.refuseRecords) throw new Error("disk full");
-      await step(); // before the flush
-      await step(); // flushed, before the rename
+      if (dies()) await hang(); // before the flush
+      if (dies()) await hang(); // flushed, before the rename
       if (!unsynced.has(id)) unsynced.set(id, fs.records.get(id));
       fs.records.set(id, data);
       fs.bytes += Buffer.byteLength(data);
       fs.recordWrites++;
-      await step(); // renamed, the folder not yet synced
+      if (dies()) await hang(); // renamed, the folder not yet synced
     },
     async syncRecords() {
-      await step();
+      if (dies()) await hang();
       if (fs.refuseSync) throw new Error("sync failed");
       unsynced = new Map();
-      await step();
+      if (dies()) await hang();
     },
     async removeRecord(id) {
-      await step();
+      if (dies()) await hang();
       fs.records.delete(id);
-      await step();
+      if (dies()) await hang();
     },
   };
 
-  async function step() {
-    await null;
-    if (fs.dead || ++fs.ops >= fs.dieAt) {
-      fs.dead = true;
-      await new Promise(() => {});
-    }
+  /** Count one step; true when the process dies here (or already has). */
+  function dies() {
+    if (!fs.dead && ++fs.ops >= fs.dieAt) fs.dead = true;
+    return fs.dead;
   }
   return fs;
 }
+
+const hang = () => new Promise(() => {});
