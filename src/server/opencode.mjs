@@ -1019,7 +1019,7 @@ const stampOrigins = (messages) => stampPromptOrigins(messages, typeof promptOri
  * @param {{ typed?: string, signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { typed = body.text, signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
+async function postPrompt(sessionId, body, { typed = body.text, signal, origin = "unknown", sourceRef, idCheck, topicId, cardAnswer } = {}) {
   // Was the session running when the user sent this? Read before the request: a steer / queue delivery only exists while it runs; an
   // idle send takes the store's own view (null = not known, nothing is claimed). Only a user prompt carries it.
   let busy;
@@ -1038,7 +1038,7 @@ async function postPrompt(sessionId, body, { typed = body.text, signal, origin =
   const id = callerChoseId ? body.id : mintPromptId();
   if (topicSendHook && origin === "user") {
     try {
-      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin });
+      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin, ...(cardAnswer ? { cardAnswer } : {}) });
     } catch (e) {
       if (topicId) throw e;
       console.warn("[opencode] topic bookkeeping failed:", e?.message ?? e);
@@ -1188,7 +1188,7 @@ async function fileInputs(sessionId, attachments, { model, signal } = {}) {
  *
  * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -1208,7 +1208,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (delivery) body.delivery = delivery;
   if (spoken) body.metadata = { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } };
 
-  const refused = await postPrompt(sessionId, body, { typed: text, signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
+  const refused = await postPrompt(sessionId, body, { typed: text, signal, origin, sourceRef, cardAnswer, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):

@@ -353,6 +353,7 @@ export function createTaskQuestions({
   /**
    * A message into a session: steered into a running turn, else an ordinary send that starts one. `steerOnly`: nothing when idle. `origin`: "user" for the
    * user's own answer or dismissal; "settled" for what Manta says in the user's place (never the user's words: a lead turn answering it has the lead's rights).
+   * The user's own goes marked `cardAnswer`: a press on a card, not a message they wrote in that chat, so it never moves the project chat.
    */
   async function sendIntoSession(sessionID, text, messageID, { steerOnly = false, origin = "user", dismissed = false } = {}) {
     if (!sessions) return { failed: true, error: "Answers to chats aren't available on this box yet" };
@@ -360,7 +361,7 @@ export function createTaskQuestions({
       const busy = await sessions.isBusy(sessionID);
       if (!busy && steerOnly) return { failed: false, delivery: "none" };
       // a dismissed card is the user's doing but no answer: it opens no turn for an "Ask" action (chatCommandRules.mjs)
-      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(dismissed ? { sourceRef: CARD_DISMISSED_REF } : {}), ...(busy ? { delivery: "steer" } : {}) });
+      await sessions.send({ sessionId: sessionID, text, messageID, origin, ...(dismissed ? { sourceRef: CARD_DISMISSED_REF } : {}), ...(origin === "user" ? { cardAnswer: true } : {}), ...(busy ? { delivery: "steer" } : {}) });
       return { failed: false, delivery: busy ? "steer" : "send" };
     } catch (e) {
       return { failed: true, error: `Couldn't send your answer: ${errorText(e)}` };

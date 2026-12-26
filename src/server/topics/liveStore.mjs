@@ -23,9 +23,10 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS topic_quiet_day (day TEXT PRIMARY KEY, n INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS topic_applied (run_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS topic_replaced (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS thread_main (key TEXT PRIMARY KEY, root_session_id TEXT NOT NULL);
 `;
 /** Tables this file adds (the rollback test and the corpus tooling list them). */
-export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied", "topic_replaced"]);
+export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied", "topic_replaced", "thread_main"]);
 
 /** A membership row with this topic id says "plain chat, whatever its session says" (a message moved out of a topic). */
 export const PLAIN = "";
@@ -73,15 +74,16 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
       id: r.id, project: r.project_slug, threadKey: r.thread_key, title: r.title, titleSource: r.title_source ?? null, createdAt: r.created_at ?? 0, updatedAt: r.updated_at ?? r.created_at ?? 0,
       createdBy: r.created_by, startedFrom: r.started_from ?? null, doneAt: r.done_at ?? null, doneKind: r.done_kind ?? null, outcomeSeenAt: r.outcome_seen_at ?? null,
     };
-  const threadRow = (r) => r && { key: r.key, project: r.project_slug, liveSessionId: r.live_session_id, createdBy: r.created_by, lastSeenAt: r.last_seen_at ?? null };
+  const threadRow = (r) => r && { key: r.key, project: r.project_slug, liveSessionId: r.live_session_id, createdBy: r.created_by, lastSeenAt: r.last_seen_at ?? null, rootSessionId: r.root_session_id ?? r.key };
+  const THREADS = "SELECT p.*, m.root_session_id FROM project_thread p LEFT JOIN thread_main m ON m.key = p.key";
 
   return {
     ensure,
     flush,
 
     // ---------- threads ----------
-    threads: () => rd((h) => h.all("SELECT * FROM project_thread ORDER BY project_slug").map(threadRow)),
-    threadByKey: (key) => rd((h) => threadRow(h.get("SELECT * FROM project_thread WHERE key = ?", key))),
+    threads: () => rd((h) => h.all(`${THREADS} ORDER BY p.project_slug`).map(threadRow)),
+    threadByKey: (key) => rd((h) => threadRow(h.get(`${THREADS} WHERE p.key = ?`, key))),
     revisionOf: (key) => rd((h) => Number(h.get("SELECT n FROM thread_revision WHERE key = ?", key)?.n ?? 0)),
     /** Moves when ANOTHER connection (another process) commits to the file: its writes are not known to bump a revision. */
     dataVersion: () => rd((h) => Number(h.get("PRAGMA data_version").data_version)),
@@ -98,6 +100,18 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
       mutate((h) => {
         const r = h.run("UPDATE project_thread SET live_session_id = ? WHERE key = ? AND live_session_id IS NOT ?", sessionId, key, sessionId);
         if (Number(r.changes) > 0) bump(h, key);
+      });
+    },
+    /**
+     * The person wrote in another chat of the project: `sessionId` is the project chat now, and it starts a conversation of its own (`rootSessionId`:
+     * the chats before it are no part of it). `key` stays, so the topics stored under it keep opening. A chat that was a topic's history is a plain chat.
+     */
+    switchMain(key, sessionId) {
+      mutate((h) => {
+        h.run("UPDATE project_thread SET live_session_id = ? WHERE key = ?", sessionId, key);
+        h.run("INSERT INTO thread_main (key, root_session_id) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET root_session_id = excluded.root_session_id", key, sessionId);
+        h.run("DELETE FROM topic_role WHERE session_id = ?", sessionId);
+        bump(h, key);
       });
     },
     /** `last_seen_at = max(stored, at)`; the named topics' outcomes are seen `seenAt` (only when unset). */

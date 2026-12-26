@@ -62,11 +62,109 @@ test("the first message a person sends in a led chat of a registered project tha
   });
 });
 
-test("a second chat of a project that already has a project chat does not replace it", async () => {
-  await run({ projects: { ses_other_chat: "envie" } }, async (w) => {
-    await w.engine.beforeSend({ sessionId: "ses_other_chat", messageId: "m1", origin: "user" });
-    assert.deepEqual(w.live.threads().map((x) => x.key), ["ses_chat"]);
-    assert.equal(w.engine.projectChatOf("ses_other_chat"), null);
+const two = { projects: { ses_chat: "envie", ses_chat2: "envie", ses_b: "envie", ses_c: "envie" } };
+const main = (w) => w.engine.liveChatOf("envie");
+const write = (w, sessionId, over = {}) => w.engine.beforeSend({ sessionId, messageId: `m_${sessionId}`, origin: "user", ...over });
+
+test("the project chat is the chat the person last wrote in; the old one is a plain chat and takes it back by being written in; its topics keep opening", async () => {
+  await run(two, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    await write(w, "ses_b");
+    assert.equal(main(w), "ses_b");
+    assert.deepEqual(w.engine.lineageOf("ses_b"), ["ses_b"], "the old chat is no part of the new project chat");
+    assert.deepEqual(w.engine.lineageOf("ses_chat"), []);
+    assert.deepEqual(w.engine.roleFacts().threads.map((t) => [t.key, t.liveSessionId, t.lineage]), [["ses_chat", "ses_b", ["ses_b"]]]);
+    for (const sessionId of ["ses_chat", "ses_b"]) assert.deepEqual((await w.engine.thread({ sessionId })).topics.map((t) => t.id), ["t_a"], sessionId);
+    await write(w, "ses_chat");
+    assert.equal(main(w), "ses_chat");
+    assert.deepEqual(w.engine.lineageOf("ses_chat"), ["ses_chat"]);
+  });
+});
+
+test("only a message the person wrote moves it: not a program's, not an answer to a question card, not a chat that can't be a project chat", async () => {
+  await run(two, async (w) => {
+    for (const origin of ["schedule", "peer", "job", "routine", "tracker", "settled", "webhook", "plugin", "unknown"]) await write(w, "ses_b", { origin });
+    await write(w, "ses_b", { cardAnswer: true });
+    await write(w, "ses_task"); // no project for it
+    assert.equal(main(w), "ses_chat");
+  });
+});
+
+test("a handoff moves the project chat only when the conversation replaced is the project chat now", async () => {
+  const successors = {};
+  await run({ ...two, successors }, async (w) => {
+    await write(w, "ses_b");
+    successors.ses_chat = "ses_chat2"; // the OLD project chat is handed off
+    w.engine.onConversationReplaced("ses_chat", "ses_chat2");
+    assert.equal(main(w), "ses_b");
+    successors.ses_b = "ses_b2"; // the current one
+    w.engine.onConversationReplaced("ses_b", "ses_b2");
+    assert.equal(main(w), "ses_b2");
+    await write(w, "ses_chat2"); // the old one, continued, is not "already the project chat"
+    assert.equal(main(w), "ses_chat2");
+  });
+});
+
+test("a chat written in while it is being handed off becomes the project chat, and stays it in its continuation", async () => {
+  const successors = {};
+  await run({ ...two, successors }, async (w) => {
+    await write(w, "ses_b");
+    successors.ses_b = "ses_b2";
+    w.engine.onConversationReplaced("ses_b", "ses_b2");
+    assert.equal(main(w), "ses_b2");
+    assert.deepEqual([...w.engine.lineageOf("ses_b2")].sort(), ["ses_b", "ses_b2"]);
+  });
+});
+
+test("when the move can't be recorded the send still goes on", async () => {
+  await run(two, async (w) => {
+    w.live.switchMain = () => { throw new Error("database is locked"); };
+    await write(w, "ses_b");
+    assert.equal(main(w), "ses_chat");
+    assert.match(w.rec.logs.join("\n"), /message is still sent.*database is locked/);
+  });
+});
+
+test("two quick sends in two chats end on the last one, also when the first chat's lookup answers later", async () => {
+  await run(two, async (w) => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    w.deps.projectOfSession = async (sid) => { if (sid === "ses_b") await gate; return { slug: "envie" }; };
+    w.restart();
+    const first = write(w, "ses_b");
+    await write(w, "ses_c");
+    release();
+    await first;
+    assert.equal(main(w), "ses_c");
+    await write(w, "ses_b"); // both answers cached now
+    await write(w, "ses_c");
+    assert.equal(main(w), "ses_c");
+  });
+});
+
+test("a slow first send never takes the project chat back from a later send in the project chat itself", async () => {
+  await run(two, async (w) => {
+    let release;
+    const gate = new Promise((r) => (release = r));
+    w.deps.projectOfSession = async () => { await gate; return { slug: "envie" }; };
+    w.restart();
+    const first = write(w, "ses_b");
+    await write(w, "ses_chat");
+    release();
+    await first;
+    assert.equal(main(w), "ses_chat");
+  });
+});
+
+test("a chat the session list doesn't show yet is asked about again on the next message", async () => {
+  await run(two, async (w) => {
+    let listed = false;
+    w.deps.projectOfSession = async () => (listed ? { slug: "envie" } : undefined);
+    w.restart();
+    await write(w, "ses_b");
+    listed = true;
+    await write(w, "ses_b");
+    assert.equal(main(w), "ses_b");
   });
 });
 
