@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProductionHandoff } from "./wiring.mjs";
+import { createHandoffStore } from "./store.mjs";
+import { memoryFiles } from "./memoryFiles.mjs";
 import { FULL_BODY, settle } from "./testWorld.mjs";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -382,4 +384,18 @@ test("a one-press on a transcript read that never answers is answered, and the d
     globalThis.setTimeout = realSetTimeout;
     Date.now = realNow;
   }
+});
+
+test("on the box's store, a committed handoff is read back whole by the next engine", async () => {
+  const files = memoryFiles();
+  const make = () => createHandoffStore({ files });
+  const store = make();
+  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }), loadState: () => store.load(), snapshotState: (state) => store.snapshot(state), saveState: (snapshot) => store.write(snapshot) });
+  const { rec, engine } = await commitHandoff(f);
+  await settle(10);
+  await engine._persist();
+  assert.deepEqual(JSON.parse(files.main).records, {}, "the finished record is in its own file");
+  const next = make();
+  const again = createProductionHandoff({ ...f.p, loadState: () => next.load() });
+  assert.deepEqual(again.get(rec.id), engine.get(rec.id));
 });

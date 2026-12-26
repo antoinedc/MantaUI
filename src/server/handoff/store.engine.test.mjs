@@ -259,6 +259,10 @@ test("the previous version starts on the new file with every link and unfinished
   await settle(60);
   void w.engine.admitOwnedPrompt({ sessionId: "ses_u", text: "typed meanwhile", messageID: "msg_held" }); // …with a message held
   await settle(30);
+  for (const mode of ["off", "suggest"]) {
+    await w.engine.setMode("ses_q", mode); // later saves: whatever may leave the main file has left it
+    await settle(30);
+  }
   const before = structuredClone(load(w));
   assert.ok(!Object.hasOwn(JSON.parse(w.files.main).records, card.id), "the suggestion is filed");
 
