@@ -81,6 +81,7 @@ export function Button({
   ariaLabel,
   ariaDisabled = false,
   describedBy,
+  ariaExpanded,
 }: {
   /** The visual tone. REQUIRED — the bare base is abstract (C4), so there is no safe default. */
   tone: keyof typeof BUTTON_TONE;
@@ -121,6 +122,8 @@ export function Button({
   ariaDisabled?: boolean;
   /** The id of text that says what pressing it does, read with the button's name (`aria-describedby`). */
   describedBy?: string;
+  /** For a button that opens and closes a panel — renders `aria-expanded`. */
+  ariaExpanded?: boolean;
 }) {
   const inert = disabled || loading;
   const className =
@@ -138,6 +141,7 @@ export function Button({
       aria-pressed={ariaPressed || undefined}
       aria-label={ariaLabel}
       aria-describedby={describedBy}
+      aria-expanded={ariaExpanded}
       className={className}
     >
       {children}

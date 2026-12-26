@@ -43,6 +43,7 @@ const API = {
   pluginsRegistry: () => Promise.resolve([]),
   opencodeReferences: () => Promise.resolve([]),
   launchersList: () => Promise.resolve([]),
+  serversList: () => Promise.resolve({ canAdd: true, servers: [], adding: [] }),
 };
 
 let h: Harness | null = null;
