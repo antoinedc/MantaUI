@@ -8,6 +8,13 @@ User-facing changes per release. Each release names the components it ships:
 Desktop and Server share one version number (`package.json`); iOS has its own
 (`MARKETING_VERSION` in `mobile/native/project.yml`).
 
+## 1.6.1 — Server — 2026-12-26
+
+Ships: `server-v1.6.1`, `web-v1.6.1`. Desktop, iOS and gateway unchanged.
+
+### Server
+- **Security: names and folders are kept exactly as written.** A chat, project or folder name with certain `#` codes could make the server run a command. Update your server.
+
 ## 1.6.0 — Server + Desktop · iOS 1.5.0 — 2026-12-25
 
 <!-- highlights
