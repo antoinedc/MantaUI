@@ -8,6 +8,9 @@
 //   POST /worker/v1/server/leave     a join that failed on the server: its row goes
 //   GET  /worker/v1/server/project/… the file a waiting command names (a project to prepare), for that command's server only
 //
+// Removal is stored (`removing`): the server's own calls drive it, so it goes on after a restart of the box. Once no task runs or
+// starts there the server is told to clean itself; then its row goes.
+//
 // Only a call from a server proves anything about it. A join is a note on its row, `{ addId, at, first }`, until the server polls with
 // the new credential: a `first` one (never called) is not listed, and a note older than JOIN_MS ends.
 //
@@ -79,6 +82,12 @@ export function createOwnServers({
   pack = packRelease,
   holdMs = HOLD_MS,
   now = Date.now,
+  /** Does a task run, or start, on that server? A throw: unknown, and the removal waits for its next call. */
+  busy = async () => false,
+  /** A call, a join or a removal: what the app shows of a server may have changed. */
+  changed = () => {},
+  /** A row went: whoever keeps things of that server forgets them. */
+  removed = () => {},
   after = (ms, fn) => {
     const timer = setTimeout(fn, ms).unref();
     return () => clearTimeout(timer);
@@ -86,7 +95,7 @@ export function createOwnServers({
   log = (line) => console.warn(`[own-servers] ${line}`),
 }) {
   let data = null;
-  const live = new Map(); // serverId → { heardAt, release, readings, wake, updateFailedAt, updating }
+  const live = new Map(); // serverId → { heardAt, release, readings, wake, updateFailedAt, updating, wallsFailedSince, cleaning }
   const commands = new Map(); // id → { id, serverId, argv, stdin, resolve }
   const failures = perMinute({ max: 5, now });
   let packing = null;
@@ -191,6 +200,7 @@ export function createOwnServers({
     of(server.id).cancelQuiet?.();
     of(server.id).wake?.();
     live.delete(server.id);
+    queueMicrotask(() => (removed(), changed())); // (after the row's going is stored by whoever dropped it)
     if (!data.servers.length) {
       packing = null;
       rmSync(cacheDir, { recursive: true, force: true });
@@ -252,8 +262,8 @@ export function createOwnServers({
   }
 
   /**
-   * Reachable: the server cleans itself, then loses its access; a failed cleaning keeps it, to be removed again. Unreachable: its
-   * access ends at once → `cleanupCommand`, which cleans it by hand without this box.
+   * In contact: `removing` is stored and that is answered at once; the server is cleaned once nothing runs there (`clean`). Silent:
+   * its access ends at once → `cleanupCommand`, which cleans it by hand without this box.
    */
   async function remove(serverId) {
     const server = load().servers.find((s) => s.id === serverId);
@@ -264,18 +274,32 @@ export function createOwnServers({
       await revoke(server);
       return { ok: true, cleanupCommand: CLEANUP_COMMAND };
     }
-    let answer;
-    try {
-      answer = await send(serverId, ["uninstall"]);
-    } catch (e) {
-      answer = { ok: false, error: e.message };
-    }
-    if (!answer.ok) {
-      log(`removing ${serverId}: ${answer.error}`);
-      return { ok: false, code: "clean_failed", message: "The server could not be cleaned. Try removing it again." };
-    }
-    await revoke(server);
+    server.removing = true;
+    delete server.cleanFailed;
+    await save();
+    changed();
     return { ok: true };
+  }
+
+  /** A server being removed has called: told to clean itself when it has nothing to do, then dropped. A failure is kept for the app. */
+  async function clean(server) {
+    const state = of(server.id);
+    if (state.cleaning) return;
+    state.cleaning = true;
+    try {
+      if (await busy(server.id)) return;
+      if (!server.removing || !load().servers.includes(server)) return;
+      const answer = await send(server.id, ["uninstall"]).catch((e) => ({ ok: false, error: e.message }));
+      if (!load().servers.includes(server)) return; // removed meanwhile, as a silent one
+      if (answer.ok) return void (await revoke(server));
+      log(`removing ${server.id}: ${answer.error}`);
+      delete server.removing;
+      server.cleanFailed = true;
+      await save();
+      changed();
+    } finally {
+      state.cleaning = false;
+    }
   }
 
   /** Tells `server` to install the box's release `id`. Not waited for: preparing it can fail or be slow, and the poll goes on. */
@@ -346,6 +370,7 @@ export function createOwnServers({
     server.join = { addId: used.addId, address, at: now(), first: known ? !!known.join?.first : true };
     if (!known) d.servers.push(server);
     await save();
+    changed();
     reply(res, 200, { serverId: server.id, credential, boxId: boxId(), ...wanted });
   }
 
@@ -371,9 +396,14 @@ export function createOwnServers({
     if (body.check) return reply(res, 200, { commands: [] }); // a setup or a new release proving it can reach the box
     await called(server, held);
     Object.assign(state, { release: body.release, readings: body.readings ?? null });
+    if (body.readings?.walls !== false) delete state.wallsFailedSince;
+    else state.wallsFailedSince ??= now();
     // (packing and nodejs.org are asked only when this server has to update)
     const wanted = await release();
     if (body.release !== wanted) update(server, state, wanted);
+    else delete state.updateFailedAt; // (a repair brought it up to date)
+    changed();
+    if (server.removing) clean(server).catch((e) => log(`removing ${server.id}: not yet (${e.message})`));
     const running = new Set(Array.isArray(body.running) ? body.running : []);
     const due = () => [...commands.values()].filter((c) => c.serverId === server.id && !running.has(c.id)).map(({ id, argv, stdin }) => ({ id, argv, ...(stdin === undefined ? {} : { stdin }) }));
     if (!due().length) {
@@ -463,17 +493,19 @@ export function createOwnServers({
     remove,
     /** Ends the held polls (a restart must not wait for them). */
     wakeAll: () => live.forEach((state) => state.wake?.()),
+    /** Every row's id, those that never called among them. Throws when the list can't be read: that is not "all removed". */
+    ids: () => load().servers.map((s) => s.id),
     /** The servers that have called. `addId`: of the last join that finished. `silentSince` is for showing only. */
     list: () =>
       load()
         .servers.filter((s) => !s.join?.first)
         .map((s) => {
           const state = contact(s);
-          return { id: s.id, hostname: s.hostname, addedAt: s.addedAt, address: s.address ?? null, addId: s.addId ?? null, contact: state, silentSince: state === "silent" ? silentSince(s) : null, ...pick(live.get(s.id)) };
+          return { id: s.id, hostname: s.hostname, addedAt: s.addedAt, address: s.address ?? null, addId: s.addId ?? null, contact: state, silentSince: state === "silent" ? silentSince(s) : null, removing: !!s.removing, cleanFailed: !!s.cleanFailed, ...pick(live.get(s.id)) };
         }),
     /** The joins under way: the server has not yet called with what this join gave it. */
     adding: () => load().servers.filter((s) => s.join).map((s) => ({ addId: s.join.addId, name: s.hostname, again: !s.join.first })),
   };
 }
 
-const pick = (state) => ({ heardAt: state?.heardAt ?? null, release: state?.release ?? null, readings: state?.readings ?? null });
+const pick = (state) => ({ heardAt: state?.heardAt ?? null, release: state?.release ?? null, readings: state?.readings ?? null, updating: !!state?.updating, updateFailed: state?.updateFailedAt !== undefined, wallsFailedSince: state?.wallsFailedSince });
