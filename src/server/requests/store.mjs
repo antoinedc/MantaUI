@@ -144,7 +144,17 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE INDEX IF NOT EXISTS request_answer_scope ON request_answer(request_id,seq);
         CREATE TABLE IF NOT EXISTS request_mutation (id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_label (request_id TEXT PRIMARY KEY, implicit INTEGER NOT NULL DEFAULT 0, project TEXT, explicit INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));`);
+        CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));
+        CREATE TABLE IF NOT EXISTS ask (id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL, now_text TEXT, now_at INTEGER, result TEXT, link TEXT, reason TEXT, home_session TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER);
+        CREATE INDEX IF NOT EXISTS ask_scope ON ask(project_slug,state,updated_at);
+        CREATE TABLE IF NOT EXISTS ask_message (message_id TEXT NOT NULL, ask_id TEXT NOT NULL, session_id TEXT NOT NULL, how TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(message_id,ask_id));
+        CREATE INDEX IF NOT EXISTS ask_message_ask ON ask_message(ask_id);
+        CREATE TABLE IF NOT EXISTS ask_link (kind TEXT NOT NULL, ref TEXT NOT NULL, ask_id TEXT NOT NULL, from_session TEXT NOT NULL, how TEXT NOT NULL, wanted TEXT, now_text TEXT, at INTEGER NOT NULL, PRIMARY KEY(kind,ref));
+        CREATE INDEX IF NOT EXISTS ask_link_ask ON ask_link(ask_id);
+        CREATE INDEX IF NOT EXISTS ask_link_recent ON ask_link(kind,at);
+        CREATE INDEX IF NOT EXISTS ask_link_from ON ask_link(from_session,ask_id);
+        CREATE TABLE IF NOT EXISTS ask_event (ask_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS ask_event_ask ON ask_event(ask_id,at);`);
       ensureWorkSchema(d); // the work-modes run table (src/server/work): additive, after the tracker tables it points at
       // Older v1 checkpoints already contain immutable uncertain outputs. Add
       // server-issued selectors without rewriting their accepted JSON/hash.
