@@ -203,6 +203,17 @@ describe("ChatPanel — one conversation across a handoff", () => {
     expect(loadButton()).toBeUndefined();
   });
 
+  it("keeps an old part above the others when the box's list no longer reaches it", async () => {
+    transcripts.ses_c = [user("ses_c", "c1", "third part")];
+    const list = vi.fn((ids: string[]) => ({ threadId: "ses_a", liveSessionId: ids[ids.length - 1], parts: ids.map((s) => ({ sessionId: s })), handoff: null }));
+    let ids = ["ses_a", "ses_b"];
+    await open("ses_b", { overrides: { threadGet: () => Promise.resolve(list(ids)) } });
+    ids = ["ses_b", "ses_c"];
+    await switchTo("ses_c");
+    if (loadButton()) await click(loadButton());
+    inOrder("first request", "second request", "after the handoff", "third part");
+  });
+
   it("says where a deleted part was and keeps loading past it", async () => {
     chain = ["ses_a", "ses_b", "ses_c"];
     transcripts.ses_b = new Error("opencode listMessages 404: SessionNotFoundError");

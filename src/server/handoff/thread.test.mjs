@@ -44,13 +44,16 @@ test("a branch is its own conversation", () => {
   assert.deepEqual(ids(w.build().thread("ses_1")), ["ses_1", "ses_2"]);
 });
 
-test("a chain above 50 earlier parts is cut, and keeps the oldest session as its threadId", () => {
+test("a long chain is listed whole; one above 1000 earlier parts is cut, and keeps the oldest session as its threadId", () => {
   const w = createWorld();
   chain(w, 60);
-  const t = w.build().thread("ses_30");
+  assert.equal(w.build().thread("ses_30").parts.length, 60);
+  const long = createWorld();
+  chain(long, 1010);
+  const t = long.build().thread("ses_30");
   assert.equal(t.threadId, "ses_1");
-  assert.equal(t.liveSessionId, "ses_60");
-  assert.equal(t.parts.length, 51);
+  assert.equal(t.liveSessionId, "ses_1010");
+  assert.equal(t.parts.length, 1001);
   assert.equal(t.parts[0].sessionId, "ses_10");
 });
 

@@ -1,8 +1,8 @@
 // handoff/thread.mjs — which sessions form one conversation, and what its handoff is doing
 // (docs/superpowers/specs/2026-12-25-handoff-one-conversation.md). PURE over the engine's state: no I/O.
 
-/** Earlier parts listed at most (the live one comes on top). */
-export const MAX_EARLIER_PARTS = 50;
+/** Earlier parts listed at most (the live one comes on top). Only ids travel, so this is a backstop, not a budget. */
+export const MAX_EARLIER_PARTS = 1000;
 
 /**
  * A resolver over the state as it is now; build one per read, then ask it about as many sessions as needed.
