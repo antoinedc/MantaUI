@@ -13,6 +13,8 @@ const HOUR = 3600000;
 const LOGIN = { token: "MARKER-model-token" };
 const CODE = "MARKER-enrol-code";
 
+// `acquireMs` is a real clock that a busy machine can use up: wide here, so a launch that should succeed does; a test that waits for it to
+// run out passes its own short one.
 function world({ settings = {}, hello = true, ...options } = {}) {
   const w = { t: Date.parse("2026-12-23T10:00:00Z"), runs: {}, logs: [], coreCalls: [], file: join(mkdtempSync(join(tmpdir(), "d-m-")), "machines.json"), settings: { maxMachines: 3, dailyUsd: 30, ...settings }, snapshotStarts: [] };
   w.f = createFakeFreestyle({ now: () => w.t });
@@ -23,7 +25,7 @@ function world({ settings = {}, hello = true, ...options } = {}) {
       provider: createFreestyleProvider({ client: w.f.client, box: "box-1", runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
       lookup: async (runKey) => w.runs[runKey] ?? null,
       images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
-      now: () => w.t, acquireMs: 300, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
+      now: () => w.t, acquireMs: 20_000, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
     });
     return w.m;
   };
@@ -64,7 +66,7 @@ test("neither the login nor the enrol code reaches the file or the log", async (
 });
 
 test("no hello in time: acquire fails and removes what it made", async () => {
-  const w = world({ hello: false });
+  const w = world({ hello: false, acquireMs: 300 });
   await assert.rejects(w.acquire(), /no machine within/);
   assert.equal(w.f.vms.size, 0);
   assert.equal(w.f.rules.size, 0);
@@ -81,7 +83,7 @@ test("a create that fails leaves nothing", async () => {
 });
 
 test("a create that answers after the deadline: the late machine is deleted", async () => {
-  const w = world();
+  const w = world({ acquireMs: 300 });
   let release;
   w.f.hooks.createVm = () => new Promise((r) => (release = r));
   await assert.rejects(w.acquire(), /no machine within/);
@@ -118,7 +120,7 @@ test("the server dies between create and record: the sweep of the next one ends 
 });
 
 test("a Freestyle that doesn't answer at all doesn't hold the launch", async () => {
-  const w = world();
+  const w = world({ acquireMs: 300 });
   w.f.hooks.listVms = () => new Promise(() => {});
   await assert.rejects(w.acquire(), /no machine within/);
   assert.equal(w.f.calls.filter(([n]) => n === "createVm").length, 0);
@@ -380,7 +382,7 @@ test("a wake with no hello: a machine with nothing unsaved is deleted; one kept 
   for (const keep of [false, true]) {
     const store = memStore();
     const core = createCoordinatorCore({ store, transmit: () => {}, close: () => {}, host: {}, accept: { min: "0.0.0", max: "9.0.0" }, desired: { build: "x", sha256: "x", url: "x" }, kinds: ["freestyle-task"], setTimer: () => {}, clearTimer: () => {} });
-    const w = world({ core });
+    const w = world({ core, acquireMs: 300 });
     const { workerId, vmId } = await w.acquire();
     // the worker's hello at the coordinator: its link is online, as a real one's is before its first result
     core.onFrame(core.connected(workerId), { v: 1, type: "hello", body: { protocol: 1, build: "1.0.0", workerId, kind: "freestyle-task", credMode: "local", os: "", arch: "", capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [], convs: [], ptys: [] } });
@@ -565,7 +567,7 @@ test("a full account with one resting machine with unsaved work and one without:
 });
 
 test("a full account: a resting machine with a live run, or being worked on, is not taken; a second 'full' is the answer", async () => {
-  const w = world({ jobLive: (jobId) => jobId === "followed" });
+  const w = world({ jobLive: (jobId) => jobId === "followed", acquireMs: 300 });
   await rests(w, "followed:1", SAVED);
   await rests(w, "live:1", SAVED);
   await rests(w, "busy:1", SAVED);
