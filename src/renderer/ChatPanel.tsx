@@ -1906,11 +1906,7 @@ export function ChatPanel({
     // before any optimistic row, so none of those paths ever sees it. Slash
     // commands keep their own paths.
     if (!splitSlashText(text)) {
-      const pick = pickAgentDispatch(text, agentMentions, packageAgentsRef.current);
-      if (pick && "error" in pick) {
-        setSendError(pick.error);
-        return;
-      }
+      const pick = pickAgentDispatch(text, packageAgentsRef.current);
       if (pick) {
         handoffRef.current.messageSent();
         // Instant feedback: the card shows and the composer clears now; the box

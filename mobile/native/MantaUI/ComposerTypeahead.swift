@@ -95,41 +95,25 @@ enum ComposerTypeahead {
         return (newText, start + (inserted as NSString).length)
     }
 
-    private static func isWordChar(_ ch: unichar?) -> Bool {
-        guard let ch else { return false }
-        return (ch >= 0x30 && ch <= 0x39) || (ch >= 0x41 && ch <= 0x5A) || (ch >= 0x61 && ch <= 0x7A) || ch == 0x5F
-    }
-
-    /// Resolve the chosen agent names against the text ACTUALLY being sent (port
-    /// of the desktop's `resolveAgentMentions`). Offsets are recomputed here —
-    /// never trusted from insertion time — by finding the first `@name` on word
-    /// boundaries (so `@build` is not found inside `@builder`). A name whose token
-    /// is gone from the text is dropped. A name chosen twice yields one mention.
+    /// The chosen agent the message STARTS with, resolved against the text ACTUALLY
+    /// being sent (port of the desktop's `resolveAgentMentions`); any other "@" is
+    /// plain text. The token must be a whole word: "@build, go" counts, "@builder"
+    /// and "@build/notes.md" don't. Offsets are UTF-16.
     static func resolveAgentMentions(text: String, names: [String]) -> [SendPromptInput.Mention] {
-        let ns = text as NSString
-        var seen = Set<String>()
-        var resolved: [SendPromptInput.Mention] = []
-        for name in names where !name.isEmpty && seen.insert(name).inserted {
+        let lead = text.prefix(while: \.isWhitespace)
+        let body = text.dropFirst(lead.count)
+        let start = lead.utf16.count
+        for name in names where !name.isEmpty {
             let token = "@" + name
-            let tokenLength = (token as NSString).length
-            var pos = 0
-            while pos < ns.length {
-                let found = ns.range(of: token, options: [.literal], range: NSRange(location: pos, length: ns.length - pos))
-                if found.location == NSNotFound { break }
-                let prev: unichar? = found.location > 0 ? ns.character(at: found.location - 1) : nil
-                let nextIndex = found.location + tokenLength
-                let next: unichar? = nextIndex < ns.length ? ns.character(at: nextIndex) : nil
-                if !isWordChar(prev) && !isWordChar(next) {
-                    resolved.append(SendPromptInput.Mention(
-                        name: name,
-                        source: SendPromptInput.MentionSource(value: token, start: found.location, end: nextIndex)
-                    ))
-                    break
-                }
-                pos = nextIndex
-            }
+            guard body.hasPrefix(token) else { continue }
+            let after = body.dropFirst(token.count).drop(while: { ",:;.!?".contains($0) })
+            guard after.first?.isWhitespace ?? true else { continue }
+            return [SendPromptInput.Mention(
+                name: name,
+                source: SendPromptInput.MentionSource(value: token, start: start, end: start + token.utf16.count)
+            )]
         }
-        return resolved
+        return []
     }
 
     private static func contains(_ haystack: String, _ query: String) -> Bool {

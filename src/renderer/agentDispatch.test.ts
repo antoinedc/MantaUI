@@ -5,7 +5,6 @@ import {
   matchAgents,
   insertAgentMention,
   agentInitial,
-  ONE_AGENT_ERROR,
   packageAgentDisplayName,
   pickAgentDispatch,
   usableAgents,
@@ -31,7 +30,6 @@ const agent = (slug: string, over: Partial<AgentInfo> = {}): AgentInfo => ({
   notice: null,
   ...over,
 });
-const m = (name: string) => ({ id: `m-${name}`, name });
 
 const AGENTS = [agent("dev", { isolation: "worktree", builtIn: true }), agent("reviewer"), agent("broken", { error: "bad agent.md" })];
 
@@ -42,12 +40,12 @@ describe("the lead (Agents Phase 2)", () => {
   it("is never offered as a dispatch target, in the typeahead helpers or by a typed @manta", () => {
     expect(usableAgents(withLead).map((a) => a.slug)).toEqual(["dev", "reviewer"]);
     expect(matchAgents(withLead, "ma")).toEqual([]);
-    expect(pickAgentDispatch("@manta do it", [], withLead)).toBeNull();
-    expect(pickAgentDispatch("@dev do it", [], withLead)).toEqual({ slug: "dev" });
+    expect(pickAgentDispatch("@manta do it", withLead)).toBeNull();
+    expect(pickAgentDispatch("@dev do it", withLead)).toEqual({ slug: "dev" });
   });
   it("a legacy specialist named manta stays dispatchable", () => {
     const legacy = agent("manta", { notice: "Rename this folder to enable the Manta lead" });
-    expect(pickAgentDispatch("@manta hi", [], [legacy])).toEqual({ slug: "manta" });
+    expect(pickAgentDispatch("@manta hi", [legacy])).toEqual({ slug: "manta" });
   });
 });
 
@@ -59,42 +57,24 @@ describe("usableAgents", () => {
 });
 
 describe("pickAgentDispatch", () => {
-  it("is null without a package-agent mention (the normal send path)", () => {
-    expect(pickAgentDispatch("just a question", [], AGENTS)).toBeNull();
-    expect(pickAgentDispatch("mail me at a@dev.io", [], AGENTS)).toBeNull(); // not a mention token
-    expect(pickAgentDispatch("ask @dev", [m("dev")], null)).toBeNull(); // agents not loaded
+  it("dispatches to the agent the message starts with", () => {
+    expect(pickAgentDispatch("@dev fix the login bug", AGENTS)).toEqual({ slug: "dev" });
+    expect(pickAgentDispatch("  @dev, look at this", AGENTS)).toEqual({ slug: "dev" });
+    expect(pickAgentDispatch("@reviewer\nlook at this", AGENTS)).toEqual({ slug: "reviewer" });
+    expect(pickAgentDispatch("@dev", AGENTS)).toEqual({ slug: "dev" });
   });
 
-  it("dispatches a hand-typed @slug that was never picked from the popup", () => {
-    expect(pickAgentDispatch("ask @dev to fix it", [], AGENTS)).toEqual({ slug: "dev" });
-    expect(pickAgentDispatch("@dev and @reviewer", [], AGENTS)).toEqual({ error: ONE_AGENT_ERROR });
-    expect(pickAgentDispatch("@broken do it", [], AGENTS)).toBeNull();
+  it("every other mention is plain text", () => {
+    expect(pickAgentDispatch("ask @dev to fix it", AGENTS)).toBeNull();
+    expect(pickAgentDispatch("compare @dev and @reviewer", AGENTS)).toBeNull();
+    expect(pickAgentDispatch("@dev work with @reviewer on this", AGENTS)).toEqual({ slug: "dev" });
+    expect(pickAgentDispatch("@reviewer @dev look", AGENTS)).toEqual({ slug: "reviewer" });
+    expect(pickAgentDispatch("@someone ask @dev", AGENTS)).toBeNull();
   });
 
-  it("is null for an opencode agent mention (build/plan keep their own path)", () => {
-    expect(pickAgentDispatch("@build fix it", [m("build")], AGENTS)).toBeNull();
-  });
-
-  it("returns the slug of the one mentioned package agent", () => {
-    expect(pickAgentDispatch("@dev fix the login bug", [m("dev")], AGENTS)).toEqual({ slug: "dev" });
-    expect(pickAgentDispatch("please @reviewer look", [m("reviewer"), m("build")], AGENTS)).toEqual({ slug: "reviewer" });
-  });
-
-  it("ignores a mention whose token was deleted or only prefixes another word", () => {
-    expect(pickAgentDispatch("fix the login bug", [m("dev")], AGENTS)).toBeNull();
-    expect(pickAgentDispatch("@developer fix", [m("dev")], AGENTS)).toBeNull();
-  });
-
-  it("refuses an invalid agent (not usable) by treating it as no agent", () => {
-    expect(pickAgentDispatch("@broken do it", [m("broken")], AGENTS)).toBeNull();
-  });
-
-  it("refuses more than one distinct package agent", () => {
-    expect(pickAgentDispatch("@dev and @reviewer", [m("dev"), m("reviewer")], AGENTS)).toEqual({ error: ONE_AGENT_ERROR });
-  });
-
-  it("the same agent mentioned twice is still one agent", () => {
-    expect(pickAgentDispatch("@dev then @dev", [m("dev"), m("dev")], AGENTS)).toEqual({ slug: "dev" });
+  it("is null when the leading @ is not a usable agent", () => {
+    for (const text of ["just a question", "mail me at a@dev.io", "@developer fix", "@dev/notes.md is wrong", "@dev.io is down", "@broken do it", "@build fix it"]) expect(pickAgentDispatch(text, AGENTS)).toBeNull();
+    expect(pickAgentDispatch("@dev do it", null)).toBeNull(); // agents not loaded
   });
 });
 
@@ -136,7 +116,7 @@ describe("the Architect (Agents Phase 5A)", () => {
   it("is a team agent: offered in the @ picker and dispatchable, next to the others; the lead still isn't", () => {
     expect(usableAgents(all).map((a) => a.slug)).toEqual(["architect", "dev", "reviewer"]);
     expect(matchAgents(all, "arch").map((a) => a.slug)).toEqual(["architect"]);
-    expect(pickAgentDispatch("@architect make me an agent", [], all)).toEqual({ slug: "architect" });
+    expect(pickAgentDispatch("@architect make me an agent", all)).toEqual({ slug: "architect" });
   });
   it("an invalid Architect row is not a team agent", () => {
     expect(usableAgents([agent("architect", { role: "specialist", error: "Only the built-in Architect can have this role" })])).toEqual([]);

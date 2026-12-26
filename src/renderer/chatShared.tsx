@@ -68,13 +68,11 @@ export type ResolvedAgentMention = {
 /**
  * Resolve tracked @agent mentions against the text ACTUALLY being submitted.
  *
+ * Only the agent the message STARTS with is one: any other "@" is plain text.
+ *
  * The composer records a mention when the typeahead inserts it, but the user
- * may then edit around it — delete the token, retype it, move it. So offsets
- * are never trusted from insertion time; they are recomputed here by scanning
- * the final text for the token on word boundaries (so `@build` does not match
- * inside `@builder`). A mention whose token is no longer present is silently
- * dropped: the user removed it, and sending a stale offset would mis-slice the
- * message server-side.
+ * may then edit around it, so offsets are never trusted from insertion time;
+ * they are recomputed here from the final text.
  *
  * Shared deliberately — every composer submits through it, so surfaces can
  * never drift on what "@agent" means on the wire.
@@ -83,27 +81,23 @@ export function resolveAgentMentions(
   text: string,
   mentions: AgentMention[],
 ): ResolvedAgentMention[] {
-  const wordChar = /[A-Za-z0-9_]/;
-  const resolved: ResolvedAgentMention[] = [];
-  for (const m of mentions) {
-    const token = `@${m.name}`;
-    let pos = 0;
-    for (;;) {
-      const idx = text.indexOf(token, pos);
-      if (idx < 0) break;
-      const prev = idx > 0 ? text[idx - 1] : "";
-      const next = text[idx + token.length] ?? "";
-      if (!wordChar.test(prev) && !wordChar.test(next)) {
-        resolved.push({
-          name: m.name,
-          source: { value: token, start: idx, end: idx + token.length },
-        });
-        break;
-      }
-      pos = idx + token.length;
-    }
+  for (const { name } of mentions) {
+    const start = leadingMentionStart(text, name);
+    if (start < 0) continue;
+    const value = `@${name}`;
+    return [{ name, source: { value, start, end: start + value.length } }];
   }
-  return resolved;
+  return [];
+}
+
+/**
+ * Where `@name` starts when the message BEGINS with it, else -1. It must be a whole word: "@dev", "@dev, look" and "@dev: look"
+ * count; "@developer", "@dev/notes.md" and "@dev.io" don't.
+ */
+export function leadingMentionStart(text: string, name: string): number {
+  const start = text.length - text.trimStart().length;
+  const token = `@${name}`;
+  return text.startsWith(token, start) && /^[,:;.!?]*(?:\s|$)/.test(text.slice(start + token.length)) ? start : -1;
 }
 
 // Active typeahead popup state. The renderer tracks what we're matching and
