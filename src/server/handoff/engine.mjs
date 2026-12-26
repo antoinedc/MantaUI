@@ -1424,7 +1424,7 @@ export function createHandoffEngine(deps = {}) {
   async function giveUp(rec, reason) {
     const j = rec.internal;
     const sid = rec.fromSessionId;
-    const usable = rec.state === "requested" && j.textReady;
+    const usable = rec.state === "ready" || (rec.state === "requested" && j.textReady);
     runs.get(rec.id)?.abort();
     awaitedTurns.delete(rec.id);
     if (rec.state === "generating") ops.delete(sid); // its writer may never answer: the next press must not wait for it
@@ -1452,7 +1452,8 @@ export function createHandoffEngine(deps = {}) {
       if (pointOfNoReturn(rec)) return touch(rec); // the first message may be out: only the pause ends, the start goes on
       runs.get(rec.id)?.abort();
       await rollback(rec, TOOK_TOO_LONG, { waitForDelete: false });
-    } else if (runs.has(rec.id) && ["requested", "generating", "ready"].includes(rec.state)) {
+    } else if ((runs.has(rec.id) || rec.internal.writing) && ["requested", "generating", "ready"].includes(rec.state)) {
+      // `writing` without a run: a restart's resume that hasn't got as far as writing
       await giveUp(rec, TOOK_TOO_LONG); // (one that is waiting for a turn is looked at when it would write)
     }
   }
@@ -3283,13 +3284,17 @@ export function createHandoffEngine(deps = {}) {
   async function resumeWrite(rec) {
     const sid = rec.fromSessionId;
     const j = rec.internal;
-    if (state.records[rec.id] !== rec || rec.state !== "requested" && rec.state !== "ready") return;
+    // ended, or left to wait for a turn, while something was awaited: a late answer changes nothing
+    const over = () => state.records[rec.id] !== rec || !j.writing || (rec.state !== "requested" && rec.state !== "ready");
+    if (over()) return;
     if (j.pauseUntil <= now()) return giveUp(rec, TOOK_TOO_LONG);
     const quiet = await quietState(sid);
+    if (over()) return;
     let moved = false;
     if (quiet === "quiet" && rec.state === "requested" && j.boundary !== undefined) {
       try {
         moved = (await position(sid)) !== j.boundary;
+        if (over()) return;
       } catch {
         return scheduleRetry(`resume:${rec.id}`, () => resumeWrite(rec));
       }
@@ -3304,7 +3309,7 @@ export function createHandoffEngine(deps = {}) {
       return persist();
     }
     if (moved) return giveUp(rec, INTERRUPTED); // something ran while the box was down, with an outcome it can't know
-    await serialize(`turn:${sid}`, () => (rec.state === "requested" || rec.state === "ready" ? processRequested(rec, true) : undefined));
+    await serialize(`turn:${sid}`, () => (over() ? undefined : processRequested(rec, true)));
   }
 
   async function recover() {
@@ -3322,7 +3327,6 @@ export function createHandoffEngine(deps = {}) {
           rec.state = "requested";
           j.attempt = undefined;
         }
-        armDeadline(rec);
         interrupted.push(rec);
         changed = true;
       } else if (rec.state === "generating") {
@@ -3346,11 +3350,14 @@ export function createHandoffEngine(deps = {}) {
       }
     }
     if (changed) await persist();
+    // the five minutes survive the restart, also for a press that is waiting for its second try
+    for (const rec of Object.values(state.records)) {
+      if (rec.internal.pauseUntil && ["requested", "ready", "starting"].includes(rec.state)) armDeadline(rec);
+    }
     const jobs = [];
     for (const rec of Object.values(state.records)) {
       if (interrupted.includes(rec)) continue;
       if (rec.state === "starting") {
-        if (rec.internal.pauseUntil) armDeadline(rec);
         if (!running.has(rec.id)) {
           jobs.push(resumeStart(rec.id));
         }
