@@ -1161,6 +1161,7 @@ function realRemote({ freestyle = false } = {}) {
       prepare: async (p) => (machines.prepared.push(p.server?.id ?? "freestyle"), { ready: true }),
       capacity: async () => ({ room: machines.room, machines: 0, spentUsd: 0 }),
       submit: async (s) => (machines.submits.push(s), { ok: true, fresh: true }),
+      freestyleHolds: async () => false,
     },
     engine: () => ({}),
     settings: () => (freestyle ? { enabled: true, projects: { p: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 } : null),
