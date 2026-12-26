@@ -129,9 +129,9 @@ test("the handoff row follows the record", async () => {
   started(w);
   const engine = w.build();
   assert.equal(engine.thread("ses_pred").handoff, null);
-  // asked for while the agent works
+  // asked to hand off while the agent works
   w.active.add("ses_pred");
-  const rec = await engine.create({ sessionId: "ses_pred", trigger: "button" });
+  const rec = await engine.create({ sessionId: "ses_pred", trigger: "button", start: true });
   assert.deepEqual(engine.thread("ses_old").handoff, { id: rec.id, state: "waiting", paused: false });
   w.active.delete("ses_pred");
   w.failures.generate.push({}, {});

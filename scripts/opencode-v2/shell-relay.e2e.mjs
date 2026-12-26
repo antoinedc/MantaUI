@@ -48,9 +48,11 @@ const mock = await startMockAnthropic({
     return { kind: "text", text: "done" };
   },
 });
+/** The handoff writer's own request (it reads the whole history to write the text): not a turn of the chat. */
+const writesHandoff = (s) => s.text.includes("## Dead ends tried");
 const ranIt = (s, tag) => s.ran.includes(`OUT-$((40+2))-${tag}`);
 /** Model requests of the chat that RAN the command that were shown its result. */
-const askedInLauncher = (tag) => SEEN.filter((s) => ranIt(s, tag) && s.text.includes(`OUT-42-${tag}`)).length;
+const askedInLauncher = (tag) => SEEN.filter((s) => ranIt(s, tag) && s.text.includes(`OUT-42-${tag}`) && !writesHandoff(s)).length;
 const givenElsewhere = (tag) => SEEN.some((s) => !ranIt(s, tag) && s.text.includes(`OUT-42-${tag}`));
 
 const oc = await import("../../src/server/opencode.mjs");
@@ -71,9 +73,15 @@ try {
   const windows = [];
   let hold = null;
   let holdCreate = null; // …and this one parks it earlier, before the successor exists
+  let holdWrite = null; // …and this one while the handoff text is being written
+  let writes = 0;
   let disk = null;
   engine = createProductionHandoff({
-    oc: { ...oc, createSession: async (input) => (await holdCreate?.(), oc.createSession(input)) },
+    oc: {
+      ...oc,
+      createSession: async (input) => (await holdCreate?.(), oc.createSession(input)),
+      generateInSession: async (...a) => (writes++, await holdWrite?.(), oc.generateInSession(...a)),
+    },
     tmux: {
       findWindowBySessionId: async (sid) => windows.find((w) => w.sid === sid) ?? null,
       findWindowByName: async (name) => windows.find((w) => w.name === name) ?? null,
@@ -219,6 +227,84 @@ try {
   check("unheard: nothing relayed it while nobody listened", (await results_(e2)).length === 0);
   await engine.relayMissedShellResults();
   await expectDelivered("unheard", "unheard", e, e2);
+
+  // ---- one press: the box waits for a quiet chat, writes and switches; nothing sent meanwhile is held back ----
+  const press = (sessionId) => engine.create({ sessionId, trigger: "button", action: "suggest", start: true });
+  const textsIn = async (sid, needle) => (await oc.listRawTimeline(sid)).filter((r) => r.type !== "assistant" && JSON.stringify(r).includes(needle)).length;
+  /** A press on `sid` parked in its first writing; `write()` lets it go on, `write(error)` fails it. */
+  async function pressAndHold(sid) {
+    let write;
+    let asked = false;
+    const written = new Promise((resolve, reject) => (write = (error) => (error ? reject(error) : resolve())));
+    written.catch(() => {});
+    writes = 0;
+    holdWrite = () => ((asked = true), written);
+    const rec = await press(sid);
+    await until(() => asked, 30_000);
+    return { rec, write: (error) => ((holdWrite = error ? holdWrite : null), write(error)) };
+  }
+  async function switched(rec, sid) {
+    await until(() => engine.successorOf(sid), 60_000);
+    const out = engine.get(rec.id);
+    check(`press ${sid.slice(-6)}: the handoff switched`, out.state === "committed", `${out.state} ${out.reason ?? ""}`);
+    led.add(out.successorId);
+    await idle(out.successorId);
+    return out;
+  }
+
+  const p1 = await launch("clean", 1);
+  await until(() => askedInLauncher("clean") > 0);
+  await idle(p1);
+  writes = 0;
+  const clean = await switched(await press(p1), p1);
+  check("clean: written once (writing adds nothing to the chat's history)", writes === 1, `${writes}`);
+  check("clean: the new chat opens with the handoff message, once", (await oc.listRawTimeline(clean.successorId, { type: "user" })).filter((r) => r.id === clean.messageId).length === 1);
+
+  const p2 = await launch("wshell", 8);
+  const h2 = await pressAndHold(p2);
+  check("wshell: the command finished while the handoff was being written", await until(async () => (await results_(p2)).length > 0, 30_000));
+  await until(() => askedInLauncher("wshell") > 0, 30_000);
+  await idle(p2);
+  h2.write();
+  const o2 = await switched(h2.rec, p2);
+  check("wshell: the old chat ran on the result exactly once", askedInLauncher("wshell") === 1, `${askedInLauncher("wshell")}`);
+  check("wshell: the stale text was written again", writes === 2, `${writes}`);
+  check("wshell: the result is not repeated in the new chat", (await results_(o2.successorId)).length === 0);
+
+  const p3 = await launch("wsend", 1);
+  await until(() => askedInLauncher("wsend") > 0);
+  await idle(p3);
+  const h3 = await pressAndHold(p3);
+  const sent = await engine.admitPrompt({ sessionId: p3, text: "SENT-DURING-WRITING", messageID: "msg_sentwhilewriting000001", delivery: "queue" });
+  check("wsend: a message goes to the old chat at once", sent.deliveredTo === p3 && !sent.held, JSON.stringify(sent));
+  await until(async () => (await textsIn(p3, "SENT-DURING-WRITING")) > 0, 30_000);
+  await idle(p3);
+  h3.write();
+  const o3 = await switched(h3.rec, p3);
+  check("wsend: the message is in the old chat once and not in the new one", (await textsIn(p3, "SENT-DURING-WRITING")) === 1 && (await oc.listRawTimeline(o3.successorId, { type: "user" })).every((r) => r.id !== "msg_sentwhilewriting000001"));
+  check("wsend: written again", writes === 2, `${writes}`);
+
+  const report = (id) => ({ id, text: `REPORT-${id}`, description: "Task", metadata: { source: "delegate" }, delivery: "queue", resume: true });
+  const p4 = await launch("wreport", 1);
+  await until(() => askedInLauncher("wreport") > 0);
+  await idle(p4);
+  const h4 = await pressAndHold(p4);
+  await engine.admitSynthetic(p4, report("msg_reportheld0000000000001"));
+  check("wreport: a box result is not posted during the writing", (await textsIn(p4, "REPORT-msg_reportheld0000000000001")) === 0);
+  h4.write();
+  const o4 = await switched(h4.rec, p4);
+  const landedNew = await until(async () => (await textsIn(o4.successorId, '"REPORT-msg_reportheld0000000000001"')) === 1, 30_000);
+  check("wreport: at the switch it is delivered to the new chat once, never to the old", landedNew && (await textsIn(p4, "REPORT-msg_reportheld0000000000001")) === 0);
+
+  const p5 = await launch("wfail", 1);
+  await until(() => askedInLauncher("wfail") > 0);
+  await idle(p5);
+  const h5 = await pressAndHold(p5);
+  await engine.admitSynthetic(p5, report("msg_reportrolled00000000001"));
+  h5.write(new Error("the model is down"));
+  const back = await until(async () => (await textsIn(p5, '"REPORT-msg_reportrolled00000000001"')) === 1, 60_000);
+  holdWrite = null;
+  check("wfail: a writing that fails gives the box result back to the old chat", back && engine.get(h5.rec.id).state === "failed", engine.get(h5.rec.id).state);
 } finally {
   stopEvents();
   await sb.stop().catch(() => {});
