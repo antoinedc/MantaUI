@@ -27,7 +27,8 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {(pred: string, succ: string) => Promise<unknown>} [p.onConversationReplaced]  a conversation continued in a successor session (an agent's chat record follows it)
  * @param {(sid: string) => void} [p.onReplaced]  `sid` was replaced and the link is on disk: retire its "needs you" mark
  * @param {(pred: string, succ: string) => Promise<void>} [p.inheritSeat]  the successor starts on the predecessor's organisation
- * @param {() => any} p.loadState  synchronous read of handoffs.json
+ * @param {() => any} p.loadState  synchronous read of the stored state
+ * @param {(state: any) => any} [p.snapshotState]  synchronous: what `saveState` is given (default: a clone of the state)
  * @param {(snapshot: any) => Promise<void>} p.saveState
  *
  * Cold-cache handoff (spec B1/B5) — four OPTIONAL params, each with a safe default so an
@@ -60,6 +61,7 @@ export function createProductionHandoff(p) {
   const engine = createHandoffEngine({
     load: p.loadState,
     save: p.saveState,
+    snapshot: p.snapshotState,
     getMode: async () => normalizeMode((await p.configGet())?.handoffMode),
     openQuestions: p.openQuestions,
     publish: p.publish,

@@ -20,3 +20,8 @@ for sessions it has no state for and must never queue a full-store write per eve
 `scripts/opencode-v2/session-churn.mjs` (real opencode + real manta-server in a sandbox, hidden-session churn, `--seed-handoffs 534`)
 reports the PEAK heap during the run as well as the retained one — a queue that drains afterwards still kills the process.
 
+**Where the state lives (`store.mjs`).** `handoffs.json` holds what is still moving, plus the links; a finished record sits in its
+own file in `handoff-records/`. THE ONE RULE: a record leaves `handoffs.json` only once its own file is flushed to disk and identical
+to it. Record files only ever get bytes that already landed in a save, and on start the main file wins. `handoffs.json` stays the
+only place where a step becomes durable. "Identical" is compared at every save, never flagged. A written text whose start is still
+to come (`internal.writing`) counts as moving. Spec: `docs/superpowers/specs/2026-12-26-handoff-cheap-saves.md`.

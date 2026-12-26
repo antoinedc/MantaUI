@@ -1,6 +1,10 @@
 // handoff/state.mjs — the persisted shape of ~/.manta/handoffs.json (spec §7)
 // and its pure helpers: normalization, retention, record ids, the public view.
 //
+// On disk (store.mjs), a finished record sits in its own file `handoff-records/<id>.json` instead. THE ONE RULE:
+// a record leaves handoffs.json only once its own file is flushed to disk and identical to it. Files only ever hold
+// bytes that already landed in a save, and on start handoffs.json wins.
+//
 //   records       prunable card history
 //   links         {replacedBy?, replaces?, branchedFrom?, branches[]} per session
 //   continuations per successor: {recordId, preamble?, claim?, draft?, draftRevision?, draftConsumed?, send?}

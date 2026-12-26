@@ -3,7 +3,12 @@
 // through the objects built below, and "disk" is a string the test owns, so a
 // crash is simulated by building a second engine on the same disk and world.
 
+import { afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { createHandoffEngine } from "./engine.mjs";
+import { memoryFiles } from "./memoryFiles.mjs";
+import { createHandoffStore } from "./store.mjs";
 import { TEMPLATE_HEADINGS } from "./text.mjs";
 
 export const FULL_BODY = TEMPLATE_HEADINGS.map((h) => `## ${h}\nsomething about ${h}`).join("\n\n");
@@ -17,6 +22,73 @@ export class Crash extends Error {
 }
 
 export const httpError = (status, msg = "refused") => Object.assign(new Error(`opencode ${status}: ${msg}`), { status });
+
+// engine.onStore.test.mjs sets this before loading the engine suite: every world's disk is then the box's real store
+// (store.mjs) over in-memory files, and after every landed save "disk" must read back as the state that was saved.
+const onStore = () => process.env.HANDOFF_TEST_STORE === "files";
+const storeMismatches = [];
+if (onStore()) afterEach(() => assert.deepEqual(storeMismatches.splice(0), [], "a landed save did not read back as the saved state"));
+
+/** `loaded` holds every saved section and record; it may also hold pruned records whose files are not deleted yet. */
+function readsBack(loaded, state) {
+  const { records: got, ...rest } = loaded ?? {};
+  const { records: saved, ...expected } = state;
+  return isDeepStrictEqual(rest, expected) && Object.entries(saved).every(([id, r]) => isDeepStrictEqual(got?.[id], r));
+}
+
+/**
+ * The world's disk on the store. `w.disk.json` is still the whole state as one JSON string: reading it reads the files
+ * back, writing it (a test arranging a disk) replaces them. Each engine gets its own store, as after a restart.
+ */
+function storeDisk(w) {
+  const files = memoryFiles();
+  let current = null; // the newest engine's store: an older engine is a dead process and writes nothing more
+  let saving = null; // a test's own `save` is under way: its write of `disk.json` means "this save lands"
+  const read = () => createHandoffStore({ files, warn: () => {} }).load();
+  w.files = files;
+  w.taken = new Map();
+  w.disk = {
+    get json() {
+      const loaded = read();
+      return loaded && JSON.stringify(loaded);
+    },
+    set json(text) {
+      if (saving) saving.landed = true;
+      else {
+        files.main = text;
+        files.records.clear();
+      }
+    },
+  };
+  return (ownSave) => {
+    const store = createHandoffStore({ files, warn: (...a) => w.logs.push(a.join(" ")) });
+    current = store;
+    const land = async ({ snap, state }) => {
+      if (current !== store) return;
+      await store.write(snap);
+      if (!readsBack(read(), state)) storeMismatches.push({ state, loaded: read() });
+    };
+    return {
+      load: () => store.load(),
+      snapshot: (state) => {
+        const taken = { snap: store.snapshot(state), state: JSON.parse(JSON.stringify(state)) };
+        w.taken.set(taken.snap.main, taken.state); // a crash test asks what the main file on disk stands for
+        return taken;
+      },
+      save: !ownSave
+        ? land
+        : async (taken) => {
+            const mine = (saving = { landed: false });
+            try {
+              await ownSave(taken.state);
+            } finally {
+              if (saving === mine) saving = null;
+              if (mine.landed) await land(taken);
+            }
+          },
+    };
+  };
+}
 
 export function createWorld({ mode = "auto" } = {}) {
   const w = {
@@ -185,12 +257,19 @@ export function createWorld({ mode = "auto" } = {}) {
   };
 
   w.tmux = tmux; // so a test can step in on a tmux call
-  w.build = (overrides = {}) =>
-    createHandoffEngine({
-      load: () => (w.disk.json ? JSON.parse(w.disk.json) : null),
-      save: async (snap) => {
-        w.disk.json = JSON.stringify(snap);
-      },
+  const onDisk = onStore() ? storeDisk(w) : null;
+  w.build = ({ save: ownSave, factory = createHandoffEngine, ...overrides } = {}) =>
+    factory({
+      ...(onDisk
+        ? onDisk(ownSave)
+        : {
+            load: () => (w.disk.json ? JSON.parse(w.disk.json) : null),
+            save:
+              ownSave ??
+              (async (snap) => {
+                w.disk.json = JSON.stringify(snap);
+              }),
+          }),
       now: () => (w.clock += 1),
       getMode: () => w.mode,
       publish: (e) => w.published.push(e),
@@ -226,7 +305,8 @@ export function createWorld({ mode = "auto" } = {}) {
       quietDelayMs: 0,
       mintSessionId: () => `ses_new${++w.seq}`,
       mintMessageId: () => `msg_n${++w.seq}`,
-      mintRecordId: () => `hof_rec${++w.seq}`,
+      // on the store, an id must be a real one for its record to get its own file
+      mintRecordId: () => (onStore() ? `hof_${`rec${++w.seq}`.padStart(20, "0")}` : `hof_rec${++w.seq}`),
       ...overrides,
     });
   w.clock = 1_000;
