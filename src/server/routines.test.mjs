@@ -15,8 +15,6 @@ import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createRoutineReports, readRunOnSeen } from "./work/routineReports.mjs";
-import { ARTIFACT_WINDOW_MS, artifactPingOf, createPings } from "./work/pings.mjs";
-import { createFailureScan } from "./work/pingReads.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { createRunLookup } from "./work/runLookup.mjs";
 import { decisionEntries } from "./work/pingReads.mjs";
@@ -86,6 +84,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     messages: new Map(),
     userMessages: new Map(),
     notes: [],
+    news: [],
     published: [],
     windows: [],
     newSessions: [],
@@ -259,6 +258,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
         w.notes.push(a);
       },
     },
+    failureNews: async (a) => void w.news.push(a),
     publish: (e) => w.published.push(e),
     config: async () => ({ routinesConcurrency: w.concurrency }),
     generateText: async () => {
@@ -343,7 +343,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
               w.deliverFails -= 1;
               throw new Error("the artifact record isn't ready yet");
             }
-            w.delivered.push({ runId: a.run.id, rev: a.run.reportRev, project: a.project, routineId: a.routine.id, title: a.run.report.title, ping: a.ping });
+            w.delivered.push({ runId: a.run.id, rev: a.run.reportRev, project: a.project, routineId: a.routine.id, title: a.run.report.title });
             return { status: "recorded" };
           },
           failurePickedUp: (run) => {
@@ -3253,7 +3253,7 @@ test("AC-2: a run with 3 new problems posts exactly one card, titled with the fi
   const { job, verdict } = await endWithItems(w, run, [item("a"), item("b"), item("c")]);
   assert.equal(verdict.post, true);
   assert.equal(verdict.description, "Routine Digest found: Problem a (+2 more)");
-  assert.equal(verdict.text, "- Problem a — Detail of a\n- Problem b — Detail of b\n- Problem c — Detail of c\n\nTwo campaigns.\n\nReport: Digest · run #1");
+  assert.equal(verdict.text, "- Problem a — Detail of a\n- Problem b — Detail of b\n- Problem c — Detail of c\n\nTwo campaigns.\n\nPing me is \"When there's news\": no notification was sent. Decide whether the user should be notified.\n\nReport: Digest · run #1");
   assert.deepEqual(verdict.itemKeys, ["a", "b", "c"]);
   assert.deepEqual(w.routine(r.id).openItems.map((o) => o.key), ["a", "b", "c"]);
   const sent = w.run(run.id).sent;
@@ -3300,7 +3300,7 @@ test("AC-4: a card carries what is new and counts what is still open", async () 
   const { verdict } = await endWithItems(w, second, [item("k", { status: "still-open" }), item("n")]);
   assert.equal(verdict.post, true);
   assert.deepEqual(verdict.itemKeys, ["n"]);
-  assert.match(verdict.text, /^- Problem n — Detail of n\n\nStill open from earlier: 1\n\nTwo campaigns\.\n\nReport: Digest · run #2$/);
+  assert.match(verdict.text, /^- Problem n — Detail of n\n\nStill open from earlier: 1\n\nTwo campaigns\.\n\nPing me is [^\n]+\n\nReport: Digest · run #2$/);
   assert.equal(verdict.description, "Routine Digest found: Problem n");
 });
 
@@ -3365,7 +3365,7 @@ test("a failed, timed-out or stopped task ends its run that way and posts no car
   const stopped = await w.endJob(three.id, { status: "stopped", error: "stopped by user" });
   assert.equal(w.run(three.id).status, "cancelled");
   for (const j of [timed, stopped]) assert.deepEqual(await w.engine.routineResult({ ...j }), { post: false });
-  assert.equal(w.notes.length >= 1, true, "the failure policy's push is as before");
+  assert.deepEqual([w.notes.length, w.news.length >= 1], [0, true], "under \"When there's news\" the failures are the chat's");
 });
 
 test("routineResult: a task that is not a run's is none of its business, a deleted run posts nothing, and an unsettled run is settled first", async () => {
@@ -3748,7 +3748,7 @@ test("S2 a run that filed a report with findings hands it to the project's artif
   const { w, r, run } = await deliveryRun();
   assert.deepEqual(w.delivered, [], "nothing while the run is going");
   const { verdict } = await endWithItems(w, run, [item("a")]);
-  assert.deepEqual(w.delivered, [{ runId: run.id, rev: 1, project: "ronda", routineId: r.id, title: "Signups up 18%", ping: true }]);
+  assert.deepEqual(w.delivered, [{ runId: run.id, rev: 1, project: "ronda", routineId: r.id, title: "Signups up 18%" }]);
   assert.equal(verdict.post, true, "the card to the project chat is decided exactly as before: the artifact does not replace it");
   assert.equal(w.run(run.id).artifactRev, 1, "remembered, so the sweep never asks again");
   assert.equal("artifactRev" in runWire(w.run(run.id)), false, "the marker stays on the box");
@@ -4015,84 +4015,50 @@ test("S2 a box without the work store still counts from the routines store alone
   assert.equal((await w.engine.summary()).failedUnpicked, 1);
 });
 
-test("S3 a findings run's report is its ONE ping: the routine sends no notification of its own and the report is handed over to ping as Ready", async () => {
+test("notify: a run of the project chat under \"When there's news\" sends nothing for findings; its card says so and leaves the decision to the chat", async () => {
   const { w, run } = await jobRun({}, { delivery: true });
-  await endWithItems(w, run, [item("a")]);
-  assert.deepEqual(w.notes, [], "no fireNotify for findings");
-  assert.deepEqual(w.delivered.map((d) => [d.runId, d.ping]), [[run.id, true]]);
+  const { verdict } = await endWithItems(w, run, [item("a")]);
+  assert.deepEqual(w.notes, []);
+  assert.deepEqual(w.news, []);
+  assert.equal(w.delivered.length, 1, "it is still Ready");
+  assert.match(verdict.text, /Ping me is "When there's news": no notification was sent\. Decide whether the user should be notified\./);
 });
 
-test("S3 each routine's notify setting decides whether its report pings: findings and always ping, failures and never do not; nothing sends a notification of the routine's own", async () => {
-  for (const [notify, ping] of [["findings", true], ["always", true], ["failures", false], ["never", false]]) {
+test("notify: \"On every run\" sends one notification and the card says it did; \"failures\" and \"never\" send none for findings and the card says so", async () => {
+  for (const [notify, titles, line] of [
+    ["always", ["Digest"], /the box already notified the user/],
+    ["failures", [], /Only when a run fails\\?": no notification was sent/],
+    ["never", [], /Never\\?": no notification was sent\. Don't notify the user\./],
+  ]) {
     const { w, run } = await jobRun({ notify }, { delivery: true });
-    await endWithItems(w, run, [item("a")]);
-    assert.deepEqual(w.notes, [], `${notify}: no fireNotify`);
-    assert.deepEqual(w.delivered.map((d) => d.ping), [ping], `${notify}: ping ${ping}`);
+    const { verdict } = await endWithItems(w, run, [item("a")]);
+    assert.deepEqual(w.notes.map((n) => n.title), titles, notify);
+    assert.match(verdict.text, line, notify);
   }
 });
 
-test("S3 what is unchanged: a failed run, a run that needs you and (under always) a run with nothing to report still send the routine's own notification; a run whose report can't be an artifact keeps its own too", async () => {
-  const failed = await jobRun({}, { delivery: true });
-  await failed.w.endJob(failed.run.id, { status: "failed", error: "boom" });
-  assert.deepEqual(failed.w.notes.map((n) => n.title), ["Digest · failed"]);
-  const quiet = await jobRun({ notify: "always" }, { delivery: true });
-  await endWithItems(quiet.w, quiet.run, null, { outcome: "nothing" });
-  assert.deepEqual(quiet.w.notes.map((n) => n.title), ["Digest · nothing new"]);
-  assert.deepEqual(quiet.w.delivered, [], "nothing to report makes no artifact");
-  const noRecord = await jobRun({}, {}); // (a world with no artifact record at all keeps the old ping)
-  await endWithItems(noRecord.w, noRecord.run, [item("a")]);
-  assert.deepEqual(noRecord.w.notes.map((n) => n.title), ["Digest"], "no artifact record on this box: the routine pings as it did");
-});
-
-test("S3 end to end on the real artifact book and the ping rules: a findings run produces exactly ONE ping, 'Ready: <routine name>', after the 5-minute window, and no fireNotify; a `never` routine produces none; one opened first produces none", async () => {
-  const run3 = async (notify, { openFirst = false } = {}) => {
-    const sent = [];
-    let clock = at(9, 5);
-    const timers = [];
-    const pings = createPings({ send: (p) => void sent.push(p), now: () => clock, setTimer: (fn, ms) => { const t = { fn, at: clock + ms, unref() {} }; timers.push(t); return t; }, clearTimer: (t) => { t.dead = true; }, warn: () => {} });
-    const fx = openFixture({
-      now: () => clock,
-      onRecorded: (rec) => { const ask = artifactPingOf(rec); if (ask) pings.artifact({ ...ask, projectName: "Ronda", isReady: () => fx.book.isReady(ask.id) }); },
-    });
-    try {
-      const reports = createRoutineReports({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), writeBody: async () => {}, removeBody: async () => {}, now: () => clock });
-      const { w, run } = await jobRun({ notify }, { delivery: { deliverReport: (a) => reports.deliver(a) } });
-      await endWithItems(w, run, [item("a")]);
-      if (openFirst) fx.book.seen(fx.book.all().rows[0].id);
-      clock += ARTIFACT_WINDOW_MS;
-      for (const t of timers.filter((x) => !x.dead && x.at <= clock)) await t.fn();
-      return { sent, notes: w.notes };
-    } finally { fx.close(); }
-  };
-  const findings = await run3("findings");
-  assert.deepEqual(findings.sent.map((p) => [p.kind, p.title, p.body]), [["artifact", "Ready: Digest", "Ronda · report to read"]]);
-  assert.deepEqual(findings.notes, [], "and no notification of the routine's own");
-  const never = await run3("never");
-  assert.deepEqual([never.sent, never.notes], [[], []]);
-  const opened = await run3("findings", { openFirst: true });
-  assert.deepEqual([opened.sent, opened.notes], [[], []]);
-});
-
-test("S3 a failed routine run pings AT MOST ONCE: its own notification follows the notify setting (failures, always: one; never: none) and the failure rule's scan, over the same run table, adds nothing", async () => {
-  for (const [notify, notes] of [["failures", 1], ["always", 1], ["never", 0]]) {
-    let clock = at(9, 0);
-    const fx = openFixture({ now: () => clock });
-    try {
-      const { w, run } = await jobRun({ notify }, { delivery: true });
-      const pinged = [];
-      const scan = createFailureScan({ handle: fx.handle, now: () => clock, warn: () => {}, failures: (f) => { pinged.push(...f.runs); return true; } });
-      await scan.scan(); // (the first scan only starts the clock)
-      await w.endJob(run.id, { status: "failed", error: "boom" });
-      // the run table row the box writes for a routine's run (kind `routine`), ended ten minutes ago
-      fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,?,?,?,?,?,?)", run.jobId, null, "ronda", "routine", "filed", "Digest", "failed", clock + 1_000, clock + 30_000);
-      clock += 12 * 60_000;
-      await scan.scan();
-      assert.equal(w.notes.length + pinged.length, notes, `${notify}: exactly ${notes} ping(s) for the failed run`);
-      assert.equal(pinged.length, 0, `${notify}: the failure rule leaves a routine's run to the routine`);
-    } finally {
-      fx.close();
+test("notify: a failed run of the project chat is news for it under \"When there's news\" (once), a notification under failures and always, and nothing under never", async () => {
+  for (const [notify, notes, news] of [["findings", 0, 1], ["failures", 1, 0], ["always", 1, 0], ["never", 0, 0]]) {
+    const { w, run } = await jobRun({ notify }, { delivery: true });
+    await w.endJob(run.id, { status: "failed", error: "boom" });
+    await w.engine.sweep?.();
+    assert.deepEqual([w.notes.length, w.news.length], [notes, news], notify);
+    if (news) {
+      assert.match(w.news[0].text, /Routine "Digest" failed: boom/);
+      assert.equal(w.news[0].send.title, "Digest · failed", "what the box sends when no chat is open");
+      assert.equal(w.news[0].runId, run.id);
     }
   }
+});
+
+test("notify: a routine with no chat still has the box send its findings", async () => {
+  const w = makeWorld();
+  const r = await w.make();
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.settle(run.sessionID);
+  assert.deepEqual(w.notes.map((n) => [n.source, n.title]), [["routine", "Digest"]]);
 });
 
 test("S2 end to end on a real artifact book and request store: a filed report is Ready for the project and opens as the report; a failed run counts until its item is picked up", async () => {
@@ -4205,7 +4171,7 @@ async function watchRun(extra, { notify = "findings", kind = "watch", report = {
   return { w, run };
 }
 
-test("watch: a run that doesn't escalate is not Ready and sends no ping, whatever the notify setting says; the run is still in the routine's history, unread", async () => {
+test("watch: a run that doesn't escalate is not Ready and sends no notification, whatever the notify setting says; the run is still in the routine's history, unread", async () => {
   for (const notify of ["findings", "always"]) {
     const { w, run } = await watchRun({}, { notify });
     assert.deepEqual(w.delivered, [], `${notify}: no artifact`);
@@ -4217,14 +4183,14 @@ test("watch: a run that doesn't escalate is not Ready and sends no ping, whateve
   assert.deepEqual([quiet.w.delivered, quiet.w.notes], [[], []]);
 });
 
-test("watch: a run that says it tripped its threshold or reached its conclusion is Ready and pings as that artifact (once), by the notify setting", async () => {
+test("watch: a run that says it tripped its threshold or reached its conclusion is Ready, and the chat is left to decide on a notification", async () => {
   for (const escalate of ["threshold", "conclusion"]) {
     const { w, run } = await watchRun({ escalate });
-    assert.deepEqual(w.delivered.map((d) => [d.runId, d.routineId === w.run(run.id).routineId, d.ping]), [[run.id, true, true]], escalate);
-    assert.deepEqual(w.notes, [], `${escalate}: the artifact pings, the routine doesn't add a second one`);
+    assert.deepEqual(w.delivered.map((d) => [d.runId, d.routineId === w.run(run.id).routineId]), [[run.id, true]], escalate);
+    assert.deepEqual(w.notes, [], `${escalate}: the chat decides`);
   }
   const never = await watchRun({ escalate: "threshold" }, { notify: "never" });
-  assert.deepEqual(never.w.delivered.map((d) => d.ping), [false], "notify never: Ready, no ping");
+  assert.deepEqual([never.w.delivered.length, never.w.notes], [1, []], "notify never: Ready, no notification");
 });
 
 test("watch: escalate is checked: an unknown word is refused, and so is escalate on a run with nothing to report (a conclusion is filed as findings)", async () => {
@@ -4235,11 +4201,11 @@ test("watch: escalate is checked: an unknown word is refused, and so is escalate
   assert.equal(w.run(run.id).reportCount, 0);
 });
 
-test("digest: a findings run is Ready and pings as before, with or without escalate; a nothing run is never Ready", async () => {
+test("digest: a findings run is Ready, with or without escalate; a nothing run is never Ready", async () => {
   const plain = await watchRun({}, { kind: "digest" });
-  assert.deepEqual(plain.w.delivered.map((d) => d.ping), [true]);
+  assert.equal(plain.w.delivered.length, 1);
   const flagged = await watchRun({ escalate: "threshold" }, { kind: "digest" });
-  assert.deepEqual(flagged.w.delivered.map((d) => d.ping), [true]);
+  assert.equal(flagged.w.delivered.length, 1);
   const nothing = await watchRun({ outcome: "nothing", items: undefined }, { kind: "digest", notify: "always" });
   assert.deepEqual(nothing.w.delivered, []);
 });
@@ -4247,7 +4213,7 @@ test("digest: a findings run is Ready and pings as before, with or without escal
 test("watch: a failed run still follows the notify setting (the quiet rule is about reports)", async () => {
   const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
   await w.endJob(run.id, { status: "failed", error: "boom" });
-  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · failed"]);
+  assert.deepEqual(w.news.map((n) => n.send.title), ["Digest · failed"]);
 });
 
 test("watch: the run prompt says the routine is a watch and explains escalate; a digest's prompt has none of it", () => {
@@ -4309,21 +4275,21 @@ test("watch: a failed run and one that needs you are unchanged", async () => {
   const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
   const job = await w.endJob(run.id, { status: "failed", error: "boom" });
   assert.deepEqual(await w.engine.routineResult({ ...job }), { post: false });
-  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · failed"]);
+  assert.deepEqual(w.news.map((n) => n.send.title), ["Digest · failed"]);
 });
 
-test("watch: a done run whose task ended needing a decision is not quiet: card, Ready artifact and ping as a digest's would", async () => {
+test("watch: a done run whose task ended needing a decision is not quiet: card and Ready artifact as a digest's would", async () => {
   for (const outcome of ["findings", "nothing"]) {
     const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
     await w.report(run.sessionID, { outcome, items: undefined });
     const job = await w.endJob(run.id, { endedBlocked: true });
     assert.equal((await w.engine.routineResult({ ...job })).post, true, `${outcome}: the card posts`);
     if (outcome === "findings") {
-      assert.deepEqual(w.delivered.map((d) => [d.runId, d.ping]), [[run.id, true]], "Ready, with its ping");
-      assert.deepEqual(w.notes, [], "the artifact is the ping");
+      assert.deepEqual(w.delivered.map((d) => d.runId), [run.id], "Ready");
+      assert.deepEqual(w.notes, [], "the chat decides");
     }
   }
-  // with notify "always" the blocked run's own notification is not silenced either (a nothing report: no artifact, so the routine pings)
+  // with notify "always" the blocked run's own notification is sent too
   const { w, run } = await jobRun({ kind: "watch", notify: "always" }, { delivery: true });
   await w.report(run.sessionID, { outcome: "nothing", items: undefined });
   await w.endJob(run.id, { endedBlocked: true });
@@ -4603,7 +4569,8 @@ test("Never can't be checked: the run fails and says why, with no session", asyn
  * A routine in a project on the real run binder and recovery ledger, its run `running`. As on the box, nothing has told the store the run
  * ended when the engine finishes it: the box's job-ended hooks run after. `on`: failure recovery is on.
  */
-async function recoveredRoutine(t, { on = true, bind = true, usable = null, extra = {} } = {}) {
+async function recoveredRoutine(t, { on = true, bind = true, usable = null, extra: given = {} } = {}) {
+  const extra = { notify: "failures", ...given }; // (the notifications under test are the box's own)
   const sw = statusWorld(t);
   const broken = { ledger: false };
   let w;
@@ -4711,6 +4678,17 @@ test("recovery on: when the next run is due, recovery gives up without asking an
   assert.deepEqual(pushed(w), TIMED_OUT);
   await w.engine.notifyGivenUp(run.id);
   assert.equal(w.notes.length, 1);
+});
+
+test("recovery on: under \"When there's news\" a given-up failure is news for the project's chat, not a notification", async (t) => {
+  const { w, run, engine, timeOut } = await recoveredRoutine(t, { extra: { notify: "findings", cron: "*/15 * * * *" } });
+  await timeOut();
+  assert.deepEqual(w.news, [], "held: recovery speaks first");
+  w.t += 16 * MIN;
+  await engine.tick();
+  await engine.tick();
+  await w.engine.notifyGivenUp(run.id);
+  assert.deepEqual([pushed(w), w.news.map((n) => n.runId)], [[], [run.id]]);
 });
 
 test("recovery on: a held run that files its report late gets the normal notification for that result", async (t) => {

@@ -4,11 +4,10 @@
 //   - createUpdateCheck (pure): available / not-available / manifest-fetch-
 //     throws → returns { available: false } without throwing. No live network
 //     — the `fetchImpl` is stubbed per test. No timers left running.
-//   - startServerUpdatePoller: boot-tick publishes ONE `serverUpdateAvailable`
-//     event + ONE notify for a fresh version, the second tick on the same
-//     manifest re-publishes NOTHING (dedup gate), a strictly newer manifest
-//     version resets the gate and publishes again. notify is injected so the
-//     test proves the bus-event and the notification fire from the same gate.
+//   - startServerUpdatePoller: a fresh version publishes ONE
+//     `serverUpdateAvailable` event, a later tick on the same manifest nothing
+//     (dedup gate), a strictly newer version publishes again. It notifies
+//     nobody: a `notify` passed in is never called.
 //   - defaultFetchManifest is exported but only smoke-tested (real network is
 //     not exercised here — see the MANIFEST_URL constant + the boot wire in
 //     src/server/index.mjs for the live path).
@@ -184,7 +183,7 @@ function makeNotifyRecorder() {
   };
 }
 
-test("poller: first tick on a newer manifest publishes ONE event AND fires notify", async () => {
+test("poller: first tick on a newer manifest publishes ONE event and sends no notification", async () => {
   const bus = fakeBus();
   const { calls: notifyCalls, notify } = makeNotifyRecorder();
   const { stop } = startServerUpdatePoller({
@@ -207,9 +206,7 @@ test("poller: first tick on a newer manifest publishes ONE event AND fires notif
     // listener sees `{version, notesUrl}` as the payload object.
     assert.equal(evt.payload?.version, "9.9.9");
     assert.equal(evt.payload?.notesUrl, "https://mantaui.com/releases");
-    assert.equal(notifyCalls.length, 1);
-    assert.match(notifyCalls[0].message, /Server update 9\.9\.9 available/);
-    assert.equal(notifyCalls[0].sessionID, null);
+    assert.equal(notifyCalls.length, 0, "the banner is the only announcement");
   } finally {
     stop();
   }
@@ -233,84 +230,34 @@ test("poller: same-version manifest → no publish, no notify", async () => {
   }
 });
 
-test("poller: dedup — re-tick on the SAME newer version does NOT republish", async () => {
-  // Drive the gate directly via createUpdateCheck to avoid waiting 6h for the
-  // setInterval: the same `lastNotifiedVersion` gate that the boot-tick uses
-  // is what guards every later tick. Three ticks, one manifest, must yield
-  // exactly one publish + one notify.
+/** The real poller on a mocked interval: `next()` is its following timer tick. */
+async function pollerAt(t, version) {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const bus = fakeBus();
-  const { calls: notifyCalls, notify } = makeNotifyRecorder();
-  const manifest = NEWER("9.9.9");
-  const { tick } = createUpdateCheck({
-    fetchManifest: async () => manifest,
-    currentVersion: "1.2.3",
-  });
+  const settle = () => new Promise((r) => setImmediate(r));
+  const w = { version, published: () => updateEvents(bus).map((e) => e.payload?.version) };
+  const poller = startServerUpdatePoller({ bus, currentVersion: "1.2.3", fetchManifest: async () => NEWER(w.version) });
+  t.after(() => poller.stop());
+  await settle();
+  w.next = async () => {
+    t.mock.timers.tick(6 * 3_600_000);
+    await settle();
+  };
+  return w;
+}
 
-  let lastNotifiedVersion = null;
-  async function maybePublish() {
-    const r = await tick();
-    if (!r.available || !r.version) return;
-    if (r.version === lastNotifiedVersion) return;
-    lastNotifiedVersion = r.version;
-    bus.publish({
-      kind: "serverUpdateAvailable",
-      payload: { version: r.version, notesUrl: r.notesUrl ?? null },
-    });
-    await notify({
-      message: `Server update ${r.version} available`,
-      title: "mantaui",
-      sessionID: null,
-    });
-  }
-
-  await maybePublish();
-  await maybePublish();
-  await maybePublish();
-  assert.equal(updateEvents(bus).length, 1);
-  assert.equal(notifyCalls.length, 1);
+test("poller: dedup — re-tick on the SAME newer version does NOT republish", async (t) => {
+  const w = await pollerAt(t, "9.9.9");
+  await w.next();
+  await w.next();
+  assert.deepEqual(w.published(), ["9.9.9"]);
 });
 
-test("poller: gate advances — strictly newer manifest version resets dedup", async () => {
-  // Same gate shape as the previous test, but the manifest version bumps from
-  // 9.9.9 → 10.0.0 between ticks. The second tick MUST publish a second time
-  // (and fire a second notify).
-  const bus = fakeBus();
-  const { calls: notifyCalls, notify } = makeNotifyRecorder();
-  let manifestVersion = "9.9.9";
-  const { tick } = createUpdateCheck({
-    fetchManifest: async () => ({
-      version: manifestVersion,
-      notes_url: "https://mantaui.com/releases",
-      min_client: "0.0.0",
-    }),
-    currentVersion: "1.2.3",
-  });
-
-  let lastNotifiedVersion = null;
-  async function maybePublish() {
-    const r = await tick();
-    if (!r.available || !r.version) return;
-    if (r.version === lastNotifiedVersion) return;
-    lastNotifiedVersion = r.version;
-    bus.publish({
-      kind: "serverUpdateAvailable",
-      payload: { version: r.version, notesUrl: r.notesUrl ?? null },
-    });
-    await notify({
-      message: `Server update ${r.version} available`,
-      title: "mantaui",
-      sessionID: null,
-    });
-  }
-
-  await maybePublish();
-  manifestVersion = "10.0.0";
-  await maybePublish();
-
-  assert.equal(updateEvents(bus).length, 2);
-  assert.equal(updateEvents(bus)[0].payload?.version, "9.9.9");
-  assert.equal(updateEvents(bus)[1].payload?.version, "10.0.0");
-  assert.equal(notifyCalls.length, 2);
+test("poller: gate advances — strictly newer manifest version resets dedup", async (t) => {
+  const w = await pollerAt(t, "9.9.9");
+  w.version = "10.0.0";
+  await w.next();
+  assert.deepEqual(w.published(), ["9.9.9", "10.0.0"]);
 });
 
 test("poller: stop() clears the interval timer", async () => {
@@ -698,15 +645,15 @@ test("poller.check(): an available update is reported AND raises the banner", as
       events.some((p) => p.version === "9.9.9" && p.notesUrl === "https://mantaui.com/releases"),
       "a banner carries the right version + notesUrl",
     );
-    assert.equal(notified.length, 1, "push deduped — one per version regardless of callers");
+    assert.equal(notified.length, 0, "no notification, whoever asks");
   } finally {
     stop();
   }
 });
 
-test("poller.check(): repeated checks keep answering, but notify at most once", async () => {
+test("poller.check(): repeated checks keep answering, and notify nobody", async () => {
   // Clicking the button twice must report the truth twice — the dedup gate is
-  // for the SIDE EFFECTS (banner + push), never for the answer.
+  // for the banner, never for the answer.
   const bus = fakeBus();
   const notified = [];
   const { stop, check } = startServerUpdatePoller({
@@ -723,38 +670,11 @@ test("poller.check(): repeated checks keep answering, but notify at most once", 
     // `check()` re-surfaces the banner on every call (forceBanner) — this is
     // the reconnect case where a desktop that came back after a release should
     // see the banner even though the box's timer already notified that version.
-    // The banner is an idempotent store set, so re-publishing is harmless. The
-    // PUSH stays deduped: same version → one push, never a re-buzz.
+    // The banner is an idempotent store set, so re-publishing is harmless.
     assert.ok(updateEvents(bus).length >= 2, "a repeat check re-surfaces the banner (forceBanner)");
-    assert.equal(notified.length, 1, "push deduped — at most once per version");
+    assert.equal(notified.length, 0);
   } finally {
     stop();
   }
 });
 
-test("poller.check(): concurrent checks still push at most ONCE", async () => {
-  // The dedup gate reads and writes `lastNotifiedVersion` with no `await`
-  // between them, so concurrent checks resume as sequential microtasks and the
-  // second sees the gate already closed. That atomicity is what stops "user
-  // pressed the button just as the timer fired" from double-notifying — it is
-  // easy to break by adding an await inside the gate, so pin the PUSH. (The
-  // banner may be published a few times — it is an idempotent store set and
-  // `check()` force-re-surfaces it — but a push must fire once per version.)
-  const bus = fakeBus();
-  const notified = [];
-  const { stop, check } = startServerUpdatePoller({
-    bus,
-    currentVersion: "1.2.3",
-    notify: async (n) => notified.push(n),
-    fetchManifest: async () => NEWER("9.9.9"),
-  });
-  try {
-    const [a, b] = await Promise.all([check(), check()]);
-    assert.equal(a.available, true);
-    assert.equal(b.available, true, "every caller gets the real answer");
-    assert.ok(updateEvents(bus).length >= 1, "banner surfaced at least once");
-    assert.equal(notified.length, 1, "one push, not one per caller");
-  } finally {
-    stop();
-  }
-});

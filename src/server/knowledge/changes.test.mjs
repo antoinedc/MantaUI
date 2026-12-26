@@ -47,10 +47,10 @@ test("get returns internals (commit, decision, batch, data); setError is visible
   assert.equal(log.get("nope"), null);
 });
 
-test("unknown kinds fall back to notice; countsSince groups by kind", async () => {
+test("unknown kinds fall back to notice", async () => {
   const log = await rig();
   log.add({ kind: "weird", summary: "x" });
   log.add({ kind: "dropped", summary: "y" });
   log.add({ kind: "dropped", summary: "z" });
-  assert.deepEqual(log.countsSince(0), { notice: 1, dropped: 2 });
+  assert.deepEqual(log.list({ limit: 10 }).items.map((c) => c.kind).sort(), ["dropped", "dropped", "notice"]);
 });

@@ -1,5 +1,5 @@
 // End-to-end: the REAL knowledge modules (engine, store, curator layer, capture, corrections, repo writer, skills,
-// trial, blackboard import, weekly notice, routes + RPC channels) wired exactly as manta-server wires them
+// trial, blackboard import, routes + RPC channels) wired exactly as manta-server wires them
 // (`createKnowledgeParts`), over a real git store in a temp dir and a temp MANTA_STATE_HOME. Only the edges are
 // fake: opencode (transcripts, sessions), the model runner, the forge's pull-request API and the db worker.
 import { test } from "node:test";
@@ -140,7 +140,7 @@ async function e2eRig({ stored, transcripts = {}, runner, sessions = { ses_one: 
 test("every part reports on with the production wiring", async () => {
   const r = await e2eRig({});
   const { parts } = await r.engine.status();
-  for (const k of ["curator", "userAuthorship", "commandCheck", "corrections", "repoWriter", "skills", "globalBlock", "capture", "trial", "weeklyNotice"]) {
+  for (const k of ["curator", "userAuthorship", "commandCheck", "corrections", "repoWriter", "skills", "globalBlock", "capture", "trial"]) {
     assert.equal(parts[k], "on", `${k}: ${parts[k]}`);
   }
   await r.engine.stop();
@@ -265,24 +265,20 @@ test("repository clones: the clean-up keeps the clone of an outward project and 
   await r.engine.stop();
 });
 
-test("the weekly summary is sent once, by the weekly notice — not by the tidy-up, not by the curator", async () => {
+test("a week of changes sends no weekly summary notification (Settings → Knowledge lists them)", async () => {
   const r = await e2eRig({
     transcripts: UEV,
     runner: (a) => (a.taskClass === "curator-rules" ? decide([ruleDecision()]) : decide([])),
   });
   r.slug = await r.slugOf("ses_one");
   await r.slugOf("ses_two");
-  await r.engine.maintenance(); // starts the weekly clock
+  await r.engine.maintenance();
   await r.post("/api/knowledge/notes", { sessionID: "ses_one", kind: "preference", text: "Use pnpm instead of npm", refs: refs3 });
   await r.engine.runCurator(r.slug, { force: true });
   r.clock.t += 8 * 24 * 3600 * 1000;
   await r.engine.runTidy({ force: true });
   await r.engine.maintenance();
-  const weekly = r.notes.filter((n) => n.tag === "knowledge-weekly");
-  assert.equal(weekly.length, 1, JSON.stringify(r.notes.map((n) => n.tag)));
-  assert.match(weekly[0].message, /This week/);
-  await r.engine.maintenance();
-  assert.equal(r.notes.filter((n) => n.tag === "knowledge-weekly").length, 1, "not again until next week");
+  assert.deepEqual(r.notes.filter((n) => n.tag === "knowledge-weekly"), []);
   await r.engine.stop();
 });
 

@@ -332,7 +332,7 @@ describe("the schedule's own controls, as on its page", () => {
   it("Active, Change it… and Run now are the Schedule page's: the same words and the same calls", async () => {
     const m = await open();
     expect(q(".wm-rr-name")!.textContent).toBe("Daily ronda pulse");
-    expect(q(".wm-rr-sub")!.textContent).toBe("Every day at 9:00 · Ronda · tells you only when something changed");
+    expect(q(".wm-rr-sub")!.textContent).toBe("Every day at 9:00 · Ronda · Manta decides when to tell you");
     expect(q('input[role="switch"]')!.hasAttribute("checked") || (q('input[role="switch"]') as HTMLInputElement).checked).toBe(true);
     await press(button("Run now")!);
     expect(m.api.calls.routinesRunNow).toEqual([["rondapuls"]]);

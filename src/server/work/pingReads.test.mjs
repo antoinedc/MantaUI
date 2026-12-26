@@ -1,156 +1,9 @@
-// S3: what feeds the pings. The failure rule against a real request store (runs go in through the run binder and the tracker engine, the way the box makes them), and the
-// decisions read from the Needs-you read.
+// What the Needs-you read says: the entries that wait for the person, which are new, and the phone's icon number.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { P, Q, statusWorld, T0 } from "./statusWorld.mjs";
-import { badgeStore, FAILURE_BATCH, READ_LAG_MS, SQL, createDecisionWatch, createFailureScan, decisionEntries, seenStore } from "./pingReads.mjs";
-import { FAILURE_WAIT_MS } from "./pings.mjs";
-import { planProblems } from "./queryPlan.mjs";
+import { statusWorld } from "./statusWorld.mjs";
+import { badgeStore, READ_LAG_MS, createDecisionWatch, decisionEntries, seenStore } from "./pingReads.mjs";
 
-const MIN = 60_000;
-
-function scanWorld(t) {
-  const w = statusWorld(t);
-  w.sent = [];
-  w.calls = [];
-  w.scanner = createFailureScan({
-    handle: w.store.trackerHandle(), now: () => w.now, warn: () => {},
-    projectName: (slug) => ({ [P]: "Project one", [Q]: "Project two" })[slug] ?? null,
-    failures: (f) => { w.calls.push(f); for (const r of f.runs) w.sent.push({ ...r, project: f.project, projectName: f.projectName }); return true; },
-  });
-  return w;
-}
-const itemOf = (w, job) => w.sql("SELECT item_id FROM item_run WHERE job_id=?", job.id).item_id;
-
-test("A9.1 a run that failed pings only after 10 minutes, and once", async (t) => {
-  const w = scanWorld(t);
-  await w.scanner.scan(); // (the first scan only starts the clock)
-  const failed = await w.ended("failed", { agoMs: 9 * MIN });
-  await w.scanner.scan();
-  assert.equal(w.sent.length, 0, "9 minutes: not yet");
-  w.now += 2 * MIN;
-  await w.scanner.scan();
-  assert.equal(w.sent.length, 1);
-  assert.equal(w.sent[0].runId, failed.id);
-  assert.equal(w.sent[0].project, P);
-  assert.equal(w.sent[0].projectName, "Project one");
-  assert.equal(w.sent[0].itemId, itemOf(w, failed));
-  assert.ok(Number.isInteger(w.sent[0].number));
-  w.now += 5 * MIN;
-  await w.scanner.scan();
-  assert.equal(w.sent.length, 1, "the next scan does not announce it again");
-});
-
-test("A9.1 a failure a newer run, a hold or a waiting row picked up pings nothing", async (t) => {
-  // each case: the run failed 9 minutes ago, something picks it up, and 2 minutes later (11 after the failure) the scan looks
-  // a newer run on the same item
-  const a = scanWorld(t);
-  await a.scanner.scan();
-  const failed = await a.ended("failed", { agoMs: 9 * MIN });
-  await a.bind(a.job({ title: "Retry", createdAt: a.now - MIN }), { named: { item: itemOf(a, failed) } });
-  a.now += 2 * MIN;
-  await a.scanner.scan();
-  assert.equal(a.sent.length, 0, "retried");
-  // a hold on the item: someone was asked
-  const b = scanWorld(t);
-  await b.scanner.scan();
-  const heldRun = await b.ended("failed", { agoMs: 9 * MIN });
-  b.store.trackerHandle().run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "x", text: "t", since: T0 }), itemOf(b, heldRun));
-  b.now += 2 * MIN;
-  await b.scanner.scan();
-  assert.equal(b.sent.length, 0, "asked about");
-  // a row of the item waiting to start
-  const c = scanWorld(t);
-  await c.scanner.scan();
-  const queued = await c.ended("failed", { agoMs: 9 * MIN });
-  await c.engine.label({ kind: "you", id: "user", project: P }, { item: itemOf(c, queued), add: ["L3"], note: "n" });
-  c.now += 2 * MIN;
-  await c.scanner.scan();
-  assert.equal(c.sent.length, 0, "picked up");
-  // the control: the same failure with none of it
-  const d = scanWorld(t);
-  await d.scanner.scan();
-  await d.ended("failed", { agoMs: 9 * MIN });
-  d.now += 2 * MIN;
-  await d.scanner.scan();
-  assert.equal(d.sent.length, 1);
-});
-
-test("S3 a failed ROUTINE run is not the failure scan's: the routine's own notification is its one ping, an ordinary task's run still pings", async (t) => {
-  const w = scanWorld(t);
-  await w.scanner.scan();
-  const routine = await w.ended("failed", { agoMs: 9 * MIN, routine: { routineId: "rtn1", runId: "run1" } });
-  const task = await w.ended("failed", { agoMs: 9 * MIN });
-  assert.equal(w.sql("SELECT kind FROM item_run WHERE job_id=?", routine.id).kind, "routine", "the run table says it is a routine's");
-  w.now += 2 * MIN;
-  await w.scanner.scan();
-  assert.deepEqual(w.sent.map((r) => r.runId), [task.id]);
-});
-
-test("A9.1 a failure of an item that is closed, a run that did not fail, and one from before the rule existed ping nothing", async (t) => {
-  const w = scanWorld(t);
-  await w.ended("failed", { agoMs: 30 * MIN }); // ended before the first scan: the past is not announced
-  await w.scanner.scan();
-  await w.ended("done", { agoMs: 9 * MIN });
-  const closed = await w.ended("failed", { agoMs: 9 * MIN });
-  w.store.trackerHandle().run("UPDATE item SET state_category='done' WHERE id=?", itemOf(w, closed));
-  w.now += 2 * MIN;
-  await w.scanner.scan();
-  assert.equal(w.sent.length, 0);
-});
-
-test("A9.1 where a scan stopped is kept in the store: a restart neither repeats nor skips", async (t) => {
-  const w = scanWorld(t);
-  await w.scanner.scan();
-  await w.ended("failed", { agoMs: 9 * MIN });
-  w.now += 2 * MIN;
-  await w.scanner.scan();
-  assert.equal(w.sent.length, 1);
-  const again = createFailureScan({ handle: w.store.trackerHandle(), now: () => w.now, warn: () => {}, failures: (f) => { for (const r of f.runs) w.sent.push(r); return true; } }); // (a new process)
-  await again.scan();
-  assert.equal(w.sent.length, 1, "not repeated");
-  await w.ended("failed", { agoMs: 9 * MIN, project: Q });
-  w.now += 2 * MIN;
-  await again.scan();
-  assert.equal(w.sent.length, 2, "and the next one is not skipped");
-});
-
-test("A9.1 after a long stop only the last hour's failures are announced", async (t) => {
-  const w = scanWorld(t);
-  await w.scanner.scan();
-  w.now += 6 * 60 * MIN; // the box was down
-  const old = await w.ended("failed", { agoMs: 5 * 60 * MIN });
-  await w.ended("failed", { agoMs: 30 * MIN });
-  await w.ended("failed", { agoMs: 11 * MIN });
-  await w.scanner.scan();
-  assert.equal(w.sent.length, 2);
-  assert.ok(!w.sent.some((f) => f.runId === old.id), "the one from five hours ago is not announced late");
-});
-
-test("the failure read starts from an index and is bounded", (t) => {
-  const h = statusWorld(t).store.trackerHandle();
-  assert.deepEqual(planProblems(h, { failedUnpicked: SQL.failedUnpicked, failureOpen: SQL.failureOpen }, { forbid: ["item_run", "item_event", "item", "item_link", "dispatch", "item_label", "artifact"] }), []);
-  assert.match(SQL.failedUnpicked, /LIMIT 100/);
-  assert.equal(FAILURE_BATCH, 100);
-  assert.equal(FAILURE_WAIT_MS, 10 * MIN);
-});
-
-test("A9.1 a project's failures in one scan are handed over together, once per project; each can be asked again whether it is still unpicked", async (t) => {
-  const w = scanWorld(t);
-  await w.scanner.scan();
-  const a = await w.ended("failed", { agoMs: 9 * MIN });
-  await w.ended("failed", { agoMs: 9 * MIN });
-  await w.ended("failed", { agoMs: 9 * MIN, project: Q });
-  w.now += 2 * MIN;
-  await w.scanner.scan();
-  assert.deepEqual(w.calls.map((c) => [c.project, c.runs.length]), [[P, 2], [Q, 1]]);
-  const run = w.calls[0].runs.find((r) => r.runId === a.id);
-  assert.equal(run.isOpen(), true);
-  await w.bind(w.job({ title: "Retry", createdAt: w.now - MIN }), { named: { item: itemOf(w, a) } });
-  assert.equal(run.isOpen(), false, "a retry since: it is picked up");
-});
-
-// ---- the decisions
 
 const NEEDS = {
   questions: [
@@ -196,10 +49,9 @@ function watchWorld(reads, over = {}) {
   const w = { calls: [], timers: [], reads: [...reads], now: BOOT + 10 * MIN_ };
   w.make = (extra = {}) => createDecisionWatch({
     read: async () => { const r = w.reads.length > 1 ? w.reads.shift() : w.reads[0]; if (r instanceof Error) throw r; return r; },
-    decision: (d) => w.calls.push(["decision", d.id, d.project, d.projectName, d.sessionId]),
+    decision: (d) => w.calls.push(["decision", d.id, d.project, d.sessionId]),
     withdraw: (id) => w.calls.push(["withdraw", id]),
     placeSession: async (sid) => (sid === "ses_1" ? "envie" : null),
-    projectName: async (slug) => ({ envie: "Envie", ronda: "Ronda" })[slug] ?? null,
     now: () => w.now, bootAt: BOOT,
     setTimer: (fn) => { const timer = { fn, unref() {} }; w.timers.push(timer); return timer; },
     warn: () => {},
@@ -217,7 +69,7 @@ test("A9.1 what already waited at start-up pings nothing; one raised after the b
   assert.deepEqual(w.calls, []);
   w.now += MIN_;
   await w.watch.check();
-  assert.deepEqual(w.calls, [["decision", "question:sq_2", "ronda", "Ronda", null]]);
+  assert.deepEqual(w.calls, [["decision", "question:sq_2", "ronda", null]]);
   await w.watch.check();
   assert.deepEqual(w.calls.slice(1), [["withdraw", "question:sq_1"], ["withdraw", "question:sq_2"]]);
 });
@@ -271,7 +123,7 @@ test("A9.1 a chat's question is placed through its session; one the box can't pl
   const w = watchWorld([{}, { chatQuestions: [{ id: "que_a", sessionId: "ses_1", question: "A?" }, { id: "que_b", sessionId: "ses_x", question: "B?" }] }]);
   await w.watch.check();
   await w.watch.check();
-  assert.deepEqual(w.calls, [["decision", "que_a", "envie", "Envie", "ses_1"], ["decision", "que_b", null, null, "ses_x"]]);
+  assert.deepEqual(w.calls, [["decision", "que_a", "envie", "ses_1"], ["decision", "que_b", null, "ses_x"]]);
 });
 
 test("A9.1 hints are read once after a short quiet, and one that arrives while a read is out reads again", async () => {

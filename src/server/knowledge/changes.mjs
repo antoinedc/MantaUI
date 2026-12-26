@@ -65,10 +65,6 @@ export function createChangeLog({ state, now = Date.now } = {}) {
     setError(id, error) {
       db.prepare("UPDATE changes SET error = ? WHERE id = ?").run(String(error ?? "").slice(0, 300), id);
     },
-    /** Counts since `sinceMs` per kind (the weekly summary notification). */
-    countsSince(sinceMs) {
-      return Object.fromEntries(db.prepare("SELECT kind, COUNT(*) AS n FROM changes WHERE at >= ? GROUP BY kind").all(sinceMs).map((r) => [r.kind, r.n]));
-    },
     prune(keepMs = 180 * 24 * 3600 * 1000) {
       db.prepare("DELETE FROM changes WHERE at < ?").run(now() - keepMs);
     },

@@ -1,4 +1,4 @@
-// src/server/forge/sinks.test.mjs — the forge + push progress sinks (BET-798).
+// src/server/forge/sinks.test.mjs — the forge progress sink (BET-798).
 // Pure / injected only — no live tmux, opencode or network.
 
 import { test } from "node:test";
@@ -9,7 +9,6 @@ import {
   planForgeComment,
   forgeCommentBody,
   isForgeComment,
-  pushSinkAction,
   FORGE_TOPIC_PREFIX,
 } from "./sinks.mjs";
 
@@ -59,37 +58,24 @@ test("forge sink: two reports produce one comment id (update, not append)", asyn
 });
 
 test("forge sink: a different topic creates its own comment", async () => {
-  const calls = [];
   const comments = [];
-  await ensureCommentByTopic({
-    repo,
-    number: 1,
-    topic: "job-a",
-    text: "x",
-    listComments: async () => ({ data: [...comments] }),
-    createComment: async (_r, _n, b) => {
-      const id = calls.length;
-      calls.push(id);
-      comments.push({ id, body: b });
-      return { data: { id } };
-    },
-    updateComment: async () => {},
-  });
-  await ensureCommentByTopic({
-    repo,
-    number: 1,
-    topic: "job-b",
-    text: "y",
-    listComments: async () => ({ data: [...comments] }),
-    createComment: async (_r, _n, b) => {
-      const id = calls.length;
-      calls.push(id);
-      comments.push({ id, body: b });
-      return { data: { id } };
-    },
-    updateComment: async () => {},
-  });
-  assert.equal(calls.length, 2); // two distinct topics → two comments
+  const say = (topic, text) =>
+    ensureCommentByTopic({
+      repo,
+      number: 1,
+      topic,
+      text,
+      listComments: async () => ({ data: [...comments] }),
+      createComment: async (_r, _n, body) => {
+        const id = comments.length;
+        comments.push({ id, body });
+        return { data: { id } };
+      },
+      updateComment: async () => {},
+    });
+  await say("job-a", "x");
+  await say("job-b", "y");
+  assert.equal(comments.length, 2); // two distinct topics → two comments
 });
 
 test("planForgeComment appends the hidden topic marker and finds it again", () => {
@@ -100,30 +86,4 @@ test("planForgeComment appends the hidden topic marker and finds it again", () =
   const again = planForgeComment([{ id: 1, body: plan.body }], { topic, text: "world" });
   assert.equal(again.kind, "update");
   assert.equal(again.id, 1);
-});
-
-// ---------------------------------------------------------------------------
-// push sink — working silent; blocked/failed immediate; done informational
-// ---------------------------------------------------------------------------
-
-test("push sink: working produces nothing", () => {
-  assert.equal(pushSinkAction({ state: "working", label: "Doing", sessionID: "s" }), null);
-});
-
-test("push sink: blocked is an urgent, immediate notification", () => {
-  const a = pushSinkAction({ state: "blocked", label: "Need a decision", sessionID: "s" });
-  assert.equal(a.urgent, true);
-  assert.equal(a.message, "Need a decision");
-  assert.equal(a.sessionID, "s");
-});
-
-test("push sink: failed is an urgent, immediate notification", () => {
-  const a = pushSinkAction({ state: "failed", label: "Build broke", sessionID: "s" });
-  assert.equal(a.urgent, true);
-});
-
-test("push sink: done is an informational (non-urgent) notification", () => {
-  const a = pushSinkAction({ state: "done", label: "All tests pass", sessionID: "s" });
-  assert.equal(a.urgent, false);
-  assert.equal(a.message, "All tests pass");
 });

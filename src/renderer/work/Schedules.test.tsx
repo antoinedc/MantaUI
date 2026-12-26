@@ -221,7 +221,7 @@ describe("a schedule's page", () => {
   it("names the schedule, says when it runs, for which project and what it tells you; breadcrumb back to Schedules", async () => {
     const { onBack } = await open();
     expect(q("h1")!.textContent).toBe("Weekly duplicate-merge review");
-    expect(q(".wm-lede")!.textContent).toBe("Every Friday at 10:00 · Envie · tells you only when something changed");
+    expect(q(".wm-lede")!.textContent).toBe("Every Friday at 10:00 · Envie · Manta decides when to tell you");
     expect(q('[data-testid="wm-schedule-crumbs"] b')!.textContent).toBe("Weekly duplicate-merge review");
     await press(button(/^Routines/, q('[data-testid="wm-schedule-crumbs"]')!));
     expect(onBack).toHaveBeenCalledTimes(1);

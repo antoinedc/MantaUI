@@ -2,11 +2,8 @@
 //
 // Pulls the static version manifest from mantaui.com once at boot and every 6h,
 // compares against the running `currentVersion`, and on a newer release:
-//   1. publishes a `serverUpdateAvailable` bus event for the renderer banner
-//      (stage 3 will surface this as the shared UpdateBar component), AND
-//   2. fires ONE informational notification through the existing
-//      `push.fireNotify` router (the same path the AI `notify` tool uses) so
-//      a closed/minimised app still gets told via Web Push / APNs.
+//   publishes a `serverUpdateAvailable` bus event for the renderer banner. It
+//   sends no notification (notify by judgment §3.6).
 // Dedup is per-version: a re-poll of the same version publishes nothing. A
 // strictly newer version resets the gate.
 //
@@ -193,9 +190,8 @@ export function createUpdateCheck({ fetchManifest, currentVersion, url, isUnfini
  *
  *   - runs `tick()` once immediately, then every 6h
  *   - re-entrancy guarded inside `tick()` (no duplicate publishes per tick)
- *   - on `available:true`, publishes ONE `serverUpdateAvailable` bus event AND
- *     fires ONE informational notification via the injected `notify` (the
- *     caller passes `push.fireNotify` in production; tests pass a stub)
+ *   - on `available:true`, publishes ONE `serverUpdateAvailable` bus event (no
+ *     notification: the banner is how the user learns)
  *   - dedup gate: `lastNotifiedVersion` ensures a single version is published
  *     AT MOST ONCE across the whole process lifetime — re-poll of the same
  *     manifest version is a no-op, a strictly newer version resets the gate
@@ -208,20 +204,19 @@ export function createUpdateCheck({ fetchManifest, currentVersion, url, isUnfini
  * RPC behind Settings → About, and the desktop's check-on-connect) reuses one
  * code path instead of growing a second fetch+compare that could disagree with
  * the banner. It is deliberately the full `runTick`, not a bare `tick`: a
- * manual check that finds an update should also raise the banner and fire the
- * notification exactly as the timer would, and the per-version dedup makes
- * that idempotent no matter how often the user clicks.
+ * manual check that finds an update should also raise the banner exactly as the
+ * timer would, and the per-version dedup makes that idempotent no matter how
+ * often the user clicks.
  *
  * @param {object} deps
  * @param {{ publish: (evt:any) => void }} deps.bus
  * @param {string} deps.currentVersion
- * @param {(args:{message:string, title?:string, sessionID?:string|null}) => Promise<any>} [deps.notify]
  * @param {(url:string) => Promise<any>} [deps.fetchManifest]
  * @param {() => boolean} [deps.isUnfinished]
  * @returns {{ stop: () => void, check: () => Promise<{available:boolean, version?:string, notesUrl?:string|null}> }}
  */
 export function startServerUpdatePoller(
-  { bus, currentVersion, notify, fetchManifest, isUnfinished } = {},
+  { bus, currentVersion, fetchManifest, isUnfinished } = {},
 ) {
   // A fetcher of this poller's OWN, not the shared `defaultFetchManifest`
   // singleton, so the conditional-GET cache belongs to exactly one poller and
@@ -234,76 +229,46 @@ export function startServerUpdatePoller(
   });
   let lastNotifiedVersion = null;
 
-  // Emit the two side effects of an available update, with separate gating.
-  //
-  // - The BANNER bus event is what any CONNECTED desktop shows. The timer lets
-  //   it through only once per version (a dismissed banner must not come back
-  //   every 30 minutes); an on-demand check passes `forceBanner:true` so a
-  //   desktop that reconnects AFTER a release — and therefore never saw the
-  //   timer's one-and-only banner — surfaces it on open. The banner is an
-  //   idempotent store set on the client, so re-publishing is harmless.
-  // - The PUSH is deduped for both paths: re-surfacing a banner on a fresh
-  //   connect must not re-buzz the phone.
-  async function publish(result, { forceBanner }) {
-    const firstForVersion = result.version !== lastNotifiedVersion;
-    if (forceBanner || firstForVersion) {
-      // Match the bus envelope documented in src/server/events.mjs: every
-      // `{kind, payload}` event from the server carries the per-kind fields
-      // INSIDE `payload`, not as siblings of `kind`. The renderer's
-      // dispatchFrame (src/renderer/api/httpApi.ts) destructures `{kind,
-      // payload}`; nesting here is what makes the `onServerUpdateAvailable`
-      // subscription see `{version, notesUrl}`.
-      bus.publish({
-        kind: "serverUpdateAvailable",
-        payload: { version: result.version, notesUrl: result.notesUrl ?? null },
-      });
-    }
-    if (!firstForVersion) return;
-
-    // Written before the first await below, so two racing ticks cannot both
-    // pass this gate (JS microtasks resume sequentially; the second sees the
-    // gate already closed). This atomicity is what stops a check that races
-    // the timer from double-notifying.
+  // Raise the BANNER bus event, what any CONNECTED desktop shows. The timer lets
+  // it through only once per version (a dismissed banner must not come back
+  // every 30 minutes); an on-demand check passes `forceBanner:true` so a
+  // desktop that reconnects AFTER a release — and therefore never saw the
+  // timer's one-and-only banner — surfaces it on open. The banner is an
+  // idempotent store set on the client, so re-publishing is harmless.
+  function publish(result, { forceBanner }) {
+    if (!forceBanner && result.version === lastNotifiedVersion) return;
+    // Match the bus envelope documented in src/server/events.mjs: every
+    // `{kind, payload}` event from the server carries the per-kind fields
+    // INSIDE `payload`, not as siblings of `kind`. The renderer's
+    // dispatchFrame (src/renderer/api/httpApi.ts) destructures `{kind,
+    // payload}`; nesting here is what makes the `onServerUpdateAvailable`
+    // subscription see `{version, notesUrl}`.
+    bus.publish({
+      kind: "serverUpdateAvailable",
+      payload: { version: result.version, notesUrl: result.notesUrl ?? null },
+    });
     lastNotifiedVersion = result.version;
-
-    if (typeof notify === "function") {
-      try {
-        await notify({
-          message: `Server update ${result.version} available`,
-          title: "mantaui",
-          sessionID: null,
-        });
-      } catch (e) {
-        // Push must never crash the poller; mirror the warn-and-continue
-        // pattern used elsewhere in push.mjs.
-        console.warn(
-          "[serverUpdate] notify failed:",
-          e?.message ?? e,
-        );
-      }
-    }
   }
 
   async function runTick() {
     const result = await tick();
     // Always hand the caller the comparison result — `check()` returns this so
     // a manual check can say "up to date" as confidently as "update available".
-    // The dedup below gates only the SIDE EFFECTS (banner + push), never the
-    // answer, so clicking the button twice reports the truth twice while
-    // notifying at most once.
+    // The dedup gates only the banner, never the answer, so clicking the button
+    // twice reports the truth twice.
     if (!result?.available || !result.version) return result ?? { available: false, ok: true };
-    await publish(result, { forceBanner: false });
+    publish(result, { forceBanner: false });
     return result;
   }
 
   // The ON-DEMAND path (Settings → About button, and the desktop's
   // check-on-connect). Same comparison as the timer, but it always re-raises
   // the banner (forceBanner:true) so a client that connects after a release
-  // still sees it, while the push stays deduped.
+  // still sees it.
   async function check() {
     const result = await tick();
     if (!result?.available || !result.version) return result ?? { available: false, ok: true };
-    await publish(result, { forceBanner: true });
+    publish(result, { forceBanner: true });
     return result;
   }
 

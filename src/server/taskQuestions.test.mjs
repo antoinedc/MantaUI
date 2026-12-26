@@ -226,6 +226,9 @@ async function inFlight(r) {
 
 // what the form of the only stored card is answered with
 const note = async (r) => placeholderAnswer({ id: (await r.stored())[0].id });
+// a chat's or an agent's own conversation is also reminded that nothing was pushed (notify by judgment §3.2)
+const chatAnswer = (a) => `${placeholderAnswer(a)}`.replace(`Its card is ${a.id}.`, `Its card is ${a.id}. No notification was sent. If work is stuck until they answer, send one with notify and card "question:${a.id}".`);
+const chatNote = async (r) => chatAnswer({ id: (await r.stored())[0].id });
 
 // a question as an earlier run left it in the store
 const stored = (over = {}) => ({
@@ -1021,7 +1024,7 @@ test("AC-1 chat: a question in a chat is stored `open` and its form answered wit
   const r = await rig({ jobs: [] });
   const res = await r.tq.captureSession(CHATFORM(), chatCtx());
   assert.equal(res.captured, true);
-  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[await note(r)]] }]);
+  assert.deepEqual(r.calls.reply, [{ requestId: "frm_1", sessionId: CHAT, answers: [[await chatNote(r)]] }]);
   const [q] = await r.stored();
   assert.equal(q.state, "open");
   assert.match(q.id, /^sq_[0-9a-f]{16}$/);
@@ -1280,7 +1283,7 @@ test("AC-D1: a reply that fails twice ('socket hang up') never takes the blockin
   assert.equal(q.pendingReply, false, "the third call went through: the reply is recorded");
   assert.equal(q.state, "open");
   assert.equal(r.calls.reply.length, 3);
-  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[await note(r)]] });
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[await chatNote(r)]] });
   assert.deepEqual(r.lines.info, ["[supervise] question-reply-retry form=frm_1 try=1", "[supervise] question-reply-retry form=frm_1 try=2"], "exactly 2 retry lines");
   assert.deepEqual(r.after, [res.id], "the settle check ran once the reply went through");
   assert.deepEqual(r.timers, [], "no more retries");
@@ -2305,7 +2308,7 @@ test("the reply to a new question names it and the conversation's other open car
   const fresh = await chatForm(5);
   const [[said]] = r.calls.reply.at(-1).answers;
   const words = async (id) => (await r.stored()).find((q) => q.id === id).questions[0].question;
-  assert.equal(said, placeholderAnswer({ id: fresh.id, others: [{ id: task.id, question: await words(task.id) }, { id: mine.id, question: await words(mine.id) }] }));
+  assert.equal(said, chatAnswer({ id: fresh.id, others: [{ id: task.id, question: await words(task.id) }, { id: mine.id, question: await words(mine.id) }] }));
   await r.cleanup();
 });
 
@@ -2313,12 +2316,12 @@ test("a repeated question is told the card it already has; a retried reply is to
   const r = await rig({ jobs: [] });
   const first = await r.tq.captureSession(CHATFORM(), chatCtx());
   await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
-  assert.deepEqual(r.calls.reply.at(-1).answers, [[placeholderAnswer({ id: first.id })]]);
+  assert.deepEqual(r.calls.reply.at(-1).answers, [[chatAnswer({ id: first.id })]]);
   r.fail.replyFn = (a) => (a.requestId === "frm_3" && !r.retried ? ((r.retried = true), new Error("socket hang up")) : null);
   r.pendingForms.add({ id: "frm_3", sessionID: CHAT });
   await r.tq.captureSession(CHATFORM({ id: "frm_3" }), chatCtx());
   await r.fire();
-  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_3", sessionId: CHAT, answers: [[placeholderAnswer({ id: first.id })]] });
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_3", sessionId: CHAT, answers: [[chatAnswer({ id: first.id })]] });
   await r.cleanup();
 });
 
@@ -2359,9 +2362,9 @@ test("stand-in: the led chat's new question is told about the tracker task's ope
   };
   const mine = await asked(2, "ses_led");
   const question = (await r.stored()).find((q) => q.id === id).questions[0].question;
-  assert.equal(mine.said, placeholderAnswer({ id: mine.fresh.id, others: [{ id, question }] }));
+  assert.equal(mine.said, chatAnswer({ id: mine.fresh.id, others: [{ id, question }] }));
   const other = await asked(3, "ses_led_other");
-  assert.equal(other.said, placeholderAnswer({ id: other.fresh.id }));
+  assert.equal(other.said, chatAnswer({ id: other.fresh.id }));
   await r.cleanup();
 });
 

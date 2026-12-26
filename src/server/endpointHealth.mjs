@@ -454,12 +454,14 @@ export function createEndpointHealth({
       published.delete(providerID);
       return;
     }
-    if (published.get(providerID) === newState) return;
-    published.set(providerID, newState);
+    // #108: a plan hold travels with the event so the notification can word it
+    // the way the Accounts row does (which limit, when it resets). It is news of
+    // its own: a short rate limit published before must not hide it.
+    const hold = newState === PROVIDER_HEALTH_STATE.RATE_LIMITED ? holdOf(providerID) : null;
+    const key = hold ? `${newState}:hold` : newState;
+    if (published.get(providerID) === key) return;
+    published.set(providerID, key);
     try {
-      // #108: a plan hold travels with the event so the notification can word it
-      // the way the Accounts row does (which limit, when it resets).
-      const hold = newState === PROVIDER_HEALTH_STATE.RATE_LIMITED ? holdOf(providerID) : null;
       publish({ kind: "provider-health.needs-attention", payload: { providerID, state: newState, ...(hold ? { hold } : {}) } });
     } catch { /* never break the write path on a publish */ }
   }

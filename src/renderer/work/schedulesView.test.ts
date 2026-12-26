@@ -152,7 +152,7 @@ describe("the runs of one schedule", () => {
 
 describe("words", () => {
   it("what each notify setting tells you", () => {
-    expect(tellsYou("findings")).toBe("tells you only when something changed");
+    expect(tellsYou("findings")).toBe("Manta decides when to tell you");
     expect(tellsYou("failures")).toBe("tells you only when a run fails");
   });
 });

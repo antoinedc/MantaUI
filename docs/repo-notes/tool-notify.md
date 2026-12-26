@@ -30,7 +30,7 @@ routing matrix + scenarios in `docs/manta-tools-notify.md`. Key facts:
   equivalent stays server-side (`/push/focus`) because a push can't be unsent.
 - **Tiers (Slack/Discord parity).** `notifTier`: **blocking**
   (`notify` with `urgent:true`) → every device now, no delay. **informational**
-  (a normal `notify`, and S3's three pings: decision, artifact, failure) →
+  (a normal `notify` and the box's decision ping) →
   desktop-first ladder.
 - **Cross-device routing (desktop-first, then deferred mobile).** The desktop
   reports raw observations (idle + lock) every 30s; the server merges the idle
@@ -42,17 +42,27 @@ routing matrix + scenarios in `docs/manta-tools-notify.md`. Key facts:
   `away` → desktop now + mobile now; `gone` → mobile only. **Cancel** the parked
   push when: a heartbeat reports lower `idleSeconds` (`setDesktopPresence` →
   `cancelAllDeferredMobile`), the session resumes / its ask is answered
-  (`cancelDeferredMobileForSession` from the busy/reply branches in `firePush`),
-  or a same-`tag` re-notify supersedes. The phone receives at most ONE delivery
+  (the reply branch of `firePush` drops that chat's parked pings; `cancelDeferredMobileForTag` drops a card's push), or a same-`tag`
+  re-notify supersedes. A chat starting a turn cancels nothing. The phone receives at most ONE delivery
   per notification.
 - **Blocking tier is unchanged:** both devices immediately, mobile suppressed
-  only when the phone is foregrounded on that same session. (Since S3 the only
-  blocking notification is an urgent `notify`; see `web-push.md`.)
+  only when the phone is foregrounded on that same session. (The only
+  blocking notification is an urgent `notify`; what the box sends on its own is listed in `web-push.md`.)
+- **The chat decides** (spec `docs/superpowers/specs/2026-12-26-notify-by-judgment.md`). `POST /api/notify` (`notifyRoute.mjs`) checks the
+  caller and answers `{ok, sent, message}`: a task, routine run or subagent sends nothing (its message becomes news for the project's chat); a
+  `card` must be an open Needs-you entry of the project, not yet notified, and makes a decision-shaped push (lock screen answers); nothing
+  is sent while the user looks at the project unless `urgent`. A phone send that fails with no desktop reached is not sent: not counted, the card
+  stays free. Manta's own and an agent's own conversation may pass any project's card. `fireNotify` itself is not gated (reminders, system notices). Every routed line
+  carries `source=` (and `card=`); a refusal logs `[push] not-sent reason=…`.
+- **News** (`tracker/news.mjs`): what no chat hears (tracker and recovery holds, questions and files of jobs that post to no chat, refused
+  `notify` calls) is a `tracker_note` of kind `news`: free with the chat's next reply, else one post after 5 minutes (a question: at most one
+  every 15 minutes; otherwise the tracker's shared one an hour). The news goes to ONE chat of the project (its main chat when open, else the open led chat used last); another chat's reply leaves it waiting. No chat open: the box sends a question itself and keeps the news until the push went out. A card that looks answered sets
+  its news aside; the same card open again brings it back (an incomplete read looks like an answer).
 - **The `notify` tool** (`docs/opencode-tools/notify.ts`, COPIED to
   `~/.config/opencode/tools/` plus the shared `manta-auth.ts` module it imports,
   restart `opencode-serve`) is a thin registrar →
-  `POST /api/notify {message, title?, urgent?, sessionID}` → `fireNotify`.
-  Session-tied: carries `context.sessionID` so it deep-links + dedupes
+  `POST /api/notify {message, title?, urgent?, card?, sessionID}` and returns the server's `message`.
+  Session-tied: a send without a card carries `context.sessionID` so it deep-links + dedupes
   (`tag:"notify-<sid>"`). The model does NOT pick the device — the router does.
 - **No UI card (v1).** No `notify:*` window.api channels — it's AI-facing +
   server-routed. DND/quiet-hours deferred to v2.

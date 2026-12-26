@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { statusWorld, P } from "../statusWorld.mjs";
 import { createRecoveryView } from "./view.mjs";
 import { needsCountsOf } from "../needsCounts.mjs";
-import { createFailureScan, decisionEntries } from "../pingReads.mjs";
+import { decisionEntries } from "../pingReads.mjs";
 import { createDelegateView } from "../../delegateView.mjs";
 import { pickOtherModel } from "../../delegate.mjs";
 
@@ -31,14 +31,10 @@ test("a question for two projects counts once in the box and once in each", () =
   assert.deepEqual(needsCountsOf({ itemWaits: [wait] }), { byProject: { a: 1, b: 1 }, total: 1 });
 });
 
-test("a failure from before the switch-on sends no notification, and 'a check failed' is no longer sent", async () => {
+test("a failure from before the switch-on asks without being handed on as news", () => {
   const wait = { itemId: null, project: "a", reason: "failure", since: 1, waitId: "fq_1", holdSeq: 1, question: "Try again?" };
   assert.equal(decisionEntries({ itemWaits: [wait] }).length, 1);
   assert.equal(decisionEntries({ itemWaits: [{ ...wait, quiet: true }] }).length, 0);
-  const sent = [];
-  const scan = createFailureScan({ handle: { get: () => assert.fail("nothing is read"), all: () => [], run: () => {} }, failures: (f) => sent.push(f), recoveryOn: true });
-  assert.deepEqual(await scan.scan(), { scanned: 0, sent: 0 });
-  assert.equal(sent.length, 0);
 });
 
 test("the task list keeps status failed and says recovering, which the current iPhone app prints", () => {
