@@ -76,6 +76,8 @@ export const BOX_CAPABILITIES = Object.freeze([
   // `handoff-thread-1` (docs/superpowers/specs/2026-12-25-handoff-one-conversation.md §2): `thread:get`, `threadId` on
   // every window, `view.handoff`, `opencode:search-messages` `thread:true`. (`sessions:close` `wholeThread:true` gets an id of its own.)
   "handoff-thread-1",
+  // `handoff-run-1` (same spec, §3-4): `handoff:create` takes `start: true` and hands off by itself; `handoff.state` waiting / running, and `paused`.
+  "handoff-run-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;
