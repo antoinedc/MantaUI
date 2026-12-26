@@ -92,6 +92,8 @@ mac:
     - target: zip
       arch:
         - arm64
+  # Signs by fingerprint instead of by name; see the script.
+  sign: "./scripts/release/mac-sign.mjs"
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: "assets/entitlements.mac.plist"
