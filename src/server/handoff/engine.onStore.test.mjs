@@ -9,6 +9,7 @@ await import("./engine.jobs.test.mjs");
 await import("./engine.maintenance.test.mjs");
 await import("./engine.openCards.test.mjs");
 await import("./engine.persist.test.mjs");
+await import("./engine.planned.test.mjs");
 await import("./engine.recovery.test.mjs");
 await import("./engine.relay.test.mjs");
 await import("./engine.resend.test.mjs");

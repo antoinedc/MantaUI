@@ -916,6 +916,7 @@ export function createHandoffEngine(deps = {}) {
         if (Array.isArray(active) && active.includes(sessionId)) continue;
         const inbox = await oc.listInbox(sessionId, { signal: signal ?? AbortSignal.timeout(inboxTimeoutMs) });
         if (Array.isArray(inbox) && inbox.length > 0) continue;
+        if ((reservations.get(sessionId) ?? 0) > 0) continue; // a message still being posted
         return "quiet";
       } catch (e) {
         warn("[handoff] checking whether the conversation is idle failed:", e?.message ?? e);
@@ -1284,7 +1285,14 @@ export function createHandoffEngine(deps = {}) {
     const contextTokens = start ? stepCtx.get(sid)?.tokens : await measuredTokens(sid);
     // A second press while one is on its way is that same handoff (no await between this look and the new record).
     const onItsWay = start && recordsFor(sid).find((r) => (r.how ?? r.internal.plan?.how) === "clear" && (IN_FLIGHT_STATES.includes(r.state) || runs.has(r.id)));
-    if (onItsWay) return present(onItsWay);
+    if (onItsWay) {
+      if (!["user", "button"].includes(onItsWay.trigger)) {
+        onItsWay.trigger = trigger; // theirs now: never withdrawn without a word
+        touch(onItsWay);
+        await persist();
+      }
+      return present(onItsWay);
+    }
     const rec = newRecord({
       contextTokens,
       fromSessionId: sid,
@@ -1296,13 +1304,23 @@ export function createHandoffEngine(deps = {}) {
       body,
       goal,
     });
-    if (start) rec.internal.press = true;
+    const complete = rec.internal.body && missingHeadings(rec.internal.body).length === 0;
+    // A handoff that will start and whose text the box must write waits and writes like a press.
+    if (start || (trigger === "agent" && rec.internal.plan && !complete)) rec.internal.press = true;
+    // 5: the agent asking again replaces the one that waits
+    if (trigger === "agent" && rec.internal.plan) {
+      for (const old of recordsFor(sid)) {
+        if (old === rec || old.trigger !== "agent" || !old.internal.plan || old.state !== "requested" || runs.has(old.id)) continue;
+        old.state = "cancelled";
+        awaitedTurns.delete(old.id);
+        touch(old);
+      }
+    }
     pruneRecords(state, now());
     if (trigger === "agent") {
       // The agent is mid-turn: never generate inside its tool call. A complete
       // body of a plain card is usable at once; everything else waits for the
       // turn to end (fresh facts for a send, a regeneration for a thin body).
-      const complete = rec.internal.body && missingHeadings(rec.internal.body).length === 0;
       if (complete && !rec.internal.plan) await produceText(rec);
       else {
         touch(rec);
@@ -1396,10 +1414,39 @@ export function createHandoffEngine(deps = {}) {
     if (queueLen(sid) > 0 && !state.fences[sid]) detach(`drain:${sid}`, () => drainHeld(sid));
   }
 
+  /** A collision doesn't end it: the agent's own text is replaced by one the box writes; a person's press writes once more. */
+  const triesAgain = (r) => (r.trigger === "agent" ? !r.internal.press : Boolean(r.internal.press && !r.internal.collided));
+
+  /** End a handoff nobody asked for, leaving no card and nothing to start later. */
+  async function withdraw(rec, reason) {
+    rec.state = "cancelled";
+    rec.reason = reason;
+    rec.internal.writing = false;
+    awaitedTurns.delete(rec.id);
+    endRun(rec);
+    touch(rec);
+    await persist();
+    if (isSendRecord(rec)) onPendingSendCleared(rec.fromSessionId);
+  }
+
+  /** It waits for a turn to end. The agent's is not timed meanwhile: that turn may be long. */
+  function awaitTurn(rec) {
+    awaitedTurns.set(rec.id, {});
+    if (rec.trigger === "agent") rec.internal.pauseUntil = undefined;
+  }
+
   /** One write and start. @returns {Promise<boolean>} true to write again at once */
   async function selfStart(rec) {
     const sid = rec.fromSessionId;
     const j = rec.internal;
+    if (rec.trigger === "agent" && j.press) {
+      const { mode } = await resolveMode(sid);
+      if (rec.state !== "requested" && rec.state !== "ready") return false; // ended while we asked
+      if (mode !== "auto") {
+        await withdraw(rec, "auto mode was switched off");
+        return false;
+      }
+    }
     if (j.pauseUntil <= now()) {
       await giveUp(rec, TOOK_TOO_LONG);
       return false;
@@ -1412,13 +1459,23 @@ export function createHandoffEngine(deps = {}) {
     } finally {
       endRun(rec);
     }
-    if (!j.press || signal.aborted) {
+    // the start found that the chat had moved on since the text was begun
+    const collided = !signal.aborted && rec.state === "ready" && Boolean(rec.reason);
+    const again = collided && triesAgain(rec);
+    if (collided && !again && (rec.trigger === "auto" || rec.trigger === "agent")) {
+      await withdraw(rec, rec.reason);
+      return false;
+    }
+    if (signal.aborted || (!j.press && !again)) {
       if (rec.state === "ready") touch(rec); // it won't start after all: no longer running
       return false;
     }
-    // the start found that the chat had moved on since the text was begun
-    const collided = rec.state === "ready" && Boolean(rec.reason);
-    if (collided && !j.collided) {
+    if (again) {
+      if (rec.trigger === "agent") {
+        j.press = true;
+        j.body = undefined; // it predates the message: the box writes the next one
+        j.textReady = false;
+      }
       j.collided = true;
       rec.state = "requested";
       rec.reason = undefined;
@@ -1427,8 +1484,9 @@ export function createHandoffEngine(deps = {}) {
     touch(rec);
     await persist();
     if (rec.state !== "requested") return false;
-    if (collided && (await quietState(sid)) === "quiet") return rec.state === "requested";
-    awaitedTurns.set(rec.id, {});
+    if (again && (await quietState(sid)) === "quiet") return rec.state === "requested";
+    awaitTurn(rec);
+    if (rec.trigger === "agent") await persist(); // the cleared clock
     return false;
   }
 
@@ -1440,7 +1498,8 @@ export function createHandoffEngine(deps = {}) {
     runs.get(rec.id)?.abort();
     awaitedTurns.delete(rec.id);
     if (rec.state === "generating") ops.delete(sid); // its writer may never answer: the next press must not wait for it
-    rec.state = usable ? "ready" : "failed";
+    // a written text stays as a suggestion only for the person who asked
+    rec.state = !usable ? "failed" : ["user", "button"].includes(rec.trigger) ? "ready" : "cancelled";
     rec.reason = reason;
     j.attempt = undefined;
     j.writing = false;
@@ -1477,14 +1536,8 @@ export function createHandoffEngine(deps = {}) {
     if (planned && !success) {
       // The turn failed / was aborted. In a job that failure is the job's real result and nobody
       // would see a card: cancel (the deferred settlement then runs). Elsewhere: a card instead.
-      if (planned.job) {
-        rec.state = "cancelled";
-        rec.reason = "the turn failed";
-        touch(rec);
-        await persist();
-        if (planned.disposition === "send") onPendingSendCleared(sid);
-        return;
-      }
+      // (the agent's, once the box writes it: no suggestion either)
+      if (planned.job || (rec.trigger === "agent" && j.press)) return await withdraw(rec, "the turn failed");
       j.plan = null;
     }
     const ok = rec.state === "ready" || (await produceText(rec)); // ready: written before a restart
@@ -1767,8 +1820,8 @@ export function createHandoffEngine(deps = {}) {
     releaseStart(rec);
     touch(rec);
     await persist();
-    // (a press that will try again keeps the send pending)
-    if (rec.internal.plan?.disposition === "send" && !(rec.internal.press && !rec.internal.collided && runs.has(rec.id))) onPendingSendCleared(sid);
+    // (one that will try again keeps the send pending)
+    if (rec.internal.plan?.disposition === "send" && !(triesAgain(rec) && runs.has(rec.id))) onPendingSendCleared(sid);
     if (queueLen(sid) > 0) detach(`drain:${sid}`, () => drainHeld(sid));
     return rec;
   }
@@ -2312,8 +2365,8 @@ export function createHandoffEngine(deps = {}) {
   function thread(sessionId) {
     if (typeof sessionId !== "string" || !sessionId) throw new HandoffError("invalid", "sessionId is required");
     const { all: _all, ...t } = createThreadResolver(state)(sessionId);
-    // (a press whose start found the chat moved on is still running: it is about to wait and write again)
-    const willStart = (r) => (runs.has(r.id) || r.internal.writing) && (!r.reason || (r.internal.press && !r.internal.collided));
+    // (one whose start found the chat moved on is still running: it is about to wait and write again)
+    const willStart = (r) => (runs.has(r.id) || r.internal.writing) && (!r.reason || triesAgain(r));
     return { ...t, handoff: handoffRow(state.records, t.liveSessionId, { willStart, paused: (r) => r.internal.pauseUntil > now() }) };
   }
 
@@ -3314,14 +3367,17 @@ export function createHandoffEngine(deps = {}) {
     }
     if (quiet === "unknown") return scheduleRetry(`resume:${rec.id}`, () => resumeWrite(rec));
     if (quiet === "busy") {
+      // the agent's second text, written and then overtaken
+      if (rec.trigger === "agent" && rec.state === "ready") return withdraw(rec, "you kept working");
       // the turn's end, once seen, writes from the chat as it then is
       j.writing = false;
-      awaitedTurns.set(rec.id, {});
+      awaitTurn(rec);
       endRun(rec);
       touch(rec);
       return persist();
     }
-    if (moved) return giveUp(rec, INTERRUPTED); // something ran while the box was down, with an outcome it can't know
+    // something ran while the box was down, with an outcome it can't know
+    if (moved) return rec.trigger === "agent" ? withdraw(rec, INTERRUPTED) : giveUp(rec, INTERRUPTED);
     await serialize(`turn:${sid}`, () => (over() ? undefined : processRequested(rec, true)));
   }
 
