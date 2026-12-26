@@ -316,6 +316,23 @@ test("the five minutes count from the first pause, through a wait for another tu
   assert.deepEqual(row(w), { id: rec.id, state: "suggested", paused: false });
 });
 
+test("writing again after a wait does not restart the five minutes", async () => {
+  const w = standardWorld();
+  const finish = park(w);
+  await press(w);
+  await settle();
+  w.active.add("ses_p");
+  await finish();
+  w.clock += 3 * MINUTE;
+  w.active.delete("ses_p");
+  await turnEnd(w); // writing again
+  assert.equal(row(w).paused, true);
+  w.clock += 3 * MINUTE; // six since the first pause
+  for (const fn of w.pauseTimers.splice(0)) fn();
+  await settle(30);
+  assert.equal(records(w)[0].state, "failed");
+});
+
 // ---- restart ------------------------------------------------------------------
 
 test("a restart during the writing resumes it once", async () => {
