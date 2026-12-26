@@ -29,6 +29,16 @@ const info = (over: Partial<AgentInfo> = {}): AgentInfo => ({
 const profile = (over: Partial<AgentProfile> = {}): AgentProfile =>
   ({ info: info(), seats: [], lastChangedAt: null, builtBy: "built-in", refresh: { enabled: true, routineId: "rt1", day: 12 }, research: [], ...over }) as AgentProfile;
 
+const m = (providerID: string, id: string, name: string, variants: string[], status?: string) => ({ providerID, id, name, variants: variants.map((v) => ({ id: v })), ...(status ? { status } : {}) });
+const CATALOG = [
+  m("anthropic", "claude-sonnet-5-5", "Sonnet", ["low", "high"]),
+  m("anthropic", "claude-old", "Old Claude", [], "deprecated"),
+  m("openai", "gpt-6-sol", "Sol", ["low", "high"]),
+  m("openai", "gpt-6-sol-fast", "Sol Fast", ["low", "high"]),
+  m("openai", "gpt-hidden", "Hidden", []),
+];
+const APPROVED = ["anthropic/claude-sonnet-5-5", "openai/gpt-6-sol", "openai/gpt-6-sol-fast"];
+
 const saved = (over: Partial<AgentChange> = {}): AgentChange => changeRecord({ id: "ach_1", slug: "dev", origin: { kind: "settings", field: "name" }, decidedBy: "click", summary: "Name: Dev → Developer.", ...over });
 
 describe("AgentSettings", () => {
@@ -46,7 +56,9 @@ describe("AgentSettings", () => {
 
   async function open(p: AgentProfile = profile(), overrides: Record<string, unknown> = {}) {
     ({ api } = installMockApi({
-      agentsApprovedModels: () => Promise.resolve(["anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"]),
+      agentsApprovedModels: () => Promise.resolve(APPROVED),
+      opencodeModels: () => Promise.resolve(CATALOG),
+      opencodeDefaultModel: () => Promise.resolve(null),
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
@@ -87,7 +99,7 @@ describe("AgentSettings", () => {
       const el = input(id);
       expect(h!.container.querySelector(`label[for="${el.id}"]`)).toBeTruthy();
     }
-    expect(q('select[aria-label], select')).toBeTruthy();
+    expect(q('.manta-model-picker-btn')).toBeTruthy();
     expect([...field("isolation").querySelectorAll<HTMLInputElement>("input[type=radio]")].map((r) => [r.value, r.checked])).toEqual([["worktree", true], ["none", false]]);
   });
 
@@ -171,27 +183,130 @@ describe("AgentSettings", () => {
     expect(buttonIn(status("name"), "Try again")).toBeTruthy();
   });
 
-  it("the Model select offers Auto and the approved models and saves as soon as it changes (Auto goes as null)", async () => {
-    await open(profile(), { agentsSettingsSet: () => Promise.resolve({ outcome: "saved", change: saved({ origin: { kind: "settings", field: "model" } }) }) });
-    const select = field("model").querySelector("select")!;
-    expect([...select.options].map((o) => o.value)).toEqual(["", "anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"]);
-    expect([...select.options][0].textContent).toBe("Auto");
-    await act(async () => {
-      select.value = "openai/gpt-6-sol";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+  const picker = {
+    model: () => q(".manta-model-picker-btn")!,
+    effort: () => q(".manta-effort-picker-btn")!,
+    fast: () => q(".manta-fast-toggle-btn") as HTMLButtonElement,
+    options: (menu: "model" | "effort") => [...document.querySelectorAll<HTMLElement>(`.manta-${menu}-dropdown [role="option"]`)],
+    option: (menu: "model" | "effort", text: string) => picker.options(menu).find((o) => o.textContent!.includes(text))!,
+  };
+  const click = async (el: Element) => {
+    await clickEl(h!, el);
     await h!.flush();
+  };
+  const okSave = { agentsSettingsSet: () => Promise.resolve({ outcome: "saved", change: saved() }) };
+
+  it("the model setting is the composer's picker: Auto first, then only approved models, with no 'Server default' row", async () => {
+    await open(profile(), okSave);
+    expect(picker.model().textContent).toContain("Auto");
+    expect(field("model").querySelector('[role="group"][aria-label="Model"]')).toBeTruthy();
+    await click(picker.model());
+    const rows = picker.options("model").map((o) => o.textContent);
+    expect(rows[0]).toContain("Auto — Manta picks per task");
+    expect(rows.join("|")).not.toContain("Server default");
+    expect(rows.join("|")).toContain("Sonnet");
+    expect(rows.join("|")).not.toContain("Sol Fast");
+    expect(rows.join("|")).not.toContain("Hidden");
+    const dropdown = document.querySelector(".manta-model-dropdown")!;
+    expect(dropdown.textContent).toContain("deprecated");
+    expect(dropdown.textContent).toContain("Enable deprecated");
+    await click(picker.option("model", "Sol"));
     expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "dev", field: "model", value: "openai/gpt-6-sol" }]]);
-    h!.unmount();
-    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), { agentsSettingsSet: () => Promise.resolve({ outcome: "saved", change: saved() }) });
-    const sel2 = field("model").querySelector("select")!;
-    expect(sel2.value).toBe("openai/gpt-6-sol");
-    await act(async () => {
-      sel2.value = "";
-      sel2.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await h!.flush();
+    expect(status("model").textContent).toContain("Saved · added to History");
+  });
+
+  it("re-picking Auto saves null", async () => {
+    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), okSave);
+    await click(picker.model());
+    await click(picker.option("model", "Auto — Manta"));
     expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "dev", field: "model", value: null }]]);
+  });
+
+  it("the effort menu saves the agent's default effort, and Default clears it", async () => {
+    await open(profile({ info: info({ model: "openai/gpt-6-sol", effort: "low" }) }), okSave);
+    expect(picker.effort().textContent).toContain("Low");
+    await click(picker.effort());
+    await click(picker.option("effort", "High"));
+    await click(picker.effort());
+    await click(picker.option("effort", "Default"));
+    expect(api.calls.agentsSettingsSet).toEqual([
+      [{ slug: "dev", field: "effort", value: "high" }],
+      [{ slug: "dev", field: "effort", value: null }],
+    ]);
+  });
+
+  it("⚡ saves the model's fast twin, and is off when the twin isn't approved", async () => {
+    await open(profile({ info: info({ model: "openai/gpt-6-sol", effort: "low" }) }), okSave);
+    await click(picker.fast());
+    expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "dev", field: "model", value: "openai/gpt-6-sol-fast" }]]);
+    h!.unmount();
+    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), { agentsApprovedModels: () => Promise.resolve(["openai/gpt-6-sol"]) });
+    expect(picker.fast().disabled).toBe(true);
+  });
+
+  const sent = () => api.calls.agentsSettingsSet.map(([c]) => [(c as { field: string }).field, (c as { value: string | null }).value]);
+
+  it("⚡ on then off before the profile reloads sends both, and ends off", async () => {
+    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), okSave);
+    await click(picker.fast());
+    await click(picker.fast());
+    expect(sent()).toEqual([["model", "openai/gpt-6-sol-fast"], ["model", "openai/gpt-6-sol"]]);
+    expect(picker.fast().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("effort High then Default before the profile reloads sends both", async () => {
+    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), okSave);
+    await click(picker.effort());
+    await click(picker.option("effort", "High"));
+    await click(picker.effort());
+    await click(picker.option("effort", "Default"));
+    expect(sent()).toEqual([["effort", "high"], ["effort", null]]);
+    expect(picker.effort().textContent).toContain("Default");
+  });
+
+  it("presses made while a save is under way are sent after it, in order, and the picker keeps the last one", async () => {
+    const waiting: Array<() => void> = [];
+    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), {
+      agentsSettingsSet: () => new Promise((done) => waiting.push(() => done({ outcome: "saved", change: saved() }))),
+    });
+    const finish = async () => {
+      await act(async () => waiting.shift()!());
+      await h!.flush();
+    };
+    await click(picker.fast());
+    await click(picker.fast()); // while "Saving…"
+    await click(picker.effort());
+    await click(picker.option("effort", "Low")); // the other field, while "Saving…"
+    expect(sent()).toEqual([["model", "openai/gpt-6-sol-fast"]]);
+    await finish();
+    expect(picker.fast().getAttribute("aria-pressed")).toBe("false");
+    await finish();
+    await finish();
+    expect(sent()).toEqual([["model", "openai/gpt-6-sol-fast"], ["model", "openai/gpt-6-sol"], ["effort", "low"]]);
+    expect(picker.effort().textContent).toContain("Low");
+  });
+
+  it("with Auto there is no effort segment and nothing says it is loading; a model brings it back", async () => {
+    await open(profile(), okSave);
+    expect(q(".manta-effort-picker-btn")).toBeNull();
+    expect(field("model").querySelector('[title*="Loading"], [aria-busy="true"], .animate-pulse')).toBeNull();
+    await click(picker.model());
+    await click(picker.option("model", "Sol"));
+    expect(q(".manta-effort-picker-btn")).toBeTruthy();
+  });
+
+  it("an approved list the box failed to read is said under the picker, with Try again", async () => {
+    await open(profile(), { agentsApprovedModels: () => Promise.reject(new Error("the box is busy")) });
+    expect(field("model").querySelector('[role="alert"]')!.textContent).toContain("the box is busy");
+    expect(field("model").querySelector('[role="alert"]')!.textContent).toContain("Try again");
+  });
+
+  it("an older box's refusal of the effort is shown under the picker", async () => {
+    await open(profile({ info: info({ model: "openai/gpt-6-sol" }) }), { agentsSettingsSet: () => Promise.reject(new Error('"effort" can\'t be changed here')) });
+    await click(picker.effort());
+    await click(picker.option("effort", "High"));
+    expect(status("model").textContent).toContain('"effort" can\'t be changed here');
+    expect(status("model").textContent).toContain("Try again");
   });
 
   it("Works: lowering to read-only saves; raising it says it waits for the user's click in Needs you", async () => {
@@ -239,26 +354,21 @@ describe("AgentSettings", () => {
     expect(h!.container.textContent).toContain("always wait for your click");
     for (const id of ["name", "description", "useWhen", "notFor"]) expect(field(id).querySelector("input, textarea")).toBeNull();
     expect(field("isolation").querySelector("input")).toBeNull();
-    expect(field("model").querySelector("select")).toBeTruthy();
-    expect(q('[data-testid="settings-refresh"]')).toBeNull();
-    const select = field("model").querySelector("select")!;
-    await act(async () => {
-      select.value = "openai/gpt-6-sol";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await h!.flush();
+    await click(picker.model());
+    await click(picker.option("model", "Sol"));
     expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "architect", field: "model", value: "openai/gpt-6-sol" }]]);
   });
 
   it("Manta's model is read-only too", async () => {
     await open(profile({ info: info({ slug: "manta", name: "Manta", role: "lead" }) }));
     expect(h!.container.textContent).toContain("Manta is built into Manta");
-    expect(field("model").querySelector("select")).toBeNull();
+    expect(q(".manta-model-picker-btn")).toBeNull();
   });
 
   it("a model list the box couldn't give leaves Auto and the current model, with nothing broken", async () => {
     await open(profile({ info: info({ model: "x/gone" }) }), { agentsApprovedModels: () => Promise.reject(new Error("unknown rpc channel: agents:approved-models")) });
-    const select = field("model").querySelector("select")!;
-    expect([...select.options].map((o) => o.value)).toEqual(["", "x/gone"]);
+    expect(picker.model().textContent).toContain("x/gone");
+    await click(picker.model());
+    expect(picker.options("model").map((o) => o.textContent).join("|")).toContain("Auto — Manta picks per task");
   });
 });

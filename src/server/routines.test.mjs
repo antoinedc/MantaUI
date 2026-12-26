@@ -273,8 +273,9 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
       return w.contextFiles;
     },
     agents: {
-      routineAgent: async (slug, directory) => {
+      routineAgent: async (slug, directory, opts) => {
         w.agentLookups.push({ slug, directory });
+        w.agentOpts = opts ?? w.agentOpts;
         return w.agentsDb.get(slug) ?? null;
       },
       refresh: async (slug, ctx) => {
@@ -4771,4 +4772,20 @@ test("failures: with rolling updates off every failure stays unread, also after 
   await failingRun(w, r);
   await endRun(w, await startRun(w, r), { outcome: "nothing", title: "All quiet" });
   assert.deepEqual(await unreadSeqs(w), [1, 2]);
+});
+
+test("agent: a headless run is sent on the model carrying the agent's default effort, and its resends use the same", async () => {
+  const w = makeWorld();
+  const model = { providerID: "openai", modelID: "gpt-6-sol", variant: "high" };
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "", model });
+  const r = await w.make({ agent: "seo" });
+  await w.tickAt(at(9, 0, 10));
+  assert.deepEqual(w.agentOpts, { headlessModel: null });
+  assert.deepEqual(w.created[0].model, model);
+  assert.deepEqual(w.prompts[0].model, model);
+  assert.deepEqual(w.runs(r.id)[0].sendModel, model);
+  // what the report page reads: `model` stays text or absent, and the send model stays on the box
+  const wire = (await w.engine.summary()).lastRuns[r.id];
+  assert.equal("model" in wire, false);
+  assert.equal("sendModel" in wire, false);
 });

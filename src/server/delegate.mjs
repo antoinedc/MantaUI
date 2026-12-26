@@ -2295,19 +2295,37 @@ export async function startJob(input, deps = {}) {
   let effectiveModel = input?.model ? deliverModel : routedModel;
 
   // The effort asked for (or carried over from an earlier round), on the model picked above, before anything is created.
-  const asked = cleanEffort(input?.effort);
+  // `softEffort`: `effort` is the agent's default (a queued start is asked with it again), which never stops a launch
+  const asked = input?.softEffort ? "" : cleanEffort(input?.effort);
   const carried = asked ? "" : cleanEffort(input?.inheritedEffort);
+  let soft = input?.softEffort ? cleanEffort(input?.effort) : "";
+  // then the agent's own default (spec: task's effort > agent's > model's), unless the model already carries a level. A task
+  // continued afresh keeps what it had (`keepsEffort`).
+  if (!asked && !carried && !soft && !input?.keepsEffort && !effectiveModel?.variant) {
+    try {
+      soft = cleanEffort(await deps?.agentEffort?.(input?.agent));
+    } catch (e) {
+      console.warn(`[delegate] couldn't read the default effort of ${input?.agent}, launching without it:`, e?.message ?? e);
+    }
+  }
   let effortNote;
   // with no model picked, the level goes on the folder's own model; a worktree is asked again once it exists (it may differ)
-  const folderEffort = effectiveModel ? "" : asked || carried;
-  if (asked || carried) {
+  let folderEffort = effectiveModel ? "" : asked || carried || soft;
+  if (asked || carried || soft) {
     const at = { directory: parentDirectory, agent: launchAgentOf(input) };
-    const res = asked ? await withEffort(effectiveModel, asked, deps, at) : await carryEffort(effectiveModel, carried, deps, at);
-    if (res.error) return { ok: false, error: res.error };
-    effectiveModel = res.model;
-    effortNote = res.note;
+    const res = asked ? await withEffort(effectiveModel, asked, deps, at) : await carryEffort(effectiveModel, carried || soft, deps, at);
+    if (res.error && !soft) return { ok: false, error: res.error };
+    if (res.error) {
+      console.warn(`[delegate] ${res.error} Launching without the agent's default effort.`);
+      effortNote = `Couldn't check the agent's default effort "${soft}", so this task uses the model's default effort.`;
+      folderEffort = "";
+    } else {
+      effectiveModel = res.model;
+      effortNote = res.note;
+    }
     // what the record says, and what a queued start is asked with again
-    input = { ...input, effort: res.model?.variant, inheritedEffort: undefined };
+    const effort = res.error ? undefined : res.model?.variant;
+    input = { ...input, effort, softEffort: soft && effort ? true : undefined, inheritedEffort: undefined };
   }
 
   // Every job is a real V2 child session moved
@@ -7335,7 +7353,7 @@ function startAfresh(old, input, deps) {
   const askRef = { ...input.askRef, continues: old.id }; // a new record, still the same work
   return startJob({ ...old, ...input, itemRef, askRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
     prompt: input.prompt, plainBrief: input.plainBrief, permission: old.basePermission ?? permissionBeforeNever(old), model: input.model ?? old.launch?.model,
-    effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort,
+    effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort, keepsEffort: true,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
     isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
     // the shell-output cap trial: a follow-up round stays in its task's arm (a fresh session id must not re-draw it)
@@ -8531,11 +8549,14 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // the worktree holds only what is committed, so its default model can differ from the project folder's: the task runs on the worktree's
     if (folderEffort && worktree) {
       const res = await withEffort(null, folderEffort, deps, { directory: worktree, agent: jobAgent });
-      if (res.error) {
+      if (res.error && input?.softEffort) {
+        console.warn(`[delegate] ${res.error} Launching without the agent's default effort.`);
+        input = { ...input, effort: undefined, softEffort: undefined };
+        launchModel = toDeliverModel(null);
+      } else if (res.error) {
         await gitRemoveWorktree?.({ path: worktree, force: false })?.catch((e) => console.warn(`[delegate] couldn't remove ${worktree}:`, e?.message ?? e));
         return { ok: false, error: res.error };
-      }
-      launchModel = res.model;
+      } else launchModel = res.model;
     }
     const ceilingMs = initialCeilingMs({ sweepAllowanceMs: input?.sweepAllowanceMs, maxDurationMinutes: input?.maxDurationMinutes });
     const launchText = buildJobPrompt({

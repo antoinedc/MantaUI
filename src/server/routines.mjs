@@ -114,12 +114,13 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // `unreadPrompt` is the rendered "reports you haven't read" section (built once at reserve, so a
 // resend after a crash sends the identical prompt); `terminalNotified` dedups the terminal
 // notification per phase (notifiedAt keeps its UI meaning even after a needs_input ping).
+// `sendModel`: the model (with the agent's default effort) a headless run is sent on, again on a resend; not the report's `model`.
 // `agentKey` / `openingText` (Agents Phase 2): the OpenCode agent the run's session was created with and the exact opening
 // prompt it was sent, persisted BEFORE the session exists so a crash-resend repeats the original, not a rebuild.
 // `chat` / `delivery` (routine runs as background jobs): the project chat picked when the run started, and what the box decided about the run's
 // findings card (what was new, what was already open). Clients read the outcome through `sent` and `alreadyOpen`.
 // `projectSlug` (S2): the project the run started in (a run as a job of its chat); it is on the wire (the report page opens the run's session in that project). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
-const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked"];
+const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked", "sendModel"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
 const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
 
@@ -2044,12 +2045,12 @@ export function createRoutinesEngine(deps) {
    * unavailable — its name, for the one-line note. A saved agent that is now refused (the Architect) fails the run (the throw): no session or
    * task, no fallback to another agent.
    */
-  async function resolveRunAgent(routine) {
+  async function resolveRunAgent(routine, opts) {
     const out = NO_AGENT;
-    const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
+    const found = agents ? await agents.routineAgent(routine.agent, routine.directory, opts).catch(() => null) : null;
     if (found?.refused) throw new Error(found.refused);
     if (!found) return { ...out, unavailable: routine.agent };
-    return { ...out, agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
+    return { ...out, ...(found.model ? { model: found.model } : {}), ...(found.effortNote ? { effortNote: found.effortNote } : {}), agentKey: found.key, seat: found.seat ?? "", instructionsBytes: Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0 };
   }
 
   /** §4.2 steps 2–6. Every failure is a human sentence on a `failed` run; nothing falls back to the user's checkout. */
@@ -2089,15 +2090,17 @@ export function createRoutinesEngine(deps) {
           return;
         }
       }
-      const model = routine.model ?? undefined;
       // The agent and the opening text are decided once and written down BEFORE the session exists: a crash-resend
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
-      const { agentKey, seat, instructionsBytes, unavailable } = routine.agent ? await resolveRunAgent(routine) : NO_AGENT;
+      const resolved = routine.agent ? await resolveRunAgent(routine, { headlessModel: routine.model ?? null }) : NO_AGENT;
+      const { agentKey, seat, instructionsBytes, unavailable, effortNote } = resolved;
+      // the routine's model (or the agent's) carrying the agent's default effort; recorded, so a resend uses the same
+      const model = resolved.model ?? routine.model ?? undefined;
       // an action on "Never" is refused in a run, whether or not it names an agent
       const limits = deps.autonomyPolicy ? await neverLimits(deps, routine.directory) : { rules: [], line: "" };
       const openingText = [buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable }), limits.line].filter(Boolean).join("\n\n");
       const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
-      if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
+      if (!(await patchRun(run.id, { agentKey, openingText, contextReport, ...(resolved.model ? { sendModel: resolved.model } : {}), ...(effortNote ? { notes: [...run.notes, effortNote] } : {}) }))) {
         if (worktree) await removeWorktreeIfClean(worktree);
         return;
       }
@@ -2374,7 +2377,7 @@ export function createRoutinesEngine(deps) {
     const routine = store.routines.find((r) => r.id === run.routineId);
     if (!routine) return;
     try {
-      await oc.sendPrompt({ sessionId: run.sessionID, text: run.resume.text, messageID: run.resume.messageId, ...(routine.model ? { model: routine.model } : {}), ...(run.agentKey ? { agent: run.agentKey } : {}) });
+      await oc.sendPrompt({ sessionId: run.sessionID, text: run.resume.text, messageID: run.resume.messageId, ...(run.sendModel ?? routine.model ? { model: run.sendModel ?? routine.model } : {}), ...(run.agentKey ? { agent: run.agentKey } : {}) });
     } catch (e) {
       if (isDefiniteRefusal(e)) return void (await cutError(run.id));
       const users = await oc.listRawTimeline(run.sessionID, { type: "user" }).catch(() => null);
@@ -2788,7 +2791,7 @@ export function createRoutinesEngine(deps) {
         if (!run.report && !run.reprompted) {
           run.reprompted = true;
           touch({ routineId: run.routineId, runId });
-          return { reprompt: true, sessionID: run.sessionID, model: routine?.model ?? null, agentKey: run.agentKey ?? null };
+          return { reprompt: true, sessionID: run.sessionID, model: run.sendModel ?? routine?.model ?? null, agentKey: run.agentKey ?? null };
         }
         if (!run.report) {
           ctx.report = synthesizeReport(lastAssistantText(messages));
@@ -2959,7 +2962,7 @@ export function createRoutinesEngine(deps) {
           await oc.sendPrompt({
             sessionId: run.sessionID,
             text: typeof run.openingText === "string" && run.openingText ? run.openingText : buildRunPrompt(routine, run.memoryAtStart, run),
-            ...(routine.model ? { model: routine.model } : {}),
+            ...(run.sendModel ?? routine.model ? { model: run.sendModel ?? routine.model } : {}),
             ...(run.agentKey ? { agent: run.agentKey } : {}),
           });
           await patchRun(runId, { submittedAt: now() });

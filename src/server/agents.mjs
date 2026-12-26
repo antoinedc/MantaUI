@@ -158,11 +158,11 @@ export const changeNeedsUser = (project) =>
 const CHANGE_COULDNT_CHECK = "Couldn't check this chat; try again";
 const CHANGE_PLAN_MODE = "You're in plan mode: don't create or change agents now; propose the change instead";
 const MODELS_UNAVAILABLE = "Couldn't check the models; try again";
-const DRAFT_KEYS = ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "sources"];
-const NULLABLE_DRAFT_KEYS = ["useWhen", "notFor", "model", "color", "trackerDuties"];
+const DRAFT_KEYS = ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "effort", "color", "trackerDuties", "sources"];
+const NULLABLE_DRAFT_KEYS = ["useWhen", "notFor", "model", "effort", "color", "trackerDuties"];
 const LEAD_EDITABLE = ["name", "description", "color", "instructions"];
-const FRONTMATTER_KEY = { name: "name", description: "description", isolation: "isolation", useWhen: "use_when", notFor: "not_for", model: "model", color: "color", trackerDuties: "tracker_duties" };
-const DRAFT_LABEL = { name: "The name", description: "The description", isolation: "isolation", instructions: "The instructions", useWhen: "use when", notFor: "not for", model: "model", color: "The color", trackerDuties: "tracker duties", sources: "sources" };
+const FRONTMATTER_KEY = { name: "name", description: "description", isolation: "isolation", useWhen: "use_when", notFor: "not_for", model: "model", effort: "effort", color: "color", trackerDuties: "tracker_duties" };
+const DRAFT_LABEL = { name: "The name", description: "The description", isolation: "isolation", instructions: "The instructions", useWhen: "use when", notFor: "not for", model: "model", effort: "effort", color: "The color", trackerDuties: "tracker duties", sources: "sources" };
 
 // Retention of the change store (agent screens §5.2). Only these states leave by age; `undone` stays so history can show a change and its reversal.
 const AGE_PRUNED = new Set(["discarded", "expired", "conflict"]);
@@ -483,6 +483,8 @@ export function parseAgentMd(text) {
   if (!ISOLATIONS.includes(isolation)) return { ok: false, error: 'isolation must be "worktree" or "none"' };
   const model = data.model == null ? null : str(data.model);
   if (model !== null && !/^[^/\s]+\/\S+$/.test(model)) return { ok: false, error: 'model must look like "provider/model"' };
+  // the agent's default reasoning effort (a level of `model`); the key is only on the meta when the file has one
+  const effort = data.effort == null ? "" : str(data.effort);
   const color = data.color == null ? null : str(data.color) || null;
   const role = data.role == null ? "specialist" : str(data.role);
   if (!ROLES.includes(role)) return { ok: false, error: 'role must be "lead", "architect" or "specialist"' };
@@ -507,7 +509,7 @@ export function parseAgentMd(text) {
   if (duties.error) return { ok: false, error: duties.error };
   const checkedDuties = duties.value == null ? { ok: true, value: null } : parseTrackerDuties(duties.value);
   if (!checkedDuties.ok) return { ok: false, error: checkedDuties.error };
-  const meta = { name, description, isolation, model, color, role, useWhen: useWhen.value, notFor: notFor.value, trackerDuties: checkedDuties.value || null };
+  const meta = { name, description, isolation, model, color, role, useWhen: useWhen.value, notFor: notFor.value, trackerDuties: checkedDuties.value || null, ...(effort ? { effort } : {}) };
   return { ok: true, meta, body: parts.body };
 }
 
@@ -558,12 +560,13 @@ const oneLine = (v) => !/[\r\n\u2028\u2029]/.test(v);
  * `{ error }` (a sentence). `approved`: the Sub-approved model keys (`provider/model`), needed only when a model is named.
  * `lead`: the target is the lead, whose model / isolation / routing lines are fixed.
  */
-export function checkDraft(draft, { create, lead = false, approved = null } = {}) {
+export function checkDraft(draft, { create, lead = false, approved = null, allowEffort = false } = {}) {
   const bad = (error) => ({ error });
   if (!draft || typeof draft !== "object" || Array.isArray(draft)) return bad("The draft is missing");
   for (const k of Object.keys(draft)) {
     if (k === "role") return bad("An agent's role can't be set here");
-    if (!DRAFT_KEYS.includes(k)) return bad(`Unknown field "${k}" in the draft`);
+    // `effort` is the user's own setting (the profile), not something an agent's draft can set
+    if (!DRAFT_KEYS.includes(k) || (k === "effort" && !allowEffort)) return bad(`Unknown field "${k}" in the draft`);
   }
   const fields = {};
   for (const k of DRAFT_KEYS) {
@@ -1595,6 +1598,7 @@ export function createAgentsEngine({
   editConfig,
   reload,
   oc,
+  listModelEfforts = null, // ("provider/model") → that model's effort levels, or null when it isn't listed
   resolveCheckModel = null, // ({taskClass, excludeModel}) → "provider/model" | null: the model an independent check runs on (checkModel.mjs); null → checks can't run
   delegate,
   tmux,
@@ -2767,7 +2771,7 @@ export function createAgentsEngine({
    * A routine's agent (Phase 2 §8): `{ key, seat }` for a valid specialist, null for an unknown / broken one or the
    * lead. `seat` is its brief for the project owning `directory` ("" when none or no directory is given).
    */
-  async function routineAgent(slug, directory) {
+  async function routineAgent(slug, directory, { headlessModel } = {}) {
     const agent = await find(typeof slug === "string" ? slug : "");
     if (!agent || agent.info.role === "lead") return null;
     // the Architect works through tasks only in 5A: a routine naming it is refused with this sentence, never rerouted
@@ -2778,7 +2782,27 @@ export function createAgentsEngine({
     } catch {
       instructionsBytes = 0;
     }
-    return { key: agentKey(agent.slug), seat: directory ? await seatFor(agent, directory) : "", instructionsBytes };
+    return {
+      key: agentKey(agent.slug),
+      seat: directory ? await seatFor(agent, directory) : "",
+      instructionsBytes,
+      ...(headlessModel !== undefined ? await routineModel(agent, headlessModel) : {}),
+    };
+  }
+
+  /**
+   * A headless run sends its prompt itself, so the agent's default effort goes on the model it is sent on: the routine's own, else the
+   * agent's. `{ model }` carrying the level, `{ effortNote }` when that model lacks it, `{}` when there is nothing to add.
+   */
+  async function routineModel(agent, routineModel) {
+    const { model: own, effort } = agent.meta;
+    if (!own || !effort || routineModel?.variant) return {};
+    const at = own.indexOf("/");
+    const model = routineModel ?? { providerID: own.slice(0, at), modelID: own.slice(at + 1) };
+    const key = `${model.providerID}/${model.modelID}`;
+    const levels = await effortLevels(key);
+    if (!levels?.includes(effort)) return { effortNote: `"${key}" has no effort level "${effort}", so this run uses the model's default effort.` };
+    return { model: { providerID: model.providerID, modelID: model.modelID, variant: effort } };
   }
 
   /** The valid lead's scan entry, or null (no lead package, or a `manta` folder that is only a specialist). */
@@ -4977,11 +5001,51 @@ export function createAgentsEngine({
     return Array.isArray(approved) && approved.length > 0 ? { approved } : { error: MODELS_UNAVAILABLE };
   }
 
+  /** The effort levels of a "provider/model" key; null when they can't be read (the model isn't listed, or the list is unreadable). */
+  async function effortLevels(model) {
+    try {
+      return (await listModelEfforts?.(model)) ?? null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't list the effort levels of ${model}: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
+  /**
+   * The default effort belongs to the agent's model: one being set must be a level of it, and a model change keeps the stored one only
+   * when the new model offers it (Auto offers none). Edits `fields` in place; returns the refusal sentence, or null.
+   */
+  async function settleEffort(fields, base) {
+    const model = Object.hasOwn(fields, "model") ? fields.model : base.model;
+    const asked = fields.effort ?? null;
+    const kept = !Object.hasOwn(fields, "effort") && model !== base.model ? (base.effort ?? null) : null;
+    const effort = asked ?? kept;
+    if (!effort) return null;
+    if (!model) {
+      if (asked) return "Pick a model first: with Auto there is no effort to set";
+      fields.effort = null;
+      return null;
+    }
+    const levels = await effortLevels(model);
+    if (!levels) return `Couldn't check the effort levels of ${model}; try again`;
+    if (levels.includes(effort)) return null;
+    if (asked) return levels.length ? `${model} has no effort level "${effort}"; it has ${levels.join(", ")}` : `${model} has no effort levels`;
+    fields.effort = null;
+    return null;
+  }
+
+  /** The default effort of the agent a task runs as (`agent-<slug>`), or null. Only an agent with its own model has one. */
+  async function effortOfAgentKey(key) {
+    if (typeof key !== "string" || !key.startsWith(AGENT_PACKAGE_PREFIX)) return null;
+    const meta = (await find(key.slice(AGENT_PACKAGE_PREFIX.length)))?.meta;
+    return meta?.model ? (meta.effort ?? null) : null;
+  }
+
   /**
    * What an `agent_change` / `agent_propose` call would write, or `{ error }`. The caller holds `syncLock`.
    * `via`: "change" (the lead's tool: sources only on an update of the Architect) or "propose" (never sources).
    */
-  async function planChange({ action, agent, draft, approved, via = "change", skillsOnly = false, allowUnchanged = false }) {
+  async function planChange({ action, agent, draft, approved, via = "change", skillsOnly = false, allowUnchanged = false, allowEffort = false }) {
     if (action === "create") {
       const checked = checkDraft(draft, { create: true, approved });
       if (checked.error) return checked;
@@ -5007,11 +5071,13 @@ export function createAgentsEngine({
       if (!only) return { error: `@${slug} can't be edited safely; fix it by hand` };
       return { kind: "update", slug, agentName: target.entry.info.name, before: only.text, after: only.text, hash: only.hash, lead, core, raisesIsolation: false };
     }
-    const checked = checkDraft(draft, { create: false, lead, approved });
+    const checked = checkDraft(draft, { create: false, lead, approved, allowEffort });
     if (checked.error) return checked;
     const snap = await readAgentSnapshot(slug);
     if (!snap) return { error: `@${slug} can't be edited safely; fix it by hand` };
     const before = snap.text;
+    const effortProblem = await settleEffort(checked.fields, parseAgentMd(before).meta ?? {});
+    if (effortProblem) return { error: effortProblem };
     const edited = editAgentMd(before, checked.fields, target.entry.info.name);
     if (!edited.ok) return { error: edited.error };
     // a trial may run an agent as it is (`allowUnchanged`); a proposal or a change of nothing is still refused
@@ -7429,8 +7495,8 @@ export function createAgentsEngine({
 
   // ---- settings saved from the profile (docs/superpowers/specs/2026-11-28-agent-profile-redesign.md §2.1) ----
 
-  const SETTINGS_FIELDS = ["name", "description", "useWhen", "notFor", "model", "isolation"];
-  const SETTINGS_LABEL = { name: "Name", description: "Description", useWhen: "Use it when", notFor: "Not for", model: "Model", isolation: "Works" };
+  const SETTINGS_FIELDS = ["name", "description", "useWhen", "notFor", "model", "effort", "isolation"];
+  const SETTINGS_LABEL = { name: "Name", description: "Description", useWhen: "Use it when", notFor: "Not for", model: "Model", effort: "Effort", isolation: "Works" };
   const SETTINGS_HANDLE_FIXED = "The handle can't be renamed yet: the agent's seats, history and mentions are filed under it";
   const NOTHING_WOULD_CHANGE = "Nothing would change";
   const clip = (s, n = 80) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
@@ -7438,8 +7504,8 @@ export function createAgentsEngine({
   /** What a row of History says about one saved field: the new text for a wording field, `old → new` for the rest. */
   function settingsSummary(field, before, after) {
     const label = SETTINGS_LABEL[field];
-    const shown = (v) => (field === "isolation" ? (v === "worktree" ? "edits files" : "read-only") : field === "model" ? (v ? v : "Auto") : String(v ?? ""));
-    if (field === "name" || field === "model" || field === "isolation") return `${label}: ${clip(shown(before))} → ${clip(shown(after))}.`;
+    const shown = (v) => (field === "isolation" ? (v === "worktree" ? "edits files" : "read-only") : field === "model" ? (v ? v : "Auto") : field === "effort" ? (v ? v : "Default") : String(v ?? ""));
+    if (field === "name" || field === "model" || field === "effort" || field === "isolation") return `${label}: ${clip(shown(before))} → ${clip(shown(after))}.`;
     const now2 = String(after ?? "").trim();
     return now2 ? `${label}: ${clip(now2)}` : `${label}: cleared.`;
   }
@@ -7459,7 +7525,7 @@ export function createAgentsEngine({
     const entry = await find(slug);
     if (!entry) throw new AgentError(`No agent named @${slug}`);
     // Manta and the Architect keep their wording and how they work "via Manta"; only the Architect's model is the user's to set
-    if ((entry.info.role === "lead" || isArchitect(entry)) && field !== "model") {
+    if ((entry.info.role === "lead" || isArchitect(entry)) && field !== "model" && !(field === "effort" && isArchitect(entry))) {
       throw new AgentError(`${entry.info.name} is built into Manta, so its ${SETTINGS_LABEL[field].toLowerCase()} changes only through Manta`);
     }
     await requireChangeAllowed();
@@ -7468,7 +7534,7 @@ export function createAgentsEngine({
     if (models.error) throw new AgentError(models.error);
     let rec = null;
     await syncLock.runExclusive(async () => {
-      const plan = await planChange({ action: "update", agent: slug, draft, approved: models.approved, via: "change" });
+      const plan = await planChange({ action: "update", agent: slug, draft, approved: models.approved, via: "change", allowEffort: true });
       if (plan.error) {
         if (plan.error.startsWith(NOTHING_WOULD_CHANGE)) return;
         throw new AgentError(plan.error);
@@ -7493,7 +7559,8 @@ export function createAgentsEngine({
         decidedAt: null,
         error: null,
         origin: { kind: "settings", field },
-        summary: settingsSummary(field, was[field], is[field]),
+        // a model change that dropped the effort says so on the same row
+        summary: [settingsSummary(field, was[field], is[field]), field === "model" && (was.effort ?? null) !== (is.effort ?? null) ? settingsSummary("effort", was.effort, is.effort) : ""].filter(Boolean).join(" "),
       });
       await attachBundles(rec);
       if (!waits) {
@@ -10809,6 +10876,7 @@ export function createAgentsEngine({
     classifySession,
     conversationKind,
     routineAgent,
+    effortOfAgentKey,
     scan,
     readAgentSnapshot,
     root,

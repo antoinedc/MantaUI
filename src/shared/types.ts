@@ -3040,6 +3040,7 @@ export interface AgentInfo {
   description: string;
   isolation: AgentIsolation;
   model: string | null; // "provider/model" or null (Auto/default)
+  effort?: string | null; // the default effort, a level of `model`; absent = the model's own default
   color: string | null;
   builtIn: boolean;
   error?: string; // set ⇒ the package failed to parse and the agent is not usable
@@ -3279,7 +3280,7 @@ export interface AgentChange {
   contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string | null; at: number };
 }
 /** The profile fields `agents:settings-set` can save (the @handle is read-only). */
-export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
+export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "effort" | "isolation";
 export interface AgentChangeEvent {
   id: string;
   sessionID: string;

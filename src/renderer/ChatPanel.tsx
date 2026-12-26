@@ -271,11 +271,13 @@ export function ChatPanel({
   // plan mode, trust toggle, schedules / secrets / webhooks) and the model picker kept, starting on the agent's own model.
   const agentChat = useAgentConversation(sessionId, tmuxSession, cwd);
   const { agents: agentList } = usePackageAgents();
-  const agentModelId = agentChat ? agentList?.find((a) => a.slug === agentChat.slug)?.model : null;
+  const agentInfo = agentChat ? agentList?.find((a) => a.slug === agentChat.slug) : null;
+  const agentModelId = agentInfo?.model;
+  const agentEffort = agentInfo?.effort;
   // Only the lead (Manta) can start a new conversation of its own; a specialist's existing ones stay readable and nothing here starts another
   // (the box refuses it too).
   const canStartNew = !agentChat || agentList?.find((a) => a.slug === agentChat.slug)?.role === "lead";
-  const agentDefaultModel = useMemo(() => agentModelSelection(agentModelId), [agentModelId]);
+  const agentDefaultModel = useMemo(() => agentModelSelection(agentModelId, agentEffort), [agentModelId, agentEffort]);
   const hasExplorer = tmuxSession != null && windowIndex != null && !readOnlyView && !routineRun && !agentChat && !!cwd;
   const explorerOwner = useMemo<ExplorerOwner | null>(
     () => (hasExplorer ? { sessionId, cwd } : null),
