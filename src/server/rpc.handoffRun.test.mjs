@@ -4,6 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 import { buildHandlers } from "./rpc.mjs";
+import { createPromptDelivery } from "./promptDelivery.mjs";
+import { createScheduler } from "./schedule.mjs";
+import { deliverWebhook } from "./webhooks.mjs";
 import { FULL_BODY, settle, standardWorld } from "./handoff/testWorld.mjs";
 
 function rig(w) {
@@ -32,11 +35,17 @@ const remove = (h) => h["opencode:delete-session"]({ sessionId: "ses_p", session
 /** A handoff parked while its text is written. */
 async function writing() {
   const w = standardWorld();
-  let release;
+  let release = null;
   w.generateText = () => new Promise((r) => (release = r));
   await press(w);
   await settle(20);
-  return { w, finish: async () => (release(FULL_BODY), await settle(20)) };
+  const finish = async () => {
+    const go = release;
+    release = null;
+    go?.(FULL_BODY);
+    await settle(30);
+  };
+  return { w, finish };
 }
 
 /** A handoff whose first message may have landed and can't be confirmed. */
@@ -122,4 +131,67 @@ test("delete-session of a chat whose window the handoff has moved on does nothin
   const { handlers, calls } = rig(w);
   await assert.rejects(remove(handlers), /chat changed/);
   assert.deepEqual(calls, []);
+});
+
+// ---- the other senders, through their real code, while a handoff is being written ----
+
+/** The box's shared prompt delivery, wired onto the engine as index.mjs does. */
+const delivery = (w) => createPromptDelivery({
+  sendPrompt: (args) => w.engine.admitOwnedPrompt(args),
+  isSwitching: (sid) => w.engine.isSwitching(sid),
+  resolveTarget: (sid) => w.engine.resolveAdmissionTarget(sid),
+});
+
+/** Sent during the writing: in the old chat at once, once; then the run writes again and switches, without it. */
+async function assertRunsInOldChat(w, finish, needle) {
+  await settle(30);
+  const sent = w.posts.filter((p) => String(p.text).includes(needle));
+  assert.deepEqual(sent.map((p) => p.target), ["ses_p"]);
+  await finish(); // the now stale text
+  await finish();
+  assert.equal(record(w).state, "committed");
+  assert.equal(w.posts.filter((p) => String(p.text).includes(needle)).length, 1);
+}
+
+test("a due schedule during the writing is delivered once, to the old chat", async () => {
+  const { w, finish } = await writing();
+  let jobs = [{ id: "sch_1", sessionID: "ses_p", cron: "* * * * *", prompt: "SCHEDULED", recurring: false }];
+  const bus = delivery(w);
+  const scheduler = createScheduler({ load: async () => jobs, save: async (next) => void (jobs = next), sendPrompt: (a) => bus.deliver(a), isSwitching: (sid) => w.engine.isSwitching(sid), directoryExists: () => true });
+  await scheduler.tick();
+  assert.deepEqual(jobs, []);
+  await assertRunsInOldChat(w, finish, "SCHEDULED");
+});
+
+test("a webhook during the writing is delivered once, to the old chat", async () => {
+  const { w, finish } = await writing();
+  const token = "a".repeat(32);
+  let hooks = [{ id: "whk_1", token, sessionID: "ses_p", label: "ci", provider: "manta", unsigned: true }];
+  const bus = delivery(w);
+  const res = await deliverWebhook(
+    { token, rawBody: Buffer.from('{"note":"WEBHOOKED"}'), headers: {} },
+    { load: async () => hooks, save: async (next) => void (hooks = next), enqueue: (sessionId, text, o) => bus.deliver({ sessionId, text, ...o }) },
+  );
+  assert.equal(res.ok, true);
+  await assertRunsInOldChat(w, finish, "WEBHOOKED");
+});
+
+test("another app's send during the writing goes to the old chat once", async () => {
+  const { w, finish } = await writing();
+  const { handlers } = rig(w);
+  const res = await handlers["opencode:prompt"]({ sessionId: "ses_p", text: "FROM-PHONE", messageID: "msg_phone" });
+  assert.equal(res.deliveredTo, "ses_p");
+  await assertRunsInOldChat(w, finish, "FROM-PHONE");
+});
+
+test("a chat that keeps getting work makes the run give way, leaving a suggestion", async () => {
+  const { w, finish } = await writing();
+  const { handlers } = rig(w);
+  await handlers["opencode:prompt"]({ sessionId: "ses_p", text: "one", messageID: "msg_one" });
+  await finish();
+  await handlers["opencode:prompt"]({ sessionId: "ses_p", text: "two", messageID: "msg_two" });
+  await finish();
+  assert.equal(record(w).state, "ready");
+  assert.equal(w.engine.thread("ses_p").handoff.state, "suggested");
+  assert.equal(w.created.length, 0);
 });
