@@ -10,11 +10,15 @@ import { createLink } from "./link.mjs";
 
 async function world(t, { release = "r1", answers = {}, now } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-link-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const box = createOwnServers({ releaseRoot: dir, boxId: () => "box-1", file: join(dir, "servers.json"), cacheDir: join(dir, "cache"), release: async () => "r1", pack: async (_root, out) => writeFileSync(out, "tar"), nodeSum: async () => "sum", holdMs: 50, log: () => {} });
   const http = createServer((req, res) => box.handle(req, res, req.url));
   await new Promise((r) => http.listen(0, "127.0.0.1", r));
-  t.after(() => (box.wakeAll(), http.closeAllConnections(), http.close()));
+  t.after(() => {
+    box.wakeAll();
+    http.closeAllConnections();
+    http.close(); // before the folder: were that to fail, an open server would keep this file running for ever
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); // the box may still be storing the last removal
+  });
   const url = `http://127.0.0.1:${http.address().port}`;
   const { command } = await box.mintCommand("https://box.example");
   const joined = await (await fetch(`${url}/worker/v1/server/join`, { method: "POST", body: JSON.stringify({ code: command.split("'").at(-2), hostname: "h" }) })).json();

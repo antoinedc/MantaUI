@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
@@ -50,6 +51,10 @@ for (const victim of ["the coordinator process", "the server"]) {
     for (const m of machines) await m.finish();
     await until(() => new Set(stack.notes().filter((n) => n.type === "result").map((n) => n.key)).size === 3);
     await until(() => machines.every((m) => m.journal.pending().length === 0));
+    // the server notes a result before the coordinator has stored that it was taken
+    const live = new DatabaseSync(stack.dbPath, { readOnly: true });
+    await until(() => live.prepare("SELECT count(*) AS n FROM result WHERE delivered = 0").get().n === 0);
+    live.close();
     stack.child.kill("SIGKILL");
     await sleep(500);
     const store = createSqliteStore(stack.dbPath);
