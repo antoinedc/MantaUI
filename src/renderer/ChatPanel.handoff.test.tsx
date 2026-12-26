@@ -149,7 +149,7 @@ describe("ChatPanel — auto-handoff", () => {
     it("is offered in the slash palette", async () => {
       await open();
       await type("/hand");
-      expect(document.body.textContent).toContain("Write a handoff prompt");
+      expect(document.body.textContent).toContain("Continue in a fresh session [goal]");
     });
   });
 

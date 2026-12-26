@@ -297,6 +297,23 @@ describe("ChatPanel — handoff rows and the paused composer", () => {
   });
 
   describe("while paused", () => {
+    it("Compact context in the header menu is disabled, with the reason, until the box unpauses", async () => {
+      boxRow = running();
+      await open({ overrides: { opencodeCompactSession: () => Promise.resolve() } });
+      const compact = () => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent?.trim() === "Compact context") as HTMLElement;
+      await click(h!.container.querySelector('[aria-label="Session actions"]'));
+      expect(compact().getAttribute("aria-disabled")).toBe("true");
+      expect(compact().title).toBe(EMPTY_WHY);
+      await click(compact());
+      expect(api.calls.opencodeCompactSession).toBeUndefined();
+
+      await boxSays(null);
+      expect(compact().getAttribute("aria-disabled")).toBeNull();
+      expect(compact().title).toBe("");
+      await click(compact());
+      expect(api.calls.opencodeCompactSession).toEqual([[SID]]);
+    });
+
     it("nothing is sent, attached, pasted, recorded or pulled from history", async () => {
       await open({ store: { groqApiKey: "k" }, overrides: { uploadBuffer: () => Promise.resolve("/r/shot.png"), uploadFiles: () => Promise.resolve(["/r/shot.png"]) } });
       await type("an earlier prompt");

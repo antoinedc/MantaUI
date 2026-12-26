@@ -114,6 +114,16 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(document.body.textContent).not.toMatch(/Fork|Terminal|Mode|Previous sessions/);
   });
 
+  it("'Summarize earlier messages now' is disabled with the reason while compaction is blocked", async () => {
+    mountAgent({ compactBlocked: "You can write again in a moment." });
+    await openMenu();
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Summarize earlier messages now")!;
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.title).toBe("You can write again in a moment.");
+    await act(async () => item.click());
+    expect(onCompact).not.toHaveBeenCalled();
+  });
+
   it("the LEAD's menu (Manta's conversation) holds only 'Summarize earlier messages now': no Delete session", async () => {
     mountAgent({ agentConversation: leadAgent });
     await openMenu();

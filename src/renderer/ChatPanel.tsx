@@ -83,7 +83,7 @@ import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shar
 // only for the /clear model carry-forward.
 import { readSessionAuto, sessionBoxSelection, setSessionChoice } from "./modelPrefs";
 import { copySessionPrefs } from "./handoffCarry";
-import { handoffAnnouncement, type HandoffRowState } from "./handoff";
+import { PAUSED_WHY, handoffAnnouncement, type HandoffRowState } from "./handoff";
 import { useShallow } from "zustand/react/shallow";
 import { MantaLoader } from "./MantaLoader";
 import { MeasureColumn } from "./MeasureColumn";
@@ -2048,8 +2048,8 @@ export function ChatPanel({
         } else if (cmdName === "help") {
           setSystemNotice(buildHelpText(canStartNew));
         } else if (cmdName === "handoff") {
-          // Always lands a ready card, whatever the mode (spec §4.1); the hook
-          // reports a failure through the send-error card.
+          // Whatever the mode (spec §4.1); the hook reports a failure through
+          // the send-error card.
           await handoffRef.current.create("user", slashMatch?.[2]);
         }
       } catch (e) {
@@ -3776,6 +3776,7 @@ export function ChatPanel({
         }}
         onFork={() => void forkSession()}
         onCompact={() => void compactSession()}
+        compactBlocked={paused ? PAUSED_WHY : undefined}
         onClear={() => void clearSession()}
         onDelete={() => void deleteSession()}
         breadcrumb={projectName ? { project: projectName, window: winName } : null}

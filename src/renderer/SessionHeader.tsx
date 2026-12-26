@@ -93,6 +93,7 @@ export function SessionHeader({
   handoff,
   onFork,
   onCompact,
+  compactBlocked,
   onClear,
   onDelete,
   breadcrumb,
@@ -145,6 +146,8 @@ export function SessionHeader({
   handoff?: SessionHeaderHandoff;
   onFork: () => void;
   onCompact: () => void;
+  // Why compaction can't run now (the box paused this conversation for a handoff). Set = the menu row is disabled with it.
+  compactBlocked?: string;
   onClear: () => void;
   onDelete: () => void;
   // BET-459: the session header is the single top-of-pane row. It inherits the
@@ -403,6 +406,7 @@ export function SessionHeader({
           leadConversation={!!leadWindow || !!agentConversation?.onNew}
           onFork={onFork}
           onCompact={onCompact}
+          compactBlocked={compactBlocked}
           onRequestClear={() => setConfirm("clear")}
           onRequestDelete={() => setConfirm("delete")}
           previous={handoff?.previous}
@@ -899,7 +903,7 @@ function ContextPill({
                 tone="default"
                 block
                 loading={handingOff}
-                title="Write a handoff prompt for a fresh session"
+                title="Continue in a fresh session"
                 onClick={() => {
                   setHandingOff(true);
                   void onHandOff().finally(() => {
@@ -999,6 +1003,7 @@ function SessionMenu({
   leadConversation = false,
   onFork,
   onCompact,
+  compactBlocked,
   onRequestClear,
   onRequestDelete,
   previous,
@@ -1010,6 +1015,7 @@ function SessionMenu({
   leadConversation?: boolean;
   onFork: () => void;
   onCompact: () => void;
+  compactBlocked?: string;
   onRequestClear: () => void;
   onRequestDelete: () => void;
   previous?: PreviousSessionEntry[];
@@ -1098,9 +1104,11 @@ function SessionMenu({
     label: string,
     onClick: () => void,
     danger = false,
+    disabledReason?: string,
   ) => (
     <MenuItem
       icon={icon}
+      disabledReason={disabledReason}
       variant={danger ? "danger" : "normal"}
       onSelect={() => {
         setOpen(false);
@@ -1132,7 +1140,7 @@ function SessionMenu({
       >
         {agentConversation ? (
           <>
-            {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact)}
+            {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact, false, compactBlocked)}
             {!leadConversation && (
               <>
                 <div className="my-1 border-t border-border-subtle" role="separator" />
@@ -1151,6 +1159,8 @@ function SessionMenu({
           <Minimize2 size={14} aria-hidden="true" />,
           "Compact context",
           onCompact,
+          false,
+          compactBlocked,
         )}
         {item(
           <Eraser size={14} aria-hidden="true" />,

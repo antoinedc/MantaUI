@@ -56,6 +56,9 @@ import { createV1ToV2 } from "../server/fixtures/v1EventsAsV2.mjs";
   unobserve() {}
   disconnect() {}
 };
+// jsdom has no element scrolling: react-virtuoso calls scrollBy from a frame, which would surface as an unhandled error.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+if (typeof Element !== "undefined") (Element.prototype as any).scrollBy ??= () => {};
 if (typeof window !== "undefined" && !window.matchMedia) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (window as any).matchMedia = (query: string) => ({
