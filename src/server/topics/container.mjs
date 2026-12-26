@@ -77,14 +77,14 @@ export async function projectForFirstSend(project, check) {
  * The project whose project chat this chat can be: an ordinary chat of Manta's in a registered project. Never a task, a routine run, an agent's own
  * conversation, Manta's own, the tracker's, or a workspace root's chat. `undefined` = the session list doesn't show the chat yet.
  * @param {string} sid
- * @param {{ roots: () => { sessionId?: string|null, role?: string }[], isRoutineRun: (sid: string) => Promise<boolean>, isTrackerChat: (sid: string) => boolean,
+ * @param {{ roots: () => { sessionId?: string|null, role?: string }[], isRoutineRun: (sid: string) => Promise<boolean>, projectOfTrackerSession: (sid: string) => string|null,
  *   agentHomes: () => Promise<{ roots: string[] }|null>, directoryOf: (sid: string) => Promise<string|null>, projectOfFolder: (directory: string) => Promise<object|null>,
  *   check: { isContainer: (slug: string) => Promise<boolean> } }} d
  */
 export async function projectChatCandidate(sid, d) {
   const node = d.roots().find((n) => n.sessionId === sid);
   if (!node) return undefined;
-  if (node.role !== "chat" || d.isTrackerChat(sid) || (await d.isRoutineRun(sid))) return null;
+  if (node.role !== "chat" || d.projectOfTrackerSession(sid) !== null || (await d.isRoutineRun(sid))) return null;
   const directory = await d.directoryOf(sid);
   if (!directory) return null;
   const homes = await d.agentHomes();

@@ -3474,7 +3474,7 @@ const topicsEngine = createTopicsEngine({
     projectChatCandidate(sid, {
       roots: () => (syncState.snapshot().projects ?? []).flatMap((p) => p.tree ?? []),
       isRoutineRun: (id) => routinesEngine.isRunSession(id),
-      isTrackerChat: (id) => trackerEngine.projectOfTrackerSession(id) !== undefined,
+      projectOfTrackerSession: (id) => trackerEngine.projectOfTrackerSession(id),
       agentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null),
       directoryOf: async (id) => {
         const read = await oc.readSession(id);

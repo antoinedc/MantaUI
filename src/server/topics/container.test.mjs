@@ -48,7 +48,7 @@ test("only an ordinary chat in a registered project can be the project chat: not
   const d = {
     roots: () => roots,
     isRoutineRun: async (sid) => sid === "run",
-    isTrackerChat: (sid) => sid === "tracker",
+    projectOfTrackerSession: (sid) => (sid === "tracker" ? "app" : null), // as the tracker engine answers
     agentHomes: async () => ({ roots: ["/a"], leads: ["manta"] }),
     directoryOf: async (sid) => folders[sid] ?? `/code/${sid}`,
     projectOfFolder: async (dir) => (dir === "/code/outside" ? null : { slug: "app" }),
