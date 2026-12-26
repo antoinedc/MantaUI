@@ -351,8 +351,8 @@ private struct ChatScreenContent: View {
     /// data source or change log to keep in sync (BET-1105).
     /// Whether the transcript has been scrolled up far enough that the round
     /// "scroll to bottom" control (rendered in ComposerView's model-selection
-    /// row) should be shown. Driven purely by scroll geometry; it does not
-    /// touch auto-follow, which stays constant so new messages pin smoothly.
+    /// row) should be shown. Driven by scroll geometry; new rows are followed
+    /// only while it is off (`noteScroll`).
     @State private var showScrollToBottom = false
     /// Tracks whether a blocking card was present on the last render, so the
     /// auto-scroll on card arrival fires ONCE per no-card → card transition
@@ -781,6 +781,7 @@ private struct ChatScreenContent: View {
                             scrollPosition.scrollTo(edge: .bottom, animated: true)
                             showScrollToBottom = false
                         },
+                        onUserSend: { followOwnSend() },
                         onGlassBoxHeightChange: { composerGlassHeight = $0 },
                         sessionDirectory: sessionWindow?.cwd,
                         onSlashClear: { Task { await clearSession() } },
@@ -1288,7 +1289,7 @@ private struct ChatScreenContent: View {
             tokens: tokens,
             bottomInset: bottomBarHeight,
             scrollPosition: $scrollPosition,
-            onPointsFromBottom: { showScrollToBottom = $0 > Self.scrollToBottomThreshold },
+            onPointsFromBottom: { noteScroll(pointsFromBottom: $0) },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
             replyCards: replyCards,
             header: { sessionHeaderBlock }
@@ -1797,9 +1798,33 @@ private struct ChatScreenContent: View {
                 scrollPosition.scrollTo(edge: .top, animated: true)
             }
         case .none, .failed:
-            scrollPosition.autoScrollsToBottomOnAppend = true
+            followNewRows(scrolledUp: showScrollToBottom, phase: phase)
             scrollPosition.scrollsToBottomOnReplace = true
         }
+    }
+
+    private func noteScroll(pointsFromBottom: CGFloat) {
+        showScrollToBottom = pointsFromBottom > Self.scrollToBottomThreshold
+        followNewRows(scrolledUp: showScrollToBottom, phase: store.focusPhase)
+    }
+
+    /// The list scrolls to every row added at the end unless it is told not to.
+    private func followNewRows(scrolledUp: Bool, phase: ChatCardFocusPhase) {
+        let follow = ChatCardFocusPolicy.followsNewRows(scrolledUp: scrolledUp, phase: phase)
+        // Written only on a change: this is asked on every scroll frame.
+        if scrollPosition.autoScrollsToBottomOnAppend != follow {
+            scrollPosition.autoScrollsToBottomOnAppend = follow
+        }
+    }
+
+    /// Your own message takes you to the newest one, wherever you were reading.
+    private func followOwnSend() {
+        // Leaving a jump, like the typed send does.
+        store.clearFocus()
+        showScrollToBottom = false
+        scrollPosition.autoScrollsToBottomOnAppend = true
+        // Not animated: positions reported on the way down would turn following off before the message lands.
+        scrollPosition.scrollTo(edge: .bottom, animated: false)
     }
 
     /// Called before the row is resized, so `showScrollToBottom` still says
@@ -1820,6 +1845,7 @@ private struct ChatScreenContent: View {
 
     /// "Jump to latest" on the focus chip.
     private func jumpToLatest() {
+        showScrollToBottom = false
         store.clearFocus()
         scrollPosition.autoScrollsToBottomOnAppend = true
         scrollPosition.scrollsToBottomOnReplace = true

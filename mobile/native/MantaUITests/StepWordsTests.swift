@@ -123,3 +123,18 @@ final class ReplyTurnsTests: XCTestCase {
         XCTAssertEqual(Array(collapse(older + window).suffix(3)), tail)
     }
 }
+
+/// Whether rows added at the end of the transcript pull the reader down to them.
+final class FollowNewRowsTests: XCTestCase {
+    func testOnlyAReaderNearTheBottomIsTakenToNewRows() {
+        XCTAssertTrue(ChatCardFocusPolicy.followsNewRows(scrolledUp: false, phase: .none))
+        XCTAssertFalse(ChatCardFocusPolicy.followsNewRows(scrolledUp: true, phase: .none))
+    }
+
+    func testAFocusedMessageStaysPutAndAFailedJumpChangesNothing() {
+        XCTAssertFalse(ChatCardFocusPolicy.followsNewRows(scrolledUp: false, phase: .locating(id: "m", token: 1)))
+        XCTAssertFalse(ChatCardFocusPolicy.followsNewRows(scrolledUp: false, phase: .presented(id: "m", token: 1)))
+        XCTAssertTrue(ChatCardFocusPolicy.followsNewRows(scrolledUp: false, phase: .failed("gone")))
+        XCTAssertFalse(ChatCardFocusPolicy.followsNewRows(scrolledUp: true, phase: .failed("gone")))
+    }
+}

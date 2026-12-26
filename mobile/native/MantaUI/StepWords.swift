@@ -70,13 +70,13 @@ enum StepWords {
             }
         }
         var phrases: [String] = []
-        if sources > 0 { phrases.append("read \(plural(sources, "source"))") }
-        if edits > 0 { phrases.append("made \(plural(edits, "edit"))") }
-        if commands > 0 { phrases.append("ran \(plural(commands, "command"))") }
+        if sources > 0 { phrases.append("read \(counted(sources, "source"))") }
+        if edits > 0 { phrases.append("made \(counted(edits, "edit"))") }
+        if commands > 0 { phrases.append("ran \(counted(commands, "command"))") }
         // Tasks never drop: the other phrases give way to them.
         phrases = Array(phrases.prefix(tasks > 0 ? maxPhrases - 1 : maxPhrases))
-        if tasks > 0 { phrases.append("\(plural(tasks, "task")) started") }
-        return ([plural(steps, "step")] + phrases).joined(separator: " · ")
+        if tasks > 0 { phrases.append("\(counted(tasks, "task")) started") }
+        return ([counted(steps, "step")] + phrases).joined(separator: " · ")
     }
 
     /// One run's row. `label` is the box's words for the run; `fallback` is the stand-in of a box without runs.
@@ -91,9 +91,9 @@ enum StepWords {
         }
         let title: String
         if onlyTasks {
-            title = "Started \(plural(started.count, "task"))"
+            title = "Started \(counted(started.count, "task"))"
         } else if fallback {
-            title = plural(calls.count, "tool call")
+            title = counted(calls.count, "tool call")
         } else {
             title = label
         }
@@ -133,7 +133,7 @@ enum StepWords {
             agent: agent.isEmpty ? nil : agent, jobId: job)
     }
 
-    private static func plural(_ n: Int, _ one: String) -> String { "\(n) \(n == 1 ? one : one + "s")" }
+    private static func counted(_ n: Int, _ one: String) -> String { "\(n) \(n == 1 ? one : one + "s")" }
 }
 
 /// The state words of a task's pill.

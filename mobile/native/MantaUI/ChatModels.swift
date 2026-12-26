@@ -660,8 +660,12 @@ enum ChatTranscriptMapper {
             if !tail.inCanonical {
                 blocks.remove(at: tail.index)
                 trailing = tail.run
-            } else if tail.index == canonicalOut.count - 1 && blocks.isEmpty {
-                canonicalOut.removeLast()
+            } else if blocks.isEmpty && canonicalOut[(tail.index + 1)...].allSatisfy({
+                // A task the run started is drawn after it and doesn't end it.
+                if case .taskPill = $0 { return true }
+                return false
+            }) {
+                canonicalOut.remove(at: tail.index)
                 trailing = tail.run
             }
         }
