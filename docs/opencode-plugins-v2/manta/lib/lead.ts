@@ -283,7 +283,10 @@ export function createLead(deps: LeadDeps) {
     // a bug while deciding is a decision too: this reply carries nothing, at any of its requests
     const promise: Promise<Decision> = decide(sessionID).then(
       ({ keep, ...d }) => settle(d, keep),
-      () => settle({ blocks: [], note: "" }, true),
+      (e) => {
+        console.log(`[manta] lead instructions left out of this reply: ${e?.message ?? e}`);
+        return settle({ blocks: [], note: "" }, true);
+      },
     );
     deciding.set(sessionID, { key, promise });
     return promise;
