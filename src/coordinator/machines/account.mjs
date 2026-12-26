@@ -119,7 +119,7 @@ export function createAccount({ keyFile, usedFile, state, refusal, listWith, idl
     /** A call for a machine or an image failed. */
     refused(error) {
       const why = refusal(error);
-      if (!why) return;
+      if (!PAUSE_MS[why]) return; // "busy" (a user's own server) says nothing about the next task
       const key = own ? held : keyFile && read(keyFile);
       pause = { why, until: now() + PAUSE_MS[why], hash: key ? keyHash(key) : null };
       log("warn", `the account takes no task for ${PAUSE_MS[why] / 60_000} minutes: ${why}`);

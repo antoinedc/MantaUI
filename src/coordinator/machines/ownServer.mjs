@@ -55,7 +55,8 @@ export function createOwnServerProvider({ call, box, log = () => {} }) {
     imageName: (_projectId, key, id) => `${prefix}${key.slice(0, 8)}-${id}`,
     refusal(error) {
       if (/there is no such server|the server was removed/.test(error?.message)) return "refused";
-      return /has no room/.test(error?.message) ? "full" : null;
+      // a server's room comes back by itself: not the full account `machines.mjs` frees a resting machine for and pauses over
+      return /has no room/.test(error?.message) ? "busy" : null;
     },
     checkLogin,
     /** → the server's own readings, `walls` (its safety check since it started) among them. */
