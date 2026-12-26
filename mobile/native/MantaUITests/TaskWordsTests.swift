@@ -153,6 +153,29 @@ final class TaskWordsTests: XCTestCase {
         XCTAssertEqual(TaskWords.earlierLine(some, time: time), "Since @5 · 1 shipped")
     }
 
+    func testNothingSinceGoesWhenSomethingHappensDuringTheVisit() throws {
+        let opened = WorkEarlier(since: 5, counts: .init(), total: 0)
+        let later = try project(#","earlier":{"since":9,"counts":{"shipped":1},"total":1}"#)
+        XCTAssertEqual(TaskWords.earlierLine(later.earlierDuringVisit(opened: opened), time: { "@\(Int($0))" }),
+                       "Since @5 · 1 shipped")
+        XCTAssertEqual(try project(#","earlier":null"#).earlierDuringVisit(opened: opened), opened)
+        let told = WorkEarlier(since: 5, counts: .init(shipped: 3), total: 3)
+        XCTAssertEqual(later.earlierDuringVisit(opened: told), told)
+        XCTAssertNil(later.earlierDuringVisit(opened: nil))
+    }
+
+    func testNothingSinceStartsAtTheLastLookWithinTheLastWeek() throws {
+        let day = 86_400_000.0
+        var read = try project(#","earlier":null"#)
+        let now = 100 * day
+        read.lastLookedAt = nil
+        XCTAssertEqual(read.earlierForVisit(now: now)?.since, 99 * day)
+        read.lastLookedAt = 97 * day
+        XCTAssertEqual(read.earlierForVisit(now: now)?.since, 97 * day)
+        read.lastLookedAt = 70 * day
+        XCTAssertEqual(read.earlierForVisit(now: now)?.since, 93 * day)
+    }
+
     func testNoEarlierLineWhenTheBoxSendsNoEarlier() throws {
         XCTAssertNil(TaskWords.earlierLine(try project("").earlierForVisit(now: 1_000_000_000)))
     }

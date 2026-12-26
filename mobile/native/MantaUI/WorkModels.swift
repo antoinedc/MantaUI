@@ -141,6 +141,13 @@ struct WorkProject: Decodable, Equatable, Sendable {
         let day = 86_400_000.0
         return WorkEarlier(since: max(lastLookedAt ?? now - day, now - 7 * day), counts: .init(), total: 0)
     }
+
+    /// The line keeps what it said when the page was opened, unless that was "nothing" and something happened since.
+    func earlierDuringVisit(opened: WorkEarlier?) -> WorkEarlier? {
+        guard let opened, opened.total == 0, var latest = earlier, latest.total > 0 else { return opened }
+        latest.since = opened.since
+        return latest
+    }
 }
 
 extension WorkProject {

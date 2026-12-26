@@ -560,8 +560,11 @@ private struct ChatScreenContent: View {
                 usageStore.stop()
                 accountsStore.stop()
                 jobsStore.stopAutoRefresh()
-                MantaPushRouter.shared.visibleSessionID = nil
-                MantaPushRouter.shared.visibleThreadIDs = []
+                // The next chat may have appeared already: only this one's own record goes.
+                if MantaPushRouter.shared.visibleSessionID == store.sessionId {
+                    MantaPushRouter.shared.visibleSessionID = nil
+                    MantaPushRouter.shared.visibleThreadIDs = []
+                }
                 if UsageAlertsStore.shared.activeSessionId == store.sessionId { UsageAlertsStore.shared.activeSessionId = nil }
                 approvalStore.stop()
                 Task { try? await api.reportFocus(sessionId: nil, visible: false) }
