@@ -77,6 +77,26 @@ describe("a chat that goes on after its folder was unloaded", () => {
     assert.deepEqual(Object.keys(next.tools), Object.keys(before.tools));
   });
 
+  test("an update loaded without a restart, which remembers more than the version before it, still gets everything", async () => {
+    const names = ["manta.lead-memory", "manta.tool-scope-memory", "manta.briefing-memory"].map((n) => Symbol.for(n));
+    await bootManta();
+    const kept = names.map((n) => globalThis[n]);
+    const fields = kept.flatMap((memory, i) => Object.keys(memory).map((field) => [i, field]));
+    try {
+      for (const [i, field] of fields) {
+        const { [field]: _new, ...old } = kept[i];
+        names.forEach((n, j) => (globalThis[n] = j === i ? old : kept[j]));
+        const { next } = await acrossReload(`ses_updated_${i}_${field}`, BOX);
+        const text = next.system.map((b) => b.text).join("\n");
+        assert.ok(text.includes("LEAD-BRIEF") && text.includes("PROJECT-BRIEFING"), `without ${field}`);
+        assert.ok(!("agent_propose" in next.tools), `without ${field}`);
+        assert.equal(globalThis[names[i]], old, "the same memory goes on");
+      }
+    } finally {
+      names.forEach((n, i) => (globalThis[n] = kept[i]));
+    }
+  });
+
   test("a background session that had paused keeps its 1-hour cache", async () => {
     const boot = async () => {
       const { tree, load } = await loadClaudeMax();

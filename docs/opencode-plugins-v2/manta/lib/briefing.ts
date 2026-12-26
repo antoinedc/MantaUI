@@ -89,9 +89,12 @@ export function remember<V>(map: Map<string, V>, key: string, value: V, max: num
  * State kept ONCE per opencode process. OpenCode loads the add-on as a fresh module copy, and runs its setup again, at every folder boot, so
  * anything in module or setup variables is gone once a folder is unloaded, and a chat that goes on afterwards would send other bytes than
  * before (its history re-written into the prompt cache). Everything kept here is bounded.
+ * An update can be loaded without an OpenCode restart: what the version before it kept goes on, and a field that version didn't have is added.
  */
-export function processWide<T>(name: string, make: () => T): T {
-  return ((globalThis as any)[Symbol.for(name)] ??= make()) as T;
+export function processWide<T extends object>(name: string, make: () => T): T {
+  const kept = ((globalThis as any)[Symbol.for(name)] ??= make());
+  for (const [field, empty] of Object.entries(make())) kept[field] ??= empty;
+  return kept as T;
 }
 
 /**
