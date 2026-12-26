@@ -71,6 +71,20 @@ struct MantaWindow: Codable, Equatable, Sendable, Identifiable {
     var hasChatSession: Bool { !(opencodeSessionId ?? "").isEmpty }
 }
 
+struct MantaWorkspaceConversation: Codable, Equatable, Sendable {
+    var sessionId: String
+    /// `"project"`, `"workspace"` or `"manta"`.
+    var kind: String
+    /// The project of a `"project"` conversation. Absent for the other kinds and on an older box.
+    var slug: String? = nil
+
+    /// The project whose conversation `sessionId` is, as the box names it on any workspace.
+    static func projectSlug(of sessionId: String, in projects: [MantaProject]) -> String? {
+        projects.lazy.compactMap(\.conversation)
+            .first { $0.sessionId == sessionId && $0.kind == "project" }?.slug
+    }
+}
+
 struct MantaProject: Codable, Equatable, Sendable, Identifiable {
     var tmuxSession: String
     var defaultCwd: String
@@ -80,11 +94,13 @@ struct MantaProject: Codable, Equatable, Sendable, Identifiable {
     /// The project's rows as the box decided them (session tree, stage (b)): roots in display order, each with its
     /// descendants. Absent on an older box — the list then renders `windows` + `job.parentWindowIndex` as before.
     var tree: [SessionTreeNode]? = nil
+    /// The workspace's one conversation as the box names it. Absent on an older box.
+    var conversation: MantaWorkspaceConversation? = nil
 
     var id: String { tmuxSession }
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case tmuxSession, defaultCwd, windows, attached, mantaOwned, tree
+        case tmuxSession, defaultCwd, windows, attached, mantaOwned, tree, conversation
     }
 }
 
@@ -100,6 +116,8 @@ extension MantaProject {
         attached = try c.decode(Bool.self, forKey: .attached)
         mantaOwned = try c.decodeIfPresent(Bool.self, forKey: .mantaOwned)
         tree = ((try? c.decodeIfPresent(LenientSessionTree.self, forKey: .tree)) ?? nil)?.nodes
+        // Tolerant for the same reason: a conversation this app can't read is no conversation.
+        conversation = (try? c.decodeIfPresent(MantaWorkspaceConversation.self, forKey: .conversation)) ?? nil
     }
 }
 

@@ -77,6 +77,8 @@ test("submit: a fresh machine; the same key again is the same answer, no second 
   assert.deepEqual(again, first);
   assert.equal(box.vms().length, 1);
   const worker = await box.worker();
+  // the launch's one timing line reaches the server, with the enrolment the coordinator's own endpoint saw
+  await until(() => box.logs.some((l) => /^info run j1:1: machine ready in [\d.]+ s \(.*enrolled [\d.]+, engine [\d.]+\)$/.test(l)));
   await worker.end("j1", 1);
   await until(() => box.results.length === 1);
   await until(() => box.vms()[0].state === "paused");

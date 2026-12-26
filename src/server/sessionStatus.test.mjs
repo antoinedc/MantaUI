@@ -2009,12 +2009,12 @@ test("conversation: every workspace the facts allow carries its one conversation
   // cold pass (not hydrated yet): the field is there
   assert.equal(h.st._state.hydratedOnce, false);
   let got = conversations(h.annotate());
-  assert.deepEqual(got.p, { sessionId: "chat", windowIndex: 1, kind: "project", dot: "idle" });
+  assert.deepEqual(got.p, { sessionId: "chat", windowIndex: 1, kind: "project", slug: "proj", dot: "idle" });
   assert.deepEqual(got["manta-agents"], { sessionId: "mantaChat", windowIndex: 0, kind: "manta", dot: "idle" });
   // hydrated pass: the same, and a workspace with no project gets its newest chat (by the sessions' own last update)
   await h.boot();
   got = conversations(h.annotate());
-  assert.deepEqual(got.p, { sessionId: "chat", windowIndex: 1, kind: "project", dot: "idle" });
+  assert.deepEqual(got.p, { sessionId: "chat", windowIndex: 1, kind: "project", slug: "proj", dot: "idle" });
   assert.deepEqual(got["manta-agents"], { sessionId: "mantaChat", windowIndex: 0, kind: "manta", dot: "idle" });
   assert.deepEqual(got.plain, { sessionId: "b", windowIndex: 0, kind: "workspace", dot: "idle" }, "the chat changed last, not the one in the later window");
 });
@@ -2032,8 +2032,8 @@ test("conversation: a project chat's live session that has no window anywhere is
   });
   await h.boot();
   const got = conversations(h.annotate());
-  assert.deepEqual(got.e, { sessionId: "newPart", windowIndex: 2, kind: "project", dot: "idle" }, "the live end, the window that holds an earlier part");
-  assert.deepEqual(got.r, { sessionId: "live", windowIndex: null, kind: "project", dot: "idle" }, "live session, no window");
+  assert.deepEqual(got.e, { sessionId: "newPart", windowIndex: 2, kind: "project", slug: "envie", dot: "idle" }, "the live end, the window that holds an earlier part");
+  assert.deepEqual(got.r, { sessionId: "live", windowIndex: null, kind: "project", slug: "ronda", dot: "idle" }, "live session, no window");
 });
 
 test("conversation: refreshRoleFacts takes a changed project chat now, not when the minute is up", async () => {
@@ -2051,7 +2051,7 @@ test("conversation: refreshRoleFacts takes a changed project chat now, not when 
   await h.settle();
   assert.equal(conversations(h.annotate()).p.sessionId, "chat", "inside the minute the old facts stand");
   await h.st.refreshRoleFacts();
-  assert.deepEqual(conversations(h.annotate()).p, { sessionId: "fresh", windowIndex: 1, kind: "project", dot: "idle" });
+  assert.deepEqual(conversations(h.annotate()).p, { sessionId: "fresh", windowIndex: 1, kind: "project", slug: "proj", dot: "idle" });
 });
 
 test("conversation: the dot follows the row's own status and the thread's waiting / in-progress topics", async () => {

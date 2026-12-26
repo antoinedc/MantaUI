@@ -179,13 +179,10 @@ final class MantaSocketLifecyclePolicyTests: XCTestCase {
 @MainActor
 final class MantaPollPolicyTests: XCTestCase {
     func testTheIntervalsAreTheSpecifiedOnes() {
-        XCTAssertEqual(MantaPollPolicy.branchSeconds, 15)
-        XCTAssertEqual(MantaPollPolicy.forgeSeconds, 30)
         XCTAssertEqual(MantaPollPolicy.approvalsSeconds, 3)
         XCTAssertEqual(MantaPollPolicy.ageLabelSeconds, 10)
         XCTAssertEqual(MantaPollPolicy.artifactsSeconds, 5)
         XCTAssertEqual(MantaPollPolicy.usageAccountsSeconds, 60)
-        XCTAssertEqual(BranchFreshnessPolicy.pollInterval, 15)
     }
 
     func testAPollRunsOnlyWhileTheAppIsActiveAndTheScreenIsInFront() {

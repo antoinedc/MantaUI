@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPlugin, installOf, LOST_NOTE } from "./ownPlugin.mjs";
+import { createPlugin as createFreestyleSet } from "./plugin.mjs";
+import { createOwnServerProvider } from "../machines/ownServer.mjs";
 
 const MINUTE = 60_000;
 
@@ -314,4 +316,109 @@ test("the result of a task whose packages did not install says so, after any oth
   // the box writes its own warning about unsaved files only when there is no note
   w.note = undefined;
   assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), {});
+});
+
+// ---- how long making or waking may take: the real machines over a fake server, in mocked time ----
+
+/** A server with a ready copy of project "p" whose `make` and `wake` answer when the test says. `plain`: one set of machines with no
+ *  limit of its own, as Freestyle's is. */
+async function slowServer(t, { plain = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = project(t, [["package-lock.json"]]);
+  const rows = new Map();
+  const workspaces = new Map();
+  const held = {}; // verb → answers it
+  const w = { asked: [], workspaces };
+  let plugin;
+  let workerId;
+  const serverCommand = async ({ argv: [verb, name, ...rest] }) => {
+    w.asked.push(verb);
+    if (verb === "make" || verb === "wake") {
+      await new Promise((resolve) => (held[verb] = resolve));
+      workspaces.set(name, { name, image: verb === "make" ? rest[1] : workspaces.get(name).image, state: "made" });
+    }
+    if (verb === "prepare") w.image = rest[1];
+    if (verb === "start" || verb === "wake") plugin.worker("online", workerId); // its worker says hello
+    if (verb === "rest") workspaces.get(name).state = "resting";
+    if (verb === "remove") workspaces.delete(name);
+    return { ok: true, room: 1, images: w.image ? [{ name: w.image, setup: "true" }] : [], workspaces: [...workspaces.values()], workspace: workspaces.get(name) ?? null };
+  };
+  const server = { id: "s1", address: "https://box.example" };
+  const machines = { url: server.address, box: "box-1", releaseRoot: repo, stateFile: join(dir, "machines.json"), settings: { projects: { p: { setup: "true" } }, maxMachines: 3, dailyUsd: 30 } };
+  const args = {
+    core: { linkState: () => "online", addWorker: (x) => (workerId = x.id), worker: () => {}, command: () => {} },
+    store: { getRun: (key) => structuredClone(rows.get(key)), putRun: (row) => void rows.set(row.key, structuredClone(row)), getResult: () => null, liveRuns: () => [], runBrief: () => null, tx: (work) => work() },
+    gateway: { mintEnrol: () => ({ code: "code" }) },
+    events: { serverCommand, emit: () => {} },
+    log: () => {},
+  };
+  plugin = plain
+    ? createFreestyleSet({ ...args, provider: createOwnServerProvider({ call: (argv) => serverCommand({ argv }), box: "box-1" }), config: { machines } })
+    : createPlugin({ ...args, config: { machines: { ...machines, own: { servers: [server] } } } });
+  t.after(() => plugin.stop());
+  const real = setImmediate;
+  const tick = () => new Promise((resolve) => real(resolve));
+  w.until = async (done) => {
+    while (!done()) await tick();
+  };
+  // (the copy is prepared with git, in real time)
+  const prepare = () => plugin.prepare({ projectId: "p", repoDir: repo, ...(plain ? {} : { server }) });
+  while (!(await prepare()).ready) await new Promise((resolve) => setTimeout(resolve, 20));
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+
+  w.submit = (key) => {
+    rows.set(key, { key, run: { status: "queued" }, params: { projectId: "p", limits: { ceilingMs: 3_600_000 }, workdir: { localPath: repo }, session: { prompt: { messageId: "m", text: "go" } } } });
+    if (!plain) plugin.admit({ jobId: "job", server });
+    const run = { done: false };
+    plugin.submitted(key, { token: "login" }).then(
+      () => (run.done = true),
+      (e) => Object.assign(run, { done: true, error: e.message }),
+    );
+    return run;
+  };
+  /** `verb` is answered after `ms`; → how the submission ended */
+  w.answer = async (run, verb, ms) => {
+    await w.until(() => held[verb]);
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 20; i++) await tick();
+    const early = run.error;
+    held[verb]();
+    delete held[verb];
+    await w.until(() => run.done);
+    return early;
+  };
+  w.pause = (key) => plugin.result({ key, git: CLEAN_GIT });
+  w.count = (verb) => w.asked.filter((v) => v === verb).length;
+  return w;
+}
+
+test("a server whose make takes longer than Freestyle's 30 s gets the task, once", async (t) => {
+  const w = await slowServer(t);
+  assert.equal(await w.answer(w.submit("job:1"), "make", 119_000), undefined);
+  assert.deepEqual([w.count("make"), w.count("start"), w.workspaces.size], [1, 1, 1]);
+});
+
+test("a make that takes longer than the server's 2 minutes fails once, and its workspace is removed", async (t) => {
+  const w = await slowServer(t);
+  const run = w.submit("job:1");
+  await w.answer(run, "make", 120_000);
+  assert.equal(run.error, "no machine within 120 s (making it)");
+  await w.until(() => w.count("remove") === 1);
+  assert.deepEqual([w.count("make"), w.count("start"), w.workspaces.size], [1, 0, 0]);
+});
+
+test("without a server's own limit a make is given up after 30 s", async (t) => {
+  const w = await slowServer(t, { plain: true });
+  const run = w.submit("job:1");
+  await w.answer(run, "make", 30_000);
+  assert.equal(run.error, "no machine within 30 s (making it)");
+});
+
+test("a follow-up that wakes its workspace has 2 minutes too", async (t) => {
+  const w = await slowServer(t);
+  await w.answer(w.submit("job:1"), "make", 0);
+  await w.pause("job:1");
+  assert.equal(await w.answer(w.submit("job:2"), "wake", 119_000), undefined);
+  assert.deepEqual([w.count("make"), w.count("wake"), w.count("start"), w.workspaces.size], [1, 1, 1, 1]);
 });

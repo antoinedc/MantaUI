@@ -34,6 +34,8 @@ struct SessionListView: View {
     @EnvironmentObject private var capabilities: BoxCapabilitiesStore
     @Environment(\.colorScheme) private var colorScheme
 
+    /// A project's or Manta's conversation is being asked for.
+    @State private var openingConversation = false
     @State private var searchText = ""
     // ONE sheet binding. Three separate `.sheet` modifiers used to sit on the
     // same view, and SwiftUI honours only one of them — which is why the `+`
@@ -62,9 +64,6 @@ struct SessionListView: View {
     @State private var settingsSection: String?
     /// The project close the user is being asked to confirm.
     @State private var closeProjectPrompt: CloseProjectPrompt?
-    /// The session a `.message` route last put on screen, so a repeat doesn't
-    /// rebuild the stack under the chat.
-    @State private var routedSessionID: String?
     /// Which incoming link is the newest: an older lookup that answers late is dropped.
     @State private var routes = ThreadRoutes()
     @State private var handledInitialRoute = false
@@ -194,7 +193,6 @@ struct SessionListView: View {
             // Back on the list means nothing is open, so nothing is highlighted — and no chat needs heavy frames.
             eventStore.clearAllFocus()
             openRow = nil
-            routedSessionID = nil
             // …and it is the one moment the list is on screen again after an
             // unknown amount of time inside a session, during which windows may
             // have been created, renamed or killed. Nothing else fetches on this
@@ -325,7 +323,6 @@ struct SessionListView: View {
         HomeActions(
             open: { path.append($0) },
             openConversation: { openConversation($0) },
-            typeToConversation: { openConversation($0, typing: true) },
             openSession: openMessageRoute,
             more: { sheetRoute = .more })
     }
@@ -335,9 +332,8 @@ struct SessionListView: View {
         switch route {
         case .project(let slug, let name):
             ProjectPageScreen(slug: slug, name: name, eventStore: eventStore, actions: homeActions)
-        case .sessions(let slug, let name, let tmuxSession, let folder):
+        case .sessions(_, _, let tmuxSession, let folder):
             sessionList(only: SessionScope(tmuxSession: tmuxSession, folder: folder))
-                .safeAreaInset(edge: .bottom) { dock(TalkTarget(slug: slug, projectName: name)) }
                 .onAppear {
                     sessionsShown = true
                     Task { await store.refresh() }
@@ -346,29 +342,36 @@ struct SessionListView: View {
         case .artifacts(let slug):
             ArtifactsScreen(slug: slug, eventStore: eventStore)
                 .safeAreaInset(edge: .bottom) {
-                    dock(TalkTarget(slug: slug, projectName: slug.map { projectName($0) }))
+                    // A project's list has no bar: its conversation is where to talk to it.
+                    if slug == nil {
+                        TalkDock(target: .manta, cardVoice: .constant(nil), model: nil,
+                                 onOpenConversation: { openConversation($0) })
+                    }
                 }
+        case .files(let slug, let name, let root, let folder):
+            FolderScreen(slug: slug, projectName: name, root: root, folder: folder)
+        case .file(let path):
+            FileViewerScreen(path: path, open: homeActions.open)
         }
-    }
-
-    private func dock(_ target: TalkTarget) -> some View {
-        TalkDock(target: target, cardVoice: .constant(nil), model: nil,
-                 onType: { openConversation($0, typing: true) }, onOpenConversation: { openConversation($0) })
     }
 
     private func projectName(_ slug: String) -> String {
         home.home?.projects.first { $0.slug == slug }?.name ?? slug
     }
 
-    private func openConversation(_ target: TalkTarget, typing: Bool = false) {
+    private func openConversation(_ target: TalkTarget) {
+        guard !openingConversation else { return }
+        openingConversation = true
         Task {
+            defer { openingConversation = false }
             do {
                 let api = MantaAPIClient.paired()?.api ?? .live()
                 let found = try await TalkConversations.open(target, api: api)
                 await store.refresh()
                 let name = store.window(session: found.tmuxSession, index: found.windowIndex)?.name ?? "Manta"
                 push(SessionOpenTarget(project: found.tmuxSession, windowIndex: found.windowIndex,
-                                       name: name, sessionId: found.sessionId, focusComposer: typing))
+                                       name: name, sessionId: found.sessionId,
+                                       isProjectConversation: target.slug != nil))
             } catch {
                 showFeedback("Couldn’t open the conversation: \(HomeErrors.words(error))")
             }
@@ -444,7 +447,7 @@ struct SessionListView: View {
         let window = store.window(session: target.project, index: target.windowIndex)
         switch SessionDestination.resolve(sessionId: target.sessionId, window: window) {
         case .chat(let sessionId):
-            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft, focusComposer: target.focusComposer)
+            ChatScreen(sessionId: sessionId, title: target.name, projectName: target.project, eventStore: eventStore, path: $path, seed: target.seed ?? "", draft: target.draft, isProjectConversation: target.isProjectConversation)
         case .noConversation:
             if window != nil {
                 NoConversationView(
@@ -461,7 +464,6 @@ struct SessionListView: View {
     /// Push a session and record it as recently opened.
     private func push(_ target: SessionOpenTarget) {
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        routedSessionID = target.sessionId
         _ = routes.begin()
         path.append(target)
     }
@@ -504,7 +506,6 @@ struct SessionListView: View {
         var next = NavigationPath()
         openRow = SessionRowEntry.id(project: target.project, windowIndex: target.windowIndex)
         if !target.project.isEmpty { store.noteOpened(project: target.project, index: target.windowIndex) }
-        routedSessionID = target.sessionId
         next.append(SessionOpenTarget(
             project: target.project, windowIndex: target.windowIndex, name: target.name, sessionId: target.sessionId
         ))
@@ -525,14 +526,10 @@ struct SessionListView: View {
             _ = routes.begin()
             return
         }
-        guard routedSessionID != sessionID || path.isEmpty else { return }
-        routedSessionID = sessionID
-        let ticket = routes.begin()
+        guard let ticket = routes.lookUp(sessionID) else { return }
         Task {
             let live = await liveSessionID(of: sessionID)
             let landing = routes.landing(ticket, asked: sessionID, live: live, onScreen: onScreenThread)
-            // Nothing is pushed for it unless it opens, so the same link must still work next time.
-            if landing != .open, routedSessionID == sessionID { routedSessionID = nil }
             switch landing {
             case nil:
                 return
@@ -1721,8 +1718,8 @@ struct SessionOpenTarget: Hashable {
     /// The "start a new session with this" draft that seeds the composer ONCE
     /// (D2). Not identity, like `seed`.
     var draft: NewSessionDraft? = nil
-    /// Opened from the talk bar's text, to type straight away. Not identity, like `seed`.
-    var focusComposer = false
+    /// Opened as a project's conversation, which has the short menu. Not identity, like `seed`.
+    var isProjectConversation = false
 
     static func == (lhs: SessionOpenTarget, rhs: SessionOpenTarget) -> Bool {
         lhs.project == rhs.project && lhs.windowIndex == rhs.windowIndex

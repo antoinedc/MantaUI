@@ -1,7 +1,7 @@
 import SwiftUI
 
 // ===========================================================================
-// A project's page (status, questions, now, earlier, its links) and the
+// A project's page (status, questions, now, earlier, its bottom toolbar) and the
 // Artifacts list, one project's or every project's.
 // ===========================================================================
 
@@ -14,6 +14,8 @@ struct ProjectPageScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var model: HomeModel
     @State private var cardVoice: Decision?
+    @StateObject private var sheets = ProjectSheets()
+    @AccessibilityFocusState private var focus: String?
     @State private var opening = false
     @State private var error: String?
 
@@ -26,7 +28,7 @@ struct ProjectPageScreen: View {
     }
 
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
-    private var target: TalkTarget { TalkTarget(slug: slug, projectName: name) }
+    private var target: TalkTarget { TalkTarget(slug: slug) }
 
     var body: some View {
         ScrollView {
@@ -42,7 +44,6 @@ struct ProjectPageScreen: View {
                 } else {
                     content
                 }
-                links
                 if let error {
                     Text(error)
                         .font(.manta(size: Metrics.type.small))
@@ -56,8 +57,11 @@ struct ProjectPageScreen: View {
         .refreshable { await model.load() }
         .safeAreaInset(edge: .bottom) {
             TalkDock(target: target, cardVoice: $cardVoice, model: model,
-                     onType: actions.typeToConversation, onOpenConversation: actions.openConversation)
+                     showsBar: false, onOpenConversation: actions.openConversation)
         }
+        .toolbar { sections }
+        .modifier(ProjectSheetPresentation(slug: slug, sheets: sheets, model: model, eventStore: eventStore,
+                                           actions: actions, onClose: { focus = $0 }))
         .modifier(WorkRefresh(eventStore: eventStore) { await model.load() })
         .task { await model.appeared() }
         // Looked at: once the page has had something on screen for a moment (the desktop's rule and call).
@@ -90,55 +94,56 @@ struct ProjectPageScreen: View {
                 }
             }
         }
-        if let lines = WorkWords.earlierLines(model.earlier) {
-            HomeSectionTitle(text: "Earlier", tokens: tokens)
-            HomeCard(tokens: tokens) {
-                HomeRow(title: lines.line1, subtitle: lines.line2, tokens: tokens) {
-                    HomeStatusLogo(status: "done", tokens: tokens)
-                } trailing: {
-                    EmptyView()
-                }
-                .accessibilityElement(children: .combine)
-            }
+        if let project = model.project {
+            ProjectWorkLines(project: project, earlier: model.earlier, sheets: sheets,
+                             focus: $focus, tokens: tokens)
         }
     }
 
+    @ViewBuilder
     private func nowRow(_ row: WorkNowRow) -> some View {
         let minutes = WorkWords.durationText(Date().timeIntervalSince1970 * 1000 - row.startedAt)
         // A task being recovered says so in the box's words.
         let subtitle = row.recovery?.text
             ?? [row.agentName ?? row.agent, minutes].compactMap { $0 }.joined(separator: " · ")
-        return HomeRow(title: row.title, subtitle: subtitle, tokens: tokens) {
+        let line = HomeRow(title: row.title, subtitle: subtitle, tokens: tokens) {
             HomeStatusLogo(status: row.recovery == nil ? "on-track" : "blocked", tokens: tokens)
         } trailing: {
-            EmptyView()
+            if row.itemId != nil { HomeChevron(tokens: tokens) }
         }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var links: some View {
-        VStack(spacing: Metrics.spacing.sp3) {
-            HomeSectionTitle(text: "In this project", tokens: tokens)
-            HomeCard(tokens: tokens) {
-                link("Conversation", "bubble.left.and.bubble.right") { actions.openConversation(target) }
-                Divider()
-                link("Artifacts", "shippingbox") { actions.open(.artifacts(slug: slug)) }
-                Divider()
-                link("Sessions", "rectangle.stack") { openSessions() }
-                    .disabled(opening)
-            }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.title), \(row.recovery == nil ? "Running" : "Waiting"), \(subtitle)")
+        if let item = row.itemId {
+            Button {
+                sheets.open(OpenTask(item: item, title: TaskWords.heading(row.number, row.title)), from: row.id)
+            } label: { line }
+                .buttonStyle(.plain)
+                .accessibilityFocused($focus, equals: row.id)
+        } else {
+            line
         }
     }
 
-    private func link(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HomeRow(title: title, tokens: tokens) {
-                Image(systemName: icon).frame(width: 24).foregroundColor(tokens.tx2).accessibilityHidden(true)
-            } trailing: {
-                HomeChevron(tokens: tokens)
+    @ToolbarContentBuilder
+    private var sections: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button { actions.openConversation(target) } label: {
+                Label("Conversation", systemImage: "bubble.left.and.bubble.right")
             }
+            .disabled(model.offline)
+            Button { actions.open(.artifacts(slug: slug)) } label: {
+                Label("Artifacts", systemImage: "shippingbox")
+            }
+            .disabled(model.offline)
+            Button { openSessions() } label: {
+                Label("Sessions", systemImage: "rectangle.stack")
+            }
+            .disabled(opening || model.offline)
+            Button { actions.open(.files(slug: slug, name: name, root: nil, folder: nil)) } label: {
+                Label("Files", systemImage: "folder")
+            }
+            .disabled(model.offline)
         }
-        .buttonStyle(.plain)
     }
 
     /// The box says which workspace holds the project's sessions, as for the desktop's Sessions tab.

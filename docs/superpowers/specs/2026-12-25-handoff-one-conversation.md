@@ -87,12 +87,11 @@ When it changes within the same thread:
 
 **Messages from elsewhere, or sent just as it starts**
 
-- Today, a message arriving while the text is being written cancels the handoff. Change: from the start of writing until the switch or the failure, the box **holds** messages for a handoff that will start by itself. Prompts join the durable queue that already holds background results.
-- Success: the queue goes to the new session, in order, after the handoff text. Failure: it goes back to the old one, in order. Each message keeps one id and the existing check by id before any repeat, so none is lost or sent twice.
-- A bubble already shown for a held message moves below the row.
-- Commands are refused with the existing "try again in a moment" during a pause.
-- A recording that ends during the pause puts its words in the draft. Nothing is sent by itself. A spoken iPhone message already in its outbox is held by the box like any other.
-- Writing resets the "did the user keep working" baseline when it starts, so earlier messages don't cancel a handoff the user asked for.
+- **Writing does not hold prompts.** A racing Send, an older app, or a prompt from a schedule or webhook goes to the old chat by its normal path. Activity after the writer's starting point invalidates that write; do not switch using stale text. For an explicit one-press request, one collision can return it to `waiting` and try a fresh write when quiet, within the original deadline. A second collision ends the run as a suggestion if it has usable text, otherwise a visible failure. Existing automatic triggers do not gain that retry.
+- Background results use their existing paths. Box-posted results can use the existing automatic-write hold. OpenCode's own child/shell results are **not** held during writing on today's box; they may start a turn there. The existing switch fence and result relay still apply once the switch starts. No new ordering promise between the sources.
+- Keep the existing short switch, its message ID and restart reconciliation. Do not extend its queue into writing or add a new receipt or refusal store. A known gap in the current switch can lose an acknowledged message on final refusal; **do not release one-press on that boundary until it is safe**, as set out in the B2 brief.
+- New apps stop sends and commands locally while paused. An old app's command during writing uses normal behavior; the short switch still uses the box's existing “try again”. A recording that ends during the pause goes to the draft, unsent. An already-submitted iPhone outbox item follows its ordinary send path.
+- `/clear` and legacy delete arbitrate with the switch: before the first successor message could have been sent, they can end the handoff and proceed on the verified window/session; after that they say “try again” while it finishes. A fresh chat from `/clear` never inherits the old chat's messages. Whole-conversation delete stays out of B2.
 
 ## 4. The row and the paused composer
 
@@ -118,11 +117,13 @@ When it changes within the same thread:
 |---|---|
 | Text can't be written | At most two attempts of 120 s, then `failed`: composer back |
 | The start is refused, or the chat turns out to be busy | Rolled back: composer back |
-| Server restarts while writing | The writing is started again, once, and messages stay held. A second restart: `failed`, "interrupted by a restart", messages go back to the old session. Today it fails at the first |
+| Another turn starts before the switch | Its messages stay in the old chat. An explicit one-press request can return to `waiting` once, with the composer available, then write again when quiet. If it cannot safely do so, it ends visibly |
+| Server restarts while writing | Resume once within the same deadline, after checking the old chat for intervening work. If it is busy, wait for a proven end; if the outcome cannot be established, fall back to a card or failure. A second restart during writing fails it |
 | Server restarts while starting | Continues from the saved step, as today |
-| Stuck after the first message may have gone out (OpenCode not answering) | The engine retries without limit today. **After five minutes the box ends the pause**, saved on the record. The row still says "Handing off…", and what is sent is held in order until the switch |
+| Stuck before the first message could have gone out | At the deadline the run fails, releases its claim and cannot send or move the window late |
+| Stuck after the first message may have gone out (OpenCode not answering) | At the deadline the box ends the pause and the row still says “Handing off…”. The box reconciles the original ID forward; it does not guess whether the post landed. The ordinary switch rules still apply to sends |
 
-Five minutes = 2 × 120 s of writing + 60 s to start. It covers the whole handoff, is counted from the first pause and survives restarts. The box owns this limit; messages stay held after it, so ending the pause can never lose or repeat one.
+Five minutes is the total from the first pause: the original budget of 2 × 120 s of writing plus 60 s to start. It survives retries, re-waiting and restarts, and a cold transcript read cannot block acceptance of the press. The box owns the deadline; apps never time it themselves.
 
 ## 5. Where the handoff text comes from
 
@@ -161,8 +162,8 @@ At 100 sessions, open stays the same. A chain is cut at the existing limit of 50
 
 | | Newer box | Older box |
 |---|---|---|
-| **Newer app** | Everything above | No thread call: only the live part, handoff text as an ordinary message, earlier parts through "Previous sessions". `/handoff` gives a suggestion to press. The row is read from the handoff list; no pause, because that box doesn't hold prompts. The panel still survives: the starting event names both sessions, and the app remembers the pair |
-| **Older app** | Card, buttons and panel change as today; every old call stays. One difference: a message typed while an automatic handoff is being written now follows it instead of cancelling it | As today |
+| **Newer app** | With `handoff-run-1`, read waiting/running/pause from the box and send `start: true`. Thread support is still separately gated on `handoff-thread-1` | Without `handoff-run-1`, `/handoff` gives the old suggestion; no pause. Without `handoff-thread-1`, show the live part, open earlier ones through “Previous sessions”, and keep the panel through a switch using the session pair in the event |
+| **Older app** | Existing card, calls and pending-message UI. A send racing writing goes to the old chat normally and can interrupt the handoff. No new pause on these apps | As today |
 
 Going back to an older box is safe: it ignores the extra field on the link.
 
@@ -183,7 +184,7 @@ C1 waits until no supported app uses these calls. The cheaper writer for suggest
 
 ## 10. Known and accepted
 
-- A handoff can't be cancelled once running. No Stop was drawn. It ends by itself.
+- There is no Stop control for a handoff. Existing sends, `/clear` and delete can end its reversible part; after the first message may have gone out, the switch reconciles forward.
 - In "suggest" mode, one sent message ends suggestions for that session. This is the approved rule; the next session suggests again.
 - A long pause is possible: up to 240 s of writing, usually less. Not measured here.
 - A message from another device appears only when delivered.
@@ -202,7 +203,7 @@ B1 box: the thread ──► B2 box: the run ──► D2 desktop rows and pause
 | Piece | Size | The user notices |
 |---|---|---|
 | B1 | Medium | A continued chat keeps its title |
-| B2 | Medium | A message sent during an automatic handoff no longer cancels it; a restart resumes the writing |
+| B2 | Medium | One press starts it; a racing send can interrupt it; a restart resumes the writing once |
 | B3 | Medium | Nothing yet: deleting a whole conversation is safe, and apps may offer it |
 | D1 | **Large** | On desktop: one thread, handoff text behind a thin row, same panel, draft and recording kept |
 | D2 | Medium | On desktop: thin rows instead of the card, composer paused while it runs |
@@ -210,7 +211,7 @@ B1 box: the thread ──► B2 box: the run ──► D2 desktop rows and pause
 | I2 | Medium | The same as D2 on the iPhone |
 | C1 | Small | Nothing |
 
-In parallel: B2, D1 and I1 (after B1); then D2 and I2. B1, B2 and B3 change the same engine file, so never together: B3 follows B1 at once, B2 follows B3. The apps send `wholeThread` only when the box says `handoff-delete-1` (B3); without it, delete works as today. Between D1 and D2 the old card still works inside the new thread: a complete state, fit to release.
+In parallel: B2, D1 and I1 (after B1); then D2 and I2. B3 is parked and is not required for B2. The apps send `wholeThread` only when the box says `handoff-delete-1` (B3); without it, delete is still single-session. Between D1 and D2 the old card still works inside the new thread.
 
 ## 12. Briefs
 
@@ -238,15 +239,15 @@ Rules for every brief: work on your own branch; publish it as a draft. No contro
 
 ### B2 · Box: the run
 
-> After B3 is merged. Build section 3 ("Messages from elsewhere") and section 4 (box side).
+> After B1; B3 stays parked. Build sections 3 and 4 (box side) from current main, not from the rejected B2 branch. See the [replacement build brief](../../reviews/2026-12-25-fix-design-handoff-smaller-b2.md).
 >
 > **Owned:** `src/server/handoff/{engine,state,policy,thread}.mjs`, `handoffRoute.mjs`, handoff lines of `rpc.mjs` and `src/shared/api.ts`, `boxCapabilities.mjs` (`handoff-run-1`).
 >
-> **Do:** retire the old session's stale indicators (unread, needs you) at the durable switch without marking real questions answered; hold prompts as well as results while a self-starting handoff is written, and refuse commands then (today `guardCommand` lets them through while only results are held); reset the baseline when writing starts; `start: true` on create, idle or mid-turn; `waiting` goes back to waiting when another turn has begun; `paused` and its five-minute end, saved on the record and announced by an event; resume writing once after a restart, setting the hold **before** held messages are drained at boot; `silence: false` on dismiss.
+> **Do:** `start: true`, one waiting/running row, box-owned pause/deadline, one restart recovery, `silence: false`, and retire the old session's marks after the durable link without answering questions. Use main's existing prompt and result paths. Add only the narrow clear/delete exclusion and stale-window check B2 needs.
 >
-> **Tests:** two prompts and one background result arriving while writing: success puts all three in the new session after the handoff text, in order, once each; failure puts them in the old one. The same with a crash injected at each saved step. Restart once: resumes; twice: fails and delivers. OpenCode silent after the first message: the pause ends at five minutes, also when the server restarts at minute four, and later prompts still arrive once. Without `start`, create gives a card. Stopping a background task that is being handed off works as before, including held prompts. A reconnect after the switch shows no stale mark on the old session, and its open questions are still open. **Independent case:** a scheduled message and a webhook during writing behave like a typed one.
+> **Tests:** compare base and candidate at each write/switch restart cut, with two apps, a real wrapped-shell result, a schedule and a webhook; compare message IDs, destination and final outcome. Cover failed and stale clear/delete, the cold transcript stall, the first-send ambiguity and a client subscribing at boot. Fix the focused replay so it checks window identity and inbox revision behavior, not incidental numbers.
 >
-> **Must not change:** suggestions in preparation never hold or pause anything. No full-store write per event (`src/server/handoff/AGENTS.md`).
+> **Must not change:** suggestions in preparation never hold or pause; ordinary inbox, routine/task settlement and usage-resume behavior are not replaced. No full-store write per event (`src/server/handoff/AGENTS.md`). Do not enable the new run until the shared switch's acceptance gate is green.
 
 ### D1 · Desktop and web: the thread
 
@@ -268,7 +269,7 @@ Rules for every brief: work on your own branch; publish it as a draft. No contro
 >
 > **Do:** suggested, waiting, running and failed rows with the approved words; `StatusLogo` for running; the text box is `readOnly`, not disabled, and keeps its size; send, attach, drop, paste, record and automatic submits are blocked while `paused`; a recording that ends then goes to the draft; one polite announcement each for start, done and failure; remove the card and everything only it used.
 >
-> **Tests:** each row; paused only when the box says so; still paused after a reload mid-handoff and free again when the box says so, with no app timer; Send pressed as the pause arrives gives one message; dismiss on send; failed keeps the draft; an older box shows a suggestion after `/handoff` and never pauses. Pictures of each state against `proposal.html`.
+> **Tests:** each row; pause only from the box, including reload, return to waiting and deadline, with no app timer. A Send racing the pause follows the normal send outcome once; never resend it on switch or unpause. A recording that finishes paused stays in the draft, including after failure. Dismiss on send; an older box offers a suggestion and never pauses. Pictures of each state against `proposal.html`.
 
 ### I1 · iPhone: the thread
 
@@ -288,7 +289,7 @@ Rules for every brief: work on your own branch; publish it as a draft. No contro
 >
 > **Owned:** `mobile/native/MantaUI/{HandoffViews,HandoffStore,HandoffModels,ComposerView,ChatScreen,ChatOverflowSheet,VoiceRecordingSurface,ToolActivity}.swift` and tests.
 >
-> **Do and test:** as D2. The keyboard stays up when the pause starts. VoiceOver says start, done and failure once each.
+> **Do and test:** as D2. The keyboard stays up when the pause starts. VoiceOver says start, done and failure once each. Keep the existing outbox identity across the switch; an already-submitted item uses its normal outcome, and unpausing must not submit it again.
 
 ### C1 · Clean-up, later
 

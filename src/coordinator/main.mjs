@@ -94,7 +94,7 @@ export async function run(config) {
     store,
     log,
     ...(limits ? { limits: { ...GATEWAY_LIMITS, ...limits } } : {}),
-    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, fatal: die },
+    host: { repoDir, fetchForge: link.fetchForge, boxSession: link.boxSession, enrolled: (workerId) => store.getWorker(workerId)?.link.kind === "local" || plugin.worker?.("enrolled", workerId), fatal: die },
     bundles: createBundles({ store, repoDir, fetchForge: link.fetchForge, log, ...(tmpDir ? { tmpRoot: () => tmpDir } : {}) }),
     logs: createEngineLogs({ store, log, ...(logDir ? { dir: () => logDir } : {}) }),
   });

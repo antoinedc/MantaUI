@@ -354,3 +354,32 @@ test("index.mjs wires where a chat started into the agents engine, the handoff a
   assert.match(src, /inheritChatOrigin: \(pred, succ, directory\) => knowledgeEngine\.inheritChatOrigin\(pred, succ, directory\)/);
   assert.match(src, /forgeSaveRulesFromTool\(body, \{ scopeOf: agentsEngine\.forgeRulesScope/);
 });
+
+test("a one-press on a transcript read that never answers is answered, and the deadline cancels the read itself", async () => {
+  const deadlines = [];
+  let readSignal;
+  let clock = 1_000;
+  const f = fakes();
+  f.p.oc.listRawTimeline = async () => [];
+  f.p.oc.listMessages = (sid, opts) => new Promise(() => (readSignal = opts?.signal));
+  const realSetTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  // the production engine's own clock and deadline timer
+  Date.now = () => clock;
+  globalThis.setTimeout = (fn, ms, ...a) => (ms >= 60_000 ? (deadlines.push(fn), { unref() {} }) : realSetTimeout(fn, ms, ...a));
+  try {
+    const engine = createProductionHandoff(f.p);
+    const rec = await engine.create({ sessionId: "ses_p", trigger: "button", start: true });
+    await new Promise((r) => realSetTimeout(r, 50));
+    assert.equal(readSignal?.aborted, false, "the read is under way");
+    clock += 6 * 60_000;
+    for (const fn of deadlines) fn();
+    await new Promise((r) => realSetTimeout(r, 50));
+    assert.equal(readSignal.aborted, true);
+    assert.equal(engine.get(rec.id).state, "failed");
+    assert.equal(f.calls.some((c) => c[0] === "generate"), false);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    Date.now = realNow;
+  }
+});

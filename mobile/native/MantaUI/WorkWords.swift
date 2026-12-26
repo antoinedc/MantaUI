@@ -104,14 +104,15 @@ enum WorkWords {
     ]
 
     /// The Earlier row's two lines; nil (nothing since the last look) is no row.
-    static func earlierLines(_ earlier: WorkEarlier?, time: TimeText = defaultClock) -> (line1: String, line2: String?)? {
+    static func earlierLines(_ earlier: WorkEarlier?, time: TimeText = defaultClock,
+                             recovery: Bool = false) -> (line1: String, line2: String?)? {
         guard let earlier else { return nil }
         let c = earlier.counts
         var parts = ["Since \(time(earlier.since))"]
         if let n = c.shipped, n > 0 { parts.append("\(n) shipped") }
         if let n = c.checks, n > 0 { parts.append("\(n) \(n == 1 ? "check" : "checks") ran") }
         if let n = c.decisions, n > 0 { parts.append("\(n) \(n == 1 ? "decision" : "decisions")") }
-        if let failed = c.failed, failed > 0 {
+        if let failed = c.failed, failed > 0, !recovery {
             var passed = ""
             if let p = c.failedThenPassed, p > 0 { passed = p >= failed ? ", then passed" : ", \(p) then passed" }
             var again = ""
@@ -122,7 +123,7 @@ enum WorkWords {
             parts.append("\(earlier.total) \(earlier.total == 1 ? "event" : "events")")
         }
         var line2: String?
-        if let names = earlier.names, !names.items.isEmpty {
+        if let names = earlier.names, !names.items.isEmpty, !(recovery && names.kind == "failed") {
             let list = names.items.map { item in (item.number.map { "#\($0) " } ?? "") + item.title }.joined(separator: ", ")
             line2 = "\(namesLabel[names.kind] ?? "Items") \(list)\(names.more > 0 ? ", and \(names.more) more" : "")"
         }

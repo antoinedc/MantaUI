@@ -131,9 +131,26 @@ struct UserBand: View {
 struct MantaProse: View {
     let text: String
     let tokens: Tokens
+    /// The Files viewer: the library's SwiftUI renderer, whose link taps go through `openURL`. The text view
+    /// that draws a chat hands a tap straight to the system.
+    var linksThroughOpenURL = false
+
+    /// What is drawn fetches nothing by itself (`ProseSafety`).
+    private var drawn: String {
+        ProseSafety.cached(TranscriptMarkdownLinks.autolinked(text, server: KeychainCredentialStore.shared.serverURL))
+    }
+
+    @ViewBuilder
+    private var renderer: some View {
+        if linksThroughOpenURL {
+            MarkdownView(drawn)
+        } else {
+            MarkdownText(drawn)
+        }
+    }
 
     var body: some View {
-        MarkdownText(TranscriptMarkdownLinks.autolinked(text, server: KeychainCredentialStore.shared.serverURL))
+        renderer
             .font(.manta(size: Metrics.type.body), for: .body)
             .font(.manta(size: Metrics.type.body + 4, weight: .semibold), for: .h1)
             .font(.manta(size: Metrics.type.body + 2, weight: .semibold), for: .h2)
@@ -922,6 +939,10 @@ enum TranscriptBlock: Equatable, Sendable {
     /// with Manta's reply folded inside it — or a run of them folded into one block. Keyed `bg-<first message id>`.
     /// Only produced when the box recorded a sender (`info.origin`); on an older box the transcript never has one.
     case background(TranscriptBackgroundRow)
+    /// An artifact this reply delivered (`ArtifactMatch`), keyed by the artifact.
+    case artifact(ReadyArtifact)
+    /// A routine this reply created or updated, keyed by the tool part.
+    case routine(RoutineToolRef)
 
     /// The time shown in the gutter; nil for blocks that have none.
     var timestamp: Date? {
@@ -930,7 +951,7 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .handoffRow, .sessionDeleted, .reasoning, .turnFooter: return nil
+             .handoffRow, .sessionDeleted, .reasoning, .turnFooter, .artifact, .routine: return nil
         }
     }
 }

@@ -784,6 +784,8 @@ export interface HandoffCreateInput {
   trigger: "user" | "button";
   action: "suggest";
   goal?: string;
+  /** Hand off by itself (once the turn under way ends) instead of showing a card to review. Send only with `handoff-run-1`. */
+  start?: boolean;
 }
 
 export interface HandoffStartInput {
@@ -1439,7 +1441,11 @@ export interface Api {
   handoffRewrite(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
   handoffDraftConsumed(input: { id: string; draftRevision: number }): Promise<void>;
   /** Dismiss a ready/failed card and stop unasked handoff proposals in its session. */
-  handoffDismiss(input: { id: string }): Promise<{ handoff: HandoffRecord }>;
+  handoffDismiss(input: {
+    id: string;
+    /** `false` only removes the row; unasked suggestions stay on. */
+    silence?: boolean;
+  }): Promise<{ handoff: HandoffRecord }>;
   /** Set one session's handoff mode (never the box default). */
   handoffSetMode(input: { sessionId: string; mode: HandoffMode }): Promise<{ mode: HandoffMode }>;
   // The box publishes `{kind:"handoff", payload}` on every record change. No-op
@@ -1544,8 +1550,8 @@ export interface Api {
   agentsDispatch(input: AgentDispatchInput): Promise<{ jobId: string }>;
   /** Opens an agent's conversation in a window: `sessionId` names one of its conversations; none → its current one (or a first). */
   agentsOpenChat(input: { slug: string; sessionId?: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
-  /** Needs you's Open conversation for a question Manta holds: the project's most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
-  agentsOpenProjectChat(input: { project: string | null }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  /** Needs you's Open conversation for a question Manta holds: the project's designated thread, else its most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
+  agentsOpenProjectChat(input: { project: string | null }): Promise<{ sessionId?: string; tmuxSession: string; windowIndex: number }>;
   agentsOpenSessionChat(input: { sessionId: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
   /** One field of an agent saved from its profile, through the change flow. `waiting`: an isolation raise, which waits for a click in Needs you. */
   agentsSettingsSet(input: { slug: string; field: AgentSettingsField; value: string | null }): Promise<{ outcome: "saved" | "waiting" | "unchanged"; change: AgentChange | null }>;

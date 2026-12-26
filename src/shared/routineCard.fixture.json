@@ -1,0 +1,198 @@
+{
+ "cadence": [
+  [
+   "0 * * * *",
+   "Hourly"
+  ],
+  [
+   "5 * * * *",
+   "Hourly at :05"
+  ],
+  [
+   "0 8 * * *",
+   "Daily at 8:00"
+  ],
+  [
+   "0 8 * * 1-5",
+   "Weekdays at 8:00"
+  ],
+  [
+   "30 9 * * 1",
+   "Mondays at 9:30"
+  ],
+  [
+   "0 9 * * 0,1,4",
+   "Mon, Thu, Sun at 9:00"
+  ],
+  [
+   "0 9 7 * *",
+   "Monthly on the 7th at 9:00"
+  ],
+  [
+   "0 9 22 * *",
+   "Monthly on the 22nd at 9:00"
+  ],
+  [
+   "*/15 * * * *",
+   "every 15 min"
+  ],
+  [
+   "10 */6 * * *",
+   "every 6h"
+  ],
+  [
+   "0 9 * * 0,6",
+   "Sat, Sun at 9:00"
+  ],
+  [
+   "0 9 * * 6,0",
+   "weekends 9:00"
+  ],
+  [
+   "0 9 * * 7",
+   "Sun 9:00"
+  ],
+  [
+   "0 10 25 12 *",
+   "0 10 25 12 *"
+  ],
+  [
+   "nonsense",
+   "nonsense"
+  ]
+ ],
+ "tellMe": [
+  [
+   "findings",
+   "When it finds something"
+  ],
+  [
+   "always",
+   "Every run"
+  ],
+  [
+   "failures",
+   "Only if it fails"
+  ],
+  [
+   "never",
+   "Never"
+  ]
+ ],
+ "memoryLines": [
+  [
+   "a\n\n b\n",
+   2
+  ],
+  [
+   "",
+   0
+  ]
+ ],
+ "tildePath": [
+  [
+   "/home/dev/projects/atlas",
+   "~/projects/atlas"
+  ],
+  [
+   "/Users/me",
+   "~"
+  ],
+  [
+   "/srv/x",
+   "/srv/x"
+  ]
+ ],
+ "runs": [
+  {
+   "run": {
+    "status": "done",
+    "report": {
+     "outcome": "findings",
+     "title": "T",
+     "summary": " S "
+    }
+   },
+   "label": "Report ready",
+   "detail": "S"
+  },
+  {
+   "run": {
+    "status": "done",
+    "report": {
+     "outcome": "findings",
+     "title": "T",
+     "summary": ""
+    }
+   },
+   "label": "Report ready",
+   "detail": "T"
+  },
+  {
+   "run": {
+    "status": "done",
+    "report": {
+     "outcome": "nothing",
+     "title": "T",
+     "summary": ""
+    }
+   },
+   "label": "Nothing to report",
+   "detail": ""
+  },
+  {
+   "run": {
+    "status": "failed"
+   },
+   "label": "Failed",
+   "detail": "The run didn’t finish."
+  },
+  {
+   "run": {
+    "status": "timed_out",
+    "error": "Too long"
+   },
+   "label": "Timed out",
+   "detail": "Too long"
+  },
+  {
+   "run": {
+    "status": "needs_input",
+    "question": "Which?"
+   },
+   "label": "Needs you",
+   "detail": "Which?"
+  },
+  {
+   "run": {
+    "status": "skipped",
+    "notes": [
+     "The box was off"
+    ]
+   },
+   "label": "Skipped",
+   "detail": "The box was off"
+  },
+  {
+   "run": {
+    "status": "queued"
+   },
+   "label": "Waiting in line",
+   "detail": ""
+  },
+  {
+   "run": {
+    "status": "running"
+   },
+   "label": "Running",
+   "detail": ""
+  },
+  {
+   "run": {
+    "status": "cancelled"
+   },
+   "label": "Stopped",
+   "detail": ""
+  }
+ ]
+}

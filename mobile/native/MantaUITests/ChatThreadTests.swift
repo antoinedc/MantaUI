@@ -154,7 +154,7 @@ final class ChatThreadTests: XCTestCase {
 
     // MARK: - What the one-conversation view replaces (spec §9)
 
-    func testAThreadedBoxDropsTheContinuationNoticeAndEarlierRowsButKeepsBranches() {
+    func testAThreadedBoxKeepsOnlyTheBranchNotice() {
         let continued = HandoffLinks(replaces: "a")
         XCTAssertNil(HandoffPrevious.notice(links: continued, title: { _ in "Old" }, handedOffTokens: nil, threaded: true))
         XCTAssertNotNil(HandoffPrevious.notice(links: continued, title: { _ in "Old" }, handedOffTokens: nil, threaded: false))
@@ -162,7 +162,7 @@ final class ChatThreadTests: XCTestCase {
                                               handedOffTokens: nil, threaded: true)?.text, "Branched from Old")
         let entries = [HandoffPreviousEntry(sessionId: "a", kind: .predecessor),
                        HandoffPreviousEntry(sessionId: "x", kind: .branchedFrom)]
-        XCTAssertEqual(HandoffPrevious.listed(entries, threaded: true).map(\.sessionId), ["x"])
+        XCTAssertTrue(HandoffPrevious.listed(entries, threaded: true).isEmpty)
         XCTAssertEqual(HandoffPrevious.listed(entries, threaded: false).map(\.sessionId), ["a", "x"])
     }
 
@@ -283,6 +283,26 @@ final class ChatThreadTests: XCTestCase {
         let new = routes.begin()
         XCTAssertNil(routes.landing(old, asked: "x", live: "y", onScreen: []), "the slow older link")
         XCTAssertEqual(routes.landing(new, asked: "z", live: "z", onScreen: []), .open)
+    }
+
+    /// Conversation, back, then "Show where it started" on a task of that conversation: the project page is still
+    /// on the stack, and the chat opens again.
+    func testAChatLeftBehindOpensAgainFromItsTask() throws {
+        var routes = ThreadRoutes()
+        _ = routes.begin() // the Conversation button pushes the chat
+        let ticket = try XCTUnwrap(routes.lookUp("s1"), "nothing remembers the chat that was left")
+        XCTAssertEqual(routes.landing(ticket, asked: "s1", live: "s1", onScreen: []), .open)
+        XCTAssertNotNil(routes.lookUp("s1"), "left again, it opens again")
+    }
+
+    func testARepeatedLinkWaitsForTheLookupUnderWay() throws {
+        var routes = ThreadRoutes()
+        let ticket = try XCTUnwrap(routes.lookUp("s1"))
+        XCTAssertNil(routes.lookUp("s1"))
+        XCTAssertEqual(routes.landing(ticket, asked: "s1", live: "s1", onScreen: []), .open)
+        _ = routes.lookUp("s2")
+        _ = routes.begin() // another navigation took over
+        XCTAssertNotNil(routes.lookUp("s2"))
     }
 
     // MARK: - A jump past a long part (review #6)

@@ -317,13 +317,6 @@ final class MantaAPIClient: Sendable {
         return result?.sessionId
     }
 
-    /// `opencode:vcs-branch` — the git branch for a working directory, or nil
-    /// (not a repo, detached head, unreachable). Spawned locally by the box,
-    /// so a terminal-side checkout is reflected on the next call.
-    func vcsBranch(directory: String) async throws -> String? {
-        try await call("opencode:vcs-branch", args: [directory], as: String.self)
-    }
-
     /// `opencode:find-files` — ripgrep-backed file-name search under a
     /// directory (the desktop's `@`-file lookup channel). `directory` may be
     /// nil when the session doesn't thread one; the box then returns a

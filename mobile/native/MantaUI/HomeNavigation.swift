@@ -12,6 +12,10 @@ enum HomeRoute: Hashable, Sendable {
     case sessions(slug: String, name: String, tmuxSession: String, folder: String)
     /// nil: every project.
     case artifacts(slug: String?)
+    /// One folder of a project's files; `root` nil: the box is asked, `folder` nil: the root.
+    case files(slug: String, name: String, root: String?, folder: String?)
+    /// One file of the box, read-only.
+    case file(path: String)
 }
 
 /// A project's Sessions. The agents' workspace is shared: it holds every project's conversation and every

@@ -8,6 +8,8 @@ import Foundation
 struct ChatWindowRef: Decodable, Equatable, Sendable {
     var tmuxSession: String
     var windowIndex: Int
+    /// The conversation the box opened; absent from an older box and from Manta's own.
+    var sessionId: String? = nil
 }
 
 struct ArtifactsPage: Decodable, Equatable, Sendable {
@@ -24,6 +26,11 @@ private struct ArtifactGetResult: Decodable {
 }
 
 private struct ArtifactWriteResult: Decodable { var ok: Bool }
+private struct WorkActResult: Decodable {
+    var ok: Bool?
+    var queued: Bool?
+    var error: String?
+}
 
 struct WorkItemPlace: Decodable, Equatable, Sendable {
     var project: String?
@@ -36,6 +43,47 @@ extension MantaAPIClient {
 
     func workProject(_ slug: String) async throws -> WorkProject {
         try await callRequired("work:project", args: [["project": slug]], as: WorkProject.self)
+    }
+
+    /// `work:activity`: every page of the window since `after`.
+    func workActivity(_ slug: String, after: Double) async throws -> [WorkActivityRow] {
+        var rows: [WorkActivityRow] = []
+        var cursor: String?
+        repeat {
+            var input: [String: Any] = ["project": slug, "after": after.rounded(), "limit": 100]
+            if let cursor { input["cursor"] = cursor }
+            let page = try await callRequired("work:activity", args: [input], as: WorkActivity.self,
+                                              failOnServerError: true)
+            if let next = page.nextCursor, next == cursor { throw MantaError.server("The box sent the same page twice") }
+            rows += page.rows
+            cursor = page.nextCursor
+        } while cursor != nil
+        return rows
+    }
+
+    func workItem(_ item: String, project: String) async throws -> WorkItem {
+        try await callRequired("work:item", args: [["item": item, "project": project]], as: WorkItem.self,
+                               failOnServerError: true)
+    }
+
+    /// Resume, Run again or Drop; a refusal throws the box's sentence. True: it is queued for a slot.
+    func workAct(_ action: FailureAction, item: String, project: String) async throws -> Bool {
+        let args: [Any] = [["item": item, "project": project]]
+        let out: WorkActResult
+        switch action {
+        case .resume: out = try await callRequired("work:resume", args: args, as: WorkActResult.self, failOnServerError: true)
+        case .runAgain: out = try await callRequired("work:run-again", args: args, as: WorkActResult.self, failOnServerError: true)
+        case .drop: out = try await callRequired("work:drop", args: args, as: WorkActResult.self, failOnServerError: true)
+        // A link to Settings: the box has nothing to do for it.
+        case .reconnect: throw MantaError.server("Reconnect is done in Settings")
+        }
+        return out.queued == true
+    }
+
+    /// `delegate:open-session`: the box puts the run's chat back if it was closed.
+    func openRunSession(jobId: String) async throws {
+        let out = try await callRequired("delegate:open-session", args: [["jobId": jobId]], as: WorkActResult.self)
+        if out.ok == false { throw MantaError.server(out.error ?? "That session couldn’t be opened") }
     }
 
     func needsYou() async throws -> NeedsYouRead {

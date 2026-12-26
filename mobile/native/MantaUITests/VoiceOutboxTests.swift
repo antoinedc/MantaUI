@@ -87,6 +87,45 @@ final class VoiceOutboxTests: XCTestCase {
 
     private let offline = MantaError.transport("timed out")
 
+    func testDiscardingAnUnheardSpokenAnswerDeletesItsAudioAndAnswersNothing() throws {
+        let outbox = makeOutbox()
+        var recording = VoiceRecording(id: outbox.newRecordingID(),
+                                       sessionId: AnswerPlace(boxId: "box", project: "atlas", key: "q1").id, state: .waiting)
+        try Data("audio".utf8).write(to: outbox.segmentURL(recording.id, "part-0.m4a"))
+        recording.segments = ["part-0.m4a"]
+        recording.unheard = true
+        try outbox.save(recording)
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        XCTAssertNil(outbox.recording(recording.id))
+        XCTAssertEqual(files(recording), [])
+    }
+
+    /// Two takes paused by the old app, one on Home (an answer) and one in the project's Sessions.
+    func testResolvingTheShownPausedTakeBringsBackTheNext() throws {
+        let outbox = makeOutbox()
+        let ids = [AnswerPlace(boxId: "box", project: "atlas", key: "q1").id, TalkPlace(boxId: "box", key: "atlas").id]
+        for sessionId in ids {
+            var recording = VoiceRecording(id: outbox.newRecordingID(), sessionId: sessionId, state: .draft)
+            try Data("audio".utf8).write(to: outbox.segmentURL(recording.id, "part-0.m4a"))
+            recording.segments = ["part-0.m4a"]
+            try outbox.save(recording)
+        }
+        let recorder = VoiceRecorder(device: FakeCaptureDevice(), outbox: outbox)
+        func next() -> VoiceRecording? {
+            TalkRecordings.draft(outbox.recordings, boxId: "box", key: "atlas", scope: "atlas", answers: true)
+        }
+
+        let first = try XCTUnwrap(next())
+        recorder.restore(first)
+        XCTAssertTrue(recorder.discardLockedTake())
+        let second = try XCTUnwrap(next())
+        XCTAssertNotEqual(second.id, first.id)
+        recorder.restore(second)
+        XCTAssertEqual(recorder.phase, .paused)
+        XCTAssertEqual(recorder.sessionId, second.sessionId)
+    }
+
     func testAFailedUploadKeepsTheRecordingAndRetrySendsTheSameOne() async throws {
         let outbox = makeOutbox()
         let box = FakeVoiceBox()

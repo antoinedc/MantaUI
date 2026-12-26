@@ -201,7 +201,8 @@ final class HomeModel {
                 needs = everything.ofProject(scope)
                 // Switched while reading: this is not the new box's screen.
                 guard box == pairedBox else { return }
-                if !lookedSent { earlier = read.earlier }
+                earlier = lookedSent ? read.earlierDuringVisit(opened: earlier)
+                    : read.earlierForVisit(now: now().timeIntervalSince1970 * 1000)
                 self.project = read
             } else {
                 async let home = api.home()

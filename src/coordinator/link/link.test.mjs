@@ -130,6 +130,15 @@ test("every link route needs the secret; only the tool token passes the server's
   assert.throws(() => process.kill(pid, 0));
 });
 
+test("with servers of the user's own, the server can ask whether Freestyle holds a job's machine", { timeout: 30_000 }, async (t) => {
+  const dir = temp(t);
+  const plugin = fileURLToPath(new URL("../runs/ownPlugin.mjs", import.meta.url));
+  const machines = { url: "https://box.example", box: "b", stateFile: join(dir, "m.json"), releaseRoot: dir, settings: { projects: {} }, own: { servers: [{ id: "s1", address: "https://box.example" }] } };
+  const link = startCoordinator({ config: { ...config(dir), plugin, machines }, log: () => {} });
+  t.after(() => link.close());
+  assert.equal(await link.freestyleHolds("j1"), false);
+});
+
 test("a login is answered ok only when something applied it", async (t) => {
   let applied = true;
   const got = [];
