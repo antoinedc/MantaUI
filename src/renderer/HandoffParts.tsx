@@ -1,352 +1,85 @@
-// ===== Auto-handoff — UI pieces (spec 2026-10-26-auto-handoff.md §3, §9) =====
+// ===== Auto-handoff — UI pieces (spec 2026-12-25-handoff-one-conversation.md §4) =====
 //
-//   - HandoffCardView / HandoffToolCard / HandoffTailCards: the handoff card —
-//     inline as the `handoff` tool part, in the transcript tail (after the todo
-//     checklist) for server-path records.
-//   - HandoffRow: the thin line in a continued conversation, over the handoff message.
+//   - HandoffStateRow: the thin row at the end of the thread: suggested, waiting, running, failed.
+//   - HandoffRow: the same line in a continued conversation, over the handoff message (done).
 //   - EarlierPartFold: an older box's way from a continued agent conversation to its earlier parts.
 //   - PreviousSessionBar: replaces the composer while a previous session is open.
 //   - HandoffModeToggle: the "Handoff: auto|suggest|off" control by the trust row.
 //
-// All of it is presentational over handoff.ts (rules) and handoffActions.ts
-// (effects). Every press awaits its effect and says what happened — success or
-// failure — in the card (AGENTS.md "never stub a control").
+// All of it is presentational over handoff.ts (rules); effects are handed in or
+// come from handoffActions.ts.
 
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRightLeft, Check, X } from "lucide-react";
-import type { OpencodePart } from "../shared/types";
-import type { HandoffHow, HandoffMode, HandoffRecord } from "../shared/api";
+import { ArrowRightLeft } from "lucide-react";
+import type { HandoffMode } from "../shared/api";
 import { Button } from "./Button";
-import { Card } from "./Card";
-import { Pill } from "./Pill";
 import { renderMarkdown } from "./MarkdownBody";
-import { ClampedMarkdown } from "./ClampedMarkdown";
-import { normalizeHandoffMode, type EarlierPartView } from "./handoff";
-import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
-import { describeHandoffWriter, describeRewriteButton, formatClockTime } from "./chatUtils";
-import { useHandoffRecord, useHandoffSession } from "./handoffStore";
 import {
-  copyHandoffText,
-  dismissHandoff,
-  openSessionWindow,
-  retryHandoff,
-  rewriteHandoff,
-  setSessionHandoffMode,
-  startHandoff,
-} from "./handoffActions";
-import {
-  describeHandoffError,
   describeHandoffMode,
-  describeHandoffSource,
-  handoffActionsEnabled,
-  handoffBadge,
-  handoffCanDismiss,
-  handoffIdOfPart,
+  failedReason,
   nextHandoffMode,
+  normalizeHandoffMode,
+  type EarlierPartView,
+  type HandoffRowState,
 } from "./handoff";
-
-type Notice = { tone: "ok" | "error"; text: string };
-type Busy = "copy" | "dismiss" | "clear" | "new-session" | "edit-clear" | "edit-new-session" | "retry" | "rewrite" | "open" | null;
-
-const NOTICE_CLS = { ok: "text-ok", error: "text-danger" } as const;
-
-const COPIED_MS = 1500;
-/** The card body shows this many lines before "Show more". */
-const BODY_LINES = 6;
+import { setGroupExpanded, useGroupExpanded } from "./toolGroupExpansion";
+import { formatClockTime } from "./chatUtils";
+import { useHandoffSession } from "./handoffStore";
+import { setSessionHandoffMode } from "./handoffActions";
+import { StatusLogo } from "./work/StatusLogo";
 
 // ---------------------------------------------------------------------------
-// The card
+// The row at the end of the thread
 // ---------------------------------------------------------------------------
 
-export const HandoffCardView = memo(function HandoffCardView({ record }: { record: HandoffRecord }) {
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState<Busy>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(copiedTimer.current), []);
-
-  const badge = handoffBadge(record.state);
-  const ready = handoffActionsEnabled(record);
-  const failed = record.state === "failed";
-  const started = record.state === "committed";
-  const dismissable = handoffCanDismiss(record);
-
-  // Run one press: await it, then say what happened. `okText` is the success line
-  // (omitted when the card itself changing state is the confirmation).
-  const run = async (key: Exclude<Busy, null>, fn: () => Promise<void>, okText?: string) => {
-    setBusy(key);
-    setNotice(null);
-    try {
-      await fn();
-      if (okText) setNotice({ tone: "ok", text: okText });
-    } catch (e) {
-      setNotice({ tone: "error", text: describeHandoffError(e) });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const start = (how: HandoffHow, disposition: "send" | "draft", key: Exclude<Busy, null>) => {
-    setEditing(false);
-    void run(key, () => startHandoff(record, how, disposition));
-  };
-
-  const copy = () =>
-    run("copy", async () => {
-      await copyHandoffText(record.text);
-      clearTimeout(copiedTimer.current);
-      setCopied(true);
-      copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
-    });
-
-  const anyBusy = busy !== null;
-  // Rewrite is the box's call (`canRewrite`, derived); the card never infers it.
-  const canRewrite = record.canRewrite === true;
-  const est = record.rewriteEstimate;
-  const rewriteLabel = est ? describeRewriteButton(est) : "Rewrite";
-  const writerLine = ready ? describeHandoffWriter(record.writer) : null;
-  const rewriteButton = canRewrite ? (
-    <Button
-      tone="default"
-      loading={busy === "rewrite"}
-      disabled={anyBusy}
-      title="Write this handoff again in the conversation itself, re-reading its whole history on its own model"
-      onClick={() => void run("rewrite", () => rewriteHandoff(record.id))}
+/** One thin line, ruled on both sides; only its content changes (docs/screens/handoff/proposal.html `.ho`). */
+export const HandoffStateRow = memo(function HandoffStateRow({
+  row,
+  onHandOff,
+}: {
+  row: HandoffRowState;
+  /** Start the suggested handoff. Resolves when the box answered (a refusal is reported by the caller). */
+  onHandOff: (id: string) => Promise<void>;
+}) {
+  const [starting, setStarting] = useState(false);
+  const going = row.state === "waiting" || row.state === "running";
+  const rule = <span aria-hidden="true" className={`h-px min-w-6 flex-1 ${going ? "bg-accent/55" : "bg-border"}`} />;
+  return (
+    <div
+      className={`flex min-h-7 items-center gap-3 text-label text-text-muted ${going ? "font-medium" : ""}`}
+      data-testid="handoff-state-row"
+      data-state={row.state}
     >
-      {busy === "rewrite" ? "Rewriting…" : rewriteLabel}
-    </Button>
-  ) : null;
-
-  const off = !ready || anyBusy;
-  const offTitle = ready ? undefined : "Available once the handoff is ready";
-
-  if (record.state === "dismissed") {
-    return (
-      <div className="text-meta text-text-faint px-1 py-1" data-testid="handoff-dismissed">
-        Handoff dismissed
-      </div>
-    );
-  }
-
-  return (
-    <div className="text-meta" data-testid="handoff-card" data-state={record.state}>
-      <Card
-        elevated
-        danger={failed}
-        header={
-          <>
-            <span
-              className="inline-flex items-center justify-center w-[30px] h-[30px] rounded-md shrink-0 bg-accent-bg text-accent"
-              aria-hidden="true"
-            >
-              <ArrowRightLeft size={16} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-text font-medium mb-px">Handoff prompt</div>
-              <div className="text-text-faint mb-px">from {describeHandoffSource(record)}</div>
-            </div>
-            <Pill tone={badge.tone === "danger" ? "warn" : badge.tone}>
-              <span data-testid="handoff-badge">{badge.label}</span>
-            </Pill>
-            {dismissable && (
-              <button
-                type="button"
-                aria-label="Dismiss handoff"
-                title="Dismiss — don't suggest a handoff again in this session"
-                disabled={anyBusy}
-                onClick={() => void run("dismiss", () => dismissHandoff(record.id))}
-                data-testid="handoff-dismiss"
-                className="shrink-0 -mr-1 inline-flex items-center justify-center w-[30px] h-[30px] rounded-md text-text-faint hover:text-text hover:bg-fill-hover disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            )}
-          </>
-        }
-        actions={
-          record.state === "requested" || record.state === "generating" ? undefined : (
-            <>
-              {failed ? (
-                <>
-                  <Button tone="default" loading={busy === "retry"} disabled={anyBusy} onClick={() => void run("retry", () => retryHandoff(record.id))}>
-                    {busy === "retry" ? "Retrying…" : "Retry"}
-                  </Button>
-                  {rewriteButton}
-                </>
-              ) : (
-                <>
-                  <Button
-                    tone="ghost"
-                    disabled={!ready || anyBusy}
-                    title={offTitle}
-                    ariaLabel={copied && busy !== "copy" ? "Copied" : undefined}
-                    onClick={() => void copy()}
-                  >
-                    {/* The label stays in flow (hidden) while the check shows, so the button keeps its width. */}
-                    <span className="relative inline-flex items-center justify-center">
-                      <span className={copied && busy !== "copy" ? "invisible" : undefined}>
-                        {busy === "copy" ? "Copying…" : "Copy"}
-                      </span>
-                      {copied && busy !== "copy" && (
-                        <span className="absolute inset-0 inline-flex items-center justify-center manta-check-in" data-testid="handoff-copied">
-                          <Check size={14} aria-hidden="true" />
-                        </span>
-                      )}
-                    </span>
-                  </Button>
-                  <Button
-                    tone="primary"
-                    disabled={off}
-                    title={offTitle ?? "Replace this conversation with a fresh session that starts from this prompt"}
-                    loading={busy === "clear"}
-                    onClick={() => start("clear", "send", "clear")}
-                  >
-                    {busy === "clear" ? "Starting…" : "Clear & start"}
-                  </Button>
-                  <Button
-                    tone="default"
-                    disabled={off}
-                    title={offTitle ?? "Open a new session that starts from this prompt; this one keeps going"}
-                    loading={busy === "new-session"}
-                    onClick={() => start("new-session", "send", "new-session")}
-                  >
-                    {busy === "new-session" ? "Starting…" : "Start in new session"}
-                  </Button>
-                  {rewriteButton}
-                  <button
-                    type="button"
-                    disabled={off}
-                    title={offTitle ?? "Put the prompt in a new composer to edit before sending"}
-                    aria-expanded={editing}
-                    onClick={() => setEditing((v) => !v)}
-                    className="ml-auto text-meta text-text-faint hover:text-text underline decoration-dotted disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed"
-                  >
-                    Edit first
-                  </button>
-                </>
-              )}
-              {started && record.successorId && (
-                <button
-                  type="button"
-                  disabled={anyBusy}
-                  onClick={() => void run("open", () => openSessionWindow(record.successorId!))}
-                  className="ml-auto text-meta text-accent hover:underline disabled:opacity-50"
-                >
-                  {busy === "open" ? "Opening…" : "Open session"}
-                </button>
-              )}
-            </>
-          )
-        }
-      >
-        <>
-          {record.text ? (
-            <ClampedMarkdown
-              text={record.text}
-              lines={BODY_LINES}
-              className=""
-              bodyClassName="text-text-muted"
-              bodyTestId="handoff-body"
-              toggleTestId="handoff-body-toggle"
-            />
-          ) : (
-            <div className="text-text-faint">
-              {record.state === "requested" || record.state === "generating" ? "Writing the handoff…" : "No text."}
-            </div>
-          )}
-          {writerLine && (
-            <div className="mt-2 text-text-faint" data-testid="handoff-writer">
-              {writerLine}
-            </div>
-          )}
-          {!failed && record.state === "ready" && record.writer?.path === "condensed" && record.reason && (
-            <div className="mt-2 text-warn break-words" role="status" data-testid="handoff-reason">
-              {record.reason}
-            </div>
-          )}
-          {failed && record.reason && (
-            <div className="mt-2 text-danger break-words" role="alert">
-              {record.reason}
-            </div>
-          )}
-          {editing && ready && (
-            <div className="mt-3 flex items-center gap-2 flex-wrap" data-testid="handoff-edit-choice">
-              <span className="text-text-faint">Edit in:</span>
-              <Button tone="default" size="md" disabled={anyBusy} onClick={() => start("clear", "draft", "edit-clear")}>
-                This window (clear)
-              </Button>
-              <Button tone="default" size="md" disabled={anyBusy} onClick={() => start("new-session", "draft", "edit-new-session")}>
-                New session
-              </Button>
-              <button type="button" onClick={() => setEditing(false)} className="text-text-faint hover:text-text">
-                Cancel
-              </button>
-            </div>
-          )}
-          {notice && (
-            <div
-              className={`mt-2 break-words ${NOTICE_CLS[notice.tone]}`}
-              role={notice.tone === "error" ? "alert" : "status"}
-              data-testid="handoff-notice"
-            >
-              {notice.text}
-            </div>
-          )}
-        </>
-      </Card>
-    </div>
-  );
-});
-
-/** The id's record, fetched live: loading / expired / failed-to-load states, then the card. */
-const HandoffCardById = memo(function HandoffCardById({ id }: { id: string }) {
-  const entry = useHandoffRecord(id);
-  if (!entry || entry.status === "loading") {
-    return <div className="text-meta text-text-faint px-1 py-1">Loading handoff…</div>;
-  }
-  if (entry.status === "expired") {
-    return (
-      <div className="text-meta text-text-faint px-1 py-1" data-testid="handoff-expired">
-        This handoff has expired
-      </div>
-    );
-  }
-  if (!entry.record) {
-    return (
-      <div className="text-meta text-danger px-1 py-1" role="alert">
-        Couldn't load this handoff{entry.error ? `: ${entry.error}` : ""}
-      </div>
-    );
-  }
-  return <HandoffCardView record={entry.record} />;
-});
-
-/**
- * The agent path: a `handoff` tool part in the transcript. The tool output is a
- * status line plus the marker; the card replaces the status line. Until the tool
- * has finished there is no marker, so the part shows as running.
- */
-export const HandoffToolCard = memo(function HandoffToolCard({ part }: { part: OpencodePart }) {
-  const id = handoffIdOfPart(part);
-  const status = String(((part as Record<string, unknown>).state as { status?: string } | undefined)?.status ?? "");
-  if (!id) {
-    return (
-      <div className="text-meta text-text-faint px-1 py-1" data-testid="handoff-pending">
-        {status === "error" ? "The handoff tool failed." : "Preparing handoff…"}
-      </div>
-    );
-  }
-  return <HandoffCardById id={id} />;
-});
-
-/** The server path: the session's handoff cards, rendered in the transcript tail (after the todo checklist). */
-export const HandoffTailCards = memo(function HandoffTailCards({ records }: { records: HandoffRecord[] }) {
-  return (
-    <div className="flex flex-col" style={{ gap: "var(--block-gap)" }}>
-      {records.map((r) => (
-        <HandoffCardView key={r.id} record={r} />
-      ))}
+      {rule}
+      {row.state === "suggested" && (
+        <span className="flex min-w-0 flex-wrap items-center justify-center gap-2 text-center">
+          This conversation is getting long
+          <Button
+            tone="default"
+            loading={starting}
+            disabled={starting}
+            onClick={() => {
+              setStarting(true);
+              void onHandOff(row.id).finally(() => setStarting(false));
+            }}
+          >
+            Hand off
+          </Button>
+        </span>
+      )}
+      {going && (
+        <span className="flex min-w-0 items-center gap-2">
+          <StatusLogo state="run" label={row.state === "waiting" ? "Waiting" : undefined} />
+          {row.state === "waiting" ? "Handing off when this turn ends…" : "Handing off…"}
+        </span>
+      )}
+      {row.state === "failed" && (
+        <span className="min-w-0 text-balance break-words text-center">
+          <em className="font-medium not-italic text-danger">Couldn’t hand off{failedReason(row.reason)[0]}</em>
+          {failedReason(row.reason).slice(1)} You can keep writing.
+        </span>
+      )}
+      {rule}
     </div>
   );
 });

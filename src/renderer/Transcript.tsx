@@ -109,10 +109,9 @@ export type TranscriptContext = {
   // tail the same way as question cards. Built by ChatPanel (closures over the
   // plan data + session); Transcript just mounts it.
   planCard?: React.ReactNode;
-  // The server-path handoff cards (ready / failed / preparing), rendered in the
-  // tail right after the todo checklist. Built by ChatPanel over the session's
-  // pinned handoff records.
-  handoffCards?: React.ReactNode;
+  // The handoff row (suggested / waiting / running / failed), rendered in the
+  // tail right after the todo checklist. Built by ChatPanel from the box's state.
+  handoffRow?: React.ReactNode;
   // On a box without the thread read: a continued agent conversation's "Earlier part" fold, at the very top.
   earlierPart?: React.ReactNode;
   /** Why the last "Load earlier" failed, shown with the button. */
@@ -477,9 +476,9 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
         <ActiveTodos todos={context.activeTodos} onDismiss={context.onDismissTodos} />
       )}
       {context.threadTail?.map((mark, i) => <ThreadLine key={i} mark={mark} />)}
-      {context.handoffCards && (
+      {context.handoffRow && (
         <ErrorBoundary>
-          {context.handoffCards}
+          {context.handoffRow}
         </ErrorBoundary>
       )}
       {context.questions.length > 0 && (
@@ -560,8 +559,8 @@ export type TranscriptProps = {
   // current when its job started (anchorBackgroundCards), like a tool call — it
   // does not follow the tail; the sidebar row is the live view of the job.
   backgroundCards?: ReadonlyArray<BackgroundCard>;
-  // Handoff cards, mounted in the tail after the todo checklist (see TranscriptContext.handoffCards).
-  handoffCards?: React.ReactNode;
+  // The handoff row, mounted in the tail after the todo checklist (see TranscriptContext.handoffRow).
+  handoffRow?: React.ReactNode;
   // See TranscriptContext.earlierPart.
   earlierPart?: React.ReactNode;
   /** The earlier parts of this conversation, drawn above `messages` (the live part), and how to load more of them. */
@@ -624,7 +623,7 @@ function TranscriptBody({
   onRejectQuestion,
   planCard,
   backgroundCards,
-  handoffCards,
+  handoffRow,
   earlierPart,
   history,
   backgroundNames = NO_NAMES,
@@ -895,7 +894,7 @@ function TranscriptBody({
     onReplyQuestion,
     onRejectQuestion,
     planCard,
-    handoffCards,
+    handoffRow,
     earlierPart,
     pendingVoiceNote,
     onRetryVoiceNote,
@@ -1057,7 +1056,7 @@ function TranscriptBody({
                 {backgroundCards && backgroundCards.length > 0 && (
                   <ErrorBoundary><RunStatusLines cards={backgroundCards} /></ErrorBoundary>
                 )}
-                {handoffCards && <ErrorBoundary>{handoffCards}</ErrorBoundary>}
+                {handoffRow && <ErrorBoundary>{handoffRow}</ErrorBoundary>}
               </div>
             </div>
           </motion.div>
