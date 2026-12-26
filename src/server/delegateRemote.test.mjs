@@ -2170,3 +2170,90 @@ for (const sent of [true, false]) {
     assert.equal(texts(w).length, sent ? 1 : 0, "the failure is reported");
   });
 }
+
+// ---- a round cut off before it reported its branch: its follow-ups go on on that branch, whatever they are called ------------------
+
+/** The task's follow-ups go through the real `nextRound`: `submitted` is what a machine is given, `refs` the project's branches. */
+function realRounds(w) {
+  const submitted = [];
+  const refs = new Map(); // branch -> its latest delivered commit
+  const real = createRemoteJobs({
+    link: {
+      capacity: async () => ({ machines: 0, spentUsd: 0 }),
+      submit: async ({ params }) => (submitted.push(params.workdir), w.remote.refuse ? { ok: false, code: "full", error: w.remote.refuse } : { ok: true }),
+      abandon: async () => ({ ok: true }),
+      login: async () => ({ ok: true }),
+    },
+    settings: () => ({ enabled: true, projects: { p: { setup: "true" } } }),
+    home: "/home/me",
+    projectOf: async () => "p",
+    author: async () => ({ name: "n", email: "e@x" }),
+    git: async (_dir, args) => {
+      const sha = refs.get(/^refs\/heads\/(.*)\^\{commit\}$/.exec(args.at(-1))?.[1]);
+      if (!sha) throw new Error("no such branch");
+      return `${sha}\n`;
+    },
+    loginFor: async () => ({ token: "t" }),
+    packFor: async () => undefined,
+    onLoginChange: () => {},
+    liveRuns: async () => [],
+    log: () => {},
+  });
+  w.remote.nextRound = real.nextRound;
+  return { submitted, refs };
+}
+
+/** Round 1 is lost with its machine: nothing reported, but `commit` had been delivered on the branch it was given. */
+async function cutOffFirstRound(w, commit) {
+  const rounds = realRounds(w);
+  w.deps.listModels = async () => [{ providerID: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }];
+  const job = await start(w, { model: "anthropic/claude-sonnet-4-6" }); // (a machine is only given a named model)
+  const branch = `fix-the-bug-${job.id}`;
+  rounds.refs.set(branch, commit);
+  await report(w, job, { outcome: "failed", endCode: "machine-lost", resultText: "", git: null });
+  assert.equal(w.job(job.id).branch ?? null, null, "no branch was recorded");
+  return { ...rounds, job, branch };
+}
+const followAs = async (w, id, name) => {
+  const res = await w.engine.continueJob(id, { prompt: "go on", sessionID: PARENT, ...(name ? { name } : {}) });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  await settled();
+  return w.job(res.job.id);
+};
+const LATER = "c".repeat(40);
+
+test("cut off with no branch: a follow-up under another title, and a third after a restart, go on on its branch from its latest commit", { timeout: 10_000 }, async () => {
+  const w = world();
+  const { submitted, refs, job, branch } = await cutOffFirstRound(w, HEAD);
+
+  const second = await followAs(w, job.id, "finish the parser");
+  assert.notEqual(second.name, job.name);
+  assert.deepEqual([submitted.at(-1).branch, submitted.at(-1).baseSha], [branch, HEAD]);
+  assert.equal(await w.engine.jobMachineBranch(second.childSessionID), branch);
+
+  refs.set(branch, LATER);
+  await report(w, second, { outcome: "failed", endCode: "machine-lost", resultText: "", git: null });
+  w.engine = w.newEngine(); // the box restarts
+  const third = await followAs(w, second.id, "tidy the lexer");
+  assert.deepEqual([submitted.at(-1).branch, submitted.at(-1).baseSha], [branch, LATER]);
+  assert.equal(await w.engine.jobMachineBranch(third.childSessionID), branch);
+});
+
+test("cut off with no branch: a follow-up under another title that goes on on the box uses the same branch", { timeout: 10_000 }, async () => {
+  const w = world();
+  const { job, branch } = await cutOffFirstRound(w, HEAD);
+  w.remote.refuse = "no machine";
+
+  const round = await followAs(w, job.id, "finish the parser");
+  assert.equal(round.place, undefined, "it runs on the box");
+  assert.equal(round.branch, branch);
+  assert.ok(w.calls.git.some((c) => c.includes("worktree add") && c.endsWith(branch)), w.calls.git.join("\n"));
+});
+
+test("cut off with no branch: a follow-up under the same title goes on on its branch", { timeout: 10_000 }, async () => {
+  const w = world();
+  const { submitted, job, branch } = await cutOffFirstRound(w, HEAD);
+
+  await followAs(w, job.id);
+  assert.deepEqual([submitted.at(-1).branch, submitted.at(-1).baseSha], [branch, HEAD]);
+});
