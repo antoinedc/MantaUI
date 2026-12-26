@@ -343,7 +343,7 @@ function remove(s,silent){
 }
 async function copy(b,from){
   let ok=true; try{await navigator.clipboard.writeText($(from).textContent)}catch{ok=false;getSelection().selectAllChildren($(from))}
-  const t=ok?'Copied':'Couldn’t copy. It’s selected: press Ctrl+C'; b.innerHTML=(ok?icon(CHECK):'')+`<span role="status">${t}</span>`;
+  const t=ok?'Copied':'Couldn’t copy. It’s selected: copy it yourself'; b.innerHTML=(ok?icon(CHECK):'')+`<span role="status">${t}</span>`;
   clearTimeout(b.t); b.t=setTimeout(()=>{if(b.isConnected)b.innerHTML=icon(COPY)+'<span>Copy command</span>'},ok?2000:6000);
 }
 document.addEventListener('click',(e)=>{

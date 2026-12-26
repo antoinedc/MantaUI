@@ -238,7 +238,7 @@ describe("Add server", () => {
     box.clipboard.mockRejectedValue(new Error("blocked"));
     await press("Add server");
     await press("Copy command");
-    expect(button("Couldn’t copy. It’s selected: press Ctrl+C")).toBeTruthy();
+    expect(button("Couldn’t copy. It’s selected: copy it yourself")).toBeTruthy();
     expect(window.getSelection()!.toString()).toBe("curl join-1");
   });
 

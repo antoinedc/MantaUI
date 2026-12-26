@@ -35,7 +35,7 @@ export function CopyCommand({ command, target, primary = true, focus = false }: 
       setState("failed");
     }
   };
-  const said = state === "copied" ? "Copied" : state === "failed" ? "Couldn’t copy. It’s selected: press Ctrl+C" : "";
+  const said = state === "copied" ? "Copied" : state === "failed" ? "Couldn’t copy. It’s selected: copy it yourself" : "";
   return (
     <span ref={wrap}>
       <Button tone={primary ? "primary" : "default"} onClick={() => void copy()} hook="manta-servers-copy">
