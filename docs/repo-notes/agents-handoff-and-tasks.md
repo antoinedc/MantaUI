@@ -89,9 +89,9 @@ Spec `docs/superpowers/specs/2026-12-25-handoff-one-conversation.md`. A handoff 
 
 iPhone: the chat screen keeps its identity through a handoff. `ChatSessionStore.move(to:)` turns the loaded live part into an earlier part and restarts everything about the current session; the other per-session stores are replaced (`ChatSessionScope` in `ChatScreen.swift`). Which parts are read when is pure, in `ChatThreadLogic.swift`. `/clear` still rebuilds the screen. An older box keeps the earlier rows out and keeps "Previous sessions", the continuation notice and the carried-over block.
 
-## One press: the box runs the handoff (`start: true`, box side; not advertised yet)
+## One press: the box runs the handoff (`start: true`, box side: `handoff-run-1`)
 
-`create({trigger: "user"|"button", start: true})` hands off by itself instead of showing a card. No app sends it yet and `handoff-run-1` is not in `boxCapabilities`. Design: `docs/reviews/2026-12-25-fix-design-handoff-smaller-b2.md`.
+`create({trigger: "user"|"button", start: true})` hands off by itself instead of showing a card. Send it only to a box with `handoff-run-1`. Design: `docs/reviews/2026-12-25-fix-design-handoff-smaller-b2.md`.
 
 - **The box owns the run, never the prompts.** A message sent while it writes goes to the current chat as usual. A collision (a prompt accepted, or the transcript moved past the writer's starting point) writes once more when the chat is quiet; a second one leaves a suggestion. Box-posted results are still held during the writing, as for automatic handoffs.
 - **One run per chat, five minutes of composer pause** from the first pause, kept on the record through a re-wait and a restart (`PAUSE_MAX_MS`, `pauseTimers`). Past the first message only the pause ends; the start goes on.
