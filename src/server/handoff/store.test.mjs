@@ -6,7 +6,6 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeJsonAtomic } from "../jsonStore.mjs";
 import { createHandoffFiles, createHandoffStore } from "./store.mjs";
 import { memoryFiles } from "./memoryFiles.mjs";
 import { emptyState } from "./state.mjs";
@@ -230,12 +229,13 @@ test("the files are flushed before the rename, mode 0600 in a 0700 folder, and a
   }
 });
 
-test("writeJsonAtomic with flush syncs the data before the file appears under its name", async () => {
+test("a record file and its new folder are synced before the record counts as written; the main file is written as before", async () => {
   const dir = mkdtempSync(join(tmpdir(), "handoff-flush-"));
   const probe = await open(join(dir, "probe"), "w");
   const proto = Object.getPrototypeOf(probe);
   await probe.close();
-  const target = join(dir, "r.json");
+  const paths = { file: join(dir, "handoffs.json"), dir: join(dir, "handoff-records") };
+  const target = join(paths.dir, `${ID(1)}.json`);
   const seen = [];
   const real = proto.sync;
   mock.method(proto, "sync", async function () {
@@ -243,11 +243,13 @@ test("writeJsonAtomic with flush syncs the data before the file appears under it
     return real.call(this);
   });
   try {
-    await writeJsonAtomic(target, "{}", { mode: 0o600, flush: true });
-    assert.deepEqual(seen, [false], "synced once, before the rename");
-    assert.equal(readFileSync(target, "utf-8"), "{}");
-    await writeJsonAtomic(join(dir, "plain.json"), "{}");
-    assert.equal(seen.length, 1, "without flush nothing changes");
+    const files = createHandoffFiles(paths);
+    await files.writeRecord(ID(1), "{}");
+    assert.deepEqual(seen, [false, false], "the new folder's entry, then the data: both before the file has its name");
+    await files.syncRecords();
+    assert.deepEqual(seen, [false, false, true], "then the folder, for the rename");
+    await files.writeMain("{}");
+    assert.equal(seen.length, 3, "the main file is not flushed, as before");
   } finally {
     mock.restoreAll();
     rmSync(dir, { recursive: true, force: true });

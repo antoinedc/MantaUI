@@ -94,6 +94,7 @@ export function createHandoffStore({ files, warn = (...a) => console.warn(...a) 
   const carried = new Map(); // id -> number of the last snapshot that carried it whole
   const queue = new Map(); // id -> the latest landed bytes still to be filed (one per record, so saves never pile up)
   let live = null; // the record ids of the last landed save
+  let landed = 0;
   let count = 0;
   let filing = null;
   let warned = false;
@@ -150,15 +151,17 @@ export function createHandoffStore({ files, warn = (...a) => console.warn(...a) 
   async function write(snap) {
     await files.writeMain(snap.main);
     live = snap.ids;
+    landed++;
     for (const item of snap.toFile) queue.set(item.id, item);
-    filing ??= fileLanded().finally(() => {
-      filing = null;
-    });
+    filing ??= fileLanded();
   }
 
   /** File what has landed, then delete the files of records the landed state no longer has. Never rejects. */
   async function fileLanded() {
+    await null; // so that `filing` is set before this can clear it
+    let seen;
     do {
+      seen = landed;
       const batch = [...queue.values()];
       queue.clear();
       const written = [];
@@ -192,7 +195,8 @@ export function createHandoffStore({ files, warn = (...a) => console.warn(...a) 
           warn(`[handoff] couldn't delete the record file of the pruned ${id}:`, e?.message ?? e);
         }
       }
-    } while (queue.size > 0);
+    } while (seen !== landed);
+    filing = null; // in the same turn as the check: a save that lands next starts a new pass
   }
 
   return { load, snapshot, write, idle: async () => void (await filing) };
