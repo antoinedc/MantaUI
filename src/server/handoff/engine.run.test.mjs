@@ -477,6 +477,48 @@ for (const at of ["fence", "create", "prepare", "send-attempt", "send", "attach"
   });
 }
 
+// ---- an idle check opencode never answers -------------------------------------------
+
+/** Longer than the 5 ms limit these engines give the inbox read. */
+const pastTheLimit = async () => {
+  await new Promise((r) => setTimeout(r, 50));
+  await settle(30);
+};
+const never = new Promise(() => {});
+
+test("after a collision, an idle check that never answers is given up, and the next turn end hands off", async () => {
+  const w = standardWorld();
+  w.engine = w.build({ inboxTimeoutMs: 5 });
+  const finish = park(w);
+  await press(w);
+  await settle();
+  await prompt(w, "msg_a");
+  w.beforeInbox = () => (records(w)[0].internal.collided ? never : undefined);
+  await finish();
+  await pastTheLimit();
+  w.beforeInbox = null;
+  w.generateText = FULL_BODY;
+  await turnEnd(w);
+  assertHandedOff(w);
+});
+
+test("a stuck idle check for a press whose turn end was missed doesn't block later maintenance", async () => {
+  const w = standardWorld();
+  w.engine = w.build({ inboxTimeoutMs: 5 });
+  w.active.add("ses_p");
+  await press(w);
+  w.active.delete("ses_p");
+  w.beforeInbox = () => never;
+  void w.engine.maintain();
+  await pastTheLimit();
+  w.beforeInbox = null;
+  for (let i = 0; i < 2; i++) {
+    void w.engine.maintain();
+    await settle(30);
+  }
+  assert.equal(records(w)[0].state, "ready");
+});
+
 // ---- the deadline after a restart ---------------------------------------------------
 
 const result = (w) => w.engine.admitSynthetic("ses_p", { id: "msg_r", text: "a result", delivery: "queue", resume: true });
@@ -621,6 +663,21 @@ for (const [name, op] of [["/clear", clear], ["delete", remove]]) {
     assert.ok(w.sessions.has("ses_p"));
   });
 }
+
+test("/clear after a restart, with the text written and the first read unanswered, ends the handoff", async () => {
+  const w = await stoppedWithText();
+  const answer = stall(w);
+  await restart(w);
+  await result(w);
+  assert.deepEqual(w.acceptedIds("ses_p"), []);
+  await clear(w);
+  assert.equal(records(w)[0].state, "cancelled");
+  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_r"]);
+  const before = { disk: w.disk.json, published: w.published.length, posts: w.posts.length };
+  await answer();
+  assert.deepEqual({ disk: w.disk.json, published: w.published.length, posts: w.posts.length }, before);
+  assert.equal(w.created.length, 0);
+});
 
 test("a result held for the handoff reaches the chat before it is deleted, also when the delete fails", async () => {
   const w = standardWorld();

@@ -134,8 +134,10 @@ export function createWorld({ mode = "auto" } = {}) {
       }
       accept(target, body.id, body.text, body);
     },
-    listInbox: async (id) => {
-      await w.beforeInbox?.(id);
+    listInbox: async (id, { signal } = {}) => {
+      const held = w.beforeInbox?.(id);
+      // as the real client does: an aborted signal ends a read opencode never answers
+      await (signal ? Promise.race([held, new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))]) : held);
       if (w.failReads.has(id)) throw new Error("opencode unreachable");
       return w.inbox.get(id) ?? [];
     },
