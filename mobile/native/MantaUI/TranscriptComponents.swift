@@ -131,9 +131,26 @@ struct UserBand: View {
 struct MantaProse: View {
     let text: String
     let tokens: Tokens
+    /// The Files viewer: the library's SwiftUI renderer, whose link taps go through `openURL`. The text view
+    /// that draws a chat hands a tap straight to the system.
+    var linksThroughOpenURL = false
+
+    /// What is drawn fetches nothing by itself (`ProseSafety`).
+    private var drawn: String {
+        ProseSafety.cached(TranscriptMarkdownLinks.autolinked(text, server: KeychainCredentialStore.shared.serverURL))
+    }
+
+    @ViewBuilder
+    private var renderer: some View {
+        if linksThroughOpenURL {
+            MarkdownView(drawn)
+        } else {
+            MarkdownText(drawn)
+        }
+    }
 
     var body: some View {
-        MarkdownText(TranscriptMarkdownLinks.autolinked(text, server: KeychainCredentialStore.shared.serverURL))
+        renderer
             .font(.manta(size: Metrics.type.body), for: .body)
             .font(.manta(size: Metrics.type.body + 4, weight: .semibold), for: .h1)
             .font(.manta(size: Metrics.type.body + 2, weight: .semibold), for: .h2)
