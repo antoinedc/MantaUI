@@ -1186,6 +1186,13 @@ test("topics: the topic hook records a person's message BEFORE the post, and a f
     assert.deepEqual(order[0][1], { sessionId: "ses_a", messageId: "msg_t1", topicId: "top_1", origin: "user" });
     assert.equal(order[2][1].topicId, null);
 
+    // an answer to a question card says so: the project chat doesn't move for it
+    order.length = 0;
+    await withV2({ "POST /api/session/ses_a/prompt": () => new Response("{}", { status: 200 }), "GET /api/session/ses_a": { data: SESSION() } }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "Yes", messageID: "msg_a1", origin: "user", delivery: "steer", cardAnswer: true });
+    });
+    assert.equal(order[0][1].cardAnswer, true);
+
     order.length = 0;
     setTopicSendHook(async () => { throw new Error("That topic isn't in this chat any more"); });
     const calls = await withV2({

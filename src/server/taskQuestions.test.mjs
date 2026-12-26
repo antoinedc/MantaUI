@@ -2422,6 +2422,7 @@ test("a dismissed chat card is recorded as no answer: it opens no turn for an As
   const other = await r.tq.captureSession(CHATFORM({ id: "frm_2", fields: [{ ...CHATFORM().fields[0], description: "Another one?" }] }), chatCtx());
   await r.answered(other.id, [["Create @pricing-copy"]]);
   assert.equal(r.sess.sent[1].sourceRef, undefined);
+  assert.deepEqual(r.sess.sent.map((m) => m.cardAnswer), [true, true], "neither is a message written in the chat: the project chat stays");
   await r.cleanup();
 });
 

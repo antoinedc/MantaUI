@@ -80,6 +80,8 @@ test("opencode:prompt stamps `user`; a client-sent origin is ignored; `appGenera
   await dispatch(handlers, "opencode:prompt", [{ sessionId: "ses_a", text: "not a boolean", appGenerated: "yes" }]);
   assert.deepEqual(sends.map((s) => [s.text, s.origin]), [["hi", "user"], ["forged", "user"], ["claims", "user"], ["the plan", "unknown"], ["not a boolean", "user"]]);
   assert.ok(sends.every((s) => !("appGenerated" in s)), "the flag is consumed here");
+  await dispatch(handlers, "opencode:prompt", [{ sessionId: "ses_a", text: "forged card mark", cardAnswer: true }]);
+  assert.equal("cardAnswer" in sends.at(-1), false, "only the box marks an answer to a question card");
 });
 
 test("opencode:prompt pins the session to its CURRENT directory with force, without blocking or failing the send", async () => {

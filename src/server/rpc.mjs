@@ -1871,6 +1871,7 @@ export function buildHandlers({
       // The flag itself never travels on.
       const { appGenerated, ...clientInput } = input ?? {};
       const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
+      if (userInput) delete userInput.cardAnswer; // the box's own mark for a press on a question card, never a client's to set
       const send = async (userInput) => {
         // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
         if (userInput?.topicId) topics?.live?.validateSend(userInput);

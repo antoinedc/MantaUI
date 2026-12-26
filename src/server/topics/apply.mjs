@@ -170,7 +170,7 @@ export function createApply({ core, d }) {
       projectChats: new Set(threads.map((t) => core.effectiveLive(t))),
       threads: threads.map((t) => {
         const status = d.threadStatus?.(t.key) ?? null;
-        return { project: t.project, key: t.key, liveSessionId: core.effectiveLive(t), lineage: [...core.lineageOf(t)], waiting: status ? status.waiting : null, inProgress: status ? status.inProgress : null };
+        return { project: t.project, key: t.key, liveSessionId: core.effectiveLive(t), lineage: [...core.chatOf(t)], waiting: status ? status.waiting : null, inProgress: status ? status.inProgress : null };
       }),
     };
   }

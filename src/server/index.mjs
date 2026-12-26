@@ -267,7 +267,7 @@ import {
 import { createSummaryModel } from "./summaryModel.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
 import { isOpenDecision } from "./openDecision.mjs";
-import { createContainerCheck, projectForFirstSend } from "./topics/container.mjs";
+import { createContainerCheck, projectChatCandidate, projectForFirstSend } from "./topics/container.mjs";
 import { createForgePulls } from "./topics/forgePulls.mjs";
 import { requestTitleOfChild as topicRequestTitleOfChild, requestTitleOfMessage as topicRequestTitleOfMessage, sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
@@ -3472,15 +3472,23 @@ const topicsEngine = createTopicsEngine({
   oc,
   backgroundBudget,
   // topics (phase 3a): the live engine's own readers and writers
-  projectOfSession: async (sid) => {
-    const roots = (syncState.snapshot().projects ?? []).flatMap((p) => p.tree ?? []);
-    const node = roots.find((n) => n.sessionId === sid);
-    if (!node || node.role !== "chat") return null; // only an ordinary chat of Manta's can become a project chat
-    const read = await oc.readSession(sid);
-    const directory = read.state === "found" ? read.session?.directory : null;
-    if (!directory) return null;
-    const project = await (await openedRegistry())?.lookup(directory);
-    return projectForFirstSend(project, topicContainers); // a workspace root never gets a project chat
+  projectOfSession: (sid) =>
+    projectChatCandidate(sid, {
+      roots: () => (syncState.snapshot().projects ?? []).flatMap((p) => p.tree ?? []),
+      isRoutineRun: (id) => routinesEngine.isRunSession(id),
+      projectOfTrackerSession: (id) => trackerEngine.projectOfTrackerSession(id),
+      agentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null),
+      directoryOf: async (id) => {
+        const read = await oc.readSession(id);
+        return read.state === "found" ? (read.session?.directory ?? null) : null;
+      },
+      projectOfFolder: async (directory) => (await openedRegistry())?.lookup(directory) ?? null,
+      check: topicContainers,
+    }),
+  // the sidebar's and the Conversation tab's facts are read again now rather than at their next minute
+  onMainChanged: async () => {
+    await sessionStatus.refreshRoleFacts();
+    await syncState.refreshNow();
   },
   projectName: async (slug) => {
     const p = await (await openedRegistry())?.get?.(slug);
