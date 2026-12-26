@@ -40,6 +40,8 @@ export function boxOnlyPath(text, { home, project, realpath = onDisk }) {
   return null;
 }
 
+export const UNSAFE_SERVER = "the server's safety check failed";
+
 /** What the task is, whoever has room: → why it can only run on the box, or null. */
 function unsuitable(job, boxOnly) {
   if (job.isolation !== "worktree") return "the task has no worktree of its own";
@@ -52,13 +54,14 @@ function unsuitable(job, boxOnly) {
 }
 
 /**
- * A server of the user's own: it has no list of projects or agents and no limit of money. `facts`: { reachable, snapshotReady, room,
- * baseExists, boxOnly }.
+ * A server of the user's own: it has no list of projects or agents and no limit of money. `facts`: { reachable, walls (its latest
+ * safety check; only `false` keeps a task off), snapshotReady, room, baseExists, boxOnly }.
  */
-export function placeOnServer(job, { reachable, snapshotReady, room, baseExists, boxOnly }) {
+export function placeOnServer(job, { reachable, walls, snapshotReady, room, baseExists, boxOnly }) {
   const why = unsuitable(job, boxOnly);
   if (why) return box(why);
   if (!reachable) return box("the server can't be reached");
+  if (walls === false) return box(UNSAFE_SERVER);
   if (!snapshotReady) return box("the project is not prepared on the server");
   if (!(room > 0)) return box("the server is full");
   if (!baseExists) return box("the base commit is not in the project's folder");

@@ -3233,7 +3233,9 @@ async function machineRoom(record, deps) {
   const at = (deps.now ?? Date.now)();
   if (record.queued?.continuation || input.isolation !== "worktree" || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
-    return await deps.remote.room({ ...record, ...input, agent: record.agent });
+    // the model that was asked for: a waiting record's `launch` gets its own only when the task starts (a tracker's question has it already)
+    const model = parseModelString(record.requestedModel);
+    return await deps.remote.room({ ...record, ...input, agent: record.agent, ...(model ? { launch: { ...record.launch, model } } : {}) });
   } catch (e) {
     console.warn(`[delegate] couldn't ask whether a machine can take ${record.id}; it waits for a slot:`, e?.message ?? e);
     return "no";
@@ -7401,6 +7403,9 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
+        // A round on a machine that was cut off before it reported has no branch on its record: keep the one it was given (`branchOf`,
+        // runs/remoteJobs.mjs), so a follow-up under another title doesn't name a new one
+        ...(offBox(old) && !old.branch ? { branch: `${old.name}-${rootJobOf(old)}` } : {}),
         ...(input?.boxResume === true ? { autoResumedFrom, stopTried, ...(routine ? { routine } : {}), ...(cutWarning ? { cutWarning } : {}) } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),

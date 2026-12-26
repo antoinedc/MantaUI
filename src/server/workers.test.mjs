@@ -359,6 +359,16 @@ test("a joined server that never called gets no task; after its first call it ca
   assert.deepEqual(seen.starts.at(-1).config.machines.own.servers, [{ id: serverId, address: "https://box.example" }]);
 });
 
+test("what a server's latest readings say of its safety check reaches the placement", async (t) => {
+  for (const [readings, free] of [[{ walls: false }, false], [{ walls: true }, true], [null, true]]) {
+    const link = { capacity: async () => ({ room: 1 }), close: async () => {}, engine: () => null };
+    const ownServers = { list: () => [{ id: "srv1", address: "https://box.example", readings }], reachable: () => true };
+    const { workers } = await world(t, { ownServers, ownTasks: true, start: () => link });
+    workers.start();
+    assert.equal(await workers.remote().free(), free, JSON.stringify(readings));
+  }
+});
+
 test("a server list that can't be read does not stop the box's start", async (t) => {
   const logged = [];
   const broken = { list: () => { throw new Error("the list of own servers can't be read (not JSON)"); }, reachable: () => false };

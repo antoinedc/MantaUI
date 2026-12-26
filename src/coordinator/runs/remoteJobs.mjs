@@ -1,7 +1,7 @@
 // What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
 import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
 import { slugifyProjectName } from "../../shared/projectName.mjs";
-import { boxOnlyPath, placeOnServer, placeRun } from "./placement.mjs";
+import { boxOnlyPath, placeOnServer, placeRun, UNSAFE_SERVER } from "./placement.mjs";
 import { recipeOf } from "./settings.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
@@ -57,7 +57,7 @@ const redact = (message, token) => (token ? String(message).replaceAll(token, "[
  * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
  * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null,
  * realpath(path) → where it really is, or null (only for tests; the disk by default), server() → the user's own server
- * { id, address, reachable }, or null when none takes tasks, ownPrefix (the pilot's: only a task marked with it goes to that server;
+ * { id, address, reachable, walls }, or null when none takes tasks, ownPrefix (the pilot's: only a task marked with it goes to that server;
  * PR 3 removes it).
  */
 export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, realpath, server = () => null, ownPrefix = null, launchMs = LAUNCH_MS, askMs = ASK_MS, wait = sleep, log = console.log }) {
@@ -265,7 +265,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     const own = server();
     if (!own) return null;
     if (!marked(job)) return { on: "box", why: "not one of the pilot's tasks" };
-    const facts = { reachable: own.reachable, snapshotReady: true, room: 1, baseExists, boxOnly: boxOnly(job) };
+    const facts = { reachable: own.reachable, walls: own.walls, snapshotReady: true, room: 1, baseExists, boxOnly: boxOnly(job) };
     const could = placeOnServer(job, facts);
     if (could.on !== "machine") return could;
     if (!slug) return { on: "box", why: "the folder is not a project" };
@@ -315,7 +315,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     track(job.place.key, job, model, login.token);
     let res;
     try {
-      res = await link.submit({ jobId, attempt, params, login, packSources, ...(own ? { server: { id: own.id, address: own.address } } : {}) });
+      // (`walls: false` tells the coordinator to keep a follow-up off it)
+      const server = own && { id: own.id, address: own.address, ...(own.walls === false ? { walls: false } : {}) };
+      res = await link.submit({ jobId, attempt, params, login, packSources, ...(server ? { server } : {}) });
     } catch (e) {
       throw new Error(redact(e?.message ?? e, login.token));
     }
@@ -331,7 +333,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     async free() {
       // (which task isn't known here: with the pilot's prefix the server's room is free for nobody)
       const own = ownPrefix ? null : server();
-      if (own?.reachable) {
+      if (own?.reachable && own.walls !== false) {
         try {
           if ((await within(link.capacity(undefined, { id: own.id, address: own.address }), askMs)).room > 0) return true;
         } catch (e) {
@@ -400,8 +402,11 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
         // (the coordinator keeps a follow-up where the task's workspace is)
-        const own = marked(job) && server()?.reachable ? server() : null;
-        if (!own && !recipeOf(settings(), slug)) return { accepted: false, why: "the project is not listed" };
+        const there = marked(job) ? server() : null;
+        const unsafe = there?.walls === false;
+        const own = there?.reachable || unsafe ? there : null;
+        // (which server holds the task's workspace only the coordinator knows: a listed project's follow-up is left to it)
+        if ((!own || unsafe) && !recipeOf(settings(), slug)) return { accepted: false, why: unsafe ? UNSAFE_SERVER : "the project is not listed" };
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
         const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));

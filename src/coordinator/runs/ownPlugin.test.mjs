@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createPlugin, installOf, LOST_NOTE } from "./ownPlugin.mjs";
+import { createPlugin, installOf, LOST_NOTE, UNSAFE_NOTE } from "./ownPlugin.mjs";
 import { createPlugin as createFreestyleSet } from "./plugin.mjs";
 import { createOwnServerProvider } from "../machines/ownServer.mjs";
 
@@ -14,7 +14,7 @@ const MINUTE = 60_000;
 function world(t) {
   const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const w = { time: 1_000_000, link: "unreachable", status: "running", up: true, gone: [], results: [] };
+  const w = { time: 1_000_000, link: "unreachable", status: "running", up: true, gone: [], results: [], readings: null, asked: [] };
   const create = ({ provider }) => ({
     records: () => (provider ? { "job:1": { runKey: "job:1", workerId: "w1", state: "running" } } : {}),
     holds: (job) => Boolean(provider) && job === "job",
@@ -26,7 +26,13 @@ function world(t) {
     const plugin = createPlugin({
       core: { linkState: () => w.link, giveUp: (key, id, reason) => void w.gone.push([key, id, reason]) },
       store: { getRun: () => ({ run: { status: w.status } }) },
-      events: {},
+      events: {
+        serverCommand: async ({ argv }) => {
+          w.asked.push(argv);
+          if (!w.readings) throw new Error("the server can't be reached");
+          return { ok: true, ...w.readings };
+        },
+      },
       config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
       create,
       now: () => w.time,
@@ -98,6 +104,63 @@ test("a lost run's result says it may still run there, and nothing is asked of t
   await plugin.result({ key: "job:1", endCode: "done" });
   await plugin.result({ key: "other:1", endCode: "done" });
   assert.deepEqual(w.results, [["server", "job:1"], ["freestyle", "other:1"]]);
+});
+
+test("lost on a server that answers its safety check failed: reported once with that cause, also after a restart", async (t) => {
+  const w = world(t);
+  w.readings = { walls: false };
+  const plugin = w.boot();
+  await plugin.checkLost();
+  await w.after(plugin, 9);
+  assert.deepEqual(w.asked, [], "asked only when the task is about to be taken off");
+  await w.after(plugin, 2);
+  const [[key, workerId, reason]] = w.gone;
+  assert.deepEqual([key, workerId, w.gone.length], ["job:1", "w1", 1]);
+  assert.match(reason, /safety check failed/);
+  assert.doesNotMatch(reason, /silent/);
+  w.status = "terminal";
+  await w.after(plugin, 20);
+  assert.equal(w.gone.length, 1);
+  // what the core stores as the run's end, read by a coordinator started since
+  const row = { key: "job:1", endCode: "machine-lost", endReason: `worker ${reason}` };
+  assert.deepEqual(await w.boot().result(row), { note: UNSAFE_NOTE });
+  assert.match(UNSAFE_NOTE, /safety check failed.*stopped there/);
+});
+
+test("a server that answers its walls are proven, or says nothing of them, keeps today's words", async (t) => {
+  for (const readings of [{ walls: true }, {}, null]) {
+    const w = world(t);
+    w.readings = readings;
+    const plugin = w.boot();
+    await plugin.checkLost();
+    await w.after(plugin, 11);
+    assert.deepEqual(w.gone, [["job:1", "w1", "silent for 10 minutes"]]);
+    assert.deepEqual(await plugin.result({ key: "job:1", endCode: "machine-lost", endReason: "worker silent for 10 minutes" }), { note: LOST_NOTE });
+  }
+});
+
+test("a follow-up is not admitted on the server whose safety check failed; Freestyle's and known runs are as before", (t) => {
+  const given = [];
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const plugin = createPlugin({
+    core: {},
+    store: { getRun: (key) => (key === "on-server:1" ? {} : null) },
+    events: {},
+    config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [{ id: "s1", address: "https://box.example" }] } } },
+    create: ({ provider }) => {
+      const kind = provider ? "server" : "freestyle";
+      return { holds: (job) => job === `on-${kind}`, admit: (s) => void given.push([s.jobId, kind]), records: () => ({}), stop() {} };
+    },
+    log: () => {},
+  });
+  t.after(() => plugin.stop());
+  const server = { id: "s1", address: "https://box.example", walls: false };
+  assert.match(plugin.admit({ jobId: "on-server", attempt: 2, server }).error, /safety check failed/);
+  plugin.admit({ jobId: "on-server", attempt: 1, server });
+  plugin.admit({ jobId: "on-freestyle", attempt: 2, server });
+  plugin.admit({ jobId: "gone", attempt: 2, server }); // its machine is no more: not made on that server
+  assert.deepEqual(given, [["on-server", "server"], ["on-freestyle", "freestyle"], ["gone", "freestyle"]]);
 });
 
 test("a server's changed address is what its next task is given", async (t) => {

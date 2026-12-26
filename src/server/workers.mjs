@@ -119,7 +119,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   };
   const ownServer = () => {
     const [first] = ownList();
-    return first ? { id: first.id, address: first.address, reachable: ownServers.reachable(first.id) } : null;
+    return first ? { id: first.id, address: first.address, reachable: ownServers.reachable(first.id), walls: first.readings?.walls } : null;
   };
   const machinesOn = () => enabled() || ownList().length > 0;
   // tasks already on a machine finish, also when workers were turned off before this start
