@@ -132,6 +132,16 @@ export async function loadOwnedSessions(path = OWNED_SESSIONS_PATH, fs = { readF
   }
 }
 
+// The trial record beside tmux (windowsStore.mjs): null unless box config `windowsStore` is "shadow". Every change to a
+// window, a workspace or "made by Manta" goes through `mirrored`, so the record is told what Manta did once it worked.
+let windowsShadow = null;
+export function setWindowsShadow(shadow) {
+  windowsShadow = shadow ?? null;
+}
+function mirrored(command, change) {
+  return windowsShadow ? windowsShadow.mirror(command, change) : command();
+}
+
 async function saveOwnedSessions(sessions, path = OWNED_SESSIONS_PATH) {
   await mkdir(dirname(path), { recursive: true });
   await atomicWrite(path, JSON.stringify({ sessions }, null, 2));
@@ -171,6 +181,9 @@ async function getOwnedSessions(path = ownedSessionsCachePath) {
 }
 export async function addOwnedSession(name, { path = ownedSessionsCachePath } = {}) {
   if (typeof name !== "string" || !name) return;
+  await mirrored(() => saveOwned(name, path), () => ({ op: "own", workspace: name }));
+}
+async function saveOwned(name, path) {
   const cur = await getOwnedSessions(path);
   if (cur.has(name)) return; // idempotent
   cur.add(name);
@@ -180,6 +193,9 @@ export async function addOwnedSession(name, { path = ownedSessionsCachePath } = 
 }
 export async function removeOwnedSession(name, { path = ownedSessionsCachePath } = {}) {
   if (typeof name !== "string" || !name) return;
+  await mirrored(() => dropOwned(name, path), () => ({ op: "disown", workspace: name }));
+}
+async function dropOwned(name, path) {
   const cur = await getOwnedSessions(path);
   if (!cur.has(name)) return; // idempotent
   cur.delete(name);
@@ -482,8 +498,15 @@ export async function listProjects(installHome = INSTALL_HOME) {
 }
 
 async function listProjectsUncached(installHome) {
-  const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
-  const winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
+  let sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
+  let winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
+  const shadow = windowsShadow;
+  const token = shadow?.listingStarts();
+  if (shadow) {
+    // read by the trial record only: parseSessions ignores them
+    sessFmt += `${FS}#{start_time}`;
+    winFmt += `${FS}#{@manta-forge-issue}${FS}#{pane_current_command}`;
+  }
   const { sess, wins } = await tmuxListingOutput(sessFmt, winFmt);
   // BET-348: build the owned set from the cache (hydrated on first call),
   // reconcile it against the LIVE tmux session list — anything in the
@@ -504,6 +527,8 @@ async function listProjectsUncached(installHome) {
     ? await getOwnedSessions(ownedSessionsCachePath)
     : await reconcileOwnedSessions(liveNames);
   const projects = parseSessions(sess.stdout, wins.stdout, owned);
+  // before the filter below, and never for the swallowed "no tmux server" listing
+  if (shadow && !sess.swallowed) shadow.listed(token, projects, sess.stdout, wins.stdout);
   // BET-995: the box runs its own session FROM its install dir, so that dir
   // surfaces as an "available project" in onboarding. Never offer the server's
   // own install home as a user project. We filter on cwd ONLY — real user chat
@@ -594,14 +619,16 @@ function literal(text) {
 // Create a session and return the index of its initial window. `cwd` MUST be
 // an absolute path — callers run it through `resolveCwdOrThrow` first.
 async function newSessionGetIndex(name, cwd, windowName, chatMode) {
-  const { stdout } = await run("tmux", [
-    "new-session", "-d", "-s", literal(name), "-c", literal(cwd),
-    "-P", "-F", "#{window_index}",
-    ...(windowName ? ["-n", literal(windowName)] : []),
-    ...(chatMode ? ["sh", "-c", CHAT_HOLDER_CMD] : []),
-  ]);
-  const idx = Number(stdout.trim());
-  return Number.isFinite(idx) ? idx : 0;
+  return mirrored(async () => {
+    const { stdout } = await run("tmux", [
+      "new-session", "-d", "-s", literal(name), "-c", literal(cwd),
+      "-P", "-F", "#{window_index}",
+      ...(windowName ? ["-n", literal(windowName)] : []),
+      ...(chatMode ? ["sh", "-c", CHAT_HOLDER_CMD] : []),
+    ]);
+    const idx = Number(stdout.trim());
+    return Number.isFinite(idx) ? idx : 0;
+  }, (index) => ({ op: "new-session", workspace: name, index, name: windowName, cwd, placeholder: chatMode }));
 }
 
 // Target for "a new window at the next free index of THIS session". A bare
@@ -629,19 +656,21 @@ function exactSessionTarget(sessionName) {
 // calls it directly), so we resolve and reject a missing dir the same way.
 export async function newWindowGetIndex(sessionName, windowName, cwd, chatMode = false) {
   const dir = resolveCwdOrThrow(cwd);
-  const { stdout } = await run("tmux", [
-    "new-window",
-    "-t", exactSessionTarget(sessionName),
-    "-n", literal(windowName),
-    "-P", "-F", "#{window_index}",
-    "-c", literal(dir),
-    ...(chatMode ? ["sh", "-c", CHAT_HOLDER_CMD] : []),
-  ]);
-  const idx = Number(stdout.trim());
-  if (!Number.isFinite(idx)) {
-    throw new Error(`tmux new-window returned unexpected index: ${JSON.stringify(stdout.trim())}`);
-  }
-  return idx;
+  return mirrored(async () => {
+    const { stdout } = await run("tmux", [
+      "new-window",
+      "-t", exactSessionTarget(sessionName),
+      "-n", literal(windowName),
+      "-P", "-F", "#{window_index}",
+      "-c", literal(dir),
+      ...(chatMode ? ["sh", "-c", CHAT_HOLDER_CMD] : []),
+    ]);
+    const idx = Number(stdout.trim());
+    if (!Number.isFinite(idx)) {
+      throw new Error(`tmux new-window returned unexpected index: ${JSON.stringify(stdout.trim())}`);
+    }
+    return idx;
+  }, (index) => ({ op: "new-window", workspace: sessionName, index, name: windowName, cwd: dir, placeholder: chatMode }));
 }
 
 // @param {object} input
@@ -768,9 +797,10 @@ export async function restoreChatWindow({ createSession = false, sessionName,
   if (createSession) {
     const createdIdx = await newSessionGetIndex(sessionName, dir, windowName, true);
     if (createdIdx !== windowIndex) {
-      await run("tmux", [
-        "move-window", "-s", `${sessionName}:${createdIdx}`, "-t", `${sessionName}:${windowIndex}`,
-      ]);
+      await mirrored(
+        () => run("tmux", ["move-window", "-s", `${sessionName}:${createdIdx}`, "-t", `${sessionName}:${windowIndex}`]),
+        () => ({ op: "move-window", workspace: sessionName, from: createdIdx, index: windowIndex }),
+      );
     }
     // Same survivability posture as newSession: the restored session must
     // not evaporate when the last client detaches or the pane count dips.
@@ -778,10 +808,13 @@ export async function restoreChatWindow({ createSession = false, sessionName,
   } else {
     // new-window -t <sess>:<N> creates at an EXPLICIT index and works out of
     // order (5 then 3 is fine) — appending is not required.
-    await run("tmux", [
-      "new-window", "-t", `${sessionName}:${windowIndex}`, "-n", literal(windowName),
-      "-c", literal(dir), "sh", "-c", CHAT_HOLDER_CMD,
-    ]);
+    await mirrored(
+      () => run("tmux", [
+        "new-window", "-t", `${sessionName}:${windowIndex}`, "-n", literal(windowName),
+        "-c", literal(dir), "sh", "-c", CHAT_HOLDER_CMD,
+      ]),
+      () => ({ op: "new-window", workspace: sessionName, index: windowIndex, name: windowName, cwd: dir, placeholder: true }),
+    );
   }
   // The stamp is what makes it a chat window — without it the renderer shows
   // a Terminal over an inert pane.
@@ -801,7 +834,10 @@ export async function restoreChatWindow({ createSession = false, sessionName,
 }
 
 export async function renameSession({ oldName, newName }) {
-  await run("tmux", ["rename-session", "-t", oldName, literal(newName)]);
+  await mirrored(
+    () => run("tmux", ["rename-session", "-t", oldName, literal(newName)]),
+    () => ({ op: "rename-session", from: oldName, to: newName }),
+  );
   // BET-348: keep the sidecar in sync with the rename — otherwise the
   // renamed session would lose its "Manta-owned" mark and the renderer
   // would misclassify it as a pre-existing window on the next listing.
@@ -825,15 +861,17 @@ export async function renameSession({ oldName, newName }) {
  */
 export async function createStampedChatWindow({ sessionName, tempName, cwd, sessionId }) {
   const dir = resolveCwdOrThrow(cwd);
-  const { stdout } = await run("tmux", [
-    "new-window", "-t", exactSessionTarget(sessionName), "-n", literal(tempName), "-P", "-F", "#{window_index}", "-c", literal(dir),
-    "sh", "-c", CHAT_HOLDER_CMD,
-    ";",
-    "set-window-option", "-t", `${sessionName}:=${tempName}`, "@manta-session-id", sessionId,
-  ]);
-  const idx = Number(stdout.trim().split("\n")[0]);
-  if (!Number.isFinite(idx)) throw new Error(`tmux new-window returned unexpected index: ${JSON.stringify(stdout.trim())}`);
-  return idx;
+  return mirrored(async () => {
+    const { stdout } = await run("tmux", [
+      "new-window", "-t", exactSessionTarget(sessionName), "-n", literal(tempName), "-P", "-F", "#{window_index}", "-c", literal(dir),
+      "sh", "-c", CHAT_HOLDER_CMD,
+      ";",
+      "set-window-option", "-t", `${sessionName}:=${tempName}`, "@manta-session-id", sessionId,
+    ]);
+    const idx = Number(stdout.trim().split("\n")[0]);
+    if (!Number.isFinite(idx)) throw new Error(`tmux new-window returned unexpected index: ${JSON.stringify(stdout.trim())}`);
+    return idx;
+  }, (index) => ({ op: "chat-window", workspace: sessionName, index, name: tempName, cwd: dir, placeholder: true, chatId: sessionId }));
 }
 
 /** The window (any project) whose name is exactly `name`, or null. Used to recover a half-made branch window. */
@@ -855,11 +893,17 @@ export async function findWindowBySessionId(sessionId, listFn = listProjects) {
 }
 
 export async function renameWindow({ sessionName, windowIndex, newName }) {
-  await run("tmux", ["rename-window", "-t", `${sessionName}:${windowIndex}`, literal(newName)]);
+  await mirrored(
+    () => run("tmux", ["rename-window", "-t", `${sessionName}:${windowIndex}`, literal(newName)]),
+    () => ({ op: "rename-window", workspace: sessionName, index: windowIndex, name: newName }),
+  );
   return listProjects();
 }
 export async function killSession(sessionName) {
-  await run("tmux", ["kill-session", "-t", sessionName]).catch(() => {});
+  await mirrored(
+    () => run("tmux", ["kill-session", "-t", sessionName]),
+    () => ({ op: "kill-session", workspace: sessionName }),
+  ).catch(() => {});
   // BET-348: prune the sidecar eagerly on the explicit-kill path. The
   // listProjects() reconciliation below is a defense in depth for kills
   // that happened outside Manta (e.g. user typed :kill-session in their
@@ -873,12 +917,18 @@ export async function killSession(sessionName) {
   return listProjects();
 }
 export async function killWindow({ sessionName, windowIndex }) {
-  await run("tmux", ["kill-window", "-t", `${sessionName}:${windowIndex}`]).catch(() => {});
+  await mirrored(
+    () => run("tmux", ["kill-window", "-t", `${sessionName}:${windowIndex}`]),
+    () => ({ op: "kill-window", workspace: sessionName, index: windowIndex }),
+  ).catch(() => {});
   return listProjects();
 }
 // Propagates errors (unlike the fail-open inline select-window in index.mjs).
 export async function selectWindow({ sessionName, windowIndex }) {
-  await run("tmux", ["select-window", "-t", `${sessionName}:${windowIndex}`]);
+  await mirrored(
+    () => run("tmux", ["select-window", "-t", `${sessionName}:${windowIndex}`]),
+    () => ({ op: "select-window", workspace: sessionName, index: windowIndex }),
+  );
 }
 
 /**
@@ -893,11 +943,14 @@ export async function selectWindow({ sessionName, windowIndex }) {
  * @param {string} value  stored as-is
  */
 export async function setWindowOption(sessionName, windowIndex, name, value) {
-  await run("tmux", [
-    "set-window-option",
-    "-t", `${sessionName}:${windowIndex}`,
-    name, value,
-  ]);
+  await mirrored(
+    () => run("tmux", [
+      "set-window-option",
+      "-t", `${sessionName}:${windowIndex}`,
+      name, value,
+    ]),
+    () => ({ op: "set-option", workspace: sessionName, index: windowIndex, option: name, value }),
+  );
 }
 
 /**
@@ -974,7 +1027,10 @@ export async function stampViewArmed(sessionName, windowIndex) {
 /** Re-root a retained chat holder after its job's worktree was removed. */
 export async function rebaseHolder(sessionName, windowIndex, cwd) {
   const dir = resolveCwdOrThrow(cwd);
-  await run("tmux", ["respawn-pane", "-k", "-c", literal(dir), "-t", `${sessionName}:${windowIndex}`, "sleep", "infinity"]);
+  await mirrored(
+    () => run("tmux", ["respawn-pane", "-k", "-c", literal(dir), "-t", `${sessionName}:${windowIndex}`, "sleep", "infinity"]),
+    () => ({ op: "rebase", workspace: sessionName, index: windowIndex, cwd: dir }),
+  );
 }
 
 /**

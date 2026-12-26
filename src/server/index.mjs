@@ -48,6 +48,7 @@ import {
 } from "../shared/optimizerPolicy.mjs";
 import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesIn } from "./jsonStore.mjs";
 import * as tmux from "./tmux.mjs";
+import { createWindowsTrial } from "./windowsStore.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
 import * as pty from "./pty.mjs";
@@ -571,6 +572,11 @@ if (!FAILURE_RECOVERY) recoveryBuilt(null);
 const mayStartRecovery = async (jobId, actor) => (await recoveryLater)?.mayStart(jobId, actor) ?? true;
 // The topics engine (consolidated work, phase 3a) is built far below too; the role facts and the handoff hook reach it through this.
 const topicsEngineRef = { current: null };
+// Remove tmux, step 1 (windowsStore.mjs): off unless box config `windowsStore` is "shadow"; on, the box keeps its own
+// window list beside tmux and logs where they differ. Read at boot and once a minute.
+const windowsTrial = createWindowsTrial({ configGet: () => local.configGet(), setShadow: tmux.setWindowsShadow });
+void windowsTrial.tick();
+setInterval(() => void windowsTrial.tick(), 60_000).unref();
 const syncState = createSyncState({
   listProjects: async () => {
     const projects = await tmux.listProjects();
@@ -1200,7 +1206,7 @@ let httpDrain = null;
 installShutdownFlush({
   drain: () => httpDrain?.drain(),
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
-  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close()]),
+  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close(), windowsTrial.flush()]),
 });
 // a server's held poll is answered at once: the drain above must not wait for it
 for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => ownServers.wakeAll());

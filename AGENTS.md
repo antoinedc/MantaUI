@@ -46,6 +46,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `file-transfer` — upload, drag-drop, paste, screenshot, send_file, outbox, download
 - `server-and-auth` — a new /api route or opencode tool (Bearer auth), pairing, tunnel
 - `terminal` — Terminal.tsx, xterm, PTY, tmux config, mouse
+- `windows-store` — windowsStore.mjs, the box's own window record beside tmux (trial), a tmux command that changes windows
 - `auto-rename-oneshots` — a model one-shot (title, summary, label); hidden-session rule
 - `web-push` — push, desktop presence, notification routing
 - `temp-folder-gc` — tempFolderGc.mjs, the MANTA_TEMP_GC_DIRS scratch folders
