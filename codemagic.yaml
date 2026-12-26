@@ -423,7 +423,8 @@ workflows:
           # already notarized), then staple the ticket. Without signing first,
           # notarization + staple "succeed" but Gatekeeper still rejects the DMG.
           set -e
-          IDENTITY=$(security find-identity -v -p codesigning | grep -m1 "Developer ID Application" | sed -E 's/.*"(.*)".*/\1/')
+          # The fingerprint, not the name: codesign can't match a name with an accent.
+          IDENTITY=$(security find-identity -v -p codesigning | grep -m1 "Developer ID Application" | awk '{print $2}')
           [ -n "$IDENTITY" ] || { echo "No Developer ID Application identity in keychain"; exit 1; }
           echo "Signing DMG(s) with: $IDENTITY"
           for dmg in dist/desktop/*.dmg; do
