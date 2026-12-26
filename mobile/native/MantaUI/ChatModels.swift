@@ -173,6 +173,8 @@ struct TranscriptMapOptions: Equatable, Sendable {
     var artifacts: [ReadyArtifact] = []
     /// Ids of the jobs the job list holds for this session.
     var storedJobIDs: Set<String> = []
+    /// Those jobs, by id, as far as a task pill reads them (`TaskPills.facts`).
+    var jobs: [String: DelegateJob] = [:]
 
     /// The options every legacy overload forwards: the persisted reasoning switch
     /// and nothing live.
@@ -273,6 +275,22 @@ enum ChatTranscriptMapper {
         // Matched over every message: a reply still running can be the one that delivers.
         let delivered = ArtifactMatch.match(messages, rows: options.artifacts, stored: options.storedJobIDs)
 
+        // The unfinished tasks, each after the last message that existed when it started. A finished one is the pill of
+        // its `background-result` part. Anchored over every message, drawn once that message has settled.
+        var pills: [String: [TaskPill]] = [:]
+        if let sessionId = messages.first?.info.sessionID, !options.jobs.isEmpty {
+            var finishedJobs = Set<String>()
+            var finishedChildren = Set<String>()
+            for part in messages.flatMap(\.parts) where part.type == "background-result" {
+                if let id = ChatJSON.string(part.extra["jobId"]) { finishedJobs.insert(id) }
+                if let id = ChatJSON.string(part.extra["childSessionId"]) { finishedChildren.insert(id) }
+            }
+            pills = TaskPills.anchor(
+                TaskPills.live(jobs: options.jobs, sessionId: sessionId, finishedJobs: finishedJobs,
+                               finishedChildren: finishedChildren),
+                messages: messages.map { (id: $0.info.id, created: $0.info.time?.created) })
+        }
+
         var blocks: [TranscriptBlock] = []
         // Each settled message's own blocks, kept apart only when a background row may take some of them inside it.
         var byMessage: [String: [TranscriptBlock]] = [:]
@@ -328,6 +346,17 @@ enum ChatTranscriptMapper {
                     own.append(.file(TranscriptAttachment(kind: .media(entry))))
                 }
                 let blocksStart = own.count
+                for part in msg.parts where part.type == "background-result" {
+                    own.append(.taskPill(TaskPills.finished(
+                        TaskResultFacts(
+                            partId: part.id, jobId: ChatJSON.string(part.extra["jobId"]),
+                            childSessionId: ChatJSON.string(part.extra["childSessionId"]),
+                            name: ChatJSON.string(part.extra["name"]), agent: ChatJSON.string(part.extra["agent"]),
+                            state: ChatJSON.string(part.extra["state"]),
+                            endedBlocked: { if case .bool(let b)? = part.extra["endedBlocked"] { return b } else { return false } }(),
+                            at: msg.info.time?.created),
+                        jobs: options.jobs)))
+                }
                 for block in layout.blocksByMessage[msg.info.id] ?? [] {
                     switch block {
                     case .tools(let run):
@@ -356,16 +385,33 @@ enum ChatTranscriptMapper {
             default:
                 break
             }
+            // Before the reply's footer, like everything else the reply made.
+            let started = (pills[msg.info.id] ?? []).map { TranscriptBlock.taskPill($0) }
+            if case .turnFooter? = own.last {
+                own.insert(contentsOf: started, at: own.count - 1)
+            } else {
+                own += started
+            }
             blocks.append(contentsOf: own)
             if plan.hasBackground { byMessage[msg.info.id] = own }
         }
         guard plan.hasBackground else { return blocks }
 
         // A background message and its reply become ONE row (a run of them, one block); the blocks of the reply ride inside.
-        return BackgroundAssembly.assemble(plan: plan, messageIDs: settled.map(\.info.id), blocksByMessage: byMessage).map { item -> TranscriptBlock in
+        return BackgroundAssembly.assemble(plan: plan, messageIDs: settled.map(\.info.id), blocksByMessage: byMessage).flatMap { item -> [TranscriptBlock] in
             switch item {
-            case .block(let block): return block
-            case .row(let draft): return .background(TranscriptBackgroundRow(draft))
+            case .block(let block): return [block]
+            case .row(let draft):
+                // A task stays in view: its pill follows the row, not folded inside it.
+                var tasks: [TranscriptBlock] = []
+                let row = TranscriptBackgroundRow(draft).mapMembers { replies, _ in
+                    replies.filter { block in
+                        guard case .taskPill = block else { return true }
+                        tasks.append(block)
+                        return false
+                    }
+                }
+                return [.background(row)] + tasks
             }
         }
     }

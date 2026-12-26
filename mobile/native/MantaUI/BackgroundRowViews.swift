@@ -73,6 +73,21 @@ struct TranscriptBackgroundRow: Equatable, Sendable {
         }
     }
 
+    /// This row with each reply's blocks replaced; `isLast` marks the last reply in the row.
+    func mapMembers(_ transform: (_ replies: [TranscriptBlock], _ isLast: Bool) -> [TranscriptBlock]) -> TranscriptBackgroundRow {
+        func map(_ member: Member, _ isLast: Bool) -> Member {
+            Member(unit: member.unit, replies: transform(member.replies, isLast))
+        }
+        switch content {
+        case .source(let member): return TranscriptBackgroundRow(id: id, content: .source(map(member, true)))
+        case .asking: return self
+        case .group(let summary, let members):
+            return TranscriptBackgroundRow(id: id, content: .group(summary: summary, members: members.enumerated().map {
+                map($0.element, $0.offset == members.count - 1)
+            }))
+        }
+    }
+
     /// This row with `transform` applied to every block folded inside it.
     func mapNested(_ transform: (TranscriptBlock) -> TranscriptBlock) -> TranscriptBackgroundRow {
         func map(_ member: Member) -> Member { Member(unit: member.unit, replies: member.replies.map(transform)) }

@@ -95,6 +95,8 @@ extension TranscriptBlock {
         case .background(let row): return row.id
         case .artifact(let row): return "art-" + row.id
         case .routine(let ref): return "rt-" + ref.partId
+        case .replySteps(let reply): return reply.id
+        case .taskPill(let pill): return pill.id
         }
     }
 
@@ -189,6 +191,8 @@ final class TranscriptCardActions {
     /// Open the Activity sheet for a run (by run id). nil → the run rows draw as
     /// plain, inert lines: a control that cannot act is not rendered as one.
     let onOpenActivity: ((String) -> Void)?
+    /// Open the task behind a pill. nil → the pill is a plain line.
+    let onOpenTask: ((TaskPill) -> Void)?
     /// Expand / collapse the todo card. nil → the card draws without a header
     /// button.
     let onToggleTodos: (() -> Void)?
@@ -203,6 +207,7 @@ final class TranscriptCardActions {
         onOpenPage: @escaping (QuestionRequest) -> Void,
         onQuote: ((String, QuoteDestination) -> Void)? = nil,
         onOpenActivity: ((String) -> Void)? = nil,
+        onOpenTask: ((TaskPill) -> Void)? = nil,
         onToggleTodos: (() -> Void)? = nil
     ) {
         self.buildModelName = buildModelName
@@ -214,6 +219,7 @@ final class TranscriptCardActions {
         self.onOpenPage = onOpenPage
         self.onQuote = onQuote
         self.onOpenActivity = onOpenActivity
+        self.onOpenTask = onOpenTask
         self.onToggleTodos = onToggleTodos
     }
 }
@@ -227,6 +233,7 @@ extension TranscriptCardActions {
     /// them nil and the rows draw as plain lines instead of dead buttons.
     static func readOnly(
         onOpenActivity: ((String) -> Void)? = nil,
+        onOpenTask: ((TaskPill) -> Void)? = nil,
         onToggleTodos: (() -> Void)? = nil
     ) -> TranscriptCardActions {
         TranscriptCardActions(
@@ -239,6 +246,7 @@ extension TranscriptCardActions {
             onOpenPage: { _ in },
             onQuote: nil,
             onOpenActivity: onOpenActivity,
+            onOpenTask: onOpenTask,
             onToggleTodos: onToggleTodos
         )
     }
@@ -421,6 +429,18 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
         StepGroupView(content: content, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)
             .padding(.bottom, Metrics.spacing.sp3)
+    case .replySteps(let reply):
+        ReplyStepsLine(
+            reply: reply,
+            tokens: tokens,
+            onOpen: actions.onOpenActivity.map { open in { open(reply.id) } }
+        )
+    case .taskPill(let pill):
+        TaskPillView(
+            pill: pill,
+            tokens: tokens,
+            onOpen: (pill.item != nil || pill.hasSession) ? actions.onOpenTask.map { open in { open(pill) } } : nil
+        )
     case .activity(let run):
         // One quiet line per run. Inset to the same margin as prose; only the
         // USER band is full-bleed.

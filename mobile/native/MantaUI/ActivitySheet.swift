@@ -139,6 +139,116 @@ struct ActivityRunRowView: View {
     }
 }
 
+// MARK: - A reply's steps line and a task's pill
+
+/// "23 steps · read 4 sources · 3 tasks started". Wraps at large text sizes. No environment is read: the list measures
+/// off-screen rows without it.
+struct ReplyStepsLine: View {
+    let reply: ReplySteps
+    let tokens: Tokens
+    let onOpen: (() -> Void)?
+
+    var body: some View {
+        Group {
+            if let onOpen {
+                Button(action: onOpen) { line }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows the steps")
+            } else {
+                line
+            }
+        }
+        .accessibilityLabel(reply.failed > 0 ? "\(reply.line), \(reply.failed) failed" : reply.line)
+        .accessibilityIdentifier("reply-steps-line")
+    }
+
+    private var line: some View {
+        HStack(spacing: Metrics.spacing.sp2) {
+            if onOpen != nil {
+                Image(systemName: "chevron.right")
+                    .font(.manta(size: Metrics.type.xs))
+                    .foregroundColor(tokens.tx4)
+                    .accessibilityHidden(true)
+            }
+            text
+                .font(.manta(size: Metrics.type.small))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, Metrics.spacing.sp3)
+        .frame(minHeight: ActivityLayout.minRowHeight)
+        .contentShape(Rectangle())
+    }
+
+    private var text: Text {
+        let words = Text(reply.line).foregroundColor(tokens.tx3)
+        guard reply.failed > 0 else { return words }
+        return Text("\(words)\(Text(" · \(reply.failed) failed").foregroundColor(tokens.danger))")
+    }
+}
+
+/// A task the agent started, always one line: the title gives way first.
+struct TaskPillView: View {
+    let pill: TaskPill
+    let tokens: Tokens
+    let onOpen: (() -> Void)?
+
+    var body: some View {
+        Group {
+            if let onOpen {
+                Button(action: onOpen) { content }.buttonStyle(.plain)
+            } else {
+                content
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(pill.spoken)
+        .accessibilityAddTraits(onOpen == nil ? [] : .isButton)
+        .accessibilityAction { onOpen?() }
+        .accessibilityIdentifier("reply-task-pill")
+        .padding(.horizontal, Metrics.spacing.sp3)
+        .padding(.bottom, Metrics.spacing.sp2)
+    }
+
+    private var content: some View {
+        HStack(spacing: Metrics.spacing.sp2) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+            Text(pill.title)
+                .foregroundColor(tokens.tx1)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text("· \(pill.words)")
+                .foregroundColor(tokens.tx2)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            if let date = ChatClock.date(epochMs: pill.at) {
+                Text(ChatClock.time(date))
+                    .foregroundColor(tokens.tx3)
+                    .lineLimit(1)
+            }
+        }
+        .font(.manta(size: Metrics.type.small))
+        .padding(.horizontal, Metrics.spacing.sp3)
+        .frame(minHeight: ActivityLayout.minRowHeight)
+        .background(tokens.panel, in: Capsule())
+        .overlay(Capsule().stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx))
+        .contentShape(Capsule())
+    }
+
+    private var color: Color {
+        switch pill.tone {
+        case "run", "ok": return tokens.ok
+        case "you": return tokens.accent
+        case "wait": return tokens.warn
+        case "bad": return tokens.danger
+        default: return tokens.tx4
+        }
+    }
+}
+
 // MARK: - The Activity sheet
 
 /// The detail sheet for one run. Follows the live run: it reads the run from the
@@ -157,14 +267,20 @@ struct ActivitySheet: View {
     /// The user's own expand/collapse intent per call (part id). User intent
     /// always beats the state-driven default.
     @State private var userToggled: [String: Bool] = [:]
+    /// The same for the runs of a whole reply's list (run id).
+    @State private var openRuns: [String: Bool] = [:]
     /// "Show reasoning & full output" (desktop Ctrl+O): app-wide, persisted.
     @AppStorage(TranscriptDisplayOptions.defaultsKey) private var showDetails = false
 
     var body: some View {
-        let run = store.activityRun(id: runID)
+        // The id names a whole reply (its steps line) or one run (the working line, a run of the reply).
+        let reply = store.replySteps(id: runID)
+        let run = reply == nil ? store.activityRun(id: runID) : nil
         NavigationStack {
             Group {
-                if let run {
+                if let reply {
+                    replyList(reply)
+                } else if let run {
                     callList(run)
                 } else {
                     unavailable
@@ -173,7 +289,13 @@ struct ActivitySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { displayOptionsMenu }
-                ToolbarItem(placement: .principal) { titleBlock(run) }
+                ToolbarItem(placement: .principal) {
+                    if let reply {
+                        headline(reply.headline.title, reply.headline.rest)
+                    } else {
+                        titleBlock(run)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
@@ -211,8 +333,12 @@ struct ActivitySheet: View {
         } else {
             status = ChatDuration.text(seconds: run?.totalDurationSeconds) ?? ""
         }
-        return VStack(spacing: 1) {
-            Text(summary?.label ?? "Activity")
+        return headline(summary?.label ?? "Activity", status)
+    }
+
+    private func headline(_ title: String, _ status: String) -> some View {
+        VStack(spacing: 1) {
+            Text(title)
                 .font(.headline)
                 .lineLimit(1)
             if !status.isEmpty {
@@ -225,28 +351,114 @@ struct ActivitySheet: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// One line per run, in the box's words, with the tasks it started by name; a tap shows its calls.
+    private func replyList(_ reply: ReplySteps) -> some View {
+        List {
+            fallbackNote(reply.runs.contains(where: \.isFallback))
+            ForEach(reply.runs) { run in
+                let row = reply.row(for: run)
+                let open = openRuns[run.id] ?? (reply.runs.count == 1)
+                Button { openRuns[run.id] = !open } label: {
+                    stepRow(row, failed: run.view.failed, at: run.startDate, open: open)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("activity-step-row")
+                if open {
+                    ForEach(run.parts, id: \.id) { callRow($0, calls: run.view.calls) }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private func stepRow(_ row: StepRow, failed: Int, at: Date?, open: Bool) -> some View {
+        HStack(alignment: .top, spacing: Metrics.spacing.sp2) {
+            Image(systemName: Self.icon(row.kind))
+                .font(.manta(size: Metrics.type.small))
+                .foregroundColor(tokens.tx3)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Metrics.spacing.spPx) {
+                Text(row.title)
+                    .font(.manta(size: Metrics.type.small, weight: mantaFontWeight(Metrics.type.semibold)))
+                    .foregroundColor(tokens.tx1)
+                if failed > 0 {
+                    Text("\(failed) failed")
+                        .font(.manta(size: Metrics.type.xs))
+                        .foregroundColor(tokens.danger)
+                }
+                if !row.detail.isEmpty {
+                    Text(row.detail)
+                        .font(.manta(size: Metrics.type.xs))
+                        .foregroundColor(tokens.tx3)
+                }
+                ForEach(Array(row.tasks.enumerated()), id: \.offset) { _, task in
+                    let who = task.jobId.flatMap { store.taskJobs[$0]?.agentName }
+                    Text(who.map { "\($0) · \(task.title)" } ?? task.title)
+                        .font(.manta(size: Metrics.type.xs))
+                        .foregroundColor(tokens.tx2)
+                }
+            }
+            Spacer(minLength: 0)
+            if let at {
+                Text(ChatClock.time(at))
+                    .font(.manta(size: Metrics.type.twoXS))
+                    .foregroundColor(tokens.tx4)
+            }
+            Image(systemName: "chevron.right")
+                .font(.manta(size: Metrics.type.xs))
+                .foregroundColor(tokens.tx4)
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: ActivityLayout.minRowHeight)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+
+    private static func icon(_ kind: String) -> String {
+        switch kind {
+        case "read": return "doc.text"
+        case "list": return "list.bullet"
+        case "search": return "magnifyingglass"
+        case "fetch", "websearch": return "globe"
+        case "edit", "write": return "pencil"
+        case "bash": return "terminal"
+        case "delegate": return "paperplane"
+        default: return "wrench.and.screwdriver"
+        }
+    }
+
+    // A box that predates the run view groups nothing and words nothing: the calls are listed raw, with this note.
+    // On a current box a neutral line is transient (a rebuild's repair, a read made before the capabilities
+    // resolved), so the note only says "update" when the capability is verifiably absent.
+    @ViewBuilder
+    private func fallbackNote(_ isFallback: Bool) -> some View {
+        if let note = ActivityFallbackNote.text(isFallback: isFallback, hasRuns: store.transcriptRunsAvailable) {
+            Text(note)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("activity-update-note")
+        }
+    }
+
+    private func callRow(_ part: OpencodePart, calls: Int) -> some View {
+        ActivityCallRow(
+            part: part,
+            callCount: calls,
+            userToggled: userToggled[part.id],
+            tokens: tokens,
+            onToggle: { userToggled[part.id] = $0 },
+            onOpenSubagent: onOpenSubagent
+        )
+    }
+
     private func callList(_ run: ToolRun) -> some View {
         let calls = run.view.calls
         return List {
-            // A box that predates the run view groups nothing and words nothing: the calls are listed raw, with this note.
-            // On a current box a neutral line is transient (a rebuild's repair, a read made before the capabilities
-            // resolved), so the note only says "update" when the capability is verifiably absent.
-            if let note = ActivityFallbackNote.text(isFallback: run.isFallback, hasRuns: store.transcriptRunsAvailable) {
-                Text(note)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("activity-update-note")
-            }
-            ForEach(run.parts, id: \.id) { part in
-                ActivityCallRow(
-                    part: part,
-                    callCount: calls,
-                    userToggled: userToggled[part.id],
-                    tokens: tokens,
-                    onToggle: { userToggled[part.id] = $0 },
-                    onOpenSubagent: onOpenSubagent
-                )
-            }
+            fallbackNote(run.isFallback)
+            ForEach(run.parts, id: \.id) { callRow($0, calls: calls) }
         }
         .listStyle(.insetGrouped)
     }

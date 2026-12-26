@@ -326,6 +326,9 @@ private struct ChatScreenContent: View {
     /// this is its own `.sheet(item:)`, presented only from a tap on the
     /// transcript (never while the overflow sheet is up).
     @State private var activityTarget: ActivityTarget?
+    /// The task sheet a pill opened, and that task's project.
+    @StateObject private var taskSheets = ProjectSheets()
+    @State private var taskProject = ""
     /// A push to perform once the sheet that requested it has dismissed (see
     /// `PendingPush`); flushed from both sheets' `onDismiss:`.
     @State private var pendingPush: PendingPush?
@@ -598,6 +601,7 @@ private struct ChatScreenContent: View {
                     byID[job.id] = job.status
                 }
                 store.updateJobStatuses(byChild: byChild, byID: byID)
+                if store.updateTaskJobs(jobs) { keepBottomAfterCardResize() }
             }
             .task(id: store.cache?.staleAt) { await flipAtStaleAt() }
             // BET-1214: a blocking card (permission / plan / question) can now be
@@ -617,6 +621,10 @@ private struct ChatScreenContent: View {
             // A snippet card that takes its content's height grows its row
             // after the list last scrolled.
             .onReceive(WidgetLiveStore.shared.heightChanges) { _ in
+                keepBottomAfterCardResize()
+            }
+            // So do the rows of a reply that finished.
+            .onChange(of: store.changedAboveEnd) { _, _ in
                 keepBottomAfterCardResize()
             }
             // So does a routine card once its details are first read.
@@ -849,8 +857,9 @@ private struct ChatScreenContent: View {
             tmuxSession: sessionWindow?.name, windowIndex: sessionWindow?.index,
             boxSlug: boxProjectSlug, modelNames: modelNames, tokens: tokens,
             onArtifacts: { if store.updateReplyArtifacts($0) { keepBottomAfterCardResize() } }))
-        // The Activity sheet for a tool run — tapped from a run row, or from the
-        // working line while the run is still the tail of a running turn.
+        .modifier(PillTaskSheet(
+            sheets: taskSheets, project: taskProject, eventStore: eventStore,
+            openSession: { openJobSession($0, title: $1) }, onClosed: flushPendingPush))
         .sheet(item: $deletePrompt) { prompt in
             SessionWorktreePromptSheet(prompt: prompt) { answer in
                 deletePrompt = nil
@@ -861,6 +870,9 @@ private struct ChatScreenContent: View {
                 }
             }
         }
+        // The Activity sheet for a tool run or a reply's steps — tapped from the
+        // steps line, or from the working line while the run is still the tail of a
+        // running turn.
         .sheet(item: $activityTarget, onDismiss: flushPendingPush) { target in
             ActivitySheet(
                 store: store,
@@ -1054,6 +1066,34 @@ private struct ChatScreenContent: View {
     private func openSubagent(_ agent: SubagentSession) {
         pendingPush = .subagent(agent)
         activityTarget = nil
+    }
+
+    /// A pill's task: its sheet, or — for a run that belongs to no task — the run's own session.
+    private func openTask(_ pill: TaskPill) {
+        if let item = pill.item {
+            taskProject = item.project
+            taskSheets.open(OpenTask(item: item.id, title: pill.title), from: pill.id)
+            return
+        }
+        guard let session = pill.childSessionId else { return }
+        Task {
+            do {
+                // The box gives a finished run's session its window back before it can be read.
+                if let jobId = pill.jobId { try await api.openRunSession(jobId: jobId) }
+                openJobSession(session, title: pill.title)
+            } catch {
+                store.actionHint = HomeErrors.words(error)
+            }
+        }
+    }
+
+    /// A run's session, read-only, on this chat's stack.
+    private func openJobSession(_ sessionId: String, title: String) {
+        let status = store.taskJobs.values.first { $0.childSessionID == sessionId }?.status
+        let running = status == "running" || status == "paused"
+        PendingPush.subagent(SubagentSession(
+            taskName: title, status: running ? .running : status == "failed" ? .failed : .done, duration: nil, transcript: [],
+            childSessionId: sessionId)).perform(on: $path)
     }
 
     /// Run the push a just-dismissed sheet asked for. A sheet closed any other
@@ -1672,6 +1712,7 @@ private struct ChatScreenContent: View {
     private var readOnlyCardActions: TranscriptCardActions {
         TranscriptCardActions.readOnly(
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
+            onOpenTask: { openTask($0) },
             onToggleTodos: { store.toggleTodos() }
         )
     }
@@ -1812,6 +1853,7 @@ private struct ChatScreenContent: View {
                 Task { await quote(selection, into: destination) }
             },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
+            onOpenTask: { openTask($0) },
             onToggleTodos: { store.toggleTodos() }
         )
     }

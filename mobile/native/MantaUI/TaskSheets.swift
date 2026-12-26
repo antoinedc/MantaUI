@@ -85,7 +85,29 @@ struct ProjectSheetPresentation: ViewModifier {
                 WorkListSheet(line: line, slug: slug, model: model, sheets: sheets,
                               eventStore: eventStore, actions: actions)
             case .task(let task):
-                TaskSheet(slug: slug, task: task, sheets: sheets, eventStore: eventStore, actions: actions)
+                TaskSheet(slug: slug, task: task, sheets: sheets, eventStore: eventStore,
+                          openSession: actions.openSession)
+            }
+        }
+    }
+}
+
+/// The task sheet a pill in a chat opens: the same one the project page's rows open.
+struct PillTaskSheet: ViewModifier {
+    @ObservedObject var sheets: ProjectSheets
+    let project: String
+    let eventStore: MantaEventStore
+    let openSession: @MainActor (_ sessionId: String, _ title: String) -> Void
+    let onClosed: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $sheets.sheet, onDismiss: {
+            _ = sheets.closed()
+            onClosed()
+        }) { sheet in
+            if case .task(let task) = sheet {
+                TaskSheet(slug: project, task: task, sheets: sheets, eventStore: eventStore,
+                          openSession: { openSession($0, task.title) })
             }
         }
     }
@@ -306,7 +328,8 @@ private struct WorkListSheet: View {
     var body: some View {
         frame
             .sheet(item: $sheets.nested, onDismiss: { focus = sheets.nestedFrom }) { task in
-                TaskSheet(slug: slug, task: task, sheets: sheets, eventStore: eventStore, actions: actions)
+                TaskSheet(slug: slug, task: task, sheets: sheets, eventStore: eventStore,
+                          openSession: actions.openSession)
             }
             .task { catalogue.loadIfNeeded() }
     }
@@ -419,7 +442,7 @@ struct TaskSheet: View {
     let task: OpenTask
     let sheets: ProjectSheets
     let eventStore: MantaEventStore
-    let actions: HomeActions
+    let openSession: @MainActor (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var navigator: MantaNavigator
@@ -511,7 +534,7 @@ struct TaskSheet: View {
         }
         if let run = TaskWords.sessionRun(data) {
             HomeSecondaryButton(title: "Open \(TaskWords.agent(of: data)?.name ?? "the agent")’s session",
-                                tokens: tokens, disabled: busy) { openSession(run) }
+                                tokens: tokens, disabled: busy) { open(run) }
         }
         if let from = data.header.startedFrom {
             HomeSecondaryButton(title: "Show where it started", tokens: tokens) {
@@ -555,13 +578,13 @@ struct TaskSheet: View {
         }
     }
 
-    private func openSession(_ run: (jobId: String, sessionId: String)) {
+    private func open(_ run: (jobId: String, sessionId: String)) {
         busy = true
         actionError = nil
         Task {
             do {
                 try await MantaAPIClient.live().openRunSession(jobId: run.jobId)
-                sheets.leave { actions.openSession(run.sessionId) }
+                sheets.leave { openSession(run.sessionId) }
             } catch {
                 actionError = HomeErrors.words(error)
             }

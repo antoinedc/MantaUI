@@ -206,12 +206,24 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
     /// Set while the box is recovering a failed job (`status` stays `failed`).
     /// nil on an older box or with recovery off.
     var recovery: DelegateJobRecovery? = nil
+    /// What the transcript's task pill reads. All absent on an older box.
+    var title: String? = nil
+    var agentName: String? = nil
+    var request: String? = nil
+    var launchState: String? = nil
+    var completionOwner: String? = nil
+    var completionDelivery: String? = nil
+    var supersededBy: String? = nil
+    var error: String? = nil
+    /// The task this run is for, when it is for one.
+    var item: DelegateJobItem? = nil
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, parentSessionID, childSessionID, status
         case name, origin, branch, activity
         case createdAt, startedAt, finishedAt
         case statusLabel, summary, view, recovery
+        case title, agentName, request, launchState, completionOwner, completionDelivery, supersededBy, error, item
     }
 
     /// Whether the job is still live. `done`/`failed`/`stopped` are terminal;
@@ -235,6 +247,13 @@ struct DelegateJob: Codable, Equatable, Sendable, Identifiable {
         let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
         return "\(text) \(Date(timeIntervalSince1970: at / 1000).formatted(style))"
     }
+}
+
+/// The `item` block of a `delegate:list` row: the task the run belongs to, and its project's slug.
+struct DelegateJobItem: Codable, Equatable, Sendable {
+    var id: String
+    var number: Int
+    var project: String
 }
 
 /// The `recovery` block of a `delegate:list` row (failed-tasks spec §8). The
@@ -268,6 +287,15 @@ extension DelegateJob {
         summary = Self.lenientString(c, .summary)
         view = DelegateJobProgressView(json: (try? c.decodeIfPresent(JSONValue.self, forKey: .view)) ?? nil)
         recovery = (try? c.decodeIfPresent(DelegateJobRecovery.self, forKey: .recovery)) ?? nil
+        title = Self.lenientString(c, .title)
+        agentName = Self.lenientString(c, .agentName)
+        request = Self.lenientString(c, .request)
+        launchState = Self.lenientString(c, .launchState)
+        completionOwner = Self.lenientString(c, .completionOwner)
+        completionDelivery = Self.lenientString(c, .completionDelivery)
+        supersededBy = Self.lenientString(c, .supersededBy)
+        error = Self.lenientString(c, .error)
+        item = (try? c.decodeIfPresent(DelegateJobItem.self, forKey: .item)) ?? nil
     }
 
     private static func lenientString(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {
