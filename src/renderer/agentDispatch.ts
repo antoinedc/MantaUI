@@ -3,7 +3,7 @@
 
 import type { AgentInfo, QuestionRequest, TaskQuestion } from "../shared/types";
 import { ARCHITECT_SLUG, isTeamAgent } from "../shared/agentsShared.mjs";
-import { resolveAgentMentions, type AgentMention } from "./chatShared";
+import { leadingMentionStart } from "./chatShared";
 
 /** The tmux session that holds every agent's direct chat window (never listed as a workspace). */
 export const AGENTS_TMUX_SESSION = "manta-agents";
@@ -13,8 +13,6 @@ export const PACKAGE_AGENT_PREFIX = "agent-";
 
 /** The OpenCode agent key of the Architect: its tasks' result cards list the changes it proposed. */
 export const ARCHITECT_AGENT_KEY = `${PACKAGE_AGENT_PREFIX}${ARCHITECT_SLUG}`;
-
-export const ONE_AGENT_ERROR = "Mention one agent per message for now";
 
 /** An agent a message can be dispatched to: a team agent (parsed, and not the lead: Manta already leads every chat). The Architect is one. */
 export function usableAgents(agents: ReadonlyArray<AgentInfo> | null | undefined): AgentInfo[] {
@@ -26,32 +24,13 @@ export function leadAgent(agents: ReadonlyArray<AgentInfo> | null | undefined): 
   return (agents ?? []).find((a) => a.role === "lead" && !a.error) ?? null;
 }
 
-export type AgentDispatchPick = null | { slug: string } | { error: string };
-
 /**
- * Does this message go to a package agent? `null` = no (the normal send path).
- * Mentions are resolved against the text actually being sent, so a token the
- * user deleted after picking it never dispatches. More than one distinct
- * package agent is refused (Phase 1: one agent per message).
+ * The package agent this message goes to: the one it STARTS with ("@dev fix the login bug"), picked or typed by hand. Null = none (the normal send
+ * path). Every other "@" in the message is plain text.
  */
-export function pickAgentDispatch(
-  text: string,
-  mentions: ReadonlyArray<AgentMention>,
-  agents: ReadonlyArray<AgentInfo> | null | undefined,
-): AgentDispatchPick {
-  const slugs = new Set(usableAgents(agents).map((a) => a.slug));
-  if (slugs.size === 0) return null;
-  const hit = new Set<string>();
-  for (const m of resolveAgentMentions(text, mentions as AgentMention[])) {
-    if (slugs.has(m.name)) hit.add(m.name);
-  }
-  // A hand-typed "@slug" (not picked from the popup) counts too.
-  for (const m of text.matchAll(/(?:^|\s)@([a-z][a-z0-9-]{0,30})(?![a-z0-9-])/g)) {
-    if (slugs.has(m[1])) hit.add(m[1]);
-  }
-  if (hit.size === 0) return null;
-  if (hit.size > 1) return { error: ONE_AGENT_ERROR };
-  return { slug: [...hit][0] };
+export function pickAgentDispatch(text: string, agents: ReadonlyArray<AgentInfo> | null | undefined): { slug: string } | null {
+  const agent = usableAgents(agents).find((a) => leadingMentionStart(text, a.slug) >= 0);
+  return agent ? { slug: agent.slug } : null;
 }
 
 /** An "@agent" request with attached files: a task is given words, so every file travels as its path, and is named to

@@ -972,8 +972,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
             return;
           }
         }
-        const pick = pickAgentDispatch(text, [], packageAgents);
-        if (pick && "error" in pick) throw new Error(pick.error);
+        const pick = pickAgentDispatch(text, packageAgents);
         if (pick) {
           await window.api.agentsDispatch({ sessionId, directory: first.path, slug: pick.slug, ...agentTaskRequest(text, attachments) });
           dismissDraft(draftId);
