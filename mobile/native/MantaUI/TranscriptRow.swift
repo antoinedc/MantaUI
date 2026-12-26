@@ -93,6 +93,8 @@ extension TranscriptBlock {
         // `bg-<first background message id>`: one row, or the block that grows from it, keeps its id as checks join it,
         // and a refetch reproduces it from the messages alone.
         case .background(let row): return row.id
+        case .artifact(let row): return "art-" + row.id
+        case .routine(let ref): return "rt-" + ref.partId
         }
     }
 
@@ -290,6 +292,9 @@ struct TranscriptBlockCell: TiledCellContent {
     /// cross the cell's nonisolated `body` legally; invoked only on the main
     /// actor (inside `TranscriptCellReveal.body`).
     let onRetry: @MainActor (String) -> Void
+    /// Held by the cell, not read from the environment: the list measures off-screen rows in a detached cell that the
+    /// environment doesn't reach, and they must lay out as they will be drawn. Nil on read-only surfaces.
+    var replyCards: ReplyCardsContext? = nil
 
     func body(context: CellContext<Void>) -> some View {
         // The reveal offset now comes from MessagingUI's OWN pan recogniser, which
@@ -312,7 +317,8 @@ struct TranscriptBlockCell: TiledCellContent {
             cellReveal: context.cellReveal,
             item: item,
             tokens: tokens,
-            onRetry: onRetry
+            onRetry: onRetry,
+            replyCards: replyCards
         )
     }
 }
@@ -321,7 +327,7 @@ struct TranscriptBlockCell: TiledCellContent {
 /// (NOT `@MainActor`-declared, so its init stays nonisolated and callable from
 /// the cell's nonisolated `body`) whose `body` reads the main-actor reveal
 /// state legally — SwiftUI's `View.body` is `@MainActor`.
-private struct TranscriptCellReveal: View {
+struct TranscriptCellReveal: View {
     let cellReveal: CellReveal?
     let item: TranscriptRow
     let tokens: Tokens
@@ -329,6 +335,7 @@ private struct TranscriptCellReveal: View {
     /// so it crosses the nonisolated cell boundary, read only on the main actor
     /// here.
     let onRetry: @MainActor (String) -> Void
+    var replyCards: ReplyCardsContext? = nil
     /// The blocking-card callbacks, injected by the enclosing chat screen via
     /// `.environment(\.transcriptCardActions, …)` — read only on the main actor
     /// here, so it never crosses the nonisolated cell boundary. Nil on
@@ -341,6 +348,8 @@ private struct TranscriptCellReveal: View {
         let reveal = cellReveal?.rubberbandedOffset(max: TranscriptGutter.gutterWidth) ?? 0
 
         return cellContent
+            // The artifact and routine cards, in this row and in a background reply folded into it.
+            .environment(\.replyCards, replyCards)
             // Cells don't inherit the app's link handling.
             .modifier(BoxPageLinks())
             .background(
@@ -454,6 +463,14 @@ func transcriptBlockView(_ block: TranscriptBlock, tokens: Tokens, cards: Transc
             .padding(.horizontal, Metrics.spacing.sp3)
     case .background(let row):
         BackgroundRowView(row: row, tokens: tokens, cards: cards, onRetry: onRetry)
+    case .artifact(let row):
+        ArtifactReplyCard(row: row, tokens: tokens)
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp3)
+    case .routine(let ref):
+        RoutineReplyCard(ref: ref, tokens: tokens)
+            .padding(.horizontal, Metrics.spacing.sp3)
+            .padding(.bottom, Metrics.spacing.sp3)
     case .notice(let text, let kind):
         SystemNoticeView(text: text, kind: kind, tokens: tokens)
             .padding(.horizontal, Metrics.spacing.sp3)

@@ -109,6 +109,9 @@ struct ArtifactRowView: View {
     @ObservedObject var actions: ArtifactPresser
     let tokens: Tokens
     var onSeen: @MainActor () async -> Void = {}
+    /// The card under a reply puts the button under the words at accessibility text sizes.
+    var stacksWhenLarge = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var label: String {
         switch row.action {
@@ -140,13 +143,14 @@ struct ArtifactRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HomeRow(title: title, subtitle: subtitle, tokens: tokens) {
-                EmptyView()
-            } trailing: {
-                HomeSecondaryButton(title: label, icon: icon, tokens: tokens, disabled: actions.busy.contains(row.id)) {
-                    Task { await actions.run(row, onSeen: onSeen) }
-                }
-                .accessibilityLabel("\(label) \(title)")
+            if stacksWhenLarge && typeSize.isAccessibilitySize {
+                HomeRow(title: title, subtitle: subtitle, tokens: tokens) { EmptyView() } trailing: { EmptyView() }
+                    .accessibilityElement(children: .combine)
+                button
+                    .padding(.horizontal, Metrics.spacing.sp3)
+                    .padding(.bottom, Metrics.spacing.sp3)
+            } else {
+                HomeRow(title: title, subtitle: subtitle, tokens: tokens) { EmptyView() } trailing: { button }
             }
             if let note = actions.notes[row.id] {
                 line(note, tokens.tx3)
@@ -155,6 +159,13 @@ struct ArtifactRowView: View {
                 line(error, tokens.danger)
             }
         }
+    }
+
+    private var button: some View {
+        HomeSecondaryButton(title: label, icon: icon, tokens: tokens, disabled: actions.busy.contains(row.id)) {
+            Task { await actions.run(row, onSeen: onSeen) }
+        }
+        .accessibilityLabel("\(label) \(title)")
     }
 
     private func line(_ text: String, _ color: Color) -> some View {

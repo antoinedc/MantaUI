@@ -19,6 +19,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | #486 pilot gate: only marked tasks go to the server | the test switch applies to the whole box (fixed for the pilot, removed by PR 3) | signed off | `2026-12-25-owner-review-own-servers-pilot-gate.md`; af897cc4 | lead merges, updates the box, then runs the pilot from the runbook. PR 3 also: a queued Claude task is offered to the server at once; a cut round keeps its branch name |
 | 2026-12-25 | #486 pilot: the project's packages did not install | the install is chosen without asking which lock file is in use or whether its tool exists | specced, brief ready | `2026-12-25-fix-design-own-servers-install.md`; pilot sections 1 to 5 passed | lead launches @dev; on return @tech-lead; merges after 1.6.0, then the five pilot steps, then the ten tasks |
 | 2026-12-25 | #486 a project's packages install, a failed install is told | the install is chosen without asking which lock file is in use or whether its tool exists (fixed, general) | signed off | `2026-12-25-owner-review-own-servers-install.md`; e5e6035613 | lead merges after 1.6.0; then the five pilot steps of the design; then the ten tasks |
+| 2026-12-26 | #486 pilot: a marked task fell back to the box, "no machine within 20 s" | a rule made for Freestyle applied to a user's server (fixed, general) | signed off | `2026-12-26-owner-review-own-servers-task-time.md`; 2525365531 | lead merges, updates the box, runs the five pilot checks, then the ten tasks |
 
 ## Cause groups
 
@@ -30,4 +31,4 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | The install is chosen by file name only | 1 | an old `bun.lock` beside the npm one in use (brief ready) |
 | Root trusts what it unpacked | 1 | archive owners kept |
 | A safety check run under other conditions than the real thing | 1 | walls proven without the name-server exceptions a task gets |
-| A rule made for the box applied to a user's server | 2 | a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |
+| A rule made for the box or Freestyle applied to a user's server | 3 | Freestyle's 20 s limit on making a workspace (fixed); a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |

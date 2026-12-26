@@ -12,23 +12,23 @@ test("the workspace name for Manta's conversation is the one the agents engine u
 
 test("project: the project's chat, in its window of this workspace", () => {
   const got = decide({ windows: [win(0, "other"), win(1, "chat")], threads: [thread("manta", "chat")], folderProject: "manta" });
-  assert.deepEqual(got, { sessionId: "chat", windowIndex: 1, kind: "project", dot: "idle" });
+  assert.deepEqual(got, { sessionId: "chat", windowIndex: 1, kind: "project", slug: "manta", dot: "idle" });
 });
 
 test("project: the chat lives in another workspace → the row is still the project's, with no window here", () => {
   const got = decide({ windows: [win(0, "other")], threads: [thread("manta", "chat")], folderProject: "manta" });
-  assert.deepEqual(got, { sessionId: "chat", windowIndex: null, kind: "project", dot: "idle" });
+  assert.deepEqual(got, { sessionId: "chat", windowIndex: null, kind: "project", slug: "manta", dot: "idle" });
 });
 
 test("project: a handoff — the window holds an earlier part, the live end has none → the live end, the earlier part's window", () => {
   const t = thread("envie", "live", { lineage: ["old", "mid", "live"] });
   const got = decide({ windows: [win(0, "x"), win(2, "old")], threads: [t], folderProject: "envie" });
-  assert.deepEqual(got, { sessionId: "live", windowIndex: 2, kind: "project", dot: "idle" });
+  assert.deepEqual(got, { sessionId: "live", windowIndex: 2, kind: "project", slug: "envie", dot: "idle" });
 });
 
 test("project: a live session with no window anywhere → its id with windowIndex null (the press opens it)", () => {
   const got = decide({ windows: [win(0, "x")], threads: [thread("ronda", "live", { lineage: ["live", "older"] })], folderProject: "ronda" });
-  assert.deepEqual(got, { sessionId: "live", windowIndex: null, kind: "project", dot: "idle" });
+  assert.deepEqual(got, { sessionId: "live", windowIndex: null, kind: "project", slug: "ronda", dot: "idle" });
 });
 
 test("project: the live session's own window wins over an older part of the chat in a lower window (a cleared chat: the old window 1, the fresh window 2)", () => {
@@ -57,7 +57,7 @@ test("project: the workspace's own folder project wins over another project's ch
 test("project: no folder project → the project whose chat window sits here (the Capo case)", () => {
   const threads = [thread("airtranscript", "air"), thread("ronda", "ron")];
   const got = decide({ windows: [win(0, "x"), win(5, "air")], threads, folderProject: null });
-  assert.deepEqual(got, { sessionId: "air", windowIndex: 5, kind: "project", dot: "idle" });
+  assert.deepEqual(got, { sessionId: "air", windowIndex: 5, kind: "project", slug: "airtranscript", dot: "idle" });
 });
 
 test("project: the window is the stronger fact — a folder project with no chat of its own does not hide the project chat window here", () => {
@@ -160,4 +160,15 @@ test("dot: a chat of the workspace that has no row (hidden by the one-row rule) 
   assert.equal(decide({ isManta: true, windows: [], manta: { sessionId: "m", lineage: [] }, chatsReady: true, chats: [chat("m", 0), chat("ask", 1)], rowDot }).dot, "waiting");
   // role facts not loaded: the chat list may still contain sessions that are not chats; they add nothing yet
   assert.equal(decide({ ...base, chatsReady: false, chats: [chat("chat", 0), chat("ask", 1)] }).dot, "idle");
+});
+
+test("the slug is sent for a project conversation only: the app reads that project's artifacts by it", () => {
+  const project = decide({ windows: [win(0, "chat")], threads: [thread("atlas", "chat")], folderProject: "atlas" });
+  assert.equal(project.slug, "atlas");
+  const newest = decide({ windows: [win(0, "a")], threads: [], folderProject: null, chatsReady: true, chats: [{ sessionId: "a", windowIndex: 0 }] });
+  assert.equal(newest.kind, "workspace");
+  assert.ok(!("slug" in newest));
+  const manta = decide({ isManta: true, manta: { sessionId: "m", lineage: ["m"] }, windows: [win(0, "m")] });
+  assert.equal(manta.kind, "manta");
+  assert.ok(!("slug" in manta));
 });
