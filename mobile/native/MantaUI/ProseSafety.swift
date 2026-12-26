@@ -69,6 +69,7 @@ enum ProseSafety {
             afterReturn = byte == 13
             out.append(afterReturn ? 10 : byte)
         }
+        // swiftlint:disable:next optional_data_string_conversion
         return String(decoding: out, as: UTF8.self)
     }
 
@@ -110,6 +111,7 @@ enum ProseSafety {
         for edit in edits.sorted(by: { ($0.line, $0.start) > ($1.line, $1.start) }) {
             lines[edit.line].replaceSubrange(edit.start..<edit.end, with: edit.text.utf8)
         }
+        // swiftlint:disable:next optional_data_string_conversion
         return String(decoding: Array(lines.joined(separator: [10])), as: UTF8.self)
     }
 
@@ -222,6 +224,7 @@ private struct Finder: MarkupWalker {
     mutating func visitImage(_ image: Image) {
         let source = image.source ?? ""
         // On bytes: a combining mark after the colon would hide it from String's `hasPrefix`.
+        // swiftlint:disable:next optional_data_string_conversion
         let scheme = String(decoding: source.utf8.prefix(6), as: UTF8.self).lowercased().utf8
         guard scheme.starts(with: "http:".utf8) || scheme.starts(with: "https:".utf8) else {
             descendInto(image)
