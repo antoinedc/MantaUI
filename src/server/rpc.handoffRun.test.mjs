@@ -114,3 +114,12 @@ test("handoff:dismiss passes silence on", async () => {
   await handlers["handoff:dismiss"]({ id: "hof_1", silence: false });
   assert.deepEqual(seen, [["hof_1", { silence: false }]]);
 });
+
+test("delete-session of a chat whose window the handoff has moved on does nothing", async () => {
+  const w = standardWorld();
+  await press(w);
+  await settle(20);
+  const { handlers, calls } = rig(w);
+  await assert.rejects(remove(handlers), /chat changed/);
+  assert.deepEqual(calls, []);
+});
