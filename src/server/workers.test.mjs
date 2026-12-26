@@ -382,6 +382,12 @@ test("the app's list and placement get the same state, with what runs there and 
   assert.equal(await workers.remote().free(), false, "a full server takes nothing");
 });
 
+test("a coordinator that doesn't answer leaves the work only there unknown, not none", async (t) => {
+  const link = serverLink({ ownServers: async () => Promise.reject(new Error("gone")) });
+  const { workers } = await world(t, { ownServers: oneServer, start: () => link });
+  assert.equal((await workers.servers())[0].unsaved, null);
+});
+
 test("a server is busy while the coordinator has a task on it, and unknown is not idle", async (t) => {
   let facts = { srv1: { running: 1 } };
   const link = serverLink({ ownServers: async () => facts });

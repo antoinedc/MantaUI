@@ -112,6 +112,7 @@ Same look and readings line as the others. Its name, with "This box" quiet besid
 - The two sentences stay above the command, visible whenever a command is.
 - "X was added" is never said before the server has called the box.
 - The confirmation names the unsaved tasks (first 5, then "and N more") and its button says "Remove and lose this work".
+  When the box can't tell (`unsaved: null`): "Manta can't tell right now if some work is only on this server. If there is, it will be lost."
 - A failed Remove request leaves the row as it was and says "Couldn't remove X: the box didn't answer. Try again."
 
 ## Acceptance

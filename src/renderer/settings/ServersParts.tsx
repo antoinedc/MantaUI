@@ -213,7 +213,8 @@ export function RemoveDialog({ open, server, added, onConfirm, onCancel }: {
 }) {
   const silent = server.since !== undefined;
   const { running, unsaved } = server;
-  const lost = unsaved.length > 0 && (
+  const unknown = unsaved === null;
+  const lost = !!unsaved?.length && (
     <ul className="list-disc pl-5 text-text [overflow-wrap:anywhere]">
       {unsaved.slice(0, 5).map((t, i) => (
         <li key={i}>{t}</li>
@@ -238,6 +239,7 @@ export function RemoveDialog({ open, server, added, onConfirm, onCancel }: {
                 {running ? ` Its ${running === 1 ? "task is" : `${running} tasks are`} stopped. Your chat is told and can continue ${running === 1 ? "it from its" : "them from their"} last saved work.` : ""} Next you get a command to clean it up yourself.
               </p>
               {lost && <p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>}
+              {unknown && <p className="text-warn">Manta can’t tell right now if some work is only on that server. If there is, it’s deleted when you run the command, or 7 days after the server is back online.</p>}
             </>
           ) : (
             <>
@@ -246,6 +248,7 @@ export function RemoveDialog({ open, server, added, onConfirm, onCancel }: {
                 Manta deletes everything it put there. Your own programs and files stay.
               </p>
               {lost && <p>This work is on that server only and will be lost:</p>}
+              {unknown && <p className="text-warn">Manta can’t tell right now if some work is only on this server. If there is, it will be lost.</p>}
             </>
           )}
           {lost}

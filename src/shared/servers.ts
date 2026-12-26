@@ -26,8 +26,8 @@ export interface ServerRow {
   cpuPct: number | null;
   memUsedPct: number | null;
   diskFreeGb: number | null;
-  /** The titles of tasks whose work is only on this server. */
-  unsaved: string[];
+  /** The titles of tasks whose work is only on this server; `null`: the box can't tell now. */
+  unsaved: string[] | null;
 }
 
 /** A join under way: the server has not yet called with what it was given. */

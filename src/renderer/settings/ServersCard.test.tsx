@@ -346,6 +346,16 @@ describe("Add server", () => {
     expect(box.api.calls.serversAddCommand).toHaveLength(2);
   });
 
+  it("replaces a command found to have run out at any read of the list, should the timer be late (a computer that slept)", async () => {
+    const box = await open();
+    await press("Add server");
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
+    await box.changed(listOf());
+    later.mockRestore();
+    expect(panel()!.textContent).toContain("curl join-2");
+    expect(panel()!.textContent).not.toContain("curl join-1");
+  });
+
   it("Escape closes the panel and returns to Add server, without reaching the window's own Escape", async () => {
     await open();
     const outer = vi.fn();
@@ -386,6 +396,24 @@ describe("Remove", () => {
     expect(button("Remove and lose this work", d)).toBeTruthy();
     await press("Cancel", d);
     expect(rows()).toHaveLength(1);
+  });
+
+  it.each([
+    ["in contact", row("alpha", { unsaved: null }), "Manta can’t tell right now if some work is only on this server. If there is, it will be lost."],
+    ["silent", row("alpha", { unsaved: null, state: "unreachable", since: 1 }), "Manta can’t tell right now if some work is only on that server. If there is, it’s deleted when you run the command"],
+  ])("says so when the box can't tell what work is only there (%s)", async (_name, server, line) => {
+    await open(listOf([server]));
+    await press("Remove alpha");
+    expect(dialog()!.textContent).toContain(line);
+  });
+
+  it("doesn't say a server is clean when it was silent before its row went", async () => {
+    const box = await open(two());
+    await press("Remove alpha");
+    await press("Remove", dialog()!);
+    await box.changed(listOf([row("alpha", { state: "removing", since: 1 }), row("beta")]));
+    await box.changed(listOf([row("beta")]));
+    expect(said()).toBe("alpha was removed.");
   });
 
   it("with no contact shows the clean-up command, which only Done closes", async () => {

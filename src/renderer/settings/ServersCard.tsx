@@ -94,7 +94,7 @@ export function ServersCard() {
         if (ids.has(was.id) || byHand.current.has(was.id)) continue;
         const begun = pending.current.delete(was.id);
         if (!begun && was.state !== "removing") continue;
-        const clean = begun || was.since === undefined;
+        const clean = was.since === undefined; // (silent when last seen: it may have been removed without being cleaned)
         setSaid({ text: `${was.name} was removed.${clean ? " Nothing of Manta is left on it." : ""}` });
       }
       for (const s of next.servers) if (s.reason === "clean_failed") pending.current.delete(s.id);
@@ -108,7 +108,9 @@ export function ServersCard() {
         const shown = panelRef.current?.phase === "command" && panelRef.current.addId === watch.addId;
         if (now.kind === "setting-up") watch.seen = { name: now.name, again: now.again };
         else if (now.kind === "waiting") {
-          if (!shown && Date.now() >= watch.expiresAt) watches.current.delete(watch.addId);
+          if (Date.now() < watch.expiresAt) continue;
+          watches.current.delete(watch.addId);
+          if (shown) void mint({ renewed: true }); // it ran out: the panel shows a new one
         } else {
           watches.current.delete(watch.addId);
           if (now.kind === "done") {
@@ -164,15 +166,11 @@ export function ServersCard() {
     if (!shownId) return;
     const expiresAt = watches.current.get(shownId)?.expiresAt ?? 0;
     const timer = setTimeout(
-      async () => {
-        await load(); // it may have been used just now
-        const now = panelRef.current;
-        if (now?.phase === "command" && now.addId === shownId && !watches.current.get(shownId)?.seen) await mint({ renewed: true });
-      },
+      () => void load(), // it may have been used just now; if not, `apply` replaces it
       Math.max(expiresAt - Date.now(), POLL_MS), // (never in a tight loop, should this computer's clock be ahead)
     );
     return () => clearTimeout(timer);
-  }, [shownId, load, mint]);
+  }, [shownId, load]);
 
   // Escape closes the panel, not all of Settings (unless a dialog is up: it owns the key)
   const open = panel !== null;
