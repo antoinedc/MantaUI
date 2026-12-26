@@ -42,6 +42,15 @@ import { join } from "node:path";
 const signal = new AbortController().signal;
 const noop = () => {};
 
+describe("capExecutor — a killed command is not a success", () => {
+  it("reports a non-zero code when the job is aborted mid-command", async () => {
+    const job = new AbortController();
+    const running = makeExec(job.signal, noop)("/bin/sh", ["-c", "sleep 30"], {});
+    setTimeout(() => job.abort(), 50);
+    expect((await running).code).toBe(143);
+  });
+});
+
 describe("capExecutor — makeExec env passthrough (BET-210)", () => {
   it("passes opts.env entries into the spawned shell", async () => {
     const exec = makeExec(signal, noop);
