@@ -880,10 +880,13 @@ final class MantaAPIClient: Sendable {
     // and surfaces as `MantaError.server`.
 
     /// `handoff:create` — make a handoff record for a session. `action` is
-    /// `suggest` (a card) or `handoff`; `trigger` says who asked.
-    func handoffCreate(sessionId: String, trigger: String, action: String, goal: String? = nil) async throws -> HandoffRecord {
+    /// `suggest`; `trigger` says who asked; `start` hands off by itself (only
+    /// sent to a box with `handoff-run-1`).
+    func handoffCreate(sessionId: String, trigger: String, action: String, goal: String? = nil,
+                       start: Bool = false) async throws -> HandoffRecord {
         var dict: [String: Any] = ["sessionId": sessionId, "trigger": trigger, "action": action]
         if let goal, !goal.isEmpty { dict["goal"] = goal }
+        if start { dict["start"] = true }
         return try await callRequired("handoff:create", args: [dict], as: HandoffEnvelope.self).handoff
     }
 
@@ -891,11 +894,6 @@ final class MantaAPIClient: Sendable {
     /// links, and the continuation it carries (armed preamble / draft).
     func handoffList(sessionId: String) async throws -> HandoffListResult {
         try await callRequired("handoff:list", args: [["sessionId": sessionId]], as: HandoffListResult.self)
-    }
-
-    /// `handoff:get` — one record; an expired one is refused with an `expired` error.
-    func handoffGet(id: String) async throws -> HandoffRecord {
-        try await callRequired("handoff:get", args: [["id": id]], as: HandoffEnvelope.self).handoff
     }
 
     /// `handoff:start` — begin a ready handoff: `how` = replacement (`clear`) or
@@ -906,16 +904,9 @@ final class MantaAPIClient: Sendable {
         return try await callRequired("handoff:start", args: [dict], as: HandoffEnvelope.self).handoff
     }
 
-    /// `handoff:retry` — regenerate a failed handoff and return it to `ready`.
-    func handoffRetry(id: String) async throws -> HandoffRecord {
-        try await callRequired("handoff:retry", args: [["id": id]], as: HandoffEnvelope.self).handoff
-    }
-
-    /// `handoff:draft-consumed` — tell the box this client has the draft (call
-    /// only after persisting it locally). The revision is echoed as sent.
-    func handoffDraftConsumed(id: String, draftRevision: JSONValue) async throws {
-        let revision = MantaSettingsLogic.anyValue(draftRevision)
-        _ = try await callVoid("handoff:draft-consumed", args: [["id": id, "draftRevision": revision]])
+    /// `handoff:dismiss` — take a ready or failed handoff's line away. `silence: false` leaves later suggestions on.
+    func handoffDismiss(id: String, silence: Bool) async throws -> HandoffRecord {
+        try await callRequired("handoff:dismiss", args: [["id": id, "silence": silence]], as: HandoffEnvelope.self).handoff
     }
 
     /// `POST /push/register-apns` — hand the APNs device token to the box

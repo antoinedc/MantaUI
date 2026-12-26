@@ -314,7 +314,7 @@ enum ComposerTypeahead {
             SlashCommand(id: "compact", title: "Compact", subtitle: "Summarise the conversation to free context", kind: .compact),
             SlashCommand(id: "clear", title: "Clear", subtitle: "Start a fresh session in this window", kind: .clear),
             SlashCommand(id: "fork", title: "Fork", subtitle: "Fork this session into a new window", kind: .fork),
-            SlashCommand(id: "handoff", title: "Handoff", subtitle: "Write a handoff prompt for a fresh session", kind: .handoff),
+            SlashCommand(id: "handoff", title: "Handoff", subtitle: "Continue in a fresh session", kind: .handoff),
         ]
         if running {
             commands.append(SlashCommand(id: "abort", title: "Abort", subtitle: "Stop the running turn", kind: .abort))

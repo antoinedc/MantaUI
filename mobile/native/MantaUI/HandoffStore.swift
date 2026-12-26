@@ -1,52 +1,27 @@
 import Foundation
 import Combine
 import SwiftUI
-import UIKit
 
 // ===========================================================================
-// Auto-handoff — the per-chat store (spec 2026-10-26-auto-handoff §3, §6.4, §7,
-// §8, §9, §15).
+// Handoff — the per-chat store (one-conversation spec 2026-12-25 §4, §8).
 //
 // One store per open chat. It mirrors the box's handoff records for that
 // session (`handoff:list`, refreshed on every `handoff` bus frame and on every
-// reconnect), runs the card actions (`handoff:start` / `retry` / `create` /
-// `draft-consumed`) and turns a committed handoff into the one thing the screen
-// must do about it: switch to the successor (replacement), open the branch
-// (only on the device that started it), or load a draft into the composer.
-//
-// The DECISIONS are pure and live in `HandoffModels.swift`; this file is the
-// I/O + published state around them. It reaches the screen through callbacks
-// (`onSwitchToSuccessor`, `onOpenBranch`, `onDraft`, `onHint`) set by the chat
-// screen, so it never touches navigation or the composer itself.
+// reconnect), makes the calls a press or a send needs (`handoff:create` /
+// `start` / `dismiss`) and turns a committed replacement into a switch to the
+// successor. The thread's row and the composer's pause are NOT here: they come
+// from `thread:get` (ChatSessionStore); the records only draw the row of a box
+// without `handoff-run-1`.
 // ===========================================================================
-
-/// `UserDefaults` behind the pure draft-storage seam.
-struct DefaultsHandoffStore: HandoffKeyValueStore {
-    var defaults: UserDefaults = .standard
-
-    func string(forKey key: String) -> String? { defaults.string(forKey: key) }
-
-    func set(_ value: String?, forKey key: String) {
-        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
-    }
-}
 
 @MainActor
 final class HandoffStore: ObservableObject {
 
-    /// Every record this chat knows, by id: the box's list for the session plus
-    /// any fetched individually for a transcript card.
+    /// Every record this chat knows, by id: the box's list for the session.
     @Published private(set) var records: [String: HandoffRecord] = [:]
-    /// Ids whose `handoff:get` came back expired (retention) — the card says so.
-    @Published private(set) var expiredIDs: Set<String> = []
-    /// Ids whose fetch failed for another reason — the card offers a retry.
-    @Published private(set) var loadFailedIDs: Set<String> = []
-    /// Records with an action in flight; their buttons are disabled.
-    @Published private(set) var busyIDs: Set<String> = []
-    /// The record whose text was just copied — drives the "Copied" confirmation.
-    @Published private(set) var copiedID: String?
-    /// Cards whose body is expanded (kept here, not in the cell: a transcript
-    /// cell is recycled on scroll and would forget a `@State`).
+    /// The box has answered `handoff:list` at least once.
+    @Published private(set) var loadedRecords = false
+    /// The carried-over context block, expanded.
     @Published private(set) var expandedIDs: Set<String> = []
     @Published private(set) var links: HandoffLinks?
     @Published private(set) var continuation: HandoffContinuation?
@@ -60,16 +35,12 @@ final class HandoffStore: ObservableObject {
     let sessionId: String
     private let api: MantaAPIClient
     private let eventStore: MantaEventStore
-    private let defaults: HandoffKeyValueStore
+    private let capabilities: BoxCapabilitiesStore
     /// How the retry of an unanswered first read waits (nanoseconds); a test replaces it to see the delays.
     private let wait: @Sendable (UInt64) async -> Void
 
     /// A committed replacement while this chat shows the predecessor.
     var onSwitchToSuccessor: ((String) -> Void)?
-    /// A committed branch this device started.
-    var onOpenBranch: ((String) -> Void)?
-    /// A draft to load into the composer (already persisted locally).
-    var onDraft: ((String) -> Void)?
     /// A visible one-line result or failure.
     var onHint: ((String) -> Void)?
 
@@ -78,25 +49,24 @@ final class HandoffStore: ObservableObject {
     private var refreshing = false
     private var refreshAgain = false
     private var didSwitch = false
-    private var awaitingBranch: Set<String> = []
-    private var unackedDrafts: [String: HandoffLocalDraft] = [:]
+    /// Records with a call in flight: a second press or send makes no second call.
+    private var busyIDs: Set<String> = []
     private var lastWalkedLinks: HandoffLinks?
     private var walkGeneration = 0
     private var titlesLoaded = false
-    /// True once a `handoff:list` has been answered. Until then a failed read is
-    /// retried on a short backoff: nothing else would, so a single dropped request
-    /// at open left the screen without links (and so without "Previous sessions")
-    /// until the next bus frame or reconnect.
-    private var loadedOnce = false
+    /// Until the box has answered, a failed read is retried on a short backoff:
+    /// nothing else would, so a single dropped request at open left the screen
+    /// without links (and so without "Previous sessions") until the next bus
+    /// frame or reconnect.
     private var loadRetries = 0
 
     init(sessionId: String, api: MantaAPIClient, eventStore: MantaEventStore,
-         defaults: HandoffKeyValueStore = DefaultsHandoffStore(),
+         capabilities: BoxCapabilitiesStore = .shared,
          wait: @escaping @Sendable (UInt64) async -> Void = { _ = try? await Task.sleep(nanoseconds: $0) }) {
         self.sessionId = sessionId
         self.api = api
         self.eventStore = eventStore
-        self.defaults = defaults
+        self.capabilities = capabilities
         self.wait = wait
     }
 
@@ -125,12 +95,6 @@ final class HandoffStore: ObservableObject {
 
     // MARK: - Derived
 
-    /// Server records pinned above the composer (not the agent-tool ones, which
-    /// render inline as the `handoff` tool part).
-    var pinned: [HandoffRecord] {
-        HandoffCardLogic.pinned(records: Array(records.values), sessionId: sessionId)
-    }
-
     /// The armed preamble ("Carried-over context — sent with the next message"),
     /// shown until the box clears it on the first accepted message.
     var armedPreamble: String? {
@@ -138,7 +102,7 @@ final class HandoffStore: ObservableObject {
     }
 
     /// The box keeps a continued conversation as one (`handoff-thread-1`).
-    private var threaded: Bool { BoxCapabilitiesStore.shared.has(.handoffThread) == true }
+    private var threaded: Bool { capabilities.has(.handoffThread) == true }
 
     /// The "Carried-over context" block; a box that keeps one conversation has none.
     var carriedContext: String? { threaded ? nil : armedPreamble }
@@ -190,7 +154,6 @@ final class HandoffStore: ObservableObject {
                 // next frame or reconnect tries again.
                 let known = Set(records.keys)
                 if let result = try? await api.handoffList(sessionId: sessionId) {
-                    loadedOnce = true
                     loadRetries = 0
                     apply(result, known: known)
                 }
@@ -203,7 +166,7 @@ final class HandoffStore: ObservableObject {
     /// A read that never succeeded is tried again (2s, 4s, 8s, then it is left to
     /// the next frame / reconnect / opening the actions sheet).
     private func retryUnloadedRead() {
-        guard !loadedOnce, loadRetries < 3 else { return }
+        guard !loadedRecords, loadRetries < 3 else { return }
         loadRetries += 1
         let delay = UInt64(1_000_000_000) << UInt64(loadRetries)
         Task {
@@ -213,23 +176,20 @@ final class HandoffStore: ObservableObject {
     }
 
     private func apply(_ result: HandoffListResult, known: Set<String>) {
+        var next = records
         for id in HandoffReconcile.vanished(viewing: sessionId, cached: records, known: known, listed: result.records) {
-            records[id] = nil
+            next[id] = nil
         }
-        for record in result.records {
-            records[record.id] = record
-            expiredIDs.remove(record.id)
-            loadFailedIDs.remove(record.id)
-        }
+        for record in result.records { next[record.id] = record }
+        records = next
+        loadedRecords = true
         links = result.links
         continuation = result.continuation
 
-        if case .switchTo(let next) = HandoffReconcile.action(viewing: sessionId, links: result.links) {
-            fireSwitch(next)
+        if case .switchTo(let successor) = HandoffReconcile.action(viewing: sessionId, links: result.links) {
+            fireSwitch(successor)
         }
         for record in result.records { reconcile(record.commit) }
-        consumeDraftIfNeeded(records: result.records, continuation: result.continuation)
-        retryUnackedDrafts()
         buildPrevious(from: result)
     }
 
@@ -248,15 +208,8 @@ final class HandoffStore: ObservableObject {
     }
 
     private func reconcile(_ commit: HandoffCommit) {
-        guard !didSwitch else { return }
-        switch HandoffReconcile.action(viewing: sessionId, commit: commit, awaitingBranch: awaitingBranch) {
-        case .none:
-            break
-        case .switchTo(let next):
+        if case .switchTo(let next) = HandoffReconcile.action(viewing: sessionId, commit: commit) {
             fireSwitch(next)
-        case .openBranch(let next):
-            awaitingBranch.remove(commit.id)
-            onOpenBranch?(next)
         }
     }
 
@@ -266,165 +219,57 @@ final class HandoffStore: ObservableObject {
         onSwitchToSuccessor?(successor)
     }
 
-    // MARK: - Records
-
-    private func upsert(_ record: HandoffRecord) {
-        records[record.id] = record
-        expiredIDs.remove(record.id)
-        loadFailedIDs.remove(record.id)
-    }
-
-    /// Make sure a transcript card's record is loaded. An expired record is
-    /// remembered so the card says so; any other failure is remembered so the
-    /// card can offer a retry instead of an endless "Loading…".
-    func ensure(_ id: String) async {
-        if records[id] != nil || expiredIDs.contains(id) { return }
-        do {
-            upsert(try await api.handoffGet(id: id))
-        } catch {
-            if HandoffFailure.isExpired(error) {
-                expiredIDs.insert(id)
-            } else {
-                loadFailedIDs.insert(id)
-            }
-        }
-    }
-
-    func reload(_ id: String) {
-        loadFailedIDs.remove(id)
-        Task { await ensure(id) }
-    }
-
     // MARK: - Actions
 
-    /// `/handoff [goal]`, "Hand off": make a card for this session (§4.1: every
-    /// manual entry yields a `ready` card in any mode).
+    /// `/handoff [goal]` and "Hand off". A box with `handoff-run-1` starts by itself at once (or when the turn under
+    /// way ends); an older one writes a suggestion to hand off from.
     func create(trigger: String, goal: String? = nil) {
         guard !creating else { return }
         creating = true
         Task {
             defer { creating = false }
+            if capabilities.has(.handoffRun) == nil { await capabilities.refresh() }
+            let starts = capabilities.has(.handoffRun) == true
             do {
-                upsert(try await api.handoffCreate(sessionId: sessionId, trigger: trigger, action: "suggest", goal: goal))
-                onHint?("Preparing a handoff prompt…")
+                let record = try await api.handoffCreate(sessionId: sessionId, trigger: trigger, action: "suggest",
+                                                         goal: goal, start: starts)
+                records[record.id] = record
+                if !starts { onHint?("Preparing a handoff prompt…") }
             } catch {
                 onHint?(HandoffFailure.message(error, doing: "Couldn't start a handoff"))
             }
         }
     }
 
-    /// Clear & start (`clear` + `send`), Start in new session (`new-session` +
-    /// `send`), Edit first (either way, `draft`). Enabled only in `ready`.
-    func start(_ record: HandoffRecord, how: HandoffHow, disposition: HandoffDisposition) {
-        guard HandoffCardLogic.actionsEnabled(record), !busyIDs.contains(record.id) else { return }
-        busyIDs.insert(record.id)
-        // Set BEFORE the call: the commit frame can beat the reply, and only the
-        // device that started a branch may open it (§6.4).
-        if how == .newSession { awaitingBranch.insert(record.id) }
+    /// "Hand off" on a suggestion: the text already written, replacing this session.
+    func handOff(recordId: String) {
+        guard busyIDs.insert(recordId).inserted else { return }
         Task {
-            defer { busyIDs.remove(record.id) }
+            defer { busyIDs.remove(recordId) }
             do {
-                let updated = try await api.handoffStart(id: record.id, how: how, disposition: disposition)
-                upsert(updated)
+                let updated = try await api.handoffStart(id: recordId, how: .clear, disposition: .send)
+                records[updated.id] = updated
                 reconcile(updated.commit)
             } catch {
-                // A refusal (or another device winning the race) means this device
-                // did not start it, so it is not the one that opens a branch. A
-                // transport failure proves nothing — the start may have landed,
-                // so keep waiting for its commit frame.
-                if case MantaError.server = error { awaitingBranch.remove(record.id) }
                 onHint?(HandoffFailure.message(error, doing: "Couldn't start the handoff"))
                 if HandoffFailure.isAlreadyStarted(error) { refresh() }
             }
         }
     }
 
-    func retry(_ record: HandoffRecord) {
-        guard HandoffCardLogic.showsRetry(record), !busyIDs.contains(record.id) else { return }
-        busyIDs.insert(record.id)
+    /// A message was sent with `row` at the end of the thread: a suggestion is dismissed, and a failed row leaves
+    /// without turning later suggestions off.
+    func messageSent(row: HandoffThreadState?) {
+        guard let row, row.state == .suggested || row.state == .failed,
+              busyIDs.insert(row.id).inserted else { return }
         Task {
-            defer { busyIDs.remove(record.id) }
+            defer { busyIDs.remove(row.id) }
             do {
-                upsert(try await api.handoffRetry(id: record.id))
+                records[row.id] = try await api.handoffDismiss(id: row.id, silence: row.state == .suggested)
             } catch {
-                onHint?(HandoffFailure.message(error, doing: "Couldn't retry the handoff"))
+                onHint?(HandoffFailure.message(error, doing: "Couldn't dismiss the handoff line"))
             }
         }
-    }
-
-    /// Copy the raw markdown (§3). The button flips to "Copied" for two seconds.
-    func copy(_ record: HandoffRecord) {
-        guard HandoffCardLogic.actionsEnabled(record) else { return }
-        UIPasteboard.general.string = record.text
-        copiedID = record.id
-        let id = record.id
-        Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if copiedID == id { copiedID = nil }
-        }
-    }
-
-    /// "Started" badge tap: a branch opens in its own window; a replacement is
-    /// the window already showing it, so this switches to the successor.
-    func openSuccessor(_ record: HandoffRecord) {
-        guard let successor = record.successorId, !successor.isEmpty else { return }
-        if record.how == HandoffHow.newSession.rawValue {
-            onOpenBranch?(successor)
-        } else {
-            didSwitch = true
-            onSwitchToSuccessor?(successor)
-        }
-    }
-
-    // MARK: - Draft (§7)
-
-    /// Persist the draft locally FIRST, then load it into the composer, then
-    /// tell the box it was consumed — so a crash between any two steps cannot
-    /// lose the only copy.
-    private func consumeDraftIfNeeded(records: [HandoffRecord], continuation: HandoffContinuation?) {
-        guard let pending = HandoffDraftStorage.pending(
-            sessionId: sessionId,
-            records: records,
-            continuation: continuation,
-            isConsumed: { [defaults] id, revision in
-                HandoffDraftStorage.isConsumed(recordId: id, revision: revision, in: defaults)
-            }
-        ), let revision = continuation?.draftRevision else { return }
-        HandoffDraftStorage.save(pending, in: defaults)
-        // Marked locally BEFORE loading so a second refresh can never load the
-        // same revision into the composer twice, even if the ack below fails.
-        HandoffDraftStorage.markConsumed(recordId: pending.recordId, revision: pending.revision, in: defaults)
-        onDraft?(pending.text)
-        unackedDrafts[pending.recordId] = pending
-        acknowledge(pending, revision: revision)
-    }
-
-    private func acknowledge(_ draft: HandoffLocalDraft, revision: JSONValue) {
-        Task {
-            // A failure leaves the draft in `unackedDrafts` and the next refresh
-            // re-sends it; the local copy already exists, so nothing is at risk.
-            if (try? await api.handoffDraftConsumed(id: draft.recordId, draftRevision: revision)) != nil {
-                unackedDrafts.removeValue(forKey: draft.recordId)
-            }
-        }
-    }
-
-    private func retryUnackedDrafts() {
-        guard let revision = continuation?.draftRevision else { return }
-        for draft in unackedDrafts.values where HandoffDraftStorage.revisionKey(revision) == draft.revision {
-            acknowledge(draft, revision: revision)
-        }
-    }
-
-    /// A draft persisted by a previous run (the app was killed after the box
-    /// consumed it) that was never sent or cleared.
-    func restoreLocalDraft() -> String? {
-        HandoffDraftStorage.load(sessionId: sessionId, from: defaults)?.text
-    }
-
-    /// The composer was emptied (sent or cleared): the local copy has done its job.
-    func clearLocalDraft() {
-        HandoffDraftStorage.clear(sessionId: sessionId, in: defaults)
     }
 
     // MARK: - Mode (§9)
@@ -515,21 +360,5 @@ final class HandoffStore: ObservableObject {
             if let title = session.title, !title.isEmpty { map[session.id] = title }
         }
         titles = map
-    }
-}
-
-// MARK: - Environment
-
-private struct HandoffStoreKey: EnvironmentKey {
-    static let defaultValue: HandoffStore? = nil
-}
-
-extension EnvironmentValues {
-    /// The chat's handoff store, injected into transcript cells (the same
-    /// delivery as `widgetLiveStore`). nil on read-only surfaces, where a
-    /// handoff card renders without actions.
-    var handoffStore: HandoffStore? {
-        get { self[HandoffStoreKey.self] }
-        set { self[HandoffStoreKey.self] = newValue }
     }
 }

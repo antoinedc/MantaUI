@@ -6,10 +6,10 @@ import Foundation
 //
 // Foundation-only on purpose so it compiles in the Linux `swift test` view of
 // the app (Package.swift). Everything that draws or does I/O lives in
-// `HandoffStore.swift` / `HandoffViews.swift`; the decisions they make — which
-// badge a state gets, whether the chat on screen should switch to a successor,
-// how a carried-over draft merges, which records are pinned — live here so they
-// are unit-tested without a view or a box.
+// `HandoffStore.swift` / `HandoffViews.swift`; the decisions they make — what
+// the thread's row says, what VoiceOver says, whether the chat on screen should
+// switch to a successor — live here so they are unit-tested without a view or a
+// box.
 //
 // Decoding is deliberately tolerant: the server half is built against the same
 // contract by someone else, so an absent optional field or an unknown state
@@ -211,33 +211,20 @@ struct HandoffChainEntry: Decodable, Equatable, Sendable {
     }
 }
 
-/// A successor's pending delivery state (§7). Only what the client reads:
-/// the armed `preamble` and the `draft` + its revision.
+/// A successor's pending delivery state (§7): the armed `preamble`, on an older box.
 struct HandoffContinuation: Decodable, Equatable, Sendable {
     var preamble: String?
-    var draft: String?
-    /// Echoed back verbatim on `draft-consumed`, so it is kept as the JSON value
-    /// the box sent (a counter or a string — the client never interprets it).
-    var draftRevision: JSONValue?
 
-    init(preamble: String? = nil, draft: String? = nil, draftRevision: JSONValue? = nil) {
+    init(preamble: String? = nil) {
         self.preamble = preamble
-        self.draft = draft
-        self.draftRevision = draftRevision
     }
 
-    private enum CodingKeys: String, CodingKey { case preamble, draft, draftRevision }
+    private enum CodingKeys: String, CodingKey { case preamble }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func text(_ key: CodingKeys) -> String? {
-            guard let s = (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil, !s.isEmpty else { return nil }
-            return s
-        }
-        preamble = text(.preamble)
-        draft = text(.draft)
-        let revision = (try? c.decodeIfPresent(JSONValue.self, forKey: .draftRevision)) ?? nil
-        if case .null? = revision { draftRevision = nil } else { draftRevision = revision }
+        let text = (try? c.decodeIfPresent(String.self, forKey: .preamble)) ?? nil
+        preamble = (text?.isEmpty ?? true) ? nil : text
     }
 
     /// The armed preamble is shown only while it is unconsumed (the box clears it
@@ -355,128 +342,155 @@ struct HandoffBusEvent: Decodable, Equatable, Sendable {
     }
 }
 
-// MARK: - Tool part marker (§3, §15)
+// MARK: - Tool part
 
-/// The agent-path `handoff` tool part's output ends with
-/// `<!-- manta-handoff:<id> -->`; the card is drawn from the record that id names.
-enum HandoffToolMarker {
-    static let pattern = "<!-- manta-handoff:([A-Za-z0-9_-]+) -->"
-
-    private static func regex() -> NSRegularExpression? {
-        try? NSRegularExpression(pattern: pattern)
-    }
-
-    static func id(in output: String) -> String? {
-        guard let re = regex() else { return nil }
-        let ns = output as NSString
-        guard let match = re.firstMatch(in: output, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges > 1 else { return nil }
-        return ns.substring(with: match.range(at: 1))
-    }
-
-    /// The status line with the marker removed.
-    static func stripped(_ output: String) -> String {
-        guard let re = regex() else { return output }
-        let ns = output as NSString
-        let cleaned = re.stringByReplacingMatches(
-            in: output, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
-/// A `handoff` tool part as the transcript sees it. Pure data, so the block
-/// stays Equatable and its row identity (the part id) survives a refetch.
-struct HandoffToolRef: Equatable, Sendable {
-    let partId: String
-    /// nil until the tool has produced its output (still running / errored).
-    let handoffId: String?
-    /// The tool's status line without the marker.
-    let statusLine: String
-    /// `state.status` as the wire spells it.
-    let toolStatus: String
-
+/// An agent's `handoff` call draws nothing of its own (the thread's row speaks for it); an errored one stays an
+/// ordinary failed tool line.
+enum HandoffTool {
     static func isHandoffTool(_ part: OpencodePart) -> Bool {
         guard part.type == "tool" else { return false }
         return (ChatJSON.string(part.extra["tool"]) ?? "").lowercased() == "handoff"
     }
 
-    static func from(part: OpencodePart) -> HandoffToolRef? {
-        guard isHandoffTool(part) else { return nil }
+    static func drawsNothing(_ part: OpencodePart) -> Bool {
+        guard isHandoffTool(part) else { return false }
         let state = ChatJSON.object(part.extra["state"]) ?? [:]
-        let output = ChatJSON.string(state["output"]) ?? ""
-        return HandoffToolRef(
-            partId: part.id,
-            handoffId: HandoffToolMarker.id(in: output),
-            statusLine: HandoffToolMarker.stripped(output),
-            toolStatus: (ChatJSON.string(state["status"]) ?? "").lowercased()
-        )
+        return (ChatJSON.string(state["status"]) ?? "").lowercased() != "error"
     }
 }
 
-// MARK: - Badge + actions
+// MARK: - The row and the pause (one-conversation spec §4)
 
-enum HandoffBadgeTone: Equatable, Sendable { case neutral, progress, ok, danger }
+/// What the box says stands at the end of the thread (`thread:get` → `handoff`). The app never works out the state or
+/// the pause itself, and never times either.
+struct HandoffThreadState: Decodable, Equatable, Sendable {
+    enum State: String, Sendable { case suggested, waiting, running, failed }
 
-struct HandoffBadge: Equatable, Sendable {
-    let label: String
-    let tone: HandoffBadgeTone
-    /// "started → tap to open": the badge is a link to the successor.
-    let opensSuccessor: Bool
+    var id: String
+    var state: State
+    var paused: Bool
+    var reason: String?
+
+    init(id: String, state: State, paused: Bool = false, reason: String? = nil) {
+        self.id = id
+        self.state = state
+        self.paused = paused
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, state, paused, reason }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        let wire = try c.decode(String.self, forKey: .state)
+        guard let known = State(rawValue: wire) else {
+            throw DecodingError.dataCorruptedError(forKey: .state, in: c, debugDescription: "unknown handoff state \(wire)")
+        }
+        state = known
+        paused = (try? c.decodeIfPresent(Bool.self, forKey: .paused)) ?? false
+        let why = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? nil
+        reason = (why?.isEmpty ?? true) ? nil : why
+    }
+
+    /// The row of a box without `handoff-run-1`, from its records: it offers a suggestion (or says a handoff failed /
+    /// is starting) and never pauses. Same choice as the box's own `handoffRow` (src/server/handoff/thread.mjs).
+    static func fromRecords(_ records: [HandoffRecord], sessionId: String) -> HandoffThreadState? {
+        let mine = records.filter { $0.fromSessionId == sessionId }
+        if let starting = mine.first(where: { $0.state == .starting && $0.how == HandoffHow.clear.rawValue }) {
+            return HandoffThreadState(id: starting.id, state: .running)
+        }
+        let settled = mine
+            .filter { $0.state == .ready || $0.state == .failed }
+            .max { ($0.createdAt ?? 0) < ($1.createdAt ?? 0) }
+        guard let settled else { return nil }
+        if settled.state == .ready { return HandoffThreadState(id: settled.id, state: .suggested) }
+        return HandoffThreadState(id: settled.id, state: .failed, reason: settled.reason)
+    }
 }
 
+/// The words of the row, the paused composer and VoiceOver (mockup `docs/screens/handoff/proposal.html`).
+enum HandoffWords {
+    static let suggestion = "This conversation is getting long"
+    static let handOff = "Hand off"
+    static let waiting = "Handing off when this turn ends…"
+    static let running = "Handing off…"
+    static let failedLead = "Couldn’t hand off"
+    /// What a blocked command or retry says while the composer is paused.
+    static let blocked = "You can write again in a moment."
+
+    /// What follows `failedLead`.
+    static func failedRest(_ reason: String?) -> String {
+        var why = (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while why.hasSuffix(".") { why.removeLast() }
+        return why.isEmpty ? ". You can keep writing." : ": \(why). You can keep writing."
+    }
+
+    static func failed(_ reason: String?) -> String { failedLead + failedRest(reason) }
+
+    /// Why the composer takes no input.
+    static func pausedWhy(draft: String) -> String {
+        draft.isEmpty ? blocked : "Your draft is kept. You can write again in a moment."
+    }
+}
+
+/// VoiceOver says the start, the end and the failure of a handoff once each, however often the box is read.
+/// Fed with every answer of the box, never with a rebuild of the screen.
+struct HandoffAnnouncer: Equatable, Sendable {
+    private var read = false
+    private var said: Set<String> = []
+    /// The handoff seen running, the session it ran in, and whether it paused the composer.
+    private var running: (id: String, sessionId: String, paused: Bool)?
+
+    static func == (a: HandoffAnnouncer, b: HandoffAnnouncer) -> Bool {
+        a.read == b.read && a.said == b.said && a.running?.id == b.running?.id
+            && a.running?.sessionId == b.running?.sessionId && a.running?.paused == b.running?.paused
+    }
+
+    mutating func announce(_ row: HandoffThreadState?, sessionId: String, draft: String) -> String? {
+        let first = !read
+        read = true
+        if let row, row.state == .running {
+            let paused = row.paused || (running?.id == row.id && running?.paused == true)
+            running = (row.id, sessionId, paused)
+            guard said.insert("start:" + row.id).inserted else { return nil }
+            return row.paused ? "Handing off. " + HandoffWords.pausedWhy(draft: draft) : "Handing off."
+        }
+        if let row, row.state == .failed {
+            running = nil
+            // A failure already there when the chat was opened is old news.
+            guard said.insert("failed:" + row.id).inserted, !first else { return nil }
+            return HandoffWords.failed(row.reason)
+        }
+        guard let was = running else { return nil }
+        running = nil
+        // Done is the conversation having moved on; a row that only left (or went back to waiting) is not.
+        guard was.sessionId != sessionId, said.insert("done:" + was.id).inserted else { return nil }
+        return was.paused ? "Handoff done. You can write again." : "Handoff done."
+    }
+}
+
+/// The paused text box is read-only, not disabled (the keyboard stays up): an edit is undone, the caret going back to
+/// where it was before the edit.
+enum HandoffPausedEdit {
+    static func caret(kept: String, typed: String) -> Int {
+        let prefix = sharedUTF16(kept, typed)
+        // A deletion ends where the untouched tail begins: the caret was there, after what went.
+        guard typed.count < kept.count else { return prefix }
+        let tail = sharedUTF16(String(kept.reversed()), String(typed.reversed()))
+        return kept.utf16.count - min(tail, typed.utf16.count - prefix)
+    }
+
+    /// The length of the characters both start with.
+    private static func sharedUTF16(_ a: String, _ b: String) -> Int {
+        zip(a, b).prefix { $0 == $1 }.reduce(0) { $0 + $1.0.utf16.count }
+    }
+}
+
+// MARK: - Carried-over context (older box)
+
+/// The held handoff text's block collapses past ~12 lines.
 enum HandoffCardLogic {
-    /// §3 header badge: preparing / ready / starting / started → link / failed.
-    static func badge(for record: HandoffRecord) -> HandoffBadge {
-        switch record.state {
-        case .requested, .generating: return HandoffBadge(label: "Preparing", tone: .progress, opensSuccessor: false)
-        case .ready: return HandoffBadge(label: "Ready", tone: .ok, opensSuccessor: false)
-        case .starting: return HandoffBadge(label: "Starting", tone: .progress, opensSuccessor: false)
-        case .committed:
-            return HandoffBadge(label: "Started", tone: .ok, opensSuccessor: (record.successorId ?? "").isEmpty == false)
-        case .failed: return HandoffBadge(label: "Failed", tone: .danger, opensSuccessor: false)
-        case .cancelled: return HandoffBadge(label: "Cancelled", tone: .neutral, opensSuccessor: false)
-        case .other(let raw): return HandoffBadge(label: raw.isEmpty ? "Unknown" : raw, tone: .neutral, opensSuccessor: false)
-        }
-    }
-
-    /// Every action (Copy, Clear & start, Start in new session, Edit first) is
-    /// enabled only in `ready`, and so disabled for everyone once started (§3).
-    static func actionsEnabled(_ record: HandoffRecord) -> Bool { record.state == .ready }
-
-    static func showsRetry(_ record: HandoffRecord) -> Bool { record.state == .failed }
-
-    /// Who produced it, as the header's source label.
-    static func sourceLabel(_ record: HandoffRecord) -> String {
-        switch record.trigger {
-        case "agent": return "agent"
-        case "auto": return "auto"
-        case "button": return "button"
-        case "user": return "you"
-        default: return record.kind == "auto" ? "auto" : (record.trigger.isEmpty ? "manual" : record.trigger)
-        }
-    }
-
-    /// The text a start would carry (`text?` override aside).
-    static let expiredCopy = "This handoff has expired"
-
-    /// A server record is pinned above the composer when it did not come from the
-    /// agent tool (that card renders inline) and is still actionable or
-    /// informative: preparing, ready, starting or failed. `requested`/
-    /// `generating` are included so pressing "Hand off" shows something at once.
-    static func pinned(records: [HandoffRecord], sessionId: String) -> [HandoffRecord] {
-        records
-            .filter { record in
-                guard record.fromSessionId == sessionId, record.trigger != "agent" else { return false }
-                switch record.state {
-                case .requested, .generating, .ready, .starting, .failed: return true
-                case .committed, .cancelled, .other: return false
-                }
-            }
-            .sorted { ($0.createdAt ?? 0) < ($1.createdAt ?? 0) }
-    }
-
-    // MARK: Collapse (markdown body, ~12 lines)
-
     static let collapsedLineLimit = 12
 
     static func isCollapsible(_ text: String) -> Bool {
@@ -497,24 +511,17 @@ enum HandoffReconcile {
         case none
         /// A committed REPLACEMENT while viewing the predecessor: show the successor.
         case switchTo(String)
-        /// A committed BRANCH this device started: open the new session.
-        case openBranch(String)
     }
 
-    /// Decide what the chat on screen (`viewing`) should do about a commit.
-    /// A replacement switches whatever device is showing the predecessor; a
-    /// branch only moves the device that started it (`awaitingBranch`).
-    static func action(viewing: String, commit: HandoffCommit, awaitingBranch: Set<String>) -> Action {
+    /// Decide what the chat on screen (`viewing`) should do about a commit. A replacement switches whatever device
+    /// is showing the predecessor; a branch moves no phone.
+    static func action(viewing: String, commit: HandoffCommit) -> Action {
         guard commit.state == .committed,
               let successor = commit.successorId, !successor.isEmpty,
               successor != viewing,
-              commit.fromSessionId == viewing else { return .none }
-        switch commit.how {
-        case HandoffHow.clear.rawValue: return .switchTo(successor)
-        case HandoffHow.newSession.rawValue:
-            return awaitingBranch.contains(commit.id) ? .openBranch(successor) : .none
-        default: return .none
-        }
+              commit.fromSessionId == viewing,
+              commit.how == HandoffHow.clear.rawValue else { return .none }
+        return .switchTo(successor)
     }
 
     /// Reconnect/load path: the box's replacement link says this session has
@@ -526,9 +533,9 @@ enum HandoffReconcile {
 
     /// Cached records of this chat that a fresh `handoff:list` no longer has: the
     /// box deletes an automatic handoff that finds the chat busy, so merging the
-    /// list alone would leave its card up. `known` is the ids held when the
+    /// list alone would leave its row up. `known` is the ids held when the
     /// request was SENT — one learned while it was in flight may not be in the
-    /// answer yet. An agent's record is kept: its transcript card loads it once.
+    /// answer yet.
     static func vanished(
         viewing: String,
         cached: [String: HandoffRecord],
@@ -536,10 +543,7 @@ enum HandoffReconcile {
         listed: [HandoffRecord]
     ) -> Set<String> {
         let gone = known.subtracting(listed.map(\.id))
-        return gone.filter { id in
-            guard let record = cached[id] else { return false }
-            return record.fromSessionId == viewing && record.trigger != "agent"
-        }
+        return gone.filter { cached[$0]?.fromSessionId == viewing }
     }
 }
 
@@ -566,86 +570,6 @@ enum HandoffComposerCarry {
             result.append(item)
         }
         return result
-    }
-}
-
-// MARK: - Draft consumption (§7)
-
-/// Minimal key-value seam so the local draft copy is testable without
-/// `UserDefaults` (which the live store adapts).
-protocol HandoffKeyValueStore {
-    func string(forKey key: String) -> String?
-    func set(_ value: String?, forKey key: String)
-}
-
-/// The client's own persisted copy of a draft. A draft is only reported
-/// consumed AFTER this copy exists, so a crash between the two cannot lose the
-/// only copy of the user's handoff text.
-struct HandoffLocalDraft: Codable, Equatable, Sendable {
-    var sessionId: String
-    var recordId: String
-    var revision: String
-    var text: String
-}
-
-enum HandoffDraftStorage {
-    private static func draftKey(_ sessionId: String) -> String { "manta:handoff-draft:\(sessionId)" }
-    private static func consumedKey(_ recordId: String) -> String { "manta:handoff-draft-consumed:\(recordId)" }
-
-    static func save(_ draft: HandoffLocalDraft, in store: HandoffKeyValueStore) {
-        guard let data = try? JSONEncoder().encode(draft), let json = String(data: data, encoding: .utf8) else { return }
-        store.set(json, forKey: draftKey(draft.sessionId))
-    }
-
-    static func load(sessionId: String, from store: HandoffKeyValueStore) -> HandoffLocalDraft? {
-        guard let json = store.string(forKey: draftKey(sessionId)),
-              let draft = try? JSONDecoder().decode(HandoffLocalDraft.self, from: Data(json.utf8)) else { return nil }
-        return draft
-    }
-
-    static func clear(sessionId: String, in store: HandoffKeyValueStore) {
-        store.set(nil, forKey: draftKey(sessionId))
-    }
-
-    static func markConsumed(recordId: String, revision: String, in store: HandoffKeyValueStore) {
-        store.set(revision, forKey: consumedKey(recordId))
-    }
-
-    static func isConsumed(recordId: String, revision: String, in store: HandoffKeyValueStore) -> Bool {
-        store.string(forKey: consumedKey(recordId)) == revision
-    }
-
-    /// A stable string for a revision JSON value (counter or string).
-    static func revisionKey(_ revision: JSONValue) -> String {
-        switch revision {
-        case .string(let s): return s
-        case .number(let n): return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
-        case .bool(let b): return b ? "true" : "false"
-        case .null: return ""
-        case .object, .array:
-            guard let data = try? JSONEncoder().encode(revision), let s = String(data: data, encoding: .utf8) else { return "" }
-            return s
-        }
-    }
-
-    /// The draft a client should load for `sessionId`, or nil when there is none
-    /// or its revision is already consumed. The record that carries it is the
-    /// newest committed `draft` record whose successor is this session.
-    static func pending(
-        sessionId: String,
-        records: [HandoffRecord],
-        continuation: HandoffContinuation?,
-        isConsumed: (String, String) -> Bool
-    ) -> HandoffLocalDraft? {
-        guard let continuation, let draft = continuation.draft, !draft.isEmpty,
-              let revision = continuation.draftRevision else { return nil }
-        let key = revisionKey(revision)
-        guard !key.isEmpty else { return nil }
-        let carrier = records
-            .filter { $0.successorId == sessionId && $0.disposition == HandoffDisposition.draft.rawValue }
-            .max { ($0.updatedAt ?? $0.createdAt ?? 0) < ($1.updatedAt ?? $1.createdAt ?? 0) }
-        guard let carrier, !isConsumed(carrier.id, key) else { return nil }
-        return HandoffLocalDraft(sessionId: sessionId, recordId: carrier.id, revision: key, text: draft)
     }
 }
 
@@ -789,17 +713,18 @@ enum HandoffFailure {
         if raw.contains("already_started") { return "That handoff was already started" }
         if raw.contains("busy") { return "\(action) — the session is busy, try again in a moment" }
         if raw.contains("not_ready") { return "\(action) — the handoff isn't ready yet" }
-        if raw.contains("expired") { return HandoffCardLogic.expiredCopy }
+        if raw.contains("expired") || raw.contains("not found") { return "This handoff has expired" }
         return "\(action) — check the connection"
-    }
-
-    static func isExpired(_ error: Error) -> Bool {
-        if case MantaError.server(let s) = error { return s.lowercased().contains("expired") || s.lowercased().contains("not found") }
-        return false
     }
 
     static func isAlreadyStarted(_ error: Error) -> Bool {
         if case MantaError.server(let s) = error { return s.lowercased().contains("already_started") }
         return false
     }
+}
+
+/// One answer of the box about the row, with the session it was read on. nil until the box has answered.
+struct HandoffReading: Equatable, Sendable {
+    var sessionId: String
+    var row: HandoffThreadState?
 }

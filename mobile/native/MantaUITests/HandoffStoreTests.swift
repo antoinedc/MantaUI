@@ -23,12 +23,13 @@ private final class HandoffListStub: URLProtocol, @unchecked Sendable {
 
     nonisolated(unsafe) private static var scripts: [String: [Step]] = [:]
     nonisolated(unsafe) private static var counts: [String: Int] = [:]
+    nonisolated(unsafe) private static var payloads: [String: [[String: Any]]] = [:]
     nonisolated(unsafe) private static var held: [String: [HandoffListStub]] = [:]
     private static let lock = NSLock()
 
     static func reset() {
         lock.lock(); defer { lock.unlock() }
-        scripts = [:]; counts = [:]; held = [:]
+        scripts = [:]; counts = [:]; payloads = [:]; held = [:]
     }
 
     static func script(_ key: String, _ steps: [Step]) {
@@ -39,6 +40,12 @@ private final class HandoffListStub: URLProtocol, @unchecked Sendable {
     static func count(_ key: String) -> Int {
         lock.lock(); defer { lock.unlock() }
         return counts[key] ?? 0
+    }
+
+    /// The payload objects sent on `key`, in order.
+    static func sent(_ key: String) -> [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        return payloads[key] ?? []
     }
 
     /// Answer the oldest held request on `key`.
@@ -64,8 +71,10 @@ private final class HandoffListStub: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let channel = request.url?.lastPathComponent ?? ""
-        let key = Self.sessionId(of: request).map { "\(channel):\($0)" } ?? channel
+        let payload = Self.payload(of: request)
+        let key = (payload?["sessionId"] as? String).map { "\(channel):\($0)" } ?? channel
         Self.lock.lock()
+        if let payload { Self.payloads[key, default: []].append(payload) }
         let call = Self.counts[key] ?? 0
         Self.counts[key] = call + 1
         var step = Step.ok(#"{"result":null}"#)
@@ -89,7 +98,7 @@ private final class HandoffListStub: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    private static func sessionId(of request: URLRequest) -> String? {
+    private static func payload(of request: URLRequest) -> [String: Any]? {
         var data = request.httpBody
         if data == nil, let stream = request.httpBodyStream {
             stream.open()
@@ -106,19 +115,13 @@ private final class HandoffListStub: URLProtocol, @unchecked Sendable {
         guard let data,
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let first = (object["args"] as? [Any])?.first as? [String: Any] else { return nil }
-        return first["sessionId"] as? String
+        return first
     }
 }
 
 private actor WaitLog {
     private(set) var delays: [UInt64] = []
     func record(_ nanoseconds: UInt64) { delays.append(nanoseconds) }
-}
-
-private final class MemoryHandoffDefaults: HandoffKeyValueStore, @unchecked Sendable {
-    private var values: [String: String] = [:]
-    func string(forKey key: String) -> String? { values[key] }
-    func set(_ value: String?, forKey key: String) { values[key] = value }
 }
 
 @MainActor
@@ -132,10 +135,12 @@ final class HandoffStoreTests: XCTestCase {
         HandoffListStub.reset()
     }
 
-    private func makeStore(_ log: WaitLog) -> HandoffStore {
-        HandoffStore(
+    private func makeStore(_ log: WaitLog, capabilities: Set<String> = []) -> HandoffStore {
+        let box = BoxCapabilitiesStore(load: { throw MantaError.transport("not asked") })
+        box.apply(capabilities)
+        return HandoffStore(
             sessionId: "ses_a", api: HandoffListStub.client(), eventStore: MantaEventStore(),
-            defaults: MemoryHandoffDefaults(), wait: { nanoseconds in await log.record(nanoseconds) }
+            capabilities: box, wait: { nanoseconds in await log.record(nanoseconds) }
         )
     }
 
@@ -167,11 +172,11 @@ final class HandoffStoreTests: XCTestCase {
         let store = makeStore(WaitLog())
 
         store.refresh()
-        let shown = await eventually { store.pinned.map(\.id) == ["hof_1"] }
+        let shown = await eventually { store.records.keys.sorted() == ["hof_1"] }
         XCTAssertTrue(shown)
 
         store.refresh()
-        let dropped = await eventually { store.pinned.isEmpty }
+        let dropped = await eventually { store.records.isEmpty }
         XCTAssertTrue(dropped, "the box deleted it: the card must not stay on Preparing")
     }
 
@@ -190,6 +195,40 @@ final class HandoffStoreTests: XCTestCase {
         HandoffListStub.release(list, with: listing(""))
         await settle()
         XCTAssertEqual(store.records.keys.sorted(), ["hof_1"])
+    }
+
+    // MARK: - Presses and sends
+
+    func testOnlyABoxWithHandoffRunIsAskedToStartByItself() async {
+        HandoffListStub.script("handoff:create:ses_a", [.ok(#"{"result":{"handoff":\#(preparing)}}"#)])
+        let older = makeStore(WaitLog(), capabilities: ["handoff-thread-1"])
+        older.create(trigger: "user")
+        let asked = await eventually { older.records["hof_1"] != nil }
+        XCTAssertTrue(asked)
+        let newer = makeStore(WaitLog(), capabilities: ["handoff-thread-1", "handoff-run-1"])
+        newer.create(trigger: "button")
+        let askedAgain = await eventually { newer.records["hof_1"] != nil }
+        XCTAssertTrue(askedAgain)
+
+        let sent = HandoffListStub.sent("handoff:create:ses_a")
+        XCTAssertEqual(sent.map { $0["start"] as? Bool }, [nil, true])
+        XCTAssertEqual(sent.map { $0["trigger"] as? String }, ["user", "button"])
+    }
+
+    func testASendDismissesASuggestionAndAFailureButNothingElse() async {
+        HandoffListStub.script("handoff:dismiss", [.ok(#"{"result":{"handoff":{"id":"hof_1","state":"cancelled"}}}"#)])
+        let store = makeStore(WaitLog())
+        store.messageSent(row: HandoffThreadState(id: "hof_1", state: .waiting))
+        store.messageSent(row: HandoffThreadState(id: "hof_1", state: .running, paused: true))
+        store.messageSent(row: nil)
+        store.messageSent(row: HandoffThreadState(id: "hof_1", state: .suggested))
+        let dismissed = await eventually { store.records["hof_1"] != nil }
+        XCTAssertTrue(dismissed)
+        await settle()
+        store.messageSent(row: HandoffThreadState(id: "hof_1", state: .failed))
+        let again = await eventually { HandoffListStub.count("handoff:dismiss") == 2 }
+        XCTAssertTrue(again)
+        XCTAssertEqual(HandoffListStub.sent("handoff:dismiss").map { $0["silence"] as? Bool }, [true, false])
     }
 
     // MARK: - The first read is retried
