@@ -1453,6 +1453,28 @@ test("routines' chat: a project's chat is the topics chat while it exists, else 
   } finally { await f.cleanup(); }
 });
 
+test("two routines starting together whose chat has no window: opening it for both makes ONE window", async () => {
+  const holder = { f: null };
+  const tmux = {
+    ...chatMakingTmux(holder),
+    newWindow: async (a) => {
+      const w = holder.f.world;
+      w.newWindows.push(a);
+      await new Promise((r) => setTimeout(r, 25)); // the window takes a moment: the second open must wait for it
+      w.tmuxProjects.push({ tmuxSession: a.sessionName, defaultCwd: a.cwd, windows: [{ index: 1, opencodeSessionId: a.existingSessionId, paneCurrentPath: a.cwd }] });
+      return { sessionId: a.existingSessionId, windowIndex: 1 };
+    },
+  };
+  const f = await fixture({ extra: { tmux } });
+  holder.f = f;
+  try {
+    f.world.sessions.ses_closed = { id: "ses_closed", directory: f.folders[RONDA], time: { created: 1, updated: 5 } };
+    const [a, b] = await Promise.all([f.engine.openSessionChat({ sessionId: "ses_closed" }), f.engine.openSessionChat({ sessionId: "ses_closed" })]);
+    assert.equal(f.world.newWindows.length, 1, "one window");
+    assert.deepEqual(a, b);
+  } finally { await f.cleanup(); }
+});
+
 test("routineFolderOf: a project's folder gives that project's folder; a folder in no project, Manta's own folder (the Box project has none) and a project whose folders are gone give null", () => run(async (f) => {
   const folder = f.folders[RONDA];
   assert.equal(await f.engine.routineFolderOf(folder), await realpath(folder));

@@ -1675,6 +1675,8 @@ const delegateEngine = createDelegateEngine({
       if (typeof evt.payload?.id === "string") routinesEngine.onJobEvent(evt.payload.id).catch((e) => console.warn("[routines] a task event failed:", e?.message ?? e));
     }
   },
+  // a routine run whose project chat has no window, in a folder no workspace holds: the chat is opened again (read at call time)
+  openSessionChat: (input) => agentsEngine.openSessionChat(input),
   // a routine run's task posts only its findings card (or nothing); the run's line learns whether the card arrived
   routineResult: (job) => routinesEngine.routineResult(job),
   routineResumes: (job) => routinesEngine.routineResumes(job),
