@@ -150,9 +150,15 @@ export const tools: ToolDef[] = [
           "Optional, for a new task that edits files and must stack on unmerged work: the branch (or commit) its branch starts from, e.g. another task's branch from `delegate_list`. " +
             "Leave it out: the task starts from the remote's default branch, freshly fetched, and its first message says which commit. Not for a fix round (continueJob). An unknown name refuses the handoff.",
         ),
+        onBox: {
+          type: "boolean",
+          description:
+            "Optional: true keeps this task on the box, for work that needs Docker or a private network, or when the user says so. Otherwise a suitable task may run on another server or machine. " +
+            "The task keeps it, follow-ups included.",
+        },
         ...requestFields(),
       },
-      ["continueJob", "model", "effort", "project", "item", "topic", "base", ...requestOptional],
+      ["continueJob", "model", "effort", "project", "item", "topic", "base", "onBox", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -171,6 +177,7 @@ export const tools: ToolDef[] = [
           ...(args.item ? { item: args.item } : {}),
           ...(args.topic ? { topic: args.topic } : {}),
           ...(args.base ? { base: args.base } : {}),
+          ...(args.onBox === true ? { onBox: true } : {}),
           ...requestArgs(args),
         });
       } catch (e: any) {

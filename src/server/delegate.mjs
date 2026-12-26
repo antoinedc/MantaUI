@@ -3231,7 +3231,7 @@ async function machineRoom(record, deps) {
   const input = record.queued?.input ?? {};
   // (a queued follow-up round belongs to a task on the box: one on a machine is never queued)
   const at = (deps.now ?? Date.now)();
-  if (record.queued?.continuation || input.isolation !== "worktree" || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
+  if (record.queued?.continuation || input.isolation !== "worktree" || input.onBox || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
     // the model that was asked for: a waiting record's `launch` gets its own only when the task starts (a tracker's question has it already)
     const model = parseModelString(record.requestedModel);
@@ -7421,6 +7421,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
         ...(sanitizeTitle(input?.title) ? { title: sanitizeTitle(input.title), titleSource: "given" } : {}),
         ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
         ...(input?.allowPr === false ? { allowPr: false } : {}),
+        ...(input?.onBox === true ? { onBox: true } : {}),
         // the topic and turn of THIS round (not the earlier round's)
         ...topicStampOf(input),
         // the item this round names, when it names one (else the box takes the item of the run it continues)
@@ -8181,6 +8182,8 @@ function askerFieldsOf(input) {
     ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
     ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
     ...(input?.allowPr === false ? { allowPr: false } : {}),
+    // the lead kept it on the box (needs Docker, a private network, or the user said so): no machine takes it, nor its follow-ups
+    ...(input?.onBox === true ? { onBox: true } : {}),
   };
 }
 
@@ -8352,7 +8355,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     // With machines on, the record is written first and the machine asked (`placeTask`); the worktree is made only if the box keeps the task.
-    const placing = deps.remote && input?.isolation === "worktree" ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
+    const placing = deps.remote && input?.isolation === "worktree" && input?.onBox !== true ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
     if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, ...(queuedStub ? { stillQueued: true } : {}) };
     const wt = placing
       ? { worktree: null, branch: null, baseSha: placing.sha, branchedFrom: placing.from, cwd: parentDirectory }
@@ -9118,7 +9121,7 @@ async function tellFresh(job, deps) {
  */
 async function roundToMachine(job, old, input, deps) {
   // (a task on no named model never goes to a machine, at its launch either)
-  if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || !job.launch.model) return null;
+  if (!deps.remote || input?.boxResume === true || input?.stayOnBox === true || job.onBox || !job.launch.model) return null;
   const tip = await branchForMachine(old, {
     git: async (args) => String((await deps.gitRun(args))?.stdout ?? ""),
     pathExists: (p) => pathExistsVia(deps, p),

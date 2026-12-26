@@ -1161,11 +1161,11 @@ function realRemote({ freestyle = false } = {}) {
       prepare: async (p) => (machines.prepared.push(p.server?.id ?? "freestyle"), { ready: true }),
       capacity: async () => ({ room: machines.room, machines: 0, spentUsd: 0 }),
       submit: async (s) => (machines.submits.push(s), { ok: true, fresh: true }),
-      freestyleHolds: async () => false,
+      holder: async () => null,
     },
     engine: () => ({}),
     settings: () => (freestyle ? { enabled: true, projects: { p: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 } : null),
-    server: () => ({ id: "srv1", address: "https://box.example", reachable: true }),
+    servers: async () => [{ id: "srv1", address: "https://box.example", addedAt: 1, state: "ready", readings: null }],
     home: "/home/me",
     projectOf: async () => "p",
     author: async () => ({ name: "n", email: "e@x" }),
@@ -2362,4 +2362,41 @@ test("cut off with no branch: a follow-up under the same title goes on on its br
 
   await followAs(w, job.id);
   assert.deepEqual([submitted.at(-1).branch, submitted.at(-1).baseSha], [branch, HEAD]);
+});
+
+test("a task the lead kept on the box never asks a machine: at its start, from the queue after a restart, and in its follow-ups", async () => {
+  const w = world();
+  const first = await start(w, { onBox: true });
+  assert.equal(first.onBox, true);
+  assert.equal(first.place, undefined);
+  // the box is full: the next one waits for a slot, and a free machine does not take it
+  for (let i = 1; i < MAX_RUNNING_JOBS; i++) await start(w, { prompt: `task ${i}`, name: `task ${i}`, onBox: true });
+  const res = await startJobEngine(input({ prompt: "one more", name: "one more", onBox: true, queueIfFull: true }), w.deps);
+  assert.equal(res.queued, true, JSON.stringify(res));
+  await startQueued(w.deps); // a later pass, from the stored record
+  assert.deepEqual([w.job(res.job.id).status, w.job(res.job.id).onBox], ["queued", true]);
+  // its follow-up, on a machine-capable box
+  w.timelines.set(first.childSessionID, [{ type: "user", id: "msg_1" }]);
+  w.say(first.childSessionID, "Fixed.");
+  w.finish(first.childSessionID, "succeeded");
+  await settleV2Job(first, w.deps);
+  const round = await w.engine.continueJob(first.id, { prompt: "also the lexer", sessionID: PARENT, queueIfFull: true });
+  assert.equal(round.ok, true, JSON.stringify(round));
+  assert.equal(w.job(round.job.id).onBox, true);
+  assert.equal(w.remote.named("launch").length + w.remote.named("nextRound").length, 0);
+});
+
+test("a follow-up the lead keeps on the box does not move to a machine, and stays on the box from then on", async () => {
+  const w = world();
+  w.remote.refuse = "full";
+  const first = await start(w);
+  w.remote.refuse = null;
+  w.timelines.set(first.childSessionID, [{ type: "user", id: "msg_1" }]);
+  w.say(first.childSessionID, "Fixed.");
+  w.finish(first.childSessionID, "succeeded");
+  await settleV2Job(w.job(first.id), w.deps);
+  const before = w.remote.calls.length;
+  const round = await w.engine.continueJob(first.id, { prompt: "also the lexer", sessionID: PARENT, onBox: true });
+  assert.equal(round.ok, true, JSON.stringify(round));
+  assert.deepEqual([w.job(round.job.id).onBox, w.job(round.job.id).place, w.remote.calls.length - before], [true, undefined, 0]);
 });
