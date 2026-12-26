@@ -771,7 +771,10 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
       return { name, removed: true };
     },
     get,
-    list: async () => ({ workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => ({ name, setup: (await imageRecord(name))?.setup }))) }),
+    list: async () => ({ workspaces: (await all()).map(view), images: await Promise.all(imageNames().map(async (name) => {
+      const record = await imageRecord(name);
+      return { name, setup: record?.setup, failed: record?.failed };
+    })) }),
     room,
     readings,
     login,
