@@ -163,7 +163,6 @@ export function createHandoffStore({ files, warn = (...a) => console.warn(...a) 
       queue.clear();
       const written = [];
       for (const item of batch) {
-        if (carried.get(item.id) !== item.n) continue; // a newer save carries it: that one is filed, once landed
         try {
           await files.writeRecord(item.id, item.json);
           onDisk.add(item.id);
@@ -175,6 +174,7 @@ export function createHandoffStore({ files, warn = (...a) => console.warn(...a) 
       if (written.length > 0) {
         try {
           await files.syncRecords();
+          // not when a newer save has carried it meanwhile: its own bytes are filed once that one has landed
           for (const item of written) if (carried.get(item.id) === item.n) filed.set(item.id, item.print);
           if (written.length === batch.length) warned = false;
         } catch (e) {

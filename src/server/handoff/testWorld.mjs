@@ -46,6 +46,7 @@ function storeDisk(w) {
   let saving = null; // a test's own `save` is under way: its write of `disk.json` means "this save lands"
   const read = () => createHandoffStore({ files, warn: () => {} }).load();
   w.files = files;
+  w.taken = new Map();
   w.disk = {
     get json() {
       const loaded = read();
@@ -69,7 +70,11 @@ function storeDisk(w) {
     };
     return {
       load: () => store.load(),
-      snapshot: (state) => ({ snap: store.snapshot(state), state: JSON.parse(JSON.stringify(state)) }),
+      snapshot: (state) => {
+        const taken = { snap: store.snapshot(state), state: JSON.parse(JSON.stringify(state)) };
+        w.taken.set(taken.snap.main, taken.state); // a crash test asks what the main file on disk stands for
+        return taken;
+      },
       save: !ownSave
         ? land
         : async (taken) => {
@@ -253,8 +258,8 @@ export function createWorld({ mode = "auto" } = {}) {
 
   w.tmux = tmux; // so a test can step in on a tmux call
   const onDisk = onStore() ? storeDisk(w) : null;
-  w.build = ({ save: ownSave, ...overrides } = {}) =>
-    createHandoffEngine({
+  w.build = ({ save: ownSave, factory = createHandoffEngine, ...overrides } = {}) =>
+    factory({
       ...(onDisk
         ? onDisk(ownSave)
         : {

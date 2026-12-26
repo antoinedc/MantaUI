@@ -125,6 +125,25 @@ test("a change back to the filed version while a newer file is waiting can't be 
   assert.deepEqual(reload(), state);
 });
 
+test("a version overtaken while it was being filed is not taken as filed", async () => {
+  const files = memoryFiles();
+  const { store, reload } = setup(files);
+  const state = stateWith([record(1)]);
+  const first = files.holdRecordWrites();
+  await store.write(store.snapshot(state));
+  await first.reached;
+  state.records[ID(1)].text = "second";
+  await store.write(store.snapshot(state));
+  const second = files.holdRecordWrites();
+  first.open();
+  await second.reached;
+  state.records[ID(1)].text = "text 1"; // back to the version whose file has just landed, with "second" about to replace it
+  await store.write(store.snapshot(state));
+  second.open();
+  await store.idle();
+  assert.deepEqual(reload(), state);
+});
+
 test("a disk that refuses record files: the records stay in the main file, one warning, tried again later", async () => {
   const { files, save, reload, mainIds, warnings } = setup();
   const state = stateWith([record(1), record(2)]);

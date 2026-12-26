@@ -28,11 +28,11 @@ export function memoryFiles() {
       let reach;
       const wait = new Promise((r) => (open = r));
       const reached = new Promise((r) => (reach = r));
-      held = { wait, reach };
+      const mine = (held = { wait, reach });
       return {
         reached,
         open: () => {
-          held = null;
+          if (held === mine) held = null;
           open();
         },
       };
