@@ -4390,7 +4390,7 @@ const NOT_TIED = "This launch is not tied to an ask.";
  * the item's own ask can be inherited. An item the box filed for this run takes the run's ask. It never refuses or delays a launch: a failure
  * marks the record `askPending` and the sweep tries again. Outside the trial projects `linkAsk` answers nothing and the record is untouched.
  * Safe to repeat: the first ask written wins and only that write touches the sub-line. `how: "waiting"` is tied too: the launch named an ask
- * that the same step is still opening, and saving it fills the row.
+ * that the same step is still opening, and saving it fills the row. `how: "none"` can still be tied by its own reply, so its item is recorded too.
  */
 async function linkRunAsk(job, deps) {
   if (typeof deps.linkAsk !== "function" || !job || job.id == null || completionOwnerOf(job) !== "manta") return job; // (a result the box doesn't own, e.g. a built-in helper: not ours to tie)
@@ -4405,11 +4405,11 @@ async function linkRunAsk(job, deps) {
   };
   // (an adopted session's own parent is the one that started it; `parentSessionID` may be a window further up)
   const fromSession = job.sessionParentID ?? job.parentSessionID ?? "";
-  const res = await ask({ kind: "run", ref: job.id, fromSession, named: job.askRef?.ask, continues: job.continues ?? job.askRef?.continues, item: job.item?.id ?? job.tracker?.itemId, now: job.askRef?.now });
+  const res = await ask({ kind: "run", ref: job.id, fromSession, named: job.askRef?.ask, continues: job.continues ?? job.askRef?.continues, item: job.item?.id ?? job.tracker?.itemId, now: job.askRef?.now, at: job.createdAt });
   let error = res?.error;
   const named = res?.ask ?? (res?.how === "waiting" ? job.askRef?.ask : undefined);
   // (from the launching conversation: a row waiting for its ask is filled only from the conversation that opens it)
-  if (named && job.item?.how === "filed") error = (await ask({ kind: "item", ref: job.item.id, fromSession, named }))?.error;
+  if ((named || res?.how === "none") && job.item?.how === "filed") error = (await ask({ kind: "item", ref: job.item.id, fromSession, named, at: job.createdAt }))?.error;
   const note = error ?? (res?.nowRefused ? `The sub-line was refused: ${res.nowRefused}.` : res?.how === "none" ? NOT_TIED : undefined);
   const pending = error ? true : undefined;
   if (job.askNote === note && job.askPending === pending) return job;

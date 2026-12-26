@@ -23,9 +23,9 @@ Every function is **async**.
   - `{op:"none", messages?}`
   - `{op:"list"}`
 - `noteFor(sessionID)` → text, or `""`; behind `GET /api/asks/note?sessionID=` → `{text}`.
-- `link({kind, ref, fromSession, named, continues, item, now})` → `{ask, how, nowRefused?}`; never throws. `kind`: run, item, card,
+- `link({kind, ref, fromSession, named, continues, item, now, at})` → `{ask, how, nowRefused?}`; never throws. `kind`: run, item, card,
   delivery. `ref` and `continues` are record ids, `item` is a run's item or an item's parent, `named` an ask's id or its title, `now` a
-  launch's sub-line. A title matches whatever its capitals. `how: "waiting"`: that title isn't open yet; saving the ask fills the row.
+  launch's sub-line, `at` when the record was made if that isn't now. A title matches whatever its capitals. `how: "waiting"`: that title isn't open yet; saving the ask fills the row.
   A new run without `now` keeps a sub-line written since the launching conversation's current reply started, and clears an older one.
 - `openLines(project, max)` → array of `- <id>: <title>` lines.
 - `cardAnswer(fact)`: wired to the send hook in `index.mjs`; nobody else calls it.
@@ -41,7 +41,7 @@ tied to nothing. After a handoff the conversation just before counts too. One pa
 
 ## Filled when the ask is saved
 
-A run or item that named a title not yet open, from the same conversation; and, when the reply names exactly one ask, the cards and
-deliveries made since the reply started.
+A run or item that named a title not yet open, from the same conversation; and, when the reply names exactly one ask, the cards,
+deliveries, runs and items made since the reply started that named none. A run or item never takes an ask that has ended.
 
 A card's ask is found from the card's own link, so it is known only once something has called `link({kind:"card"})` for that card.

@@ -69,8 +69,8 @@ export function createAskStore({ handle, now = Date.now }) {
     },
     link: (kind, ref) => get(ASK_SQL.link, kind, ref) ?? null,
     /** The first write wins; a row that holds no ask takes one later (a repair, or an ask saved after it). */
-    putLink({ kind, ref, askId, fromSession, how, wanted = null, nowText = null }) {
-      run(ASK_SQL.putLink, kind, ref, askId, fromSession, how, wanted, nowText, now());
+    putLink({ kind, ref, askId, fromSession, how, wanted = null, nowText = null, at }) {
+      run(ASK_SQL.putLink, kind, ref, askId, fromSession, how, wanted, nowText, at);
     },
     unfilled: (fromSession) => all(ASK_SQL.unfilled, fromSession),
     fill: (kind, ref, askId, how) => run(ASK_SQL.fill, askId, how, kind, ref),
