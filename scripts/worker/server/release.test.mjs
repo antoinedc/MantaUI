@@ -43,6 +43,52 @@ function world(t, { installed = true } = {}) {
 
 const releases = (w) => readdirSync(w.paths.releases).sort();
 
+/** At each `sync`: the release then current, the program run just before, and the releases there. */
+function syncs(w) {
+  const seen = [];
+  const exec = w.exec;
+  w.exec = async (command, args) => {
+    if (command === "sync") seen.push({ args, current: currentRelease(w.paths), after: w.calls.at(-1), releases: releases(w) });
+    return exec(command, args);
+  };
+  return seen;
+}
+/** `w.exec` fails at the `n`th `sync`. */
+function failSync(w, n) {
+  let count = 0;
+  const exec = w.exec;
+  w.exec = async (command, args) => {
+    if (command === "sync" && ++count === n) throw new Error("sync failed");
+    return exec(command, args);
+  };
+}
+
+test("an update puts the new release on the disk before it becomes current, and the rest before old releases go", async (t) => {
+  const w = world(t);
+  const seen = syncs(w);
+  await w.update();
+  assert.equal(seen.length, 2);
+  const [first, second] = seen;
+  assert.deepEqual(first.args, []); // the whole system, not one folder
+  assert.equal(first.current, "r1");
+  assert.match(first.after, /link\.mjs --check$/);
+  assert.ok(w.calls.some((c) => c.startsWith("chmod ")) && first.releases.includes("r2.new"));
+  assert.deepEqual(second.args, []);
+  assert.equal(second.current, "r2");
+  assert.match(second.after, /manta-workspace probe$/);
+  assert.ok(second.releases.includes("r1"));
+});
+
+for (const [when, n] of [["before the new release is current", 1], ["after it was applied", 2]]) {
+  test(`an update whose sync fails ${when} leaves the earlier release current`, async (t) => {
+    const w = world(t);
+    failSync(w, n);
+    await assert.rejects(w.update(), /sync failed/);
+    assert.equal(currentRelease(w.paths), "r1");
+    assert.deepEqual(releases(w), ["current", "r1"]);
+  });
+}
+
 test("an update is installed beside the old release, checks itself, connects once, then becomes current", async (t) => {
   const w = world(t);
   assert.deepEqual(await w.update(), { release: "r2" });
@@ -91,7 +137,52 @@ test("the first install ends with the link enabled", async (t) => {
   await setup(JOINED, { paths: w.paths, exec: w.exec, fetchImpl: w.fetch });
   assert.equal(currentRelease(w.paths), "r2");
   assert.ok(existsSync(linkFile(w.paths)));
-  assert.equal(w.calls.at(-1), "systemctl restart manta-link.service");
+  assert.deepEqual(w.calls.slice(-2), ["systemctl restart manta-link.service", "sync"]);
+});
+
+test("the first install puts the release on the disk before it is current, and everything before it ends well", async (t) => {
+  const w = world(t, { installed: false });
+  staged(w);
+  const seen = syncs(w);
+  await setup(JOINED, { paths: w.paths, exec: w.exec, fetchImpl: w.fetch });
+  assert.equal(seen.length, 2);
+  const [first, last] = seen;
+  assert.deepEqual(first.args, []);
+  assert.equal(first.current, "");
+  assert.match(first.after, /^chmod /);
+  assert.deepEqual(last.args, []);
+  assert.equal(last.after, "systemctl restart manta-link.service");
+  assert.ok(w.calls.includes("systemctl enable --quiet manta-link.service"));
+  assert.equal(w.calls.at(-1), "sync");
+});
+
+test("a repair of the current release is put on the disk too", async (t) => {
+  const w = world(t);
+  writeFileSync(linkFile(w.paths), JSON.stringify({ url: "https://box.example", serverId: "srv-1", credential: "old" }));
+  const seen = syncs(w);
+  await setup({ ...JOINED, releaseId: "r1" }, { paths: w.paths, exec: w.exec, fetchImpl: w.fetch });
+  assert.equal(seen.length, 1);
+  assert.equal(w.calls.at(-1), "sync");
+});
+
+for (const [when, n] of [["before the release is current", 1], ["at its end", 2]]) {
+  test(`a first join whose sync fails ${when} leaves nothing`, async (t) => {
+    const w = world(t, { installed: false });
+    staged(w);
+    failSync(w, n);
+    await assert.rejects(setup(JOINED, { paths: w.paths, exec: w.exec, fetchImpl: w.fetch }), /sync failed/);
+    assert.equal(existsSync(w.paths.releases), false);
+    assert.deepEqual(w.fetched.at(-1), ["https://box.example/worker/v1/server/leave", "Server cred"]);
+  });
+}
+
+test("a repair whose sync fails before the release is current leaves the earlier one", async (t) => {
+  const w = world(t);
+  writeFileSync(linkFile(w.paths), JSON.stringify({ url: "https://box.example", serverId: "srv-1", credential: "old" }));
+  staged(w);
+  failSync(w, 1);
+  await assert.rejects(setup(JOINED, { paths: w.paths, exec: w.exec, fetchImpl: w.fetch }), /sync failed/);
+  assert.equal(currentRelease(w.paths), "r1");
 });
 
 /** The box's answers to the setup's one call, in order; an Error is a lost packet. */
@@ -123,7 +214,7 @@ test("the setup calls the box after the walls are proven and before the link is 
   await r.run();
   assert.equal(probedFirst, true);
   assert.deepEqual(r.calls.at(-1), ["https://box.example/worker/v1/server/poll", "Server cred", JSON.stringify({ release: "r2", check: true })]);
-  assert.equal(w.calls.at(-1), "systemctl restart manta-link.service");
+  assert.deepEqual(w.calls.slice(-2), ["systemctl restart manta-link.service", "sync"]);
 });
 
 test("a setup the box no longer waits for is refused with the sentence, and nothing is left", async (t) => {

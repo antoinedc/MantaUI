@@ -70,6 +70,10 @@ async function build(dir, { exec }) {
   await exec("chmod", ["-R", "a+rX,go-w", dir]);
 }
 
+/** What was just written is on the disk: a power cut would otherwise leave files that exist but are empty. All disks: the release,
+    the link file and the service files can be on different ones. */
+const flush = (exec) => exec("sync", []);
+
 async function makeCurrent(paths, id) {
   const next = join(paths.releases, "current.new");
   await rm(next, { force: true });
@@ -141,6 +145,7 @@ export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetc
       }
       await build(staging, { exec });
       await exec(join(staging, "node/bin/node"), [join(staging, SERVER, "link.mjs"), "--check"]);
+      await flush(exec);
       await rm(target, { recursive: true, force: true });
       await rename(staging, target);
     } catch (e) {
@@ -150,6 +155,7 @@ export async function update(spec, { paths = PATHS, exec = run, fetchImpl = fetc
     await makeCurrent(paths, want.releaseId);
     try {
       await apply(paths, exec);
+      await flush(exec);
     } catch (e) {
       await makeCurrent(paths, before);
       await apply(paths, exec);
@@ -196,6 +202,7 @@ export async function setup(joined, { paths = PATHS, exec = run, staging = join(
     const target = join(paths.releases, want.releaseId);
     if (currentRelease(paths) !== want.releaseId) {
       await build(staging, { exec });
+      await flush(exec);
       await rm(target, { recursive: true, force: true });
       await rename(staging, target);
       await makeCurrent(paths, want.releaseId);
@@ -206,6 +213,7 @@ export async function setup(joined, { paths = PATHS, exec = run, staging = join(
     await reachBox(joined, want.releaseId, { fetchImpl, now, pause });
     await exec("systemctl", ["enable", "--quiet", "manta-link.service"]);
     await exec("systemctl", ["restart", "manta-link.service"]);
+    await flush(exec);
   } catch (e) {
     const left = [];
     // the box drops the row it made
