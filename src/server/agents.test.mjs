@@ -2665,7 +2665,7 @@ test("handoff onBox: kept on the job when the lead says so, and verified against
     const input = { agent: b.agent, title: b.title, brief: b.brief };
     assert.deepEqual(await ok(f, b, { input }), { ok: false, error: "Only the lead can hand off work" }, "the running call did not say onBox");
     assert.equal((await ok(f, b, { input: { ...input, onBox: true } })).ok, true);
-    assert.equal(f.calls.startJob[0].onBox, true);
+    assert.equal([...f.calls.start, ...f.calls.startApproval][0].onBox, true);
   } finally {
     await f.cleanup();
   }
