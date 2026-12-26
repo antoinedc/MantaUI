@@ -150,7 +150,9 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
       const server = query.has("server") ? { id: query.get("server"), address: query.get("address") } : undefined;
       return plugin.capacity(query.get("projectId") ?? undefined, server);
     }),
-    "GET /freestyle-holds": ofPlugin("freestyleHolds", (plugin, req) => ({ holds: plugin.freestyleHolds(new URL(req.url, "http://x").searchParams.get("jobId")) })),
+    "GET /holder": ofPlugin("holder", (plugin, req) => ({ holder: plugin.holder(new URL(req.url, "http://x").searchParams.get("jobId")) })),
+    "GET /own-servers": ofPlugin("servers", (plugin) => ({ servers: plugin.servers() })),
+    "POST /own-servers/listed": ofPlugin("listed", async (plugin, req) => (plugin.listed((await readJson(req)).ids), { ok: true })),
     "POST /settings": async (req, res) => (await pluginOf().settings?.(await readJson(req)), send(res, 200, { ok: true })),
     // a login nobody applied must not look applied: the server's call fails
     "POST /login": async (req, res) => {

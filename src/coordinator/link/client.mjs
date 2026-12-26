@@ -170,8 +170,12 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
       const query = new URLSearchParams({ ...(projectId ? { projectId } : {}), ...(server ? { server: server.id, address: server.address } : {}) }).toString();
       return call("GET", query ? `/capacity?${query}` : "/capacity");
     },
-    /** With servers of the user's own: has Freestyle a machine of the job? → boolean */
-    freestyleHolds: async (jobId) => (await call("GET", `/freestyle-holds?jobId=${encodeURIComponent(jobId)}`)).holds,
+    /** With servers of the user's own: who has a workspace of the job → "freestyle", a server's id, or null. */
+    holder: async (jobId) => (await call("GET", `/holder?jobId=${encodeURIComponent(jobId)}`)).holder,
+    /** With servers of the user's own: → { <serverId>: { running, starting, unsaved, copies, lostAt } } (`ownPlugin.mjs`). */
+    ownServers: async () => (await call("GET", "/own-servers")).servers,
+    /** Every server the box lists now: what the coordinator keeps of any other is dropped. */
+    ownListed: (ids) => call("POST", "/own-servers/listed", { ids }),
     /** → { ok, key, fresh } or { ok: false, code, error }. Again with the same key: the same answer. */
     submit,
     stop: (key) => call("POST", `/runs/${encodeURIComponent(key)}/stop`),
