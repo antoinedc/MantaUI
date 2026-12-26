@@ -216,7 +216,8 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
     }
     const now = Date.now();
     return rows.map((row) => {
-      const { running = 0, unsaved = [], copies, lostAt } = facts[row.id] ?? {};
+      // (without the coordinator's answer nobody knows what work is only there: null, never "none")
+      const { running = 0, unsaved = null, copies, lostAt } = facts[row.id] ?? {};
       return { ...row, running, unsaved, ...serverState(row, { now, running, lostAt, copies, startsUntil: starts.restingUntil(row.id) }) };
     });
   }
@@ -406,18 +407,18 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
   const fromMachine = (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req);
 
   return {
-    /** Every listed server as `serverViews` has it, `unsaved` as task titles. Throws when the list can't be read. */
+    /** Every listed server as `serverViews` has it, `unsaved` as task titles (null: not known now). Throws when the list can't be read. */
     async servers() {
       if (!ownServers) return [];
       const views = await serverViews(ownServers.list());
-      if (!views.some((v) => v.unsaved.length)) return views;
+      if (!views.some((v) => v.unsaved?.length)) return views;
       const mine = ((await records()) ?? []).filter(onMachine);
       const titleOf = (jobId) => {
         const of = mine.filter((j) => runRoot(j.place.key) === jobId);
         const job = of.length ? newestAttempt(of) : null;
         return job?.title || job?.name || "a task";
       };
-      return views.map((v) => ({ ...v, unsaved: v.unsaved.map(titleOf) }));
+      return views.map((v) => ({ ...v, unsaved: v.unsaved?.map(titleOf) ?? null }));
     },
     /** Does a task run, or start, on that server? Throws when that can't be known. */
     async serverBusy(serverId) {

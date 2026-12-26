@@ -4,13 +4,14 @@
 import type { ReactNode } from "react";
 import { projectHue } from "../../shared/projectHue.mjs";
 
-export type PillTone = "ok" | "warn" | "danger" | "quiet";
+export type PillTone = "ok" | "warn" | "danger" | "quiet" | "run";
 
 /** A state in words, with its colour as a dot: the colour is never the only carrier (the words are always there). */
 export function StatePill({ tone, children }: { tone: PillTone; children: ReactNode }) {
   return (
     <span className="wm-pill" data-tone={tone}>
-      <i aria-hidden="true" />
+      {/* `run`: Manta is busy with it; the dot pulses as the sidebar's running dot does */}
+      <i aria-hidden="true" className={tone === "run" ? "motion-safe:animate-pulse" : undefined} />
       {children}
     </span>
   );

@@ -43,6 +43,7 @@ const API = {
   pluginsRegistry: () => Promise.resolve([]),
   opencodeReferences: () => Promise.resolve([]),
   launchersList: () => Promise.resolve([]),
+  serversList: () => Promise.resolve({ canAdd: true, servers: [], adding: [], box: { name: "my-box", running: 0, places: 4, cpuPct: null, memUsedPct: null, diskFreeGb: null } }),
 };
 
 let h: Harness | null = null;

@@ -371,6 +371,10 @@
   background: var(--danger-bg);
   color: var(--danger);
 }
+:root .wm-set .wm-pill[data-tone="run"] {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
 :root .wm-set .wm-meter {
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr) 44px minmax(0, 190px);

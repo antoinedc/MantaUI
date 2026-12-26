@@ -128,8 +128,6 @@ h1{font-size:22px;font-weight:620;line-height:1.2;letter-spacing:-.018em;margin-
 .setup{flex-wrap:nowrap;align-items:baseline;margin-top:4px;font-size:13.5px}.setup b{font-weight:550;color:var(--tx1);overflow-wrap:anywhere}
 .renewed{margin-top:8px;font-size:12.5px;color:var(--wait)}
 .sk{display:block;height:10px;border-radius:4px;background:var(--fill-active)}
-.empty{padding:32px 18px;text-align:center}
-.empty p{max-width:52ch;margin:0 auto 16px;color:var(--tx2)}
 .callout{margin-top:20px;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:var(--accent-bg);padding:12px 16px;color:var(--tx2)}
 .callout.bad{border-color:var(--danger);background:var(--danger-bg);display:flex;align-items:center;gap:12px;color:var(--tx1)}
 .callout.bad p{flex:1}
@@ -189,7 +187,7 @@ const tasks=(n)=>`${n} task${n===1?'':'s'}`, clock=(ms)=>new Date(ms).toLocaleTi
 
 /* ---------- the wording: one place, the same table as contract.md ---------- */
 function describe(s){
-  const its=s.running===1?'its task goes':`its ${s.running} tasks go`;
+  const its=s.running===1?'its task is':`its ${s.running} tasks are`;
   switch(s.state){
     case 'ready': return ['ok','Ready', s.reason==='update_failed'?'The last update didn’t work. It keeps running the previous version, and Manta tries again by itself.':''];
     case 'full': return ['quiet','Full','New tasks go elsewhere until one of these ends.'];
@@ -199,7 +197,7 @@ function describe(s){
     case 'removing': return s.since
       ? ['danger','Removing',`No contact since ${s.since}, so it isn’t cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand.`]
       : ['run','Removing', s.running?`Finishing ${tasks(s.running)}, then Manta cleans it up.`:'Cleaning up.'];
-    case 'unreachable': return ['danger',`No contact since ${s.since}`, (s.running?`If it isn’t back by ${s.until}, ${its} on elsewhere. `:'New tasks go elsewhere. ')+'Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'];
+    case 'unreachable': return ['danger',`No contact since ${s.since}`, (s.running?`If it isn’t back by ${s.until}, ${its} stopped and your chat is told. `:'New tasks go elsewhere. ')+'Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'];
     case 'unused': return {
       low_memory:['warn','Low on memory','Less than 1 GB is free. It takes new tasks again when there’s more.'],
       low_disk:['warn','Low on disk','It needs 10 GB free to take new tasks. Free up some space on it.'],
@@ -215,12 +213,18 @@ const readings=(s)=>[
   s.cpuPct!=null&&`Processor ${s.cpuPct}% used`, s.memUsedPct!=null&&`Memory ${s.memUsedPct}% used`, s.diskFreeGb!=null&&`${s.diskFreeGb} GB disk free`].filter(Boolean);
 
 /* ---------- invented servers ---------- */
+const theBox={name:'my-box',running:1,places:4,cpuPct:20,memUsedPct:40,diskFreeGb:90};
+function boxRow(b){
+  const full=b.running>=b.places;
+  return `<li class="row"><div class="lab"><div class="name"><b>${esc(b.name)}</b><small>This box</small><span class="pill" data-tone="${full?'quiet':'ok'}"><i aria-hidden="true"></i>${full?'Full':'Ready'}</span></div>
+    <div class="read">${readings(b).map((t)=>`<span>${t}</span>`).join('')}</div><p class="why">${full?'New tasks wait here until one of these ends, unless another server has room.':'Your chats run here, and tasks when no other server takes them.'}</p></div></li>`;
+}
 const S=(id,name,o={})=>({id,name,state:'ready',running:0,places:10,cpuPct:12,memUsedPct:31,diskFreeGb:182,unsaved:[],added:'24 Dec, 14:02',...o});
 const none={cpuPct:null,memUsedPct:null,diskFreeGb:null};
 const three=()=>[S('a','hetzner-fsn1',{running:2,cpuPct:25,memUsedPct:38}),S('b','vps-paris',{running:4,places:4,state:'full',cpuPct:81,memUsedPct:74,diskFreeGb:46}),S('c','office-nuc',{places:6,cpuPct:4,memUsedPct:22,diskFreeGb:410})];
 const STATES={
   several:['Several servers','The usual page. Try Add server and Remove; both play through.',()=>({servers:three()})],
-  empty:['No servers yet','First visit. No command is made until Add server is pressed.',()=>({servers:[]})],
+  empty:['Only the box','First visit: the box is already listed. No command is made until Add server is pressed.',()=>({servers:[]})],
   one:['One server, preparing','Just after the first server was added.',()=>({servers:[S('a','hetzner-fsn1',{state:'preparing',cpuPct:8})]})],
   busy:['At work on a server','Updating and removing: Manta is busy with these. Blue pulsing dot, as in the sidebar.',()=>({servers:[S('a','hetzner-fsn1',{state:'updating',running:2,cpuPct:25}),S('b','vps-paris',{state:'removing',running:2,cpuPct:33}),S('c','office-nuc',{state:'removing',places:6})]})],
   reasons:['Why a server gets no work','Every reason, one per row.',()=>({servers:[
@@ -292,11 +296,10 @@ function draw(){
   else if(st.view==='older') h+='<div class="callout" role="note">Update your box to use this</div>';
   else if(st.view==='error') h+='<div class="callout bad" role="alert"><p><b>Couldn’t load your servers.</b> The box didn’t answer.</p><button class="btn" data-act="reload">Try again</button></div>';
   else {
-    const empty=!st.servers.length&&!st.add, names=st.servers.map((s)=>s.name);
+    const names=[theBox.name,...st.servers.map((s)=>s.name)];
     const btn=`<button class="btn ${st.add?'':'primary'}" id="addbtn" data-act="add" aria-expanded="${!!st.add}" ${st.cant?'disabled aria-describedby="cant"':''}>${icon(PLUS)}Add server</button>`;
-    h+=`<div class="actions" ${empty&&!st.said?'style="min-height:0;margin:4px 0"':''}><p class="said ${st.said?.bad?'bad':''}" role="status">${esc(st.said?.text??'')}</p>${empty?'':(st.cant?`<p class="off" id="cant">${st.cant}</p>`:'')+btn}</div>`+addPanel();
-    if(empty) h+=`<div class="card"><div class="empty">${st.cant?`<p id="cant">${st.cant}</p>`:'<p>No servers yet. Tasks run on your box.</p>'}${btn}</div></div>`;
-    else if(st.servers.length) h+=`<ul class="card" aria-label="Your servers">${st.servers.map((s)=>row(s,names.filter((n)=>n===s.name).length>1)).join('')}</ul>`;
+    h+=`<div class="actions"><p class="said ${st.said?.bad?'bad':''}" role="status">${esc(st.said?.text??'')}</p>${st.cant?`<p class="off" id="cant">${st.cant}</p>`:''}${btn}</div>`+addPanel();
+    h+=`<ul class="card" aria-label="Your servers">${boxRow(theBox)}${st.servers.map((s)=>row(s,names.filter((n)=>n===s.name).length>1)).join('')}</ul>`;
   }
   const at=document.activeElement, had=$('page').contains(at), key=at.dataset?.remove;
   $('page').innerHTML=h;
@@ -316,7 +319,7 @@ function ask(sid){
   const s=find(sid), d=$('dlg'), silent=!!s.since, lost=s.unsaved, which=twin(s);
   const list=lost.length?`<ul>${lost.slice(0,5).map((t)=>`<li>${esc(t)}</li>`).join('')}${lost.length>5?`<li>and ${lost.length-5} more</li>`:''}</ul>`:'';
   const body=silent
-    ?`<p>Manta has no contact with it, so it can’t clean it up. Its access ends now${s.running?`, and ${s.running===1?'its task goes':`its ${s.running} tasks go`} on elsewhere`:''}. Next you get a command to clean it up yourself.</p>${list?`<p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>${list}`:''}`
+    ?`<p>Manta has no contact with it, so it can’t clean it up. Its access ends now.${s.running?` Its ${s.running===1?'task is':`${s.running} tasks are`} stopped. Your chat is told and can continue ${s.running===1?'it from its':'them from their'} last saved work.`:''} Next you get a command to clean it up yourself.</p>${list?`<p>This work is on that server only. It’s deleted when you run the command, or 7 days after the server is back online:</p>${list}`:''}`
     :`<p>${s.running?`Its ${s.running===1?'running task finishes':`${s.running} running tasks finish`} first, and it gets no new ones. Then `:''}Manta deletes everything it put there. Your own programs and files stay.</p>${list?`<p>This work is on that server only and will be lost:</p>${list}`:''}`;
   d.innerHTML=`<h3 id="dlg-h">Remove ${esc(s.name)}?</h3><div class="body">${which}${body}</div><footer><button class="btn" data-d="cancel">Cancel</button><button class="btn danger" data-d="yes">${list&&!silent?'Remove and lose this work':'Remove'}</button></footer>`;
   d.closedBy='closerequest'; d.onclick=(e)=>{const a=e.target.closest('[data-d]')?.dataset.d;if(a==='yes'){remove(s,silent)}else if(a==='cancel'||e.target===d&&!inside(e,d)) d.close()};
@@ -340,7 +343,7 @@ function remove(s,silent){
 }
 async function copy(b,from){
   let ok=true; try{await navigator.clipboard.writeText($(from).textContent)}catch{ok=false;getSelection().selectAllChildren($(from))}
-  const t=ok?'Copied':'Couldn’t copy. It’s selected: press Ctrl+C'; b.innerHTML=(ok?icon(CHECK):'')+`<span role="status">${t}</span>`;
+  const t=ok?'Copied':'Couldn’t copy. It’s selected: copy it yourself'; b.innerHTML=(ok?icon(CHECK):'')+`<span role="status">${t}</span>`;
   clearTimeout(b.t); b.t=setTimeout(()=>{if(b.isConnected)b.innerHTML=icon(COPY)+'<span>Copy command</span>'},ok?2000:6000);
 }
 document.addEventListener('click',(e)=>{

@@ -42,7 +42,7 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 | updating | Updating (run) | Its running tasks go on. New ones go elsewhere until it's done. (No tasks: New tasks go elsewhere until it's done.) |
 | removing | Removing (run) | Finishing N tasks, then Manta cleans it up. / Cleaning up. **No Remove button** |
 | removing + `since` | Removing (danger) | No contact since T, so it isn't cleaned up yet. Wait for it to come back, or remove it now and clean it up by hand. |
-| unreachable | No contact since T (danger) | [If it isn't back by U, its N tasks go on elsewhere. \| New tasks go elsewhere.] Check that it's on and online. If it is, run a new Add server command on it to repair the connection. |
+| unreachable | No contact since T (danger) | [If it isn't back by U, its N tasks are stopped and your chat is told. \| New tasks go elsewhere.] Check that it's on and online. If it is, run a new Add server command on it to repair the connection. |
 | unused `low_memory` | Low on memory (warn) | Less than 1 GB is free. It takes new tasks again when there's more. |
 | unused `low_disk` | Low on disk (warn) | It needs 10 GB free to take new tasks. Free up some space on it. |
 | unused `starts_failed` | Tasks didn't start (warn) | The last two couldn't start here and went elsewhere. Manta tries this server again at U. |
@@ -50,6 +50,16 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 | unused `not_isolated` | Not safe for tasks (danger) | It no longer keeps tasks away from your files and private network, so it runs none. Restart it to check again, or remove it. |
 | unused `clean_failed` | Not removed (danger) | Manta couldn't clean it up. It gets no tasks. Try Remove again. |
 | unused, unknown reason | Not taking tasks (warn) | New tasks go elsewhere. |
+
+**The box (always the first row).** The server the user already has is listed with nothing to press; it replaces the empty state.
+Same look and readings line as the others. Its name, with "This box" quiet beside it. No Remove and no other control (unpairing stays on the Box page).
+
+| State | Pill (tone) | Reason line |
+|---|---|---|
+| running < places | Ready (ok) | Your chats run here, and tasks when no other server takes them. |
+| running ≥ places | Full (quiet) | New tasks wait here until one of these ends, unless another server has room. |
+
+`servers:list` always carries it: `box: { name, running, places, cpuPct, memUsedPct, diskFreeGb }`. An added server with the box's name shows "added …".
 
 - **Readings:** "2 of 10 tasks running · Processor 25% used · Memory 38% used · 182 GB disk free". Leave out what is `null`; never show 0 for unknown.
   All unknown on a ready server: "No readings yet". With no contact, show only the tasks running. Processor is load ÷ cores, at most 100%.
@@ -59,7 +69,7 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 - **Add panel after the command is used:** no command and no Copy; the texts are in the mockup (setting itself up, repairing, stopped).
   When the panel is closed meanwhile, only the list and the line beside the button tell the end.
 - **Order:** the order they were added. Rows never move by load.
-- **Whole page:** loading, empty, couldn't load, older box, can't add (reason beside the disabled button). All in the mockup, as are the Add panel's and dialogs' sentences.
+- **Whole page:** loading, only the box, couldn't load, older box, can't add (reason beside the disabled button; the box's row still shows). All in the mockup, as are the Add panel's and dialogs' sentences.
 
 ## What the box must send (for @tech-lead; changes to spec §7)
 1. `reason` is one of the codes above, not a sentence: the app words it, and an unknown code has a fallback.
@@ -102,6 +112,7 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 - The two sentences stay above the command, visible whenever a command is.
 - "X was added" is never said before the server has called the box.
 - The confirmation names the unsaved tasks (first 5, then "and N more") and its button says "Remove and lose this work".
+  When the box can't tell (`unsaved: null`): "Manta can't tell right now if some work is only on this server. If there is, it will be lost."
 - A failed Remove request leaves the row as it was and says "Couldn't remove X: the box didn't answer. Try again."
 
 ## Acceptance
@@ -111,7 +122,7 @@ No new tokens. New hook classes: `manta-servers-add`, `manta-servers-panel`, `ma
 - Ctrl-C during the setup: no row at any moment; the panel says it stopped and shows a new command that works.
 - The setup killed so that it can't report: no row, and after 15 minutes the box has dropped it.
 - Box restarted with one healthy and one long-silent server: Reconnecting then Ready, without Remove meanwhile; the other keeps its old "No contact since".
-- A known server running the command: one row, "X was already here. Its connection is repaired."
+- A known server running the command: one row, "X was already here. Its connection is repaired." One that is being removed, or wasn't cleaned up: "X is connected again, but you removed it, so it gets no tasks."
 - 15 minutes with the panel open: a new command, the note above it, and Copy copies the new one. With the panel closed, none is made.
 - A blocked clipboard says so and selects the command.
 - Escape and a click outside don't close the clean-up dialog.

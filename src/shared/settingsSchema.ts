@@ -50,6 +50,7 @@ export type SettingPlatform = "both" | "desktop" | "mobile";
 export type SettingSectionId =
   | "general"
   | "box"
+  | "servers"
   | "accounts"
   | "models"
   | "background"
@@ -106,6 +107,7 @@ export type SettingEntry = {
 export const SETTING_SECTIONS: SettingSection[] = [
   { id: "general", label: "General" },
   { id: "box", label: "Box", group: "SETUP" },
+  { id: "servers", label: "Servers", group: "SETUP" },
   { id: "accounts", label: "Accounts", group: "SETUP" },
   { id: "models", label: "Models", group: "SETUP", wide: true },
   { id: "background", label: "Background work", group: "SETUP" },
@@ -255,6 +257,19 @@ export const SETTINGS: SettingEntry[] = [
     configKey: "opencodePort",
     platform: "desktop",
     default: 14096,
+  },
+
+  // ----- servers (the user's own, #486) -----
+  // One custom anchor: ServersCard draws the page (list, Add server, Remove).
+  {
+    id: "serversCard",
+    section: "servers",
+    label: "Servers",
+    help: "Your own servers for handed-off tasks: add one with a command, see whether it takes work, or remove it.",
+    control: "custom",
+    configKey: null,
+    platform: "desktop",
+    default: null,
   },
 
   // ----- accounts (subscriptions + custom endpoints — one list) -----

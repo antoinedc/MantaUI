@@ -28,6 +28,7 @@ export const WHATS_NEW_DEFAULT_ICON = "sparkles";
 export const WHATS_NEW_SETTINGS_SECTIONS = Object.freeze([
   "general",
   "box",
+  "servers",
   "accounts",
   "models",
   "background",

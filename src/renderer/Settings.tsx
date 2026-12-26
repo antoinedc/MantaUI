@@ -14,6 +14,7 @@ import {
   Folder,
   Plug,
   Mic,
+  Server,
 } from "lucide-react";
 import { useStore } from "./store";
 import { ConfirmModal } from "./ConfirmModal";
@@ -29,6 +30,7 @@ import { ModelLedgerCard } from "./ModelLedgerCard";
 import { OptimizerCard } from "./OptimizerCard";
 import { SummaryModelCard } from "./SummaryModelCard";
 import { KnowledgeCard } from "./settings/KnowledgeCard";
+import { ServersCard } from "./settings/ServersCard";
 import { ResearchSourcesCard } from "./settings/ResearchSourcesCard";
 import { BackgroundWorkCard } from "./settings/BackgroundWorkCard";
 import { AutonomyCard } from "./settings/AutonomyCard";
@@ -238,6 +240,7 @@ function SettingField({ entry, value, onCommit, credential }: {
 const SECTION_ICONS: Record<SettingSectionId, typeof SettingsIcon> = {
   general: SettingsIcon,
   box: Terminal,
+  servers: Server,
   accounts: KeyRound,
   models: Sparkles,
   background: Gauge,
@@ -931,14 +934,14 @@ export function Settings({
     const preload = getMantaPreload();
     if (!preload?.authUnpair) {
       setRemovingBox(false);
-      setRemoveResult({ ok: false, message: "Removing a server is only supported in the desktop app." });
+      setRemoveResult({ ok: false, message: "Unpairing is only supported in the desktop app." });
       return;
     }
     try {
       const outcome = await preload.authUnpair();
       await useStore.getState().refresh().catch(() => {});
       if (outcome.ok) { setRemoveResult({ ok: true, message: "" }); onClose(); return; }
-      setRemoveResult({ ok: false, message: outcome.message || "The server's token could not be revoked remotely. Local credentials were cleared." });
+      setRemoveResult({ ok: false, message: outcome.message || "This computer’s access could not be ended on the box. The box was forgotten on this computer." });
     } catch (e) {
       setRemoveResult({ ok: false, message: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -1042,6 +1045,14 @@ export function Settings({
       return (
         <SettingsRow name={entry.label} help={entry.help}>
           <Button tone="default" onClick={() => { setQuery(""); setActiveTab("research"); }}>Open Research sources</Button>
+        </SettingsRow>
+      );
+    }
+    if (entry.id === "serversCard") {
+      // Search hit for the Servers section (a `custom` entry): jump to it.
+      return (
+        <SettingsRow name={entry.label} help={entry.help}>
+          <Button tone="default" onClick={() => { setQuery(""); setActiveTab("servers"); }}>Open Servers</Button>
         </SettingsRow>
       );
     }
@@ -1228,9 +1239,9 @@ export function Settings({
           </GroupCard>
 
           <GroupCard title="Danger zone" danger>
-            <ActionRow name="Remove server" help="Forget this server on the desktop. If the server is reachable, its current token is revoked too.">
+            <ActionRow name="Unpair this box" help="Forget this box on this computer. If the box can be reached, this computer’s access to it ends too.">
               <Button onClick={() => setConfirmRemove(true)} disabled={removingBox} tone="default">
-                {removingBox ? "Removing…" : "Remove server"}
+                {removingBox ? "Unpairing…" : "Unpair…"}
               </Button>
             </ActionRow>
             {removeResult && !removeResult.ok && <div role="alert" className="text-body text-warn">{removeResult.message}</div>}
@@ -1238,6 +1249,7 @@ export function Settings({
         </>
       );
     }
+    if (section === "servers") return <ServersCard />;
     if (section === "accounts") {
       // Subscriptions + custom endpoints merged into ONE Accounts list
       // (BET-1250). Both are "a way to reach a model that costs something and
@@ -1569,9 +1581,9 @@ export function Settings({
       {/* In-app confirm: Remove box (replaces window.confirm — BET-419 §D). */}
       <ConfirmModal
         open={confirmRemove}
-        title="Remove this server?"
-        body="The desktop will forget its pairing and saved projects. If the server is reachable, its current token is also revoked. If the server is offline, the local credentials are cleared and the server's token will be rotated the next time it starts."
-        confirmLabel="Remove"
+        title="Unpair this box?"
+        body="This computer forgets the box and your list of projects. If the box can be reached, this computer’s access to it ends too. If it can’t, that access ends when the box next starts."
+        confirmLabel="Unpair"
         onConfirm={() => void removeBox()}
         onCancel={() => setConfirmRemove(false)}
       />
