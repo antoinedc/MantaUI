@@ -204,7 +204,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { cutOffEnd, createDelegateEngine, MAX_RUNNING_JOBS, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
+import { cutOffEnd, logIdleAsks, createDelegateEngine, MAX_RUNNING_JOBS, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -246,7 +246,10 @@ import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
+import { createAskStore } from "./asks/store.mjs";
 import { createAsksRoute } from "./asks/routes.mjs";
+import { createHiddenEventFilter } from "./hiddenAsk.mjs";
+import { withAsksScope } from "./toolScopes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
@@ -759,6 +762,7 @@ const handoffEngine = createProductionHandoff({
   publish: (evt) => bus.publish(evt),
   delegate: () => delegateEngine,
   openQuestions: (sid) => taskQuestions.openFor(sid), // (built further down: a handoff resumed before that says the cards couldn't be read)
+  openAsks: (sid) => asksForHandoff(sid), // (a function declared further down)
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
@@ -1659,6 +1663,38 @@ const projectActions = createProjectActions({
 });
 const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
 const { promise: repeatGateLater, resolve: repeatGateBuilt } = Promise.withResolvers(); // built further down too
+// The ask record, once built (further down): the engines built before it reach it through this.
+let asksRef = null;
+const linkAsk = (input) => asksRef?.link(input);
+const quietAsksLogged = new Map();
+const trialAskProjects = async () => (await local.configGet())?.asks?.trialProjects ?? [];
+/** The open asks a handoff carries over: those of the chat's project (Manta's own chat: of every trial project), for a chat Manta leads. */
+async function asksForHandoff(sessionID) {
+  const trial = await trialAskProjects();
+  if (!trial.length || !asksRef) return [];
+  const chat = await createSessionFacts({ classifySession: (sid) => agentsEngine.classifySession(sid), projectScope: (sid) => agentsEngine.projectScope(sid) })(sessionID);
+  if (!chat.led) return [];
+  const lines = await Promise.all((chat.own ? trial : [chat.project]).map((p) => asksRef.openLines(p, 30)));
+  return lines.flat().slice(0, 30);
+}
+/** Asks spec §2.3: only a log line, nothing is woken. A scheduled task of the conversation the ask was opened in counts as a timer. */
+async function lookForQuietAsks() {
+  const trial = await trialAskProjects();
+  if (!trial.length) return;
+  const store = createAskStore({ handle: requestsEngine.store.trackerHandle() });
+  await logIdleAsks({
+    openAsks: () => trial.flatMap((p) => store.openAsks(p, 100)),
+    linksOf: (id) => store.linksOfAsk(id),
+    loadRecords: () => delegateEngine.loadRecordsStrict(),
+    card: (id) => taskQuestions.get(id),
+    hasTimer: async (a) => {
+      const sessions = new Set([a.home_session, handoffEngine.resolveAdmissionTarget(a.home_session).target]);
+      return (await loadScheduleJobs()).some((j) => sessions.has(j.sessionID));
+    },
+    logged: quietAsksLogged,
+  });
+}
+
 const delegateEngine = createDelegateEngine({
   get remote() {
     return workers.remote();
@@ -1678,6 +1714,9 @@ const delegateEngine = createDelegateEngine({
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
+  // which ask each run belongs to (src/server/asks, built further down), and the trial's quiet-ask log
+  linkAsk: (input) => asksRef?.link(input),
+  sweepAsks: async () => { if (asksRef) await lookForQuietAsks(); },
   // a task started, paused, resumed or stopped is also a hint for the Fleet page (the client debounces its refetch)
   publish: (evt) => {
     bus.publish(evt);
@@ -1862,6 +1901,7 @@ streamInterp.onActivity(delegateEngine.observeActivity);
 const { promise: knowledgeLayer, resolve: knowledgeLayerBuilt } = Promise.withResolvers(); // the knowledge layer is built later, after a few awaits
 const questionProjectOf = createQuestionProjectOf(() => knowledgeLayer);
 const taskQuestions = createTaskQuestions({
+  linkAsk,
   delegate: delegateEngine,
   oc,
   publish: (payload) => {
@@ -3134,6 +3174,7 @@ const agentsEngine = createAgentsEngine({
   trackerRoundOf: (sessionId) => trackerEngine.roundOfSession(sessionId), // the handler of a round, from the tracker's own launch row (outlives the task list's record)
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
+  asksOffered: (sid) => asks.offeredTo(sid), // the ask record is built further down; a lead brief is asked long after boot
   topicsLead: {
     projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
     liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : undefined), // routines and Conversation: the project's chat; undefined = not built yet
@@ -3469,6 +3510,7 @@ const asks = createAsksEngine({
   userStarted: createUserStarted({ promptOrigins, correlator: commandCorrelator }), commandOf: (id) => commandCorrelator.originOf(id),
   thread: (sid) => handoffEngine.thread(sid), runs: () => delegateEngine.loadRecordsStrict(), card: (id) => taskQuestions.get(id),
 });
+asksRef = asks;
 void asks.start().catch((e) => console.warn("[asks] couldn't note when the trial projects were turned on:", e?.message ?? e));
 const asksRoute = createAsksRoute({ engine: asks, readJsonBody: (req) => readJsonBody(req), respondJson });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
@@ -3562,6 +3604,7 @@ const projectRulesFor = createProjectRules({
 // the per-project version of the work-modes reads: every writer names the projects it touched; `work.changed {projects, version}` goes out coalesced (src/server/work/versions.mjs)
 const workVersions = createWorkVersions({ publish: BUS_PUBLISH_DEPS.publish });
 const trackerEngine = createTrackerEngine({
+  linkAsk,
   requestStore: requestsEngine.store,
   setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules
   hasSeat: trackerHost.hasSeat,
@@ -3954,6 +3997,7 @@ const workFeed = createBoxWorkFeed({
 const requestArtifacts = registerRequestArtifacts({
   recorder: artifactWork.recorder, deliver: artifactWork.deliver, fileOf: (req) => workers.fileOf(req), pageOwners: (req) => workers.pageOwners(req),
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
+  onCaptured: (receipt) => linkAsk({ kind: "delivery", ref: receipt.id, fromSession: receipt.producer.sessionId }),
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
   readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
 });
@@ -4429,6 +4473,8 @@ const modelRetryLog = createModelRetryLog({
   },
 });
 
+const isHiddenEvent = createHiddenEventFilter(); // no client gets the events of an `ask` call
+
 /** Everything the pump does with an event once the background jobs', trials' and captured chat questions' own handling is out of the way. */
 function pumpRest(raw) {
   if (raw?.type !== "permission.asked") interpretEvent(raw);
@@ -4469,7 +4515,7 @@ function pumpRest(raw) {
       console.warn("[opencode-pump] observer failed:", e?.message ?? e);
     }
   }
-  if (raw?.type !== "permission.asked") bus.publish({ kind: "opencode", payload: raw });
+  if (raw?.type !== "permission.asked" && !isHiddenEvent(raw)) bus.publish({ kind: "opencode", payload: raw });
 }
 
 // A question raised in a session no job and no trial owns (a chat, an agent's conversation, a subagent): stored and answered at once (src/server/chatQuestionCapture.mjs)
@@ -5567,7 +5613,8 @@ const handleRequest = async (req, res) => {
         respondJson(res, 405, { error: "method not allowed" });
         return;
       }
-      const r = await agentsEngine.toolSet(url.searchParams.get("sessionID") || "");
+      const sid = url.searchParams.get("sessionID") || "";
+      const r = await withAsksScope(await agentsEngine.toolSet(sid), sid, asks.offeredTo);
       if (r.status === "unknown") respondJson(res, 503, { error: "couldn't work out this session's tools right now" });
       else respondJson(res, 200, r.cache === false ? { keep: r.keep, cache: false } : { keep: r.keep });
     } catch (e) {

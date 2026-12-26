@@ -125,6 +125,7 @@ function askExtra(ask) {
 const noopLog = { warn: () => {} };
 
 export function createTrackerEngine({
+  linkAsk = null, // `asks.link`: which ask a filed item belongs to
   requestStore,
   setup: readSetup = async () => EMPTY_SETUP, // () → { labels, rules }: the box's tracker setup (setup.mjs); throws when it can't be read
   now = Date.now,
@@ -836,7 +837,7 @@ export function createTrackerEngine({
     return isClosed(item) && !isLook(own) && !isLook(item) ? null : item;
   }
 
-  async function file(caller, input = {}) {
+  async function file(caller, input = {}, from = {}) {
     need(caller, "file");
     const title = oneLine(input.title, 400), why = oneLine(input.why, 2000);
     if (!title || title.length > 120) fail("INVALID", "A title is 1 to 120 characters");
@@ -857,7 +858,8 @@ export function createTrackerEngine({
     const filerId = String(caller.kind === "you" ? "user" : caller.filerId ?? caller.id ?? "agent");
     const key = oneLine(input.dedupeKey, 200) || `${normalise(title)}|${filerKind}:${filerId}`;
     const actor = actorOf(caller);
-    return transact(() => {
+    let parentOf = null;
+    const filed = transact(() => {
       const existing = get("SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')", project, key)
         // (filed with no project before and placed since: the same work, so the user isn't asked again which project it is for)
         ?? (project == null ? get(`SELECT * FROM item WHERE dedupe_key=? AND filer_kind=? AND filer_id=? AND state_category IN ('open','active')
@@ -882,6 +884,7 @@ export function createTrackerEngine({
         const parent = find({ ...caller, kind: "system", project }, input.parent, { input: { project }, mutate: false });
         if ((parent.project_slug ?? null) !== (project ?? null)) fail("INVALID", "A follow-up belongs to the same project as its parent");
         parentId = parent.id;
+        parentOf = parentId;
       }
       const suggested = { labels: Array.isArray(input.suggestLabels) ? input.suggestLabels.slice(0, 5).map((l) => oneLine(l, 80)) : [], priority: input.suggestPriority ?? null };
       const { id, title: storedTitle, why: storedWhy } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
@@ -892,6 +895,18 @@ export function createTrackerEngine({
       if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(storedTitle, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
       return { ok: true, deduped: false, item: view(itemRow(id)) };
     });
+    // the ask the item carries (asks spec §2.4), once it is saved. A line added to an existing item (`filed: false`) makes no record of its own
+    if (filed.filed !== false) await tieItem(filed.item.id, { fromSession: from.sessionID, named: input.ask, item: parentOf });
+    return filed;
+  }
+
+  /** `linkAsk` (`asks.link`) never refuses a filing: its own failures are logged there, and a throw here is too. */
+  async function tieItem(ref, facts) {
+    try {
+      await linkAsk?.({ kind: "item", ref, ...facts, fromSession: facts.fromSession ?? "" });
+    } catch (e) {
+      log.warn?.(`[tracker] couldn't tie item ${ref} to its ask: ${e?.message ?? e}`);
+    }
   }
 
   async function read(caller, input = {}) {
@@ -2334,6 +2349,7 @@ export function createTrackerEngine({
       const i = itemRow(id);
       if (i.state_category !== "done" || i.project_slug == null || isLook(i) || removed.has(i.project_slug)) continue;
       if (get("SELECT 1 AS x FROM item_event WHERE item_id=? AND kind='look-filed'", id)) continue; // before the transaction: each one costs a read of the whole store
+      let lookId = null;
       transact(() => {
         const lines = all(`SELECT data FROM item_event WHERE item_id IN (${ids.map(() => "?").join(",")}) AND kind='commented' AND json_extract(data,'$.finding') IS NOT NULL ORDER BY seq`, ...ids).map((r) => parse(r.data).text);
         const actor = { kind: "system", id: "look" };
@@ -2345,7 +2361,9 @@ export function createTrackerEngine({
         event(filed.id, "created", actor, { title: filed.title, why: filed.why, suggested: { labels: [], priority: null }, parent: i.number, notBefore: null });
         for (const text of lines) event(filed.id, "commented", actor, { text, gathered: true });
         event(id, "look-filed", actor, { item: filed.number });
+        lookId = filed.id;
       });
+      if (lookId) void tieItem(lookId, { item: id }); // (in the background: this pass is synchronous, and tieItem never throws)
     }
   }
 

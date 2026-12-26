@@ -81,13 +81,18 @@ test("a follow-up-only latest message ('status?') attaches the work to the earli
   assert.equal(result.request.requestId, w.store.readList({ sessionId: "lead" }).requests[0].request.requestId);
 });
 
-test("a stale revision, a pre-enrollment source and a cross-project target all attach and launch", async (t) => {
-  const w = await world(t); w.classify();
-  const first = w.store.readList({ sessionId: "lead" }).requests[0];
+/** The user changes their request afterwards. */
+function revise(w, requestId) {
   const text = "Also sort descending";
   w.store.reserveHuman({ sessionId: "lead", messageId: "revise", text, createdAt: 10 });
   w.store.delivered({ sessionId: "lead", messageId: "revise", origin: "user" });
-  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId: first.request.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+}
+
+test("a stale revision, a pre-enrollment source and a cross-project target all attach and launch", async (t) => {
+  const w = await world(t); w.classify();
+  const first = w.store.readList({ sessionId: "lead" }).requests[0];
+  revise(w, first.request.requestId);
   const c = counter();
   const stale = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, requestRevision: 1 }, "stale"), launch: trackedLaunch(c) });
   assert.equal(stale.status, "started", JSON.stringify(stale));
@@ -346,7 +351,7 @@ test("resume only continues this caller's own operation with the same intent: un
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, agent: "reviewer", resumeOperationId: first.operationId }, "changed"), launch }), { code: "idempotency_conflict" }, "a different agent is a different launch (a reworded brief is not: the stored one runs)");
   await assert.rejects(w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", resumeOperationId: "op_unknown" }, launch }), { code: "not_found" }, "even outside a tracked conversation");
   assert.equal(count(), 1, "nothing new was launched");
-  const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
+  const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId, now: "Trying once more" }, "same"), launch });
   assert.equal(same.operationId, first.operationId);
   assert.equal(count(), 1);
 });
@@ -381,7 +386,7 @@ test("a launch refused by a full box is retried by its operation id once a slot 
   assert.equal(w.store.resolvePending(first.operationId).status, "never_started");
   g.open = true;
   // the scheduled retry rewrote the brief (same intent, different wording): the stored brief is what runs
-  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { brief: "Both directions, implemented" }), launch: g.launch });
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { brief: "Both directions, implemented", ask: "ask_added" }), launch: g.launch });
   assert.equal(retry.ok, true, JSON.stringify(retry));
   assert.equal(retry.status, "started");
   assert.equal(retry.operationId, first.operationId, "the same operation, not a second identity");
@@ -392,6 +397,16 @@ test("a launch refused by a full box is retried by its operation id once a slot 
   // delivering the same retry again, or retrying a started operation, never launches again
   const again = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
   assert.equal(again.operationId, first.operationId); assert.equal(g.started, 1);
+});
+
+test("a retry may name the ask differently: an id in place of a title runs the stored launch", async (t) => {
+  const w = await world(t); w.classify();
+  const g = gate();
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, ask: "Slow calendar" }, "first"), launch: g.launch });
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { ask: "ask_1234" }), launch: g.launch });
+  assert.equal(retry.status, "started", JSON.stringify(retry));
+  assert.equal(g.inputs.at(-1).ask, "Slow calendar");
 });
 
 test("a retry while the box is still full is refused again, harmlessly, and the operation stays retryable", async (t) => {
@@ -581,10 +596,7 @@ test("when the durable guard can't be written, the untracked launch doesn't star
 
 test("a request revised after the refusal: the retry attaches to its latest revision", async (t) => {
   const { w, g, first } = await refusedFirst(t);
-  const text = "Also sort descending";
-  w.store.reserveHuman({ sessionId: "lead", messageId: "revise", text, createdAt: 10 });
-  w.store.delivered({ sessionId: "lead", messageId: "revise", origin: "user" });
-  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId: w.store.context({ sessionId: "lead" }).requests[0].request.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  revise(w, w.store.context({ sessionId: "lead" }).requests[0].request.requestId);
   g.open = true;
   const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
   assert.equal(retry.status, "started", JSON.stringify(retry));

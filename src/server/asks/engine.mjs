@@ -360,7 +360,12 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       return one() ?? { askId: "", how: "none", late: one };
     };
     const rules = {
-      run: [async () => found(linked("run", continues), "continues"), byName, async () => found(await launcher(), "launcher"), async () => found(linked("item", item), "item")],
+      // A continued run keeps its ask unless it names another one (its own ask's title, open or not, is not another).
+      run: [async () => {
+        const old = linked("run", continues);
+        const hit = await byName();
+        return hit && !(hit.how === "waiting" && old && plain(store.ask(old).title) === plain(named)) ? hit : found(old, "continues");
+      }, async () => found(await launcher(), "launcher"), async () => found(linked("item", item), "item")],
       item: [byName, async () => found(await launcher(), "filer"), async () => found(linked("item", item), "parent")],
       card: [async () => found(await launcher(), "asker"), byReply],
       delivery: [async () => found(await launcher(), "asker"), byReply],

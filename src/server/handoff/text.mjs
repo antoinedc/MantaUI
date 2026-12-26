@@ -158,7 +158,9 @@ export function factGroups(f = {}) {
     out.push(line(INF, `standing instructions the user gave this session${at}:`));
     for (const c of items) out.push(`  - ${c}`);
   }
-  return { protectedFacts: prot, facts: out };
+  // the project's open asks (asks spec §2.4): never dropped, and kept apart so the protected lines' own cap can't push them out
+  const asks = (f.openAsks ?? []).filter((a) => typeof a === "string" && a);
+  return { protectedFacts: prot, facts: out, ...(asks.length ? { openAsks: [line(OBS, "open asks of this project (the user's requests still open):"), ...asks.map((a) => `  ${a}`)] } : {}) };
 }
 
 /**
@@ -169,11 +171,12 @@ export function factGroups(f = {}) {
  * facts from the end, then trims the body from its end.
  * @returns {{ text: string, truncated: { facts: boolean, body: boolean } }}
  */
-export function composeHandoffText({ body, facts = [], protectedFacts = [], maxTokens = MAX_TEXT_TOKENS } = {}) {
+export function composeHandoffText({ body, facts = [], protectedFacts = [], openAsks = [], maxTokens = MAX_TEXT_TOKENS } = {}) {
   let b = String(body ?? "").replace(/\s+$/, "");
   const kept = [...facts];
   const prot = [...protectedFacts];
   while (prot.length > 1 && estimateTokens(prot.join("\n")) > PROTECTED_FACTS_MAX_TOKENS) prot.pop();
+  prot.push(...openAsks);
   const hasFacts = () => prot.length > 0 || kept.length > 0 || trunc.facts;
   const build = (bodyText) =>
     !hasFacts() ? bodyText : `${bodyText}\n\n${FACTS_HEADING}\n${[...prot, ...kept, ...(trunc.facts ? ["- (observed) … more context omitted to keep this prompt short"] : [])].join("\n")}`;

@@ -145,6 +145,7 @@ export function createHandoffEngine(deps = {}) {
     onPendingSendCleared = () => {},
     onHeldFailure = () => {},
     gather = {},
+    openAsks = async () => [], // (sessionId) → the project's open asks as lines, at most 30; [] outside the trial projects
     openQuestions = async () => [], // (sessionId) → the conversation's waiting question cards; throws when they can't be read
     contextLimitFor = () => null,
     isExcluded = () => false,
@@ -859,9 +860,15 @@ export function createHandoffEngine(deps = {}) {
 
   /** The fact lines, split into the ones the size cap may never drop and the rest. `messages` = the transcript already read. */
   async function gatherFacts(sessionId, messages) {
+    let asks = [];
+    try {
+      asks = await openAsks(sessionId);
+    } catch (e) {
+      warn("[handoff] reading the open asks failed:", e?.message ?? e);
+    }
     try {
       const raw = await gather.facts?.(sessionId, { messages: messages ?? undefined });
-      return raw ? factGroups(raw) : { protectedFacts: [], facts: [] };
+      return raw || asks.length ? factGroups({ ...raw, openAsks: asks }) : { protectedFacts: [], facts: [] };
     } catch (e) {
       warn("[handoff] gathering facts failed:", e?.message ?? e);
       return { protectedFacts: [], facts: [] };
@@ -1182,10 +1189,10 @@ export function createHandoffEngine(deps = {}) {
           }
         }
       }
-      const { protectedFacts, facts } = await gatherFacts(sid, transcript);
+      const { protectedFacts, facts, openAsks: asks } = await gatherFacts(sid, transcript);
       const est = writer === "condensed" ? await buildRewriteEstimate(rec, transcript) : undefined;
       if (!live()) return false;
-      rec.text = composeHandoffText({ body, facts, protectedFacts }).text;
+      rec.text = composeHandoffText({ body, facts, protectedFacts, openAsks: asks }).text;
       j.textReady = true;
       rec.state = "ready";
       rec.reason = undefined;

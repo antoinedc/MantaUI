@@ -1,10 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createRequestStore } from "../requests/store.mjs";
-import { createPromptOrigins } from "../promptOrigins.mjs";
 import { createCommandCorrelator, createOriginStore } from "../commandOrigins.mjs";
 import { USER_COMMAND_REF, createUserStarted } from "../chatCommandRules.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
@@ -13,15 +8,13 @@ import { createAsksEngine, createSessionFacts } from "./engine.mjs";
 import { createAsksRoute } from "./routes.mjs";
 import { ASK_SQL } from "./store.mjs";
 import { NOW_MAX, TITLE_MAX, subLine, textProblem } from "./text.mjs";
+import { askStores } from "../fixtures/askStores.mjs";
 
 const PROJECT = "acme-shop";
 
 /** A box with the real request store and origin record; the transcripts, runs and cards are made up. */
 function box(t, { trial = [PROJECT], facts = {} } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "asks-"));
-  const store = createRequestStore({ path: join(dir, "state.sqlite") });
-  const origins = createPromptOrigins({ path: join(dir, "origins.sqlite"), warn: () => {} });
-  t.after(() => { store.close(); origins.close(); rmSync(dir, { recursive: true, force: true }); });
+  const { store, origins } = askStores(t, "asks-");
   const w = { trial, clock: Date.now(), sessions: {}, runs: [], cards: {}, links: {}, reads: [], runsBroken: false, warnings: [] };
   const timers = [];
   const correlator = createCommandCorrelator({ origins: createOriginStore(), setTimer: (fn) => timers.push(fn) });
@@ -348,14 +341,15 @@ test("the box's own sentences", () => {
   assert.equal(subLine({ now: "Building", since }), "Nothing running since 14:10");
 });
 
-test("a run takes the ask of the run it continues, then the named one, then its launcher's, then its item's", async (t) => {
+test("a run takes the ask of the run it continues, unless another is named, then its launcher's, then its item's", async (t) => {
   const w = box(t, { facts: { ses_child: { led: false, project: PROJECT, own: false } } });
   const a = await opened(w, "First");
   const b = await opened(w, "Second");
   w.runs = [{ id: "job_1", status: "done", childSessionID: "ses_child" }];
   const link = (input) => w.engine.link(input);
   assert.deepEqual(await link({ kind: "run", ref: "job_1", fromSession: "ses_lead", named: a }), { ask: a, how: "named" });
-  assert.deepEqual(await link({ kind: "run", ref: "job_2", fromSession: "ses_lead", continues: "job_1", named: b }), { ask: a, how: "continues" });
+  assert.deepEqual(await link({ kind: "run", ref: "job_2", fromSession: "ses_lead", continues: "job_1" }), { ask: a, how: "continues" });
+  assert.deepEqual(await link({ kind: "run", ref: "job_6", fromSession: "ses_lead", continues: "job_1", named: b }), { ask: b, how: "named" });
   assert.deepEqual(await link({ kind: "run", ref: "job_3", fromSession: "ses_child" }), { ask: a, how: "launcher" });
   assert.deepEqual(await link({ kind: "item", ref: "itm_1", fromSession: "ses_child" }), { ask: a, how: "filer" });
   assert.deepEqual(await link({ kind: "item", ref: "itm_2", fromSession: "ses_lead", item: "itm_1" }), { ask: a, how: "parent" });

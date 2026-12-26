@@ -355,10 +355,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return reply;
   }
   // ---- retrying an operation by its id (`resumeOperationId`)
-  // A retry names an operation of this conversation and runs ITS STORED input, never the retry's: the words of a brief (and a title)
-  // may be reworded by whoever retries, every other field that is given must be what was stored (a different agent, project, model or
-  // tool is a different launch and is refused). Tracking hints are ignored. The retry's own call is still verified like any live call.
-  const RETRY_TEXT_FIELDS = ["brief", "prompt", "title"];
+  // A retry names an operation of this conversation and runs ITS STORED input, never the retry's: the words of a brief (and a title, the
+  // sub-line and how the ask is named) may differ on a retry, every other field that is given must be what was stored (a different agent,
+  // project, model or tool is a different launch and is refused). Tracking hints are ignored. The retry's own call is still verified.
+  const RETRY_TEXT_FIELDS = ["brief", "prompt", "title", "now", "ask"];
   const sameIntent = (stored, input) => Object.keys(publicInput(input))
     .filter((k) => k !== "resumeOperationId" && !TRACKING_FIELDS.includes(k) && !RETRY_TEXT_FIELDS.includes(k))
     .every((k) => canonical(stored[k]) === canonical(input[k]));
@@ -451,7 +451,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // ---- starting a failed handed-off task again, for the person (`work:run-again`)
   // The launch a failed run came from, as its conversation made it: the `agent_handoff` call's stored input (the brief as the lead wrote it) and the proof of that call. Found from the run's `job` receipt
   // by primary keys alone. null when none is kept: the task was launched untracked (no receipt), or by another tool.
-  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "effort", "project", "base", "source", "requestId"];
+  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "effort", "project", "base", "source", "requestId", "ask"];
   function storedLaunchOf(jobId) {
     const operationId = journal.get("job", jobId)?.tracking?.operationId;
     const rec = operationId ? journal.dispatchOfOperation(operationId) : null;

@@ -7,6 +7,7 @@
 //   architect  an Architect round: the running job carrying the capability stamp (src/server/agents.mjs `bindArchitect`)
 //   lead       a chat the lead leads (`classify` = led)
 //   ownChat    an agent's own conversation (`ownChat`)
+//   asks       a chat whose asks are recorded: a trial project's led chat, or Manta's own while any project is on (asks `offeredTo`)
 //
 // The box decides (GET /api/agents/tool-set → { keep: [group…] }); this file is only the names. The group names are the box's
 // (src/server/toolScopes.mjs). scripts/opencode-v2/tool-scope.test.mjs checks that every name here is a registered tool, that no tool is
@@ -19,6 +20,7 @@ export const TOOL_SCOPES = {
   architect: ["agent_propose", "agent_trial", "agent_trial_wait", "agent_trial_read", "agent_read", "skills_installed"],
   lead: ["agent_handoff", "agent_change", "git_merge", "project_remove", "research_source", "secret_share", "topic_start", "topic_suggest", "topic_done", "topic_title"],
   ownChat: ["agent_start_task"],
+  asks: ["ask"],
 } as const;
 
 export type ToolScope = keyof typeof TOOL_SCOPES;

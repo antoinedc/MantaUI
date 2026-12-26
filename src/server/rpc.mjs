@@ -1813,6 +1813,7 @@ export function buildHandlers({
         running: streamInterp?.getState(sessionId)?.running === true,
         ledger: streamInterp?.ledgerFor?.(sessionId) ?? null,
         ...handoffViewOpts(sessionId, opts),
+        client: true,
       }),
 
     // Context usage for a session that may be idle. The live `stream/context`
@@ -1858,7 +1859,7 @@ export function buildHandlers({
 
     // Single-message fetch for live-turn splice (returns null on miss).
     "opencode:message": (sessionId, messageId, opts) =>
-      oc.getMessage(sessionId, messageId, { ...(opts ?? {}), ledger: streamInterp?.ledgerFor?.(sessionId) ?? null, ...handoffViewOpts(sessionId, opts) }),
+      oc.getMessage(sessionId, messageId, { ...(opts ?? {}), ledger: streamInterp?.ledgerFor?.(sessionId) ?? null, ...handoffViewOpts(sessionId, opts), client: true }),
 
     // preload: ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
     // → args[0] = that object; opencode.mjs sendPrompt expects the same shape

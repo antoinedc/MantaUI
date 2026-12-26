@@ -117,7 +117,8 @@ const withArchitectNote = (error) => `${String(error).replace(/[.\s]+$/, "")}. $
 
 const handoffError = (error, fallback) => (error === CAP_ERROR ? HANDOFF_BUSY : error || fallback);
 // what a launch's answer says about the task's effort: the level, and why an earlier one was not kept
-const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}) });
+// (also what the launch was told about its ask: `askNote`, delegate.mjs)
+const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}), ...(res.askNote ? { askNote: res.askNote } : {}) });
 const CONSUMED_MAX = 1000; // handoff invocations remembered, so a replayed tool call is refused
 const EXCERPT_FETCH = 60; // messages read to find EXCERPT_MESSAGES with text in them
 
@@ -1140,6 +1141,34 @@ const MECHANICS = [
   "- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); say a change needs approval or isn't live yet only when an Outcome line says so. With no Outcome line, say you don't know yet and point to the card. `Outcome: No change was proposed.` means the Architect decided no change was needed: say so and give its reason.",
 ].join("\n");
 
+/** The deciding rules for the user's list of asks (spec 2026-12-26-asks §2), for chats offered the `ask` tool only. Kept in this one place. */
+export const ASK_RULES = [
+  "## The user's list of asks",
+  "",
+  "Record what the user asks for with the `ask` tool; each line of the list is one ask. The user doesn't see this: never mention the call or the list in a reply. Decide for each message of theirs, and send the call together with the reply's first other tool call.",
+  "",
+  "- open: the user asks for a NEW outcome that outlives your reply.",
+  "- add: the message is about the same outcome as a line on the list.",
+  "- none: a quick question, a question about progress, \"keep going\", thanks, a standing instruction about how you should work, a key or file handed over, or anything you settle fully in this one reply with nothing left to follow.",
+  "- finish: only when the result was delivered, is live, or was accepted as asked. Finished code or a passed review is not done.",
+  "- drop: the user cancelled it.",
+  "",
+  "One line = one outcome, not a theme.",
+  "- Test: could this be finished and shown to the user while the other is still open? Would the user ask about it by its own name? Then it is its own line, even when it is about the same screen, the same part of the product or the same long message.",
+  "- One message or dictation often holds several outcomes: open one line for each, and add to existing lines for the rest. Go through the whole message.",
+  "- Never open a broad line such as \"improve the app\" to collect things in. If the user really asks for something broad (\"review the whole design\"), that is one line, and each specific thing they ask for later still gets its own.",
+  "- A line that keeps attracting different wishes is too broad: open new lines for them.",
+  "",
+  "It is the SAME outcome, so add, when the message corrects it, adds a detail to it, reacts to a version of it, reports that it doesn't work, answers a question about it, gives the go-ahead for it, or changes its direction. Reviews, research, mockups, tests, releases and fixes that serve a line are steps of that line, also when the user asks for the step. A line that is done and gets such a message reopens with add.",
+  "",
+  "Answers to your questions: the answer belongs to the line the question was about, and never becomes a title. If that work isn't on the list and the answer or go-ahead sets work going that the user will want to follow, open a line for that work, named after the work. The same goes for \"do it\", \"go with your recommendation\" and \"start the next step\".",
+  "",
+  "Before you commit, check both ways: am I making a second line for something already here? Am I hiding a different thing inside a line? When you are unsure whether a message asks for anything at all, don't open. When it clearly asks for something and you are unsure whether it is the same outcome, open.",
+  "",
+  "Title: the subject in the user's own words, about five words, 60 characters at most, so the user recognises it at a glance a week later. No technical terms, file names, task numbers, agent names or statuses. Name the specific thing, not the area it belongs to and not the user's last small answer. Change it only when the goal itself changes.",
+  "now: one plain sentence, 90 characters at most, on what is happening. Same rules.",
+].join("\n");
+
 /** " Based on: <topic> (N sources, saved D days ago); …." — what the fit check rested on, so the user sees it; "" for an older record. */
 /**
  * What the independent grader found, for the lead's result: both arms' met checks of the trial the proposal used (an update is compared with the
@@ -1233,14 +1262,14 @@ export function describeProposalOutcome(rec, level = null) {
  * @param {{ body: string, roster: object[], policy?: object, routingNotes?: string[], mechanics?: string }} input  `roster`: AgentInfo of the valid specialists; `routingNotes`: the server's `renderRoutingNotes` lines;
  *   `mechanics`: the handoff-mechanics section (only the prompt eval in scripts/audit/unhobbling passes one, to compare a rewording; production always uses `MECHANICS`)
  */
-export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS, topicRules = "" }) {
+export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS, topicRules = "", askRules = "" }) {
   const sorted = [...roster].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const team =
     sorted.length === 0
       ? "You have no specialists yet; do the work yourself."
       : `${TEAM_INTRO}\n\n\`\`\`json\n${JSON.stringify(sorted.map(rosterEntry), null, 2).replace(/`/g, "\\u0060")}\n\`\`\``;
   const notes = routingNotes.length > 0 ? `\n\n${routingNotes.join("\n")}` : "";
-  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics, topicRules].filter(Boolean).join("\n\n") + "\n";
+  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics, topicRules, askRules].filter(Boolean).join("\n\n") + "\n";
 }
 
 /**
@@ -1605,6 +1634,7 @@ export function createAgentsEngine({
   trackerFleetView = null, // ({ runningJobIds, only }) → the tracker's Fleet read ({ projects, waits }; `only: "waits"`: the questions alone); throws when its store can't be read (the page then leaves the tracker out)
   trackerItemsOfJobs = null, // (jobIds) → { jobId: { number, title } }: the item each of these tasks is for; throws when the store can't be read
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
+  asksOffered = null, // (sessionID) → does this chat record asks (asks `offeredTo`)? null → no ask rules
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
   failureQuestions = null, // failure recovery, when it is on: `{ waits, answer, dismiss }` (work/recovery/engine.mjs); its waitIds start "fq_"
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
@@ -3143,8 +3173,17 @@ export function createAgentsEngine({
         return { status: "unknown" };
       }
     }
+    let askRules = "";
+    if (asksOffered) {
+      try {
+        askRules = (await asksOffered(sessionID)) ? ASK_RULES : "";
+      } catch (e) {
+        log.warn?.(`[agents] couldn't tell whether ${sessionID} records asks for the lead brief: ${e?.message ?? e}`);
+        return { status: "unknown" };
+      }
+    }
     // the research base block (sources, search-first rule, library rules) follows the brief: Manta's own agent.md stays as shipped
-    return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)), topicRules }), await researchBaseBlock()) };
+    return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)), topicRules, askRules }), await researchBaseBlock()) };
   }
 
   /**
@@ -3361,6 +3400,8 @@ export function createAgentsEngine({
       base: typeof input?.base === "string" ? input.base.trim() : "",
       onBox: input?.onBox === true,
     };
+    // which ask this work is for and its sub-line (asks spec §2.4): never a reason to refuse, so they are not part of the call's check
+    const askRef = { ask: input?.ask, now: input?.now };
     // a refusal of a handoff to the Architect carries the "don't fall back" sentence (set once the agent is known)
     let architectNote = false;
     const refuse = (error) => ({ ok: false, error: architectNote ? withArchitectNote(error) : error });
@@ -3479,6 +3520,7 @@ export function createAgentsEngine({
         request: title,
         requestedBy: "manta",
         allowPr: false,
+        askRef,
         ...topicFieldsOf(b, verified),
         ...(b.item ? { itemRef: { item: b.item, project: itemProject } } : {}),
         ...(b.onBox ? { onBox: true } : {}),
@@ -3532,6 +3574,7 @@ export function createAgentsEngine({
       // An instruction, not an enforcement: the job's shell grants are unchanged.
       allowPr: false,
       ...(architect ? { architect: { mode: roundMode } } : {}),
+      askRef,
       ...topicFieldsOf(b, verified),
       ...(b.item ? { itemRef: { item: b.item, project: projectKey || itemProject } } : {}),
       ...seatStamp(seated),
@@ -4078,6 +4121,7 @@ export function createAgentsEngine({
       item: typeof input?.item === "string" ? input.item.trim() : "",
     };
     const refuse = (error) => ({ ok: false, error });
+    b.askRef = { ask: input?.ask, now: input?.now }; // which ask this is for (asks spec §2.4): not part of the call's check
     const bound = await bindChat(b, CHAT_START_VERIFY);
     if (bound.refused) return refuse(bound.refused);
     // the conversation is looked at again right before the launch: it may have changed hands while the call was being verified
@@ -4143,7 +4187,7 @@ export function createAgentsEngine({
     const name = requestTitle(title, slug);
     if (stored) {
       // (a full box queues the round: `chatOwner` lets `restoreQueuedInput` rebuild the ownership check when it starts)
-      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...(b.effort ? { effort: b.effort } : {}), ...itemRef });
+      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...(b.effort ? { effort: b.effort } : {}), ...itemRef, askRef: b.askRef });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
       return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...effortAnswer(res), ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
@@ -4180,6 +4224,7 @@ export function createAgentsEngine({
       startedFrom: "agent-chat",
       knowledgeProject: project.id,
       ...itemRef,
+      askRef: b.askRef,
       ...(seated ? {} : { seatOwed: { project: project.id, projectName: project.name } }),
       admit,
       ...specialistAutonomy({ writer, handoff: true }),
