@@ -267,7 +267,7 @@ export function createHandoffEngine(deps = {}) {
   const ops = new Map(); // session -> { kind: "handoff-generate" | "handoff-start" | "compaction", token }
   const startTokens = new Map(); // record id -> the operation token its start holds (released with the run)
   const releasing = new Set(); // targets whose held queue must drain before anything posts directly
-  const draining = new Set();
+  const draining = new Map(); // target -> the drain under way
   const running = new Set(); // record ids with a runStart in flight
   // record id -> AbortController of the write-and-start under way for a handoff that starts by itself. Aborted at its
   // deadline, or by a clear / delete: nothing waits for it any more, and its late answers change nothing.
@@ -532,52 +532,56 @@ export function createHandoffEngine(deps = {}) {
   }
 
   /** Drain `target`'s held queue in order. Re-entrancy safe; keeps `releasing` set until the queue is empty. */
-  async function drainHeld(target) {
-    if (draining.has(target)) return;
-    draining.add(target);
+  function drainHeld(target) {
+    // a second caller waits for the drain under way: it may not go on as if the queue had gone out
+    let run = draining.get(target);
+    if (!run) {
+      run = drainQueue(target).finally(() => draining.delete(target));
+      draining.set(target, run);
+    }
+    return run;
+  }
+
+  async function drainQueue(target) {
     releasing.add(target);
-    try {
-      for (;;) {
-        const q = state.held[target];
-        if (!q || q.length === 0) break;
-        const item = q[0];
-        if (isPaused()) return pauseHeld(target, item); // checked again, right before the POST, inside postReconcile
-        const res = await postHeldItem(target, item);
-        if (res.outcome === "paused") return pauseHeld(target, item);
-        if (res.outcome === "pending") {
-          scheduleRetry(`drain:${target}`, () => drainHeld(target));
-          const w = waiters.get(item.id);
-          if (w) {
-            waiters.delete(item.id);
-            w.reject(Object.assign(new Error("delivery could not be confirmed yet"), { uncertain: true }));
-          }
-          return;
-        }
-        // Sync with the claim clearing above: one persist covers both. (Re-read the
-        // queue: a commit may have replaced the array while the post was in flight.)
-        if (state.held[target]?.[0] === item) state.held[target].shift();
-        await hook("release-post");
-        await persist();
+    for (;;) {
+      const q = state.held[target];
+      if (!q || q.length === 0) break;
+      const item = q[0];
+      if (isPaused()) return pauseHeld(target, item); // checked again, right before the POST, inside postReconcile
+      const res = await postHeldItem(target, item);
+      if (res.outcome === "paused") return pauseHeld(target, item);
+      if (res.outcome === "pending") {
+        scheduleRetry(`drain:${target}`, () => drainHeld(target));
         const w = waiters.get(item.id);
         if (w) {
           waiters.delete(item.id);
-          if (res.outcome === "accepted") w.resolve({ deliveredTo: target });
-          else w.reject(res.error);
-        } else if (res.outcome === "refused") {
-          try {
-            await onHeldFailure({ target, item, error: res.error });
-          } catch (e) {
-            warn("[handoff] held-failure report failed:", e?.message ?? e);
-          }
+          w.reject(Object.assign(new Error("delivery could not be confirmed yet"), { uncertain: true }));
+        }
+        return;
+      }
+      // Sync with the claim clearing above: one persist covers both. (Re-read the
+      // queue: a commit may have replaced the array while the post was in flight.)
+      if (state.held[target]?.[0] === item) state.held[target].shift();
+      await hook("release-post");
+      await persist();
+      const w = waiters.get(item.id);
+      if (w) {
+        waiters.delete(item.id);
+        if (res.outcome === "accepted") w.resolve({ deliveredTo: target });
+        else w.reject(res.error);
+      } else if (res.outcome === "refused") {
+        try {
+          await onHeldFailure({ target, item, error: res.error });
+        } catch (e) {
+          warn("[handoff] held-failure report failed:", e?.message ?? e);
         }
       }
-      // Empty: end the hold in the same synchronous block as the emptiness check.
-      delete state.held[target];
-      releasing.delete(target);
-      await persist();
-    } finally {
-      draining.delete(target);
     }
+    // Empty: end the hold in the same synchronous block as the emptiness check.
+    delete state.held[target];
+    releasing.delete(target);
+    await persist();
   }
 
   /**

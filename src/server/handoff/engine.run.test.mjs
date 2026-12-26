@@ -554,3 +554,21 @@ for (const at of ["fence", "create", "prepare"]) {
     assert.deepEqual(w.engine._state.fences, {});
   });
 }
+
+test("a delete waits for held results that are still being posted, rather than refusing", async () => {
+  const w = standardWorld();
+  park(w);
+  await press(w);
+  await settle();
+  await w.engine.admitSynthetic("ses_p", { id: "msg_r", text: "a result", delivery: "queue", resume: true });
+  let land;
+  w.failures.send.push({ land: true, park: new Promise((r) => (land = r)) });
+  let deleted = false;
+  const done = w.engine.withoutHandoff("ses_p", {}, async () => void (deleted = true));
+  await settle(20);
+  assert.equal(deleted, false);
+  land();
+  await done;
+  assert.equal(deleted, true);
+  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_r"]);
+});
