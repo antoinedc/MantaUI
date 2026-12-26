@@ -2,7 +2,7 @@
 // server, each `plugin.mjs` with its own state file over `machines/ownServer.mjs`, and a small chooser above. Freestyle keeps its
 // own set, file, limits and spend; a server has none of those. A server that is silent for 10 minutes loses its running tasks.
 //
-// `config.machines.own`: { servers: [{ id, address }], lostMs? }. The way to a server is the server process's (`events.serverCommand`).
+// `config.machines.own`: { servers: [{ id, address }], lostMs?, acquireMs? }. The way to a server is the server process's (`events.serverCommand`).
 import { dirname, join } from "node:path";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gitRun } from "../../server/gitExec.mjs";
@@ -11,6 +11,8 @@ import { createOwnServerProvider } from "../machines/ownServer.mjs";
 import { createPlugin as createSet } from "./plugin.mjs";
 
 export const LOST_SILENT_MS = 10 * 60_000;
+/** How long making or waking a workspace on a server may take: a large project's copy takes far longer than a Freestyle machine. */
+const ACQUIRE_MS = 120_000;
 const CHECK_MS = 15_000;
 const LIVE = ["online", "idle"];
 export const LOST_NOTE = "Its server was silent for 10 minutes. The task may still run there until the server hears from this box: what it does outside could happen twice.";
@@ -71,7 +73,7 @@ export function createPlugin(args) {
     const call = (argv, stdin, options = {}) => events.serverCommand({ serverId: id, argv, stdin, ...options });
     const provider = createOwnServerProvider({ call, box: base.box, log });
     const settings = { projects: {}, maxMachines: Infinity, dailyUsd: Infinity };
-    const machines = { url: address, box: base.box, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings };
+    const machines = { url: address, box: base.box, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings, acquireMs: own.acquireMs ?? ACQUIRE_MS };
     set = { id, address, machines, provider, settings, plugin: create({ ...args, provider, config: { ...config, machines } }) };
     sets.set(id, set);
     return set;
@@ -135,6 +137,8 @@ export function createPlugin(args) {
   return {
     ...main,
     checkLost,
+    /** Has Freestyle a machine of the job? Its follow-up then stays there (`admit`). */
+    freestyleHolds: (job) => main.holds(job),
     async prepare({ projectId, repoDir, server }) {
       if (!server) return main.prepare({ projectId, repoDir });
       const set = setOf(server);

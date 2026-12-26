@@ -8,6 +8,8 @@ import { recipeOf } from "./settings.mjs";
 const MACHINE_HOME = "/home/manta-worker";
 /** Preparing the task on a loaded box took 6-17 s and its machine 4-8 s more (Dec 2026). */
 const LAUNCH_MS = 45_000;
+/** A launch that goes to the user's own server: making its workspace there may take 2 minutes (`ownPlugin.mjs`). */
+const SERVER_LAUNCH_MS = 150_000;
 const CEILING_MS = 2 * 3600_000;
 const STALL_MS = 15 * 60_000;
 const READ_MS = 8000;
@@ -221,12 +223,23 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     connected,
   };
 
-  /** `work(late)` within the time limit; `late()` says the answer was already given. Never throws. */
+  /**
+   * `work(late, longer)` within the time limit; `late()` says the answer was already given, `longer()` gives a launch that goes to the
+   * user's own server its own limit, counted from the same start. Never throws.
+   */
   async function inTime(key, work) {
     let over = false;
     let timer;
-    const flight = work(() => over);
-    const timeout = new Promise((resolve) => (timer = setTimeout(() => ((over = true), resolve({ accepted: false, why: "no machine in time" })), launchMs)));
+    let give;
+    const started = Date.now();
+    const timeout = new Promise((resolve) => (give = () => ((over = true), resolve({ accepted: false, why: "no machine in time" }))));
+    timer = setTimeout(give, launchMs);
+    const longer = () => {
+      if (over) return;
+      clearTimeout(timer);
+      timer = setTimeout(give, started + SERVER_LAUNCH_MS - Date.now());
+    };
+    const flight = work(() => over, longer);
     let answer;
     try {
       answer = await Promise.race([flight, timeout]);
@@ -265,8 +278,10 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     }
   }
 
-  async function submit(job, slug, { model, agent, permission, baseSha, text }, late, own = null) {
+  async function submit(job, slug, { model, agent, permission, baseSha, text }, late, longer, own = null) {
     const { jobId, attempt } = runOf(job.place.key);
+    // (a follow-up of a Freestyle task may name a server too: it stays where it is, within today's limit)
+    if (own && !(await link.freestyleHolds(jobId))) longer();
     const s = settings();
     const directory = job.parentDirectory;
     const branch = branchOf(job);
@@ -359,13 +374,13 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     },
 
     async launch(job, { model, agent, prompt, permission, baseCommit }) {
-      const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
+      const { fresh: _, ...answer } = await inTime(job.place.key, async (late, longer) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
         const options = { model, agent, permission, baseSha: baseCommit, text: prompt };
         const asTask = { ...job, launch: { ...job.launch, model } };
         const own = await onServer(asTask, slug, await commitHere(directory, baseCommit));
-        if (own?.on === "machine") return submit(job, slug, options, late, server());
+        if (own?.on === "machine") return submit(job, slug, options, late, longer, server());
         if (own && settings()?.enabled !== true) return { accepted: false, why: own.why };
         const listed = recipeOf(settings(), slug);
         const [ready, capacity, baseExists] = await Promise.all([
@@ -375,13 +390,13 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         ]);
         const placed = placeRun(asTask, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists, boxOnly: boxOnly(job) });
         if (placed.on !== "machine") return { accepted: false, why: own ? `${own.why}; ${placed.why}` : placed.why };
-        return submit(job, slug, options, late);
+        return submit(job, slug, options, late, longer);
       });
       return answer;
     },
 
     async nextRound(job, { text }) {
-      return inTime(job.place.key, async (late) => {
+      return inTime(job.place.key, async (late, longer) => {
         const directory = job.parentDirectory;
         const slug = await projectOf(directory);
         // (the coordinator keeps a follow-up where the task's workspace is)
@@ -390,7 +405,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         const branch = branchOf(job);
         // the round starts from what was delivered, so a new machine has it; a commit whose upload failed is not here
         const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), async () => (job.endHead && (await commitHere(directory, job.endHead)) ? job.endHead : job.baseSha));
-        return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late, own);
+        return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late, longer, own);
       });
     },
 
