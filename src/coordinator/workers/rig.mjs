@@ -76,8 +76,10 @@ export async function createRig(t, { limits = {}, forward, fetchForge, logLimit,
   /** One request, with a forwarded address when the test wants to be somebody else. */
   function http(method, path, { credential, body, headers = {}, from, raw } = {}) {
     return new Promise((resolve, reject) => {
+      // A connection of its own: a test's synchronous git calls can hold this process past the server's idle timeout, and a reused
+      // connection is then closed by the server just as the next request goes out on it (ECONNRESET).
       const req = request(
-        { port, method, path, headers: { ...(credential ? { authorization: `Worker ${credential}` } : {}), ...(from ? { "x-forwarded-for": from } : {}), ...headers } },
+        { agent: false, port, method, path, headers: { ...(credential ? { authorization: `Worker ${credential}` } : {}), ...(from ? { "x-forwarded-for": from } : {}), ...headers } },
         (res) => {
           const chunks = [];
           res.on("data", (c) => chunks.push(c));
