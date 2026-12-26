@@ -149,4 +149,25 @@ final class ReplyCardTests: XCTestCase {
         XCTAssertNil(book.slug(box: "two", tmuxSession: "ws", windowIndex: 2))
         XCTAssertNil(book.slug(box: "one", tmuxSession: "ws", windowIndex: 3))
     }
+
+    func testTheBoxNamesTheProjectForItsConversationSessionOnly() throws {
+        let projects = try JSONDecoder().decode([MantaProject].self, from: Data("""
+        [{"tmuxSession":"a","defaultCwd":"/a","windows":[],"attached":false,
+          "conversation":{"sessionId":"ses_w","windowIndex":0,"kind":"workspace","dot":"idle"}},
+         {"tmuxSession":"b","defaultCwd":"/b","windows":[],"attached":false,
+          "conversation":{"sessionId":"ses_p","windowIndex":null,"kind":"project","slug":"atlas","dot":"idle"}}]
+        """.utf8))
+        XCTAssertEqual(MantaWorkspaceConversation.projectSlug(of: "ses_p", in: projects), "atlas")
+        XCTAssertNil(MantaWorkspaceConversation.projectSlug(of: "ses_w", in: projects))
+        XCTAssertNil(MantaWorkspaceConversation.projectSlug(of: "ses_other", in: projects))
+    }
+
+    /// An older box sends no slug: the conversation still reads.
+    func testAConversationWithoutASlugStillDecodes() throws {
+        let conversation = try JSONDecoder().decode(MantaWorkspaceConversation.self, from: Data("""
+        {"sessionId":"ses_p","windowIndex":1,"kind":"project","dot":"idle"}
+        """.utf8))
+        XCTAssertEqual(conversation.kind, "project")
+        XCTAssertNil(conversation.slug)
+    }
 }

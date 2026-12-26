@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -52,6 +53,8 @@ final class RoutineCardStore: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     /// The routine whose sheet is up.
     @Published var opened: Opened?
+    /// Sent just before a routine's details are first drawn, which makes its card taller.
+    let firstLoads = PassthroughSubject<Void, Never>()
     private var registration: MantaRawFrameRegistration?
 
     func watch(eventStore: MantaEventStore) {
@@ -67,6 +70,7 @@ final class RoutineCardStore: ObservableObject {
     func load(_ id: String) async {
         do {
             let detail = try await MantaAPIClient.live().routineDetail(id: id)
+            if details[id] == nil { firstLoads.send() }
             details[id] = detail
             loadErrors[id] = nil
             gone.remove(id)
@@ -128,14 +132,16 @@ struct ReplyCardsHost: ViewModifier {
     /// The chat's tmux window, once found.
     let tmuxSession: String?
     let windowIndex: Int?
+    /// The project the box names this session the conversation of; wins over what was opened from a project.
+    let boxSlug: String?
     let modelNames: [String: String]
     let tokens: Tokens
     let onArtifacts: @MainActor ([ReadyArtifact]) -> Void
 
     func body(content: Content) -> some View {
         content
-            .environment(\.replyCards, context)
             .onChange(of: windowIndex, initial: true) { _, _ in watch() }
+            .onChange(of: boxSlug) { _, _ in watch() }
             .onReceive(context.delivered.$rows) { onArtifacts($0) }
             .modifier(ArtifactPresentations(actions: context.artifacts, tokens: tokens))
             .modifier(RoutineSheetHost(routines: context.routines, modelNames: modelNames, tokens: tokens))
@@ -144,8 +150,8 @@ struct ReplyCardsHost: ViewModifier {
     /// Only the conversation opened as a project's own draws that project's artifacts.
     private func watch() {
         context.routines.watch(eventStore: eventStore)
-        var slug: String?
-        if let tmuxSession, let windowIndex {
+        var slug = boxSlug
+        if slug == nil, let tmuxSession, let windowIndex {
             slug = ProjectConversations.shared.slug(box: KeychainCredentialStore.shared.boxId ?? "",
                                                     tmuxSession: tmuxSession, windowIndex: windowIndex)
         }

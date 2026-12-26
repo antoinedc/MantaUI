@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import MantaUI
 
@@ -60,5 +61,29 @@ final class ReplyCardMapperTests: XCTestCase {
         XCTAssertTrue(tail.blocks.isEmpty)
         XCTAssertTrue(ChatTranscriptMapper.coversLayout(
             canonical: canonical, layout: layout, showReasoning: false, parts: [part]))
+    }
+
+    /// The list measures off-screen rows in a cell the environment doesn't reach: the cell's own context must be
+    /// enough to lay a card out as it is drawn.
+    @MainActor
+    func testACardMeasuresTheSameWithOrWithoutTheEnvironment() {
+        let context = ReplyCardsContext()
+        let ref = RoutineToolRef(partId: "p1", isUpdate: false, routineId: "1a2b3c4d", name: "Morning check")
+        let blocks: [TranscriptBlock] = [.artifact(artifact()), .routine(ref)]
+
+        for block in blocks {
+            let row = TranscriptRow(id: block.stableScrollID, block: block)
+            let cell = TranscriptCellReveal(cellReveal: nil, item: row, tokens: .scheme(.dark), onRetry: { _ in },
+                                            replyCards: context)
+            let bare = TranscriptCellReveal(cellReveal: nil, item: row, tokens: .scheme(.dark), onRetry: { _ in })
+            XCTAssertEqual(height(cell), height(cell.environment(\.replyCards, context)), accuracy: 0.5)
+            // Without the context there is no artifact card and no routine button: a shorter row.
+            XCTAssertGreaterThan(height(cell), height(bare) + 20)
+        }
+    }
+
+    @MainActor
+    private func height(_ view: some View) -> CGFloat {
+        UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
     }
 }

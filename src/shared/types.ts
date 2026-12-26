@@ -395,6 +395,7 @@ export type Project = {
     sessionId: string;            // the live session of the workspace's conversation (follows its handoff chain)
     windowIndex: number | null;   // its window in THIS workspace, when one is open; null → open it with `sessions:materialize`
     kind: "project" | "workspace" | "manta";  // a registered project, a workspace with no project, Manta's own conversation
+    slug?: string;                // the project of a `kind: "project"` conversation; absent for the other kinds and on an older box
     dot: "waiting" | "running" | "idle";      // waiting: an open question/permission or a waiting topic; running: its turn or active topic work; else idle
   };
 };

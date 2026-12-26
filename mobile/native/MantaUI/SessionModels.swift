@@ -75,6 +75,14 @@ struct MantaWorkspaceConversation: Codable, Equatable, Sendable {
     var sessionId: String
     /// `"project"`, `"workspace"` or `"manta"`.
     var kind: String
+    /// The project of a `"project"` conversation. Absent for the other kinds and on an older box.
+    var slug: String? = nil
+
+    /// The project whose conversation `sessionId` is, as the box names it on any workspace.
+    static func projectSlug(of sessionId: String, in projects: [MantaProject]) -> String? {
+        projects.lazy.compactMap(\.conversation)
+            .first { $0.sessionId == sessionId && $0.kind == "project" }?.slug
+    }
 }
 
 struct MantaProject: Codable, Equatable, Sendable, Identifiable {

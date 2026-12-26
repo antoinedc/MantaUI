@@ -1071,11 +1071,13 @@ final class ChatSessionStore: ObservableObject {
     }
 
     /// The project's artifacts changed: place their cards again, in the live part and the earlier ones.
-    func updateReplyArtifacts(_ rows: [ReadyArtifact]) {
-        guard rows != replyArtifacts else { return }
+    /// True when the rows changed, so the transcript's rows may have too.
+    func updateReplyArtifacts(_ rows: [ReadyArtifact]) -> Bool {
+        guard rows != replyArtifacts else { return false }
         replyArtifacts = rows
         remapEarlier()
         remap()
+        return true
     }
 
     // MARK: - Activity + todo card
