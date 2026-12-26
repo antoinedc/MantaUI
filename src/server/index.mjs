@@ -290,6 +290,7 @@ import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
+import { createHandoffFiles, createHandoffStore } from "./handoff/store.mjs";
 import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
@@ -746,6 +747,7 @@ onModelCatalogRefreshed(() => void summaryModel.reconcile());
 // constraint store) are reached lazily.
 let requestDeliveryRegistration = null;
 const requestDeliveryBridge = createDeliveryBridge(() => requestDeliveryRegistration);
+const handoffStore = createHandoffStore({ files: createHandoffFiles({ file: statePath("handoffs.json"), dir: statePath("handoff-records") }) });
 const handoffEngine = createProductionHandoff({
   requestDelivery: requestDeliveryBridge,
   oc,
@@ -795,8 +797,9 @@ const handoffEngine = createProductionHandoff({
       return null;
     }
   },
-  loadState: () => readJsonSync(statePath("handoffs.json"), null),
-  saveState: (snapshot) => writeJsonAtomic(statePath("handoffs.json"), JSON.stringify(snapshot, null, 2)),
+  loadState: () => handoffStore.load(),
+  snapshotState: (state) => handoffStore.snapshot(state),
+  saveState: (snapshot) => handoffStore.write(snapshot),
 });
 replacedChats.current = handoffEngine;
 // Shared knowledge §9.2: the durable record of WHO authored each prompt message. Installed before
@@ -925,7 +928,7 @@ await moveSharedSignIn();
 // Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
 // reused; remove the ones left in the state folder, any store's, once per boot. A file under 10 minutes old is kept (a write in flight).
 {
-  const leftovers = await removeStaleTempFilesIn(statePath());
+  const leftovers = (await removeStaleTempFilesIn(statePath())) + (await removeStaleTempFilesIn(statePath("handoff-records")));
   if (leftovers > 0) console.log(`[state] removed ${leftovers} leftover temp file(s) of interrupted store writes`);
 }
 

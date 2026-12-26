@@ -133,6 +133,8 @@ export function createHandoffEngine(deps = {}) {
   const {
     load = () => emptyState(),
     save = async () => {},
+    // (state) → what `save` is given, taken synchronously. The box's store takes only what isn't filed yet (store.mjs).
+    snapshot = (s) => JSON.parse(JSON.stringify(s)),
     now = Date.now,
     getMode = () => DEFAULT_HANDOFF_MODE,
     publish = () => {},
@@ -225,6 +227,8 @@ export function createHandoffEngine(deps = {}) {
 
   const state = normalizeState(load());
   for (const r of Object.values(state.records)) r.internal ??= {};
+  // A confirmed send's text is never read again: the message is in the conversation itself.
+  for (const c of Object.values(state.continuations)) if (c?.send?.confirmed) delete c.send.text;
 
   /**
    * Durable provenance: every session Manta made as a handoff successor. Written at commit (writeLinks); backfilled here,
@@ -292,26 +296,26 @@ export function createHandoffEngine(deps = {}) {
   };
 
   // ---- persistence ----------------------------------------------------------
-  // Saves run one at a time. Each save deep-clones the whole store (13 MB on a box that has been used for months), so the
-  // clones must not pile up: a save that has to wait behind another is shared — every persist() made while it waits joins
-  // it, and it clones the state only when it starts, so it covers all of those changes at once. (Before, every call queued
+  // Saves run one at a time. Each save takes a snapshot of the store (by default a deep clone of all of it), so the
+  // snapshots must not pile up: a save that has to wait behind another is shared — every persist() made while it waits joins
+  // it, and it takes its snapshot only when it starts, so it covers all of those changes at once. (Before, every call queued
   // its own clone; ~500 hidden one-shot sessions created and deleted in 30 minutes outran the writer and the queue grew
   // to 4 GB.) When nothing is running the snapshot is still taken at call time, exactly as before.
   let saveTail = Promise.resolve();
   let activeSaves = 0; // created and not finished (queued or running)
   let queuedSave = null; // a save waiting behind another one, that later calls join
-  const cloneState = () => JSON.parse(JSON.stringify(state));
+  const takeSnapshot = () => snapshot(state);
   function persist() {
     successorsBackfilled = false;
     if (queuedSave) return queuedSave.promise;
-    const eager = activeSaves === 0 ? cloneState() : null;
+    const eager = activeSaves === 0 ? takeSnapshot() : null;
     const entry = { promise: null };
     activeSaves++;
     if (activeSaves > 1) queuedSave = entry;
     entry.promise = saveTail.then(async () => {
       if (queuedSave === entry) queuedSave = null;
       try {
-        return await save(eager ?? cloneState());
+        return await save(eager ?? takeSnapshot());
       } finally {
         activeSaves--;
       }
@@ -2027,6 +2031,7 @@ export function createHandoffEngine(deps = {}) {
     }
     await hook("send");
     s.confirmed = true;
+    delete s.text;
     await persist();
     return "confirmed";
   }
