@@ -374,14 +374,14 @@ const isFailedRun = (run) => run.status === "failed" || run.status === "timed_ou
 
 /**
  * Rolling updates: failures in a row are one unread. A failed run leaves only the routine's newest unread failure; a run that ends `done` reads
- * the failures before it. Only failures are read, never a report. Returns the runs changed (under the lock).
+ * the failures before it. Never a run that filed findings, also when it failed after that. Returns the runs changed (under the lock).
  */
 function readOlderFailures(store, run, t) {
   if (run.status !== "done" && !isFailedRun(run)) return [];
   if (store.routines.find((r) => r.id === run.routineId)?.rollUp === false) return [];
   const unread = store.runs.filter((c) => c.routineId === run.routineId && isFailedRun(c) && c.readAt == null);
   const upTo = run.status === "done" ? run.seq : Math.max(...unread.map((c) => c.seq));
-  const older = unread.filter((c) => c.seq < upTo);
+  const older = unread.filter((c) => c.seq < upTo && c.report?.outcome !== "findings");
   for (const c of older) c.readAt = t;
   return older;
 }

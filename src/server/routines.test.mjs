@@ -4770,6 +4770,23 @@ test("failures: a report with findings stays unread after later runs fail", asyn
   assert.deepEqual(await unreadSeqs(w), [1, 3]);
 });
 
+test("failures: a run that filed findings and then failed or timed out stays unread, after a later failure and after a later quiet run", async () => {
+  for (const [how, status] of [["failed", "failed"], ["interrupted", "timed_out"]]) {
+    const { w, r } = await rolled({ kind: "watch" });
+    await failingRun(w, r);
+    const a = await startRun(w, r);
+    await w.report(a.sessionID, { title: "A" });
+    if (status === "timed_out") w.store.runs.find((x) => x.id === a.id).abortReason = "timeout";
+    await w.settle(a.sessionID, how);
+    assert.equal(w.run(a.id).status, status);
+    assert.deepEqual(await unreadSeqs(w), [2], "it reads the failure before it");
+    await failingRun(w, r);
+    assert.deepEqual(await unreadSeqs(w), [2, 3]);
+    await endRun(w, await startRun(w, r), { outcome: "nothing", title: "All quiet" });
+    assert.deepEqual(await unreadSeqs(w), [2]);
+  }
+});
+
 test("failures: with rolling updates off every failure stays unread, also after a run that succeeds", async () => {
   const { w, r } = await rolled({ rollUp: false });
   await failingRun(w, r);
