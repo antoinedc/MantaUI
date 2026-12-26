@@ -1,0 +1,30 @@
+cpu 2 mem 3915MB
+provision exit 0 in 18 s
+-rwxr-xr-x 1 root root 271288496 Dec 26 00:05 /opt/opencode/opencode
+318	/opt/manta
+203	/opt/node
+cold1        daemon   0.29  engine up   1.14  first dial None  read 174 MB
+
+warm450      daemon   0.16  engine up   0.78  first dial None  read 1 MB
+
+cold2        daemon   0.26  engine up   1.25  first dial None  read 180 MB
+
+warm450      daemon   0.13  engine up   0.86  first dial None  read 0 MB
+
+cold3        daemon   0.21  engine up   0.99  first dial None  read 180 MB
+
+warm450      daemon   0.14  engine up   0.82  first dial None  read 0 MB
+
+offline1     daemon   0.19  engine up   0.92  first dial None  read 0 MB
+
+offline2     daemon   0.19  engine up   0.94  first dial None  read 0 MB
+
+read40M      daemon   1.52  engine up   4.39  first dial None  read 180 MB
+
+read20M      daemon   2.94  engine up   8.66  first dial None  read 180 MB
+
+read10M      daemon   5.87  engine up  17.48  first dial None  read 180 MB
+
+--- pieces, cold
+node -e 0: 95 ms, 43 MB
+/opt/opencode/opencode --version: 177 ms, 66 MB

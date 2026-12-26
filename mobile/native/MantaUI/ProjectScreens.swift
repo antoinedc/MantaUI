@@ -139,6 +139,10 @@ struct ProjectPageScreen: View {
                 Label("Sessions", systemImage: "rectangle.stack")
             }
             .disabled(opening || model.offline)
+            Button { actions.open(.files(slug: slug, name: name, root: nil, folder: nil)) } label: {
+                Label("Files", systemImage: "folder")
+            }
+            .disabled(model.offline)
         }
     }
 
