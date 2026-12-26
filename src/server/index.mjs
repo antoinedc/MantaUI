@@ -245,6 +245,8 @@ import { routineToolRefusal } from "./projectScope.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
+import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
+import { createAsksRoute } from "./asks/routes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
@@ -3459,6 +3461,16 @@ requestDeliveryRegistration = registerRequestDelivery({
 // Once at boot (later passes run with the reconcile poller).
 void requestDeliveryRegistration.maintain();
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+// One record per thing the user asks for (src/server/asks), off unless `asks.trialProjects` names a project.
+const asks = createAsksEngine({
+  handle: requestsEngine.store.trackerHandle(), configGet: () => local.configGet(),
+  facts: createSessionFacts({ classifySession: (sid) => agentsEngine.classifySession(sid), projectScope: (sid) => agentsEngine.projectScope(sid) }),
+  listMessages: (sid, opts) => oc.listMessages(sid, opts), timeline: (sid, opts) => oc.listRawTimeline(sid, opts),
+  userStarted: createUserStarted({ promptOrigins, correlator: commandCorrelator }), commandOf: (id) => commandCorrelator.originOf(id),
+  thread: (sid) => handoffEngine.thread(sid), runs: () => delegateEngine.loadRecordsStrict(), card: (id) => taskQuestions.get(id),
+});
+void asks.start().catch((e) => console.warn("[asks] couldn't note when the trial projects were turned on:", e?.message ?? e));
+const asksRoute = createAsksRoute({ engine: asks, readJsonBody: (req) => readJsonBody(req), respondJson });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
 // posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
 // unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
@@ -3525,7 +3537,11 @@ const topicsEngine = createTopicsEngine({
 // it is assigned to `topicsLeadRef.current` on the next line (phase 3c), phase 4a takes its optional deps from it.
 topicsEngineRef.current = topicsEngine;
 topicsLeadRef.current = topicsEngine.live; // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line read and write through the real engine
-oc.setTopicSendHook((fact) => topicsEngine.live.beforeSend(fact));
+// (both start at once: the topic hook takes the order the person sent in before anything is awaited)
+oc.setTopicSendHook((fact) => Promise.all([
+  topicsEngine.live.beforeSend(fact),
+  asks.cardAnswer(fact).catch((e) => console.warn("[asks] couldn't record a card answer:", e?.message ?? e)),
+]));
 bus.subscribe((evt) => topicsEngine.live.noteLiveChange(evt));
 topicsEngine.start();
 startPoller(() => topicsEngine.sweep(), { intervalMs: 60_000, label: "topics-sweep", immediate: false });
@@ -5278,6 +5294,7 @@ const handleRequest = async (req, res) => {
     return projectsHandler(req, res);
   }
   if (await requestsRoute(req, res, url)) return;
+  if (await asksRoute(req, res, url)) return;
   if (await trackerRoute(req, res, url)) return;
   if (await requestArtifacts.tools(req, res, url)) return;
 

@@ -1,0 +1,47 @@
+# The ask record
+
+One record per thing the user asks for. Spec: `docs/superpowers/specs/2026-12-26-asks.md` §2 and "The contract of brief 1". Off unless
+the box config's `asks.trialProjects` names the project (by registry slug). Nothing here is shown to the user.
+
+Tables (`ask`, `ask_message`, `ask_link`, `ask_event`) are created by `../requests/store.mjs`.
+
+## Contract
+
+Every function is **async**.
+
+- `enabledFor(project)` → boolean.
+- `offeredTo(sessionID)` → boolean: does this conversation get the tool? A led chat in a trial project, or Manta's own chat while any
+  project is on. Throws when it can't be told.
+- `apply({sessionID, messageID, callID, ops})`, behind `POST /api/asks`. The running tool call is verified, so the tool is named `ask`
+  and its only argument is `ops` (1 to 20; `directory` may ride along). A call is all or nothing, and the same call again returns the
+  first answer. It answers `{v:1, ok:true, results:[…]}`, one result per operation; a refusal is `{v:1, ok:false, code, error}`.
+  - `{op:"open", title, project?, now?, messages?}`
+  - `{op:"add", ask, now?, title?, messages?}`
+  - `{op:"now", ask, now}`
+  - `{op:"finish", ask, result, link?, messages?}`
+  - `{op:"drop", ask, reason, messages?}`
+  - `{op:"none", messages?}`
+  - `{op:"list"}`
+- `noteFor(sessionID)` → text, or `""`; behind `GET /api/asks/note?sessionID=` → `{text}`.
+- `link({kind, ref, fromSession, named, continues, item, now})` → `{ask, how, nowRefused?}`; never throws. `kind`: run, item, card,
+  delivery. `ref` and `continues` are record ids, `item` is a run's item or an item's parent, `named` an ask's id or its title, `now` a
+  launch's sub-line. A title matches whatever its capitals. `how: "waiting"`: that title isn't open yet; saving the ask fills the row.
+  A new run without `now` keeps a sub-line written since the launching conversation's current reply started, and clears an older one.
+- `openLines(project, max)` → array of `- <id>: <title>` lines.
+- `cardAnswer(fact)`: wired to the send hook in `index.mjs`; nobody else calls it.
+
+## Which message an operation is about
+
+`messages` names user messages, each by id or by some of its words (no match or several: `which_message`, with the list). Unnamed,
+`open`, `add` and `none` take the one waiting message and are refused when several wait; with nothing waiting `open` takes the message
+the reply answers. `finish` and `drop` tie a message only when it is named; `now` and `list` decide nothing.
+
+Waiting: typed by the user (`createUserStarted`: a message, a card answer or a slash command), since the project was turned on, and
+tied to nothing. After a handoff the conversation just before counts too. One page of each is read.
+
+## Filled when the ask is saved
+
+A run or item that named a title not yet open, from the same conversation; and, when the reply names exactly one ask, the cards and
+deliveries made since the reply started.
+
+A card's ask is found from the card's own link, so it is known only once something has called `link({kind:"card"})` for that card.
