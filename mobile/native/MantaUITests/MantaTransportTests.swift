@@ -89,10 +89,10 @@ final class MantaTransportTests: XCTestCase {
 
     // N4 (opencode-v2-next): a background child's result reaches the transcript
     // as an assistant message flagged `info.background` holding one
-    // `background-result` part. The app has no card for it yet — it must keep
-    // decoding the whole transcript, keep the part's fields as extras, and draw
-    // nothing for it while the messages around it render as before.
-    func testDecodesTranscriptWithBackgroundResultMessageAndDrawsNothingForIt() throws {
+    // `background-result` part. The app must keep decoding the whole transcript,
+    // keep the part's fields as extras, and draw one task pill for it while the
+    // messages around it render as before.
+    func testDecodesTranscriptWithBackgroundResultMessageAndDrawsOnePillForIt() throws {
         let payload = """
         {"result": [
           { "info": { "id": "msg_1", "sessionID": "ses_p", "role": "user", "time": { "created": 1750000000 } },
@@ -122,18 +122,21 @@ final class MantaTransportTests: XCTestCase {
         XCTAssertEqual(result.extra["name"], .string("/review HEAD~1"))
 
         let blocks = ChatTranscriptMapper.blocks(from: BoxViewFixture.stamp(messages))
-        XCTAssertEqual(blocks.count, 5, "user + two prose blocks, each followed by its turn footer; the result message draws nothing")
+        XCTAssertEqual(blocks.count, 6, "user + two prose blocks, each followed by its turn footer; the result message is one pill between them")
         guard case .user(let first, _) = blocks[0],
               case .prose(let second, _, _) = blocks[1],
               case .turnFooter(let firstFooter) = blocks[2],
-              case .prose(let third, _, _) = blocks[3],
-              case .turnFooter(let secondFooter) = blocks[4] else {
+              case .taskPill(let pill) = blocks[3],
+              case .prose(let third, _, _) = blocks[4],
+              case .turnFooter(let secondFooter) = blocks[5] else {
             return XCTFail("unexpected blocks: \(blocks)")
         }
         XCTAssertEqual(firstFooter.messageID, "msg_2", "the background result starts a new turn, so the first turn's footer stays on msg_2")
         XCTAssertEqual(secondFooter.messageID, "msg_4")
         XCTAssertEqual(first, "run it in the background")
         XCTAssertEqual(second, "started")
+        XCTAssertEqual(pill.sentence, "/review HEAD~1 · done")
+        XCTAssertEqual(pill.childSessionId, "ses_child")
         XCTAssertEqual(third, "the review passed")
     }
 
