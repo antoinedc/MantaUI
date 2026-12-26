@@ -2,7 +2,7 @@
 
 VERDICT: SIGN OFF to merge with `handoff-run-1` off. Not ready to switch on (findings 1, 2).
 COMMIT: 9b9e5346, base 7b647d6f. Merges cleanly with 71f55625 (iPhone only).
-CHECKED: every changed production line; typecheck; real-OpenCode replay on this head 55/55; simulation of the real engine and clear/delete RPCs (`evidence/handoff-smaller-b2/`, model of OpenCode, 600-1500 random runs per row).
+CHECKED: every changed production line; typecheck; full test suite on this head (7,732 + 16,417 passed, 0 failed); real-OpenCode replay on this head 55/55; simulation of the real engine and clear/delete RPCs (`evidence/handoff-smaller-b2/`, model of OpenCode, 600-1500 random runs per row).
 
 | Simulation | Base | Candidate |
 |---|---|---|
