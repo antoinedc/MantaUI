@@ -3233,7 +3233,9 @@ async function machineRoom(record, deps) {
   const at = (deps.now ?? Date.now)();
   if (record.queued?.continuation || input.isolation !== "worktree" || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
-    return await deps.remote.room({ ...record, ...input, agent: record.agent });
+    // the model that was asked for: a waiting record's `launch` gets its own only when the task starts (a tracker's question has it already)
+    const model = parseModelString(record.requestedModel);
+    return await deps.remote.room({ ...record, ...input, agent: record.agent, ...(model ? { launch: { ...record.launch, model } } : {}) });
   } catch (e) {
     console.warn(`[delegate] couldn't ask whether a machine can take ${record.id}; it waits for a slot:`, e?.message ?? e);
     return "no";

@@ -1148,6 +1148,111 @@ test("workers off: a full box queues, and the record and the pass are as they we
   nothingOnTheBox(w);
 });
 
+// ---- a waiting task and the model it was asked with, through the real `room` of createRemoteJobs ----
+
+const CLAUDE = "anthropic/claude-sonnet-4-6";
+const MODELS = [{ providerID: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }, { providerID: "openai", id: "gpt-5", name: "GPT-5" }];
+
+/** The real coordinator side over a fake link: the user's own server, and Freestyle when `freestyle`. `machines.room`: the server's places. */
+function realRemote({ freestyle = false } = {}) {
+  const machines = { room: 0, submits: [], answers: [], prepared: [] };
+  const remote = createRemoteJobs({
+    link: {
+      prepare: async (p) => (machines.prepared.push(p.server?.id ?? "freestyle"), { ready: true }),
+      capacity: async () => ({ room: machines.room, machines: 0, spentUsd: 0 }),
+      submit: async (s) => (machines.submits.push(s), { ok: true, fresh: true }),
+    },
+    engine: () => ({}),
+    settings: () => (freestyle ? { enabled: true, projects: { p: { setup: "true" } }, agents: "all", maxMachines: 3, dailyUsd: 30 } : null),
+    server: () => ({ id: "srv1", address: "https://box.example", reachable: true }),
+    home: "/home/me",
+    projectOf: async () => "p",
+    author: async () => ({ name: "n", email: "e@x" }),
+    git: async () => `${BASE}\n`,
+    loginFor: async () => ({ token: "box-login" }),
+    packFor: async () => undefined,
+    log: () => {},
+    onLoginChange: () => {},
+    liveRuns: async () => [],
+    keyOfSession: async () => null,
+  });
+  const { room } = remote;
+  remote.room = async (job) => {
+    const answer = await room(job);
+    machines.answers.push(answer);
+    return answer;
+  };
+  return { remote, machines };
+}
+/** A full box; `boot` is the same box after a restart: the stored records, read back. */
+function fullRealBox(over) {
+  const { remote, machines } = realRemote(over);
+  const withModels = (w) => ((w.deps.listModels = async () => MODELS), (w.engine = w.newEngine()), w);
+  const boot = (w) => withModels(world({ remote, jobs: JSON.parse(JSON.stringify(w.jobs)) }));
+  return { w: withModels(fullBox(remote)), machines, boot };
+}
+
+for (const restarted of [false, true]) {
+  test(`box full: a waiting task that names a Claude model starts on the server, once, with its own ids and that model${restarted ? ", also after a restart" : ""}`, async () => {
+    const box = fullRealBox();
+    const { machines } = box;
+    let { w } = box;
+    const res = await ask(w, { model: CLAUDE });
+    assert.equal(res.queued, true, JSON.stringify(res));
+    await settled(); // (the pass the launch sets off has had its answer)
+    const waited = { ...w.job(res.job.id) };
+    assert.equal(machines.submits.length, 0, "the server has no place yet");
+    if (restarted) w = box.boot(w);
+    machines.room = 1;
+    await w.engine.startQueued();
+    await w.engine.startQueued();
+    await settled();
+    assert.equal(machines.submits.length, 1);
+    const [{ jobId, server, params }] = machines.submits;
+    assert.equal(server.id, "srv1");
+    assert.deepEqual([jobId, params.session.id, params.session.prompt.messageId, params.session.model], [waited.id, waited.childSessionID, waited.launch.messageId, CLAUDE]);
+    const job = w.job(waited.id);
+    assert.deepEqual([job.status, job.place.on, job.childSessionID, job.completionMessageId], ["running", "machine", waited.childSessionID, waited.completionMessageId]);
+    assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+    nothingOnTheBox(w);
+  });
+}
+
+test("box full: a waiting task that names a model other than Claude is offered to no machine, also not to a Freestyle one", async () => {
+  const { w, machines } = fullRealBox({ freestyle: true });
+  machines.room = 1;
+  const res = await ask(w, { model: "openai/gpt-5", agent: "agent-dev" });
+  await w.engine.startQueued();
+  assert.equal(w.job(res.job.id).status, "queued");
+  assert.ok(machines.answers.length > 0);
+  assert.deepEqual([...new Set(machines.answers)], ["no"]);
+  assert.deepEqual([machines.prepared, machines.submits], [[], []]);
+});
+
+test("box full: a waiting task that names no model is not offered to the server, and Freestyle's answer is as before", async () => {
+  for (const [freestyle, answer] of [[false, "no"], [true, "yes"]]) {
+    const { w, machines } = fullRealBox({ freestyle });
+    machines.room = 1;
+    const res = await ask(w, { agent: "agent-dev" });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(machines.answers[0], answer, `freestyle ${freestyle}`);
+    assert.ok(!machines.prepared.includes("srv1"), "the server isn't asked");
+    assert.ok(!machines.submits.some((s) => s.server), "nothing goes to the server");
+    if (!freestyle) assert.equal(w.job(res.job.id).status, "queued");
+  }
+});
+
+test("box full: a tracker launch is answered as before", async () => {
+  const { w, machines } = fullRealBox();
+  machines.room = 1;
+  for (const over of [{ model: "openai/gpt-5" }, {}]) {
+    assert.deepEqual(await startJobEngine(tracked(over), w.deps), { ok: false, error: CAP_ERROR, noMachine: true });
+  }
+  const res = await startJobEngine(tracked({ model: CLAUDE }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(machines.submits.map((s) => s.server.id), ["srv1"]);
+});
+
 /** A full box whose server dies while a machine is asked for one more task; `restart` brings it back. */
 async function killedWhilePlacing(askFor) {
   const w = fullBox(placedRemote());
