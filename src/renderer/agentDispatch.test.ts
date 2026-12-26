@@ -30,7 +30,6 @@ const agent = (slug: string, over: Partial<AgentInfo> = {}): AgentInfo => ({
   notice: null,
   ...over,
 });
-const m = (name: string) => ({ id: `m-${name}`, name });
 
 const AGENTS = [agent("dev", { isolation: "worktree", builtIn: true }), agent("reviewer"), agent("broken", { error: "bad agent.md" })];
 
