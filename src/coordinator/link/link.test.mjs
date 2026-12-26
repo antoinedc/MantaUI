@@ -137,7 +137,7 @@ test("with servers of the user's own, the server can ask who holds a job and wha
   const link = startCoordinator({ config: { ...config(dir), plugin, machines }, log: () => {} });
   t.after(() => link.close());
   assert.equal(await link.holder("j1"), null);
-  assert.deepEqual(await link.ownServers(), { s1: { running: 0, starting: 0, unsaved: [], copies: 0, lostAt: null } });
+  assert.deepEqual(await link.ownServers(), { s1: { running: 0, unsaved: [], copies: 0, lostAt: null } });
   await link.ownListed([]);
   assert.deepEqual(await link.ownServers(), {}, "a server the box lists no more is forgotten");
   assert.equal(existsSync(join(dir, "coordinator-own-servers.json")), false);

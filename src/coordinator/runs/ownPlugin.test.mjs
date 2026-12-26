@@ -454,7 +454,7 @@ test("what each server does is told: what runs, what is only there, and when its
   w.records = { "job:1": { runKey: "job:1", workerId: "w1", vmId: "t-1", state: "running" }, "old:2": { runKey: "old:2", workerId: "w2", state: "paused", keep: true } };
   const plugin = w.boot();
   await w.started();
-  assert.deepEqual(plugin.servers(), { s1: { running: 1, starting: 0, unsaved: ["old"], copies: 0, lostAt: null } });
+  assert.deepEqual(plugin.servers(), { s1: { running: 1, unsaved: ["old"], copies: 0, lostAt: null } });
   w.link = "unreachable";
   await plugin.checkLost();
   assert.equal(plugin.servers().s1.lostAt, 1000 + 10 * MINUTE);

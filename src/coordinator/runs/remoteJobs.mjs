@@ -19,7 +19,7 @@ const LIMITS_MS = 30_000;
 const underLimits = ({ machines, spentUsd, blocked }, s) => !blocked && machines < s.maxMachines && spentUsd < s.dailyUsd;
 
 /** `asked`, or a throw after `ms`: the link's calls have no time limit of their own. */
-function within(asked, ms) {
+export function within(asked, ms) {
   let timer;
   const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the coordinator did not answer in time")), ms)));
   return Promise.race([asked, late]).finally(() => clearTimeout(timer));
@@ -458,6 +458,9 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         return submit(job, slug, options, late, longer, there);
       });
     },
+
+    /** Is a launch on its way to that server? */
+    placing: (serverId) => Boolean(placing.get(serverId)?.size),
 
     stop: async (job) => void (await link.stop(job.place.key)),
     /** Throws unless the run has the new limits, its machine's own time cap included. */

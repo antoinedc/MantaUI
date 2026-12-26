@@ -588,6 +588,8 @@ const RETIRED_CONFIG_KEYS = [
 // A dotted write into the retired `cto` block (e.g. "cto.enabled") is retired with it.
 const isRetiredConfigKey = (k) => RETIRED_CONFIG_KEYS.includes(k) || k.startsWith("cto.");
 
+const NO_SERVERS = { ok: false, code: "failed", message: "This box can't manage servers." };
+
 export function buildHandlers({
   projectStart,
   tmux,
@@ -676,6 +678,8 @@ export function buildHandlers({
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
+  // The user's own servers (serversApi.mjs). Null when not wired (tests): `servers:*` then answers that it failed.
+  servers = null,
   progress,
   voiceNotes,
   contextLimitFor = () => null,
@@ -3007,6 +3011,9 @@ export function buildHandlers({
     },
 
     // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
+    "servers:list": () => (servers ? servers.list() : NO_SERVERS),
+    "servers:addCommand": () => (servers ? servers.addCommand() : NO_SERVERS),
+    "servers:remove": (input) => (servers ? servers.remove(input) : NO_SERVERS),
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),

@@ -191,19 +191,16 @@ export function createPlugin(args) {
     /** Who has a workspace of the job: "freestyle", a server's id, or null. A follow-up stays there (`admit`). */
     holder: (job) => (main.holds(job) ? "freestyle" : (holder(job)?.id ?? null)),
     /**
-     * For each server: { running: its task workspaces that are up or being made, starting: tasks chosen for it that have none yet,
-     * unsaved: the jobs whose work is only there, copies: project copies being made, lostAt: when its silent tasks move, or null }.
+     * For each server: { running: its task workspaces that are up or being made, unsaved: the jobs whose work is only there, copies: project copies being made, lostAt: when its silent tasks move, or null }.
      */
     servers() {
       return Object.fromEntries(
         [...sets].map(([id, set]) => {
           const records = Object.values(set.plugin.records());
           const up = records.filter((r) => r.state !== "paused" && r.state !== "doomed");
-          const made = new Set(records.map((r) => jobOf(r.runKey)));
           const lost = up.map((r) => silentSince.get(r.workerId)).filter((t) => t !== undefined);
           return [id, {
             running: up.length,
-            starting: [...chosen].filter(([job, serverId]) => serverId === id && !made.has(job)).length,
             unsaved: [...new Set(records.filter((r) => r.keep).map((r) => jobOf(r.runKey)))],
             copies: set.plugin.copies(),
             lostAt: lost.length ? Math.min(...lost) + (own.lostMs ?? LOST_SILENT_MS) : null,

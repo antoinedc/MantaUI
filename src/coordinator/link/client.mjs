@@ -172,7 +172,7 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
     },
     /** With servers of the user's own: who has a workspace of the job → "freestyle", a server's id, or null. */
     holder: async (jobId) => (await call("GET", `/holder?jobId=${encodeURIComponent(jobId)}`)).holder,
-    /** With servers of the user's own: → { <serverId>: { running, starting, unsaved, copies, lostAt } } (`ownPlugin.mjs`). */
+    /** With servers of the user's own: → { <serverId>: { running, unsaved, copies, lostAt } } (`ownPlugin.mjs`). */
     ownServers: async () => (await call("GET", "/own-servers")).servers,
     /** Every server the box lists now: what the coordinator keeps of any other is dropped. */
     ownListed: (ids) => call("POST", "/own-servers/listed", { ids }),
