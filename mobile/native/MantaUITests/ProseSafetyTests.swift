@@ -46,6 +46,10 @@ final class ProseSafetyTests: XCTestCase {
                        "[https\\:\\/\\/x\\.example\\/b\\.png](https://x.example/b.png)")
     }
 
+    func testACombiningMarkAfterTheSchemeDoesNotHideARemoteImage() {
+        XCTAssertEqual(safe("![a](https:\u{301}//x.example/p.png)"), "[a](https:\u{301}//x.example/p.png)")
+    }
+
     func testReferenceStyleImagesBecomeLinks() {
         XCTAssertEqual(safe("![Logo][l] ![l]\n\n[l]: https://x.example/l.png"),
                        "[Logo][l] [l]\n\n[l]: https://x.example/l.png")
