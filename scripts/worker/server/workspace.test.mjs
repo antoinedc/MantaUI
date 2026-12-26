@@ -537,6 +537,22 @@ test("full disk: rest stops the processes and reports it; remove still removes",
 const SPEC = (install) => JSON.stringify({ ref: "refs/remotes/origin/main", download: "d1", sha256: "a".repeat(64), install });
 const unitFile = (w, name) => w.calls.includes(`systemctl start manta-ws@${name}.service`);
 
+test("a task's setup keeps the worker's PATH after a login profile that replaces it, and says when the install failed", async (t) => {
+  const w = world(t);
+  const home = mkdtempSync(join(tmpdir(), "manta-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  // as Debian's /etc/profile does
+  writeFileSync(join(home, ".profile"), "PATH=/usr/bin:/bin\n");
+  mkdirSync(join(home, "bin"));
+  writeFileSync(join(home, "bin", "manta-only-pm"), "#!/bin/sh\necho installed\n", { mode: 0o755 });
+  const failedFile = join(home, "failed");
+  const runSetup = (image, install) => w.call(`prepare p --image ${image}`, SPEC(install)).then(({ setup }) => spawnSync("bash", ["-lc", setup], { env: { HOME: home, PATH: "/usr/bin:/bin", MANTA_WORKER_PATH: `${join(home, "bin")}:/usr/bin:/bin`, MANTA_SETUP_FAILED: failedFile }, encoding: "utf8" }));
+  const good = await runSetup("one", "manta-only-pm");
+  assert.deepEqual([good.status, good.stdout, existsSync(failedFile)], [0, "installed\n", false]);
+  const bad = await runSetup("two", "manta-only-pm && false");
+  assert.deepEqual([bad.status, existsSync(failedFile)], [0, true]);
+});
+
 test("prepare installs as the workspace's user inside its walls, keeps the image and its setup, and leaves no workspace", async (t) => {
   const w = world(t);
   const answer = await w.call("prepare p --image web", SPEC("pnpm install"));

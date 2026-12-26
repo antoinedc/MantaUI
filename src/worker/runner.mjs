@@ -5,7 +5,7 @@
 // `jobEnd.mjs`'s. The daemon subscribes `onEvent` to `engine.events`.
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -64,6 +64,7 @@ export async function recordSetup(path, setup) {
   writeFileSync(marker, hash);
 }
 
+const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing. If your work needs them, install what you need first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.";
 const commandList = (commands) => commands.map((c) => ({ id: c.id ?? "", command: c.command, startedAt: c.startedAt ?? 0 }));
 const addCommands = (into, more) => [...into, ...commandList(more).filter((c) => !into.some((x) => x.id === c.id))];
 const nudgeText = (commands) =>
@@ -587,8 +588,12 @@ export function createRunner({
     if (done === hash || signal?.aborted) return;
     const logFile = join(dir, `setup-${t.jobId}.${t.attempt}.log`);
     const out = openSync(logFile, "w", 0o600);
+    // a setup that goes on after a failed install says so by making this file (a user's own server's does)
+    const failedFile = join(dir, `setup-${t.jobId}.${t.attempt}.failed`);
+    rmSync(failedFile, { force: true });
+    const env = { ...process.env, ...t.params.env };
     // its own process group: a stop ends the install and everything it started
-    const child = spawn("bash", ["-lc", command], { cwd: t.path, env: { ...process.env, ...t.params.env }, stdio: ["ignore", out, out], detached: true });
+    const child = spawn("bash", ["-lc", command], { cwd: t.path, env: { ...env, MANTA_WORKER_PATH: env.PATH, MANTA_SETUP_FAILED: failedFile }, stdio: ["ignore", out, out], detached: true });
     closeSync(out);
     const kill = () => {
       try {
@@ -605,6 +610,10 @@ export function createRunner({
     signal?.removeEventListener("abort", kill);
     if (signal?.aborted) return;
     if (code !== 0) throw new Error(`the setup command failed (${code}); its output is on the machine`);
+    if (existsSync(failedFile)) {
+      t.installFailed = true;
+      save(t); // before the marker: a daemon restarted here must not lose it
+    }
     writeFileSync(marker, hash);
   }
 
@@ -668,7 +677,8 @@ export function createRunner({
         keepConv(t.convId, { sessionId: s.id, key: t.key });
         // the first message has no parts of its own: every file it brings is one
         const files = (s.prompt.attachments ?? []).map((a) => ({ type: "file", url: `manta-attachment:${a.sha256}`, name: a.name }));
-        const parts = await orAbort(localParts(t, [{ type: "text", text: s.prompt.text }, ...files], s.prompt.attachments), signal);
+        const text = t.installFailed ? `${s.prompt.text}\n\n${INSTALL_FAILED_NOTE}` : s.prompt.text;
+        const parts = await orAbort(localParts(t, [{ type: "text", text }, ...files], s.prompt.attachments), signal);
         await engine.prompt(s.id, { id: s.prompt.messageId, parts }, { signal });
         liveOf(t.key).lastProgressAt = now();
         if (!signal?.aborted) await report(t.key, "launched");

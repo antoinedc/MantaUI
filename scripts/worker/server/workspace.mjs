@@ -183,8 +183,11 @@ const PREPARE = [
   "exit $failed",
 ].join("\n");
 
-/** What a task runs after its checkout: a failed install is noted there, never fatal. */
-const taskSetup = (install) => (install ? `{ ${install}; } || echo "the install failed; install what you need" >&2` : "true");
+/**
+ * What a task runs after its checkout, in a login shell: a failed install is never fatal, and leaves the file the worker named
+ * (`MANTA_SETUP_FAILED`), so that it tells the agent. Debian's /etc/profile replaces PATH: the worker's is put back first.
+ */
+const taskSetup = (install) => (install ? `export PATH="\${MANTA_WORKER_PATH:-$PATH}:$PATH"; { ${install}; } || { echo "the install failed; install what you need" >&2; : > "$MANTA_SETUP_FAILED"; }` : "true");
 
 /** (memory − 1 GB) ÷ 1.5 GB, from 1 to 10. */
 export const capacity = (totalBytes) => Math.min(MAX_WORKSPACES, Math.max(1, Math.floor((totalBytes - GB) / (1.5 * GB))));
