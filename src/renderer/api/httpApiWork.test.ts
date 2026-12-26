@@ -90,3 +90,17 @@ describe("the work-modes hints", () => {
     });
   }
 });
+
+describe("the own-servers channels", () => {
+  const cases: Array<[string, () => Promise<unknown>, string, unknown[]]> = [
+    ["serversList", () => httpApi.serversList(), "servers:list", []],
+    ["serversAddCommand", () => httpApi.serversAddCommand(), "servers:addCommand", []],
+    ["serversRemove", () => httpApi.serversRemove("srv-1"), "servers:remove", [{ id: "srv-1" }]],
+  ];
+  for (const [name, call, channel, args] of cases) {
+    it(`${name} is one call to ${channel}`, async () => {
+      await call();
+      expect(calls).toEqual([{ channel, args }]);
+    });
+  }
+});

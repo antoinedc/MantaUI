@@ -428,6 +428,7 @@ type Kind =
   | "runningSet"
   | "sync"
   | "routines.updated"
+  | "servers.changed"
   | "agentChange"
   | "taskQuestion"
   | "agentFleet"
@@ -467,6 +468,7 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   runningSet: new Set(),
   sync: new Set(),
   "routines.updated": new Set(),
+  "servers.changed": new Set(),
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
@@ -1291,6 +1293,12 @@ export const httpApi: Api = {
   routinesMoveToChat: (id, target) => rpc(IPC.routinesMoveToChat, id, target),
   routinesMoveBack: (id) => rpc(IPC.routinesMoveBack, id),
   onRoutinesUpdated: (cb) => on<RoutinesUpdatedPayload>("routines.updated", cb),
+
+  // -- the user's own servers (#486) --
+  serversList: () => rpc(IPC.serversList),
+  serversAddCommand: () => rpc(IPC.serversAddCommand),
+  serversRemove: (id) => rpc(IPC.serversRemove, { id }),
+  onServersChanged: (cb) => on("servers.changed", () => cb()),
 
 
   // -- subscription plan usage (manta-server owned; in-process on mobile) --

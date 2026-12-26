@@ -17,6 +17,7 @@ import type {
   SendToChatInput,
   SendToChatResult,
 } from "./routines.js";
+import type { ServersAddCommand, ServersError, ServersList, ServersRemoved } from "./servers.js";
 import type {
   AccountsRowStates,
   SessionClosePreview,
@@ -1343,6 +1344,14 @@ export interface Api {
   routinesMoveBack(id: string): Promise<Routine>;
   /** The box published a routines change hint (`{kind:"routines.updated"}`); refetch. */
   onRoutinesUpdated(cb: (p: RoutinesUpdatedPayload) => void): () => void;
+
+  // The user's own servers (#486; shapes in servers.ts). A failed call answers `{ok:false, code, message}`.
+  serversList(): Promise<ServersList | ServersError>;
+  serversAddCommand(): Promise<ServersAddCommand | ServersError>;
+  /** Answers as soon as the removal has begun; the end arrives through the list. */
+  serversRemove(id: string): Promise<ServersRemoved | ServersError>;
+  /** The box published `{kind:"servers.changed"}`: read the list again. */
+  onServersChanged(cb: () => void): () => void;
 
   // Subscription plan usage (manta-server owned; BET-737). Read-only —
   // snapshots are produced by the box's usage poller (src/server/usage.mjs),

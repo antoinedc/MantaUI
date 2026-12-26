@@ -1849,6 +1849,11 @@ export const IPC = {
   scheduleDelete: "schedule:delete", // (id) → { deleted: boolean }
   scheduleCreate: "schedule:create", // (input) → { ok, job?, error? } (BET-739 usage reset actions)
 
+  // ---- the user's own servers (manta-server owned; #486, shapes in shared/servers.ts) ----
+  serversList: "servers:list", // () → ServersList | ServersError
+  serversAddCommand: "servers:addCommand", // () → ServersAddCommand | ServersError
+  serversRemove: "servers:remove", // ({ id }) → ServersRemoved | ServersError
+
   // ---- routines (manta-server owned; docs/superpowers/specs/2026-10-30-routines-design.md §5.1) ----
   routinesSummary: "routines:summary", // () → RoutinesSummary
   routinesGet: "routines:get", // (id, {beforeSeq?, findingsOnly?}) → RoutineDetail
