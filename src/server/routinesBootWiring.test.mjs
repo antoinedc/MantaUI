@@ -20,3 +20,7 @@ test("index.mjs gives the routines what keeps a held failure quiet, only while r
   assert.match(index, /recordFailure: FAILURE_RECOVERY \? \(jobId\) => recordRunNow\(.*runBinder: \(\) => runItemSink, ledger: recoverySink \}\)\(jobId\) : null,/);
   assert.ok(index.includes("sayFailed: (runId) => routinesEngine.notifyGivenUp(runId),"));
 });
+
+test("index.mjs gives the job engine what reopens a routine's chat that has no window", () => {
+  assert.ok(index.includes("openSessionChat: (input) => agentsEngine.openSessionChat(input),"));
+});

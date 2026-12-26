@@ -8211,6 +8211,19 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (typeof deps[dep] !== "function") return { ok: false, error: `background jobs are not wired in this server (${dep} is missing)` };
   }
 
+  // A routine's run reports to its project chat, which may have no window (closed, maybe while the run waited in the queue). With no
+  // workspace on the folder either, the job's window has nowhere to go: the chat gets a window back first (the agents engine opens one at a time).
+  if (routineRefOf(input) && !input.targetProject && typeof deps.openSessionChat === "function") {
+    const projects = await listProjects();
+    if (!resolveChainOwner(projects, parentSessionID, deps) && !resolveDirectoryOwner(projects, parentDirectory)) {
+      try {
+        await deps.openSessionChat({ sessionId: parentSessionID });
+      } catch (e) {
+        return { ok: false, error: `Couldn't open the routine's chat: ${e?.message ?? e}` };
+      }
+    }
+  }
+
   // A specialist's task (Agents Phase 3): the policy is read NOW — after any approval wait, before anything is
   // created — and that one object feeds the rules, the prompt and the snapshot below.
   const specialist = input?.specialist === true;

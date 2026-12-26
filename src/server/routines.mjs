@@ -370,6 +370,22 @@ export function applyFold(store, run, t) {
   return touched;
 }
 
+const isFailedRun = (run) => run.status === "failed" || run.status === "timed_out";
+
+/**
+ * Rolling updates: failures in a row are one unread. A failed run leaves only the routine's newest unread failure; a run that ends `done` reads
+ * the failures before it. Never a run that filed findings, also when it failed after that. Returns the runs changed (under the lock).
+ */
+function readOlderFailures(store, run, t) {
+  if (run.status !== "done" && !isFailedRun(run)) return [];
+  if (store.routines.find((r) => r.id === run.routineId)?.rollUp === false) return [];
+  const unread = store.runs.filter((c) => c.routineId === run.routineId && isFailedRun(c) && c.readAt == null);
+  const upTo = run.status === "done" ? run.seq : Math.max(...unread.map((c) => c.seq));
+  const older = unread.filter((c) => c.seq < upTo && c.report?.outcome !== "findings");
+  for (const c of older) c.readAt = t;
+  return older;
+}
+
 /** A new report arrived on a run that had been replaced: it is its own unread report again (spec §5.4). Returns the runs changed. */
 function unfold(store, c, t) {
   const x = store.runs.find((r) => r.id === c.foldedInto?.id);
@@ -2581,6 +2597,7 @@ export function createRoutinesEngine(deps) {
     if (status === "done" && ctx.endedBlocked === true) run.endedBlocked = true;
     // Rolling updates: a filed report replaces the unread ones it was handed (before the read-state decision).
     for (const c of applyFold(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
+    for (const c of readOlderFailures(store, run, t)) ctx.touch?.({ routineId: c.routineId, runId: c.id });
     // §6.4: quiet outcomes file themselves away (a resolved update is not quiet); everything else waits to be read.
     if ((status === "done" && run.report?.outcome === "nothing" && (run.folds?.length ?? 0) === 0) || status === "cancelled" || status === "skipped") run.readAt = t;
     if (ctx.keepWorktree && run.worktree) run.notes.push(`Changes are on branch ${run.worktree.branch}`);

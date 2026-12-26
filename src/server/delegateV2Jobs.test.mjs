@@ -7674,3 +7674,88 @@ test("kept attached files: the read-only and Architect rulesets may open the kep
     assert.equal(verdict(rules, "external_directory", joinPath(uploadRoot(), "proj", "1700", "*")), "deny", who);
   }
 });
+
+// ---------------------------------------------------------------------------
+// a routine's run whose project chat has no window, in a folder no workspace holds
+// ---------------------------------------------------------------------------
+const ROUTINE = { routineId: "routine-1", runId: "run-1" };
+/** Nothing shows the parent chat and no workspace holds the folder; `openSessionChat` gives the chat a window in the agents' workspace. */
+function windowlessChat(w) {
+  const opened = [];
+  w.windows.length = 0;
+  w.deps.listProjects = async () => [{ tmuxSession: "agents", defaultCwd: "/elsewhere", windows: w.windows.map((x) => ({ ...x })) }];
+  w.deps.openSessionChat = async ({ sessionId }) => {
+    opened.push(sessionId);
+    if (!w.windows.some((x) => x.opencodeSessionId === sessionId)) w.windows.push({ index: 1, opencodeSessionId: sessionId, paneCurrentPath: "/elsewhere" });
+    return { tmuxSession: "agents", windowIndex: 1 };
+  };
+  return opened;
+}
+
+test("routine run: its chat has no window and no workspace holds the folder: the chat gets its window back and the run starts, reporting to that chat", async () => {
+  const w = world();
+  const opened = windowlessChat(w);
+  const res = await startJob(input({ routine: ROUTINE }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(opened, [PARENT]);
+  assert.equal(w.job(res.job.id).parentSessionID, PARENT);
+  assert.equal(w.job(res.job.id).tmuxSession, "agents");
+});
+
+test("routine run: a chat that is still shown, or a folder a workspace holds, opens nothing", async () => {
+  const w = world();
+  const opened = windowlessChat(w);
+  w.deps.listProjects = async () => [{ tmuxSession: "proj", defaultCwd: REPO, windows: [] }];
+  const res = await startJob(input({ routine: ROUTINE }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(opened, []);
+  assert.equal(w.job(res.job.id).tmuxSession, "proj");
+});
+
+test("routine run: a chat that can't be opened refuses the launch with why, and nothing is created", async () => {
+  const w = world();
+  windowlessChat(w);
+  w.deps.openSessionChat = async () => {
+    throw new Error("That conversation no longer exists.");
+  };
+  const res = await startJob(input({ routine: ROUTINE }), w.deps);
+  assert.deepEqual(res, { ok: false, error: "Couldn't open the routine's chat: That conversation no longer exists." });
+  assert.deepEqual([w.jobs.length, w.calls.create.length, w.calls.addWorktree.length], [0, 0, 0]);
+});
+
+test("a task that is not a routine run is still refused when no workspace can host it", async () => {
+  const w = world();
+  const opened = windowlessChat(w);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /could not resolve the tmux session owning/);
+  assert.deepEqual(opened, []);
+});
+
+test("routine run that waited in the queue: its chat's window was closed meanwhile, and it still starts", async () => {
+  const { loadJobs, saveJobs } = await import("./delegate.mjs");
+  await saveJobs([]);
+  const w = world();
+  delete w.deps.load;
+  delete w.deps.save;
+  const opened = windowlessChat(w);
+  w.windows.push({ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO });
+  const engine = createDelegateEngine(w.deps);
+  const record = async (id) => (await loadJobs()).find((j) => j.id === id);
+  const launch = async (i, extra = {}) => {
+    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true, ...extra }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res;
+  };
+  const ids = [];
+  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const queued = await launch(MAX_RUNNING_JOBS, { routine: ROUTINE });
+  assert.equal(queued.queued, true);
+  w.windows.splice(w.windows.findIndex((x) => x.opencodeSessionId === PARENT), 1);
+  assert.equal((await engine.stopJob(ids[0])).ok, true); // frees a slot: the queue starts the run
+  await engine.startQueued();
+  const run = await record(queued.job.id);
+  assert.equal(run.status, "running", run.error ?? "");
+  assert.equal(run.parentSessionID, PARENT);
+  assert.deepEqual(opened, [PARENT]);
+});
