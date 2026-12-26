@@ -23,6 +23,7 @@ function setup(over = {}, extra = {}) {
     prepare: async () => ({ ready: true }),
     capacity: async () => ({ machines: 0, spentUsd: 0 }),
     submit: async (s) => (calls.push(["submit", s]), { ok: true, key: "j1:1", fresh: true }),
+    freestyleHolds: async () => false,
     abandon: async (key) => (calls.push(["abandon", key]), { ok: true }),
     stop: async (key) => calls.push(["stop", key]),
     ...over,
@@ -655,4 +656,43 @@ test("pilot: a Freestyle task's follow-up with workers off is not sent to the se
   const { remote, asked } = pilot({ settings: off });
   await remote.nextRound({ ...roundTwo, branch: "fix-j1" }, { text: "again" });
   assert.deepEqual(asked, [["submit", undefined]]);
+});
+
+// ---- time limits: 45 s for a launch, 2.5 minutes for one that goes to the user's own server ----
+
+const tick = () => new Promise((r) => setImmediate(r));
+/** A launch or follow-up whose submission is answered after `ms` of mocked time. → what it answered, and the calls */
+async function answeredAfter(t, ms, how, { own = true, freestyleHolds = false } = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let land;
+  let submits = 0;
+  const { remote, calls } = setup(
+    { submit: () => (submits++, new Promise((resolve) => (land = resolve))), freestyleHolds: async () => freestyleHolds, capacity: async () => ({ machines: 0, spentUsd: 0, room: 1 }) },
+    own ? { server: () => ({ id: "srv1", address: "https://box.example", reachable: true }) } : {},
+  );
+  const followUp = { ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] };
+  let answer;
+  void (how === "launch" ? remote.launch(job, opts) : remote.nextRound(followUp, { text: "again" })).then((a) => (answer = a));
+  while (!land) await tick();
+  t.mock.timers.tick(ms);
+  await tick();
+  land({ ok: true, fresh: true });
+  while (!answer) await tick();
+  return { accepted: answer.accepted, submits, abandoned: calls.filter(([n]) => n === "abandon").length };
+}
+
+for (const how of ["launch", "follow-up"]) {
+  test(`a ${how} that goes to the user's own server has 2.5 minutes, then the box takes it once`, async (t) => {
+    assert.deepEqual(await answeredAfter(t, 149_000, how), { accepted: true, submits: 1, abandoned: 0 });
+    t.mock.timers.reset();
+    assert.deepEqual(await answeredAfter(t, 150_000, how), { accepted: false, submits: 1, abandoned: 1 });
+  });
+
+  test(`a ${how} that does not go to a server keeps 45 s`, async (t) => {
+    assert.deepEqual(await answeredAfter(t, 45_000, how, { own: false }), { accepted: false, submits: 1, abandoned: 1 });
+  });
+}
+
+test("a follow-up of a Freestyle task keeps 45 s also while a server is named", async (t) => {
+  assert.deepEqual(await answeredAfter(t, 45_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
 });

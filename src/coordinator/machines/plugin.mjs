@@ -39,6 +39,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
       return row ? { live: row.run.status !== "terminal", git: store.getResult(runKey)?.git ?? null } : null;
     },
     images,
+    acquireMs: m.acquireMs,
     log,
     refused,
     stamp: account.stamp,
