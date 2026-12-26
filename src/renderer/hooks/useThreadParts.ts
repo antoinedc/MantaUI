@@ -155,10 +155,14 @@ export function useThreadParts(params: {
       setHandoff(thread.handoff ?? null);
       const at = thread.parts.findIndex((p) => p.sessionId === sessionId);
       const before = thread.parts.slice(0, Math.max(0, at)).map((p) => p.sessionId);
-      update((s) => ({
-        ...s,
-        ids: [...before, ...s.ids.filter((id) => id !== sessionId && !before.includes(id))],
-      }));
+      update((s) => {
+        // Sessions known here that the answer leaves out: above its first one they are older (a long list is cut at
+        // the top), otherwise newer than the answer.
+        const first = s.ids.findIndex((id) => before.includes(id));
+        const left = (ids: string[]) => ids.filter((id) => id !== sessionId && !before.includes(id));
+        const at = Math.max(0, first);
+        return { ...s, ids: [...left(s.ids.slice(0, at)), ...before, ...left(s.ids.slice(at))] };
+      });
       setThreadFailed(false);
       return "ok";
     } catch (e) {

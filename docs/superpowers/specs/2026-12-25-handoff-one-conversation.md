@@ -156,7 +156,7 @@ Counted from the code. "Read" = one request to OpenCode beyond the live transcri
 | Jump into the oldest part | Not possible | Up to 9 parts, one after the other, only when the user asks |
 | Search | Live sessions | Up to 10 per conversation, same 8 s budget, off the main thread |
 
-At 100 sessions, open stays the same. A chain is cut at the existing limit of 50 earlier parts. The session list adds one in-memory lookup per window.
+At 100 sessions, open stays the same. A chain is cut at 1000 earlier parts (50 until 26 Dec: a conversation of 59 lost its beginning). The session list adds one in-memory lookup per window.
 
 ## 8. Old and new versions together
 

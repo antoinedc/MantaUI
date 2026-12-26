@@ -774,7 +774,7 @@ export interface SessionThread {
   /** The oldest session of the conversation. */
   threadId: string;
   liveSessionId: string;
-  /** Oldest first, live last (at most 50 earlier parts). */
+  /** Oldest first, live last (at most 1000 earlier parts). */
   parts: { sessionId: string }[];
   handoff: null | { id: string; state: "suggested" | "waiting" | "running" | "failed"; paused: boolean; reason?: string };
 }
