@@ -526,11 +526,15 @@ final class ChatStreamMergeTests: XCTestCase {
     // MARK: - Live tools (BET-753)
 
     /// The tool parts across every activity run in the rendered blocks, in order,
-    /// for asserting the live-tool merge (BET-823, spec §1).
+    /// for asserting the live-tool merge (BET-823, spec §1). A reply that isn't
+    /// running holds its runs in its steps line.
     private static func activityParts(in blocks: [TranscriptBlock]) -> [OpencodePart] {
         blocks.flatMap { block -> [OpencodePart] in
-            guard case .activity(let run) = block else { return [] }
-            return run.parts
+            switch block {
+            case .activity(let run): return run.parts
+            case .replySteps(let reply): return reply.runs.flatMap(\.parts)
+            default: return []
+            }
         }
     }
 
