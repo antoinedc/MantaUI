@@ -786,6 +786,7 @@ private struct ChatScreenContent: View {
                         historyWindowIndex: sessionWindow?.index,
                         text: $composer.text,
                         attachments: $composer.attachments,
+                        keptTakes: $composer.keptTakes,
                         inputFocused: $composerFocused
                     )
                     }

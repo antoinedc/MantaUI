@@ -105,6 +105,8 @@ struct ComposerView: View {
     /// the successor's composer (auto-handoff §8), which only works if the
     /// screen — not this view — holds them.
     @Binding var attachments: [ComposerAttachment]
+    /// Which paused takes `text` already has; owned with it, so a rebuilt view doesn't add them again.
+    @Binding var keptTakes: DraftTakes
     @State private var showPhotoPicker = false
     @State private var showDocPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
@@ -270,8 +272,8 @@ struct ComposerView: View {
         // persistent container so `lastAnnounced` survives the held-overlay ⇄
         // locked-bar swap without resetting (BET-1051).
         .modifier(VoiceFeedback(recorder: recorder))
-        .modifier(ComposerPause(paused: paused, takes: draftTakes,
-                                onPaused: closeForPause, onTakes: moveTakesToDraft))
+        .modifier(ComposerPause(paused: paused, takes: draftTakes, emptied: text.isEmpty,
+                                onPaused: closeForPause, onTakes: moveTakesToDraft, onEmptied: releaseTakes))
         .animation(.smooth(duration: 0.22), value: recorder.phase)
         .modifier(VoiceKeeping(recorder: recorder, outbox: voiceOutbox, sessionId: sessionId,
                                onCapped: sendTake, onError: hintState))
@@ -1161,7 +1163,7 @@ struct ComposerView: View {
         } else if recording.unheard == true {
             VoiceUnheardRow(
                 tokens: tokens,
-                onTryAgain: { runVoice { await voiceSender.retry(id) } },
+                onTryAgain: { retryVoice(id) },
                 onType: {
                     dropVoice(id)
                     inputFocused.wrappedValue = true
@@ -1175,10 +1177,15 @@ struct ComposerView: View {
                 durationMs: recording.durationMs,
                 error: waitsForBox ? "It sends by itself when your box answers." : recording.error,
                 tokens: tokens,
-                onRetry: recording.error != nil ? { runVoice { await voiceSender.retry(id) } } : nil,
+                onRetry: recording.error != nil ? { retryVoice(id) } : nil,
                 // Not while the box has the audio and no words yet: that row is Retry only.
                 onDiscard: recording.noteID == nil || recording.messageID != nil ? { dropVoice(id) } : nil)
         }
+    }
+
+    private func retryVoice(_ id: String) {
+        let paused = paused
+        runVoice { await voiceSender.retry(id, paused: paused) }
     }
 
     /// A finished take. What would have gone with the words is kept with the
@@ -1248,13 +1255,16 @@ struct ComposerView: View {
         voiceOutbox.waiting(sessionId: sessionId).filter { $0.draftWords != nil }.map(\.id)
     }
 
-    private func moveTakesToDraft(_ ids: [String]) {
-        for id in ids {
-            guard let words = voiceOutbox.recording(id)?.draftWords else { continue }
+    private func moveTakesToDraft() {
+        for words in keptTakes.take(sessionId: sessionId, from: voiceOutbox) {
             text = HandoffComposerCarry.appendBelow(text, words)
             if let held = heldDraft { heldDraft = HandoffComposerCarry.appendBelow(held, words) }
-            voiceOutbox.remove(id)
         }
+    }
+
+    /// The draft was sent or emptied. A paused edit that is about to be undone is neither.
+    private func releaseTakes() {
+        if heldDraft == nil { keptTakes.release(from: voiceOutbox) }
     }
 
     private func runVoice(_ step: @escaping @MainActor () async -> String?) {
@@ -2127,12 +2137,15 @@ private struct ComposerPopupScroll<Content: View>: View {
     }
 }
 
-/// The pause beginning, and takes that ended during one arriving as words (also after a reopen).
+/// The pause beginning, takes that ended during one arriving as words (also after a reopen), and the draft holding them
+/// being sent or emptied.
 private struct ComposerPause: ViewModifier {
     let paused: Bool
     let takes: [String]
+    let emptied: Bool
     let onPaused: @MainActor () -> Void
-    let onTakes: @MainActor ([String]) -> Void
+    let onTakes: @MainActor () -> Void
+    let onEmptied: @MainActor () -> Void
 
     func body(content: Content) -> some View {
         content
@@ -2140,7 +2153,10 @@ private struct ComposerPause: ViewModifier {
                 if now { onPaused() }
             }
             .onChange(of: takes, initial: true) { _, ids in
-                if !ids.isEmpty { onTakes(ids) }
+                if !ids.isEmpty { onTakes() }
+            }
+            .onChange(of: emptied) { _, now in
+                if now { onEmptied() }
             }
     }
 }

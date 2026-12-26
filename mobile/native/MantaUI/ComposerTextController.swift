@@ -24,6 +24,8 @@ import Combine
 final class ComposerTextController: ObservableObject {
     @Published var text: String
     @Published var attachments: [ComposerAttachment]
+    /// The paused voice takes whose words are in `text`.
+    @Published var keptTakes = DraftTakes()
     /// false only while the chat is a background job (kept in sync by the chat
     /// screen); `insert` / `attach` then return false. `.resolving` and
     /// `.allowed` both keep it true — typing and inserting stay possible while

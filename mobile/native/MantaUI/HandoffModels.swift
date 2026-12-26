@@ -471,15 +471,19 @@ struct HandoffAnnouncer: Equatable, Sendable {
 }
 
 /// The paused text box is read-only, not disabled (the keyboard stays up): an edit is undone, the caret going back to
-/// where the edit was made.
+/// where it was before the edit.
 enum HandoffPausedEdit {
     static func caret(kept: String, typed: String) -> Int {
-        var offset = 0
-        for (a, b) in zip(kept, typed) {
-            guard a == b else { break }
-            offset += a.utf16.count
-        }
-        return offset
+        let prefix = sharedUTF16(kept, typed)
+        // A deletion ends where the untouched tail begins: the caret was there, after what went.
+        guard typed.count < kept.count else { return prefix }
+        let tail = sharedUTF16(String(kept.reversed()), String(typed.reversed()))
+        return kept.utf16.count - min(tail, typed.utf16.count - prefix)
+    }
+
+    /// The length of the characters both start with.
+    private static func sharedUTF16(_ a: String, _ b: String) -> Int {
+        zip(a, b).prefix { $0 == $1 }.reduce(0) { $0 + $1.0.utf16.count }
     }
 }
 

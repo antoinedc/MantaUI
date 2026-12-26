@@ -231,7 +231,13 @@ final class HandoffModelsTests: XCTestCase {
     func testAnEditWhilePausedPutsTheCaretBackWhereItWasMade() {
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hello, world"), 5)
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "hellox"), 5)
-        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "hell"), 4)
+        // A deletion leaves the caret where it was before the edit: backspace, a word, one in the middle, an emoji.
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "hell"), 5)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hello worl"), 11)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hello "), 11)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hell world"), 5)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "helo"), 3)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "ok 👍", typed: "ok "), 5)
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "👍 ok", typed: "👍 nok"), 3)
     }
 

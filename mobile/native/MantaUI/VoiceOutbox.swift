@@ -607,6 +607,28 @@ final class VoiceOutbox {
 extension VoiceOutbox: ObservableObject {}
 #endif
 
+/// The takes whose words are in one text box. The draft lives in memory only, so each take stays in the outbox until
+/// that draft is sent or emptied: a chat opened again gets the words back. Nothing here posts them.
+struct DraftTakes {
+    private var held: Set<String> = []
+
+    /// The words this text box doesn't have yet, each handed over once.
+    @MainActor
+    mutating func take(sessionId: String, from outbox: VoiceOutbox) -> [String] {
+        outbox.waiting(sessionId: sessionId).compactMap { recording in
+            guard let words = recording.draftWords, held.insert(recording.id).inserted else { return nil }
+            return words
+        }
+    }
+
+    /// The draft was sent or emptied: its takes are done with.
+    @MainActor
+    mutating func release(from outbox: VoiceOutbox) {
+        for id in held { outbox.remove(id) }
+        held = []
+    }
+}
+
 // MARK: - When each step happens
 
 /// Sends voice messages: by itself once the box can be reached (also after the
@@ -749,9 +771,11 @@ final class VoiceSender {
         return await post(id, box: box)
     }
 
-    /// The user's Retry or Try again.
+    /// The user's Retry or Try again. `paused`: the composer is paused, so one that would post is refused; a take
+    /// for the draft only gets its words.
     @discardableResult
-    func retry(_ id: String) async -> String? {
+    func retry(_ id: String, paused: Bool = false) async -> String? {
+        if paused, outbox.recording(id)?.toDraft != true { return HandoffWords.blocked }
         outbox.unstick(id)
         outbox.update(id) {
             $0.boxId = $0.box ?? pairedBox()
