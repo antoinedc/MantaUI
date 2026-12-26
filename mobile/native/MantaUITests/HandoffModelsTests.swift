@@ -236,7 +236,9 @@ final class HandoffModelsTests: XCTestCase {
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hello worl"), 11)
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hello "), 11)
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello world", typed: "hell world"), 5)
-        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "helo"), 3)
+        // Either "l" may have gone: the text alone takes the later one, which keeps a backspace after a repeat right.
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "hello", typed: "helo"), 4)
+        XCTAssertEqual(HandoffPausedEdit.caret(kept: "aaa", typed: "aa"), 3)
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "ok 👍", typed: "ok "), 5)
         XCTAssertEqual(HandoffPausedEdit.caret(kept: "👍 ok", typed: "👍 nok"), 3)
     }
