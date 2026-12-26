@@ -318,6 +318,10 @@ private struct ChatScreenContent: View {
     @State private var deletePrompt: SessionWorktreePrompt?
     /// Which overflow-sheet item's card is presented (BET-627).
     @State private var overflowDestination: OverflowDestination?
+    /// The artifact and routine cards under a reply.
+    @StateObject private var replyCards = ReplyCardsContext()
+    /// The project the box names this session the conversation of.
+    @State private var boxProjectSlug: String?
     /// The run the Activity sheet is showing (spec §1.5). One sheet at a time:
     /// this is its own `.sheet(item:)`, presented only from a tap on the
     /// transcript (never while the overflow sheet is up).
@@ -527,7 +531,11 @@ private struct ChatScreenContent: View {
                 Task { await jobOwnership.resolve() }
             }
             .onChange(of: eventStore.connectionState) { _, state in
-                if state == .connected { Task { await refreshChatCards() } }
+                if state == .connected {
+                    Task { await refreshChatCards() }
+                    // A hint missed while disconnected is read now.
+                    Task { await replyCards.delivered.refresh() }
+                }
             }
             // Pending approvals are polled every 3 s while a turn runs and the chat is
             // in front (the pushed frame covers the common case).
@@ -609,6 +617,10 @@ private struct ChatScreenContent: View {
             // A snippet card that takes its content's height grows its row
             // after the list last scrolled.
             .onReceive(WidgetLiveStore.shared.heightChanges) { _ in
+                keepBottomAfterCardResize()
+            }
+            // So does a routine card once its details are first read.
+            .onReceive(replyCards.routines.firstLoads) { _ in
                 keepBottomAfterCardResize()
             }
             // BET-673: fire one success haptic when a turn completes while the
@@ -832,6 +844,11 @@ private struct ChatScreenContent: View {
         .sheet(item: $overflowDestination, onDismiss: flushPendingPush) { destination in
             destinationCard(destination)
         }
+        .modifier(ReplyCardsHost(
+            context: replyCards, eventStore: eventStore,
+            tmuxSession: sessionWindow?.name, windowIndex: sessionWindow?.index,
+            boxSlug: boxProjectSlug, modelNames: modelNames, tokens: tokens,
+            onArtifacts: { if store.updateReplyArtifacts($0) { keepBottomAfterCardResize() } }))
         // The Activity sheet for a tool run — tapped from a run row, or from the
         // working line while the run is still the tail of a running turn.
         .sheet(item: $deletePrompt) { prompt in
@@ -1073,8 +1090,9 @@ private struct ChatScreenContent: View {
     /// (clear/fork/delete) needs the tmux window index and its working directory.
     /// Resolve both once when the screen appears.
     private func resolveWindow() async {
-        guard let projects = try? await api.projects(),
-              let project = projects.first(where: { $0.tmuxSession == projectName }),
+        guard let projects = try? await api.projects() else { return }
+        boxProjectSlug = MantaWorkspaceConversation.projectSlug(of: store.sessionId, in: projects)
+        guard let project = projects.first(where: { $0.tmuxSession == projectName }),
               let window = project.windows.first(where: { $0.opencodeSessionId == store.sessionId })
         else { return }
         let cwd = window.paneCurrentPath.isEmpty ? project.defaultCwd : window.paneCurrentPath
@@ -1232,6 +1250,7 @@ private struct ChatScreenContent: View {
             scrollPosition: $scrollPosition,
             onPointsFromBottom: { showScrollToBottom = $0 > Self.scrollToBottomThreshold },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
+            replyCards: replyCards,
             header: { sessionHeaderBlock }
         )
         // Deliver the blocking-card actions to the transcript cells via the
@@ -1293,6 +1312,10 @@ private struct ChatScreenContent: View {
         }
         guard !Task.isCancelled else { return }
         staleTick += 1
+    }
+
+    private var modelNames: [String: String] {
+        Dictionary(modelStore.models.map { ("\($0.providerID)/\($0.id)", $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var activeModelName: String {
@@ -2028,6 +2051,8 @@ struct TranscriptListView<Header: View>: View {
     /// Open the Activity sheet for the trailing run, from the working line. nil
     /// leaves the line plain.
     var onOpenActivity: ((String) -> Void)? = nil
+    /// What the artifact and routine cards act through; nil on read-only surfaces.
+    var replyCards: ReplyCardsContext? = nil
     @ViewBuilder var header: () -> Header
 
     var body: some View {
@@ -2037,7 +2062,8 @@ struct TranscriptListView<Header: View>: View {
         // screen injects `\.transcriptCardActions` at its call site. Read-only
         // surfaces (subagent drill-in) leave it unset → cards render inert.
         TiledView(items: store.rows, scrollPosition: $scrollPosition) { row in
-            TranscriptBlockCell(item: row, tokens: tokens, onRetry: { store.retry(promptID: $0) })
+            TranscriptBlockCell(item: row, tokens: tokens, onRetry: { store.retry(promptID: $0) },
+                                replyCards: replyCards)
         }
         .prependLoader(.loader(
             perform: { store.loadEarlier() },

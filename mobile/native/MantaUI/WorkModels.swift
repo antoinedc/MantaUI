@@ -173,6 +173,9 @@ struct ReadyArtifact: Decodable, Equatable, Sendable, Identifiable {
     var runId: String?
     var routineId: String?
     var routineName: String?
+    /// The session or run that made it (absent on an older box).
+    var sessionId: String?
+    var jobId: String?
     /// `text`, `link`, `file`, `report`, `page`.
     var kind: String
     var source: String?
