@@ -464,8 +464,11 @@ const questionsDecorator = createQuestionsDecorator({
   listMessages: (sid) => oc.listMessages(sid, { slim: true }),
   baseUrl: () => publicBaseUrl(),
 });
+// The handoff engine, once built (further down): a client can subscribe before that, and its snapshot asks which chats were replaced.
+const replacedChats = { current: null };
 const streamInterp = createStreamInterpreter({
   publish: (evt) => questionsDecorator.publish(evt),
+  isRetired: (sid) => Boolean(replacedChats.current?.successorOf(sid)),
   contextLimitFor,
   resolveContextModel: (a) => contextModels.resolve(a),
   // WS11 D11: the run ledger resolves an inbox delivery it could not classify at enqueue time from the delivered message
@@ -754,6 +757,7 @@ const handoffEngine = createProductionHandoff({
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
+  onReplaced: (sid) => streamInterp.retireAttention(sid),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation
   onConversationReplaced: async (pred, succ) => {
@@ -794,6 +798,7 @@ const handoffEngine = createProductionHandoff({
   loadState: () => readJsonSync(statePath("handoffs.json"), null),
   saveState: (snapshot) => writeJsonAtomic(statePath("handoffs.json"), JSON.stringify(snapshot, null, 2)),
 });
+replacedChats.current = handoffEngine;
 // Shared knowledge §9.2: the durable record of WHO authored each prompt message. Installed before
 // anything can send one; the SAME instance is
 // the knowledge engine's evidence check (`isUserAuthoredRef`).
@@ -1937,7 +1942,7 @@ const sessionStatus = createSessionStatus({
   handoffSuccessors: () => handoffEngine.successorsStarting(),
   pendingAskSessionIds: () => streamInterp.knownSessionIds().filter((sid) => {
     const state = streamInterp.getState(sid);
-    return state?.questions?.length > 0 || state?.permissions?.length > 0;
+    return !handoffEngine.successorOf(sid) && (state?.questions?.length > 0 || state?.permissions?.length > 0);
   }),
   runningSince: (id) => streamInterp.getState(id)?.runningSince ?? null,
   // A job's window appears/disappears on the box: the session list (and its `job` fields) is re-read at once.

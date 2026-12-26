@@ -48,6 +48,7 @@ export function createWorld({ mode = "auto" } = {}) {
     published: [],
     heldFailures: [],
     timers: [],
+    pauseTimers: [], // the handoff deadlines, apart from the retry timers
     disk: { json: null },
     failures: { send: [], create: [], generate: [], cheap: [] }, // queues of {status?, land?, hang?}
     generateText: FULL_BODY,
@@ -89,6 +90,7 @@ export function createWorld({ mode = "auto" } = {}) {
       return w.sessions.has(id) ? { state: "found", session: { ...w.sessions.get(id), location: { directory: w.sessions.get(id).directory } } } : { state: "missing" };
     },
     createSession: async (input) => {
+      await w.beforeCreate?.(input);
       const f = failureFor("create");
       if (f) {
         if (f.land) {
@@ -216,6 +218,7 @@ export function createWorld({ mode = "auto" } = {}) {
       contextLimitFor: () => 400_000, // budget = 60% = 240k; the over-budget fixtures use 250k+
       hooks: { step: async (name) => { if (w.crashAt === name) throw new Crash(name); } },
       timers: { setTimeout: (fn) => { w.timers.push(fn); return { unref() {} }; } },
+      pauseTimers: { setTimeout: (fn) => { w.pauseTimers.push(fn); return { unref() {} }; } },
       sleep: async () => {},
       retryDelayMs: 0,
       quietDelayMs: 0,

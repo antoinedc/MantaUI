@@ -49,8 +49,9 @@ export function createThreadResolver(state) {
 /**
  * The handoff row of the conversation whose live session is `liveSessionId`, or null when there is nothing to show.
  * `willStart(record)`: the engine is producing / starting this record by itself right now.
+ * `paused(record)`: its pause of the composer has not ended (asked only for a running one).
  */
-export function handoffRow(records, liveSessionId, { willStart = () => false } = {}) {
+export function handoffRow(records, liveSessionId, { willStart = () => false, paused = () => false } = {}) {
   let waiting = null;
   let settled = null; // the newest suggestion / failure
   for (const r of Object.values(records)) {
@@ -59,9 +60,10 @@ export function handoffRow(records, liveSessionId, { willStart = () => false } =
     const running =
       (r.state === "starting" && r.how === "clear") ||
       (r.state === "generating" && plan?.how === "clear") ||
-      (r.state === "ready" && willStart(r));
-    if (running) return { id: r.id, state: "running", paused: false };
-    if (r.state === "requested" && (plan || r.trigger === "user" || r.trigger === "button")) waiting = r;
+      ((r.state === "requested" || r.state === "ready") && willStart(r));
+    if (running) return { id: r.id, state: "running", paused: paused(r) };
+    // waiting for the turn to end: only a handoff that will then start by itself (a card being prepared shows nothing)
+    if (r.state === "requested" && plan) waiting = r;
     else if ((r.state === "ready" || r.state === "failed") && !(settled && settled.createdAt >= r.createdAt)) settled = r;
   }
   if (waiting) return { id: waiting.id, state: "waiting", paused: false };

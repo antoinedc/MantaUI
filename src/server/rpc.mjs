@@ -914,6 +914,24 @@ export function buildHandlers({
     return { jobId: res.job.id };
   }
   // K4: the pending-message list belongs to ordinary sessions only.
+  /**
+   * Run a clear or a delete of the chat `sessionId`: its handoff ends first, or the request is refused with nothing changed.
+   * With `window`, the window is read again under that exclusion, and a handoff that has moved it on refuses too.
+   */
+  async function withoutHandoff(sessionId, run, { window, changed } = {}) {
+    if (!sessionId || !handoff?.withoutHandoff) return run();
+    let current = true;
+    const stillCurrent = window && (async () => {
+      const shown = (await tmux.listProjects()).find((p) => p.tmuxSession === window.sessionName)?.windows?.find((w) => w.index === window.windowIndex)?.opencodeSessionId;
+      current = !shown || shown === sessionId || !(changed === "any" || handoff.chainOf(sessionId).includes(shown));
+      return current;
+    });
+    return handoff.withoutHandoff(sessionId, { stillCurrent }, async () => {
+      if (!current) throw new Error("This chat changed, so nothing was done. Try again");
+      return run();
+    });
+  }
+
   async function requireInbox(sessionId) {
     if (!streamInterp) throw new Error("the pending-message list is not available on this box");
     if (typeof sessionId !== "string" || !sessionId) throw new Error("sessionId is required");
@@ -1723,8 +1741,9 @@ export function buildHandlers({
       }),
     // (`wholeThread` is refused until its delete is safe against a window or a handoff that starts meanwhile, and can be finished after a
     // failure: B3 of docs/superpowers/specs/2026-12-25-handoff-one-conversation.md)
-    "sessions:close": async (i) =>
-      i?.wholeThread === true ? { ok: false, error: "This box can't delete a whole conversation yet." } : closeSession(
+    "sessions:close": async (i) => {
+      if (i?.wholeThread === true) return { ok: false, error: "This box can't delete a whole conversation yet." };
+      const close = () => closeSession(
         {
           project: i?.project,
           windowIndex: i?.windowIndex ?? undefined,
@@ -1745,7 +1764,19 @@ export function buildHandlers({
           projectMetaDelete: (n) => local.projectMetaDelete(n),
           refresh: () => syncState.refreshNow(),
         },
-      ),
+      );
+      // deleting the conversation ends its handoff first. (A window that no longer shows it is closeSession's own refusal.)
+      const doomed = i?.deleteConversation === true && i?.windowIndex != null ? i?.expect?.opencodeSessionId : null;
+      if (!doomed || !handoff?.withoutHandoff) return close();
+      const stillCurrent = async () =>
+        (await tmux.listProjects()).find((p) => p.tmuxSession === i.project)?.windows?.find((w) => w.index === i.windowIndex)?.opencodeSessionId === doomed;
+      try {
+        return await handoff.withoutHandoff(doomed, { stillCurrent }, close);
+      } catch (e) {
+        if (e?.name !== "HandoffError") throw e;
+        return { ok: false, error: e.message };
+      }
+    },
     "tmux:kill-session": async (n) => {
       const result = await tmux.killSession(n);
       await syncState.refreshNow();
@@ -2636,7 +2667,7 @@ export function buildHandlers({
     "handoff:start": async (input) => ({ handoff: await requireHandoff().start(input?.id, input ?? {}) }),
     "handoff:retry": async (input) => ({ handoff: await requireHandoff().retry(input?.id) }),
     "handoff:rewrite": async (input) => ({ handoff: await requireHandoff().rewrite(input?.id) }),
-    "handoff:dismiss": async (input) => ({ handoff: await requireHandoff().dismiss(input?.id) }),
+    "handoff:dismiss": async (input) => ({ handoff: await requireHandoff().dismiss(input?.id, { silence: input?.silence }) }),
     "handoff:set-mode": async (input) => ({ mode: await requireHandoff().setMode(input?.sessionId, input?.mode) }),
     "handoff:draft-consumed": async (input) => {
       await requireHandoff().draftConsumed(input?.id, input?.draftRevision);
@@ -2687,9 +2718,13 @@ export function buildHandlers({
         if (old.state !== "found" && old.state !== "missing") throw new Error("Couldn't read this chat, so it wasn't cleared. Try again");
         inherit = (id) => knowledge.inheritChatOrigin(cleared.opencodeSessionId, id, old.session?.directory);
       }
-      const sess = await oc.createSession({ directory, title });
-      await inherit?.(sess.id);
-      await tmux.restampSessionId(sessionName, windowIndex, sess.id);
+      // a handoff of the cleared chat ends first, so it can't move this window afterwards
+      const sess = await withoutHandoff(cleared?.opencodeSessionId, async () => {
+        const created = await oc.createSession({ directory, title });
+        await inherit?.(created.id);
+        await tmux.restampSessionId(sessionName, windowIndex, created.id);
+        return created;
+      }, { window: { sessionName, windowIndex }, changed: "any" });
       if (cleared?.opencodeSessionId) topics?.live?.onConversationReplaced?.(cleared.opencodeSessionId, sess.id);
       // a window opened only to look at a session is closed by the box once that session is done; the person just acted in this one
       if (cleared?.owner === "view") await tmux.stampOwner(sessionName, windowIndex, "user");
@@ -2707,8 +2742,10 @@ export function buildHandlers({
     //   3. return listProjects()
     // mobile equivalent: oc.deleteSessionRaw(sessionId) then tmux.killWindow.
     "opencode:delete-session": async ({ sessionId, sessionName, windowIndex }) => {
-      await oc.deleteSessionRaw(sessionId);
-      await tmux.killWindow({ sessionName, windowIndex }).catch(() => {});
+      await withoutHandoff(sessionId, async () => {
+        await oc.deleteSessionRaw(sessionId);
+        await tmux.killWindow({ sessionName, windowIndex }).catch(() => {});
+      }, { window: { sessionName, windowIndex } });
       // BET-1454: snapshot, not a second shell-out (see fork-session above).
       await syncState.refreshNow();
       return syncState.snapshot().projects;
@@ -2729,9 +2766,11 @@ export function buildHandlers({
     },
     "opencode:delete-session-raw": async (sessionId) => {
       try {
-        await oc.deleteSessionRaw(sessionId);
+        await withoutHandoff(sessionId, () => oc.deleteSessionRaw(sessionId));
         return { ok: true };
-      } catch {
+      } catch (e) {
+        // a refusal is not "already gone": the session is still there
+        if (e?.name === "HandoffError") return { ok: false, error: e.message };
         // Best-effort — a session that failed to create, or one already
         // reaped, must not fail the verify flow's cleanup.
         return { ok: true };
