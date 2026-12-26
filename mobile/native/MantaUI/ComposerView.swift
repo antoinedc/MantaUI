@@ -50,6 +50,8 @@ struct ComposerView: View {
     var showScrollToBottom: Bool = false
     /// Tapped → scroll the transcript to the newest message.
     var onScrollToBottom: (() -> Void)? = nil
+    /// The user sent something (typed, a command or a voice note).
+    var onUserSend: () -> Void = {}
     /// Reports the height of the glass input box PLUS the composer's own
     /// bottom padding — i.e. the distance from the glass box's top edge to
     /// the bottom of this view. ChatScreen sizes the under-composer scrim
@@ -1121,7 +1123,10 @@ struct ComposerView: View {
             VoiceHeardCard(
                 words: recording.words ?? "",
                 tokens: tokens,
-                onSend: { words in runVoice { await voiceSender.sendNow(id, words: words) } },
+                onSend: { words in
+                    onUserSend()
+                    runVoice { await voiceSender.sendNow(id, words: words) }
+                },
                 onFix: { voiceSender.waitForTap(id) },
                 onDrop: { dropVoice(id) })
         } else if recording.unheard == true {
@@ -1158,6 +1163,7 @@ struct ComposerView: View {
                          agent: idle && modelStore.planToggle.on ? modelStore.planToggle.agent : nil,
                          attachments: ready)
         attachments.removeAll { !$0.isUploading }
+        onUserSend()
         runVoice { await voiceSender.process(id) }
     }
 
@@ -1393,6 +1399,7 @@ struct ComposerView: View {
         // message — the palette closes after the first word, so Send is the only
         // way a goal ever reaches it.
         if let onSlashHandoff, ComposerTypeahead.isHandoffCommand(trimmed) {
+            onUserSend()
             onSlashHandoff(ComposerTypeahead.goalAfterCommand(in: trimmed))
             text = ""
             return
@@ -1401,6 +1408,7 @@ struct ComposerView: View {
         // disabled too; this guards the non-button paths like voice submit).
         guard (!trimmed.isEmpty || !attachments.isEmpty),
               !attachments.contains(where: { $0.isUploading }) else { return }
+        onUserSend()
         // A draft that starts with "/" may be an opencode command or skill: that
         // needs the box's command list, so it takes the guarded async path.
         if trimmed.hasPrefix("/") {

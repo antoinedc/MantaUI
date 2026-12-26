@@ -326,6 +326,9 @@ private struct ChatScreenContent: View {
     /// this is its own `.sheet(item:)`, presented only from a tap on the
     /// transcript (never while the overflow sheet is up).
     @State private var activityTarget: ActivityTarget?
+    /// The task sheet a pill opened, and that task's project.
+    @StateObject private var taskSheets = ProjectSheets()
+    @State private var taskProject = ""
     /// A push to perform once the sheet that requested it has dismissed (see
     /// `PendingPush`); flushed from both sheets' `onDismiss:`.
     @State private var pendingPush: PendingPush?
@@ -348,8 +351,8 @@ private struct ChatScreenContent: View {
     /// data source or change log to keep in sync (BET-1105).
     /// Whether the transcript has been scrolled up far enough that the round
     /// "scroll to bottom" control (rendered in ComposerView's model-selection
-    /// row) should be shown. Driven purely by scroll geometry; it does not
-    /// touch auto-follow, which stays constant so new messages pin smoothly.
+    /// row) should be shown. Driven by scroll geometry; new rows are followed
+    /// only while it is off (`noteScroll`).
     @State private var showScrollToBottom = false
     /// Tracks whether a blocking card was present on the last render, so the
     /// auto-scroll on card arrival fires ONCE per no-card → card transition
@@ -598,6 +601,7 @@ private struct ChatScreenContent: View {
                     byID[job.id] = job.status
                 }
                 store.updateJobStatuses(byChild: byChild, byID: byID)
+                if store.updateTaskJobs(jobs) { keepBottomAfterCardResize() }
             }
             .task(id: store.cache?.staleAt) { await flipAtStaleAt() }
             // BET-1214: a blocking card (permission / plan / question) can now be
@@ -617,6 +621,10 @@ private struct ChatScreenContent: View {
             // A snippet card that takes its content's height grows its row
             // after the list last scrolled.
             .onReceive(WidgetLiveStore.shared.heightChanges) { _ in
+                keepBottomAfterCardResize()
+            }
+            // So do the rows of a reply that finished.
+            .onChange(of: store.changedAboveEnd) { _, _ in
                 keepBottomAfterCardResize()
             }
             // So does a routine card once its details are first read.
@@ -773,6 +781,7 @@ private struct ChatScreenContent: View {
                             scrollPosition.scrollTo(edge: .bottom, animated: true)
                             showScrollToBottom = false
                         },
+                        onUserSend: { followOwnSend() },
                         onGlassBoxHeightChange: { composerGlassHeight = $0 },
                         sessionDirectory: sessionWindow?.cwd,
                         onSlashClear: { Task { await clearSession() } },
@@ -849,8 +858,9 @@ private struct ChatScreenContent: View {
             tmuxSession: sessionWindow?.name, windowIndex: sessionWindow?.index,
             boxSlug: boxProjectSlug, modelNames: modelNames, tokens: tokens,
             onArtifacts: { if store.updateReplyArtifacts($0) { keepBottomAfterCardResize() } }))
-        // The Activity sheet for a tool run — tapped from a run row, or from the
-        // working line while the run is still the tail of a running turn.
+        .modifier(PillTaskSheet(
+            sheets: taskSheets, project: taskProject, eventStore: eventStore,
+            openSession: { openJobSession($0, title: $1) }, onClosed: flushPendingPush))
         .sheet(item: $deletePrompt) { prompt in
             SessionWorktreePromptSheet(prompt: prompt) { answer in
                 deletePrompt = nil
@@ -861,6 +871,9 @@ private struct ChatScreenContent: View {
                 }
             }
         }
+        // The Activity sheet for a tool run or a reply's steps — tapped from the
+        // steps line, or from the working line while the run is still the tail of a
+        // running turn.
         .sheet(item: $activityTarget, onDismiss: flushPendingPush) { target in
             ActivitySheet(
                 store: store,
@@ -1056,6 +1069,34 @@ private struct ChatScreenContent: View {
         activityTarget = nil
     }
 
+    /// A pill's task: its sheet, or — for a run that belongs to no task — the run's own session.
+    private func openTask(_ pill: TaskPill) {
+        if let item = pill.item {
+            taskProject = item.project
+            taskSheets.open(OpenTask(item: item.id, title: pill.title), from: pill.id)
+            return
+        }
+        guard let session = pill.childSessionId else { return }
+        Task {
+            do {
+                // The box gives a finished run's session its window back before it can be read.
+                if let jobId = pill.jobId { try await api.openRunSession(jobId: jobId) }
+                openJobSession(session, title: pill.title)
+            } catch {
+                store.actionHint = HomeErrors.words(error)
+            }
+        }
+    }
+
+    /// A run's session, read-only, on this chat's stack.
+    private func openJobSession(_ sessionId: String, title: String) {
+        let status = store.taskJobs.values.first { $0.childSessionID == sessionId }?.status
+        let running = status == "running" || status == "paused"
+        PendingPush.subagent(SubagentSession(
+            taskName: title, status: running ? .running : status == "failed" ? .failed : .done, duration: nil, transcript: [],
+            childSessionId: sessionId)).perform(on: $path)
+    }
+
     /// Run the push a just-dismissed sheet asked for. A sheet closed any other
     /// way (swipe, Done) leaves nothing pending, so this is a no-op then.
     private func flushPendingPush() {
@@ -1248,7 +1289,7 @@ private struct ChatScreenContent: View {
             tokens: tokens,
             bottomInset: bottomBarHeight,
             scrollPosition: $scrollPosition,
-            onPointsFromBottom: { showScrollToBottom = $0 > Self.scrollToBottomThreshold },
+            onPointsFromBottom: { noteScroll(pointsFromBottom: $0) },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
             replyCards: replyCards,
             header: { sessionHeaderBlock }
@@ -1672,6 +1713,7 @@ private struct ChatScreenContent: View {
     private var readOnlyCardActions: TranscriptCardActions {
         TranscriptCardActions.readOnly(
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
+            onOpenTask: { openTask($0) },
             onToggleTodos: { store.toggleTodos() }
         )
     }
@@ -1756,9 +1798,33 @@ private struct ChatScreenContent: View {
                 scrollPosition.scrollTo(edge: .top, animated: true)
             }
         case .none, .failed:
-            scrollPosition.autoScrollsToBottomOnAppend = true
+            followNewRows(scrolledUp: showScrollToBottom, phase: phase)
             scrollPosition.scrollsToBottomOnReplace = true
         }
+    }
+
+    private func noteScroll(pointsFromBottom: CGFloat) {
+        showScrollToBottom = pointsFromBottom > Self.scrollToBottomThreshold
+        followNewRows(scrolledUp: showScrollToBottom, phase: store.focusPhase)
+    }
+
+    /// The list scrolls to every row added at the end unless it is told not to.
+    private func followNewRows(scrolledUp: Bool, phase: ChatCardFocusPhase) {
+        let follow = ChatCardFocusPolicy.followsNewRows(scrolledUp: scrolledUp, phase: phase)
+        // Written only on a change: this is asked on every scroll frame.
+        if scrollPosition.autoScrollsToBottomOnAppend != follow {
+            scrollPosition.autoScrollsToBottomOnAppend = follow
+        }
+    }
+
+    /// Your own message takes you to the newest one, wherever you were reading.
+    private func followOwnSend() {
+        // Leaving a jump, like the typed send does.
+        store.clearFocus()
+        showScrollToBottom = false
+        scrollPosition.autoScrollsToBottomOnAppend = true
+        // Not animated: positions reported on the way down would turn following off before the message lands.
+        scrollPosition.scrollTo(edge: .bottom, animated: false)
     }
 
     /// Called before the row is resized, so `showScrollToBottom` still says
@@ -1779,6 +1845,7 @@ private struct ChatScreenContent: View {
 
     /// "Jump to latest" on the focus chip.
     private func jumpToLatest() {
+        showScrollToBottom = false
         store.clearFocus()
         scrollPosition.autoScrollsToBottomOnAppend = true
         scrollPosition.scrollsToBottomOnReplace = true
@@ -1812,6 +1879,7 @@ private struct ChatScreenContent: View {
                 Task { await quote(selection, into: destination) }
             },
             onOpenActivity: { activityTarget = ActivityTarget(runID: $0) },
+            onOpenTask: { openTask($0) },
             onToggleTodos: { store.toggleTodos() }
         )
     }

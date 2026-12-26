@@ -126,6 +126,8 @@ let package = Package(
                 "ArtifactMatch.swift",
                 "RoutineCardModels.swift",
                 "TaskWords.swift",
+                "StepWords.swift",
+                "TaskPills.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
@@ -196,6 +198,7 @@ let package = Package(
                 "ProseSafetyTests.swift",
                 "ReplyCardTests.swift",
                 "TaskWordsTests.swift",
+                "StepWordsTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )

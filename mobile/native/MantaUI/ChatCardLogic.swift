@@ -338,6 +338,14 @@ enum ChatCardFocusPolicy {
         !scrolledUp && allowsBottomJump(phase: phase)
     }
 
+    /// Rows added at the end pull the list down only for a reader near the bottom, and never off a focused message.
+    static func followsNewRows(scrolledUp: Bool, phase: ChatCardFocusPhase) -> Bool {
+        switch phase {
+        case .locating, .presented: return false
+        case .none, .failed: return !scrolledUp
+        }
+    }
+
     static func loadEarlierAction(index: Int) -> ChatCardLoadEarlierAction {
         index > 0 ? .revealLocal : .revealLocalThenWiden
     }

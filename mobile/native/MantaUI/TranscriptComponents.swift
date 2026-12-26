@@ -943,6 +943,10 @@ enum TranscriptBlock: Equatable, Sendable {
     case artifact(ReadyArtifact)
     /// A routine this reply created or updated, keyed by the tool part.
     case routine(RoutineToolRef)
+    /// The one line of a finished reply's tool calls. Made after the mapper, from its run blocks.
+    case replySteps(ReplySteps)
+    /// A task the agent started.
+    case taskPill(TaskPill)
 
     /// The time shown in the gutter; nil for blocks that have none.
     var timestamp: Date? {
@@ -951,7 +955,8 @@ enum TranscriptBlock: Equatable, Sendable {
         case .command(let turn): return turn.at
         case .background(let row): return row.timestamp
         case .steps, .file, .notice, .queuedPrompt, .permission, .planExit, .question, .activity, .todos, .handoff,
-             .handoffRow, .sessionDeleted, .reasoning, .turnFooter, .artifact, .routine: return nil
+             .handoffRow, .sessionDeleted, .reasoning, .turnFooter, .artifact, .routine, .replySteps, .taskPill:
+            return nil
         }
     }
 }

@@ -837,6 +837,18 @@ final class ChatTranscriptTests: XCTestCase {
 
     private func rowIDs(_ blocks: [TranscriptBlock]) -> [String] { uniqueTranscriptRows(blocks).map(\.id) }
 
+    func testARunWithATaskPillAfterItStaysOnTheWorkingLine() {
+        let canonical = tail([.run(id: "t1", segmentId: "t1")], parts: [liveEntry("c1", run: "t1")],
+                             runs: ["t1": runValue("t1", "Started a task")]).blocks
+        let pill = TranscriptBlock.taskPill(TaskPill(id: "tp-j1", jobId: "j1", childSessionId: nil, title: "Fix quotes",
+                                                     words: "running", tone: "run", at: nil, item: nil, hasSession: false))
+        let result = tail([.run(id: "t1", segmentId: "t1")],
+                          parts: [liveEntry("c1", run: "t1"), liveEntry("c2", run: "t1")],
+                          runs: ["t1": runValue("t1", "Reading a file")], canonical: canonical + [pill], running: true)
+        XCTAssertEqual(result.trailing?.parts.map(\.id), ["c1", "c2"])
+        XCTAssertEqual(rowIDs(result.canonical), ["tp-j1"])
+    }
+
     func testTheLiveTurnDrawsInItsRealOrderToolProseTool() {
         let result = tail(
             [.run(id: "t1", segmentId: "t1"), .text(partID: "a1:text:0", messageID: "a1"), .run(id: "t2", segmentId: "t2")],

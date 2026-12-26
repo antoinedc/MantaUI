@@ -187,6 +187,9 @@ final class ChatSessionStore: ObservableObject {
     /// invalid-batch-updates / deque-out-of-bounds crash pair.
     @Published private(set) var rows: [TranscriptRow] = []
     @Published private(set) var running = false
+    /// Bumped when a finished transcript gains or loses rows (a reply's runs giving way to its steps line, a late
+    /// pill): the list only follows rows added at the end.
+    @Published private(set) var changedAboveEnd = 0
     /// The run of tool calls at the very tail of the transcript while a turn
     /// runs. It is NOT a transcript row: the working line draws it (spec §1.1) and
     /// opens the Activity sheet from it. When the turn settles it becomes an
@@ -455,6 +458,8 @@ final class ChatSessionStore: ObservableObject {
     /// its job list.
     /// The artifacts of the project whose conversation this is; empty for any other chat.
     private var replyArtifacts: [ReadyArtifact] = []
+    private(set) var taskJobs: [String: DelegateJob] = [:]
+    private let replyStepsCache = ReplyStepsCache()
     private(set) var jobStatusByChild: [String: String] = [:]
     /// Background-job id → status, so a `delegate` call can be linked to its job
     /// by the id in its output.
@@ -1055,6 +1060,25 @@ final class ChatSessionStore: ObservableObject {
         if updateChildRunning(states) { rebuildBlocks() }
     }
 
+    /// The session's jobs, for the task pills. True when a pill changed, so the transcript's rows may have too.
+    func updateTaskJobs(_ jobs: [DelegateJob]) -> Bool {
+        let facts = TaskPills.facts(jobs)
+        guard facts != taskJobs else { return false }
+        taskJobs = facts
+        let before = rows
+        remapEarlier()
+        remap()
+        return rows != before
+    }
+
+    /// The reply whose steps line has this id; nil for a run's id.
+    func replySteps(id: String) -> ReplySteps? {
+        for block in blocks.flattened {
+            if case .replySteps(let reply) = block, reply.id == id { return reply }
+        }
+        return nil
+    }
+
     /// Feed the background-job list in so a task row whose job record says
     /// running/paused reads as running (spec §5, rule 3), and so a `delegate`
     /// call reads as running while the job it started does. `byChild` is keyed by
@@ -1090,6 +1114,7 @@ final class ChatSessionStore: ObservableObject {
         // A run folded inside a background row (its reply) is still a run of this transcript.
         for block in blocks.flattened {
             if case .activity(let run) = block, run.id == id { return run }
+            if case .replySteps(let reply) = block, let run = reply.runs.first(where: { $0.id == id }) { return run }
         }
         return nil
     }
@@ -1161,7 +1186,10 @@ final class ChatSessionStore: ObservableObject {
             opening = [.handoffRow(TranscriptHandoffRow(sessionId: sessionId, text: nil))]
         }
         let earlier = ChatTranscriptMapper.resolvingTaskStatuses(earlierBlocks, context: taskContext)
-        let liveTranscript = earlier + opening + tail.canonical + mediaTail + tail.blocks
+        // Tool runs are told by one line per finished reply, never drawn on their own (ReplySteps.swift).
+        let liveTranscript = ReplySteps.collapse(
+            earlier + opening + tail.canonical + mediaTail + tail.blocks,
+            running: running && !sendingNewTurn, make: replyStepsCache.steps(for:))
         // @Published fires on EVERY assignment, and this runs on every stream
         // frame: only publish a real change so the working line is not re-drawn
         // for nothing.
@@ -1200,7 +1228,11 @@ final class ChatSessionStore: ObservableObject {
         let newBlocks = liveTranscript + trailing
         if blocks != newBlocks { blocks = newBlocks }
         let newRows = uniqueTranscriptRows(liveTranscript) + uniqueTranscriptRows(trailing)
-        if rows != newRows { rows = newRows }
+        if rows != newRows {
+            let reshaped = !running && !rows.isEmpty && rows.map(\.id) != newRows.map(\.id)
+            rows = newRows
+            if reshaped { changedAboveEnd += 1 }
+        }
     }
 
     /// Build the transcript-TAIL block array in the ONE fixed order: system
@@ -2238,7 +2270,8 @@ extension ChatSessionStore {
             backgroundNames: backgroundNames,
             askingMessageIDs: askedMessageIDs,
             artifacts: replyArtifacts,
-            storedJobIDs: Set(jobStatusByID.keys)
+            storedJobIDs: Set(jobStatusByID.keys),
+            jobs: taskJobs
         )
     }
 
@@ -2831,7 +2864,8 @@ extension ChatSessionStore {
                     runStore: eventStore.sessionStates[part.sessionId]?.liveRuns.store ?? TranscriptRunStore(),
                     backgroundNames: backgroundNames,
                     askingMessageIDs: askedMessageIDs,
-                    artifacts: replyArtifacts
+                    artifacts: replyArtifacts,
+                    jobs: taskJobs
                 ))
             children.formUnion(TaskStatusResolver.childSessionIDs(in: part.messages))
         }
