@@ -44,6 +44,16 @@ export const cases = [
     },
   },
   {
+    id: "channels-servers",
+    area: "settings",
+    title: "the user's own servers: the list, an add command and removing one that isn't there (no server joins)",
+    surfaces: ["rpc:servers:list", "rpc:servers:addCommand", "rpc:servers:remove"],
+    async run(ctx) {
+      await fixture(ctx);
+      await sweep(ctx, [["servers:list"], ["servers:addCommand", [], { mode: "status" }], ["servers:remove", [{ id: "no-such-server" }], { exact: true }]]);
+    },
+  },
+  {
     id: "channels-writes",
     area: "settings",
     title: "write channels, called with arguments the box refuses (or that change nothing): accounts, models, providers, agents, usage, forge, handoff, knowledge",

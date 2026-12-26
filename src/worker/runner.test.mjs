@@ -505,7 +505,7 @@ describe("an install that fails at a task's start", () => {
 
   it("is not said when the install worked", async () => {
     await running("pkg", { setup: "true" });
-    expect(engine.prompts[0].text).not.toMatch(/Note from Manta/);
+    expect(engine.prompts[0].text.includes("Note from Manta")).toBe(false);
   });
 });
 

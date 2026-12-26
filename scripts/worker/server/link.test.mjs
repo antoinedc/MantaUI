@@ -81,8 +81,8 @@ test("a server whose cleaning fails stays, to be removed again", async (t) => {
   const { box, link, id, until } = await world(t, { answers });
   const exit = link.run();
   await until(() => box.list()[0]?.heardAt);
-  assert.equal((await box.remove(id)).code, "clean_failed");
-  assert.equal(box.list().length, 1);
+  assert.deepEqual(await box.remove(id), { ok: true });
+  await until(() => box.list()[0]?.cleanFailed);
   answers.uninstall = { ok: true };
   assert.deepEqual(await box.remove(id), { ok: true });
   assert.equal(await exit, 0);
