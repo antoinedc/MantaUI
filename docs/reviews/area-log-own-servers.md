@@ -25,6 +25,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-26 | #486 the pilot's ten pairs and the outage | milestone | passed | runbook section 6; ten of ten on the server, one result each; a 5-minute cut of the link: same workspace, one result | PR 3 may start. Untested: power loss of the server, or of server and box together |
 | 2026-12-26 | #486 five pilot fixes: failed save, install retry, cut round's branch, unsafe server, waiting task's model | several, see groups | signed off | `2026-12-26-owner-review-own-servers-pilot-fixes.md`; add7c7fcae | lead merges when the full run passes |
 | 2026-12-26 | #486 PR 3 "Add, list and remove", gate removed | new feature | brief ready | `2026-12-26-dev-brief-own-servers-pr3.md` | lead launches @dev from main after the five fixes; PR 4 from PR 3's first commit; on return @tech-lead. The user answers decision 1 before the pilot box gets PR 3 |
+| 2026-12-26 | #486 PR 3 "Add, list and remove", gate removed | new feature | signed off | `2026-12-26-owner-review-own-servers-pr3.md`; 74096453a2 | lead merges when the full check passes; PR 4 changes two sentences (a lost task is told to the chat, it does not go on by itself); five notes open |
 
 ## Cause groups
 

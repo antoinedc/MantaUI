@@ -149,7 +149,8 @@ export function providerContract(title, harness) {
   });
 
   is("says why the account said no: refused, full, or null for anything else", async (w) => {
-    for (const [kind, why] of [["refused", "refused"], ["full", "full"], ["other", null]]) {
+    // (`fullIs`: a provider whose room comes back by itself says "busy" when it has none)
+    for (const [kind, why] of [["refused", "refused"], ["full", w.fullIs ?? "full"], ["other", null]]) {
       assert.ok(w.answers[kind].length, `the harness arranges "${kind}"`);
       for (const arrange of w.answers[kind]) {
         arrange();

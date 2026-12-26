@@ -2,10 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createPlugin, installOf, LOST_NOTE, UNSAFE_NOTE } from "./ownPlugin.mjs";
+import { createPlugin, installOf, LOST_NOTE, REMOVED_NOTE, UNSAFE_NOTE } from "./ownPlugin.mjs";
 import { createPlugin as createFreestyleSet } from "./plugin.mjs";
 import { createOwnServerProvider } from "../machines/ownServer.mjs";
 
@@ -155,7 +155,7 @@ test("a follow-up is not admitted on the server whose safety check failed; Frees
     log: () => {},
   });
   t.after(() => plugin.stop());
-  const server = { id: "s1", address: "https://box.example", walls: false };
+  const server = { id: "s1", address: "https://box.example", refuse: "the server's safety check failed" };
   assert.match(plugin.admit({ jobId: "on-server", attempt: 2, server }).error, /safety check failed/);
   plugin.admit({ jobId: "on-server", attempt: 1, server });
   plugin.admit({ jobId: "on-freestyle", attempt: 2, server });
@@ -379,6 +379,91 @@ test("the result of a task whose packages did not install says so, after any oth
   // the box writes its own warning about unsaved files only when there is no note
   w.note = undefined;
   assert.deepEqual(await w.plugin.result({ key: "job:1", git: unsaved }), {});
+});
+
+// ---- a removed server is forgotten ----
+
+/** One server, "s1", with a running task whose machine file is on disk; `w.listed` is what the box says it lists at its next start. */
+function removal(t) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-ownc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const index = join(dir, "coordinator-own-servers.json");
+  const file = join(dir, "coordinator-machines-own-s1.json");
+  writeFileSync(file, "{}");
+  const w = { gone: [], undelivered: [], status: "running", records: { "job:1": { runKey: "job:1", workerId: "w1", vmId: "t-1", state: "running" } }, listed: undefined, dir, index, file };
+  w.boot = () => {
+    const plugin = createPlugin({
+      core: { linkState: () => w.link ?? "online", giveUp: (key, id, reason) => void (w.gone.push([key, id, reason]), (w.status = "terminal")) },
+      store: { getRun: () => ({ run: { status: w.status } }), undelivered: () => w.undelivered },
+      events: {},
+      config: { machines: { box: "box-1", stateFile: join(dir, "machines.json"), releaseRoot: dir, settings: {}, own: { servers: [], listed: w.listed === undefined ? ["s1"] : w.listed } } },
+      now: () => 1000,
+      create: ({ provider }) => ({ records: () => (provider ? w.records : {}), holds: (job) => Boolean(provider) && job === "job", copies: () => 0, result: async () => ({ note: "asked" }), stop: () => {} }),
+      log: () => {},
+    });
+    t.after(() => plugin.stop());
+    return plugin;
+  };
+  // the index a plugin of an earlier time wrote
+  writeFileSync(index, JSON.stringify({ s1: "https://box.example" }));
+  w.started = () => new Promise((resolve) => setImmediate(resolve));
+  return w;
+}
+
+test("a removed server's running task is given up at once, and its files go only when the result is delivered", async (t) => {
+  const w = removal(t);
+  const plugin = w.boot();
+  await w.started();
+  assert.deepEqual(w.gone, []);
+  plugin.listed([]);
+  assert.deepEqual(w.gone.map(([key, , reason]) => [key, reason]), [["job:1", "stopped: its server was removed"]]);
+  // the core holds the result until the box has taken it
+  w.undelivered = [{ key: "job:1" }];
+  await plugin.checkLost();
+  assert.equal(existsSync(w.file), true);
+  assert.equal(plugin.holder("job"), "s1");
+  assert.deepEqual(await plugin.result({ key: "job:1", endCode: "machine-lost", endReason: "worker stopped: its server was removed" }), { note: REMOVED_NOTE });
+  w.undelivered = [];
+  await plugin.checkLost();
+  assert.deepEqual([existsSync(w.file), existsSync(w.index)], [false, false]);
+  assert.equal(plugin.holder("job"), null);
+  assert.equal(w.gone.length, 1, "given up once");
+});
+
+test("a server removed while the coordinator was off is forgotten at its next start", async (t) => {
+  const w = removal(t);
+  w.listed = [];
+  w.records = {};
+  w.boot();
+  await w.started();
+  assert.deepEqual([existsSync(w.file), existsSync(w.index)], [false, false]);
+});
+
+test("a list of servers that can't be read at start forgets nothing", async (t) => {
+  const w = removal(t);
+  w.listed = null;
+  w.records = {};
+  const plugin = w.boot();
+  await w.started();
+  assert.deepEqual([existsSync(w.file), JSON.parse(readFileSync(w.index, "utf8"))], [true, { s1: "https://box.example" }]);
+  assert.deepEqual(Object.keys(plugin.servers()), ["s1"]);
+});
+
+test("what each server does is told: what runs, what is only there, and when its silent tasks move", async (t) => {
+  const w = removal(t);
+  w.records = { "job:1": { runKey: "job:1", workerId: "w1", vmId: "t-1", state: "running" }, "old:2": { runKey: "old:2", workerId: "w2", state: "paused", keep: true } };
+  const plugin = w.boot();
+  await w.started();
+  assert.deepEqual(plugin.servers(), { s1: { running: 1, unsaved: ["old"], copies: 0, lostAt: null } });
+  w.link = "unreachable";
+  await plugin.checkLost();
+  assert.equal(plugin.servers().s1.lostAt, 1000 + 10 * MINUTE);
+});
+
+test("a server without room fails a submission as full, not as a failed start", async (t) => {
+  const w = submissions(t, { failed: false });
+  w.refuse = true;
+  await assert.rejects(w.submit("job:1"), (e) => e.code === "full" && /no room/.test(e.message));
 });
 
 // ---- how long making or waking may take: the real machines over a fake server, in mocked time ----

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,13 +130,17 @@ test("every link route needs the secret; only the tool token passes the server's
   assert.throws(() => process.kill(pid, 0));
 });
 
-test("with servers of the user's own, the server can ask whether Freestyle holds a job's machine", { timeout: 30_000 }, async (t) => {
+test("with servers of the user's own, the server can ask who holds a job and what each server does, and name the ones it lists", { timeout: 30_000 }, async (t) => {
   const dir = temp(t);
   const plugin = fileURLToPath(new URL("../runs/ownPlugin.mjs", import.meta.url));
   const machines = { url: "https://box.example", box: "b", stateFile: join(dir, "m.json"), releaseRoot: dir, settings: { projects: {} }, own: { servers: [{ id: "s1", address: "https://box.example" }] } };
   const link = startCoordinator({ config: { ...config(dir), plugin, machines }, log: () => {} });
   t.after(() => link.close());
-  assert.equal(await link.freestyleHolds("j1"), false);
+  assert.equal(await link.holder("j1"), null);
+  assert.deepEqual(await link.ownServers(), { s1: { running: 0, unsaved: [], copies: 0, lostAt: null } });
+  await link.ownListed([]);
+  assert.deepEqual(await link.ownServers(), {}, "a server the box lists no more is forgotten");
+  assert.equal(existsSync(join(dir, "coordinator-own-servers.json")), false);
 });
 
 test("a login is answered ok only when something applied it", async (t) => {

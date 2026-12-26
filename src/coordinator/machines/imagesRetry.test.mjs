@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import { createImages } from "./images.mjs";
 import { createOwnServerProvider } from "./ownServer.mjs";
 import { openState } from "./state.mjs";
+import { createPlugin } from "./plugin.mjs";
 
 const HOUR = 3_600_000;
 const made = [];
@@ -46,6 +47,7 @@ function world() {
     if (verb === "prepare") {
       w.prepares++;
       await gate;
+      if (w.full) return { ok: false, error: "this server has no room for another workspace" };
       if (w.broken) return { ok: false, error: "the project could not be prepared" };
       w.images.push({ name: image, setup: w.installFails ? "true" : "npm ci", failed: w.installFails });
     }
@@ -147,4 +149,59 @@ test("during a try: the sweep leaves its builder alone, and a copy with another 
   assert.equal(w.prepares, 3);
   assert.equal(w.s.ready("proj").id, other.id);
   assert.equal(w.logs.filter((l) => l.startsWith("error")).length, 0);
+});
+
+test("a try that found no room on the server is made again 10 minutes later, not after 6 hours", async () => {
+  const w = world();
+  await w.ensure();
+  w.installFails = false;
+  w.full = true;
+  w.time += 6 * HOUR;
+  await w.ensure();
+  await until(() => w.s.idle());
+  w.full = false;
+  w.time += 10 * 60_000 - 1;
+  await w.ensure();
+  await until(() => w.s.idle());
+  assert.equal(w.prepares, 2, "not before 10 minutes");
+  w.time += 1;
+  await w.ensure();
+  await until(() => w.s.idle());
+  assert.equal(w.prepares, 3);
+});
+
+test("no room on a user's server pauses nothing and deletes no resting workspace", async () => {
+  const d = tmp();
+  writeFileSync(join(d, "package-lock.json"), "{}");
+  writeFileSync(join(d, "RELEASE.json"), JSON.stringify({ git_sha: "a".repeat(40) }));
+  const git = (...args) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args]);
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-qm", "c");
+  const stateFile = join(d, "s.json");
+  const resting = { runKey: "old:1", workerId: "w0", vmId: "t-old", projectId: "p", state: "paused", keep: false, createdAt: 0, size: { memoryGiB: 4, storageGiB: 10 }, billing: { since: 0 }, deleteAt: 2e12 };
+  writeFileSync(stateFile, JSON.stringify({ machines: { "old:1": resting }, builds: {}, snapshots: {}, days: {} }));
+  const asked = [];
+  const removed = [];
+  const images = [];
+  const call = async ([verb, name, , image]) => {
+    asked.push(verb);
+    if (verb === "list") return { ok: true, images, workspaces: [{ name: "t-old", image: images[0]?.name, state: "resting" }] };
+    if (verb === "get") return { ok: true, workspace: name === "t-old" ? { name, image: images[0]?.name, state: "resting" } : null };
+    if (verb === "remove") removed.push(name);
+    if (verb === "prepare") images.push({ name: image, setup: "true", failed: false });
+    if (verb === "make") return { ok: false, error: "this server has no room for another workspace" };
+    return { ok: true, room: 1 };
+  };
+  const provider = createOwnServerProvider({ call, box: "box-1" });
+  const row = { params: { projectId: "p", workdir: { localPath: d }, limits: { ceilingMs: 3_600_000 } } };
+  const plugin = createPlugin({ core: { worker() {}, addWorker() {}, linkState: () => "online" }, store: { getRun: () => row, getResult: () => null, liveRuns: () => [] }, gateway: { mintEnrol: () => ({ code: "c" }) }, provider, log: () => {}, config: { machines: { url: "https://box.example", box: "box-1", releaseRoot: d, stateFile, settings: { projects: { p: { setup: "true" } }, maxMachines: Infinity, dailyUsd: Infinity } } } });
+  try {
+    await assert.rejects(plugin.submitted("new:1", { token: "t" }), /has no room/);
+    assert.equal(plugin.account.blocked(), null);
+    assert.deepEqual(removed, [], "the resting workspace stays");
+    assert.equal(asked.filter((v) => v === "make").length, 1);
+  } finally {
+    plugin.stop();
+  }
 });

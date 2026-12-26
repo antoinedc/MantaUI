@@ -86,6 +86,7 @@ const harness = () => {
     async strangerImage() {
       return { id: s.image("elses"), slug: "elses" };
     },
+    fullIs: "busy",
     answers: { refused: [answer("the server was removed from Manta")], full: [answer("this server has no room for another workspace")], other: [answer("disk broke")] },
     timers(id) {
       const r = record(id);

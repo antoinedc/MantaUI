@@ -3036,3 +3036,13 @@ test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats 
   };
   await assert.rejects(handlers["agents:clear-chat"]({ slug: "dev" }), (e) => e.rpcStatus === 500 && !/EACCES|\.chat\.json/.test(e.message));
 });
+
+test("servers:* go to the servers' calls, and say so when the box has none", async () => {
+  const asked = [];
+  const servers = { list: async () => "list", addCommand: async () => "command", remove: async (input) => (asked.push(input), "removed") };
+  const handlers = buildHandlers({ ...makeDeps([]), servers });
+  assert.deepEqual([await handlers["servers:list"](), await handlers["servers:addCommand"](), await handlers["servers:remove"]({ id: "s1" })], ["list", "command", "removed"]);
+  assert.deepEqual(asked, [{ id: "s1" }]);
+  const none = buildHandlers(makeDeps([]));
+  assert.equal((await none["servers:list"]()).ok, false);
+});

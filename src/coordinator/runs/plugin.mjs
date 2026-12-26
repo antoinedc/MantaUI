@@ -198,6 +198,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
     /** A machine of this set was made for the job and is still recorded. */
     holds: (job) => Object.values(records()).some((r) => jobOf(r.runKey) === job),
     image: (projectId) => state().data.snapshots[projectId]?.current?.id,
+    /** Project copies being made (or whose builder is not yet gone). */
+    copies: () => Object.keys(state().data.builds).length,
     stop() {
       clearImmediate(unfinished);
       base.stop();

@@ -492,6 +492,23 @@ describe("the setup command's environment", () => {
   });
 });
 
+describe("an install that fails at a task's start", () => {
+  // as a server's setup says it (`scripts/worker/server/workspace.mjs`): the command goes on, and leaves the file the worker named
+  const failing = 'echo ran >> ../failed-runs; false || : > "$MANTA_SETUP_FAILED"';
+
+  it("is told to the agent in its first message, and the task still runs", async () => {
+    await running("nopkg", { setup: failing });
+    expect(engine.prompts[0].text).toMatch(/packages did not install when this task started/);
+    expect(engine.prompts[0].text).toMatch(/name the checks you could not run/);
+    expect(engine.prompts[0].text.match(/Note from Manta/g)).toHaveLength(1);
+  });
+
+  it("is not said when the install worked", async () => {
+    await running("pkg", { setup: "true" });
+    expect(engine.prompts[0].text.includes("Note from Manta")).toBe(false);
+  });
+});
+
 describe("subagents", () => {
   const CHILD = "ses_child000000000000000000000";
   async function withChild(id) {

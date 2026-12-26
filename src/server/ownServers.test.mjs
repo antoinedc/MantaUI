@@ -51,13 +51,18 @@ test("join once, take a command, answer it, be removed", async (t) => {
   await post("result", { id: commands[0].id, body: { ok: true, running: 0 } }, joined.credential);
   assert.deepEqual(await answer, { ok: true, running: 0 });
 
-  const removing = box.remove(joined.serverId);
+  assert.deepEqual(await box.remove(joined.serverId), { ok: true });
   const [, next] = await post("poll", { release: "r1" }, joined.credential);
   assert.deepEqual(next.commands[0].argv, ["uninstall"]);
   await post("result", { id: next.commands[0].id, body: { ok: true } }, joined.credential);
-  assert.deepEqual(await removing, { ok: true });
+  await until(() => box.list().length === 0);
   assert.equal((await post("poll", { release: "r1" }, joined.credential))[0], 410);
 });
+
+const until = async (done) => {
+  for (let i = 0; i < 500 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(done(), "did not happen in time");
+};
 
 /** The box's time and its timers, moved by the test. */
 function clock() {
@@ -179,12 +184,12 @@ test("an out-of-date server still gets its commands, Remove included, when the u
   const { credential, serverId } = await w.join();
   boxRelease = "r2";
   assert.equal((await w.post("poll", { release: "r1" }, credential))[0], 200);
-  const removing = w.box.remove(serverId);
+  assert.deepEqual(await w.box.remove(serverId), { ok: true });
   const [status, { commands }] = await w.post("poll", { release: "r1" }, credential);
   assert.equal(status, 200);
   assert.deepEqual(commands.map((c) => c.argv), [["uninstall"]]);
   await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
-  assert.deepEqual(await removing, { ok: true });
+  await until(() => w.box.list().length === 0);
   assert.match(logged.join("\n"), /update to r2 failed: the disk is full/);
 });
 
@@ -336,11 +341,11 @@ test("just after a box restart, Remove is refused and a healthy server keeps its
   assert.equal(w.box.list()[0].contact, "reconnecting");
   assert.deepEqual(await w.box.remove(serverId), { ok: false, code: "reconnecting", message: "Your box just restarted and is waiting for this server. Try again in a minute." });
   assert.equal(await w.poll(credential), 200);
-  const removing = w.box.remove(serverId);
+  assert.deepEqual(await w.box.remove(serverId), { ok: true });
   const [, { commands }] = await w.post("poll", { release: "r1" }, credential);
   assert.deepEqual(commands.map((c) => c.argv), [["uninstall"]]);
   await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
-  assert.deepEqual(await removing, { ok: true });
+  await until(() => w.box.list().length === 0);
 });
 
 test("a silence is stored even when the timer fires a moment early by the clock", async (t) => {
@@ -442,4 +447,81 @@ test("a server under repair stays listed and still takes the box's commands", as
   assert.deepEqual(commands.map((c) => c.argv), [["room"]]);
   await w.post("result", { id: commands[0].id, body: { ok: true } }, first.credential);
   assert.deepEqual(await answer, { ok: true });
+});
+
+test("a removal is stored: nothing is sent while a task runs there, a restart of the box keeps it, and the row goes once it is clean", async (t) => {
+  let running = true;
+  const seen = [];
+  const w = await boxWith(t, { busy: async () => running, removed: () => seen.push("removed") });
+  const { credential, serverId } = await w.join();
+  await w.poll(credential);
+  assert.deepEqual(await w.box.remove(serverId), { ok: true });
+  assert.equal(w.box.list()[0].removing, true);
+  assert.deepEqual((await w.post("poll", { release: "r1" }, credential))[1].commands, [], "a task runs: not cleaned yet");
+  w.restart();
+  await w.poll(credential);
+  assert.equal(w.box.list()[0].removing, true, "stored");
+  running = false;
+  const [, { commands }] = await w.post("poll", { release: "r1" }, credential);
+  assert.deepEqual(commands.map((c) => c.argv), [["uninstall"]]);
+  await w.post("result", { id: commands[0].id, body: { ok: true } }, credential);
+  await until(() => w.box.list().length === 0 && seen.length > 0);
+  assert.equal(await w.poll(credential), 410);
+});
+
+test("a clean-up that fails is kept as such, and Remove again cleans", async (t) => {
+  const w = await boxWith(t);
+  const { credential, serverId } = await w.join();
+  await w.poll(credential);
+  const clean = async (body) => {
+    const [, { commands }] = await w.post("poll", { release: "r1" }, credential);
+    assert.deepEqual(commands.map((c) => c.argv), [["uninstall"]]);
+    await w.post("result", { id: commands[0].id, body }, credential);
+  };
+  await w.box.remove(serverId);
+  await clean({ ok: false, error: "a user is still logged in" });
+  await stored(w.file, "cleanFailed");
+  assert.equal(w.box.list()[0].removing, false);
+  w.restart();
+  await w.poll(credential);
+  assert.equal(w.box.list()[0].cleanFailed, true, "stored");
+  await w.box.remove(serverId);
+  assert.equal(w.box.list()[0].cleanFailed, false);
+  await clean({ ok: true });
+  await until(() => w.box.list().length === 0);
+});
+
+test("a server that says its safety check has not passed carries since when, and an update and its failure are told", async (t) => {
+  let time = 1_000_000;
+  let release = "r1";
+  const w = await boxWith(t, { now: () => time, release: async () => release, pack: async (_root, out) => writeFileSync(out, "tar"), log: () => {} });
+  const { credential } = await w.join();
+  const poll = (readings, at = "r1") => w.post("poll", { release: at, readings }, credential);
+  await poll({ walls: false });
+  time += 5000;
+  await poll({ walls: false });
+  assert.equal(w.box.list()[0].wallsFailedSince, 1_000_000);
+  await poll({ walls: true });
+  assert.equal(w.box.list()[0].wallsFailedSince, undefined);
+  release = "r2";
+  const [, { commands }] = await poll({ walls: true });
+  assert.equal(w.box.list()[0].updating, true);
+  const sent = commands.length ? commands : (await poll({ walls: true }))[1].commands;
+  await w.post("result", { id: sent[0].id, body: { ok: false, error: "no disk" } }, credential);
+  await until(() => !w.box.list()[0].updating);
+  assert.equal(w.box.list()[0].updateFailed, true);
+  await poll({ walls: true }, "r2");
+  assert.equal(w.box.list()[0].updateFailed, false);
+});
+
+test("servers joined before the update are listed after it, with nothing to redo", async (t) => {
+  // the store as main wrote it (59c3b0900d): a proven server, one that has been silent, and one being repaired
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const credential = "c".repeat(43);
+  const row = (id, over = {}) => ({ id, addedAt: 1000, address: "https://box.example", hostname: id, credentialHash: hash(id), addId: "a1", ...over });
+  const w = await boxWith(t);
+  writeFileSync(w.file, JSON.stringify({ codes: [], servers: [row("srv-one", { credentialHash: hash(credential) }), row("srv-silent", { silentSince: 2000 }), row("srv-repair", { join: { addId: "a2", address: "https://box.example", at: Date.now(), first: false }, earlierHash: hash("old") })], removed: [] }));
+  w.restart();
+  assert.deepEqual(w.box.list().map((s) => [s.id, s.hostname, s.removing, s.cleanFailed]), ["srv-one", "srv-silent", "srv-repair"].map((id) => [id, id, false, false]));
+  assert.equal(await w.poll(credential), 200, "its credential still works");
 });

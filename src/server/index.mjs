@@ -63,6 +63,7 @@ import { createOwnFreestyleKey } from "./ownFreestyleKey.mjs";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
 import { checkKey } from "../coordinator/machines/freestyle.mjs";
 import { createOwnServers } from "./ownServers.mjs";
+import { createServersApi, readBox } from "./serversApi.mjs";
 import { OWN_ACCOUNT } from "../coordinator/runs/settings.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { questionWithdrawResponse } from "./questionWithdrawRoute.mjs";
@@ -203,7 +204,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { cutOffEnd, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
+import { cutOffEnd, createDelegateEngine, MAX_RUNNING_JOBS, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt, readCutCommands, readJobCutCommands } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -874,7 +875,14 @@ function machineAddress() {
   return process.platform === "darwin" || isPrivateServerUrl(url) ? "" : url;
 }
 // The user's own servers (ownServers.mjs): they call the box. With none added, no file and no timer.
-const ownServers = createOwnServers({ releaseRoot: PROJECT_ROOT, boxId: () => boxAuth.box_id });
+const ownServers = createOwnServers({
+  releaseRoot: PROJECT_ROOT,
+  boxId: () => boxAuth.box_id,
+  // (both are made below; a server calls only once this box listens)
+  busy: (serverId) => workers.serverBusy(serverId),
+  changed: () => void serversApi.changed(),
+  removed: () => void workers.serversRemoved().catch((e) => console.warn(`[servers] the coordinator did not hear of a removal: ${e?.message ?? e}`)),
+});
 // Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
 const workers = await createWorkers({
   oc,
@@ -900,6 +908,8 @@ const workers = await createWorkers({
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
 });
+// The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
+const serversApi = createServersApi({ ownServers, views: () => workers.servers(), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: MAX_RUNNING_JOBS }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
@@ -3945,6 +3955,7 @@ const projectStart = createProjectStart({
 });
 rpcHandlers = buildHandlers({
   projectStart,
+  servers: serversApi,
   // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
   noteUserStop: async (sid) => {
     const live = handoffEngine.resolveAdmissionTarget(sid).target;

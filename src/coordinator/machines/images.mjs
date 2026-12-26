@@ -1,6 +1,7 @@
 // One image per project: this box's release, pinned Node and OpenCode, the project cloned and installed, the worker service.
 // No credential, and nothing running in it. Rebuilt when the lock file, the release or the recipe changes; the old one is deleted
-// after the new one has started a machine. A copy on a user's own server whose install failed is also made again, 6 hours later.
+// after the new one has started a machine. A copy on a user's own server whose install failed is also made again, 6 hours later;
+// one that found no room there is tried again at a launch 10 minutes later.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -20,6 +21,7 @@ const BUILD_SECONDS = 3600;
 /** A build that found the account full is not tried again sooner: every try uses up its allowance. */
 const FULL_WAIT_MS = 3_600_000;
 const FAILED_INSTALL_WAIT_MS = 6 * 3_600_000;
+const NO_ROOM_WAIT_MS = 600_000;
 /** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
 const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
@@ -110,6 +112,10 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     const done = build(projectId, p)
       .catch((e) => {
         if (provider.refusal(e) === "full") fullAt.set(projectId, now());
+        if (provider.refusal(e) === "busy") {
+          copy.at = now() - FAILED_INSTALL_WAIT_MS + NO_ROOM_WAIT_MS;
+          state.save();
+        }
         refused(e);
         log("error", `project ${projectId}: its failed install is not tried again: ${e.message}`);
       })

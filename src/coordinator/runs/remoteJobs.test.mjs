@@ -23,7 +23,7 @@ function setup(over = {}, extra = {}) {
     prepare: async () => ({ ready: true }),
     capacity: async () => ({ machines: 0, spentUsd: 0 }),
     submit: async (s) => (calls.push(["submit", s]), { ok: true, key: "j1:1", fresh: true }),
-    freestyleHolds: async () => false,
+    holder: async () => null,
     abandon: async (key) => (calls.push(["abandon", key]), { ok: true }),
     stop: async (key) => calls.push(["stop", key]),
     ...over,
@@ -574,88 +574,125 @@ test("a task given attached files stays on the box, whatever the brief's path lo
   }
 });
 
-// ---- the pilot: only marked tasks go to the user's own server (MANTA_OWN_SERVER_TASKS=os486-, #486) ----
+// ---- the user's own servers (#486) ----
 
-/** A server that takes tasks, and every `prepare`, `capacity` and `submit` the link gets. No Freestyle unless `settings` says so. */
-function pilot(extra = {}) {
+const GB = 1e9;
+/** A server as `servers()` tells it: ready, with a little work, unless `over` says so. `running`: sets how it ranks. */
+const view = (id, { running = 0, ...over } = {}) => ({ id, address: "https://box.example", addedAt: 1, state: "ready", readings: { running, max: 10, memoryAvailable: 8 * GB, memoryTotal: 16 * GB, load: 0, cores: 8 }, ...over });
+
+/** Every `prepare`, `capacity` and `submit` the link gets. No Freestyle unless `settings` says so. */
+function withServers(views, { link: over = {}, holder = null, ...extra } = {}) {
   const asked = [];
+  const sent = [];
+  const lines = [];
+  const counted = [];
   const made = setup(
     {
       prepare: async (p) => (asked.push(["prepare", p.server?.id]), { ready: true }),
       capacity: async (_slug, server) => (asked.push(["capacity", server?.id]), { room: 1, machines: 0, spentUsd: 0 }),
-      submit: async (s) => (asked.push(["submit", s.server?.id]), { ok: true, fresh: true }),
+      submit: async (x) => (asked.push(["submit", x.server?.id]), sent.push(x.server), { ok: true, fresh: true }),
+      holder: async () => holder,
+      ...over,
     },
-    { settings: () => null, ownPrefix: "os486-", server: () => ({ id: "srv1", address: "https://box.example", reachable: true }), ...extra },
+    { settings: () => null, servers: async () => views(), started: (id, ok) => counted.push([id, ok]), log: (l) => lines.push(l), ...extra },
   );
-  return { ...made, asked, ofServer: () => asked.filter(([, id]) => id === "srv1").map(([name]) => name) };
+  return { ...made, asked, sent, lines, counted };
 }
-// (with its model: `room` offers the server only a task whose record names a Claude one)
 const task = { ...job, launch: { model: opts.model } };
 const roundTwo = { ...task, permission: [], place: { on: "machine", key: "j1:2" } };
-const marked = { ...task, name: "os486-first-task" };
 
-test("pilot: an unmarked task's launch, room and follow-up never ask the link about the server", async () => {
-  // (`os4860-x` and `fix-os486-` hold the letters, but do not start with the prefix)
-  for (const name of ["fix", "os4860-x", "fix-os486-thing", "os486"]) {
-    const { remote, ofServer } = pilot();
-    assert.equal(await remote.room({ ...task, name }), "no", name);
-    assert.deepEqual(await remote.launch({ ...task, name }, opts), { accepted: false, why: "not one of the pilot's tasks" }, name);
-    assert.equal((await remote.nextRound({ ...roundTwo, name }, { text: "again" })).accepted, false, name);
-    assert.deepEqual(ofServer(), [], name);
-  }
+test("a suitable task goes to a ready server first, and one line says where", async () => {
+  const { remote, sent, lines } = withServers(() => [view("a")]);
+  assert.equal(await remote.room(task), "yes");
+  assert.equal((await remote.launch(task, opts)).accepted, true);
+  assert.deepEqual(sent, [{ id: "a", address: "https://box.example" }]);
+  assert.deepEqual(lines.filter((l) => l.includes("run j1:1")), ["[workers] run j1:1 goes to server a (score 0.41)"]);
 });
 
-test("pilot: a marked task's launch, room and follow-up reach the server", async () => {
-  const { remote, ofServer } = pilot();
-  assert.equal(await remote.room(marked), "yes");
-  assert.equal((await remote.launch(marked, opts)).accepted, true);
-  assert.equal((await remote.nextRound({ ...roundTwo, name: marked.name }, { text: "again" })).accepted, true);
-  assert.deepEqual(ofServer(), ["prepare", "capacity", "prepare", "capacity", "submit", "submit"]);
+test("the ready servers are asked best first; the first with the project prepared and a place takes it", async () => {
+  const views = () => [view("busy", { running: 6 }), view("best"), view("second", { running: 1 }), view("full", { state: "full" })];
+  const { remote, asked, lines } = withServers(views, {
+    link: {
+      prepare: async (p) => (asked.push(["prepare", p.server.id]), { ready: p.server.id !== "best" }),
+      capacity: async (_slug, server) => ({ room: server.id === "second" ? 0 : 1 }),
+    },
+  });
+  assert.equal((await remote.launch(task, opts)).accepted, true);
+  assert.deepEqual(asked.filter(([n]) => n === "prepare").map(([, id]) => id), ["best", "second", "busy"]);
+  const [line] = lines.filter((l) => l.includes("run j1:1"));
+  assert.match(line, /goes to server busy .*passed over: full: full; best \(score [\d.]+\): the project is not prepared on the server; second \(score [\d.]+\): the server is full/);
 });
 
-test("pilot: a follow-up is known by its branch, whatever it is now named", async () => {
-  const { remote, ofServer } = pilot();
-  assert.equal((await remote.nextRound({ ...roundTwo, name: "tidy-up", branch: "os486-first-task" }, { text: "again" })).accepted, true);
-  assert.deepEqual(ofServer(), ["submit"]);
-  // and a marked title does not move a task whose branch is not marked
-  assert.equal((await remote.nextRound({ ...roundTwo, name: "os486-again", branch: "fix" }, { text: "again" })).accepted, false);
-  assert.deepEqual(ofServer(), ["submit"]);
-});
-
-test("pilot: a queued task still carries its title as written, and is marked by it", async () => {
-  const { remote } = pilot();
-  assert.equal(await remote.room({ ...task, name: "os486 first task" }), "yes");
-});
-
-test("pilot: a task without a name stays off the server, without a throw", async () => {
-  const { remote, ofServer } = pilot();
-  const { name: _, ...nameless } = task;
-  assert.equal(await remote.room(nameless), "no");
-  assert.deepEqual(await remote.launch(nameless, opts), { accepted: false, why: "not one of the pilot's tasks" });
-  assert.deepEqual(ofServer(), []);
-});
-
-test("pilot: the server's room is not counted as a free machine", async () => {
-  const { remote, asked } = pilot();
+test("no ready server: the task stays on the box, saying why each was passed over", async () => {
+  const views = () => [view("a", { state: "unused", reason: "low_disk" }), view("b", { state: "updating" })];
+  const { remote, asked } = withServers(views);
   assert.equal(await remote.free(), false);
+  assert.equal(await remote.room(task), "no");
+  assert.deepEqual(await remote.launch(task, opts), { accepted: false, why: "no server: a: low_disk; b: updating" });
   assert.deepEqual(asked, []);
 });
 
-test("pilot: with Freestyle on, an unmarked task makes the same calls as with no server", async () => {
-  const settings = () => ({ enabled: true, projects: { p: { setup: "npm ci" } }, agents: ["dev"], maxMachines: 3, dailyUsd: 30 });
-  const run = async (server) => {
-    const { remote, asked } = pilot({ settings, ...(server ? {} : { server: () => null }) });
-    const answers = [await remote.free(), await remote.room(task), await remote.launch(task, opts), await remote.nextRound(roundTwo, { text: "again" })];
-    return { answers, asked };
-  };
-  assert.deepEqual(await run(true), await run(false));
+test("one start attempt, then the box; only a start that failed counts against a server", async () => {
+  for (const [submit, counted] of [
+    [async () => Promise.reject(new Error("could not make it")), [["a", false]]],
+    [async () => ({ ok: false, code: "full", error: "no room" }), []],
+    [async () => ({ ok: true, fresh: true }), [["a", true]]],
+  ]) {
+    let submits = 0;
+    const w = withServers(() => [view("a"), view("b", { running: 3 })], { link: { submit: async (x) => (submits++, submit(x)) } });
+    await w.remote.launch(task, opts);
+    assert.equal(submits, 1);
+    assert.deepEqual(w.counted, counted);
+  }
 });
 
-test("pilot: a Freestyle task's follow-up with workers off is not sent to the server", async () => {
+test("a free place on a ready server counts as a free machine", async () => {
+  assert.equal(await withServers(() => [view("a")]).remote.free(), true);
+  assert.equal(await withServers(() => [view("a")], { link: { capacity: async () => ({ room: 0 }) } }).remote.free(), false);
+});
+
+test("a follow-up is judged by the server that holds its workspace, whichever server is the unsafe one", async () => {
+  for (const [unsafe, holder] of [["a", "a"], ["b", "a"], ["a", "b"], ["b", "b"]]) {
+    const views = () => ["a", "b"].map((id) => view(id, id === unsafe ? { state: "unused", reason: "not_isolated" } : {}));
+    const { remote, sent } = withServers(views, { holder });
+    await remote.nextRound(roundTwo, { text: "again" });
+    assert.deepEqual(sent, [{ id: holder, address: "https://box.example", ...(unsafe === holder ? { refuse: "the server's safety check failed" } : {}) }], `${unsafe} unsafe, ${holder} holds`);
+  }
+});
+
+test("a follow-up is also sent to a holder that is full, preparing or low, and refused by one that takes nothing", async () => {
+  const sentTo = async (state, reason) => {
+    const { remote, sent } = withServers(() => [view("a", { state, reason }), view("b")], { holder: "a" });
+    await remote.nextRound(roundTwo, { text: "again" });
+    return sent[0].refuse === undefined;
+  };
+  for (const [state, reason] of [["ready"], ["full"], ["preparing"], ["unused", "low_memory"], ["unused", "low_disk"]]) assert.equal(await sentTo(state, reason), true, reason ?? state);
+  for (const [state, reason] of [["removing"], ["unused", "clean_failed"], ["reconnecting"], ["unreachable"], ["updating"], ["unused", "starts_failed"]]) assert.equal(await sentTo(state, reason), false, reason ?? state);
+});
+
+test("a follow-up whose workspace nobody holds is placed as a new task", async () => {
+  const { remote, sent } = withServers(() => [view("a", { state: "full" }), view("b")]);
+  assert.equal((await remote.nextRound(roundTwo, { text: "again" })).accepted, true);
+  assert.deepEqual(sent, [{ id: "b", address: "https://box.example" }]);
+});
+
+test("a follow-up of a Freestyle task is not sent to a server", async () => {
   const off = () => ({ enabled: false, projects: { p: { setup: "npm ci" } } });
-  const { remote, asked } = pilot({ settings: off });
+  const { remote, sent } = withServers(() => [view("a")], { holder: "freestyle", settings: off });
   await remote.nextRound({ ...roundTwo, branch: "fix-j1" }, { text: "again" });
-  assert.deepEqual(asked, [["submit", undefined]]);
+  assert.deepEqual(sent, [undefined]);
+});
+
+test("a task the lead kept on the box stays there, also from the queue and in its follow-up", async () => {
+  const kept = { ...task, onBox: true };
+  const settings = () => ({ enabled: true, projects: { p: { setup: "npm ci" } }, agents: ["dev"], maxMachines: 3, dailyUsd: 30 });
+  for (const over of [{}, { settings }]) {
+    const { remote, sent } = withServers(() => [view("a")], over);
+    assert.equal(await remote.room(kept), "no");
+    assert.deepEqual(await remote.launch(kept, opts), { accepted: false, why: "the lead kept it on the box" });
+    assert.equal((await remote.nextRound({ ...roundTwo, onBox: true }, { text: "again" })).accepted, false);
+    assert.deepEqual(sent, []);
+  }
 });
 
 // ---- time limits: 45 s for a launch, 2.5 minutes for one that goes to the user's own server ----
@@ -666,9 +703,10 @@ async function answeredAfter(t, ms, how, { own = true, freestyleHolds = false } 
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   let land;
   let submits = 0;
+  const counted = [];
   const { remote, calls } = setup(
-    { submit: () => (submits++, new Promise((resolve) => (land = resolve))), freestyleHolds: async () => freestyleHolds, capacity: async () => ({ machines: 0, spentUsd: 0, room: 1 }) },
-    own ? { server: () => ({ id: "srv1", address: "https://box.example", reachable: true }) } : {},
+    { submit: () => (submits++, new Promise((resolve) => (land = resolve))), holder: async () => (freestyleHolds ? "freestyle" : null), capacity: async () => ({ machines: 0, spentUsd: 0, room: 1 }) },
+    own ? { servers: async () => [view("srv1")], started: (id, ok) => counted.push([id, ok]) } : {},
   );
   const followUp = { ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] };
   let answer;
@@ -678,14 +716,14 @@ async function answeredAfter(t, ms, how, { own = true, freestyleHolds = false } 
   await tick();
   land({ ok: true, fresh: true });
   while (!answer) await tick();
-  return { accepted: answer.accepted, submits, abandoned: calls.filter(([n]) => n === "abandon").length };
+  return { accepted: answer.accepted, submits, abandoned: calls.filter(([n]) => n === "abandon").length, ...(counted.length ? { counted } : {}) };
 }
 
 for (const how of ["launch", "follow-up"]) {
   test(`a ${how} that goes to the user's own server has 2.5 minutes, then the box takes it once`, async (t) => {
-    assert.deepEqual(await answeredAfter(t, 149_000, how), { accepted: true, submits: 1, abandoned: 0 });
+    assert.deepEqual(await answeredAfter(t, 149_000, how), { accepted: true, submits: 1, abandoned: 0, counted: [["srv1", true]] });
     t.mock.timers.reset();
-    assert.deepEqual(await answeredAfter(t, 150_000, how), { accepted: false, submits: 1, abandoned: 1 });
+    assert.deepEqual(await answeredAfter(t, 150_000, how), { accepted: false, submits: 1, abandoned: 1, counted: [["srv1", false]] });
   });
 
   test(`a ${how} that does not go to a server keeps 45 s`, async (t) => {
@@ -693,43 +731,6 @@ for (const how of ["launch", "follow-up"]) {
   });
 }
 
-test("a follow-up of a Freestyle task keeps 45 s also while a server is named", async (t) => {
+test("a follow-up of a Freestyle task keeps 45 s also with a server listed", async (t) => {
   assert.deepEqual(await answeredAfter(t, 45_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
-});
-
-// ---- a server whose safety check fails (its readings say `walls: false`) ----
-
-const serverWith = (walls) => () => ({ id: "srv1", address: "https://box.example", reachable: true, walls: walls() });
-const FAILED = "the server's safety check failed";
-
-test("a server whose safety check failed gets no launch, no queued task and no follow-up, and gets them once it passes", async () => {
-  let walls = false;
-  const { remote, asked, ofServer } = pilot({ server: serverWith(() => walls), ownPrefix: null });
-  assert.equal(await remote.room(task), "no");
-  assert.equal(await remote.free(), false);
-  assert.deepEqual(await remote.launch(task, opts), { accepted: false, why: FAILED });
-  assert.deepEqual(await remote.nextRound({ ...roundTwo, branch: "task" }, { text: "again" }), { accepted: false, why: FAILED });
-  assert.deepEqual(asked, []);
-
-  walls = true;
-  assert.equal(await remote.room(task), "yes");
-  assert.equal(await remote.free(), true);
-  assert.equal((await remote.launch(task, opts)).accepted, true);
-  assert.equal((await remote.nextRound(roundTwo, { text: "again" })).accepted, true);
-  assert.deepEqual(ofServer().filter((n) => n === "submit"), ["submit", "submit"]);
-});
-
-test("readings that are missing, or say nothing of the check, change nothing", async () => {
-  const { remote } = pilot({ server: serverWith(() => undefined), ownPrefix: null });
-  assert.equal(await remote.room(task), "yes");
-  assert.equal(await remote.free(), true);
-  assert.equal((await remote.launch(task, opts)).accepted, true);
-  assert.equal((await remote.nextRound(roundTwo, { text: "again" })).accepted, true);
-});
-
-test("a failed check: a listed project's follow-up names the server as unsafe, for the coordinator to keep it off", async () => {
-  const sent = [];
-  const { remote } = setup({ submit: async (s) => (sent.push(s.server), { ok: true, fresh: true }) }, { server: serverWith(() => false) });
-  await remote.nextRound(roundTwo, { text: "again" });
-  assert.deepEqual(sent, [{ id: "srv1", address: "https://box.example", walls: false }]);
 });

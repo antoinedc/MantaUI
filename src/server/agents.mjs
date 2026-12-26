@@ -824,7 +824,7 @@ const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
   notLead: "Only the lead can hand off work",
-  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])) && (given.onBox === true) === b.onBox,
 };
 // Topic tools (consolidated work, phase 3c): the three that still do something (`topic_start` is retired: it answers a sentence and is never bound), bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
@@ -3359,6 +3359,7 @@ export function createAgentsEngine({
       item: typeof input?.item === "string" ? input.item.trim() : "",
       topic: typeof input?.topic === "string" ? input.topic.trim() : "",
       base: typeof input?.base === "string" ? input.base.trim() : "",
+      onBox: input?.onBox === true,
     };
     // a refusal of a handoff to the Architect carries the "don't fall back" sentence (set once the agent is known)
     let architectNote = false;
@@ -3480,6 +3481,7 @@ export function createAgentsEngine({
         allowPr: false,
         ...topicFieldsOf(b, verified),
         ...(b.item ? { itemRef: { item: b.item, project: itemProject } } : {}),
+        ...(b.onBox ? { onBox: true } : {}),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
         ...(b.effort ? { effort: b.effort } : {}), // none: the round keeps the task's effort
         ...(architect ? { architect: { mode: roundMode } } : {}),
@@ -3519,6 +3521,7 @@ export function createAgentsEngine({
       isolation: writerIfNew ? "worktree" : "none",
       // the branch the task stacks on, named by the lead; none: the remote's default branch
       ...(b.base ? { base: b.base } : {}),
+      ...(b.onBox ? { onBox: true } : {}),
       ...(named.model || agent.meta.model ? { model: named.model ?? agent.meta.model } : {}),
       ...(b.effort ? { effort: b.effort } : {}),
       name,
