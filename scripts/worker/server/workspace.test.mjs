@@ -551,6 +551,9 @@ test("a task's setup keeps the worker's PATH after a login profile that replaces
   assert.deepEqual([good.status, good.stdout, existsSync(failedFile)], [0, "installed\n", false]);
   const bad = await runSetup("two", "manta-only-pm && false");
   assert.deepEqual([bad.status, existsSync(failedFile)], [0, true]);
+  // a workspace kept from before the update runs a worker that names no marker file
+  const { setup } = await w.call("prepare p --image three", SPEC("false"));
+  assert.equal(spawnSync("bash", ["-lc", setup], { env: { HOME: home, PATH: "/usr/bin:/bin" } }).status, 0);
 });
 
 test("prepare installs as the workspace's user inside its walls, keeps the image and its setup, and leaves no workspace", async (t) => {
