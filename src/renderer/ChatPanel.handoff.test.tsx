@@ -14,7 +14,7 @@ import { readPlanSaved, writePlanSaved } from "./chatShared";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { resetHandoffStore } from "./handoffStore";
 import { useStore } from "./store";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { installMockApi, mount, resetStore, typeInto, type Harness, type MockApi } from "./testHarness";
 
 const SID = "ses_old";
 const PROPS = { sessionId: SID, tmuxSession: "proj", windowIndex: 1, cwd: "/x", isActive: true, projectName: "proj", winName: "chat-1", mode: "chat" as const };
@@ -101,13 +101,7 @@ describe("ChatPanel — auto-handoff", () => {
     return h;
   }
   const textarea = () => h!.container.querySelector("textarea") as HTMLTextAreaElement;
-  async function type(value: string) {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(textarea(), value);
-      textarea().dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  }
+  const type = (value: string) => typeInto(textarea(), value);
   async function enter() {
     await act(async () => {
       textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));

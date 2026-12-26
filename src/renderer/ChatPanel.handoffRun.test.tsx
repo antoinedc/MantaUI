@@ -9,7 +9,7 @@ import { act, useState } from "react";
 import type { HandoffEventPayload, HandoffRecord, HandoffSessionInfo, SessionThread } from "../shared/api";
 import { ChatPanel } from "./ChatPanel";
 import { resetHandoffStore } from "./handoffStore";
-import { installMockApi, mount, resetStore, type Harness, type MockApi, type MockEventBus } from "./testHarness";
+import { installMockApi, mount, resetStore, typeInto, type Harness, type MockApi, type MockEventBus } from "./testHarness";
 
 // The microphone is the one thing jsdom can't do: a take is started and ended, and hands back a clip.
 vi.mock("./voice", async (importOriginal) => ({
@@ -126,13 +126,7 @@ describe("ChatPanel — handoff rows and the paused composer", () => {
   const stateRow = () => h!.container.querySelector('[data-testid="handoff-state-row"]') as HTMLElement | null;
   const why = () => h!.container.querySelector('[data-testid="handoff-paused-why"]')?.textContent ?? null;
   const announced = () => h!.container.querySelector('[data-testid="handoff-announcer"]')!.textContent;
-  async function type(value: string) {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(textarea(), value);
-      textarea().dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  }
+  const type = (value: string) => typeInto(textarea(), value);
   async function press(key: string, target: EventTarget = textarea(), mods: KeyboardEventInit = {}) {
     await act(async () => {
       target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods }));
@@ -163,6 +157,15 @@ describe("ChatPanel — handoff rows and the paused composer", () => {
       textarea().dispatchEvent(e);
     });
     await settle();
+  }
+
+  /** A panel whose next take is transcribed only when the test says so. */
+  async function openHeldTake() {
+    const held = { release: () => {} };
+    const note = { id: "vn1", sessionId: SID, transcript: "Recorded words", mime: "audio/webm", durationMs: 1000, peaks: new Uint8Array(1), createdAt: 1, expiresAt: null, audioAvailable: true };
+    const voiceUploadNote = () => new Promise((resolve) => (held.release = () => resolve({ ok: true, note })));
+    await open({ store: { groqApiKey: "k" }, overrides: { voiceUploadNote } });
+    return held;
   }
 
   describe("each row", () => {
@@ -351,14 +354,12 @@ describe("ChatPanel — handoff rows and the paused composer", () => {
     });
 
     it("a recording that ends while paused goes to the draft, and stays there after a failure", async () => {
-      let transcribed!: () => void;
-      const note = { id: "vn1", sessionId: SID, transcript: "Recorded words", mime: "audio/webm", durationMs: 1000, peaks: new Uint8Array(1), createdAt: 1, expiresAt: null, audioAvailable: true };
-      await open({ store: { groqApiKey: "k" }, overrides: { voiceUploadNote: () => new Promise((resolve) => (transcribed = () => resolve({ ok: true, note }))) } });
+      const transcribed = await openHeldTake();
       await press("m", window, { ctrlKey: true, shiftKey: true });
       await boxSays(running());
       await press("Enter", window);
       await boxSays(row("failed", { reason: "no answer" }));
-      await act(async () => transcribed());
+      await act(async () => transcribed.release());
       await settle();
       expect(sent()).toHaveLength(0);
       expect(textarea().value).toBe("Recorded words");
@@ -382,14 +383,12 @@ describe("ChatPanel — handoff rows and the paused composer", () => {
     });
 
     it("a take transcribed after the pause began is not sent either", async () => {
-      let transcribed!: () => void;
-      const note = { id: "vn1", sessionId: SID, transcript: "Recorded words", mime: "audio/webm", durationMs: 1000, peaks: new Uint8Array(1), createdAt: 1, expiresAt: null, audioAvailable: true };
-      await open({ store: { groqApiKey: "k" }, overrides: { voiceUploadNote: () => new Promise((resolve) => (transcribed = () => resolve({ ok: true, note }))) } });
+      const transcribed = await openHeldTake();
       await type("typed");
       await press("m", window, { ctrlKey: true, shiftKey: true });
       await press("Enter", window);
       await boxSays(running());
-      await act(async () => transcribed());
+      await act(async () => transcribed.release());
       await settle();
       expect(sent()).toHaveLength(0);
       expect(textarea().value).toContain("Recorded words");

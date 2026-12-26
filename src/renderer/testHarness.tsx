@@ -557,6 +557,15 @@ export function sessionHeaderElement(
   );
 }
 
+/** Type into a React-controlled textarea, as a keyboard would. */
+export async function typeInto(el: HTMLTextAreaElement, value: string): Promise<void> {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+  await act(async () => {
+    setter?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 /**
  * jsdom has no `HTMLDialogElement.showModal` / `close`: install what the browser does (the open attribute, focus on the autofocus
  * control, returnValue, a `close` event) so a native <dialog> component's own wiring is what a test exercises.
