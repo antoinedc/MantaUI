@@ -119,7 +119,7 @@ They touch different code and need different checks, so one large change would o
 | | Owns |
 |---|---|
 | PR 3 | `src/server/`, `src/coordinator/`, `src/worker/runner.mjs`, `scripts/worker/server/`, `src/shared/`, `src/renderer/api/`, the handoff tool's files |
-| PR 4 | `src/renderer/Settings.tsx`, new `src/renderer/settings/Servers*`, the `run` tone of `StatePill`, their tests |
+| PR 4 | `src/renderer/Settings.tsx`, the Box page's unpair wording, new `src/renderer/settings/Servers*`, the `run` tone of `StatePill`, their tests |
 
 **For PR 4, changes to the design's contract**
 - The Add panel follows `adding` and the row's `addId` (table in `2026-12-25-fix-design-own-servers-joins-and-restart.md`, decision 3), not `joining`/`joined`/`joinFailed`. A killed setup is dropped after 30 minutes, not 15.
@@ -128,7 +128,7 @@ They touch different code and need different checks, so one large change would o
 - `too_old` is not sent. Its wording is not built.
 - `whyNot: macos` needs one sentence from @product-designer.
 
-**In the design but not approved by the user, so left out:** renaming "Remove server" to "Unpair this box" on the Box page. Everything else there is Add, list, Remove, or text and states of those three.
+**Approved by the user on 26 December, so part of PR 4:** "Remove server" on the Box page becomes "Unpair this box" (wording only), and the Add panel says: "The code and history of any project you hand off work in can be copied to it." Everything else in the design is Add, list, Remove, or text and states of those three.
 
 ## By hand, after both are built (lead)
 
@@ -142,7 +142,9 @@ One small **stock** Ubuntu server, joined over the box's public address, nothing
 
 After the release the lead creates the two-week check of the spec, section 1.
 
-## Decisions for the user (recommendation first)
+## Decided by the user, 26 December 2026
+
+Both as recommended: 1. yes, with the sentence on the Add panel; 2. rename it. Both texts are PR 4's. The questions as they were put:
 
 1. **Any project's code and full history can be copied to any server you add, without asking per project.** The pilot allowed this only for chosen tasks in two projects. Recommended: accept, as Manta picks the server, and add one sentence to the Add panel: "The code and history of any project you hand off work in can be copied to it." It takes effect on the pilot server **when the box is updated with PR 3**, so answer before that update, or remove that server first. Building and merging don't wait.
 2. **Box page wording,** still open from the design: "Remove server" becomes "Unpair this box". Recommended: yes. It blocks nothing.
