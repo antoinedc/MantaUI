@@ -1367,7 +1367,7 @@ test("every name and folder handed to tmux is kept exactly as written", { skip: 
       return dir;
     };
     const at = async (session, index) =>
-      (await spawnRun("tmux", ["list-windows", "-t", `=${session}:`, "-F", "#{window_index}\t#{session_name}\t#{window_name}\t#{pane_current_path}"]))
+      (await spawnRun("tmux", ["list-windows", "-t", `=${session}:`, "-F", "#{window_index}\t#{session_name}\t#{window_name}\t#{pane_start_path}"]))
         .stdout.split("\n").map((l) => l.split("\t")).find((w) => w[0] === String(index)).slice(1);
     const oc = { createSession: async () => ({ id: "ses_hash" }) };
 
