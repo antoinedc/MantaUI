@@ -957,3 +957,14 @@ test("the needs-attention event of a plan hold carries the hold; a plain rate li
     assert.deepEqual(evt.payload, { providerID: "opencode-go", state: PROVIDER_HEALTH_STATE.RATE_LIMITED });
   });
 });
+
+test("a plan hold that follows a short rate limit is announced as its own event", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const published = [];
+    const h = makeHarness(dir, { publish: (evt) => published.push(evt) });
+    await h.record(attempt({ endpointKey: GO_EP, httpStatus: 429 }));
+    await h.record(goQuota(h));
+    const events = published.filter((e) => e?.kind === "provider-health.needs-attention");
+    assert.deepEqual(events.map((e) => !!e.payload.hold), [false, true]);
+  });
+});

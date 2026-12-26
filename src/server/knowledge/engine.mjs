@@ -89,7 +89,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   curatorMs                                curator poll interval (default 60 s)
  *   repoGcMs / skipRepoGc                    the repository-clone clean-up interval (default 1 h) and its back-off (true = skip this tick)
  *   createParts(foundation) → parts          wiring.mjs `createKnowledgeParts` bound to its collaborators: capture,
- *                                            corrections, repoWriter, skills + trial, weekly notice
+ *                                            corrections, repoWriter, skills + trial
  */
 export function createKnowledgeEngine(deps = {}) {
   const { config } = deps;
@@ -221,8 +221,8 @@ export function createKnowledgeEngine(deps = {}) {
       const pageIndex = createPageIndex({ state, store, now });
       const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, scanner });
       const briefingsDir = join(dir, ".briefings");
-      // The parts on top of the foundation (capture, corrections, repository writes, skills,
-      // the weekly notice): built by the composition root's factory from the handles that exist only now.
+      // The parts on top of the foundation (capture, corrections, repository writes, skills):
+      // built by the composition root's factory from the handles that exist only now.
       const parts =
         deps.createParts?.({ state, store, registry, sessionMap, queue, budget, changes, scanner, settings, git, dir, now, log, isKnowledgeRunActive: () => c?.layer?.curator.isBusy() === true }) ?? null;
       const layerDeps = {

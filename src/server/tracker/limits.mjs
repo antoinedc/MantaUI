@@ -179,7 +179,9 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
   function lastPostAt(project) {
     const limit = Number(get("SELECT MAX(COALESCE(last_post_at,0)) AS at FROM tracker_limit_post WHERE project_slug=?", project)?.at ?? 0);
     const holds = Number(get("SELECT MAX(COALESCE(sent_at,0)) AS at FROM tracker_lead_post WHERE project_slug=? AND kind='holds'", project)?.at ?? 0);
-    return Math.max(limit, holds);
+    // posts of news (news.mjs) count from the moment they are written down, sent or not
+    const news = Number(get("SELECT MAX(at) AS at FROM tracker_lead_post WHERE project_slug=? AND kind IN ('news','news-question')", project)?.at ?? 0);
+    return Math.max(limit, holds, news);
   }
 
   return { park, forget, releasable, sweepGone, parked, postDue, lastPostAt, postEveryMs: LIMIT_POST_EVERY_MS };

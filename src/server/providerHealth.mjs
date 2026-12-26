@@ -20,6 +20,7 @@
 
 import { createEndpointHealth } from "./endpointHealth.mjs";
 import { endpointAttempts } from "./endpointAttempts.mjs";
+import { providerAttentionMessage } from "./accountsCopy.mjs";
 
 export { PROVIDER_HEALTH_STATE } from "./endpointHealth.mjs";
 
@@ -27,6 +28,38 @@ export { PROVIDER_HEALTH_STATE } from "./endpointHealth.mjs";
 // tracker asserted it); the engine's `dead` streak replaced it as the
 // deprioritisation threshold.
 export const MIN_FAILURES_TO_DEPRIORITIZE = 2;
+
+export const PROVIDER_NOTICE_EVERY_MS = 12 * 3_600_000;
+
+/**
+ * The automatic provider notification (notify by judgment §3.6): signed out, out of credit, or the plan used up, at most once per provider and state in
+ * 12 hours, kept across restarts (`work_meta`). A short rate limit and "failing" push nothing: a chat that stops for them is the supervisor's.
+ * `send({title, message})` is `fireNotify`; a send that reached nobody isn't counted.
+ */
+export function createProviderNotice({ handle, send, now = Date.now, log = console.log }) {
+  return async function notice(payload) {
+    const { providerID, state, hold } = payload ?? {};
+    const kind = state === "rate-limited" ? (hold ? "plan-used-up" : null) : state === "out-of-credit" || state === "unauthorized" ? state : null;
+    const message = providerAttentionMessage(payload ?? {});
+    if (!message) return;
+    if (!kind) return void log(`[push] not-sent reason=provider-state source=provider provider=${providerID} state=${state}`);
+    const key = `notice:provider:${providerID}:${kind}`;
+    const t = now();
+    const last = Number(handle.get("SELECT value FROM work_meta WHERE key=?", key)?.value ?? 0);
+    if (last && t - last < PROVIDER_NOTICE_EVERY_MS) return void log(`[push] not-sent reason=provider-repeat source=provider provider=${providerID} state=${kind}`);
+    // (written before the send: a second report of it while this one goes out is a repeat)
+    const keep = (at) => handle.run("INSERT OR REPLACE INTO work_meta(key,value,at) VALUES (?,?,?)", key, String(at), t);
+    keep(t);
+    let out;
+    try {
+      out = await send({ title: "Provider needs attention", message });
+    } catch (e) {
+      keep(last);
+      throw e;
+    }
+    if (out?.unreached) keep(last);
+  };
+}
 
 /**
  * The Accounts/router-facing health surface over the endpoint-health engine.

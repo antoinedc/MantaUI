@@ -114,14 +114,14 @@ import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { createLegacyQuestions } from "./legacyQuestions.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
-import { providerAttentionMessage } from "./accountsCopy.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
 import { PAGE_ROUTE_PREFIX, createPageView } from "./work/pageStore.mjs";
 import { createPageShare } from "./work/pageShare.mjs";
-import { badgeStore, createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
-import { artifactPingOf } from "./work/pings.mjs";
+import { createNotify, createNotifyLedger } from "./notifyRoute.mjs";
+import { artifactNewsOf, createNews } from "./tracker/news.mjs";
+import { badgeStore, createDecisionWatch, decisionEntries, seenStore } from "./work/pingReads.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
 import { openPullFinder, pullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
@@ -262,7 +262,7 @@ import { createSupervisorStore } from "./chatSupervisorStore.mjs";
 import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
-import { createProviderHealth } from "./providerHealth.mjs";
+import { createProviderHealth, createProviderNotice } from "./providerHealth.mjs";
 import {
   startModelCatalogPoller as startRoutingModelCatalog,
   onModelCatalogRefreshed,
@@ -374,7 +374,7 @@ import {
   pollIssueLabels,
   pollReviewRequested,
 } from "./forge/poller.mjs";
-import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
+import { ensureCommentByTopic } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
 import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest, forgeMergeGate, forgeMergeAt, forgeReachable, forgeSignedIn } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
@@ -961,7 +961,7 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
   {
     sendPrompt: (args) => promptDelivery.deliver(args),
     isSwitching: (sid) => handoffEngine.isSwitching(sid),
-    fireNotify: (args) => push.fireNotify(args),
+    fireNotify: (args) => push.fireNotify({ ...args, source: "reminder" }),
     publish: (evt) => bus.publish(evt),
   },
   { intervalMs: 30000 },
@@ -972,6 +972,7 @@ let routineReportSink = null;
 let routineReadSink = null;
 let routinePagesSink = null;
 let routineFailuresSink = null;
+let routineNewsSink = null;
 // a command of a task or routine run, redacted before it is stored or shown; null: it couldn't be checked
 async function redactCommandText(text) {
   const r = await trialScanner.redact(String(text ?? ""));
@@ -990,6 +991,7 @@ const routinesEngine = createRoutinesEngine({
   sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
   cutCommands: (job) => readJobCutCommands(job, { listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o), listInbox: (sid) => oc.listInbox(sid), redactText: redactCommandText }),
   recovery: { holdsRun: (id) => recoverySink?.holdsRun(id) === true, closeRun: (id) => recoverySink?.closeRun(id) },
+  failureNews: (a) => routineNewsSink(a),
   // (both sinks are built further down; before they are, recording throws and the failure notifies as usual)
   recordFailure: FAILURE_RECOVERY ? (jobId) => recordRunNow({ loadJobs: () => delegateEngine.loadRecordsStrict(), runBinder: () => runItemSink, ledger: recoverySink })(jobId) : null,
   oc,
@@ -1432,6 +1434,13 @@ const stopExaKeySync = wireExaKeySync({
   subscribe: (fn) => bus.subscribe(fn),
 });
 
+// (the request store is opened further down: the notice is built at the first event)
+let providerNoticeBuilt = null;
+const providerNotice = (payload) => {
+  providerNoticeBuilt ??= createProviderNotice({ handle: requestsEngine.store.trackerHandle(), send: (a) => push.fireNotify({ ...a, source: "provider" }) });
+  return providerNoticeBuilt(payload);
+};
+
 // Provider health (W4/W5/W8, BET-1536): the TWO health registers — account
 // (providerID → out-of-credit/unauthorized) and endpoint (endpointKey →
 // unproven/degraded/dead/not-found/forbidden/rate-limit deadline) — in the ONE
@@ -1441,24 +1450,12 @@ const stopExaKeySync = wireExaKeySync({
 // recovered by evidence only — never by a clock. providerHealth.mjs remains
 // as the provider-keyed compatibility facade over this engine.
 const providerHealth = createProviderHealth({
-  // BET-1270 6d: a provider going out of credit / rate-limited / failing must
-  // SURFACE, not sit unpublished (nobody subscribes to a bus kind that was never
-  // wired to the renderer). Route the ONE transition event through the EXISTING
-  // notification router (fireNotify — informational tier) instead of adding a
-  // second delivery mechanism. The body names the provider + state in the same
-  // words as the Accounts row (accountsCopy: providerStateLabel / planHoldText), so the two surfaces
-  // cannot disagree.
+  // BET-1270 6d: a provider that needs the user must SURFACE: the ONE transition event goes to the notification router through `providerNotice`
+  // (which states push, and how often). The words are the Accounts row's (accountsCopy), so the two surfaces cannot disagree.
   publish: (evt) => {
     if (evt?.kind === "provider-health.needs-attention") {
-      const message = providerAttentionMessage(evt.payload ?? {});
-      if (message) {
-        void push.fireNotify({
-          title: "Provider needs attention",
-          message,
-          urgent: false,
-        });
-        return;
-      }
+      void providerNotice(evt.payload).catch((e) => console.warn("[push] provider notice failed:", e?.message ?? e));
+      return;
     }
     bus.publish(evt);
   },
@@ -2227,6 +2224,7 @@ forgeRulesEngine = createRulesEngine({
   },
   notify: async ({ message, event }) =>
     push.fireNotify({
+      source: "forge",
       message: message ?? "Forge event",
       title: event?.type ?? "Forge",
       urgent: false,
@@ -2592,7 +2590,7 @@ const stopBackgroundBudgetUsageTick = bus.subscribe((evt) => {
 // /api/knowledge/* serves the AI tools and the `knowledge:*` rpc channels the desktop Knowledge card.
 // Every part is wired: the task-class runner (`knowledgeRunner`, curator + capture + corrections + skills), the
 // curator layer (inside the engine), and — through `createParts` — capture, the correction detector, repository
-// writes, the skill trial + learned skills and the weekly notice (knowledge/wiring.mjs).
+// writes, the skill trial + learned skills (knowledge/wiring.mjs).
 // Their transcript reads go through opencode's HTTP API or the db worker thread, never opencode's database on
 // the event loop.
 //
@@ -2665,7 +2663,7 @@ const knowledgeEngine = createKnowledgeEngine({
       summariesFor: (sessionID) => handoffEngine.summariesFor(sessionID),
       forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest, updatePullRequest: forgeUpdatePullRequest, repoAccess: forgeRepoAccess },
       resolveToken: forgeResolveToken,
-      fireNotify: (args) => push.fireNotify(args),
+      fireNotify: (args) => push.fireNotify({ ...args, source: "knowledge" }),
       skillsDir: knowledgePathsOnBox.skillsDir,
     }),
   getSession: async (sessionID) => {
@@ -2689,7 +2687,7 @@ const knowledgeEngine = createKnowledgeEngine({
   skipRepoGc: backoffWhileOcQueued("knowledge-repo-gc"),
   bandOf: createKnowledgeBandOf(describeModel),
   getPrices: backgroundPrices.get,
-  fireNotify: (args) => push.fireNotify(args),
+  fireNotify: (args) => push.fireNotify({ ...args, source: "knowledge" }),
 });
 knowledgeLayerBuilt(knowledgeEngine);
 // The project registry for a reader that needs nothing else: `ready()` also rebuilds the page index and every briefing, tens of seconds after a restart.
@@ -3169,7 +3167,8 @@ const agentsEngine = createAgentsEngine({
     : null,
   trackerItemDetail: (itemId) => trackerEngine.itemDetail(itemId), // View item
   trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
-  trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
+  trackerTakeNotes: (project, o) => trackerEngine.takeNotes(project, o), // the one-line notes Manta says in the project's next chat reply
+  trackerHasNews: (project) => trackerEngine.hasNews(project),
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
   trackerRoundOf: (sessionId) => trackerEngine.roundOfSession(sessionId), // the handler of a round, from the tracker's own launch row (outlives the task list's record)
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
@@ -3822,11 +3821,11 @@ const artifactWork = createArtifactWork({
   researchEntry: (a) => researchLibrary.byId(a),
   researchUsers: (a) => agentsEngine.entryUsers(a),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
-  // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
+  // an artifact newly recorded for the person that no chat hears of is news for the project's chat (it notifies nobody by itself)
   onArtifactRecorded: (recorded) => {
-    const ping = artifactPingOf(recorded);
-    if (!ping) return;
-    void projectDisplayName(ping.project).then((name) => push.pingArtifact({ ...ping, projectName: name ?? ping.project, isReady: () => artifactWork.book.isReady(ping.id) })).catch((e) => console.warn("[pings] couldn't announce an artifact:", e?.message ?? e));
+    const made = artifactNewsOf(recorded);
+    if (!made) return;
+    void news.artifactMade({ jobId: recorded.row.jobId ?? null, sessionId: recorded.sessionId ?? null }, made).then((queued) => queued && news.pass()).catch((e) => console.warn("[news] couldn't keep a file for the project's chat:", e?.message ?? e));
   },
   listFiles: () => listOutbox(),
   loadPages: () => loadPages(),
@@ -3889,13 +3888,55 @@ routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.track
 const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine, { ready: () => knowledgeEngine.ready() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle" });
-// the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
-// an artifact for the person (announced from the book's record hook above), and a failure nobody picked up 10 minutes after it (scanned every minute)
+// Notifications by judgment (spec 2026-12-26): the `notify` tool's route, and the news for a project's chat about what no chat hears.
+const notifyLedger = createNotifyLedger(requestsEngine.store.trackerHandle());
+push.setSendRecorder(() => notifyLedger.noteSend());
+// the Needs-you entries open now, read afresh (a question asked a moment ago must be there), each placed in its project
+const openCards = async () => {
+  const entries = decisionEntries(await agentsEngine.needsYou({ waitInFull: true }));
+  return Promise.all(entries.map(async (e) => ({ ...e, project: e.project ?? (e.sessionId ? await artifactWork.projectOfSession(e.sessionId) : null) })));
+};
+const news = createNews({
+  handle: requestsEngine.store.trackerHandle(),
+  lastPostAt: (project) => trackerEngine.lastLimitPostAt(project),
+  hasChat: async (project) => !!(await trackerHost.newsChat(project)),
+  post: (a) => trackerHost.postToManta({ ...a, news: true }),
+  openCards,
+  loadJobs: () => delegateEngine.loadRecordsStrict(),
+  isArtifactReady: (id) => artifactWork.book.isReady(id),
+  wasNotified: (card) => notifyLedger.wasNotified(card),
+  boxSend: async ({ entry }) => push.pingDecision({ id: entry.id, project: entry.project, projectName: entry.project ? ((await projectDisplayName(entry.project)) ?? entry.project) : null, text: entry.text, sessionId: entry.sessionId, cardKey: entry.cardKey, extras: { ...(entry.extras ?? {}), source: "no-chat" }, isWanted: () => !notifyLedger.wasNotified(entry.id) }),
+  boxSendMessage: ({ message, title, urgent, sessionId, tag, routineRunId }) => push.fireNotify({ message, title, urgent, sessionID: sessionId, tag, routineRunId, source: "no-chat" }),
+  boxRelease: (card) => push.pingRelease(card),
+});
+startPoller(() => news.pass(), { intervalMs: 60_000, label: "news", immediate: false });
+routineNewsSink = (a) => { news.failedRun(a); void news.pass().catch((e) => console.warn("[news] pass failed:", e?.message ?? e)); };
+const notifyByTool = createNotify({
+  conversationKind: (sid) => agentsEngine.conversationKind(sid),
+  projectOfSession: async (sid) => (await artifactWork.projectOfSession(sid)) ?? (await delegateEngine.loadRecordsStrict())?.find((j) => j.childSessionID === sid)?.project?.slug ?? null,
+  reachOf: async (sid) => (await agentsEngine.projectScope(sid)).kind,
+  projectName: projectDisplayName,
+  openCards,
+  isViewing: (project) => push.isViewingProject(project),
+  send: (a) => push.fireNotify(a),
+  sendCard: (a) => push.fireCard(a),
+  news,
+  ledger: notifyLedger,
+});
+// What waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop): the news for a project's chat, the phone's icon number, and
+// what the box's own decision ping holds (notify by judgment §3.6: routing in push.mjs, rules in work/pings.mjs)
 {
   const pingHandle = requestsEngine.store.trackerHandle();
   push.setPingSources({
     projectOfSession: async (sessionID) => { const slug = await artifactWork.projectOfSession(sessionID); return slug ? { slug, name: (await projectDisplayName(slug)) ?? slug } : null; },
-    requestTitle: (key) => pingHandle.get("SELECT title FROM request WHERE id=?", key)?.title ?? null,
+    // a question the box sent itself is told and notified only now that its ping went out
+    pinged: (items) => {
+      for (const i of items) {
+        if (i.extras?.source !== "no-chat") continue;
+        notifyLedger.noteCard(i.id);
+        news.withdraw(i.id);
+      }
+    },
     badge: async () => needsCountsOf(await needsYouMemo.get()).total, // the phone's icon number: the desktop's Needs you
     badgeStore: badgeStore(pingHandle),
     asked: () => agentReads.invalidate(), // the alert reads the count next
@@ -3903,10 +3944,19 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
   });
   decisionWatch = createDecisionWatch({
     read: () => needsYouMemo.get(),
-    decision: (d) => push.pingDecision(d),
-    withdraw: (id) => push.pingWithdraw(id),
+    decision: (entry) => {
+      void news.needsEntry(entry).then((queued) => queued && news.pass()).catch((e) => console.warn("[news] couldn't keep a question for the project's chat:", e?.message ?? e));
+    },
+    withdraw: (id) => {
+      push.pingWithdraw(id);
+      push.cancelDeferredMobileForTag(`question-${id}`);
+      news.drop(id);
+    },
+    stillOpen: (ids) => {
+      push.pingReopen(ids);
+      news.restore(ids);
+    },
     placeSession: (sessionID) => artifactWork.projectOfSession(sessionID),
-    projectName: projectDisplayName,
     badge: (count) => void push.syncBadge(count),
     store: seenStore(pingHandle), // what was seen is kept, so a restart (or a read a failed source left short) can't announce the old ones again
   });
@@ -3919,8 +3969,6 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
     fleetLook.unref?.();
   });
   startPoller(() => decisionWatch.check(), { intervalMs: 5 * 60_000, label: "decision-pings" }); // (the first read only records what already waits)
-  const failureScan = createFailureScan({ recoveryOn: FAILURE_RECOVERY, handle: pingHandle, failures: (f) => push.pingFailures(f), projectName: projectDisplayName });
-  startPoller(() => failureScan.scan(), { intervalMs: 60_000, label: "failure-pings", immediate: false });
 }
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
 const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
@@ -4164,9 +4212,8 @@ rpcHandlers = buildHandlers({
 
 // Server-update checker: polls https://mantaui.com/updates/server.json every
 // 6h, publishes a `serverUpdateAvailable` bus event on a newer release (the
-// stage-3 renderer banner consumes this), and fires ONE informational
-// notification through the existing push.fireNotify path so a closed app
-// still learns. Dedup is per-version. See src/server/serverUpdate.mjs +
+// stage-3 renderer banner consumes this). It sends no notification.
+// Dedup is per-version. See src/server/serverUpdate.mjs +
 // docs/manta-update-system.md (BET-225 stage 2). Wired here — AFTER
 // SERVER_VERSION is read — so the poller can capture the box's running
 // version (reviewer caught a TDZ when this was placed next to the other
@@ -4182,7 +4229,6 @@ const { stop: stopServerUpdatePoller, check: checkServerUpdate } =
   startServerUpdatePoller({
     bus,
     currentVersion: SERVER_VERSION,
-    notify: push.fireNotify,
     isUnfinished: lastUpdateUnfinished,
   });
 
@@ -4599,7 +4645,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     // a chat the user armed in the usage-stopped list is woken by the usage-resume engine at the reset
     isResumeArmed: (sid) => loadStoppedState().records.some((r) => r?.conversation === sid && r.armed === true),
     mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
-    notify: (a) => void push.fireNotify({ title: a.title, message: a.message }),
+    notify: (a) => void push.fireNotify({ title: a.title, message: a.message, source: "supervisor" }),
     abortSession: (sid) => oc.abortSession(sid),
     boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
@@ -6393,12 +6439,9 @@ const handleRequest = async (req, res) => {
     return;
   }
 
-  // POST /api/notify  body {message, title?, urgent?, sessionID}
-  //                 → {ok:true}  (400 if message missing)
-  // Created by the remote AI's global opencode `notify` tool. Runs through the
-  // same cross-device router as opencode events (push.mjs fireNotify →
-  // routeNotification): desktop OS notification and/or mobile Web Push, with
-  // desktop-first escalation when away. See docs/manta-tools-notify.md.
+  // POST /api/notify  body {message, title?, urgent?, card?, sessionID}
+  //                 → {ok:true, sent, message}  (400 if message missing)
+  // The `notify` tool (both twins). The checks and what each reply says are in notifyRoute.mjs.
   if (path === "/api/notify") {
     try {
       if (req.method === "POST") {
@@ -6408,13 +6451,14 @@ const handleRequest = async (req, res) => {
           respondJson(res, 400, { error: "message is required" });
           return;
         }
-        await push.fireNotify({
+        const out = await notifyByTool({
           message,
           title: typeof body?.title === "string" ? body.title : undefined,
           urgent: !!body?.urgent,
+          card: body?.card,
           sessionID: body?.sessionID,
         });
-        respondJson(res, 200, { ok: true });
+        respondJson(res, 200, { ok: true, ...out });
         return;
       }
       respondJson(res, 405, { error: "method not allowed" });
@@ -6566,21 +6610,9 @@ const handleRequest = async (req, res) => {
         const body = await readJsonBody(req);
         const result = await reportProgress(body || {}, {
           publish: (evt) => bus.publish(evt),
-          // BET-798: the forge + push progress sinks. `push` is fully wired;
-          // `forge` resolves the job's own PR when one exists (the session-link
-          // primitive that names the target is a later issue) and no-ops
-          // otherwise — a sink failure never fails the report.
+          // BET-798: the forge progress sink. It resolves the job's own PR when one exists (the session-link primitive that names the target is a
+          // later issue) and no-ops otherwise — a sink failure never fails the report. Progress never notifies: `notify` is what takes a human's attention.
           sinks: {
-            push: async ({ record, sessionID }) => {
-              const action = pushSinkAction(record);
-              if (!action) return;
-              await push.fireNotify({
-                message: action.message,
-                title: action.title,
-                urgent: action.urgent,
-                sessionID,
-              });
-            },
             forge: async ({ record, sessionID }) => {
               const target = await resolveForgeSinkTarget(sessionID);
               if (!target) return;
@@ -7054,7 +7086,7 @@ const backgroundWork = {
       {
         sendPrompt: (args) => promptDelivery.deliver(args),
         isSwitching: (sid) => handoffEngine.isSwitching(sid),
-        fireNotify: (args) => push.fireNotify(args),
+        fireNotify: (args) => push.fireNotify({ ...args, source: "reminder" }),
         publish: (evt) => bus.publish(evt),
       },
       { intervalMs: 30000 },
@@ -7074,7 +7106,7 @@ const upgradeV2 = createUpgradeV2(
     // the verify step's test turn runs on the router's cheapest usable model among the user's approved ones (none: the turn is skipped)
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
-    notify: (args) => push.fireNotify(args),
+    notify: (args) => push.fireNotify({ ...args, source: "upgrade" }),
     services: backgroundWork,
   }),
 );

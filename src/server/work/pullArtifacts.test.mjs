@@ -8,7 +8,7 @@ import { createPullArtifacts, openPullFinder, pullFinder, leftCommits, CATCH_UP_
 import { ForgeRateLimitedError } from "../forge/index.mjs";
 import { createForgePulls } from "../topics/forgePulls.mjs";
 import { createGithubAdapter } from "../forge/github.mjs";
-import { artifactPingOf } from "./pings.mjs";
+import { artifactNewsOf } from "../tracker/news.mjs";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -77,7 +77,7 @@ async function openPr(r, branch, number) {
   return out.id;
 }
 const isReady = (r, id) => r.fx.book.isReady(id);
-const pinged = () => { const pings = []; return { pings, onRecorded: (event) => { const ping = artifactPingOf(event); if (ping) pings.push(ping.id); } }; };
+const pinged = () => { const pings = []; return { pings, onRecorded: (event) => { const ping = artifactNewsOf(event); if (ping) pings.push(ping.id); } }; };
 
 for (const [merge, waits] of [["auto", false], ["tell", false], ["ask", true], ["never", true]]) {
   test(`merge = ${merge}: a request-linked run's PR ${waits ? "is Ready, counted and pinged" : "stays in Artifacts only: no Ready row, count or ping"}`, async () => {

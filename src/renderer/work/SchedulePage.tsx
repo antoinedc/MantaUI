@@ -15,10 +15,10 @@ import { cadenceWords, nextRunRow, runRows, tellsYou } from "./schedulesView";
 import { useRecoveryOn } from "./workModes";
 
 const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
-  ["A report", "Becomes a Report artifact of its project: shows in Ready for you and Artifacts, one ping."],
-  ["A question", "Goes to Needs you like any decision, one ping."],
+  ["A report", "Becomes a Report artifact of its project: shows in Ready for you and Artifacts. “Ping me” decides if you get a ping."],
+  ["A question", "Goes to Needs you like any decision."],
   ["Nothing to report", "Only listed here. No ping, no badge."],
-  ["A failure", "Red on its row and the sidebar count, a ping if nothing picks it up within 10 minutes."],
+  ["A failure", "Red on its row and the sidebar count. “Ping me” decides if you get a ping."],
 ];
 
 export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onChanged, onOpenMenu, menuOpen = false }: {

@@ -197,11 +197,8 @@ export function nextWords(cron: string, now: number): string {
   return `${cadenceWords(cron)}. Next: ${dayLabel(next, now, "long")} at ${clockHM(next)}.`;
 }
 
-/** The Ping me option that depends on the kind: what "When there's news" means. */
-export const newsHelp = (kind: RoutineKind): string => (kind === "watch" ? "When it trips a threshold or reaches its conclusion." : "When a report has findings.");
-
 export const NOTIFY_CHOICES: ReadonlyArray<{ value: RoutineNotify; title: string; help: (kind: RoutineKind) => string }> = [
-  { value: "findings", title: "When there's news", help: newsHelp },
+  { value: "findings", title: "When there's news", help: () => "Manta decides if it's worth a ping." },
   { value: "always", title: "On every run", help: () => "Even when there's nothing new." },
   { value: "failures", title: "Only when a run fails", help: () => "Reports still arrive in Ready, without a ping." },
   { value: "never", title: "Never", help: () => "Reports arrive quietly; read them here." },

@@ -1,6 +1,6 @@
 // wiring.mjs — builds the knowledge parts that sit on top of the engine's foundation and wires them
 // to each other (spec §5, §6.6, §8): capture, correction detector, repository writer, skill trial +
-// learned skills and the weekly notice.
+// learned skills.
 //
 // The engine calls `createKnowledgeParts(ctx, d)` once, from `init()`, with the foundation handles
 // (`ctx`: state, store, registry, sessionMap, queue, budget, changes, scanner, settings, git, dir, now, log,
@@ -8,7 +8,7 @@
 // db worker, notifications). It returns what the engine needs:
 //   layerDeps      handed to the curator layer as `deps.corrections | repoWriter | skills`
 //   observeRaw(ev) fed every raw opencode event (capture activity, trial completion)
-//   maintain()     one pass from the maintenance poller (capture tick, weekly notice)
+//   maintain()     one pass from the maintenance poller (capture tick)
 //   capabilities() what is on, for `status().parts`
 //
 // Each part is OFF when its collaborators are absent (reported, never a crash). No part is built when `d`
@@ -16,7 +16,6 @@
 
 import { createCapture, createCaptureMessageSource, makeReportCost } from "./capture.mjs";
 import { createCorrectionDetector, createUserMessageReader } from "./corrections.mjs";
-import { createWeeklyNotice } from "./weeklyNotice.mjs";
 import { forgeFindOpenPullRequest, forgeGetPullRequest } from "../forge/index.mjs";
 import { createRepoWriter } from "./repoWriter.mjs";
 import { outwardProjectSlugs } from "./repoClones.mjs";
@@ -265,16 +264,10 @@ export function createKnowledgeParts(ctx, d = {}) {
     layerDeps.skills = skills;
   }
 
-  // ---- the ONE weekly summary notification (the curator and the tidy-up send none) ------------------------
-  let weekly = null;
-  if (d.fireNotify) {
-    weekly = createWeeklyNotice({ state, changesLog: changes, settings, fireNotify: d.fireNotify, now, log });
-    caps.weeklyNotice = "on";
-  } else caps.weeklyNotice = off("no notifier");
 
   return {
     layerDeps,
-    handles: { capture, trial, weekly, skills: layerDeps.skills, corrections: layerDeps.corrections, repoWriter: layerDeps.repoWriter },
+    handles: { capture, trial, skills: layerDeps.skills, corrections: layerDeps.corrections, repoWriter: layerDeps.repoWriter },
     /** Raw opencode events (any `session.*`): capture's activity tracking and the trial's completion. */
     observeRaw(ev) {
       capture?.observeRaw(ev);
@@ -286,7 +279,6 @@ export function createKnowledgeParts(ctx, d = {}) {
     async maintain() {
       const steps = [
         ["capture", () => capture?.tick()],
-        ["weekly notice", () => weekly?.tick()],
       ];
       for (const [name, fn] of steps) {
         try {

@@ -121,7 +121,7 @@ export function tellsYou(n: RoutineNotify): string {
     case "never":
       return "never tells you";
     default:
-      return "tells you only when something changed";
+      return "Manta decides when to tell you";
   }
 }
 

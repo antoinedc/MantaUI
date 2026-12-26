@@ -24,7 +24,7 @@ export function cannedResponse(req) {
     return query.get("id") === "nope0000" ? json({ deleted: false }) : json({ deleted: true });
   }
 
-  if (is("POST", "/api/notify")) return json({ ok: true });
+  if (is("POST", "/api/notify")) return json({ ok: true, sent: true, message: "Sent. 1 notification went out in the last 24 hours, this one included." });
 
   if (is("GET", "/api/secrets"))
     return json({

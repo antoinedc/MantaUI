@@ -12,7 +12,7 @@
 //   7. skills              `skills.detect()` then `skills.retire()`;
 //   8. repositories        `repoWriter.sync(slug)` per outward project: hand edits adopted, a merged PR is done, a
 //                          closed one counts as an undo of its decisions.
-// The weekly notification is NOT sent from here (weeklyNotice.mjs owns it). User edits are never reverted: a line
+// No notification is sent from here (Settings → Knowledge lists the changes). User edits are never reverted: a line
 // the user wrote (git blame) is never removed or rewritten by any step here.
 //
 // The downgrade cleanup runs from `onSettingsChanged`: when a project stops sharing, whatever only it contributed

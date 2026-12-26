@@ -1,16 +1,10 @@
 // push.mjs — native (APNs) push for the iOS client, fanned out via the hosted
 // gateway (BET-181, BET-199, BET-201).
 //
-// Work modes S3 (round 9 §3): ONLY three things ping — a decision that needs the
-// person, an artifact they asked for that is ready, and a failure nobody picked
-// up after 10 minutes. The rules (grouping windows, the 10-minute wait, no ping
-// while that project is on screen) are src/server/work/pings.mjs; this file
-// routes what they decide. From the opencode event stream only
-//   - permission.asked / question.asked  → a DECISION candidate (the first of a
-//     project pings at once; follow-ups inside the window are grouped by pings.mjs)
-// remain. "Claude is done" (session.idle) and per-session errors no longer ping
-// at all; a failed run pings through the failure rule. Everything else —
-// the `notify` tool, reminders, system notices — still goes through fireNotify.
+// Notifications by judgment (spec 2026-12-26-notify-by-judgment): the chat decides (`notify` → `fireNotify` / `fireCard`). The box pings on its
+// own only what no chat can judge (§3.6), through src/server/work/pings.mjs for a decision: from the opencode event stream only
+//   - permission.asked / question.asked  → a frozen turn (the first of a project pings at once; follow-ups are grouped by pings.mjs).
+// "Claude is done" (session.idle) and per-session errors never ping. Reminders and the other automatic senders go through `fireNotify`.
 //
 // BET-559: the Web Push (VAPID) leg that served the retired mobile PWA was
 // removed along with the PWA itself. This file is APNs-only now.
@@ -40,7 +34,7 @@ import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { loadJobsShared as loadJobs } from "./delegate.mjs"; // read-only lookups: the shared snapshot
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { isPlanExitQuestion } from "./questionsDecorator.mjs";
-import { createPings } from "./work/pings.mjs";
+import { createPings, decisionTitle } from "./work/pings.mjs";
 
 const DIR = statePath();
 const APNS_TOKENS_PATH = join(DIR, "apns-tokens.json");
@@ -263,12 +257,11 @@ export function desktopState(desktop, now = Date.now()) {
  * Notification tier (Slack/Discord parity):
  *  - "blocking": an urgent notify → reaches every device immediately, never
  *    delayed or escalation-gated.
- *  - "informational": a decision, an artifact, a failure (S3: round 9 sends all
- *    three by the desktop-first ladder) and a normal notify.
+ *  - "informational": the box's own decision ping and a normal notify.
  * @param {{kind?: string, urgent?: boolean}} payload
  */
 export function notifTier(payload) {
-  return payload?.kind === "notify" && payload?.urgent ? "blocking" : "informational";
+  return (payload?.kind === "notify" || payload?.kind === "decision") && payload?.urgent ? "blocking" : "informational";
 }
 
 /**
@@ -533,17 +526,27 @@ export function setDesktopSink(fn) {
   _desktopSink = typeof fn === "function" ? fn : null;
 }
 
+let _onSent = null; // told of every notification routed, for the count the `notify` tool reports
+
+export function setSendRecorder(fn) {
+  _onSent = typeof fn === "function" ? fn : null;
+}
+
 // Parked mobile-push deliveries keyed by tag (same-tag entry is overwritten).
 const _deferredMobile = new Map();
 /** Cancel every parked mobile delivery (user returned to the desk). */
 export function cancelAllDeferredMobile() {
   _deferredMobile.clear();
 }
-/** Drop parked deliveries for one session (the ask was answered/resumed). */
-export function cancelDeferredMobileForSession(sessionId) {
-  if (!sessionId) return;
+/** Drop the parked delivery of one tag (that question was answered). */
+export function cancelDeferredMobileForTag(tag) {
+  _deferredMobile.delete(tag);
+}
+
+/** An ask in a chat was answered: its parked PING goes. A notification a chat or the box chose to send is not one, and stays. */
+function cancelDeferredPingsForSession(sessionId) {
   for (const [tag, entry] of _deferredMobile) {
-    if (entry.sessionId === sessionId) _deferredMobile.delete(tag);
+    if (entry.sessionId === sessionId && tag.startsWith("decision-")) _deferredMobile.delete(tag);
   }
 }
 
@@ -599,20 +602,26 @@ async function dispatchNotification(payload, now = Date.now()) {
 
   console.log(
     `[push] route kind=${payload.kind} sid=${payload.sessionId} ` +
+      `source=${payload.source ?? "ping"} ` +
+      (payload.cards ?? (payload.card ? [payload.card] : [])).map((c) => `card=${c} `).join("") +
       `→ desktop=${route.desktop} mobileNow=${route.mobileNow} ` +
       `deferMobile=${route.deferMobile}`,
   );
 
+  // (an urgent push is routed to the desktop even when none is running: nobody gets that one)
+  let desktopGot = false;
   if (route.desktop && _desktopSink) {
     try {
       _desktopSink(payload);
+      desktopGot = desktopState(_desktop, now) !== "gone";
     } catch (e) {
       console.warn("[push] desktop sink failed:", e?.message ?? e);
     }
   }
 
+  let phoneFailed = false;
   if (route.mobileNow) {
-    await sendPush(payload);
+    phoneFailed = !(await sendPush(payload));
   } else if (route.deferMobile) {
     _deferredMobile.set(payload.tag, {
       payload,
@@ -620,27 +629,38 @@ async function dispatchNotification(payload, now = Date.now()) {
       deferredAt: now,
     });
   }
+
+  // `unreached`: the phone was due now and couldn't be reached, and no desktop has it either. Such a notification isn't counted as gone out.
+  const unreached = phoneFailed && !desktopGot;
+  if (!unreached) {
+    try {
+      _onSent?.();
+    } catch (e) {
+      console.warn("[push] couldn't count the notification:", e?.message ?? e);
+    }
+  }
+  return { unreached };
 }
 
 // ---------------------------------------------------------------------------
-// The three pings (work modes S3). The rules live in work/pings.mjs; this is the glue to the router: what decides a ping is `_pings`, what carries it
-// to a device is `dispatchNotification`. A decision / artifact / failure is "informational" (desktop first, the phone when away): the router picks the device.
+// The box's decision ping (notify by judgment §3.6). The rules live in work/pings.mjs; this is the glue to the router: what decides a ping is `_pings`, what carries it
+// to a device is `dispatchNotification`. It is "informational" (desktop first, the phone when away): the router picks the device.
 // ---------------------------------------------------------------------------
 
 let _projectOf = null; // sessionID → { slug, name } | null, injected by index.mjs (the registry lookup)
-let _requestTitleOf = null; // request key → the words of the request, for "Ready: 6 files for …"
+let _onPinged = null; // the decisions of a ping that went out
 let _onAsked = null; // a permission or question was asked: a count read before it is out of date
 let _onAnswered = null; // an ask in a chat was answered: what waits has moved
 
 /** Inject what the pings need from the box: where a session works, what a request was called, the count behind the icon number (`badge`), where the number
  * sent is kept (`badgeStore`) and who to tell when an ask in a chat was raised (`asked`) or answered (`answered`). Any may be omitted. */
-export function setPingSources({ projectOfSession, requestTitle, badge, badgeStore, answered, asked } = {}) {
+export function setPingSources({ projectOfSession, pinged, badge, badgeStore, answered, asked } = {}) {
   _onAsked = typeof asked === "function" ? asked : null;
   _readBadge = typeof badge === "function" ? badge : null;
   _badgeStore = badgeStore ?? null;
   _onAnswered = typeof answered === "function" ? answered : null;
   _projectOf = typeof projectOfSession === "function" ? projectOfSession : null;
-  _requestTitleOf = typeof requestTitle === "function" ? requestTitle : null;
+  _onPinged = typeof pinged === "function" ? pinged : null;
 }
 
 // Best-effort: a session the box can't place (or one it couldn't ask about in time) is a decision of no project ("Manta needs you").
@@ -657,19 +677,19 @@ async function resolveProject(sessionId) {
 const _pings = createPings({
   send: (payload) => dispatchNotification(payload),
   viewing: (project) => isViewingProject(project),
-  requestTitle: (key) => _requestTitleOf?.(key) ?? null,
+  onSent: (items) => _onPinged?.(items),
   log: (line) => console.log(line),
 });
 
-/** A decision waits for the person (a Needs-you entry, or an ask in a chat). Idempotent per `id`. See `createPings`. */
+/** A decision no chat can judge (a frozen turn, a question with no chat open). Idempotent per `id`. See `createPings`. */
 export const pingDecision = (decision) => _pings.decision(decision);
 /** That decision is answered, dismissed or settled: it will not ping. */
 export const pingWithdraw = (id) => _pings.withdraw(id);
-/** An artifact for the person was recorded. */
-export const pingArtifact = (artifact) => _pings.artifact(artifact);
-/** Failures of one project nobody picked up for 10 minutes (one scan's): one ping. */
-export const pingFailures = (failures) => _pings.failures(failures);
-/** Test hook: what the pings hold. */
+/** These are open again: a withdrawn one may ping. */
+export const pingReopen = (ids) => _pings.reopen(ids);
+/** A chat judges that one now: the box no longer holds it. */
+export const pingRelease = (id) => _pings.release(id);
+/** Test hook: how many decisions the box holds. */
 export const _pingsHeld = () => _pings.held();
 
 /**
@@ -692,7 +712,7 @@ export const _pingsHeld = () => _pings.held();
  *
  * @param {{message:string, title?:string, urgent?:boolean, sessionID?:string, tag?:string, routineRunId?:string}} args
  */
-export async function fireNotify({ message, title, urgent, sessionID, tag, routineRunId } = {}) {
+export async function fireNotify({ message, title, urgent, sessionID, tag, routineRunId, source } = {}) {
   const sid = typeof sessionID === "string" ? sessionID : null;
   const label = await resolveSessionLabel(sid);
   const payload = {
@@ -703,13 +723,30 @@ export async function fireNotify({ message, title, urgent, sessionID, tag, routi
     sessionId: sid,
     tag: typeof tag === "string" && tag ? tag : `notify-${sid ?? "global"}`,
     ...(typeof routineRunId === "string" && routineRunId ? { routineRunId } : {}),
+    ...(source ? { source } : {}),
   };
-  await dispatchNotification(payload);
-  return { ok: true };
+  const { unreached } = await dispatchNotification(payload);
+  return { ok: true, ...(unreached ? { unreached } : {}) };
+}
+
+/**
+ * A question a chat chose to notify (spec 2026-12-26-notify-by-judgment §3.1): the shape of today's question alert, built from its Needs-you
+ * entry (`decisionEntries`), so both installed apps answer it from the notification as they do today.
+ */
+export async function fireCard({ entry, message, title, urgent, project = null, projectName = null, source }) {
+  const name = projectName || "Manta";
+  const { unreached } = await dispatchNotification({
+    kind: "decision", title: title || decisionTitle(name, 1), body: message, urgent: !!urgent,
+    sessionId: entry.sessionId ?? null, tag: `question-${entry.id}`, card: entry.id, project, projectName: name,
+    target: { kind: "decision", key: entry.cardKey ?? null },
+    ...(entry.extras ?? {}),
+    ...(source ? { source } : {}),
+  });
+  return { ok: true, ...(unreached ? { unreached } : {}) };
 }
 
 // ---------------------------------------------------------------------------
-// The icon number (iPhone app spec C4): the desktop's Needs-you count. Every alert carries it; when it falls, a push with the number alone follows.
+// The icon number (iPhone app spec C4): the desktop's Needs-you count. Every alert carries it; when it moves without one, a push with the number alone follows.
 // ---------------------------------------------------------------------------
 
 /** An alert doesn't wait longer than this for the count: it goes out without one. */
@@ -755,8 +792,8 @@ export function badgeShowing() {
 }
 
 /**
- * The count was read: when it has fallen (since the last reading, or below what the phones were sent), send the number alone. After that lowered the icon,
- * a later higher count is sent once, to correct it. An ordinary rise sends nothing: its alert carries the number.
+ * The count was read: when it moved (since the last reading, or against what the phones were sent), send the number alone. It makes no sound
+ * and shows nothing; a number an alert already carried is not sent again.
  */
 export function syncBadge(count) {
   const run = _badgeQueue.then(async () => {
@@ -764,8 +801,8 @@ export function syncBadge(count) {
     _lastCount = count;
     const sent = _badgeStore?.load() ?? null;
     const fell = (before != null && count < before) || (sent != null && count < sent);
-    const correction = sent != null && count > sent && _badgeStore.lowered();
-    if (!fell && !correction) return;
+    const rose = sent != null ? count > sent : before != null && count > before;
+    if (!fell && !rose) return;
     // (not sent: the store is as it was, so the next reading tries again)
     if (await sendApnsFanout({ badge: count })) noteBadgeSent(count, sent == null || count < sent);
   });
@@ -780,10 +817,15 @@ async function sendPush(payload) {
   // A lone permission ask keeps the kind the hosted gateway gives the iOS permission buttons to ("MANTA_PERMISSION"); everything else goes as it is.
   const badge = await currentBadge();
   const out = { ...payload, ...(payload.apnsKind ? { kind: payload.apnsKind } : {}), ...(badge != null ? { badge } : {}) };
+  const outcome = {};
   try {
-    if ((await sendApnsFanout(out)) && badge != null) noteBadgeSent(badge);
+    const taken = await sendApnsFanout(out, { outcome });
+    if (taken && badge != null) noteBadgeSent(badge);
+    // (undefined: there is no phone to send to, which is no failure)
+    return taken !== false && !outcome.refused;
   } catch (e) {
     console.warn("[push] apns fanout failed:", e?.message ?? e);
+    return false;
   }
 }
 
@@ -857,8 +899,8 @@ export function _resetFanoutFakesForTest() {
  * auth) is logged and dropped — push must never crash the event bus.
  *
  * @param {object} payload
- * @param {object} [opts] reserved for forward-compat; ignored today
- * @returns {Promise<true|undefined>} true when the gateway took it
+ * @param {{ outcome?: { refused?: boolean } }} [opts] `outcome.refused` is set when the gateway took it and every live phone refused it
+ * @returns {Promise<true|false|undefined>} true when the gateway took it, false when it couldn't be sent, undefined when there is no phone
  */
 export async function sendApnsFanout(payload, opts = {}) {
   const base = _gatewayBaseOverride ?? GATEWAY_BASE;
@@ -904,7 +946,7 @@ export async function sendApnsFanout(payload, opts = {}) {
       "[push] gateway send skipped: ~/.manta/auth.json missing box_id or gateway_token " +
         "(box has not yet registered with the gateway; BET-202 will start that on boot)",
     );
-    return;
+    return false;
   }
   const url = `${base}/push`;
   const doFetch = _fetchImpl ?? globalThis.fetch;
@@ -927,14 +969,14 @@ export async function sendApnsFanout(payload, opts = {}) {
     console.warn(
       `[push] gateway send failed: ${e?.message ?? e} (url=${url})`,
     );
-    return;
+    return false;
   }
 
   if (!resp || !resp.ok) {
     console.warn(
       `[push] gateway send failed: status=${resp?.status ?? "?"} url=${url}`,
     );
-    return;
+    return false;
   }
 
   // Walk per-token results; prune entries the gateway classified as dead.
@@ -944,7 +986,7 @@ export async function sendApnsFanout(payload, opts = {}) {
     results = body?.results;
   } catch (e) {
     console.warn("[push] gateway send failed: malformed JSON:", e?.message ?? e);
-    return;
+    return false;
   }
   if (!Array.isArray(results)) return true;
   for (const r of results) {
@@ -954,6 +996,8 @@ export async function sendApnsFanout(payload, opts = {}) {
       console.warn(`[push] a device was refused: ${reason.slice(0, 100)}`);
     }
   }
+  // every live phone refused: the gateway took it, but nobody gets it (a pruned token is a phone that is gone, not a failure)
+  if (opts.outcome && results.every((r) => r?.ok === false) && results.some((r) => r.prune !== true)) opts.outcome.refused = true;
   const remove = _removeApnsTokenOverride ?? removeApnsToken;
   for (const r of results) {
     if (r?.prune === true && typeof r.token === "string") {
@@ -986,15 +1030,6 @@ export async function firePush(evt) {
     const props = evt?.properties ?? {};
     const sid = typeof props.sessionID === "string" ? props.sessionID : null;
 
-    // The session resumed → the user is acting on it; cancel any parked
-    // desktop→mobile delivery for it (don't buzz the phone for work that's
-    // already moving again).
-    if (type === "session.status") {
-      const t = props.status?.type;
-      if ((t === "busy" || t === "retry") && sid) cancelDeferredMobileForSession(sid);
-      return;
-    }
-
     // The ask was answered or refused: it is not a decision waiting any more, so it never pings (S3).
     if (
       type === "question.replied" ||
@@ -1004,7 +1039,7 @@ export async function firePush(evt) {
     ) {
       const askId = typeof props.requestID === "string" ? props.requestID : typeof props.id === "string" ? props.id : null;
       if (askId) _pings.withdraw(askId, sid);
-      if (sid) cancelDeferredMobileForSession(sid);
+      if (sid) cancelDeferredPingsForSession(sid);
       _onAnswered?.();
       return;
     }
@@ -1044,7 +1079,7 @@ export async function firePush(evt) {
       text: classifyPushEvent(evt, {})?.body, // (without the session label's "header — " prefix: the ping's title names the project)
       sessionId: sid,
       // a question still pending as a form is one the run is stopped on
-      extras: { ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}), ...(lonePermission ? { apnsKind: "permission" } : {}), ...(payload.kind === "question" ? { timeSensitive: true } : {}) },
+      extras: { source: "frozen", ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}), ...(lonePermission ? { apnsKind: "permission" } : {}), ...(payload.kind === "question" ? { timeSensitive: true } : {}) },
     });
   } catch (e) {
     console.warn("[push] firePush error:", e?.message ?? e);
@@ -1055,11 +1090,13 @@ export async function firePush(evt) {
 export function _resetPushState() {
   cancelAllDeferredMobile();
   _desktopSink = null;
+  _onSent = null;
   _sessionProjectsReader = null;
   _focus = { sessionId: null, visible: false };
   _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity, project: null };
   _pings.stop();
   _projectOf = null;
+  _onPinged = null;
   _readBadge = null;
   _badgeStore = null;
   _onAsked = null;

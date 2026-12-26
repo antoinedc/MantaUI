@@ -14,7 +14,7 @@
 //    `routine-run:<run>:<report revision>`; it is dated when its run ended (also a late revision), so a late report of an older run never supersedes a newer run's;
 //  - a run of a WATCH routine (a check that informs a later decision) makes one only when its report says it tripped its threshold or reached its conclusion (`escalate`); its other
 //    runs stay on the Schedules page, never Ready and never a ping (`isQuietWatchRun`). A digest's runs follow the rules above unchanged;
-//  - it pings once through the Ready rule (S3: `ping` in the record; the engine says whether the routine's notify setting allows it), and the routine sends no notification of its own for findings;
+//  - it sends no notification: the routine's own and the project chat decide that (notify by judgment §3.5);
 //  - nothing here opens routines.json, delegate-jobs.json or the opencode database: the run record is handed in, the producer comes from the request store by key.
 import { randomUUID } from "node:crypto";
 
@@ -79,10 +79,10 @@ export function seeReportsOfRuns(book, runs) {
 /**
  * @param {{ book: { record: Function }, runs: { producerOf: Function }, writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
  *   now?: () => number }} deps
- * @returns {{ deliver(a: { run: object, routine: object, project: string, ping?: boolean }): Promise<{ status: "recorded"|"already"|"skipped", id?: string, reason?: string }> }}
+ * @returns {{ deliver(a: { run: object, routine: object, project: string }): Promise<{ status: "recorded"|"already"|"skipped", id?: string, reason?: string }> }}
  */
 export function createRoutineReports({ book, runs, writeBody, removeBody, now = Date.now }) {
-  async function deliver({ run, routine, project, ping = true }) {
+  async function deliver({ run, routine, project }) {
     const verdict = artifactVerdict(run, routine);
     if (!verdict.ok) return { status: "skipped", reason: verdict.reason };
     if (typeof project !== "string" || !project) return { status: "skipped", reason: "no-project" };
@@ -101,8 +101,6 @@ export function createRoutineReports({ book, runs, writeBody, removeBody, now = 
         kind: "report", source: SOURCE, title: report.title, preview: text.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS),
         payload: { bodyFile: `${id}.md`, chars: text.length, routineId: routine?.id ?? run.routineId, runId: run.id },
         size: Buffer.byteLength(text, "utf8"), agent: who.agent ?? null, agentName: who.agentName ?? null, model: who.model ?? null, forUser: true,
-        // the Ready ping (S3): "Ready: <routine name>", at most one per routine in its window; `ping: false` (the routine's notify setting) makes none
-        ping: ping ? { title: routine?.name || report.title, requestKey: `routine:${routine?.id ?? run.routineId}` } : false,
         // dated when the run ended (a repair days later keeps the honest time, and a late report of an older run can't supersede a newer run's)
         createdAt: run.endedAt ?? now(),
       });

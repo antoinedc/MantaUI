@@ -11,6 +11,7 @@ import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
 import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers, LEVEL_WORDS, checkQuestions } from "./settle.mjs";
+import { NEWS_HEAD, NEWS_TAIL_WITH_REPLY, newsLine } from "./news.mjs";
 import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimitBook, jitterOf } from "./limits.mjs";
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
 import { formatResetTime } from "../providerLimits.mjs";
@@ -477,12 +478,13 @@ export function createTrackerEngine({
    * The notes waiting for a chat of `project` (and any chat, for an item with no project), as one block for Manta's instructions; each is
    * marked told as it is handed over. null when nothing waits.
    */
-  function takeNotes(project) {
+  function takeNotes(project, { withNews = true } = {}) {
     const t = now();
     const rows = [];
+    const news = [];
     const waitingSaid = new Set(); // a waiting item is said once per delivery, whatever number of notes are queued for it
     h.tx(() => {
-      for (const r of all("SELECT project_slug, key, kind, text, data FROM tracker_note WHERE told_at IS NULL AND (project_slug=? OR project_slug='') ORDER BY at, rowid", project ?? "")) {
+      for (const r of all("SELECT project_slug, key, kind, text, data FROM tracker_note WHERE told_at IS NULL AND kind<>'news' AND (project_slug=? OR project_slug='') ORDER BY at, rowid", project ?? "")) {
         if (rows.length >= 5) break;
         let text = r.text;
         if (r.kind === "waiting") {
@@ -497,11 +499,21 @@ export function createTrackerEngine({
         run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key);
         rows.push({ ...r, text });
       }
+      // the news (news.mjs) rides along, all of it: the chat then needs no post of its own (only the project's news chat gets it)
+      for (const r of !withNews ? [] : all("SELECT project_slug, key, text, data FROM tracker_note WHERE kind='news' AND told_at IS NULL AND project_slug=? AND project_slug<>'' ORDER BY at, rowid", project ?? "")) {
+        run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key);
+        news.push({ text: r.text, card: parse(r.data).card });
+      }
     });
     wrote({ kick: false });
-    if (!rows.length) return null;
-    return [NOTE_HEAD, ...rows.map((r) => `- ${r.text.replaceAll("{project}", project ?? "")}`)].join("\n");
+    const blocks = [];
+    if (rows.length) blocks.push([NOTE_HEAD, ...rows.map((r) => `- ${r.text.replaceAll("{project}", project ?? "")}`)].join("\n"));
+    if (news.length) blocks.push([NEWS_HEAD, ...news.map(newsLine), NEWS_TAIL_WITH_REPLY].join("\n"));
+    return blocks.length ? blocks.join("\n\n") : null;
   }
+
+  /** Does news wait for a chat of this project? */
+  const hasNews = (project) => !!project && !!get("SELECT 1 AS x FROM tracker_note WHERE kind='news' AND told_at IS NULL AND project_slug=? LIMIT 1", project);
 
   /** Every pass: each project with labels or items follows its team and the setup (new declarations add labels; a leaver's duty returns to Manta). */
   async function reconcileDuties() {
@@ -3274,7 +3286,7 @@ export function createTrackerEngine({
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
-    ensureProject, takeNotes, finishedPlan, fleetView, itemsOfJobs, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, roundOfSession, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
+    ensureProject, takeNotes, hasNews, finishedPlan, fleetView, itemsOfJobs, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, roundOfSession, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

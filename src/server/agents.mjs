@@ -1121,7 +1121,7 @@ const MECHANICS = [
   "- A code change is yours when it is small and low-risk (about 5 files or fewer; no dependency, database schema, login/auth or payment changes), the project folder is safe to write to (check what is in it first; in a git repository, `git status` and the branch: not on the main/default branch, no uncommitted changes of the user's) and you can check the result quickly. Otherwise hand it to the code-editing teammate; if no teammate edits code, do it yourself. Say when you made a change yourself and list the files. If it grows beyond small while you work, stop and hand it off with what you learned.",
   "- One specialist per handoff; several when the parts are independent, including several tasks for the same specialist at once (in a git repository each code task gets its own branch).",
   "- The brief stands alone, because the specialist has not seen this conversation beyond its last few messages: goal, why, done when, output wanted, scope (in / out), decisions already made in this chat.",
-  "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" that is the user's goes to the user. " + autonomy.USER_DECISION,
+  "- When a result arrives, check it against \"done when\" (for code: tests run, commit present), give a 2–4 line summary and the next step. A result that \"needs a decision\" that is the user's goes to the user. " + autonomy.USER_DECISION + " Then decide whether the user should be notified (`notify`): only if it is something important they are waiting for, or work is stuck until they answer.",
   "- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so.",
   "- A busy box queues the task and starts it by itself: never create a retry schedule for a refused or queued handoff.",
   "- Waits for CI, deploys, builds and test runs go in the background: do what doesn't depend on them, then end your turn; the result comes back as a message.",
@@ -1640,7 +1640,8 @@ export function createAgentsEngine({
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
   trackerItemDetail = null, // (itemId) → { ok, item }: the View item read; throws RequestError (NOT_FOUND)
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
-  trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
+  trackerTakeNotes = null, // (project | null, {withNews}) → the one-line notes waiting for a chat of that project, as one block, or null
+  trackerHasNews = () => false, // (project) → does news wait for a chat of it
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
   handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -10261,6 +10262,21 @@ export function createAgentsEngine({
     return (await ledChatsByActivity(project, { limit: 1 }))[0]?.sessionId ?? null;
   }
   /**
+   * The one chat a project's news goes to (notify by judgment §3.4): its main chat when that is one of the open led ones, else the open led chat
+   * used last. null when none is open. A main chat that can't be read: the one used last.
+   */
+  async function trackerNewsChat(project) {
+    const open = await ledChatsByActivity(project);
+    if (!open.length) return null;
+    let main = null;
+    try {
+      main = (await topicsLead?.liveChatOf?.(project)) ?? null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project chat of ${project}: ${e?.message ?? e}`);
+    }
+    return (open.find((c) => c.sessionId === main) ?? open[0]).sessionId;
+  }
+  /**
    * `trackerLedChat` for several projects in one pass over the chats (the sidebar nests work a hidden session started under it): the same
    * rule — newest first, the chat's own folder belongs to the project, Manta leads it — so the question and the work end up in one chat.
    * `{ [slug]: sessionId }`, a project with none left out.
@@ -10514,9 +10530,9 @@ export function createAgentsEngine({
    * (the user answered a question in Needs you, so nobody is going to open a chat for it): with none open, a new chat is made in the project's folder
    * and receives it, with no window shown.
    */
-  async function trackerPostToManta({ project, messageId, text, itemId, createChat = false }) {
+  async function trackerPostToManta({ project, messageId, text, itemId, createChat = false, news = false }) {
     await trackerFolder(project); // the project must be one with a usable folder
-    let sid = await trackerLedChat(project);
+    let sid = news ? await trackerNewsChat(project) : await trackerLedChat(project);
     if (!sid && createChat) {
       sid = (await projectChat(project)).sessionId;
       if (!sid) throw new Error("the new chat has no conversation to post in");
@@ -10679,7 +10695,15 @@ export function createAgentsEngine({
     if (rs?.state !== "found" || !rs.session || isMarkedInternal(rs.session)) return { text: "" };
     const lead = await leadEntry();
     if (!lead || (await classify(sessionID, lead, rs)).kind !== "led") return { text: "" };
-    return { text: trackerTakeNotes(await trackerProjectOf(rs.session.directory)) ?? "" };
+    const project = await trackerProjectOf(rs.session.directory);
+    // the news goes to one chat of the project (asked only when some waits); another gets its notes without it
+    let withNews = false;
+    try {
+      withNews = trackerHasNews(project) && (await trackerNewsChat(project)) === sessionID;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't tell the news chat of ${project}: ${e?.message ?? e}`);
+    }
+    return { text: trackerTakeNotes(project, { withNews }) ?? "" };
   }
   /**
    * Does a handler's session still have work running: a turn in flight, or a command it started that OpenCode still lists (listed per folder,
@@ -10731,7 +10755,7 @@ export function createAgentsEngine({
   async function trackerModelOf(slug) {
     return (await find(slug))?.meta?.model ?? null;
   }
-  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, hasFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, hasFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, ledChat: trackerLedChat, newsChat: trackerNewsChat, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,

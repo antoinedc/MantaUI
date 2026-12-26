@@ -431,6 +431,8 @@ export function createTaskQuestions({
     const list = await readLoose();
     const card = list.find((q) => q.id === id);
     if (!card) return placeholderAnswer({ id });
+    // only a chat (or an agent's own conversation) can notify: a task's or a subagent's asker is not told to
+    const remind = !card.box && (card.owner?.kind === "chat" || card.owner?.kind === "agent-chat");
     const others = list.filter((q) => q.id !== id && q.state === "open" && !q.box);
     const asker = (await liveEnds([card.sessionID])).get(card.sessionID) ?? card.sessionID;
     // the reply must go out whatever can't be read here: the list is then shorter, and the log says why
@@ -448,7 +450,7 @@ export function createTaskQuestions({
         log.warn?.(`[task-questions] couldn't tell whose ${q.id} is, so it isn't listed: ${errorText(e)}`);
       }
     }
-    return placeholderAnswer({ id, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
+    return placeholderAnswer({ id, remind, others: mine.map((q) => ({ id: q.id, question: q.questions[0]?.question })) });
   }
 
   /** One stored question's bookkeeping after its form's reply: `fn(q)` edits it. No-op (null) when it is gone or no longer waiting on the reply. */

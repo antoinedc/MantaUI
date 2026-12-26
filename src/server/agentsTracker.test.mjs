@@ -1716,3 +1716,67 @@ test("projects:start-target's workspace: the project's latest chat outside the a
   f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: win("ses_old") });
   assert.equal(await f.engine.projectChatWorkspace(RONDA), "ws");
 }));
+
+// The project's news goes to ONE chat (notify by judgment §3.4, acceptance 14 and 15).
+function newsChats({ main = async () => "ses_main", waiting = true } = {}) {
+  const calls = { main: 0 };
+  const extra = {
+    topicsLead: { projectChatOf: async () => null, liveChatOf: async (p) => { calls.main++; return main(p); }, topicInChat: () => ({ ok: false }) },
+    trackerHasNews: () => waiting,
+    trackerTakeNotes: (_project, { withNews }) => (withNews ? "notes+news" : "notes"),
+  };
+  const set = (f, ...sids) => {
+    const dir = f.folders[RONDA];
+    for (const [sid, updated] of [["ses_main", 1_000], ["ses_busy", 9_000]]) f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } };
+    f.world.tmuxProjects.splice(0, Infinity, { tmuxSession: "ws", defaultCwd: dir, windows: sids.map((sid, i) => ({ index: i + 1, opencodeSessionId: sid, paneCurrentPath: dir })) });
+  };
+  return { calls, extra, set };
+}
+
+test("news goes to the project's main chat when it is open: a busier chat gets its notes without it", async () => {
+  const c = newsChats();
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    assert.equal(await f.host.newsChat(RONDA), "ses_main");
+    assert.deepEqual(await f.host.notesFor("ses_busy"), { text: "notes" });
+    assert.deepEqual(await f.host.notesFor("ses_main"), { text: "notes+news" });
+  }, { extra: c.extra });
+});
+
+test("news with the main chat closed goes to the open chat used last; with none open there is no news chat", async () => {
+  const c = newsChats();
+  await run(async (f) => {
+    c.set(f, "ses_busy");
+    assert.equal(await f.host.newsChat(RONDA), "ses_busy");
+    assert.deepEqual(await f.host.notesFor("ses_busy"), { text: "notes+news" });
+    c.set(f);
+    assert.equal(await f.host.newsChat(RONDA), null);
+  }, { extra: c.extra });
+});
+
+test("news when the main chat can't be read goes to the chat used last", async () => {
+  const c = newsChats({ main: async () => { throw new Error("topics unreadable"); } });
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    assert.equal(await f.host.newsChat(RONDA), "ses_busy");
+  }, { extra: c.extra });
+});
+
+test("with no news waiting a pickup doesn't look up the news chat", async () => {
+  const c = newsChats({ waiting: false });
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    assert.deepEqual(await f.host.notesFor("ses_main"), { text: "notes" });
+    assert.equal(c.calls.main, 0);
+  }, { extra: c.extra });
+});
+
+test("a news post goes to the main chat; another tracker post keeps the chat used last", async () => {
+  const c = newsChats();
+  await run(async (f) => {
+    c.set(f, "ses_main", "ses_busy");
+    await f.host.postToManta({ project: RONDA, messageId: "msg_news", text: "news", news: true });
+    await f.host.postToManta({ project: RONDA, messageId: "msg_other", text: "other" });
+    assert.deepEqual(f.world.prompts.map((p) => p.sessionId ?? p.sessionID), ["ses_main", "ses_busy"]);
+  }, { extra: c.extra });
+});
