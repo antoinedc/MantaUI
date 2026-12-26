@@ -1583,7 +1583,7 @@ export function createLandedCheck({ recheckMs = 60_000 } = {}) {
  * @param {(p:{id:string,sessionID:string,slug:string|null})=>void} [deps.publish]  the `agentChange` hint, called after a change record is persisted
  * @param {()=>Promise<string[]>} [deps.listApprovedModels]  the Sub-approved models as `provider/model` keys; throws (or is empty) when they can't be checked
  * @param {object} [deps.research]      { getSource(childSessionID, sourceId) → {text,url,finalUrl,private}|null } — the Architect's stored sources (Phase 5A)
- * @param {object} [deps.library]       { lookup({project, refs}) → [{ref, entry|null}], usedBy(rootJobId) } — the research library, read by the server to check what a fit check rests on
+ * @param {object} [deps.library]       { lookup({project | projects, refs}) → [{ref, entry|null}], usedBy(rootJobId) } — the research library, read by the server to check what a fit check rests on
  * @param {object} [deps.trials]        { get(id) → trial|null, transcript(id, caseName) → text|null, activeTrialKeys() → Set<string>, list(slug) → AgentTrial[], sessionInfo(sessionID) → {trialId, project}|null } — Architect v2 trial runs (src/server/agentTrials.mjs)
  * @param {(p:{id:string,sessionID:string,slug:string|null,origin:object})=>void} [deps.publish]  (as above; the payload carries the change's origin)
  */
@@ -2535,6 +2535,14 @@ export function createAgentsEngine({
   async function find(slug) {
     const { entries } = await scan();
     return entries.find((e) => e.slug === slug && !e.info.error) ?? null;
+  }
+
+  /** `find`, reading only that agent's folder. */
+  async function findAlone(slug) {
+    if (typeof slug !== "string" || !isUsableSlug(slug)) return null;
+    if (!(await fs.lstat(join(root, slug)).catch(() => null))?.isDirectory()) return null;
+    const { entry } = await scanFolder(slug, await builtInSlugs(), null);
+    return entry.info.error ? null : entry;
   }
 
   async function create(input) {
@@ -8725,23 +8733,16 @@ export function createAgentsEngine({
   async function resolveEntries(items, scopes) {
     const out = [];
     const seen = new Set();
+    const found = new Map(); // ref → entry
+    const refs = [...new Set(items.flatMap((item) => [item.id, item.topic]).filter(Boolean))];
+    try {
+      // one call for every reference: the library is one file, read and parsed per call
+      for (const r of (refs.length > 0 ? await library?.lookup?.({ projects: scopes, refs }) : null) ?? []) if (r.entry) found.set(r.ref, r.entry);
+    } catch {
+      found.clear(); // a library that can't be read shows every entry as missing
+    }
     for (const item of items) {
-      let hit = null;
-      for (const ref of [item.id, item.topic]) {
-        if (!ref || hit) continue;
-        for (const project of scopes) {
-          let found = null;
-          try {
-            found = (await library?.lookup?.({ project, refs: [ref] }))?.[0]?.entry ?? null;
-          } catch {
-            found = null;
-          }
-          if (found) {
-            hit = found;
-            break;
-          }
-        }
-      }
+      const hit = found.get(item.id) ?? found.get(item.topic) ?? null;
       const entry = hit
         ? { id: hit.id, topic: hit.topic, sourceCount: Number.isInteger(hit.sourceCount) ? hit.sourceCount : null, ageDays: Number.isInteger(hit.ageDays) ? hit.ageDays : null, status: hit.status === "stale" ? "stale" : "fresh", thin: hit.thin === true, ...sourcesOf(hit.findings) }
         : { id: item.id, topic: item.topic, sourceCount: null, ageDays: null, status: "missing", thin: false };
@@ -8773,9 +8774,9 @@ export function createAgentsEngine({
   }
 
   /** Each entry gains `usedBy`: the other agents (still on the box) whose applied changes rest on it, by name, sorted. */
-  async function withUsedBy(research, ownSlug, changes) {
+  async function withUsedBy(research, ownSlug, changes, entries) {
     const byKey = new Map(); // entry id or topic → names
-    const names = new Map((await scan()).entries.map((e) => [e.slug, e.info.name || e.slug]));
+    const names = new Map(entries.map((e) => [e.slug, e.info.name || e.slug]));
     for (const r of changes) {
       if (r.state !== "applied" || !r.slug || r.slug === ownSlug || !names.has(r.slug)) continue;
       for (const b of basisItems(r)) for (const key of [b.id, b.topic.trim().toLowerCase()]) if (key) (byKey.get(key) ?? byKey.set(key, new Set()).get(key)).add(names.get(r.slug));
@@ -9075,36 +9076,45 @@ export function createAgentsEngine({
   }
 
   async function profile(slug) {
-    const entry = await find(typeof slug === "string" ? slug : "");
+    const { entries } = await scan();
+    const entry = entries.find((e) => e.slug === slug && !e.info.error);
     if (!entry) throw new AgentError(`No agent named @${slug}`);
-    const seats = await seatsOf(entry);
-    const allChanges = await readChanges();
+    const [seats, allChanges] = await Promise.all([seatsOf(entry), readChanges()]);
     const records = allChanges.filter((r) => r.slug === entry.slug);
     const applied = records.filter((r) => r.state === "applied").sort((a, b) => (b.decidedAt ?? b.createdAt) - (a.decidedAt ?? a.createdAt));
     const made = records.filter((r) => r.kind === "create").sort((a, b) => a.createdAt - b.createdAt)[0];
     const builtBy = entry.info.builtIn ? "built-in" : made?.origin?.kind === "job" ? "architect" : made?.origin?.kind === "chat" ? "manta" : "user";
     const items = applied.flatMap(basisItems);
-    const research = await resolveEntries(items, seats.length > 0 ? seats.map((s) => s.project) : [null]);
+    // the parts below don't depend on each other: read together
+    const [refresh, instructions, research, researchLine, trackerLine, skills, learned] = await Promise.all([
+      refreshOf(entry),
+      instructionsOf(entry.slug),
+      resolveEntries(items, seats.length > 0 ? seats.map((s) => s.project) : [null]).then((list) => withUsedBy(list, entry.slug, allChanges, entries)),
+      researchLineOf(entry.slug),
+      trackerLineOf(entry.slug),
+      skillInfosOf(entry.dir),
+      entry.info.role === "lead" ? [] : learnedRules(entry.slug),
+    ]);
     return {
       info: entry.info,
       seats,
       lastChangedAt: applied.length > 0 ? (applied[0].decidedAt ?? applied[0].createdAt) : null,
       builtBy,
       // the day of the month the refresh runs (read-only on the profile); null for an agent that has none
-      refresh: { ...(await refreshOf(entry)), day: isRefreshable(entry) ? refreshDay(entry.slug) : null },
+      refresh: { ...refresh, day: isRefreshable(entry) ? refreshDay(entry.slug) : null },
       // the agent file's body, for the Overview (the profile used to read it from the history's last snapshot, which a built-in with no changes lacks)
-      instructions: await instructionsOf(entry.slug),
-      research: await withUsedBy(research, entry.slug, allChanges),
+      instructions,
+      research,
       // research layer US5: the sources it searches and the library's size (absent when the sources can't be read)
-      researchLine: await researchLineOf(entry.slug),
+      researchLine,
       // the work tracker: what it does there, per project (absent when nothing, or the tracker can't be read)
-      ...(await trackerLineOf(entry.slug)),
+      ...trackerLine,
       // Architect v2 §3.4: the Tests tab — this agent's trial runs, newest first (≤ 20)
       trials: (trials?.list?.(entry.slug) ?? []).filter(Boolean),
       // Architect v2 §4: the skills it has, with where they came from
-      skills: await skillInfosOf(entry.dir),
+      skills,
       // Architect v2 §5.1: what it has learned from the user's corrections (the Learned tab); the lead learns nothing
-      learned: entry.info.role === "lead" ? [] : await learnedRules(entry.slug),
+      learned,
     };
   }
 
@@ -10138,7 +10148,7 @@ export function createAgentsEngine({
 
   /** Does this agent hold a seat in the project: it exists, isn't Manta or the Architect, and the project has a seat file for it (its membership). */
   async function trackerHasSeat(project, slug) {
-    const agent = await find(slug);
+    const agent = await findAlone(slug); // asked once per seat of every project (the profile's tracker line): never a scan of them all
     if (!agent || agent.info.role !== "specialist" || isArchitect(agent)) return false;
     return (await readSeatFile(agent.dir, project)) !== null;
   }
