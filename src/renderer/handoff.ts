@@ -1,42 +1,17 @@
 // ===== Auto-handoff — pure logic (spec 2026-10-26-auto-handoff.md) =====
 //
-// Everything the handoff UI decides, with no React and no I/O: the tool-marker
-// parse, the state → badge map, which records pin above the composer, whether a
-// bus event switches the pane, the composer carry-over merge, the draft-load
-// gate and the "Previous sessions" list. The components in HandoffParts.tsx and
-// the glue in hooks/useHandoffPanel.ts only wire these to the DOM / the box, so
-// each rule has one tested home (the same split chatUtils.ts uses).
+// Everything the handoff UI decides, with no React and no I/O: the row at the end
+// of the thread and its words, whether a bus event switches the pane and the
+// "Previous sessions" list. The components in HandoffParts.tsx and the glue in
+// hooks/useHandoffPanel.ts only wire these to the DOM / the box, so each rule has
+// one tested home (the same split chatUtils.ts uses).
 
-import type {
-  HandoffContinuation,
-  HandoffEventPayload,
-  HandoffMode,
-  HandoffRecord,
-  HandoffState,
-} from "../shared/api";
+import type { HandoffEventPayload, HandoffMode, HandoffRecord, SessionThread } from "../shared/api";
 import type { OpencodePart } from "../shared/types";
-import type { Attachment } from "./chatShared";
 
 // ---------------------------------------------------------------------------
-// Tool marker (§15): the `handoff` tool's output ends with
-// `<!-- manta-handoff:<id> -->`. The id is the only thing the card needs; the
-// rest of the output is the model-facing status line, which the card replaces.
+// The agent's `handoff` tool call
 // ---------------------------------------------------------------------------
-
-export const HANDOFF_MARKER_RE = /<!-- manta-handoff:([A-Za-z0-9_-]+) -->/;
-
-/** The record id from a tool output, and the output with the marker line removed. */
-export function parseHandoffMarker(output: string | null | undefined): { id: string | null; text: string } {
-  const raw = output ?? "";
-  const m = HANDOFF_MARKER_RE.exec(raw);
-  if (!m) return { id: null, text: raw.trim() };
-  const text = raw
-    .split("\n")
-    .filter((line) => !HANDOFF_MARKER_RE.test(line))
-    .join("\n")
-    .trim();
-  return { id: m[1], text };
-}
 
 const HANDOFF_TOOL_RE = /^(?:manta[_-])?handoff$/i;
 
@@ -46,92 +21,53 @@ export function isHandoffToolPart(part: OpencodePart): boolean {
   return HANDOFF_TOOL_RE.test(String((part as Record<string, unknown>).tool ?? ""));
 }
 
-/** The record id carried by a `handoff` tool part's output, or null before the tool finished. */
-export function handoffIdOfPart(part: OpencodePart): string | null {
-  const state = ((part as Record<string, unknown>).state ?? {}) as { output?: unknown };
-  return typeof state.output === "string" ? parseHandoffMarker(state.output).id : null;
-}
-
 // ---------------------------------------------------------------------------
-// Card state
+// The row at the end of the thread (spec 2026-12-25-handoff-one-conversation.md §4)
 // ---------------------------------------------------------------------------
 
-export type HandoffBadgeTone = "neutral" | "accent" | "warn" | "ok" | "danger";
-export interface HandoffBadge {
-  label: string;
-  tone: HandoffBadgeTone;
-}
-
-/** The state badge on the card header (§3): preparing / ready / starting / started / failed. */
-export function handoffBadge(state: HandoffState): HandoffBadge {
-  switch (state) {
-    case "requested":
-    case "generating":
-      return { label: "preparing", tone: "neutral" };
-    case "ready":
-      return { label: "ready", tone: "ok" };
-    case "starting":
-      return { label: "starting", tone: "accent" };
-    case "committed":
-      return { label: "started", tone: "ok" };
-    case "failed":
-      return { label: "failed", tone: "danger" };
-    case "cancelled":
-      return { label: "cancelled", tone: "neutral" };
-    case "dismissed":
-      return { label: "dismissed", tone: "neutral" };
-  }
-}
-
-/** Card actions are live only while the record is `ready` (§3); after a start they are off on every client. */
-export function handoffActionsEnabled(record: Pick<HandoffRecord, "state">): boolean {
-  return record.state === "ready";
-}
-
-/** Only a card the user can still act on can be dismissed (the box refuses any other state). */
-export function handoffCanDismiss(record: Pick<HandoffRecord, "state">): boolean {
-  return record.state === "ready" || record.state === "failed";
-}
-
-/** "agent" · "automatic" · "/handoff" · "button" — the card's source label. */
-export function describeHandoffSource(record: Pick<HandoffRecord, "trigger" | "kind">): string {
-  switch (record.trigger) {
-    case "agent":
-      return "agent";
-    case "user":
-      return "/handoff";
-    case "button":
-      return "Hand off button";
-    default:
-      return record.kind === "auto" ? "automatic" : String(record.trigger || "server");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Pinned records (§15 "Card placement")
-// ---------------------------------------------------------------------------
-
-// A `dismissed` record is terminal and is never pinned.
-const PINNED_STATES: ReadonlySet<HandoffState> = new Set([
-  "requested",
-  "generating",
-  "ready",
-  "starting",
-  "failed",
-]);
+/** What the row shows. On a box with `handoff-run-1` it is the box's own `thread:get` answer. */
+export type HandoffRowState = NonNullable<SessionThread["handoff"]>;
 
 /**
- * The server-path records to pin above `sessionId`'s composer. Agent-path records
- * live in the transcript as the tool part, never here. Only the NEWEST non-agent
- * record from this session can pin: an older `ready` card sitting under a newer
- * handoff (started, or just asked for) could only 409 when pressed.
- * `preparing` is pinned too so a `/handoff` shows progress while the box writes it.
+ * An older box's row (§8), from the session's handoff records: it never says `waiting` and never pauses. A record whose
+ * text is still being written shows nothing.
  */
-export function selectPinnedHandoffs(records: readonly HandoffRecord[], sessionId: string): HandoffRecord[] {
-  const mine = records.filter((r) => r.fromSessionId === sessionId && r.trigger !== "agent");
-  if (mine.length === 0) return [];
+export function recordRow(records: readonly HandoffRecord[], sessionId: string): HandoffRowState | null {
+  const mine = records.filter((r) => r.fromSessionId === sessionId);
+  if (mine.length === 0) return null;
   const newest = mine.reduce((a, b) => (b.createdAt >= a.createdAt ? b : a));
-  return PINNED_STATES.has(newest.state) ? [newest] : [];
+  const row = { id: newest.id, paused: false };
+  if (newest.state === "ready") return { ...row, state: "suggested" };
+  if (newest.state === "starting") return { ...row, state: "running" };
+  if (newest.state === "failed") return { ...row, state: "failed", ...(newest.reason ? { reason: newest.reason } : {}) };
+  return null;
+}
+
+export const PAUSED_WHY = "You can write again in a moment.";
+export const PAUSED_WHY_DRAFT = "Your draft is kept. You can write again in a moment.";
+
+/** `: <reason>.` for "Couldn’t hand off…", with one full stop whatever the box's reason ends with. */
+export function failedReason(reason: string | undefined): string {
+  const r = (reason ?? "").trim().replace(/[.\s]+$/, "");
+  return r ? `: ${r}.` : ".";
+}
+
+export const failedSentence = (reason: string | undefined) => `Couldn’t hand off${failedReason(reason)} You can keep writing.`;
+
+/**
+ * What a screen reader is told when the row changes: the start, the end and a failure. null: nothing new to say (the
+ * same state, so a keystroke while paused repeats nothing).
+ */
+export function handoffAnnouncement(
+  was: HandoffRowState["state"] | null,
+  row: HandoffRowState | null,
+  hasDraft: boolean,
+): string | null {
+  if ((row?.state ?? null) === was) return null;
+  if (row?.state === "running") return row.paused ? `Handing off. ${hasDraft ? PAUSED_WHY_DRAFT : PAUSED_WHY}` : "Handing off.";
+  if (row?.state === "failed") return failedSentence(row.reason);
+  if (was === "running" && !row) return "Handoff done. You can write again.";
+  return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -169,59 +105,6 @@ export function eventOfRecord(r: HandoffRecord): HandoffEventPayload {
 }
 
 // ---------------------------------------------------------------------------
-// Composer carry-over (§8) and draft consumption (§7)
-// ---------------------------------------------------------------------------
-
-/** Put `incoming` BELOW `existing` (never overwriting it), separated by a blank line. */
-export function appendBelow(existing: string, incoming: string): string {
-  if (!incoming.trim()) return existing;
-  if (!existing.trim()) return incoming;
-  return `${existing.replace(/\s+$/, "")}\n\n${incoming}`;
-}
-
-/** A handoff `draft` goes ABOVE whatever the user already typed/carried, which stays below it. */
-export function placeDraft(draft: string, composerText: string): string {
-  return appendBelow(draft, composerText);
-}
-
-/** Only uploaded chips travel; an upload still in flight belongs to the pane that is going away. */
-export function carriableAttachments(attachments: readonly Attachment[]): Attachment[] {
-  return attachments.filter((a) => a.status === "ready" && !!a.remotePath);
-}
-
-export interface CarriedComposer {
-  text: string;
-  attachments: Attachment[];
-}
-
-export function isEmptyCarry(c: CarriedComposer | null | undefined): boolean {
-  return !c || (!c.text.trim() && c.attachments.length === 0);
-}
-
-/**
- * Should this client load the continuation's `draft` into the composer? Only
- * an unconsumed revision it has not already loaded (`lastLoaded` is this
- * client's own record; the box may also say it was consumed).
- */
-export function shouldLoadDraft(
-  continuation: HandoffContinuation | null | undefined,
-  lastLoadedRevision: number | null,
-): boolean {
-  if (!continuation) return false;
-  if (typeof continuation.draft !== "string" || continuation.draft.trim() === "") return false;
-  if (typeof continuation.draftRevision !== "number") return false;
-  if (continuation.draftConsumed === true) return false;
-  return lastLoadedRevision == null || continuation.draftRevision > lastLoadedRevision;
-}
-
-/** The record the draft belongs to (the one whose start put it in this session's composer). */
-export function draftRecordFor(records: readonly HandoffRecord[], sessionId: string): HandoffRecord | null {
-  const mine = records.filter((r) => r.successorId === sessionId && r.disposition === "draft");
-  if (mine.length === 0) return null;
-  return mine.reduce((a, b) => (b.createdAt >= a.createdAt ? b : a));
-}
-
-// ---------------------------------------------------------------------------
 // Mode control (§9)
 // ---------------------------------------------------------------------------
 
@@ -242,7 +125,7 @@ export function describeHandoffMode(mode: HandoffMode): string {
     case "auto":
       return "Handoff: auto — this conversation hands off to a fresh session on its own when it gets long. Applies to this conversation only. Click to switch to suggest.";
     case "suggest":
-      return "Handoff: suggest — when this conversation gets long it shows a handoff card for you to start. Applies to this conversation only. Click to switch to off.";
+      return "Handoff: suggest — when this conversation gets long it suggests a handoff for you to start. Applies to this conversation only. Click to switch to off.";
     case "off":
       return "Handoff: off — nothing is automatic in this conversation; /handoff still works. Applies to this conversation only. Click to switch to auto.";
   }
@@ -261,17 +144,6 @@ export function describeHandoffError(e: unknown): string {
   if (/expired|not.?found|\b404\b/i.test(raw)) return "This handoff has expired.";
   if (raw.trim() === "dismissed") return "Handoff suggestions were dismissed in this conversation.";
   return raw || "Something went wrong.";
-}
-
-/**
- * Wording for a refused/failed Rewrite. The box's cause is specific ("This
- * handoff is being written right now."), so a sentence is shown as the box wrote
- * it; only a bare code (`busy`, `not_ready`, …) goes through the generic map.
- */
-export function describeRewriteError(e: unknown): string {
-  const raw = String((e as Error)?.message ?? e ?? "").trim();
-  if (!raw || /^[a-z_]+$/i.test(raw)) return describeHandoffError(e);
-  return raw;
 }
 
 // ---------------------------------------------------------------------------

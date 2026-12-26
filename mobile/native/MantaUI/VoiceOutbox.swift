@@ -51,6 +51,8 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     var unheard: Bool?
     /// Never sends by itself: the user tapped Fix, or VoiceOver is on.
     var needsTap: Bool?
+    /// Ended while the composer was paused: its words go to the draft and it is never posted.
+    var toDraft: Bool?
     /// The message's id, set when it is released to be sent; every resend reuses it.
     var messageID: String?
     var model: SendPromptInput.Model?
@@ -69,7 +71,10 @@ struct VoiceRecording: Codable, Equatable, Identifiable, Sendable {
     var box: String? { boxId ?? talkPlace?.boxId ?? answerPlace?.boxId }
 
     /// Heard, and not yet released to be sent.
-    var isHeard: Bool { words != nil && messageID == nil }
+    var isHeard: Bool { words != nil && messageID == nil && toDraft != true }
+
+    /// Heard, and waiting for the composer to take its words.
+    var draftWords: String? { toDraft == true && messageID == nil ? words : nil }
 
     /// The message. "steer" or no delivery, never "queue"; no delivery is what
     /// makes the box apply a chosen model or plan agent.
@@ -602,6 +607,28 @@ final class VoiceOutbox {
 extension VoiceOutbox: ObservableObject {}
 #endif
 
+/// The takes whose words are in one text box. The draft lives in memory only, so each take stays in the outbox until
+/// that draft is sent or emptied: a chat opened again gets the words back. Nothing here posts them.
+struct DraftTakes {
+    private var held: Set<String> = []
+
+    /// The words this text box doesn't have yet, each handed over once.
+    @MainActor
+    mutating func take(sessionId: String, from outbox: VoiceOutbox) -> [String] {
+        outbox.waiting(sessionId: sessionId).compactMap { recording in
+            guard let words = recording.draftWords, held.insert(recording.id).inserted else { return nil }
+            return words
+        }
+    }
+
+    /// The draft was sent or emptied: its takes are done with.
+    @MainActor
+    mutating func release(from outbox: VoiceOutbox) {
+        for id in held { outbox.remove(id) }
+        held = []
+    }
+}
+
 // MARK: - When each step happens
 
 /// Sends voice messages: by itself once the box can be reached (also after the
@@ -663,6 +690,14 @@ final class VoiceSender {
         }
     }
 
+    /// A take that ended while the composer was paused: transcribed, never posted.
+    func takeForDraft(_ id: String) {
+        outbox.update(id) {
+            $0.boxId = $0.box ?? pairedBox()
+            $0.toDraft = true
+        }
+    }
+
     /// Take one recording as far as it can go by itself. Returns what to tell
     /// the user when a step failed.
     @discardableResult
@@ -704,7 +739,7 @@ final class VoiceSender {
             case .noSpeech, .busy: return nil
             }
         }
-        guard let heard = outbox.recording(id), heard.needsTap != true else { return nil }
+        guard let heard = outbox.recording(id), heard.needsTap != true, heard.toDraft != true else { return nil }
         if heard.messageID == nil {
             if watching[heard.sessionId] != nil || heard.talkPlace.map({ watching[$0.prefix] != nil }) == true {
                 if voiceOver() {
@@ -736,9 +771,11 @@ final class VoiceSender {
         return await post(id, box: box)
     }
 
-    /// The user's Retry or Try again.
+    /// The user's Retry or Try again. `paused`: the composer is paused, so one that would post is refused; a take
+    /// for the draft only gets its words.
     @discardableResult
-    func retry(_ id: String) async -> String? {
+    func retry(_ id: String, paused: Bool = false) async -> String? {
+        if paused, outbox.recording(id)?.toDraft != true { return HandoffWords.blocked }
         outbox.unstick(id)
         outbox.update(id) {
             $0.boxId = $0.box ?? pairedBox()

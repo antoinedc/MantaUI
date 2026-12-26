@@ -17,6 +17,21 @@ struct ChatThreadInfo: Decodable, Equatable, Sendable {
     let threadId: String
     let liveSessionId: String
     let parts: [Part]
+    /// The row at the end of the thread and the composer's pause (`handoff-run-1`); nil when there is nothing to show.
+    var handoff: HandoffThreadState? = nil
+}
+
+extension ChatThreadInfo {
+    private enum CodingKeys: String, CodingKey { case threadId, liveSessionId, parts, handoff }
+
+    /// A row this build can't read is no row: it never costs the conversation.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadId = try c.decode(String.self, forKey: .threadId)
+        liveSessionId = try c.decode(String.self, forKey: .liveSessionId)
+        parts = try c.decode([Part].self, forKey: .parts)
+        handoff = (try? c.decodeIfPresent(HandoffThreadState.self, forKey: .handoff)) ?? nil
+    }
 }
 
 /// One loaded earlier part. Read once; `limit` is its own window.

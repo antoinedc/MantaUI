@@ -230,12 +230,19 @@ test("an old answer that can't be delivered is an error, for every app that sent
   gate.catch(() => {});
   const r = await rig(t, { send: () => gate });
   const { id } = await r.tq.captureSession(FORM(), CTX);
+  // an answer taken in after the failure is a new send, so the failure waits until all of them are in
+  let taken = 0;
+  const { answer } = r.tq;
+  r.tq.answer = (...a) => answer(...a).finally(() => taken++);
+  const takenIn = async (n) => {
+    while (taken < n) await new Promise((res) => setTimeout(res, 5));
+  };
   const reply = (ua) => r.call("opencode:question-reply", ua, { requestId: id, answers: [["typed words"]] });
 
   const outcomes = [reply(DESKTOP_OLD), reply(IPHONE)].map((p) => p.then(() => "success", (e) => `${e.rpcStatus} ${e.message}`));
-  await new Promise((res) => setTimeout(res, 30));
+  await takenIn(2);
   outcomes.push(reply(IPHONE).then(() => "success", (e) => `${e.rpcStatus} ${e.message}`)); // a retry while it is still being sent
-  await new Promise((res) => setTimeout(res, 30));
+  await takenIn(3);
   fail(new Error("chat is gone"));
 
   assert.deepEqual(await Promise.all(outcomes), Array(3).fill("400 Couldn't send your answer: chat is gone"));

@@ -339,6 +339,25 @@ final class ChatSessionStore: ObservableObject {
     /// A successful read of the live part since it became live.
     private var liveFetched = false
     private var readingThread = false
+    /// Asked again while a read was under way: that answer may be older than the question.
+    private var rereadThread = false
+    private var threadReadRetries = 0
+
+    // MARK: - The handoff row and the composer's pause (one-conversation spec §4)
+
+    /// What stands at the end of the thread, as last answered by the box (`thread:get`, or its records on a box
+    /// without `handoff-run-1`). Never worked out or timed here; it stays until the box answers again.
+    @Published private(set) var handoffReading: HandoffReading?
+    private var recordsReading: HandoffReading?
+    var handoffRow: HandoffThreadState? { handoffReading?.row }
+    var handoffPaused: Bool { handoffRow?.paused == true }
+
+    /// A command or a retry while the composer is paused does nothing and says so.
+    func refusedWhilePaused() -> Bool {
+        guard handoffPaused else { return false }
+        actionHint = HandoffWords.blocked
+        return true
+    }
     /// The token of the jump being walked through the earlier parts.
     private var walkingFocus: Int?
     /// The session holding the message being jumped to, when the link said which.
@@ -531,6 +550,22 @@ final class ChatSessionStore: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshThread() }
             .store(in: &cancellables)
+        // The row and the pause are read again on every `handoff` event of this conversation.
+        if !isReadOnly {
+            eventStore.handoffUpdates
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] event in self?.handleHandoff(event) }
+                .store(in: &cancellables)
+            self.capabilities.$state
+                .map { $0.known?.has(.handoffRun) }
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.publishRecordsReading()
+                    self?.refreshThread()
+                }
+                .store(in: &cancellables)
+        }
 
         // Per-session subscription (BET-672): the event store announces a change per SESSION, and only when
         // that session's state really changed, so a chunk for another session never reaches `applyStreamState`
@@ -1217,6 +1252,8 @@ final class ChatSessionStore: ObservableObject {
             planExitQuestion: newestPlanQuestion,
             question: newestQuestion,
             pendingPrompts: pendingPrompts,
+            // A background job's read-only chat has nothing to hand off from.
+            handoff: mutationPolicy == .readOnlyJob ? nil : handoffRow,
             todos: todoContent,
             footerTruncationIDs: ChatTranscriptMapper.footerTruncationMessageIDs(liveTranscript)
         )
@@ -1251,6 +1288,7 @@ final class ChatSessionStore: ObservableObject {
         planExitQuestion: QuestionRequest?,
         question: QuestionRequest?,
         pendingPrompts: [PendingPrompt],
+        handoff: HandoffThreadState? = nil,
         todos: TodoCardContent? = nil,
         footerTruncationIDs: Set<String> = []
     ) -> [TranscriptBlock] {
@@ -1277,6 +1315,10 @@ final class ChatSessionStore: ObservableObject {
         // Prompts accepted mid-turn render as dim ghost bubbles at the very
         // tail — where they will actually land once the current turn finishes.
         trailing.append(contentsOf: pendingPrompts.map { .queuedPrompt($0) })
+        // The handoff row closes the thread: what happens to the conversation next.
+        if let handoff {
+            trailing.append(.handoff(handoff))
+        }
         // The todo card is the LAST row of the transcript, after everything that
         // represents "what happens next" (spec §6).
         if let todos {
@@ -1607,6 +1649,7 @@ final class ChatSessionStore: ObservableObject {
     /// which re-reads the build model), so `buildModel` is the session's build
     /// model.
     func buildHere(question: QuestionRequest, planText: String, buildModel: SendPromptInput.Model?) {
+        if refusedWhilePaused() { return }
         guard requireMutation() else { return }
         replyQuestion(question, answers: [["Yes"]])
         Task {
@@ -1865,6 +1908,7 @@ final class ChatSessionStore: ObservableObject {
     /// answer `unknown` with no sentence at all, so every inbox action is gated on
     /// the capability instead of guessing — the card shows its controls disabled.
     func setInboxDelivery(id: String, to delivery: InboxDelivery) {
+        if refusedWhilePaused() { return }
         guard !isReadOnly, requireMutation(), inboxActionsAvailable,
               inboxBusyIDs.insert(id).inserted else { return }
         Task {
@@ -1904,6 +1948,7 @@ final class ChatSessionStore: ObservableObject {
     /// confirmed cancel is). Returns nil when there is nothing to restore; every
     /// refusal / failure has already been reported through `actionHint`.
     func editLastInboxItem() async -> String? {
+        if refusedWhilePaused() { return nil }
         guard !isReadOnly, requireMutation(), inboxActionsAvailable,
               let item = ChatCardEditLast.pick(items: inboxItems, busy: inboxBusyIDs),
               inboxBusyIDs.insert(item.id).inserted else { return nil }
@@ -2038,6 +2083,7 @@ final class ChatSessionStore: ObservableObject {
     /// the same way (same delivery); retried after the turn ended it is an
     /// ordinary idle send, so the model / agent choice applies.
     func retry(promptID: String) {
+        if refusedWhilePaused() { return }
         guard pendingPrompts.contains(where: {
             $0.id == promptID && ($0.state == .failed || $0.state == .uncertain)
         }) else { return }
@@ -2146,6 +2192,7 @@ final class ChatSessionStore: ObservableObject {
     ///   conversation resumes);
     /// - failure surfaces "Compact failed — check the connection".
     func compact() {
+        if refusedWhilePaused() { return }
         guard requireMutation() else { return }
         Task {
             do {
@@ -2419,6 +2466,7 @@ extension ChatSessionStore {
     func applyMutationPolicy(_ policy: ChatCardMutationPolicy) {
         guard !isReadOnly, policy != mutationPolicy else { return }
         mutationPolicy = policy
+        rebuildBlocks()
         switch policy {
         case .readOnlyJob:
             // Held messages can never go anywhere now: fail them with the reason.
@@ -2732,14 +2780,47 @@ extension ChatSessionStore {
 
     /// Ask the box which sessions form this conversation. A newer live session than the one shown moves to it.
     func refreshThread() {
-        guard !isReadOnly, capabilities.has(.handoffThread) == true, !readingThread else { return }
+        guard !isReadOnly, capabilities.has(.handoffThread) == true else { return }
+        if readingThread {
+            rereadThread = true
+            return
+        }
         readingThread = true
         Task {
-            let asked = sessionId
-            await readThread()
+            var asked: String
+            repeat {
+                rereadThread = false
+                asked = sessionId
+                await readThread()
+            } while rereadThread || sessionId != asked
             readingThread = false
-            if sessionId != asked { refreshThread() }
         }
+    }
+
+    private func handleHandoff(_ event: HandoffBusEvent) {
+        let mine = Set(thread?.chain ?? []).union([sessionId])
+        let into = event.successorId.map { mine.contains($0) } ?? false
+        guard mine.contains(event.fromSessionId) || into || event.id == handoffRow?.id else { return }
+        refreshThread()
+    }
+
+    /// The row of a box without `handoff-run-1`, from the records of the session `sessionId`.
+    func setRecordsHandoff(_ row: HandoffThreadState?, sessionId: String) {
+        recordsReading = HandoffReading(sessionId: sessionId, row: row)
+        publishRecordsReading()
+    }
+
+    private func publishRecordsReading() {
+        guard !isReadOnly, capabilities.has(.handoffRun) == false,
+              let reading = recordsReading, reading.sessionId == sessionId else { return }
+        publishHandoff(reading)
+    }
+
+    private func publishHandoff(_ reading: HandoffReading) {
+        guard handoffReading != reading else { return }
+        let changed = handoffReading?.row != reading.row
+        handoffReading = reading
+        if changed { rebuildBlocks() }
     }
 
     fileprivate func readThread() async {
@@ -2751,21 +2832,47 @@ extension ChatSessionStore {
             let newer = next.adopt(info)
             thread = next
             threadLookupFailed = false
+            threadReadRetries = 0
+            // The row is the live session's. An answer that doesn't know this session says nothing about it.
+            let answersThis = info.parts.contains { $0.sessionId == sid }
             if let newer {
                 move(to: newer, from: sid)
-                return
             }
+            if answersThis, capabilities.has(.handoffRun) == true {
+                publishHandoff(HandoffReading(sessionId: info.liveSessionId, row: info.handoff))
+            }
+            if newer != nil { return }
             remapEarlier()
             publishHasEarlier()
             rebuildBlocks()
             openEarlierPartIfShort()
         } catch {
             NSLog("[thread] couldn't read the conversation of %@: %@", sid, String(describing: error))
+            guard sid == sessionId else { return }
+            // An answered conversation whose re-read failed keeps what it said, a pause included: ask again.
+            if thread != nil {
+                retryThreadRead()
+                return
+            }
             // With no answer yet, earlier history is unknown: say so, and let "Load earlier" ask again.
-            guard sid == sessionId, thread == nil else { return }
             threadLookupFailed = true
             actionHint = Self.earlierFailedHint
             publishHasEarlier()
+        }
+    }
+
+    /// 2s, 4s, 8s, then say so; the next event, reconnect or turn asks again. Not a pause timer.
+    private func retryThreadRead() {
+        guard capabilities.has(.handoffRun) == true else { return }
+        guard threadReadRetries < 3 else {
+            actionHint = "Couldn't refresh the conversation — check the connection"
+            return
+        }
+        threadReadRetries += 1
+        let delay = UInt64(1_000_000_000) << UInt64(threadReadRetries)
+        Task {
+            try? await Task.sleep(nanoseconds: delay)
+            refreshThread()
         }
     }
 

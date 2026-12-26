@@ -917,10 +917,8 @@ enum TranscriptBlock: Equatable, Sendable {
     /// The todo checklist card — always the LAST row of the transcript, id
     /// `"todos"`, present at most once (spec §6).
     case todos(TodoCardContent)
-    /// An agent-authored handoff: the `handoff` tool part, drawn as the handoff
-    /// card from the record its marker names. Keyed by the PART id, so it is
-    /// stable across a refetch.
-    case handoff(HandoffToolRef)
+    /// The row at the end of the thread: a suggestion, a handoff waiting or running, or one that failed.
+    case handoff(HandoffThreadState)
     /// Where the conversation continued in a new session: the thin "Handoff" row, keyed by that session.
     case handoffRow(TranscriptHandoffRow)
     /// An earlier part of the conversation whose session no longer exists.

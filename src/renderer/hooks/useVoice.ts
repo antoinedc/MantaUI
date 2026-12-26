@@ -75,6 +75,8 @@ export function useVoice(params: {
   // The desktop keyboard shortcuts (CmdOrCtrl+Shift+M, Enter, Space, Esc while a take is active) belong to ONE composer at a time. A second recorder on the same screen (the note popover on a page, next to the
   // page's own composer) turns them off, so the shortcut starts one take, not two. Default on.
   keybinds?: boolean;
+  /** The box paused this composer (a handoff is running): no take starts, and one that ends goes to the text box unsent. */
+  paused?: boolean;
 }): Voice {
   const {
     input,
@@ -89,7 +91,10 @@ export function useVoice(params: {
     setPendingVoiceNote,
     setVoiceNotes,
     keybinds = true,
+    paused = false,
   } = params;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   // When the user presses Enter, or ends a push-to-talk hold (the
   // CmdOrCtrl+Shift+M shortcut or a mic hold-release), WHILE the desktop voice
@@ -163,8 +168,9 @@ export function useVoice(params: {
       // is the wait signal; the composer stays fully idle from the moment the
       // take ends.
       // Whether THIS take is to be sent, and the composer as it was when the take ended.
-      const sendIt = submitAfterTranscribeRef.current;
+      const askedToSend = submitAfterTranscribeRef.current;
       submitAfterTranscribeRef.current = false;
+      const pausedAtEnd = pausedRef.current;
       const draftAtEnd = latestInputRef.current;
       const peaks = artifact.peaks;
       const durationMs = artifact.durationMs;
@@ -202,6 +208,8 @@ export function useVoice(params: {
           );
           return;
         }
+        // A take that ended, or whose words arrive, while paused is left in the text box.
+        const sendIt = askedToSend && !pausedAtEnd && !pausedRef.current;
         if (sendIt && sendAloneRef && latestInputRef.current !== draftAtEnd) {
           sendAloneRef.current?.(text);
           return;
@@ -246,6 +254,7 @@ export function useVoice(params: {
   // pending discard-arming and, where it begins a lifecycle transition,
   // announces it in the polite aria-live region.
   const start = useCallback(() => {
+    if (pausedRef.current) return;
     unarmDiscard();
     setVoiceAnnouncement("Recording started");
     voiceRecorder.start();

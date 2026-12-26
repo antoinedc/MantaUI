@@ -27,6 +27,8 @@ import UniformTypeIdentifiers
 
 struct ComposerView: View {
     let sessionId: String
+    /// The box says a handoff is writing (one-conversation spec §4): the text box is read-only and nothing is sent.
+    var paused: Bool = false
     let projectName: String
     let api: MantaAPIClient
     @ObservedObject var store: ChatSessionStore
@@ -75,6 +77,8 @@ struct ComposerView: View {
     /// `/handoff` and a typed `/handoff` is an ordinary message — a command that
     /// could not act is never offered.
     var onSlashHandoff: ((String?) -> Void)? = nil
+    /// A message (typed, spoken or a command) was sent: a handoff suggestion or failure leaves with it.
+    var onMessageSent: () -> Void = {}
     /// Prompt-history identity (BET-1305): the tmux session + window index the
     /// persisted history is keyed by (NOT the opencode sessionId — /clear
     /// swaps the sessionId while the window survives). Both may be nil until
@@ -101,6 +105,8 @@ struct ComposerView: View {
     /// the successor's composer (auto-handoff §8), which only works if the
     /// screen — not this view — holds them.
     @Binding var attachments: [ComposerAttachment]
+    /// Which paused takes `text` already has; owned with it, so a rebuilt view doesn't add them again.
+    @Binding var keptTakes: DraftTakes
     @State private var showPhotoPicker = false
     @State private var showDocPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
@@ -158,6 +164,8 @@ struct ComposerView: View {
     @State private var recallingHistory = false
     /// Drives the destructive confirm dialog before the existing `/clear` flow.
     @State private var showClearConfirm = false
+    /// The draft as it was before the edit a paused composer is about to undo.
+    @State private var heldDraft: String?
     private var tokens: Tokens { Tokens.scheme(colorScheme) }
     /// Whether the layout direction is right-to-left — mirrored for the
     /// slide-to-cancel gesture (the machine + progress helpers mirror dx).
@@ -264,6 +272,8 @@ struct ComposerView: View {
         // persistent container so `lastAnnounced` survives the held-overlay ⇄
         // locked-bar swap without resetting (BET-1051).
         .modifier(VoiceFeedback(recorder: recorder))
+        .modifier(ComposerPause(paused: paused, takes: draftTakes, emptied: text.isEmpty,
+                                onPaused: closeForPause, onTakes: moveTakesToDraft, onEmptied: releaseTakes))
         .animation(.smooth(duration: 0.22), value: recorder.phase)
         .modifier(VoiceKeeping(recorder: recorder, outbox: voiceOutbox, sessionId: sessionId,
                                onCapped: sendTake, onError: hintState))
@@ -302,7 +312,7 @@ struct ComposerView: View {
             // A recalled prompt (↑/↓) must never auto-open the @ or / palette.
             // The flag is consumed here so the NEXT normal keystroke restores
             // detection (BET-1305).
-            if recallingHistory {
+            if recallingHistory || paused {
                 recallingHistory = false
             } else {
                 // The user edited by typing (not ↑/↓ recall): exit history
@@ -346,7 +356,7 @@ struct ComposerView: View {
             Button("Clear", role: .destructive) {
                 // M-03-9: the ownership check can resolve to a read-only job while
                 // the dialog is open — re-evaluate before clearing.
-                guard mutationGateAllows() else { return }
+                guard !paused, mutationGateAllows() else { return }
                 onSlashClear?()
             }
             Button("Cancel", role: .cancel) {}
@@ -459,12 +469,20 @@ struct ComposerView: View {
         // (growing content + pinned row), so the row stays visually inside the
         // glass.
         .safeAreaInset(edge: .bottom, spacing: Metrics.spacing.sp2) {
+            // Paused: the row keeps its place (the box keeps its size) and says why instead. A take already under
+            // way keeps its mic: the finger is still on it.
             controlRow
-                .opacity(recorder.isHeld ? 0 : 1)
+                .opacity(recorder.isHeld || controlsLocked ? 0 : 1)
+                .allowsHitTesting(!controlsLocked)
+                .accessibilityHidden(controlsLocked)
+                .overlay(alignment: .leading) {
+                    if controlsLocked && !recorder.isHeld { pausedWhy }
+                }
         }
         .padding(.horizontal, Metrics.spacing.sp3)
         .padding(.vertical, Metrics.spacing.sp2)
-        .modifier(BoxChrome(cornerRadius: cornerRadius, stroke: borderColor, tint: tokens.panel.opacity(0.35), glassID: ("composer-box", composerGlass)))
+        .modifier(BoxChrome(cornerRadius: cornerRadius, stroke: paused ? tokens.borderSubtle : borderColor,
+                            tint: paused ? tokens.fill : tokens.panel.opacity(0.35), glassID: ("composer-box", composerGlass)))
         // The expand control is an OVERLAY, not a row: it must sit in the top
         // right corner whether or not there are chips to share a line with, and
         // as an overlay it costs no vertical space when there are none.
@@ -517,19 +535,19 @@ struct ComposerView: View {
     private var keyboardBarRow: some View {
         if inputFocused.wrappedValue {
             HStack(spacing: Metrics.spacing.sp2) {
-                keyboardBarKey("↑", identifier: "kb-up") { historyUp() }
-                keyboardBarKey("↓", identifier: "kb-down") { historyDown() }
+                keyboardBarKey("↑", identifier: "kb-up", enabled: !paused) { historyUp() }
+                keyboardBarKey("↓", identifier: "kb-down", enabled: !paused) { historyDown() }
                 keyboardBarButton("esc",
                                   identifier: "kb-esc",
                                   tint: store.running ? tokens.danger : tokens.tx3,
                                   enabled: store.running) { store.abort() }
-                keyboardBarKey("@", identifier: "kb-at") { text += "@" }
-                keyboardBarKey("/", identifier: "kb-slash") { text += "/" }
+                keyboardBarKey("@", identifier: "kb-at", enabled: !paused) { text += "@" }
+                keyboardBarKey("/", identifier: "kb-slash", enabled: !paused) { text += "/" }
                 Spacer(minLength: 0)
                 keyboardBarButton("Clear",
                                   identifier: "kb-clear",
-                                  tint: tokens.danger,
-                                  enabled: true) { showClearConfirm = true }
+                                  tint: paused ? tokens.tx4 : tokens.danger,
+                                  enabled: !paused) { showClearConfirm = true }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // BET-1316: an opaque background band so the keys read as solid
@@ -551,12 +569,13 @@ struct ComposerView: View {
     /// `chatHeaderBtn` like every other button in this composer.
     private func keyboardBarKey(_ label: String,
                                 identifier: String,
+                                enabled: Bool,
                                 action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.manta(size: Metrics.type.body,
                              weight: mantaFontWeight(Metrics.type.medium)))
-                .foregroundColor(tokens.tx2)
+                .foregroundColor(enabled ? tokens.tx2 : tokens.tx4)
                 .frame(width: Metrics.type.chatHeaderBtn,
                        height: Metrics.type.chatHeaderBtn)
                 .background(tokens.fill,
@@ -565,6 +584,7 @@ struct ComposerView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
         .accessibilityIdentifier(identifier)
     }
 
@@ -685,7 +705,7 @@ struct ComposerView: View {
                     .padding(.leading, 5)
                     .allowsHitTesting(false)
             }
-            TextEditor(text: $text)
+            TextEditor(text: editorText)
                 .font(.manta(size: Metrics.type.body))
                 .foregroundColor(tokens.tx1)
                 .scrollContentBackground(.hidden)
@@ -752,7 +772,7 @@ struct ComposerView: View {
                 .accessibilityLabel("Collapse composer")
             }
             if !attachments.isEmpty { chipsRow }
-            TextEditor(text: $text)
+            TextEditor(text: editorText)
                 .font(.manta(size: Metrics.type.body))
                 .foregroundColor(tokens.tx1)
                 .scrollContentBackground(.hidden)
@@ -763,6 +783,12 @@ struct ComposerView: View {
                 Spacer(minLength: 0)
                 if micAvailable { micButton }
                 expandedSendButton
+            }
+            .opacity(controlsLocked ? 0 : 1)
+            .allowsHitTesting(!controlsLocked)
+            .accessibilityHidden(controlsLocked)
+            .overlay(alignment: .leading) {
+                if controlsLocked { pausedWhy }
             }
         }
         .padding(Metrics.spacing.sp4)
@@ -936,6 +962,7 @@ struct ComposerView: View {
     /// happened.
     private func handleDocument(_ result: Result<URL, Error>) {
         guard case .success(let url) = result else { return }
+        if paused { return surfaceHint(HandoffWords.blocked) }
         let accessed = url.startAccessingSecurityScopedResource()
         let filename = url.lastPathComponent
         let mime = ChatVoice.mime(forFilename: filename)
@@ -974,6 +1001,8 @@ struct ComposerView: View {
 
         let picked = photoItems
         photoItems = []
+        // Picked as the pause began.
+        if paused, !picked.isEmpty { return surfaceHint(HandoffWords.blocked) }
 
         // Phase 1 — one placeholder per photo, synchronously, so there is
         // never a gap with nothing on screen.
@@ -1065,6 +1094,7 @@ struct ComposerView: View {
                                 .foregroundColor(tokens.accentTx)
                         }
                         .buttonStyle(.plain)
+                        .disabled(paused)
                     }
                     .padding(.horizontal, Metrics.spacing.sp2)
                     .padding(.vertical, Metrics.spacing.sp1)
@@ -1083,7 +1113,7 @@ struct ComposerView: View {
     }
 
     private func startRecordingIfPermitted() {
-        guard micAvailable, !recorder.isRecording, !recordingStartInFlight else { return }
+        guard !paused, micAvailable, !recorder.isRecording, !recordingStartInFlight else { return }
         recordingStartInFlight = true
         Task {
             let granted = await recorder.requestPermission()
@@ -1102,7 +1132,7 @@ struct ComposerView: View {
     }
 
     private func startHandsFreeRecording() {
-        guard micAvailable, !recorder.isRecording, !recordingStartInFlight else { return }
+        guard !paused, micAvailable, !recorder.isRecording, !recordingStartInFlight else { return }
         recordingStartInFlight = true
         Task {
             let granted = await recorder.requestPermission()
@@ -1124,6 +1154,7 @@ struct ComposerView: View {
                 words: recording.words ?? "",
                 tokens: tokens,
                 onSend: { words in
+                    guard !paused else { return surfaceHint(HandoffWords.blocked) }
                     onUserSend()
                     runVoice { await voiceSender.sendNow(id, words: words) }
                 },
@@ -1132,29 +1163,40 @@ struct ComposerView: View {
         } else if recording.unheard == true {
             VoiceUnheardRow(
                 tokens: tokens,
-                onTryAgain: { runVoice { await voiceSender.retry(id) } },
+                onTryAgain: { retryVoice(id) },
                 onType: {
                     dropVoice(id)
                     inputFocused.wrappedValue = true
                 })
-        } else {
-            // A refusal keeps its own words; anything else goes by itself.
-            let waitsForBox = recording.boxId != nil && recording.error != nil
+        } else if recording.draftWords == nil {
+            // A refusal keeps its own words; anything else goes by itself (a take for the draft is never sent).
+            let waitsForBox = recording.boxId != nil && recording.error != nil && recording.toDraft != true
                 && recording.needsTap != true && !voiceOutbox.stuck.contains(id)
             VoiceNotePendingRow(
                 peaks: recording.peaks,
                 durationMs: recording.durationMs,
                 error: waitsForBox ? "It sends by itself when your box answers." : recording.error,
                 tokens: tokens,
-                onRetry: recording.error != nil ? { runVoice { await voiceSender.retry(id) } } : nil,
+                onRetry: recording.error != nil ? { retryVoice(id) } : nil,
                 // Not while the box has the audio and no words yet: that row is Retry only.
                 onDiscard: recording.noteID == nil || recording.messageID != nil ? { dropVoice(id) } : nil)
         }
     }
 
+    private func retryVoice(_ id: String) {
+        let paused = paused
+        runVoice { await voiceSender.retry(id, paused: paused) }
+    }
+
     /// A finished take. What would have gone with the words is kept with the
     /// recording, so it survives until the message is sent.
     private func sendTake(_ id: String) {
+        // Ended during the pause: the words go to the draft, unsent; what was attached stays where it is.
+        if paused {
+            voiceSender.takeForDraft(id)
+            runVoice { await voiceSender.process(id) }
+            return
+        }
         // A message joining a running turn takes no model or agent.
         let idle = !store.running
         let ready = readyAttachments()
@@ -1164,7 +1206,65 @@ struct ComposerView: View {
                          attachments: ready)
         attachments.removeAll { !$0.isUploading }
         onUserSend()
+        onMessageSent()
         runVoice { await voiceSender.process(id) }
+    }
+
+    // MARK: - Paused for a handoff
+
+    private var controlsLocked: Bool { paused && !recorder.isRecording }
+
+    private var pausedWhy: some View {
+        Text(HandoffWords.pausedWhy(draft: text))
+            .font(.manta(size: Metrics.type.small))
+            .foregroundColor(tokens.tx3)
+            .accessibilityIdentifier("composer-paused-why")
+    }
+
+    /// Read-only, not disabled: focus and the keyboard stay, an edit is taken back.
+    private var editorText: Binding<String> {
+        Binding(get: { text }, set: { typed in
+            guard paused else {
+                text = typed
+                return
+            }
+            guard typed != text else { return }
+            if heldDraft == nil { heldDraft = text }
+            // The editor has already changed: hand it the edit, then take it back so it redraws.
+            text = typed
+            Task { @MainActor in
+                guard let kept = heldDraft else { return }
+                heldDraft = nil
+                let caret = HandoffPausedEdit.caret(kept: kept, typed: text)
+                text = kept
+                placeCaret(caret, expecting: kept)
+            }
+        })
+    }
+
+    /// Nothing opened before the pause stays open to add to the message.
+    private func closeForPause() {
+        showPhotoPicker = false
+        showDocPicker = false
+        showClearConfirm = false
+        activeMention = nil
+        sources.cancelSearch()
+    }
+
+    private var draftTakes: [String] {
+        voiceOutbox.waiting(sessionId: sessionId).filter { $0.draftWords != nil }.map(\.id)
+    }
+
+    private func moveTakesToDraft() {
+        for words in keptTakes.take(sessionId: sessionId, from: voiceOutbox) {
+            text = HandoffComposerCarry.appendBelow(text, words)
+            if let held = heldDraft { heldDraft = HandoffComposerCarry.appendBelow(held, words) }
+        }
+    }
+
+    /// The draft was sent or emptied. A paused edit that is about to be undone is neither.
+    private func releaseTakes() {
+        if heldDraft == nil { keptTakes.release(from: voiceOutbox) }
     }
 
     private func runVoice(_ step: @escaping @MainActor () async -> String?) {
@@ -1343,7 +1443,7 @@ struct ComposerView: View {
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .disabled(state.locked)
+                .disabled(state.locked || paused)
                 .accessibilityHint(state.locked ? "This command always runs in the background" : "Runs /\(state.name) in its own session")
                 .accessibilityIdentifier("run-in-background")
                 Text("Runs in its own session, without this chat's history; the result comes back here")
@@ -1393,7 +1493,7 @@ struct ComposerView: View {
         // A send/command is already being prepared: every entry point (send
         // button, expanded editor, palette, voice) lands here, so one guard
         // covers them all.
-        guard !submitInFlight else { return }
+        guard !submitInFlight, !paused else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A typed `/handoff [goal]` runs the handoff instead of posting it as a
         // message — the palette closes after the first word, so Send is the only
@@ -1428,6 +1528,7 @@ struct ComposerView: View {
         let mentions = resolved.isEmpty ? nil : resolved
         // Send the resolved plan agent only while plan mode is actually on.
         let agent = modelStore.planToggle.on ? modelStore.planToggle.agent : nil
+        onMessageSent()
         Task { @MainActor in
             // Failure is surfaced by the failed pending-prompt row in the
             // transcript with its own tap-to-retry — the composer is not a
@@ -1483,6 +1584,7 @@ struct ComposerView: View {
             // The snapshot's text, sent as an ordinary message.
             @MainActor func sendAsMessage() async {
                 let resolved = ComposerTypeahead.resolveAgentMentions(text: trimmed, names: snapshot.agentNames)
+                onMessageSent()
                 PromptHistoryStore.append(trimmed, tmuxSession: historyTmuxSession,
                                           windowIndex: historyWindowIndex)
                 await store.sendOrSteer(text: trimmed, attachments: ready, model: modelPref,
@@ -1540,6 +1642,7 @@ struct ComposerView: View {
                     surfaceHint("Couldn't run /\(name) — \(ComposerErrorCopy.message(for: error))")
                     return
                 }
+                onMessageSent()
                 PromptHistoryStore.append(trimmed, tmuxSession: historyTmuxSession,
                                           windowIndex: historyWindowIndex)
                 settleAccepted(snapshot)
@@ -1627,7 +1730,7 @@ struct ComposerView: View {
     /// leading `/` / caret out of the word). Manta's built-ins first, then the
     /// box's opencode commands and skills.
     private var slashPalette: SlashPalette? {
-        guard let anchor = ComposerTypeahead.detectSlash(in: text, caret: composerCaret) else { return nil }
+        guard !paused, let anchor = ComposerTypeahead.detectSlash(in: text, caret: composerCaret) else { return nil }
         let builtins = ComposerTypeahead.slashCommands(running: store.running)
             .filter { $0.kind != .handoff || onSlashHandoff != nil }
         let rows = ComposerTypeahead.paletteRows(
@@ -1866,6 +1969,7 @@ struct ComposerView: View {
     /// store/screen action and consumes the draft; an opencode command or skill
     /// only inserts `/name ` and keeps the keyboard up — nothing runs until Send.
     private func performSlash(_ command: ComposerTypeahead.SlashCommand) {
+        guard !paused else { return }
         switch command.kind {
         case .insert(let name):
             let updated = ComposerTypeahead.applySlashInsertion(name: name, to: text)
@@ -2030,5 +2134,29 @@ private struct ComposerPopupScroll<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(contentHeight, maxHeight))
+    }
+}
+
+/// The pause beginning, takes that ended during one arriving as words (also after a reopen), and the draft holding them
+/// being sent or emptied.
+private struct ComposerPause: ViewModifier {
+    let paused: Bool
+    let takes: [String]
+    let emptied: Bool
+    let onPaused: @MainActor () -> Void
+    let onTakes: @MainActor () -> Void
+    let onEmptied: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: paused) { _, now in
+                if now { onPaused() }
+            }
+            .onChange(of: takes, initial: true) { _, ids in
+                if !ids.isEmpty { onTakes() }
+            }
+            .onChange(of: emptied) { _, now in
+                if now { onEmptied() }
+            }
     }
 }

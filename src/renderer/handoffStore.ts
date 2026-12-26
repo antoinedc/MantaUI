@@ -1,13 +1,12 @@
 // ===== Auto-handoff — client cache + bus subscription =====
 //
-// One cache of handoff records and per-session handoff info, shared by every
-// surface that draws a card (the inline `handoff` tool part, the pinned card,
-// the continuation notice, Previous sessions). Kept apart from store.ts: it is
+// One cache of per-session handoff info, shared by every surface that reads it
+// (the row on an older box, Previous sessions, the mode control). Kept apart from store.ts: it is
 // a feature-local read model over the six `handoff:*` rpc channels, and it must
 // be resettable on its own in tests.
 //
 // The `handoff` bus kind carries no text ("on every change"), so an event only
-// tells us WHICH record/sessions moved; the cache refetches what it holds. The
+// tells us WHICH sessions moved; the cache refetches what it holds. The
 // subscription is refcounted: the first surface to mount attaches the single
 // `window.api.onHandoff` listener (+ the stream `resync` that follows a
 // reconnect), the last one to unmount detaches it. Panels mount/unmount per
@@ -18,13 +17,6 @@ import { create } from "zustand";
 import type { HandoffEventPayload, HandoffRecord, HandoffSessionInfo } from "../shared/api";
 import { eventOfRecord } from "./handoff";
 
-export type RecordStatus = "loading" | "ready" | "expired" | "error";
-export interface RecordEntry {
-  status: RecordStatus;
-  record?: HandoffRecord;
-  error?: string;
-}
-
 export type SessionStatus = "loading" | "ready" | "error";
 export interface SessionEntry {
   status: SessionStatus;
@@ -33,14 +25,13 @@ export interface SessionEntry {
 }
 
 interface HandoffCache {
-  records: Record<string, RecordEntry>;
   sessions: Record<string, SessionEntry>;
 }
 
-export const useHandoffStore = create<HandoffCache>(() => ({ records: {}, sessions: {} }));
+export const useHandoffStore = create<HandoffCache>(() => ({ sessions: {} }));
 
 export function resetHandoffStore(): void {
-  useHandoffStore.setState({ records: {}, sessions: {} });
+  useHandoffStore.setState({ sessions: {} });
   switched.clear();
   successorAliases.clear();
 }
@@ -63,57 +54,10 @@ export function releaseSwitch(id: string): void {
   switched.delete(id);
 }
 
-const isExpiredError = (e: unknown) => /expired|not.?found|\b404\b/i.test(String((e as Error)?.message ?? e));
 const errText = (e: unknown) => String((e as Error)?.message ?? e);
 
-// A fetch that lands after a newer one must not roll a card back (a `ready`
-// response arriving after `starting` would re-enable the buttons).
-function newer(a: HandoffRecord | undefined, b: HandoffRecord): HandoffRecord {
-  return a && a.updatedAt > b.updatedAt ? a : b;
-}
-
-export function applyRecord(record: HandoffRecord): void {
-  useHandoffStore.setState((s) => ({
-    records: {
-      ...s.records,
-      [record.id]: { status: "ready", record: newer(s.records[record.id]?.record, record) },
-    },
-  }));
-}
-
-// De-dupe concurrent loads of one key (many cards, one record).
-const inflightRecords = new Map<string, Promise<void>>();
+// De-dupe concurrent loads of one session.
 const inflightSessions = new Map<string, Promise<HandoffSessionInfo | null>>();
-
-export function loadRecord(id: string): Promise<void> {
-  const pending = inflightRecords.get(id);
-  if (pending) return pending;
-  const prev = useHandoffStore.getState().records[id];
-  if (!prev) {
-    useHandoffStore.setState((s) => ({ records: { ...s.records, [id]: { status: "loading" } } }));
-  }
-  const run = (async () => {
-    try {
-      const res = await window.api.handoffGet({ id });
-      if (res?.handoff) applyRecord(res.handoff);
-      else throw new Error("expired");
-    } catch (e) {
-      const keep = useHandoffStore.getState().records[id]?.record;
-      useHandoffStore.setState((s) => ({
-        records: {
-          ...s.records,
-          [id]: isExpiredError(e)
-            ? { status: "expired" }
-            : { status: "error", error: errText(e), ...(keep ? { record: keep } : {}) },
-        },
-      }));
-    } finally {
-      inflightRecords.delete(id);
-    }
-  })();
-  inflightRecords.set(id, run);
-  return run;
-}
 
 const staleSessions = new Set<string>();
 
@@ -142,7 +86,6 @@ export function loadSession(sessionId: string): Promise<HandoffSessionInfo | nul
         ...(typeof res?.modeIsDefault === "boolean" ? { modeIsDefault: res.modeIsDefault } : {}),
         ...(Array.isArray(res?.chain?.predecessors) ? { chain: { predecessors: res.chain.predecessors } } : {}),
       };
-      for (const r of info.records) applyRecord(r);
       useHandoffStore.setState((s) => ({ sessions: { ...s.sessions, [sessionId]: { status: "ready", info } } }));
       return info;
     } catch (e) {
@@ -173,17 +116,14 @@ export function patchSessionInfo(sessionId: string, patch: Partial<HandoffSessio
 
 /** Refetch everything this client already holds that the event could have changed. */
 function refreshForEvent(ev: HandoffEventPayload): void {
-  const { records, sessions } = useHandoffStore.getState();
-  if (records[ev.id]) void loadRecord(ev.id);
+  const { sessions } = useHandoffStore.getState();
   for (const sid of [ev.fromSessionId, ev.successorId]) {
     if (sid && sessions[sid]) void loadSession(sid);
   }
 }
 
 function refreshAll(): void {
-  const { records, sessions } = useHandoffStore.getState();
-  for (const id of Object.keys(records)) void loadRecord(id);
-  for (const sid of Object.keys(sessions)) void loadSession(sid);
+  for (const sid of Object.keys(useHandoffStore.getState().sessions)) void loadSession(sid);
 }
 
 // ---------------------------------------------------------------------------
@@ -253,7 +193,6 @@ export function subscribeHandoff(onEvent?: EventListener): () => void {
  * dropped it). Each listener de-dupes by record id.
  */
 export function announceRecord(record: HandoffRecord): void {
-  applyRecord(record);
   const ev = eventOfRecord(record);
   refreshForEvent(ev);
   for (const fn of Array.from(listeners)) {
@@ -268,21 +207,6 @@ export function announceRecord(record: HandoffRecord): void {
 // ---------------------------------------------------------------------------
 // Hooks
 // ---------------------------------------------------------------------------
-
-const MISSING: RecordEntry = { status: "loading" };
-
-/** One record's live entry; fetched on first use, refetched on every `handoff` event that names it. */
-export function useHandoffRecord(id: string | null): RecordEntry | null {
-  const entry = useHandoffStore((s) => (id ? s.records[id] : undefined));
-  useEffect(() => {
-    if (!id) return;
-    const release = subscribeHandoff();
-    if (!useHandoffStore.getState().records[id]) void loadRecord(id);
-    return release;
-  }, [id]);
-  if (!id) return null;
-  return entry ?? MISSING;
-}
 
 /** One session's handoff info (records, links, continuation); refetched when the box announces a change to it. */
 export function useHandoffSession(sessionId: string | null): SessionEntry | null {

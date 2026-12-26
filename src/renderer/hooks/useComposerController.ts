@@ -94,6 +94,8 @@ export type ComposerControllerConfig = {
   // by the host — kept OUT of this hook so it breaks no ordering (useSseBus,
   // which produces `running`, is constructed AFTER this hook).
   refreshing: boolean;
+  /** The box paused this composer while it runs a handoff: the draft stays; nothing is attached, recorded or completed. */
+  paused?: boolean;
   // The generic composer send-error surface, owned by the host. The controller only WRITES it (attachment upload gate); it
   // never renders it.
   sendError: string | null;
@@ -264,6 +266,7 @@ type ComposerRenderProps = {
   onQueuePop: () => void;
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
   refreshing: boolean;
+  paused: boolean;
 };
 
 export function useComposerController(config: ComposerControllerConfig): ComposerController {
@@ -278,6 +281,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     onSecrets,
     onWebhooks,
     onQueuePop,
+    paused = false,
     isActive = true,
     historyEpoch,
     setPendingVoiceNote,
@@ -528,6 +532,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     sessionId,
     setPendingVoiceNote: setPendingVoiceNote ?? (() => {}),
     setVoiceNotes: setVoiceNotes ?? (() => {}),
+    paused,
   });
 
   // ===== Attachment upload lifecycle (drag-drop / paste / screenshots) =====
@@ -544,7 +549,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     pendingScreenshots,
     acceptScreenshots,
     removePendingScreenshots,
-  } = useComposerAttachments({ uploadProjectName, setAttachments });
+  } = useComposerAttachments({ uploadProjectName, setAttachments, paused });
 
   // ===== Prompt-history navigation (Up/Down) + the typing exit path =====
   const { navigateHistory, updateInputWithHistoryReset } = useInputHistory({
@@ -596,10 +601,10 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     attachments,
     onRemoveAttachment: removeAttachment,
     onAttachFiles: (files) => void addDroppedFiles(files),
-    pendingScreenshots: isActive ? pendingScreenshots : [],
+    pendingScreenshots: isActive && !paused ? pendingScreenshots : [],
     onAcceptScreenshots: acceptScreenshots,
     onDiscardScreenshot: (id) => removePendingScreenshots([id]),
-    typeahead,
+    typeahead: paused ? null : typeahead,
     typeaheadRows,
     onTypeaheadSelect: applyTypeahead,
     onTypeaheadHover: (idx) =>
@@ -636,7 +641,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     onSchedules,
     onSecrets,
     onWebhooks,
-    typeaheadOpen: typeahead != null && typeaheadRows.length > 0,
+    typeaheadOpen: !paused && typeahead != null && typeaheadRows.length > 0,
     typeaheadExactMatch,
     onTypeaheadConfirm,
     onTypeaheadMove: moveTypeaheadSelection,
@@ -654,6 +659,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     },
     onPaste,
     refreshing,
+    paused,
   };
 
   return {

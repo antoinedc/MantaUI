@@ -715,12 +715,6 @@ enum ChatTranscriptMapper {
     /// message level (user files, media), never as a catch-all.
     private static func process(_ part: OpencodePart, at: Date?, into blocks: inout [TranscriptBlock]) {
         if part.ignored == true || part.synthetic == true { return }
-        // A `handoff` tool call draws its card from the record the tool's marker
-        // names. The row id is the PART id: deterministic across a refetch.
-        if let handoff = HandoffToolRef.from(part: part) {
-            blocks.append(.handoff(handoff))
-            return
-        }
         if let routine = RoutineToolRef.from(part: part) {
             blocks.append(.routine(routine))
             return
