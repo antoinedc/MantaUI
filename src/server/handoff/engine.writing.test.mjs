@@ -51,8 +51,9 @@ test("a prompt during the writing goes out at once, behind the results that were
   await w.engine.admitSynthetic("ses_p", result("msg_c"));
   assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a", "msg_u", "msg_c"], "the hold ended with the prompt");
   await finish();
-  assert.equal(records(w)[0].state, "ready");
+  assert.equal(records(w)[0].state, "cancelled");
   assert.equal(records(w)[0].reason, "you kept working");
+  assert.equal(w.engine.thread("ses_p").handoff, null);
   assert.equal(w.created.length, 0);
 });
 

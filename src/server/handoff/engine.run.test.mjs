@@ -241,7 +241,8 @@ test("an automatic handoff gets no second try", async () => {
   await prompt(w, "msg_a");
   await finish();
   assert.equal(w.generateCalls.length, 1);
-  assert.equal(records(w)[0].state, "ready");
+  assert.equal(records(w)[0].state, "cancelled");
+  assert.equal(w.engine.thread("ses_p").handoff, null);
 });
 
 test("starting a card by hand is not held to the writer's starting point", async () => {
