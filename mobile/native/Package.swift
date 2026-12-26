@@ -32,9 +32,14 @@ let package = Package(
     products: [
         .library(name: "MantaUI", targets: ["MantaUI"])
     ],
+    dependencies: [
+        // The parser the app's Markdown renderer uses (same version as project.yml).
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.8.0")
+    ],
     targets: [
         .target(
             name: "MantaUI",
+            dependencies: [.product(name: "Markdown", package: "swift-markdown")],
             path: "MantaUI",
             sources: [
                 "AccountsModels.swift",
@@ -116,6 +121,8 @@ let package = Package(
                 "WorkModels.swift",
                 "WorkWords.swift",
                 "PageModels.swift",
+                "FileBrowsing.swift",
+                "ProseSafety.swift",
                 "ArtifactMatch.swift",
                 "RoutineCardModels.swift",
                 "TaskWords.swift",
@@ -187,6 +194,8 @@ let package = Package(
                 "PhoneReviewFixesTests.swift",
                 "AnswerRecordTests.swift",
                 "PageModelsTests.swift",
+                "FileBrowsingTests.swift",
+                "ProseSafetyTests.swift",
                 "ReplyCardTests.swift",
                 "TaskWordsTests.swift",
                 "StepWordsTests.swift",

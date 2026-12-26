@@ -32,6 +32,10 @@ packages:
   MarkdownView:
     url: https://github.com/LiYanan2004/MarkdownView
     exactVersion: "3.0.0"
+  # MarkdownView's own parser, used to keep drawn Markdown from fetching anything (ProseSafety).
+  swift-markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: "0.8.0"
 targets:
   MantaUI:
     type: application
@@ -79,6 +83,8 @@ targets:
         product: MessagingUI
       - package: MarkdownView
         product: MarkdownView
+      - package: swift-markdown
+        product: Markdown
       # Embedded in the app.
       - target: MantaNotifications
     settings:
