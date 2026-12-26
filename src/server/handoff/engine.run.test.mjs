@@ -53,6 +53,27 @@ function assertHandedOff(w) {
   return rec;
 }
 
+/** From now on `hook` (by default every inbox read) is parked until the returned function is called. */
+function stall(w, hook = "beforeInbox") {
+  let answer;
+  const stalled = new Promise((r) => (answer = r));
+  w[hook] = () => stalled;
+  return async () => {
+    answer();
+    await settle(30);
+  };
+}
+
+/** A press whose new session is being made and hasn't answered. */
+async function stuckCreating() {
+  const w = standardWorld();
+  const answer = stall(w, "beforeCreate");
+  await press(w);
+  await settle(30);
+  assert.equal(records(w)[0].state, "starting");
+  return { w, answer };
+}
+
 // ---- one press ------------------------------------------------------------------
 
 test("without start, create still gives a card", async () => {
@@ -263,19 +284,12 @@ test("a read that never answers: after five minutes it has failed, and a new pre
 });
 
 test("stuck while starting, before the first message: undone, and the late answer creates and sends nothing", async () => {
-  const w = standardWorld();
-  let answer;
-  const stalled = new Promise((r) => (answer = r));
-  w.beforeCreate = () => stalled;
-  await press(w);
-  await settle(30);
-  assert.equal(records(w)[0].state, "starting");
+  const { w, answer } = await stuckCreating();
   await deadline(w);
   assert.equal(records(w)[0].state, "failed");
   assert.deepEqual(w.engine._state.fences, {});
   await prompt(w, "msg_a");
-  answer();
-  await settle(30);
+  await answer();
   assert.equal(records(w)[0].state, "failed");
   assert.deepEqual(w.posts.map((p) => p.id), ["msg_a"]);
   assert.deepEqual([...w.sessions.keys()], ["ses_p"]);
@@ -467,17 +481,6 @@ for (const at of ["fence", "create", "prepare", "send-attempt", "send", "attach"
 
 const result = (w) => w.engine.admitSynthetic("ses_p", { id: "msg_r", text: "a result", delivery: "queue", resume: true });
 
-/** Every inbox read from now on is parked until the returned function is called. */
-function stall(w) {
-  let answer;
-  const stalled = new Promise((r) => (answer = r));
-  w.beforeInbox = () => stalled;
-  return async () => {
-    answer();
-    await settle(30);
-  };
-}
-
 /** A press whose text a message overtook: it waits for that turn, to write again. */
 async function waitingAgain() {
   const w = standardWorld();
@@ -596,16 +599,9 @@ for (const [name, op] of [["/clear", clear], ["delete", remove]]) {
   });
 
   test(`${name} while the successor is being made undoes it before anything is sent`, async () => {
-    const w = standardWorld();
-    let answer;
-    const stalled = new Promise((r) => (answer = r));
-    w.beforeCreate = () => stalled;
-    await press(w);
-    await settle(30);
-    assert.equal(records(w)[0].state, "starting");
+    const { w, answer } = await stuckCreating();
     await op(w);
-    answer();
-    await settle(30);
+    await answer();
     assert.equal(records(w)[0].state, "cancelled");
     assert.equal(w.windows[0]?.sid, name === "/clear" ? "ses_fresh" : undefined);
     assert.ok(![...w.sessions.keys()].some((id) => id.startsWith("ses_new")));
