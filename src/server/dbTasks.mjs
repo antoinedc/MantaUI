@@ -16,7 +16,7 @@
 // server".
 
 import { isPauseGap } from "../shared/cacheTtlPolicy.mjs";
-import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
+import { aggregate, aggregateEndpointStats, extractEndpointRow, ledgerRowsBetween, readAllSessionMeta, scanSessionSync, readSessionList, latestRowsForSessions } from "./modelLedger.mjs";
 import { PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { aroundAnswer } from "./boxReadAnswer.mjs";
 import { mapProjects, openStoreReader } from "../coordinator/store/readers.mjs";
@@ -322,6 +322,11 @@ function ledgerScan(db, { items, pageRows = 100, budgetMs = 3_000 }) {
     processed++;
   }
   return { results, processed };
+}
+
+/** Every session with its metadata and last update time: what the ledger cache needs to know which sessions to read. */
+function ledgerSessions(db) {
+  return { sessions: readSessionList(db) };
 }
 
 /** The newest ledger rows of each of `ids` that is a session (its metadata is read here too, for just those ids), any age. */
@@ -799,4 +804,4 @@ function forkUsesKeptFiles(db, { sessionId }) {
   return forks.some((f) => f.fork_session_id === sessionId || !!names.get(f.id, `/kept/${sessionId}/`));
 }
 
-export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

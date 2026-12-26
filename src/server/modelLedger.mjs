@@ -517,7 +517,8 @@ export function latestRowsForSessions(db, ids) {
   return [...meta].map(([id, m]) => ({ id, entries: latestRowsSync(db, id, m) }));
 }
 
-function readSessionList(db) {
+/** SYNC. Every session of the history: `[{ id, meta, timeUpdated }]` (what the db worker runs for the cache's refresh). */
+export function readSessionList(db) {
   let rows;
   let hasUpdated = true;
   try {
@@ -671,8 +672,9 @@ function createStoreRows({ run, path, ttlMs, now }) {
  * It leans on the invariant `session.time_updated >= max(message.time_created)`
  * to skip sessions that cannot hold rows in range.
  *
- * WHERE THE SCAN RUNS. With `offload` (production) the page queries run in the
- * db worker thread (dbTasks.ledgerScan, in time-budgeted chunks of sessions) and
+ * WHERE THE SCAN RUNS. With `offload` (production) the session list
+ * (dbTasks.ledgerSessions) and the page queries (dbTasks.ledgerScan, in
+ * time-budgeted chunks of sessions) run in the db worker thread and
  * the main thread only merges the results; without it (tests, non-shared
  * handles) they run inline, paced by `yieldBudgetMs` as before.
  */
@@ -772,7 +774,8 @@ export function createLedgerRowCache({
         lastYield = clock();
       }
     };
-    const list = readSessionList(db);
+    // Every session of the history: with the file not in memory this one query took 13-15 s, so it runs in the db worker.
+    const list = offload && isSharedHandle(db) ? (await run("ledgerSessions", {}, { timeoutMs: 60_000 })).sessions : readSessionList(db);
     await pacer();
     const present = new Set(list.map((x) => x.id));
     for (const sid of [...st.sessions.keys()]) if (!present.has(sid)) st.sessions.delete(sid);
