@@ -4723,3 +4723,57 @@ test("recovery on: a held run that files its report late gets the normal notific
     assert.deepEqual(pushed(w), expected, notify);
   }
 });
+
+// ---------------------------------------------------------------------------
+// repeated failures of one routine are one unread (rolling updates)
+// ---------------------------------------------------------------------------
+
+async function failingRun(w, r) {
+  const run = await startRun(w, r);
+  await w.settle(run.sessionID, "failed", "demux error");
+  return w.run(run.id);
+}
+const unreadSeqs = async (w) => (await w.engine.summary()).findings.map((x) => x.seq).sort((a, b) => a - b);
+
+test("failures: only the newest failed or timed-out run stays unread; all stay in history", async () => {
+  const { w, r } = await rolled();
+  await failingRun(w, r);
+  const timedOut = await startRun(w, r);
+  w.store.runs.find((x) => x.id === timedOut.id).abortReason = "timeout";
+  await w.settle(timedOut.sessionID, "interrupted");
+  assert.equal(w.run(timedOut.id).status, "timed_out");
+  assert.deepEqual(await unreadSeqs(w), [2]);
+  await failingRun(w, r);
+  assert.deepEqual(await unreadSeqs(w), [3]);
+  assert.equal((await w.engine.summary()).unread, 1);
+  assert.equal(w.runs(r.id).length, 3, "nothing is deleted");
+});
+
+test("failures: a later run that ends done reads the earlier unread failures, also with nothing to report, also a watch", async () => {
+  // a digest's run that replaced a failure is a "resolved update", itself unread as before; a quiet watch run replaces nothing and is read
+  for (const [extra, left] of [[{}, [2]], [{ kind: "watch" }, []]]) {
+    const { w, r } = await rolled(extra);
+    const a = await failingRun(w, r);
+    const b = await endRun(w, await startRun(w, r), { outcome: "nothing", title: "All quiet" });
+    assert.notEqual(w.run(a.id).readAt, null);
+    assert.equal(b.status, "done");
+    assert.deepEqual(await unreadSeqs(w), left);
+  }
+});
+
+test("failures: a report with findings stays unread after later runs fail", async () => {
+  const { w, r } = await rolled();
+  const a = await endRun(w, await startRun(w, r), { title: "A" });
+  await failingRun(w, r);
+  await failingRun(w, r);
+  assert.equal(w.run(a.id).readAt, null);
+  assert.deepEqual(await unreadSeqs(w), [1, 3]);
+});
+
+test("failures: with rolling updates off every failure stays unread, also after a run that succeeds", async () => {
+  const { w, r } = await rolled({ rollUp: false });
+  await failingRun(w, r);
+  await failingRun(w, r);
+  await endRun(w, await startRun(w, r), { outcome: "nothing", title: "All quiet" });
+  assert.deepEqual(await unreadSeqs(w), [1, 2]);
+});
