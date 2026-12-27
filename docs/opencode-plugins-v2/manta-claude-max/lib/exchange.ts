@@ -246,6 +246,9 @@ export function createExchange(deps: ExchangeDeps) {
   const env = deps.env ?? process.env;
   const log = deps.log ?? (() => {});
   const proxy = loginProxyOrigin(env); // throws at setup: a wrong address must not end as calls Anthropic refuses one by one
+  // A task machine: the login here is a placeholder that the network edge replaces (manta-worker.service). A 401 says the edge
+  // did not, never that the placeholder is dead.
+  const loginAtEdge = env.MANTA_CLAUDE_LOGIN_AT_EDGE === "1";
   const viaProxy = (url: string): string => {
     if (!proxy) return url;
     const u = new URL(url);
@@ -714,7 +717,7 @@ export function createExchange(deps: ExchangeDeps) {
       // 1. rejected token → refresh server-side, re-read, retry once; if that does not
       //    cure it, move to another seat (once)
       if (res.status === 401) {
-        if (!proxy && s.provider === "claude" && s.identity.kind === "live" && s.identity.creds) markDead(s.identity.creds.accessToken);
+        if (!proxy && !loginAtEdge && s.provider === "claude" && s.identity.kind === "live" && s.identity.creds) markDead(s.identity.creds.accessToken);
         if (used.auth < 1) {
           used.auth++;
           const identity = await reauth(s);

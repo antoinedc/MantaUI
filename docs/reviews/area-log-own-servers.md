@@ -31,6 +31,8 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-27 | The same, round 2 | a dropped commit still on the box gets published (fixed, general) | signed off | `2026-12-27-owner-review-rewritten-task-branch.md`; 9ba6f761 | lead merges, updates the box, runs the two-step live check. Known limit: a machine lost between a reset to the base and the next commit, publish or end |
 | 2026-12-27 | Cloud tasks cut off, "opencode stopped before it finished" (3 runs, 2 machines) | a machine short of memory is taken for a dead opencode | specced, brief ready; no work lost | `2026-12-27-fix-design-cloud-task-cut-off.md` | lead launches @dev; on return @tech-lead |
 | 2026-12-27 | The same, built | a machine short of memory is taken for a dead opencode (fixed, general) | signed off, live unverified | `2026-12-27-owner-review-cloud-task-cut-off.md`; 8b7b97da | lead merges, updates the box, runs the live check on a rebuilt image |
+| 2026-12-25 | A task on a Freestyle machine ended twice with a 401: its calls left without the login | The box assumes a setting took effect on the machine | specced, brief ready | `2026-12-25-fix-design-machine-login-missing.md`; own servers not exposed | lead launches @dev; on return @tech-lead |
+| 2026-12-27 | The same, back on 26 Dec, built | The box assumes a setting took effect on the machine (fixed, general) | signed off, live unverified | `2026-12-27-owner-review-machine-login-missing.md`; 24f8c8b4cb | lead merges, updates the box, starts one cloud task and a follow-up at once; reverts if a working login is refused twice |
 
 ## Cause groups
 

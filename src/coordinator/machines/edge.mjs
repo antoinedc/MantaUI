@@ -10,6 +10,18 @@ export const HOSTS = Object.freeze([{ domain: "api.anthropic.com", method: "POST
 export const OPENCODE_GO = Object.freeze([{ domain: "opencode.ai", method: "POST", path: "/inference/go/openai/v1/chat/completions", env: { OPENCODE_API_KEY: "placeholder-replaced-at-the-edge" } }]);
 const HEADER = "authorization";
 
+/**
+ * A command for the machine itself: one empty call to Claude with the placeholder login, as its worker would make it. It prints
+ * nothing when the edge put the login in (any answer but 401), else the status and the address the call went to. null: `hosts`
+ * make no Claude call.
+ */
+export function loginCheck(hosts) {
+  if (!hosts.some((h) => h.domain === "api.anthropic.com")) return null;
+  const headers = ["authorization: Bearer placeholder-replaced-at-the-edge", "anthropic-version: 2023-06-01", "anthropic-beta: oauth-2025-04-20", "content-type: application/json"];
+  const call = `curl -s -o /dev/null -w '%{http_code} %{remote_ip}' --connect-timeout 3 -m 4 -X POST ${headers.map((h) => `-H '${h}'`).join(" ")} --data '{}' https://api.anthropic.com/v1/messages`;
+  return `r=$(${call}); case "$r" in ""|000*|401*) echo "HTTP status \${r%% *}, address \${r#* }";; esac`;
+}
+
 /** The inline rules of a new machine; `source: {}` is that machine, and the rules die with it. `login` = { token } of the task's seat. */
 export function edgeRules(login, source = {}, hosts = HOSTS) {
   const token = login?.token;
