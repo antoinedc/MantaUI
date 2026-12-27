@@ -85,6 +85,7 @@ import { resolveLauncherForSpawn } from "./launchersConfig.mjs";
 import { devicesView } from "./settingsViews.mjs";
 import {
   buildHandlers,
+  dispatch,
   handleRpcRequest,
   providerAuthStart,
   startClaudeLogin,
@@ -316,6 +317,8 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
+import { createVoice } from "./voice/wiring.mjs";
+import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
@@ -4074,8 +4077,18 @@ const projectStart = createProjectStart({
   chatWorkspace: (slug) => agentsEngine.projectChatWorkspace(slug),
   agentsSession: AGENTS_TMUX_SESSION,
 });
+// Voice mode: a call runs the same handlers as the buttons, so it is given them late (they are built just below).
+const voice = createVoice({
+  configGet: () => local.configGet(),
+  rpc: (channel, arg) => dispatch(rpcHandlers, channel, arg === undefined ? [] : [arg]),
+  summaryOf: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug]?.short ?? null,
+});
+voice.keepLog();
+// before the drain closes the sockets: the window is told the call ended
+for (const signal of ["SIGTERM", "SIGINT"]) process.prependListener(signal, () => void voice.close());
 rpcHandlers = buildHandlers({
   projectStart,
+  voice,
   servers: serversApi,
   // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
   noteUserStop: async (sid) => {
@@ -7168,6 +7181,7 @@ const server = httpDrain.attach(createServer(httpDrain.wrap(handleRequest)));
 // use ?token=<box_token>.
 
 const wss = new WebSocketServer({ noServer: true });
+const voiceWss = new WebSocketServer({ noServer: true, maxPayload: VOICE_MAX_PAYLOAD });
 
 const handleUpgrade = (req, socket, head) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -7204,6 +7218,10 @@ const handleUpgrade = (req, socket, head) => {
     // Live event stream over WS (SSE alternative for iOS standalone PWAs,
     // which can't reliably receive EventSource). Same bus + envelope.
     wss.handleUpgrade(req, socket, head, (ws) => attachEventsWs(legacyQuestions.busFor(req.headers["user-agent"]), ws, { kinds: parseKindsParam(url.searchParams.get("kinds")), inFlightText: (sid) => streamInterp.inFlightText(sid) }));
+    return;
+  }
+  if (url.pathname === "/voice") {
+    voiceWss.handleUpgrade(req, socket, head, (ws) => void voice.accept(ws));
     return;
   }
   if (url.pathname === "/pty") {

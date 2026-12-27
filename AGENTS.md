@@ -72,6 +72,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `chat-cache-ttl` — cacheTtl, 1h cache, stale-cache pill, cache_control
 - `subagent-rendering` — task tool card, child sessions, subagent frames
 - `voice` — mic button, voice.ts, Groq
+- `voice-call` — voice mode on the box: src/server/voice, GET /voice, the chooser and its test
 - `subagents-settings` — SubagentsCard, subagent agent blocks
 - `ios-crashlytics` — Crashlytics, dSYM, reading iOS crashes
 - `ios-testflight` — codemagic.yaml, TestFlight, iOS signing, MARKETING_VERSION

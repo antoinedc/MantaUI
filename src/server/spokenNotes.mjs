@@ -32,7 +32,7 @@ export function checkSpoken(spoken) {
 export function spokenNoteText({ text, recordedAt }) {
   const quote = String(text ?? "").replace(/\s+/g, " ").trim();
   return [
-    `The user's message “${quote.length > QUOTE_MAX ? `${quote.slice(0, QUOTE_MAX)}…` : quote}” was spoken into their phone, not typed. It was said at ${new Date(recordedAt).toISOString()}, which may be a while before it reached you, and words may have been misheard.`,
+    `The user's message “${quote.length > QUOTE_MAX ? `${quote.slice(0, QUOTE_MAX)}…` : quote}” was spoken, not typed. It was said at ${new Date(recordedAt).toISOString()}, which may be a while before it reached you, and words may have been misheard.`,
     "If it says yes to something you must ask the user about first, don't act on it: put that to them with the question tool and wait for their tap.",
   ].join(" ");
 }
