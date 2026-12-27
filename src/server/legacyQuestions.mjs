@@ -4,12 +4,16 @@
 // reply or dismissal of one settles the stored question. Newer desktops read `agents:questions`: adding here too would
 // show each card twice.
 
+import { clientSentVoiceCall, unconfirmedSpoken } from "./tracker/settle.mjs";
+
 // The released desktop (below 1.6.0, its Electron user agent) and the native iPhone app (URLSession's user agent; its chat
 // draws only the old list, so it gets the cards whatever its build).
 const OLD_APP = /manta[- ]?ui[^\s/]*\/(0|1\.[0-5])\.|\bCFNetwork\//i;
 export const isOldQuestionApp = (userAgent) => OLD_APP.test(userAgent ?? "");
 
 const STORED_ID = /^(sq|tq)_/;
+// a spoken reply that needs refusing goes to the box's own handler, which refuses it: taken as an old app's tap here it would lose its `via`
+const takesAsTap = (input) => STORED_ID.test(input?.requestId) && !clientSentVoiceCall(input) && !unconfirmedSpoken(input);
 const formOf = (q) => q.requestId ?? q.id;
 
 // `sessionID` is deliberately empty. The released desktop dismisses every listed question whose `sessionID` is the open
@@ -62,7 +66,7 @@ export function createLegacyQuestions({ questions, bus, warn = (m) => console.wa
     }
     // (by the id, whoever sends it: only an app that was given a stored card here replies to one through these calls)
     if (channel === "opencode:question-reply") {
-      return { [channel]: (input) => (STORED_ID.test(input?.requestId) ? theirs(input.requestId).then((id) => refused(questions.answer(id, input.answers))) : handlers[channel](input)) };
+      return { [channel]: (input) => (takesAsTap(input) ? theirs(input.requestId).then((id) => refused(questions.answer(id, input.answers))) : handlers[channel](input)) };
     }
     if (channel === "opencode:question-reject") {
       return { [channel]: (input) => (STORED_ID.test(input?.requestId) ? theirs(input.requestId).then((id) => refused(questions.dismiss(id))) : handlers[channel](input)) };

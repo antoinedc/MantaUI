@@ -3679,7 +3679,8 @@ settleCapturedRef.current = createCapturedSettler({
   rulesFor: projectRulesFor,
   askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
   settle: (id, decision) => taskQuestions.settle(id, decision),
-  noteKind: (id, kind) => taskQuestions.noteKind(id, kind),
+  noteKind: taskQuestions.noteKind,
+  get: (id) => taskQuestions.get(id),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 // The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery).

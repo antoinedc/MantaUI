@@ -3,6 +3,7 @@
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
+import { clientSentVoiceCall, CONFIRM_REQUIRED, unconfirmedSpoken } from "./tracker/settle.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
 import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
@@ -1145,6 +1146,12 @@ export function buildHandlers({
     }
   };
 
+  // `via: "voice-call"` is the box's own (voice mode §6): the call answers through the engines, never through here
+  const notFromClient = (input) => {
+    if (clientSentVoiceCall(input)) throw Object.assign(new Error("Only a call on the box can send that kind of answer."), { rpcStatus: 400 });
+    return input;
+  };
+
   // answering a question form twice is one answer (send-responsiveness spec §4.2)
   const replyQuestionOnce = createReplyOnce((input) => oc.replyQuestion(input));
 
@@ -1966,6 +1973,7 @@ export function buildHandlers({
     // → args[0] = { requestId, reply, sessionId }; opencode.mjs replyPermission expects same shape
     "opencode:permission-reply": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
+      if (unconfirmedSpoken(notFromClient(input))) return { ok: false, ...CONFIRM_REQUIRED };
       return oc.replyPermission(input);
     },
 
@@ -1981,6 +1989,7 @@ export function buildHandlers({
     // → opencode.mjs replyQuestion expects { requestId, answers, sessionId }
     "opencode:question-reply": async (input) => {
       await delegateView?.assertWritable(input?.sessionId);
+      if (unconfirmedSpoken(notFromClient(input))) return { ok: false, ...CONFIRM_REQUIRED };
       return replyQuestionOnce(input);
     },
 
@@ -3068,11 +3077,11 @@ export function buildHandlers({
     // AgentError sentence (HTTP 400), anything unexpected a safe literal — all through agentsCall.
     "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
     "agents:question-get": (input) => agentsCall("question-get", (a) => a.questionRead(input)),
-    "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
+    "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(notFromClient(input))),
     "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
     "agents:needs-you": () => agentsCall("needs-you", (a) => (readNeedsYou ? readNeedsYou() : a.needsYou())),
     // Needs you: a tracker question answered, dismissed or read as an item, in place. A refusal is returned as { ok:false, code, error } (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
-    "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(input)),
+    "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(notFromClient(input))),
     "agents:item-wait-dismiss": (input) => agentsCall("item-wait-dismiss", (a) => a.itemWaitDismiss(input)),
     "agents:tracker-item": (input) => agentsCall("tracker-item", (a) => a.trackerItem(input)),
     // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones

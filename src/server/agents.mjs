@@ -9,7 +9,7 @@
 // Dependency-injected like routines.mjs: tests drive it with fakes and a temp root, never the real ~/.manta,
 // opencode or tmux.
 
-import { actOf, CONFIRM_REQUIRED } from "./tracker/settle.mjs";
+import { actOf, CONFIRM_REQUIRED, VOICE_CALL } from "./tracker/settle.mjs";
 import { fileURLToPath } from "node:url";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
@@ -8493,6 +8493,7 @@ export function createAgentsEngine({
   const noTracker = { ok: false, code: "UNAVAILABLE", error: "The work tracker isn't available on this box" };
   /** `agents:item-wait-answer` — `{ waitId, holdSeq, answer? | choice? }` → `{ ok:true, route }` | `{ ok:false, code, error }`. The caller is the user. */
   async function itemWaitAnswer(input) {
+    if (input?.via === VOICE_CALL && String(input.waitId ?? "").startsWith("fq_")) return { ok: false, ...CONFIRM_REQUIRED }; // failure recovery doesn't read `via`
     if (failureQuestions && String(input?.waitId ?? "").startsWith("fq_")) return failureQuestions.answer(input);
     if (typeof trackerWaitAnswer !== "function") return noTracker;
     try {
