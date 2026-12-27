@@ -80,6 +80,8 @@ export type SettingEntry = {
   label: string;
   /** Longer help copy shown under the control. Empty string = none. */
   help: string;
+  /** Also found by search; never shown. */
+  keywords?: string;
   control: SettingControl;
   /** AppConfig key this entry reads/writes via configUpdate. null for
    *  `custom` entries (rendered by the surface itself). */
@@ -266,6 +268,7 @@ export const SETTINGS: SettingEntry[] = [
     section: "servers",
     label: "Servers",
     help: "Your own servers for handed-off tasks: add one with a command, see whether it takes work, or remove it.",
+    keywords: "sandbox Freestyle usage cost",
     control: "custom",
     configKey: null,
     platform: "desktop",
@@ -599,7 +602,7 @@ export function searchSettings(
   const q = query.trim().toLowerCase();
   if (!q) return [];
   return settingsForPlatform(entries, platform).filter((e) => {
-    const hay = `${e.label}\n${e.help}`.toLowerCase();
+    const hay = `${e.label}\n${e.help}\n${e.keywords ?? ""}`.toLowerCase();
     return hay.includes(q);
   });
 }

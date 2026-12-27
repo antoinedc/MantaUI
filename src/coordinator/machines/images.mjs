@@ -16,6 +16,7 @@ import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { recipeOf } from "../runs/settings.mjs";
 import { assertAffordable } from "./machines.mjs";
 import { book } from "./spend.mjs";
+import { addCost, ledgerOf } from "./usage.mjs";
 
 const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
 const BUILD_SECONDS = 3600;
@@ -24,7 +25,7 @@ const FULL_WAIT_MS = 3_600_000;
 const FAILED_INSTALL_WAIT_MS = 6 * 3_600_000;
 const NO_ROOM_WAIT_MS = 600_000;
 /** Enough to run an agent. A project whose tests or builds run on the machine asks for more in its recipe. */
-const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
+export const DEFAULT_SIZE = { cpu: 2, memoryGiB: 4 };
 const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", "Gemfile.lock"];
 const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/opencode-plugins-v2", "package.json", "package-lock.json", "RELEASE.json"];
 
@@ -113,6 +114,7 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     const rec = state.data.builds[projectId];
     await provider.remove(rec.vmId ?? rec.slug);
     book(state.data.days, rec.billing, now());
+    addCost(ledgerOf(state.data, provider.usageId), rec.billing, now()); // cost, and no agent hours
     delete state.data.builds[projectId];
     state.save();
   }

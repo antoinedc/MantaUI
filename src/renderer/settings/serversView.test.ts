@@ -30,7 +30,7 @@ describe("describeServer: each row of the state table", () => {
   const table: [string, Partial<ServerRow>, [string, string, string]][] = [
     ["ready", {}, ["ok", "Ready", ""]],
     ["ready, update failed", { reason: "update_failed" }, ["ok", "Ready", "The last update didn’t work. It keeps running the previous version, and Manta tries again by itself."]],
-    ["full", { state: "full" }, ["quiet", "Full", "New tasks go elsewhere until one of these ends."]],
+    ["full", { state: "full" }, ["quiet", "Full", ""]],
     ["preparing", { state: "preparing" }, ["run", "Preparing", "Copying a project to it. It takes tasks when that’s done."]],
     ["reconnecting", { state: "reconnecting" }, ["run", "Reconnecting", "Your box just restarted. New tasks go elsewhere until this server calls it."]],
     ["updating with tasks", { state: "updating", running: 2 }, ["run", "Updating", "Its running tasks go on. New ones go elsewhere until it’s done."]],

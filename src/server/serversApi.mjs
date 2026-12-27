@@ -74,7 +74,7 @@ export async function readBox({ runningTasks, places, platform = process.platfor
  * `views()`: `workers.servers()`. `box()`: `readBox`. `address()`: where a server would reach this box, "" without one. `publish()`: sends
  * `servers.changed`.
  */
-export function createServersApi({ ownServers, views, box, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
+export function createServersApi({ ownServers, views, box, sandboxes, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
   let told;
   let checking = false;
   let again = false;
@@ -106,9 +106,23 @@ export function createServersApi({ ownServers, views, box, address, publish, pla
     return { ok: false, code: "failed", message };
   };
 
+  /** Beside the list, never able to break it: a failure leaves the section without panels. */
+  async function sandboxEntries() {
+    if (!sandboxes) return undefined;
+    try {
+      return await sandboxes();
+    } catch (e) {
+      log(`the sandboxes can't be read: ${e?.stack ?? e}`);
+      return [];
+    }
+  }
+
   return {
     // (the box is read here only: not for `changed`, whose numbers alone tell nothing)
-    list: () => read().then(async (list) => (tell(list), { ...list, box: await box() })).catch(failed("list", "Manta could not read your servers. Try again.")),
+    list: () =>
+      Promise.all([read(), sandboxEntries()])
+        .then(async ([list, entries]) => (tell(list), { ...list, box: await box(), ...(entries ? { sandboxes: entries } : {}) }))
+        .catch(failed("list", "Manta could not read your servers. Try again.")),
     async addCommand() {
       try {
         const why = whyNot();

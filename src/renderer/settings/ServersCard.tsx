@@ -11,12 +11,12 @@ import { Button } from "../Button";
 import { Callout } from "../Callout";
 import { isUnknownChannelError } from "../chatUtils";
 import { UpdateBoxNote } from "../components/UpdateBoxNote";
+import { SandboxSection } from "./SandboxParts";
 import { AddPanel, BoxListRow, CleanupDialog, RemoveDialog, ServerListRow, type PanelState } from "./ServersParts";
 import { WHY_NOT, doneText, follow, serverTime, type Watch } from "./serversView";
 
 const POLL_MS = 30_000;
-const LEAD =
-  "Handed-off tasks that use a Claude model can run on servers of your own. Manta gives each one to the server with the most room, or to your box when none has any. Chats, routines and other models stay on your box.";
+const LEAD = "Handed-off tasks that use a Claude model can run on any of these. Chats, routines and other models stay on your box.";
 const NO_ANSWER = "the box didn’t answer.";
 
 /** `hidden`: announced only — the Add panel already shows it. */
@@ -262,14 +262,17 @@ export function ServersCard() {
   return (
     <div
       ref={root}
-      className="space-y-3"
+      className="!mt-2 space-y-3" // (the lead sits right under the page's title, as drawn; the page stays within one window)
       onFocusCapture={(e) => {
         const el = e.target as Element;
         if (!root.current?.contains(el)) return; // (a dialog's own controls: it gives the focus back itself)
         lastFocus.current = { el, rowId: el.closest<HTMLElement>("[data-server-id]")?.dataset.serverId, inPanel: !!el.closest(".manta-servers-panel") };
       }}
     >
-      <p className="max-w-[68ch] text-body text-text-muted">{LEAD}</p>
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+        <p className="max-w-[68ch] flex-[1_1_320px] text-body text-text-muted">{LEAD}</p>
+        {list && !older && <span className="ml-auto">{addControl}</span>}
+      </div>
 
       {older && (
         <Callout tone="info">
@@ -289,21 +292,15 @@ export function ServersCard() {
         </Callout>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <p role="status" className={said && !said.hidden ? `min-w-0 flex-[1_1_260px] text-label ${said.bad ? "text-danger" : "text-ok"}` : "sr-only"}>
-          {said?.text ?? ""}
+      {/* what there is to say under the lead: nothing takes no room */}
+      <p role="status" className={said && !said.hidden ? `text-label ${said.bad ? "text-danger" : "text-ok"}` : "sr-only"}>
+        {said?.text ?? ""}
+      </p>
+      {list && !older && cant && (
+        <p id="servers-cant" className="text-meta text-text-muted">
+          {cant}
         </p>
-        {list && !older && (
-          <>
-            {cant && (
-              <p id="servers-cant" className="min-w-0 flex-[1_1_260px] text-meta text-text-muted">
-                {cant}
-              </p>
-            )}
-            <span className="ml-auto">{addControl}</span>
-          </>
-        )}
-      </div>
+      )}
 
       {!older && panel && <AddPanel panel={panel} joining={joining} headingRef={heading} onClose={closePanel} onRetry={() => void mint({ stopped: panel.stopped })} />}
 
@@ -325,6 +322,8 @@ export function ServersCard() {
           ))}
         </ul>
       )}
+      {/* (without a list and with an error there is nothing to say about sandboxes) */}
+      {!older && (list || !loadError) && <SandboxSection list={list} />}
 
       {asked && <RemoveDialog open={!!askedNow} server={asked} added={addedIfTwin(asked)} onConfirm={() => void remove(asked)} onCancel={() => setAsking(null)} />}
       <CleanupDialog

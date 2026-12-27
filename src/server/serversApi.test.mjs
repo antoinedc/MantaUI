@@ -193,3 +193,11 @@ test("the box is read only when the list is asked for, and its numbers alone tel
   await servers.list();
   assert.deepEqual([reads, published.length - before], [2, 0]);
 });
+
+test("the list carries the sandboxes; one that can't be read leaves the box and the servers, and without a reader there is no field", async () => {
+  const listed = (sandboxes) => createServersApi({ ownServers: { adding: () => [] }, views: async () => [view()], box: async () => BOX, sandboxes, address: () => "https://box.example", publish: () => {}, log: () => {} }).list();
+  assert.deepEqual((await listed(async () => ["entry"])).sandboxes, ["entry"]);
+  const broken = await listed(async () => { throw new Error("BOOM"); });
+  assert.deepEqual([broken.sandboxes, broken.servers.length, broken.box], [[], 1, BOX]);
+  assert.equal("sandboxes" in (await listed(undefined)), false);
+});

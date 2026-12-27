@@ -492,3 +492,18 @@ test("the pilot's variable is ignored: set to anything, a server takes tasks as 
     assert.deepEqual([await workers.remote().free(), asked, logged.filter((l) => /OWN_SERVER/.test(l))], [true, ["srv1"], []], String(value));
   }
 });
+
+test("sandboxes: one Freestyle entry; an unsaved task has its title and project", async (t) => {
+  const file = statePath("coordinator-machines.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ machines: { "job-1:1": { state: "paused", keep: true, deleteAt: Date.now() + 3600000, billing: null } }, builds: {} }));
+  t.after(() => rmSync(file, { force: true }));
+  const jobs = [onMachine("j1", "job-1:1", {})];
+  Object.assign(jobs[0], { title: "Retry payments", parentDirectory: "/x/web-shop" });
+  const { workers, seen } = await world(t, { jobs });
+  savedKey(t, workers);
+  const [entry] = await workers.sandboxes();
+  assert.equal(entry.state, "ready");
+  assert.deepEqual(entry.unsaved.first.map((u) => [u.title, u.project]), [["Retry payments", "web-shop"]]);
+  assert.equal(seen.starts.length, 1);
+});

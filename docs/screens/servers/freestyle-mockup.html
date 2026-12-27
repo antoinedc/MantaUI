@@ -1,0 +1,292 @@
+<!doctype html>
+<!-- MOCKUP v4: Settings → Servers: the user's own servers, then a Sandboxes section with one panel per provider, usage and cost inside it.
+     Spec: docs/superpowers/specs/2026-12-26-freestyle-on-servers-page.md.
+     Add, Remove and the servers' problem states are as built (mockup.html in this folder). Colours, type and rows are copied from there: no new tokens.
+     MOCK BEHAVIOUR: nothing talks to a box. Project, server and task names are invented. The bar at the top, the violet "New" marks and
+     the notes under the window are not part of the design. The window grows with its content here; in the app it scrolls.
+     URL params: ?state=<id>&theme=light|dark&w=1280|1000|800|390&notes=0 -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Servers</title>
+<style>
+:root{
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --note:#7C3AED;--note-bg:#F3EDFF;
+}
+[data-theme="light"]{color-scheme:light;
+  --canvas:#F3F6FA;--sunk:#EBF0F6;--card:#FFFFFF;--panel:#EBF0F6;--hover:#F0F4F9;
+  --border-subtle:#E2E8F0;--border:#CFD8E3;--border-strong:#76849A;--line2:#CFD8E3;
+  --tx1:#141B26;--tx2:#475366;--tx3:#5F6D80;
+  --accent:#1764D8;--accent-solid:#1764D8;--on-accent:#FFFFFF;--accent-bg:#E8F1FE;
+  --ok:#127A52;--ok-bg:#E7F6EF;--wait:#8A5800;--wait-bg:#FBF2DF;--danger:#C0352B;--danger-bg:#FCECEA;
+  --fill-hover:rgba(20,27,38,.06);--fill-active:rgba(20,27,38,.09);
+  --shadow-sm:0 1px 2px rgb(16 40 80 / .05);--shadow-lg:0 20px 56px rgb(16 40 80 / .14)}
+[data-theme="dark"]{color-scheme:dark;--note:#C4A7FF;--note-bg:#2A2140;
+  --canvas:#0D1118;--sunk:#111620;--card:#151A23;--panel:#111620;--hover:#1B212C;
+  --border-subtle:#252C38;--border:#323B49;--border-strong:#627086;--line2:#323B49;
+  --tx1:#E7ECF3;--tx2:#AAB4C3;--tx3:#8590A1;
+  --accent:#5AA2FF;--accent-solid:#5AA2FF;--on-accent:#0D1118;--accent-bg:#14243F;
+  --ok:#4FCB91;--ok-bg:#132A20;--wait:#E5B85C;--wait-bg:#2B2414;--danger:#F17D72;--danger-bg:#2E1715;
+  --fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);--shadow-lg:0 20px 56px rgb(0 0 0 / .6)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--tx1);font:14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+p,h1,h2,h3,ul{margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[tabindex="-1"]:focus{outline:none}
+[hidden]{display:none!important}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ---- mockup bar and notes: not part of the design ---- */
+.demo{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx2)}
+.demo label{display:flex;gap:6px;align-items:center}
+.demo select,.demo button{height:28px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);font-size:12px}
+.demo button:hover{background:var(--hover)}
+.demo #about{flex-basis:100%;color:var(--tx3)}
+.demo .play{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.stage{padding:24px 16px 48px}
+.frame{width:var(--w,1280px);max-width:100%;margin:0 auto;container:win/inline-size}
+.new{display:inline-block;padding:0 6px;border-radius:4px;background:var(--note-bg);color:var(--note);font:600 11px/18px var(--font-sans);text-decoration:none;white-space:nowrap;vertical-align:middle}
+.no-notes .new,.no-notes .notes{display:none}
+.notes{max-width:900px;margin:24px auto 0;font-size:13px;color:var(--tx2)}
+.notes h2{font-size:14px;color:var(--tx1);margin-bottom:8px}
+.notes ol{margin:0;padding-left:0;list-style:none;display:grid;gap:8px}
+.notes li{scroll-margin-top:120px}
+.notes li:target{outline:2px solid var(--note);outline-offset:4px;border-radius:4px}
+
+/* ---- the Settings window (settingsWm.css) ---- */
+.win{min-height:640px;display:grid;grid-template-columns:224px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-lg);font-variant-numeric:tabular-nums}
+.rail{background:var(--sunk);border-right:1px solid var(--border-subtle);padding:36px 10px 12px;overflow-y:auto}
+.rail h2{font-size:15px;font-weight:650;padding:0 8px 8px}
+.rail div{font-size:11.5px;font-weight:500;letter-spacing:.05em;color:var(--tx3);padding:12px 10px 4px}
+.rail button{display:block;width:100%;min-height:32px;padding:0 12px;border:0;border-radius:8px;background:none;text-align:left;font-size:13.5px;color:var(--tx2)}
+.rail button:not(:disabled):hover{background:var(--hover);color:var(--tx1)}
+.rail button:disabled{opacity:.55;cursor:default}
+.rail button[aria-current=page]{background:var(--card);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--border-subtle),0 1px 2px rgb(16 40 80 / .06)}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{height:52px;margin-top:20px;flex:none;display:flex;align-items:center;padding:0 32px;border-bottom:1px solid var(--border-subtle)}
+.top input{width:100%;max-width:384px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);font-size:13px}
+.scroll{flex:1;padding:32px 32px 72px}
+.page{max-width:760px;margin-inline:auto}
+h1{font-size:22px;font-weight:620;line-height:1.2;letter-spacing:-.018em;margin-bottom:8px}
+.lead{max-width:68ch;color:var(--tx2)}
+.card{display:grid;gap:1px;background:var(--border-subtle);border:1px solid var(--border-subtle);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-sm);list-style:none;padding:0}
+.card>*{background:var(--card);padding:12px 18px;min-width:0}
+.row{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.lab{flex:1 1 0;min-width:0}
+.name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:13.5px;font-weight:550}
+.name b{font-weight:550;overflow-wrap:anywhere}
+.name small{font-size:12.5px;font-weight:400;color:var(--tx3)}
+.read{display:flex;flex-wrap:wrap;gap:0 18px;margin-top:4px;font-size:12.5px;color:var(--tx3)}
+.why{margin-top:4px;max-width:62ch;font-size:12.5px;color:var(--tx2)}
+
+/* Button.tsx */
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:1px solid var(--border);border-radius:8px;background:var(--canvas);font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap}
+.btn:not(:disabled):hover{background:var(--hover);border-color:var(--border-strong)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--on-accent)}
+.btn.primary:not(:disabled):hover{background:var(--accent-solid);filter:brightness(1.1)}
+.ibtn{width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:6px;background:none;color:var(--tx3)}
+.ibtn:hover{background:var(--fill-hover);color:var(--tx1)}
+
+/* StatePill (settingsParts.tsx), with the one added tone "run" */
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:99px;font-size:12.5px;font-weight:550;line-height:1.4;background:var(--sunk);color:var(--tx2);white-space:nowrap}
+.pill i,.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.pill[data-tone=ok]{background:var(--ok-bg);color:var(--ok)}
+.pill[data-tone=warn]{background:var(--wait-bg);color:var(--wait)}
+.pill[data-tone=danger]{background:var(--danger-bg);color:var(--danger)}
+.pill[data-tone=run]{background:var(--accent-bg);color:var(--accent)}
+.dot{color:var(--accent);display:inline-block}
+@keyframes pulse{50%{opacity:.5}}
+@media (prefers-reduced-motion:no-preference){.pill[data-tone=run] i,.dot,.sk{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}}
+
+.intro{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 24px;margin-bottom:16px}
+.intro .lead{flex:1 1 320px;font-size:13.5px}
+#add{margin-left:auto}#add:empty{display:none}
+.said{margin:-4px 0 12px;font-size:13px;color:var(--note)}
+.said:empty{display:none}
+
+.sk{display:block;height:10px;border-radius:4px;background:var(--fill-active)}
+.callout{margin-top:20px;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:var(--accent-bg);padding:12px 16px;color:var(--tx2)}
+.callout.bad{border-color:var(--danger);background:var(--danger-bg);display:flex;align-items:center;gap:12px;color:var(--tx1)}
+.callout.bad p{flex:1}
+
+
+/* ---- added for a provider: a panel of its own, always open. Figures at its right, then days and unsaved work side by side ---- */
+.card{container:card/inline-size}
+.group-h{font-size:13px;font-weight:600;line-height:1.3;color:var(--tx2);margin:24px 0 10px}
+.panels{display:grid;gap:12px;list-style:none;padding:0}
+.figs{display:flex;gap:4px 20px;flex:none}
+.figs span{display:block;font-size:12.5px;line-height:1.4;color:var(--tx3);white-space:nowrap;text-align:right;min-width:74px}
+.figs b{display:block;font-size:15px;font-weight:600;line-height:1.4;color:var(--tx1)}
+.figs .none{min-width:0;padding-top:2px}
+.why{max-width:none}
+.body{display:grid;gap:12px 32px;align-items:start;margin-top:8px}
+@container card (min-width:601px){.body.two{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+.keep{padding-top:4px;border-top:1px solid var(--border-subtle);font-size:12.5px;line-height:1.4;color:var(--tx3)}
+table{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.4}
+th,td{padding:4px 0 4px 14px;text-align:right;font-weight:400;vertical-align:baseline}
+th:first-child,td:first-child{padding-left:0;text-align:left}
+thead th{color:var(--tx3)}
+tbody tr{border-top:1px solid var(--border-subtle)}
+.left thead th:first-child{color:var(--wait)}.days{white-space:nowrap}.left small{display:inline-block;max-width:100%}.left tbody th{overflow-wrap:anywhere}.left td{white-space:nowrap}
+.left small{font-size:12.5px;color:var(--tx3)}
+.foot{font-size:12.5px;color:var(--tx3)}
+.body+.foot,.why+.foot{margin-top:8px}
+.later{margin:0 0 16px;padding:8px 12px;border-radius:8px;background:var(--note-bg);color:var(--note);font-size:13px}
+@container card (max-width:600px){
+  .panel .row{flex-direction:column;gap:6px}
+  .figs{align-self:stretch;justify-content:flex-start}
+  .figs span{text-align:left}
+}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+code{font:12.5px/1.4 var(--font-mono);overflow-wrap:anywhere}
+@container win (max-width:700px){.win{grid-template-columns:minmax(0,1fr)}.rail,.top{display:none}.scroll{padding:24px 16px 40px}}
+@media (max-width:700px){.stage{padding:12px 8px 40px}}
+</style>
+</head>
+<body>
+<div class="demo" role="region" aria-label="Mockup controls, not part of the design">
+  <label>State <select id="d-state"></select></label>
+  <label>Theme <select id="d-theme"><option>light</option><option>dark</option></select></label>
+  <label>Width <select id="d-w"><option>1280</option><option>1000</option><option>800</option><option>390</option></select></label>
+  <label><input type="checkbox" id="d-notes" checked> Notes</label>
+  <span id="about"></span>
+</div>
+
+<div class="stage"><div class="frame">
+  <div class="win">
+    <nav class="rail" aria-label="Settings sections"><h2>Settings</h2><span id="rail"></span></nav>
+    <div class="main">
+      <div class="top"><input disabled placeholder="Find a setting…" aria-label="Search settings" title="Not part of this mockup"></div>
+      <main class="scroll"><div class="page" id="page">
+        <p class="later" id="later" hidden>Later, not part of what ships: “Example Cloud” and “Acme Sandboxes” are invented, to show that another provider is only another panel.</p>
+        <h1>Servers</h1>
+        <div class="intro"><p class="lead">Handed-off tasks that use a Claude model can run on any of these. Chats, routines and other models stay on your box.</p><span id="add"></span></div>
+        <p class="said" role="status" id="said"></p>
+        <div id="problem"></div>
+        <div id="list"></div>
+        <section id="sandboxes" aria-labelledby="sandboxes-h"></section>
+      </div></main>
+    </div>
+  </div>
+</div>
+<section class="notes"><h2>What is new here</h2><ol>
+  <li><span class="new">New 1</span> <b>Sandboxes, with a panel per provider</b>. Asked for. Freestyle is the only provider today. The panel is always open and has no button.</li>
+  <li><span class="new">New 2</span> <b>Agent hours</b>. Asked for. The box doesn’t record them today: cost and hours count from the update that brings this page.</li>
+</ol></section>
+</div>
+
+<script>
+const $=(id)=>document.getElementById(id), esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const mark=(n)=>`<span class="new">New ${n}</span>`;
+const PLUS='<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
+const usd=(n)=>'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const hrs=(h)=>h==null?'—':h>=10||!h?Math.round(h).toLocaleString('en-US')+' h':h.toFixed(1)+' h';
+const per=(c,h)=>h>=1?usd(c/h):'—'; // under one hour the figure says nothing
+
+/* ---------- the wording: the same table as the spec. No line where the pill says it all ---------- */
+function describe(f){const KEY=`<code>${f.key}</code>`;switch(f.state){
+  case 'ready': return ['ok','Ready',''];
+  case 'full': return ['quiet','Full',''];
+  case 'daily_limit': return ['warn','Daily limit reached',`The running tasks could use up today’s $${f.limit}. New tasks go elsewhere for now. A new day starts at 01:00.`];
+  case 'account_full': return ['warn','Account limit reached',`${f.name} gives your account no more sandboxes. New tasks go elsewhere. Manta tries again at ${f.until}.`];
+  case 'key_refused': return ['danger','Key refused',`New tasks go elsewhere. Save a working key in Settings → Secrets as ${KEY}.`];
+  case 'unreachable': return ['danger',`No contact since ${f.at}`,'New tasks go elsewhere. Manta keeps trying.'];
+  case 'no_address': return ['warn','Can’t be used','Your key is saved, but your box has no public address that sandboxes can reach.'];
+  case 'unknown': return ['warn','Not known now',`Your box can’t read what ${f.name} is doing right now.`];
+  case 'switching': return ['run','Changing key','New tasks go elsewhere until the new key is in use.'];
+  case 'off': return ['quiet','Off',f.why?'Turned off in your box’s settings. Ask Manta to turn it on.':f.days.length?`Save the key again in Settings → Secrets as ${KEY} to turn it back on.`
+    :`To turn it on, save your API key in Settings → Secrets as ${KEY}. It starts with a limit of $5 a day.`];
+}}
+
+/* ---------- figures ---------- */
+const DATES=['Today','25 Dec','24 Dec'],SAMPLE=[[12.40,50],[31.20,120],[24.60,100]]; // invented
+const LEFT=[
+  ['Retry failed card payments','web-shop','31 Dec, 11:20'],
+  ['Export invoices as PDF, one file per customer and per month','billing-api','31 Dec, 14:05'],
+  ['Dark mode for the order page','web-shop','31 Dec, 16:42'],
+  ['Speed up the nightly import','data-jobs','31 Dec, 19:10'],
+  ['Fix time zones in weekly reports','billing-api','1 Jan, 09:31']];
+/* one provider: its own state, counts, limits, price and ledger (days, newest first: [cost, hours]) */
+const P=(o={})=>({name:'Freestyle',key:'MANTA_FREESTYLE_KEY',state:'ready',running:8,max:16,limit:60,each:'2 cores, 4 GB memory, about $0.13 an hour',days:SAMPLE,since:'since 24 Dec',left:15,rows:LEFT,...o});
+const fresh=(o={})=>P({running:0,max:5,limit:5,days:[],left:0,rows:[],...o});
+const WEEK=['Today','25 Jan','24 Jan','23 Jan','22 Jan','21 Jan','20 Jan'],W=[[7.40,48],[15.90,104],[4.55,27],[2.10,11],[19.80,131],[20.70,138],[15.40,101]];
+const JAN=LEFT.slice(0,2).map((r,i)=>[r[0],r[1],['29 Jan, 11:20','31 Jan, 14:05'][i]]);
+const month=(o={})=>P({days:W,dates:WEEK,total:[318.60,2070],since:'last 30 days',left:2,rows:JAN,...o});
+const SILENT={name:'hetzner-fsn1',pill:['danger','No contact since 14:02','If it isn’t back by 14:32, its 4 tasks are stopped and your chat is told. Check that it’s on and online. If it is, run a new Add server command on it to repair the connection.'],read:['4 tasks running']};
+const STATES={
+  running:['Usual case','Invented figures and names.',()=>[P()]],
+  idle:['Nothing running','A new user’s limits, a few tasks so far.',()=>[fresh({days:[[.24,1.6],[1.11,7.4]],dates:['Today','25 Dec'],since:'since 25 Dec'})]],
+  first:['Never used','The key was just saved.',()=>[fresh()]],
+  started:['First day after the update','Freestyle was in use before, but the box has only just started counting for this page. Cost and hours start together, so they always match.',()=>[P({days:[[1.71,11.4]],today:14.10,since:'since 14:05 today'})]],
+  month:['After a month','Invented figures at today’s size and price.',()=>[month()]],
+  full:['Sandbox limit reached','Normal on a busy day, so it is grey, like a full server.',()=>[P({state:'full',running:16})]],
+  daily:['Daily limit reached','Manta stops before the limit: it counts what the running tasks could still cost.',()=>[P({state:'daily_limit',running:16,days:[[52.60,346],...SAMPLE.slice(1)]})]],
+  account:['Provider’s own limit reached','The account can’t get more sandboxes from Freestyle.',()=>[P({state:'account_full',running:5,until:'14:20'})]],
+  refused:['Key refused','',()=>[P({state:'key_refused',running:2})]],
+  silent:['Freestyle not answering','The figures are the box’s own, so they stay.',()=>[P({state:'unreachable',at:'14:02'})]],
+  server:['Own server not answering','As built today; unchanged.',()=>[P()]],
+  address:['Key saved, box not reachable','For example a box that is only on Tailscale.',()=>[fresh({state:'no_address'})]],
+  off:['Off, no key','What most people see at first.',()=>[fresh({state:'off'})]],
+  removed:['Off after use','The key was removed. Past usage stays.',()=>[P({state:'off',running:0,left:3,rows:LEFT.slice(0,3)})]],
+  settings:['Off in the box’s settings','Turned off by hand in the box’s settings file, with the key still there.',()=>[fresh({state:'off',why:1})]],
+  switching:['Changing key','For the short time until the box uses a new key.',()=>[P({state:'switching'})]],
+  unknown:['Box can’t tell','The part of the box that runs sandboxes doesn’t answer. The servers still show.',()=>[fresh({state:'unknown'})]],
+  older:['Older box','The app is newer than the box.',()=>null],
+  loading:['Loading','',()=>null],
+  error:['Couldn’t load','Try again plays.',()=>null],
+  later:['LATER: three providers','Not part of what ships. Invented providers and figures.',()=>[
+    fresh({name:'Acme Sandboxes',key:'ACME_SANDBOXES_KEY',state:'off'}),
+    month({name:'Example Cloud',key:'EXAMPLE_CLOUD_KEY',state:'daily_limit',running:4,max:10,limit:20,each:'4 cores, 8 GB memory, about $0.21 an hour',days:[[17.30,71],[9.10,38],[0,0],[0,0],[12.40,52],[6.80,29],[3.20,14]],total:[104.90,438],left:1,rows:[[LEFT[3][0],LEFT[3][1],'30 Jan, 09:12']]}),
+    month()]],
+};
+
+/* ---------- drawing ---------- */
+const text=(name,note,[tone,word,why],read,extra='')=>[`<div class="lab"><div class="name"><b>${esc(name)}</b>${note?`<small>${note}</small>`:''}<span class="pill" data-tone="${tone}"><i aria-hidden="true"></i>${word}</span>${extra}</div>
+  ${read.length?`<div class="read">${read.map((t)=>`<span>${t}</span>`).join('')}</div>`:''}`,why?`<p class="why">${why}</p>`:''];
+const server=(name,note,pill,read,button='')=>{const [a,b]=text(name,note,pill,read);return `<li class="row">${a}${b}</div>${button}</li>`};
+const add=(l)=>l.reduce(([c,h],r)=>[c+r[0],h+r[1]],[0,0]);
+function provider(f,i){
+  const quiet=['off','unknown','no_address'].includes(f.state), used=f.days.length>0, byDay=f.days.length>1, [c,h]=f.total??add(f.days), dates=f.dates??DATES;
+  // today's spend stands in the Today row; without that row (nothing yet, or the first day) it is a reading
+  const [a,why]=text(f.name,'',describe(f),quiet?[]:[`${f.running} of ${f.max} running`,...(byDay?[]:[`${usd(f.today??f.days[0]?.[0]??0)} of $${f.limit} today`])],i?'':mark(2));
+  const figs=used?`<div class="figs"${i?'':' data-feedback="figures" data-feedback-ask="Are these the three figures you want to see first?"'}><span><b>${usd(c)}</b> ${f.since}</span> <span><b>${hrs(h)}</b> agent hours</span> <span><b>${per(c,h)}</b> per agent hour</span></div>`:f.state==='ready'?'<div class="figs"><span class="none">Nothing has run here yet</span></div>':'';
+  const more=f.left-f.rows.length;
+  const days=byDay?`<table class="days"><caption class="vh">${f.name}: usage by day</caption><thead><tr><th scope="col">Day</th><th scope="col">Cost</th><th scope="col"><span class="vh">Agent </span>Hours</th><th scope="col">Per hour</th></tr></thead><tbody>${f.days.map(([c,h],n)=>`<tr><th scope="row">${dates[n]}${n||quiet?'':` (limit $${f.limit})`}</th><td>${usd(c)}</td><td>${hrs(h)}</td><td>${per(c,h)}</td></tr>`).join('')}</tbody></table>`:'';
+  const left=f.left?`<div><table class="left"><caption class="vh">${f.name}: tasks with unsaved work, first to be deleted on top</caption><thead><tr><th scope="col">${f.left} task${f.left===1?'':'s'} with unsaved work</th><th scope="col">Deleted on</th></tr></thead><tbody>${f.rows.map(([t,p,at])=>`<tr><th scope="row">${esc(t)} <small>${esc(p)}</small></th><td>${at}</td></tr>`).join('')}</tbody></table><p class="keep">${more>0?`${more} more later. `:''}To keep ${f.left===1?'it':'one'}, ${f.state==='off'?'save the key again, then ':''}ask Manta to continue the task.</p></div>`:'';
+  return `<li class="card panel"><div><div class="row">${a}</div>${figs}</div>${why}
+  ${days||left?`<div class="body${days&&left?' two':''}"${i?'':' data-feedback="details" data-feedback-ask="Is this the right detail, or can some of it go?"'}>${days}${left}</div>`:''}
+  ${used||!quiet?`<p class="foot">Each sandbox: ${f.each}. Costs are from list prices, not an invoice.</p>`:''}</div></li>`;
+}
+let id='running', said='';
+function draw(){
+  const d=STATES[id][2](), bones='<ul class="card" aria-busy="true" aria-label="Loading servers">'+'<li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:min(300px,100%);margin-bottom:5px"></span></li>'.repeat(2)+'</ul>';
+  $('later').hidden=id!=='later'; $('said').textContent=said;
+  $('add').innerHTML=['loading','error'].includes(id)?'':`<button class="btn primary" data-asis>${PLUS}Add server</button>`;
+  $('problem').innerHTML=id==='error'?'<div class="callout bad" role="alert"><p><b>Couldn’t load your servers.</b> The box didn’t answer.</p><button class="btn" data-retry>Try again</button></div>':'';
+  const remove='<button class="btn" data-asis aria-label="Remove hetzner-fsn1">Remove…</button>';
+  $('list').innerHTML=id==='error'?'':id==='loading'?bones:`<ul class="card" aria-label="Servers">${server('my-box','This box',['ok','Ready',''],['2 of 10 tasks running','Processor 34% used','Memory 52% used','90 GB disk free'])}${id==='server'?server(SILENT.name,'',SILENT.pill,SILENT.read,remove):server('hetzner-fsn1','',['quiet','Full',''],['4 of 4 tasks running','Processor 71% used','Memory 66% used','182 GB disk free'],remove)}</ul>`;
+  $('sandboxes').hidden=id==='error';
+  $('sandboxes').innerHTML=`<h2 class="group-h" id="sandboxes-h">Sandboxes ${mark(1)}</h2>`+(id==='loading'?bones.replace('servers','sandboxes').replace(/(<li>.*?<\/li>).*<\/ul>/,'$1</ul>'):d?`<ul class="panels">${d.map(provider).join('')}</ul>`:'<p class="foot" role="note">Update your box to see sandboxes here</p>');
+  $('about').textContent=STATES[id][1];
+}
+document.addEventListener('click',(e)=>{if(e.target.closest('[data-retry]')){load('running');return document.querySelector('.btn.primary').focus()}const b=e.target.closest('[data-asis]');if(!b)return;const was=b.getAttribute('aria-label');said='Mockup: this button works as it does today, so it isn’t played here.';draw();(was?document.querySelector(`[aria-label="${was}"]`):document.querySelector('.btn.primary')).focus()});
+
+/* ---------- mockup bar ---------- */
+$('rail').innerHTML=[['General'],['SETUP',1],['Box'],['Servers'],['Accounts'],['Models'],['Background work'],['AGENT',1],['Sessions'],['Knowledge'],['Research sources'],['Files'],['Extensions'],['Secrets'],['Voice']].map(([t,g])=>g?`<div aria-hidden="true">${t}</div>`:t==='Servers'?`<button aria-current="page">${t}</button>`:`<button disabled title="Not part of this mockup">${t}</button>`).join('');
+const q=new URLSearchParams(location.search);
+$('d-state').innerHTML=Object.entries(STATES).map(([k,[l]])=>`<option value="${k}">${l}</option>`).join('');
+const load=(s)=>{id=STATES[s]?s:'running';said='';$('d-state').value=id;draw()}; $('d-state').onchange=(e)=>load(e.target.value);
+const theme=(t)=>{document.documentElement.dataset.theme=t;$('d-theme').value=t}; $('d-theme').onchange=(e)=>theme(e.target.value);
+const width=(w)=>{document.documentElement.style.setProperty('--w',w+'px');$('d-w').value=w}; $('d-w').onchange=(e)=>width(e.target.value);
+const notes=(on)=>{document.body.classList.toggle('no-notes',!on);$('d-notes').checked=on}; $('d-notes').onchange=(e)=>notes(e.target.checked);
+theme(q.get('theme')??(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')); width(['1000','800','390'].includes(q.get('w'))?q.get('w'):'1280'); notes(q.get('notes')!=='0'); load(q.get('state')??'running');
+</script>
+</body>
+</html>

@@ -7,7 +7,9 @@ import { createCoordinatorCore, memStore } from "../../shared/workerProtocol/ind
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
 import { createFreestyleProvider } from "./freestyle.mjs";
 import { createMachines } from "./machines.mjs";
+import { hourlyUsd } from "./spend.mjs";
 import { openState } from "./state.mjs";
+import { usageNow } from "./usage.mjs";
 
 const HOUR = 3600000;
 const LOGIN = { token: "MARKER-model-token" };
@@ -748,4 +750,77 @@ test("a wake writes one line with its own steps, ready or not", async (t) => {
   await settle();
   assert.equal(late.error, "no machine within 30 s (waiting for its worker)");
   assert.deepEqual(timing(w), ["warn run job-1:3: no machine after 30.0 s (prepared 0.4, started 0.9)"]);
+});
+
+// The provider's usage ledger (usage.mjs), as the machines write it.
+function ledgered() {
+  const w = world();
+  writeFileSync(w.file, JSON.stringify({ usage: { freestyle: { from: 0, days: {} } } }));
+  w.boot();
+  w.used = () => usageNow(w.saved(), "freestyle", w.t).days.reduce((sum, d) => ({ usd: sum.usd + d.usd, hours: sum.hours + d.hours }), { usd: 0, hours: 0 });
+  // the machine takes a while to be made: that is start-up, not agent hours
+  w.f.hooks.createVm = () => void (w.t += HOUR / 4);
+  return w;
+}
+const close = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
+
+test("usage: agent hours run from the ready worker to the result, not while starting up or paused", async () => {
+  const w = ledgered();
+  await w.acquire();
+  w.t += HOUR;
+  w.m.worked("job-1:1"); // the result
+  w.t += HOUR / 10; // a slow pause
+  await w.m.pause("job-1:1", { keep: false, git: SAVED });
+  w.t += 2 * HOUR;
+  close(w.used().hours, 1);
+  w.m.worked("job-1:1"); // a result delivered again adds nothing
+  close(w.used().hours, 1);
+});
+
+test("usage: a machine paused without a result stops counting there; its cost is the limit's, apart from paused storage", async () => {
+  const w = ledgered();
+  await w.acquire();
+  w.t += HOUR;
+  await w.m.pause("job-1:1", { keep: false, git: SAVED });
+  close(w.used().hours, 1);
+  const days = Object.values(w.saved().days).reduce((a, b) => a + b, 0);
+  close(w.used().usd, days);
+});
+
+test("usage: a restart in the middle of a run loses and doubles nothing; a woken machine counts again from ready", async () => {
+  const w = ledgered();
+  const first = await w.acquire();
+  w.t += HOUR;
+  w.boot();
+  w.t += HOUR / 2;
+  await w.m.pause("job-1:1", { keep: false, git: SAVED });
+  w.boot();
+  close(w.used().hours, 1.5);
+  w.t += 3 * HOUR;
+  w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", first.workerId));
+  await w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: 2 * HOUR });
+  w.t += HOUR;
+  w.m.worked("job-1:2");
+  close(w.used().hours, 2.5);
+});
+
+test("usage: a machine past its time limit stops counting", async () => {
+  const w = ledgered();
+  await w.acquire(); // 2 h and 15 min of margin, from when it was made: a quarter of an hour of that was start-up
+  w.t += 10 * HOUR;
+  close(w.used().hours, 2);
+  w.m.worked("job-1:1");
+  close(w.used().hours, 2);
+});
+
+test("usage: with a damaged ledger, repeated clean-up books a machine's spend once", async () => {
+  const w = world();
+  writeFileSync(w.file, JSON.stringify({ usage: { freestyle: { from: 0, days: null } } }));
+  w.boot();
+  await w.acquire();
+  w.t += 10 * HOUR; // nobody knows its run: the sweep deletes it, billed up to its cap of 2 h 15
+  for (let i = 0; i < 3; i++) await w.m.sweep().catch(() => {});
+  assert.deepEqual(w.saved().machines, {});
+  const booked = Object.values(w.saved().days).reduce((a, b) => a + b, 0);
+  close(booked, hourlyUsd({ cpu: 8, memoryGiB: 16, storageGiB: 64 }) * 2.25);
 });
