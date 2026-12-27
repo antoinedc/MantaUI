@@ -1,0 +1,348 @@
+// The `ask_line` tool (spec 2026-12-27-asks-part-2-build §2-4), behind POST /api/asks/line: how the main conversation and an ask's
+// working conversation read and change the list where side chats are on. This file checks who may do what; work.mjs does what reaches a
+// conversation. A call is all or nothing: every operation is planned first, then all are written in one transaction.
+import { createHash } from "node:crypto";
+import Ajv from "ajv";
+import { splitAttachedFiles } from "../../shared/attachedFiles.mjs";
+import { replyInputs } from "../chatCommandRules.mjs";
+import { canonical, verifyRequestCall } from "../requests/delivery.mjs";
+import { RequestError, refuse, requireObject, requireString } from "../requests/errors.mjs";
+import { createAskStore } from "./store.mjs";
+import { NOW_MAX, TITLE_MAX, textProblem } from "./text.mjs";
+import { askOfSession, readerChoice, readingOf } from "./work.mjs";
+
+export const READ_WAIT_MS = 20_000;
+const LIST_MAX = 100;
+const TIMELINE_PAGES = 5;
+const TEXT_SHOWN = 200;
+const BOTH = ["main", "work"];
+const MAIN = ["main"];
+
+const str = (maxLength) => ({ type: "string", minLength: 1, maxLength });
+const messages = { type: "array", minItems: 1, maxItems: 10, items: str(200) };
+const ask = str(200);
+const shown = (text) => (text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)}…` : text);
+
+/**
+ * @param {object} deps
+ * @param {object} deps.handle  the request store's `trackerHandle()`
+ * @param {ReturnType<import("./work.mjs").createAskWork>} deps.work
+ * @param {{settled: (messageIds: string[], waitMs: number) => Promise<object[]>}|null} [deps.reader]  absent: nothing is read
+ * @param {() => Promise<string[]>} deps.lineProjects  the projects with side chats on
+ * @param {(sessionID: string) => Promise<{led: boolean, project: string|null, own: boolean}>} deps.facts
+ * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.listMessages  for the verified-call check
+ * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.timeline  the newest raw records, oldest first
+ * @param {(messageID: string, sessionID: string) => boolean} deps.userStarted
+ * @param {(sessionID: string) => {parts: {sessionId: string}[]}} deps.thread
+ * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ */
+export function createLineTool({ handle, work, reader = null, lineProjects, facts, listMessages, timeline, userStarted, thread, publish, now = Date.now }) {
+  const store = createAskStore({ handle, now });
+  const parts = (sid) => thread(sid).parts.map((p) => p.sessionId);
+  const title = (value) => checked(value, TITLE_MAX, "title");
+  function checked(value, max, what) {
+    const problem = textProblem(value, max);
+    if (problem) refuse("invalid_input", `That ${what} was refused: ${problem}`);
+    return value.trim();
+  }
+
+  /**
+   * Who is calling: null when the conversation takes no part. `role` "work": the working conversation of the ask `mine`, whose list is
+   * that ask's project; "main": a chat Manta leads, on its project (Manta's own chat: every project that is on).
+   */
+  async function callerOf(sessionID) {
+    const on = await lineProjects();
+    if (!on.length) return null;
+    const f = await facts(sessionID);
+    if (!f.led) return null;
+    const mine = askOfSession(store, thread, sessionID);
+    const projects = mine ? on.filter((p) => p === mine.project_slug) : f.own ? on : on.filter((p) => p === f.project);
+    return projects.length ? { sessionID, role: mine ? "work" : "main", mine: mine?.id ?? null, projects, own: !mine && f.own } : null;
+  }
+  /** "main", "work", or null: does this conversation get the tool, and which rules? Throws when it can't be told. */
+  const roleOf = async (sessionID) => (await callerOf(sessionID))?.role ?? null;
+  const offeredTo = async (sessionID) => !!(await roleOf(sessionID));
+
+  function askIn(caller, id) {
+    const a = store.survivor(id);
+    if (!a || !caller.projects.includes(a.project_slug)) refuse("not_found", `There is no ask ${id} here`, 404);
+    return a;
+  }
+  /** Is the caller this ask's working conversation (through handoffs)? */
+  const runs = (caller, a) => caller.role === "work" && !!a.work_session && parts(caller.sessionID).includes(a.work_session);
+  /** A working conversation changes its own ask only. */
+  function ownLine(caller, id) {
+    const a = askIn(caller, id);
+    if (caller.role === "work" && !runs(caller, a)) refuse("invalid_input", `${a.id} is handled in another conversation`, 409);
+    return a;
+  }
+
+  /** The user's messages an `open` or `none` is about: those named, else the one this reply answers. */
+  async function messagesFor(o, ctx) {
+    let ids = o.messages;
+    if (!ids) {
+      const answered = await ctx.answered();
+      if (answered.length !== 1) {
+        refuse("which_message", `Name the user's message in "messages", by its id${answered.length ? `: ${answered.map((m) => m.id).join(", ")}` : ""}`, 409);
+      }
+      ids = [answered[0].id];
+    }
+    return Promise.all([...new Set(ids)].map((id) => work.named(id, ctx.caller.sessionID)));
+  }
+  /** Manta files a message only when nothing reads it or its reading failed. */
+  function refuseRead(messageId) {
+    const { state, decided } = readingOf(store, messageId);
+    if (state === "pending") refuse("invalid_input", `${messageId} is still being read: call lines, then decide`, 409);
+    if (state !== "done") return;
+    const { opened, joined } = readerChoice(decided);
+    const has = [...opened, ...joined].map((x) => store.survivor(x.ask)).map((a) => `${a.id} "${a.title}"`);
+    refuse("invalid_input", `${messageId} is already filed: ${has.length ? has.join(", ") : "it asks for nothing new"}`, 409);
+  }
+  /** Inside the writing transaction: the reading is Manta's from here on, so a late reading opens nothing. */
+  function claim(m, project) {
+    refuseRead(m.messageId);
+    const { state } = readingOf(store, m.messageId);
+    if (state === "none") store.addReading({ messageId: m.messageId, sessionId: m.sessionId, project, state: "lead" });
+    else if (state === "failed") store.moveReading(m.messageId, "failed", { state: "lead" });
+  }
+
+  const view = (id) => {
+    const a = store.survivor(id);
+    return { ask: a.id, project: a.project_slug, title: a.title, state: a.state };
+  };
+  /** A plan of work.mjs, answered with the ask as it then is. `conversation`: what was sent to, to say whether it went out. */
+  const planned = (op, p, { sends = false } = {}) => ({
+    project: p.project,
+    commit: () => {
+      const out = p.commit();
+      return { op, ...out, ...view(out.ask) };
+    },
+    ...(sends ? { sendsTo: (result) => p.conversation ?? result.ask } : {}),
+  });
+  const tied = (p, copies) => ({
+    ...p,
+    commit: () => {
+      const out = p.commit();
+      for (const m of copies) store.decide(m.messageId, out.ask, m.sessionId, "added");
+      return out;
+    },
+  });
+
+  async function planLines(_o, ctx) {
+    const { caller } = ctx;
+    const answered = await ctx.answered();
+    const ids = answered.map((m) => m.id);
+    // What is written inside a line isn't read, so there is nothing to wait for there.
+    const readings = reader && ids.length && caller.role === "main" ? await reader.settled(ids, READ_WAIT_MS) : ids.map((id) => readingOf(store, id));
+    const line = (x) => ({ ...view(x.ask), sentences: x.sentences });
+    const commit = () => ({
+      op: "lines",
+      messages: readings.map(({ messageId, state, decided }) => {
+        const { opened, joined, unfiled } = readerChoice(state === "done" ? decided : null);
+        return {
+          id: messageId,
+          text: shown(answered.find((m) => m.id === messageId).text),
+          reading: state,
+          ...(state === "pending" ? { note: "still being read: call lines again before filing it" } : {}),
+          ...(state === "done" ? { opened: opened.map(line), joined: joined.map(line), unfiled } : {}),
+        };
+      }),
+      asks: caller.projects.flatMap((p) => store.openAsks(p, LIST_MAX)).map((a) => ({
+        ask: a.id,
+        project: a.project_slug,
+        title: a.title,
+        ...(a.now_text ? { now: a.now_text } : {}),
+        conversation: !!a.work_session,
+        ...(a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
+        ...(a.id === caller.mine ? { thisOne: true } : {}),
+      })),
+    });
+    return { commit };
+  }
+
+  async function planStart(o, { caller }) {
+    const a = askIn(caller, o.ask);
+    // A working conversation starts only the lines it opened or split off itself.
+    if (caller.role === "work" && !runs(caller, a) && store.saved(`ask:madeBy:${a.id}`)?.value !== caller.mine) {
+      refuse("invalid_input", `${a.id} isn't yours to start`, 409);
+    }
+    return planned("start", await work.plans.start({ ask: a.id, brief: o.brief, now: o.now }), { sends: true });
+  }
+
+  async function planAdd(o, { caller, adds }) {
+    const a = askIn(caller, o.ask);
+    const alsoNamed = adds.filter((x) => x.ask !== o.ask && x.messages.some((m) => o.messages.includes(m))).map((x) => store.survivor(x.ask)?.id);
+    return planned("add", await work.plans.tell({ ...o, ask: a.id, sessionID: caller.sessionID, alsoNamed }), { sends: true });
+  }
+
+  async function planNow(o, { caller }) {
+    const a = ownLine(caller, o.ask);
+    return planned("now", await work.plans.now({ ...o, ask: a.id, sessionID: caller.sessionID }));
+  }
+
+  async function planFinish(o, { caller }) {
+    const a = ownLine(caller, o.ask);
+    if (caller.role === "main" && a.work_session) refuse("invalid_input", `${a.id} runs in its own conversation, which finishes it: pass the user's message on with add`, 409);
+    const copies = await Promise.all((o.messages ?? []).map((id) => work.named(id, caller.sessionID, a.id)));
+    return planned("finish", tied(await work.plans.finish({ ...o, ask: a.id, sessionID: caller.sessionID }), copies));
+  }
+
+  async function planDrop(o, { caller }) {
+    const a = ownLine(caller, o.ask);
+    const p = planned("drop", await work.plans.drop({ ...o, ask: a.id, sessionID: caller.sessionID }), { sends: true });
+    return { ...p, sendsTo: (result) => (result.passedOn ? result.ask : null) };
+  }
+
+  async function planOpen(o, ctx) {
+    const { caller } = ctx;
+    if (caller.own && !o.project) refuse("invalid_input", "Name the project this ask is for");
+    const project = o.project ?? caller.projects[0];
+    if (!caller.projects.includes(project)) refuse("invalid_input", `Asks aren't recorded for ${project} from here`);
+    const name = title(o.title);
+    const nowText = o.now === undefined ? null : checked(o.now, NOW_MAX, "sub-line");
+    const found = await messagesFor(o, ctx);
+    for (const m of found) refuseRead(m.messageId);
+    const commit = () => {
+      for (const m of found) claim(m, project);
+      const a = store.create({ project, title: name, nowText, session: work.mainOf(caller.sessionID), openedMessage: found[0].messageId });
+      for (const m of found) store.decide(m.messageId, a.id, m.sessionId, "opened");
+      if (caller.mine) store.save(`ask:madeBy:${a.id}`, "", caller.mine);
+      return { op: "open", ...view(a.id) };
+    };
+    return { project, commit };
+  }
+
+  async function planNone(o, ctx) {
+    const found = await messagesFor(o, ctx);
+    for (const m of found) refuseRead(m.messageId);
+    const commit = () => {
+      for (const m of found) {
+        claim(m, ctx.caller.projects[0]);
+        // "not an ask" never overrides a tie
+        if (!store.decisions(m.messageId).length) store.decide(m.messageId, "", m.sessionId, "none");
+      }
+      return { op: "none" };
+    };
+    return { commit };
+  }
+
+  async function planMerge(o, { caller }) {
+    const [from, into] = [askIn(caller, o.ask), askIn(caller, o.into)];
+    if (caller.role === "work" && !runs(caller, from) && !runs(caller, into)) refuse("invalid_input", "Neither of those is this conversation's line", 409);
+    return planned("merge", await work.plans.merge({ ...o, ask: from.id, into: into.id, sessionID: caller.sessionID }), { sends: true });
+  }
+
+  async function planSplit(o, { caller }) {
+    const a = ownLine(caller, o.ask);
+    const p = planned("split", await work.plans.split({ ...o, ask: a.id, sessionID: caller.sessionID }), { sends: true });
+    return {
+      ...p,
+      commit: () => {
+        const out = p.commit();
+        if (caller.mine) store.save(`ask:madeBy:${out.ask}`, "", caller.mine);
+        return out;
+      },
+    };
+  }
+
+  // Every operation: its fields, the ones it needs, who may call it, and its plan. Brief D registers `answer` here.
+  const OPS = {
+    lines: { fields: {}, required: [], who: BOTH, plan: planLines },
+    start: { fields: { ask, brief: str(20000), now: str(500) }, required: ["ask", "brief"], who: BOTH, plan: planStart },
+    add: { fields: { ask, messages, context: str(4000), now: str(500) }, required: ["ask", "messages"], who: MAIN, plan: planAdd },
+    now: { fields: { ask, now: str(500), title: str(500) }, required: ["ask", "now"], who: BOTH, plan: planNow },
+    finish: { fields: { ask, result: str(1000), link: str(500), messages }, required: ["ask", "result"], who: BOTH, plan: planFinish },
+    drop: { fields: { ask, reason: str(500), messages }, required: ["ask", "reason"], who: BOTH, plan: planDrop },
+    open: { fields: { title: str(500), project: str(63), now: str(500), messages }, required: ["title"], who: BOTH, plan: planOpen },
+    none: { fields: { messages }, required: [], who: MAIN, plan: planNone },
+    merge: { fields: { ask, into: ask, messages }, required: ["ask", "into", "messages"], who: BOTH, plan: planMerge },
+    split: { fields: { ask, title: str(500), messages, words: str(2000) }, required: ["ask", "title", "messages"], who: BOTH, plan: planSplit },
+  };
+  const validOps = new Ajv({ allErrors: false }).compile({
+    type: "array",
+    minItems: 1,
+    maxItems: 20,
+    items: {
+      anyOf: Object.entries(OPS).map(([name, { fields, required }]) => ({
+        type: "object", additionalProperties: false, required: ["op", ...required], properties: { op: { const: name }, ...fields },
+      })),
+    },
+  });
+  const needs = Object.entries(OPS).filter(([, o]) => o.required.length).map(([name, o]) => `${name} needs ${o.required.join(", ")}`).join("; ");
+
+  /** The user's messages this reply answers, oldest first. A card's answer already belongs to the card's ask. */
+  async function answeredBy(sessionID, messageID) {
+    const records = await timeline(sessionID, { maxPages: TIMELINE_PAGES });
+    const at = records.findIndex((r) => r.id === messageID);
+    if (at < 0) refuse("unavailable", "Couldn't read this reply's messages. Try again", 503);
+    const carded = (id) => store.decisions(id).includes("card") && !store.messagesOf("").some((m) => m.message_id === id);
+    return replyInputs(records.slice(0, at + 1))
+      .filter((r) => r?.type === "user" && userStarted(r.id, sessionID) && !carded(r.id))
+      .sort((x, y) => x.time.created - y.time.created)
+      .map((r) => ({ id: r.id, text: splitAttachedFiles(String(r.text ?? "")).text }));
+  }
+
+  async function apply(input) {
+    requireObject(input, ["sessionID", "messageID", "callID", "directory", "ops"], ["sessionID", "messageID", "callID", "ops"]);
+    const { sessionID, messageID, callID, ops } = input;
+    for (const v of [sessionID, messageID, callID]) requireString(v, 200);
+    if (!validOps(ops)) refuse("invalid_input", `Those operations aren't valid: ${needs}; messages is a list of ids`);
+    const key = `ask:line:${sessionID}:${messageID}:${callID}`;
+    const hash = createHash("sha256").update(canonical(ops)).digest("hex");
+    const replayOf = (prior) => {
+      if (prior.hash !== hash) refuse("idempotency_conflict", "This call's operations changed", 409);
+      return prior.value;
+    };
+    const prior = store.saved(key);
+    await verifyRequestCall(listMessages, "ask_line", input, { replay: !!prior });
+    if (prior) return replayOf(prior);
+
+    const caller = await callerOf(sessionID);
+    if (!caller) refuse("not_enrolled", "Asks aren't recorded in this conversation", 403);
+    const other = ops.find((o) => !OPS[o.op].who.includes(caller.role));
+    if (other) refuse("invalid_input", `Only the main conversation can use ${other.op}: this one runs one line of the list`, 409);
+    let answered;
+    const ctx = { caller, adds: ops.filter((o) => o.op === "add"), answered: () => (answered ??= answeredBy(sessionID, messageID)) };
+    const plans = [];
+    for (const o of ops) plans.push(await OPS[o.op].plan(o, ctx));
+
+    const written = store.tx(() => {
+      const again = store.saved(key); // a second copy of this call may have run while this one was reading
+      if (again) return { value: replayOf(again), replayed: true };
+      const value = { v: 1, ok: true, results: plans.map((p) => p.commit()) };
+      store.save(key, hash, value);
+      return { value };
+    });
+    if (written.replayed) return written.value;
+    for (const project of new Set(plans.map((p) => p.project).filter(Boolean))) publish({ kind: "asks.changed", payload: { project } });
+    // Sends what was queued; each operation that reaches a conversation says whether it went out.
+    const results = [];
+    for (const [i, result] of written.value.results.entries()) {
+      const to = plans[i].sendsTo?.(result);
+      results.push(to ? { ...result, ...(await work.sent(to)) } : result);
+    }
+    if (ops.some((o) => o.op === "finish")) await work.pump(); // the result's sentence goes to the main conversation
+    return { ...written.value, results };
+  }
+
+  return { apply, roleOf, offeredTo };
+}
+
+/** POST /api/asks/line: the `ask_line` tool's one call. Behind the box's auth gate (index.mjs). */
+export function createLineRoute({ tool, readJsonBody, respondJson, warn = console.warn }) {
+  return async (req, res, url) => {
+    if (url.pathname !== "/api/asks/line") return false;
+    if (req.method !== "POST") {
+      respondJson(res, 405, { error: "method not allowed" });
+      return true;
+    }
+    try {
+      respondJson(res, 200, await tool.apply(await readJsonBody(req)));
+    } catch (e) {
+      // class-2 (BET-1460): `ask_line` is a model-only tool, not a UI read; its error text goes back to the model.
+      respondJson(res, e instanceof RequestError ? e.status : 503, { v: 1, ok: false, code: e.code ?? "unavailable", error: String(e?.message ?? e) });
+      if (!(e instanceof RequestError)) warn("[asks] the ask_line call failed:", e?.message ?? e);
+    }
+    return true;
+  };
+}

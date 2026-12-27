@@ -16,6 +16,8 @@ const FINISHES_SHOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const BACKOFF_MS = 30_000;
 const BACKOFF_CAP_MS = 8 * 60_000;
 const RUN_LIVE = new Set(["queued", "running"]);
+/** What takes a finished or dropped line up again. */
+const REOPEN = Object.freeze({ state: "open", result: null, link: null, reason: null, ended_at: null });
 
 /** The ask a conversation is the working one of (through handoffs and merges), or null. */
 export function askOfSession(store, thread, sessionID) {
@@ -25,6 +27,18 @@ export function askOfSession(store, thread, sessionID) {
     if (row) return store.survivor(row.id);
   }
   return null;
+}
+
+/** Where a message's reading stands, shaped like the reader's `settled`: `state` `none` when there is no reading. */
+export function readingOf(store, messageId) {
+  const row = store.reading(messageId);
+  return { messageId, state: row?.state ?? "none", decided: JSON.parse(row?.decided ?? "null") };
+}
+
+/** What the reader did with a message: the one place that knows the shape of a done reading's `decided`. */
+export function readerChoice(decided) {
+  const { opened = [], joined = [], unfiled = [] } = decided ?? {};
+  return { opened, joined, unfiled };
 }
 
 const quoted = (text) => text.split("\n").map((l) => `> ${l}`).join("\n");
@@ -186,8 +200,11 @@ export function createAskWork({
 
   // ---- the operations ----
 
+  // Each operation is planned (reads and checks) and returns `commit`, which writes inside the caller's transaction and checks again what
+  // could have changed meanwhile. So one tool call of several operations is applied as a whole or not at all (lineTool.mjs).
+
   /** Opens the ask's working conversation with the brief and the user's messages word for word. */
-  async function start({ ask: askId, brief, now: line }) {
+  async function planStart({ ask: askId, brief, now: line }) {
     const a = await need(askId);
     const refuseSecond = (x) => {
       if (x.work_session) refuse("invalid_input", `${x.id} already has its conversation: use add`, 409);
@@ -206,7 +223,7 @@ export function createAskWork({
     const messages = (await Promise.all([...ties].map(([id, sid]) => copyOf(id, sid)))).sort((x, y) => x.at - y.at);
 
     const session = `ses_${randomUUID().replaceAll("-", "")}`;
-    handle.tx(() => {
+    const commit = () => {
       const fresh = store.survivor(a.id);
       stillOpen(fresh);
       refuseSecond(fresh);
@@ -219,54 +236,111 @@ export function createAskWork({
         prompt(a.id, `From Manta. This conversation is for one thing the user asked for: "${a.title}" (${a.id}). The user's own messages about it follow, word for word.\n\n${brief.trim()}`),
         ...messages.map((m) => copy(a.id, m)),
       ]);
-    });
-    changed(a.project_slug);
-    return { ok: true, ask: a.id, sessionId: session, ...(await sent(a.id)) };
+      return { ask: a.id, sessionId: session };
+    };
+    return { project: a.project_slug, commit };
   }
 
-  /** Passes the user's own messages to the ask's working conversation, each once per ask. `context` is Manta's, and marked so. */
-  async function tell({ ask: askId, messages, context, now: line, sessionID }) {
+  /** A message passed to another ask than the reader chose moves there: the joins nobody confirmed are undone, and the move recorded. */
+  function moveFromReader(to, messageId, by, alsoNamed) {
+    const { opened, joined } = readerChoice(readingOf(store, messageId).decided);
+    const stands = (x) => store.survivor(x.ask)?.id;
+    if ([...opened, ...joined].some((x) => stands(x) === to)) return;
+    for (const from of new Set(joined.map(stands))) {
+      if (!from || alsoNamed.includes(from) || told(from, messageId) || !tiesOf(from).some((t) => t.message_id === messageId)) continue;
+      for (const x of family(from)) store.untie(messageId, x);
+      store.event(from, "moved", { to, by, messages: [messageId], readings: [messageId] });
+    }
+  }
+
+  /**
+   * Passes the user's own messages to the ask's working conversation, each once per ask. `context` is Manta's, and marked so.
+   * `alsoNamed`: the other asks the same call passes these messages to. A new message takes a finished or dropped line up again.
+   */
+  async function planTell({ ask: askId, messages, context, now: line, sessionID, alsoNamed = [] }) {
     const a = await need(askId);
     if (!a.work_session) refuse("invalid_input", `${a.id} has no conversation yet: use start`, 409);
     if (!messages?.length) refuse("invalid_input", "Name the user's messages to pass on");
     const nowText = line === undefined ? null : checked(line, NOW_MAX, "sub-line");
     const copies = await Promise.all(messages.map((id) => named(id, sessionID, a.id)));
-    const result = handle.tx(() => {
+    const commit = () => {
       const fresh = copies.filter((m) => !told(a.id, m.messageId));
       for (const m of fresh) {
+        moveFromReader(a.id, m.messageId, sessionID, alsoNamed);
         markTold(a.id, m.messageId);
         store.decide(m.messageId, a.id, m.sessionId, "added");
       }
-      if (nowText) store.update(a.id, { now_text: nowText });
-      else if (fresh.length) store.update(a.id, {});
+      const reopen = fresh.length && store.ask(a.id).state !== "open" ? REOPEN : {};
+      if (nowText || fresh.length) store.update(a.id, { ...reopen, ...(nowText ? { now_text: nowText } : {}) });
       if (fresh.length) enqueue([...(context?.trim() ? [prompt(a.id, `From Manta, not the user's words: ${context.trim()}`)] : []), ...fresh.map((m) => copy(a.id, m))]);
-      return { sent: fresh.map((m) => m.messageId), already: copies.filter((m) => !fresh.includes(m)).map((m) => m.messageId) };
-    });
-    changed(a.project_slug);
-    return { ok: true, ask: a.id, ...result, ...(await sent(a.id)) };
+      return { ask: a.id, sent: fresh.map((m) => m.messageId), already: copies.filter((m) => !fresh.includes(m)).map((m) => m.messageId) };
+    };
+    return { project: a.project_slug, commit };
+  }
+
+  /** The sub-line, and the title when the goal itself changed. From its own conversation it also takes an ended line up again. */
+  async function planNow({ ask: askId, now: line, title, sessionID }) {
+    const a = await need(askId);
+    const nowText = checked(line, NOW_MAX, "sub-line");
+    const name = title === undefined ? null : checked(title, TITLE_MAX, "title");
+    const own = !!a.work_session && parts(sessionID).includes(a.work_session);
+    const commit = () => {
+      const fresh = store.survivor(a.id);
+      if (!own) stillOpen(fresh);
+      store.update(fresh.id, { ...(fresh.state === "open" ? {} : REOPEN), now_text: nowText, ...(name ? { title: name } : {}) });
+      if (name && name !== fresh.title) store.event(fresh.id, "retitled", { from: fresh.title, to: name, by: sessionID });
+      return { ask: fresh.id };
+    };
+    return { project: a.project_slug, commit };
+  }
+
+  /**
+   * Drops the ask. From another conversation than its working one, the wish is delivered there instead, with the user's messages: that one
+   * stops its tasks and drops it.
+   */
+  async function planDrop({ ask: askId, reason, messages = [], sessionID }) {
+    const a = await need(askId);
+    const passOn = !!a.work_session && !parts(sessionID).includes(a.work_session);
+    const copies = await Promise.all(messages.map((id) => named(id, sessionID, a.id)));
+    const commit = () => {
+      const fresh = store.survivor(a.id);
+      stillOpen(fresh);
+      if (passOn) {
+        if (fresh.work_session !== a.work_session) refuse("conflict", "That ask just changed. Try again", 409);
+        const untold = copies.filter((m) => !told(a.id, m.messageId));
+        for (const m of untold) markTold(a.id, m.messageId);
+        enqueue([
+          prompt(a.id, `From Manta. The user wants this dropped: ${reason}. Stop the tasks you started for it, then drop it with ask_line.`),
+          ...untold.map((m) => copy(a.id, m)),
+        ]);
+      } else store.update(a.id, { state: "dropped", reason, ended_at: now() });
+      for (const m of copies) store.decide(m.messageId, a.id, m.sessionId, "added");
+      return { ask: a.id, ...(passOn ? { passedOn: true } : {}) };
+    };
+    return { project: a.project_slug, commit };
   }
 
   /** Ends the ask. Only a finish by its working conversation is posted to the main one: what Manta does itself, its reply says. */
-  async function finish({ ask: askId, result, link, sessionID }) {
+  async function planFinish({ ask: askId, result, link, sessionID }) {
     const a = await need(askId);
     const text = checked(result, NOW_MAX, "result");
     const caller = parts(sessionID);
     const own = !!a.work_session && caller.includes(a.work_session);
     if (!own && askOfSession(store, thread, sessionID)) refuse("invalid_input", `${a.id} is handled in another conversation`, 409);
     const jobs = new Map((await runs()).map((j) => [j.id, j]));
-    handle.tx(() => {
+    const commit = () => {
       stillOpen(store.ask(a.id));
       const running = linksOf(a.id).map((l) => (l.kind === "run" ? jobs.get(l.ref) : null)).find((j) => j && RUN_LIVE.has(j.status) && !j.tracker);
       if (running) refuse("invalid_input", `${a.id} isn't finished: "${running.name ?? running.id}" (${running.id}) is still ${running.status}`, 409);
       store.update(a.id, { state: "done", result: text, link: link ?? null, ended_at: now() });
-      if (!own) return;
+      const done = { ask: a.id, state: "done", posted: own };
+      if (!own) return done;
       const post = { kind: "finish", ask: a.id, id: mintPromptId(), title: a.title, text, session: mainOf(a.home_session) };
       keep(`ask:finish:${a.id}`, { messageId: post.id, session: post.session, title: post.title, text, at: now() });
       enqueue([post]);
-    });
-    changed(a.project_slug);
-    await pump();
-    return { ok: true, ask: a.id, state: "done", posted: own };
+      return done;
+    };
+    return { project: a.project_slug, commit };
   }
 
   /** The finish sentences of a project, so the screen can draw one before its note is in the transcript. */
@@ -279,7 +353,7 @@ export function createAskWork({
   }
 
   /** `askId` was the same wish as `into`: everything of its is read through `into` from now on. */
-  async function merge({ ask: askId, into, messages, sessionID }) {
+  async function planMerge({ ask: askId, into, messages, sessionID }) {
     const [from, to] = [await need(askId), await need(into)];
     if (from.id === to.id) refuse("invalid_input", "Those are already one ask", 409);
     if (from.project_slug !== to.project_slug) refuse("invalid_input", "Those asks belong to different projects");
@@ -290,7 +364,7 @@ export function createAskWork({
     // Taken over: the survivor's messages are what the conversation hasn't seen. Both had one: the other's go to the survivor's.
     const theirs = from.work_session ? await ownCopies(to.work_session ? from : to) : [];
 
-    handle.tx(() => {
+    const commit = () => {
       const a = store.ask(from.id);
       const b = store.ask(to.id);
       if (a.merged_into || b.merged_into || a.work_session !== from.work_session || b.work_session !== to.work_session) {
@@ -322,20 +396,20 @@ export function createAskWork({
       }
       store.update(b.id, {});
       store.event(a.id, "merged", { into: b.id, by: sessionID, messages, readings });
-    });
-    changed(to.project_slug);
-    return { ok: true, ask: to.id, merged: from.id, ...(await sent(to.id)) };
+      return { ask: to.id, merged: from.id };
+    };
+    return { project: to.project_slug, commit };
   }
 
   /** Opens a line of its own at messages of `askId`. `words`: only that part of one message left. Runs already started stay. */
-  async function split({ ask: askId, title, messages, words, sessionID }) {
+  async function planSplit({ ask: askId, title, messages, words, sessionID }) {
     const a = await need(askId);
     const name = checked(title, TITLE_MAX, "title");
     if (!messages?.length) refuse("invalid_input", "Name the user's messages the new line is about");
     if (words !== undefined && messages.length !== 1) refuse("invalid_input", "words is for one message");
     const copies = await Promise.all(messages.map((id) => named(id, sessionID, a.id)));
     if (words !== undefined && !copies[0].text.includes(words)) refuse("invalid_input", "Those words aren't in that message");
-    const created = handle.tx(() => {
+    const commit = () => {
       const next = store.create({ project: a.project_slug, title: name, session: a.home_session, opening: words ?? null, openedMessage: copies[0].messageId });
       for (const m of copies) {
         if (words === undefined) {
@@ -353,10 +427,29 @@ export function createAskWork({
         const left = words === undefined ? copies.map((m) => quoted(m.text)).join("\n\n") : quoted(words);
         enqueue([prompt(a.id, `From Manta. Part of this now has its own line, "${name}": leave that part to it.\n\nWhat left:\n${left}`)]);
       }
-      return next;
-    });
-    changed(a.project_slug);
-    return { ok: true, ask: created.id, from: a.id, ...(await sent(a.id)) };
+      return { ask: next.id, from: a.id };
+    };
+    return { project: a.project_slug, conversation: a.id, commit };
+  }
+
+  const plans = { start: planStart, tell: planTell, now: planNow, drop: planDrop, finish: planFinish, merge: planMerge, split: planSplit };
+  /** One operation on its own. `conversation`: the ask whose conversation was sent something, when it isn't the answer's `ask`. */
+  async function run(plan, args) {
+    const p = await plan(args);
+    const out = handle.tx(p.commit);
+    changed(p.project);
+    return { ok: true, ...out, ...(await sent(p.conversation ?? out.ask)) };
+  }
+  const start = (args) => run(planStart, args);
+  const tell = (args) => run(planTell, args);
+  const merge = (args) => run(planMerge, args);
+  const split = (args) => run(planSplit, args);
+  async function finish(args) {
+    const p = await planFinish(args);
+    const out = handle.tx(p.commit);
+    changed(p.project);
+    await pump();
+    return { ok: true, ...out };
   }
 
   // ---- the sweep ----
@@ -401,5 +494,5 @@ export function createAskWork({
   /** Where the conversations of open asks are now (the watcher of commands killed by a restart needs them). */
   const workSessions = async () => (await openWithConversation()).map((a) => live(a.work_session));
 
-  return { start, tell, finish, merge, split, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
+  return { start, tell, finish, merge, split, plans, pump, sent, named, mainOf, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
 }
