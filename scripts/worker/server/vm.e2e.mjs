@@ -223,6 +223,7 @@ async function competing(enrolFile) {
   usersService("users-own-memory", `const held = []; for (let left = ${hold}; left > 0; left -= 268435456) held.push(Buffer.alloc(Math.min(left, 268435456), 1)); setInterval(() => {}, 1e9)`);
   await until("the user's service to hold its memory", () => Number(shTry("systemctl show -p MemoryCurrent --value users-own-memory")) > hold * 0.95);
   const service = Number(shTry("systemctl show -p MainPID --value users-own-memory"));
+  must("readings"); // as the link would: the tasks' limit follows what the user's service now holds
   writeFileSync(`${home}/go-memory`, "");
   await until("memory to run out", () => !alive(pid) || !alive(service), 120_000);
   rmSync(`${home}/go-memory`);
