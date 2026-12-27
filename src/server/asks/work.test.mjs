@@ -15,7 +15,7 @@ const HOUR = 60 * 60 * 1000;
 function box(t, { lines = [PROJECT] } = {}) {
   const { store } = askStores(t, "asks-work-");
   const w = {
-    lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], cards: {}, events: [], warnings: [], running: new Set(), calls: [],
+    lines, clock: 1_000_000, sessions: {}, links: {}, jobs: [], cards: {}, events: [], warnings: [], running: new Set(), calls: [], reply: [],
     down: new Set(), // the operations whose next answer is lost after they were done
     refused: new Set(), // the operations that fail before doing anything
   };
@@ -70,7 +70,7 @@ function box(t, { lines = [PROJECT] } = {}) {
   w.engine = createAsksEngine({
     handle: store.trackerHandle(), configGet: async () => ({ asks: { lineProjects: w.lines } }),
     facts: async () => ({ led: true, project: PROJECT, own: false }), thread, runs: async () => w.jobs, card: deps.card,
-    timeline: async () => [], publish: deps.publish, now: () => ++w.clock, warn: deps.warn,
+    timeline: async () => w.reply, publish: deps.publish, now: () => ++w.clock, warn: deps.warn,
   });
   w.asks = asks;
   session("ses_main");
@@ -143,6 +143,18 @@ test("a restart or a lost answer at any step of starting leaves one conversation
     await w.later(60_000);
     assert.equal(w.got(out.sessionId).length, 2);
   }
+});
+
+test("a message whose answer was lost is not sent again to the conversation that replaced the one that got it", async (t) => {
+  const w = box(t);
+  const { ask, sid } = await started(w);
+  w.down.add("send");
+  await w.work.tell({ ask, messages: [w.says("also the week view")], sessionID: "ses_main" });
+  w.handoff(sid, "ses_work2");
+  w.restart();
+  await w.later(60_000);
+  assert.deepEqual(w.texts("ses_work2"), []);
+  assert.equal(w.texts(sid).filter((x) => x === "also the week view").length, 1);
 });
 
 test("side chats off: nothing is started, told, finished or swept", async (t) => {
@@ -309,7 +321,9 @@ test("a run, card or item from a working conversation belongs to its ask first, 
   for (const kind of ["run", "item", "card"]) {
     assert.deepEqual(await w.engine.link({ kind, ref: `${kind}_1`, fromSession: "ses_work2", named: other }), { ask, how: "work" }, kind);
   }
-  // from the main conversation a named ask still counts, and nothing is taken from the reply
+  // from the main conversation a named ask still counts, and nothing is taken from the reply, even one that names a single ask
+  w.reply = [{ id: "msg_reply", type: "assistant", time: { created: 0 } }];
+  w.asks.save("ask:reply:ses_main:msg_reply", "", [other]);
   assert.deepEqual(await w.engine.link({ kind: "run", ref: "run_2", fromSession: "ses_main", named: other }), { ask: other, how: "named" });
   assert.deepEqual(await w.engine.link({ kind: "run", ref: "run_3", fromSession: "ses_main" }), { ask: null, how: "none" });
   assert.equal(w.events.at(-1).kind, "asks.changed");
