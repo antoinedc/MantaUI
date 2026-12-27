@@ -2,8 +2,10 @@
 
 Design: `../../2026-12-27-fix-design-own-server-memory.md`.
 
-**Status: not run.** The task that wrote these scripts had no access to the VM provider. There are no measured results yet, at
-the base or with the change. The scripts were checked for syntax at most; expect to fix small things on the first run.
+**Status: run on 27 Dec 2026, everything passed with the change.** The memory cases held, and so did the update during a task,
+the user's program growing, the reboot and the removal (29 s, nothing left). In the steady-climb case the base ran the server
+down to 0.00 GB available; with the change it never went below 1.01 GB. Two tasks at once were not tested, and the outage
+itself was not reproduced. The base's 191 s of silence in case c was the test machine pausing, not memory.
 
 From the box:
 
