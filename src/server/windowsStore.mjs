@@ -731,7 +731,7 @@ export function createWindowsStore({
     const chats = flatten(record.workspaces).filter((r) => r.window.chatId);
     const place = (workspace, index) => `${workspace}\t${index}`;
     const byId = new Map(live.map((l) => [l.id, l]));
-    const byPlace = new Map(live.map((l) => [place(l.workspace, l.window.index), l]));
+    let byPlace = null; // only needed for a chat tmux's id didn't find
     const pair = (find) => {
       for (const r of chats) {
         if (match.has(r.window)) continue;
@@ -741,7 +741,7 @@ export function createWindowsStore({
         claimed.add(found);
       }
     };
-    const atPlace = (r) => byPlace.get(place(r.workspace, r.window.index));
+    const atPlace = (r) => (byPlace ??= new Map(live.map((l) => [place(l.workspace, l.window.index), l]))).get(place(r.workspace, r.window.index));
     // by tmux's id, then the chat at its place, then the chat anywhere, then another chat at its place
     pair((r) => (r.window.id && r.window.idAt === current ? byId.get(r.window.id) : undefined));
     pair((r) => (atPlace(r)?.window.chatId === r.window.chatId ? atPlace(r) : undefined));
@@ -757,7 +757,6 @@ export function createWindowsStore({
       }
       const f = flag(window);
       const kinds = differences({ workspace, window }, { workspace: found.workspace, window: found.window });
-      const shown = kinds.filter((kind) => kind !== "active").join(",");
       if (f.suspect) {
         // the last command on it failed: what tmux has is what happened
         for (const kind of kinds) if (kind !== "active") diffs.push({ kind, chat: true });
@@ -775,8 +774,10 @@ export function createWindowsStore({
         f.reported = "";
       } else {
         // logged when it appears, not at every listing
-        for (const kind of kinds) if (kind !== "active" && !f.reported.split(",").includes(kind)) diffs.push({ kind, chat: true });
-        f.reported = shown;
+        if (kinds.length || f.reported) {
+          for (const kind of kinds) if (kind !== "active" && !f.reported.split(",").includes(kind)) diffs.push({ kind, chat: true });
+          f.reported = kinds.filter((kind) => kind !== "active").join(",");
+        }
         window.active = found.window.active;
       }
       window.id = found.id;
@@ -786,9 +787,7 @@ export function createWindowsStore({
     }
 
     // chats only tmux has
-    const numbers = new Set(); // the places recorded chats hold
-    for (const ws of record.workspaces) for (const w of ws.windows) if (w.chatId) numbers.add(place(ws.name, w.index));
-    const held = (name, index) => numbers.has(place(name, index));
+    const held = (name, index) => workspaceOf(name)?.windows.some((w) => w.chatId && w.index === index) === true;
     for (const l of live) {
       if (claimed.has(l) || !l.window.chatId) continue;
       claimed.add(l);
@@ -799,7 +798,6 @@ export function createWindowsStore({
       const index = held(l.workspace, l.window.index) ? record.next[l.workspace] : l.window.index;
       const window = { ...l.window, index, id: l.id, idAt: current };
       ws.windows = [...ws.windows.filter((w) => w.chatId || w.index !== index), window];
-      numbers.add(place(l.workspace, index));
       bump(l.workspace, index);
       flag(window).session = l.workspace;
       if (!imported) diffs.push({ kind: "missing", chat: true });
