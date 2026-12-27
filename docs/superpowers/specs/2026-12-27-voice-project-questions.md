@@ -1,6 +1,6 @@
 # Voice mode: real answers about a project (27 Dec 2026)
 
-Status: ready to build once the user settles section 5. Read at `735fbc77`. Owner: Tech Lead. Extends `2026-12-27-voice-mode-v1.md`. Names are made up.
+Status: ready to build once the user settles section 5. Read at `735fbc77`. Owner: Tech Lead. Extends `2026-12-27-voice-mode-v1.md` (on local branch `spec-first-version-of-voice-mode`, not on main). Names are made up.
 
 ## 1. Choice
 
@@ -71,7 +71,7 @@ He mixes languages; replies follow his setting. Not changed.
 
 | Step | Figure | From |
 |---|---|---|
-| Choice | 0.9-3.0 s | call log, 15 turns |
+| Choice | 0.9-3.0 s | call log, 14 turns |
 | Index search | 0.2-1.4 s | 3 read-only queries, box load about 20 |
 | Status reads | median 0.3-1.7 s, worst 14 s | server latency log, 2 h; hence the 4 s stop |
 | Short hidden model call | 1.4-2.3 s | server latency log, 8 samples |
