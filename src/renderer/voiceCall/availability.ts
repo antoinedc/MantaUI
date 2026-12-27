@@ -3,13 +3,17 @@
 
 import { useSyncExternalStore } from "react";
 import { IS_MAC } from "../platform";
+import { VOICE_TEXT, type VoiceLanguage, type VoiceText } from "./text";
 
 let available = false;
 let asked = 0;
+// Kept when the box can't be asked: the words about a dropped connection stay in the language he was using.
+let language: VoiceLanguage = "en";
 const listeners = new Set<() => void>();
-const set = (next: boolean) => {
-  if (next === available) return;
+const set = (next: boolean, spoken: VoiceLanguage = language) => {
+  if (next === available && spoken === language) return;
   available = next;
+  language = spoken;
   for (const l of listeners) l();
 };
 
@@ -20,7 +24,7 @@ export async function refreshVoiceStatus(): Promise<void> {
   if (!mac || typeof window.api?.voiceStatus !== "function") return set(false);
   try {
     const status = await window.api.voiceStatus();
-    if (mine === asked) set(status?.available === true);
+    if (mine === asked) set(status?.available === true, status?.language === "fr" ? "fr" : "en");
   } catch (e) {
     // An older box answers "unknown rpc channel": not available, and nothing to say.
     if (!String((e as Error)?.message ?? e).includes("unknown rpc channel")) console.warn("[voice] couldn't ask the box whether voice is available:", e);
@@ -28,12 +32,18 @@ export async function refreshVoiceStatus(): Promise<void> {
   }
 }
 
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
+
+export const voiceLanguage = (): VoiceLanguage => language;
+export const voiceText = (): VoiceText => VOICE_TEXT[language];
+export const useVoiceLanguage = (): VoiceLanguage => useSyncExternalStore(subscribe, voiceLanguage, voiceLanguage);
+
 export const useVoiceAvailable = (): boolean =>
   useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => void listeners.delete(l);
-    },
+    subscribe,
     () => available,
     () => false,
   );

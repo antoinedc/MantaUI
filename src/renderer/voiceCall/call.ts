@@ -1,13 +1,15 @@
 // The one voice call of this window (spec docs/superpowers/specs/2026-12-27-voice-mode-v1.md §5): a module store outside React holding the microphone, the playback, the socket and what the bar
 // shows. Moving the bar on screen never touches the audio. The box decides every word and action; this only carries sound, shows what it is told and runs the window commands.
 
-import { useSyncExternalStore } from "react";
+import { createElement, useSyncExternalStore } from "react";
 import { parseToWindow, VOICE_PROTOCOL, type CallState, type Screen, type ToBox, type ToWindow } from "../../shared/voiceWire.mjs";
 import { useStore } from "../store";
 import { openAudio, type AudioHandlers, type AudioIo } from "./audio";
+import { voiceLanguage, voiceText } from "./availability";
+import { langOf, VOICE_TEXT } from "./text";
 import { runWindowCommand, type DidResult } from "./windowCommands";
 
-export const LOST_MESSAGE = "The connection to your box dropped. The call ended.";
+export const LOST_MESSAGE = VOICE_TEXT.en.lost;
 // The box says something at least every 5 s. A network that goes away without closing the socket shows only as silence.
 const SILENT_BOX_MS = 15_000;
 
@@ -49,7 +51,10 @@ const realDeps: CallDeps = {
   socket: (url) => new WebSocket(url) as unknown as VoiceSocket,
   url: () => window.api.voiceUrl(),
   command: runWindowCommand,
-  toast: (message, tone) => useStore.getState().pushAppToast({ message, ...(tone === "error" ? { tone } : {}) }),
+  toast: (message, tone) => {
+    const lang = langOf(voiceLanguage());
+    useStore.getState().pushAppToast({ message: lang ? createElement("span", { lang }, message) : message, ...(tone === "error" ? { tone } : {}) });
+  },
 };
 
 let deps = realDeps;
@@ -87,7 +92,7 @@ export function takeBarFocus(): boolean {
 
 const awaitBox = (mine: Call) => {
   clearTimeout(mine.silent);
-  mine.silent = setTimeout(() => finish(LOST_MESSAGE), SILENT_BOX_MS);
+  mine.silent = setTimeout(() => finish(voiceText().lost), SILENT_BOX_MS);
 };
 
 const send = (msg: ToBox) => {
@@ -117,11 +122,10 @@ function finish(message?: string, tone: "error" | "info" = "error"): void {
 
 const micProblem = (e: unknown): string => {
   const name = (e as { name?: string })?.name;
-  if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Manta isn’t allowed to use the microphone. Allow it in macOS System Settings → Privacy & Security → Microphone, or in your browser’s site settings, then press Talk again.";
-  }
-  if (name === "NotFoundError") return "No microphone was found. Connect one and press Talk again.";
-  return `Couldn’t open the microphone: ${e instanceof Error ? e.message : String(e)}`;
+  if (name === "NotAllowedError" || name === "SecurityError") return voiceText().micDenied;
+  if (name === "NotFoundError") return voiceText().micMissing;
+  console.warn("[voice] couldn't open the microphone:", e);
+  return voiceText().micFailed(e);
 };
 
 /** Talk: the microphone first, then the socket. */
@@ -140,7 +144,7 @@ export async function startCall(): Promise<void> {
         if (call === mine) send({ t: "played" });
       },
       onLost: () => {
-        if (call === mine) endCall("The microphone stopped. The call ended.");
+        if (call === mine) endCall(voiceText().micStopped);
       },
     });
   } catch (e) {
@@ -164,10 +168,11 @@ export async function startCall(): Promise<void> {
     };
     // (an error is always followed by a close, and the close says it)
     socket.onclose = () => {
-      if (call === mine) finish(LOST_MESSAGE);
+      if (call === mine) finish(voiceText().lost);
     };
   } catch (e) {
-    finish(`The call couldn’t start: ${e instanceof Error ? e.message : String(e)}`);
+    console.warn("[voice] the call couldn't start:", e);
+    finish(voiceText().startFailed(e));
   }
 }
 
@@ -190,7 +195,7 @@ function receive(mine: Call, msg: ToWindow): void {
       mine.done.add(msg.id);
       void deps
         .command(msg.name, msg.args)
-        .catch((e): DidResult => ({ ok: false, code: "failed", message: e instanceof Error ? e.message : String(e) }))
+        .catch((e): DidResult => ({ ok: false, code: "failed", message: voiceText().failed(e) }))
         .then((result) => {
           if (call === mine) send({ t: "did", id: msg.id, ...result });
         });

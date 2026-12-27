@@ -1016,7 +1016,7 @@ export interface Api {
   voiceRetryNote(id: string): Promise<VoiceRetryResult>;
   voiceFetchNote(id: string): Promise<Blob>;
   /** Whether a voice call can be started on this box (`voice:status`). An older box has no such channel. */
-  voiceStatus(): Promise<{ available: boolean; reason?: "off" | "no_key" }>;
+  voiceStatus(): Promise<{ available: boolean; reason?: "off" | "no_key"; language?: "fr" }>;
   /** The address of the call's WebSocket (`/voice`), signed in like `/events`. */
   voiceUrl(): string;
 
