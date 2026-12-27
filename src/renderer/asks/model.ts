@@ -1,5 +1,5 @@
 // The list of asks as the screen shows it (docs/screens/asks): the groups, the words, and the one rule that is the screen's own to keep.
-import type { AskFiled, AskFinish, AskLine, AskRun, AskState } from "../../shared/askTypes";
+import type { AskFiled, AskFinish, AskLine, AskNote, AskRun, AskState } from "../../shared/askTypes";
 import type { OpencodeMessage } from "../../shared/types";
 import { formatClockTime, isRenderableMessage } from "../chatUtils";
 import { dayLabel } from "../work/artifactsView";
@@ -51,7 +51,7 @@ export function linePlaceholder(a: Pick<AskLine, "state" | "question">): string 
 }
 
 /** What the main conversation shows about lines, where the project's list is on. */
-export type MainAsks = { lines: AskLine[]; filed: AskFiled[]; finishes: AskFinish[]; open: (line: AskLine) => void };
+export type MainAsks = { lines: AskLine[]; filed: AskFiled[]; finishes: AskFinish[]; notes?: AskNote[]; open: (line: AskLine) => void };
 
 /**
  * A user message's "Following" / "Added to" go under the last row of Manta's reply to it: the last drawn assistant row before your next
@@ -78,14 +78,15 @@ export function filedByRow(messages: readonly OpencodeMessage[], drawn: Readonly
   return out;
 }
 
-// One stand-in per finish as read, so its row isn't redrawn by every streamed word.
-const standInCache = new WeakMap<AskFinish, OpencodeMessage>();
-function standInFor(f: AskFinish): OpencodeMessage {
+// One stand-in per finish or note as read, so its row isn't redrawn by every streamed word.
+const standInCache = new WeakMap<AskFinish | AskNote, OpencodeMessage>();
+function standInFor(f: AskFinish | AskNote): OpencodeMessage {
   let m = standInCache.get(f);
   if (!m) {
+    const about = "count" in f ? { askNote: { ask: f.ask, title: f.title, count: f.count } } : { askDone: { ask: f.ask, title: f.title } };
     m = {
-      info: { id: f.messageId, sessionID: f.sessionId, role: "assistant", time: { created: f.at, completed: f.at }, background: true, askDone: { ask: f.ask, title: f.title } },
-      parts: [{ id: `${f.messageId}:text:0`, messageID: f.messageId, type: "text", text: f.text }],
+      info: { id: f.messageId, sessionID: f.sessionId, role: "assistant", time: { created: f.at, completed: f.at }, background: true, ...about },
+      parts: [{ id: `${f.messageId}:text:0`, messageID: f.messageId, type: "text", text: "count" in f ? f.title : f.text }],
     };
     standInCache.set(f, m);
   }
@@ -93,13 +94,14 @@ function standInFor(f: AskFinish): OpencodeMessage {
 }
 
 /**
- * The box posts a finish sentence only once the conversation is idle, so until its message is loaded a stand-in with the same id takes
- * its place: in that conversation, and not before what is loaded. It goes where the real one will land: by time, but never inside a reply.
+ * The box posts a finish sentence or a quiet note only once the conversation is idle, and a note is read only by the next turn: until
+ * its message is loaded a stand-in with the same id takes its place, in that conversation and not before what is loaded. It goes where
+ * the real one will land: by time, but never inside a reply.
  */
-export function withFinishes(messages: OpencodeMessage[], sessionId: string, finishes: readonly AskFinish[]): { shown: OpencodeMessage[]; standIns: OpencodeMessage[] } {
+export function withStandIns(messages: OpencodeMessage[], sessionId: string, finishes: readonly AskFinish[] = [], notes: readonly AskNote[] = []): { shown: OpencodeMessage[]; standIns: OpencodeMessage[] } {
   const oldest = messages[0]?.info.time?.created;
   const loaded = new Set(messages.map((m) => m.info.id));
-  const due = oldest == null ? [] : finishes.filter((f) => f.sessionId === sessionId && f.at >= oldest && !loaded.has(f.messageId)).sort((a, b) => a.at - b.at);
+  const due = oldest == null ? [] : [...finishes, ...notes].filter((f) => f.sessionId === sessionId && f.at >= oldest && !loaded.has(f.messageId)).sort((a, b) => a.at - b.at);
   if (due.length === 0) return { shown: messages, standIns: [] };
   const shown = [...messages];
   const standIns = due.map(standInFor);

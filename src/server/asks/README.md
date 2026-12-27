@@ -59,3 +59,6 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `read.mjs`: the list's data.
 - `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
   recommended option (only alone in its call; never a card the box put up).
+- `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, one quiet line, no turn). It goes through
+  `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that counts them. `asks:list` has them
+  (`notes`) from the moment they are saved, so the screen draws the line before a turn takes the note.

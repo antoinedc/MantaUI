@@ -65,6 +65,18 @@ export interface AskFinish {
   at: number;
 }
 
+/** A quiet note that the user wrote in a line, for the main conversation (the last 7 days): listed before its message is loaded. */
+export interface AskNote {
+  ask: string;
+  title: string;
+  /** How many messages in a row it stands for. */
+  count: number;
+  /** As on a finish. */
+  messageId: string;
+  sessionId: string;
+  at: number;
+}
+
 export type AsksList =
   | { enabled: false }
   | {
@@ -76,6 +88,8 @@ export type AsksList =
       /** For the last 200 messages that opened or joined a line, oldest first. One message can have several. */
       filed: AskFiled[];
       finishes: AskFinish[];
+      /** An older box sends none. */
+      notes?: AskNote[];
     };
 
 /** The `asks.changed` event's payload: read the project's list again. */
@@ -128,6 +142,7 @@ export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
   finishes: [
     { ask: "ask_4e5f6a7b8c9d", title: "New-price email to owners", text: "The new prices went to every owner.", messageId: "msg_prices_done", sessionId: "ses_main", at: 1798280000000 },
   ],
+  notes: [],
   untied: 1,
   filed: [
     { messageId: "msg_prices", ask: "ask_4e5f6a7b8c9d", how: "opened" },

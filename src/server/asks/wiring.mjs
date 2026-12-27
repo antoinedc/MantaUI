@@ -6,6 +6,7 @@ import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
 import { createSessionFacts } from "./engine.mjs";
 import { createLineRoute, createLineTool } from "./lineTool.mjs";
 import { createAskQuestions } from "./questions.mjs";
+import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
@@ -43,6 +44,12 @@ export function createSideChats({
     send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
     runs, repointSessions: (args) => delegate.repointSessions(args), card, publish, warn,
+    noteBody: (id, target) => notes.body(id, target),
+  });
+
+  const notes = createAskNotes({
+    store: createAskStore({ handle }), work, thread, lineProjects, lineEnabled, publish, listInbox: (sid) => oc.listInbox(sid),
+    readMessageStrict: (sid, id) => oc.readMessageStrict(sid, id), cancelInbox: (sid, id) => oc.cancelInboxItem(sid, id), warn,
   });
 
   const reader = createReader({
@@ -54,6 +61,14 @@ export function createSideChats({
   });
 
   const questions = createAskQuestions({ handle, lineProjects, thread, mainOf: work.mainOf, card });
+  /** The reader as the box calls it: an accepted message is also noted in the main conversation when it was written in a line. */
+  const accepted = {
+    ...reader,
+    noteAccepted(message) {
+      reader.noteAccepted(message);
+      notes.noteAccepted(message);
+    },
+  };
 
   const lineTool = createLineTool({
     handle, work, reader, questions, answerRecommended, lineProjects, trialProjects: () => asks.trialProjects(), facts,
@@ -64,19 +79,19 @@ export function createSideChats({
   const asksRead = createAsksRead({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
-    runningSessions, finishes: (project) => work.finishes(project),
+    runningSessions, finishes: (project) => work.finishes(project), notes: (project) => notes.list(project),
   });
 
   return {
     work,
-    reader,
+    reader: accepted,
     lineTool,
     questions,
     asksRead,
     lineRoute: createLineRoute({ tool: lineTool, readJsonBody, respondJson, warn }),
     /** The correlator tied a message to its slash command: only now is it known to be one, so it is read now. */
     noteCommand({ sessionId, messageID, name, arguments: args }) {
-      if (correlator.isUserCommand(sessionId, messageID)) reader.noteAccepted({ sessionId, messageId: messageID, text: `/${name} ${args}`.trim() });
+      if (correlator.isUserCommand(sessionId, messageID)) accepted.noteAccepted({ sessionId, messageId: messageID, text: `/${name} ${args}`.trim() });
     },
     /**
      * Asked by the launch routes before anything starts, with the request's body: the sentence that refuses it, or null. When it can't be

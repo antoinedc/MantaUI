@@ -84,7 +84,7 @@ import { LineLink } from "./asks/LineLink";
 import { QuietLine } from "./asks/QuietLine";
 import { LineEnd, LineRun, PassedOn, ShowInConversation } from "./asks/LineChat";
 import type { AskLine } from "../shared/askTypes";
-import { filedByRow, runsByRow, withFinishes, withoutResultPills, type MainAsks } from "./asks/model";
+import { filedByRow, runsByRow, withStandIns, withoutResultPills, type MainAsks } from "./asks/model";
 import { HideTasksContext } from "./work/StepsLine";
 
 // ===== Virtuoso context =====
@@ -672,10 +672,11 @@ function TranscriptBody({
     () => (earlier.length === 0 ? liveMessages : parts.flatMap((p) => p.messages)),
     [earlier, parts, liveMessages],
   );
-  // Finish sentences whose message the box hasn't posted yet. Drawn and jumped to like messages; laid out apart, so a running reply's
+  // Finish sentences and quiet notes whose message isn't loaded yet. Drawn and jumped to like messages; laid out apart, so a running reply's
   // last tool run stays in the working line.
   const finishes = asks?.finishes;
-  const { shown, standIns } = useMemo(() => withFinishes(joined, sessionId, finishes ?? []), [joined, sessionId, finishes]);
+  const notes = asks?.notes;
+  const { shown, standIns } = useMemo(() => withStandIns(joined, sessionId, finishes, notes), [joined, sessionId, finishes, notes]);
 
   // Entry motion (transcript-motion). A message that arrives while the user is
   // watching animates in; a transcript they merely LOADED does not. The whole
@@ -690,7 +691,7 @@ function TranscriptBody({
   motionStateRef.current ??= createEntryMotionState();
   const entryMotion = updateEntryMotion(
     motionStateRef.current,
-    (standIns.length === 0 ? messages : withFinishes(messages, sessionId, finishes ?? []).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
+    (standIns.length === 0 ? messages : withStandIns(messages, sessionId, finishes, notes).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
     isActive,
   );
 
