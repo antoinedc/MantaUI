@@ -176,14 +176,16 @@ test("after either conversation is handed off the question shows in the live one
 });
 
 test("with side chats off a card shows where it always did", async (t) => {
-  const w = await box(t);
+  const lines = [PROJECT];
+  const w = await box(t, { lines });
   const { work } = await w.line();
   const card = await w.asked(work);
-  const off = await box(t, { lines: [] });
-  const own = await off.asked("ses_work");
-  assert.deepEqual([await off.listed("ses_work"), await off.listed(MAIN)], [[own], []]);
-  assert.equal(off.hints.some((h) => h.parentSessionID !== "ses_work"), false);
-  assert.deepEqual(await w.listed(MAIN), [card]); // (the same with them on, for contrast)
+  assert.deepEqual(await w.listed(MAIN), [card]);
+  lines.length = 0; // the project is taken out of `asks.lineProjects`
+  w.hints.length = 0;
+  await answered(w, w.questions.answer((await w.asked(work, "frm_off")), [["Sell them in the shop"]]));
+  assert.deepEqual([await w.listed(work), await w.listed(MAIN)], [[card], []]);
+  assert.equal(w.hints.some((h) => h.parentSessionID !== work), false);
 });
 
 test("answer takes the recommended option, keeps the message's id with it, and clears the card everywhere", async (t) => {
