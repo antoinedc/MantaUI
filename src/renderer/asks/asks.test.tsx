@@ -74,7 +74,7 @@ beforeEach(() => {
   list = EXAMPLE_ASKS_LIST;
   observed = [];
   vi.clearAllMocks();
-  useStore.setState({ pushAppToast: toast });
+  useStore.setState({ pushAppToast: toast, sideChats: true });
   (window as unknown as { api: unknown }).api = api;
   vi.stubGlobal(
     "IntersectionObserver",
@@ -217,6 +217,21 @@ describe("a notification", () => {
     await openPing({ kind: "decision", key: "question:tq_1" }, "harbor", deps);
     expect(deps.openAsk).toHaveBeenCalledWith("harbor", "ask_0a1b2c3d4e5f");
     expect(deps.goHome).not.toHaveBeenCalled();
+  });
+  it("with side chats off goes Home at once, asking the box nothing", async () => {
+    useStore.setState({ sideChats: false });
+    const d = { goHome: vi.fn(), openProject: vi.fn(), openAsk: vi.fn(), report: vi.fn() };
+    const done = openPing({ kind: "decision", key: "question:que_1" }, "envie", d);
+    expect(d.goHome).toHaveBeenCalled();
+    await done;
+    expect(api.asksList).not.toHaveBeenCalled();
+  });
+  it("whose line can't be looked up goes Home without a word about lines", async () => {
+    api.asksList.mockRejectedValueOnce(new Error("box unreachable"));
+    const d = { goHome: vi.fn(), openProject: vi.fn(), openAsk: vi.fn(), report: vi.fn() };
+    await openPing({ kind: "decision", key: "question:que_1" }, "envie", d);
+    expect(d.goHome).toHaveBeenCalled();
+    expect(d.report).not.toHaveBeenCalled();
   });
 });
 

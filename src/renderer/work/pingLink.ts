@@ -6,6 +6,7 @@ import { errText } from "../agents/agentsView";
 import { openArtifactContext } from "./artifactPanelStore";
 import { canOpenRoutineReport, openRoutineReport, routineReportOf } from "./routineReportStore";
 import { openWorkItem } from "./taskPanelStore";
+import { useStore } from "../store";
 
 export type PingLinkDeps = {
   goHome: () => void;
@@ -37,9 +38,9 @@ export function revealDecisionCard(key: string, { raf = requestAnimationFrame, n
   raf(look);
 }
 
-/** The line a notification is about: the one whose working conversation sent it, or whose open question it is. Null where no list is on. */
+/** The line a notification is about: the one whose working conversation sent it, or whose open question it is. Null where no list is on, with nothing asked of the box when side chats are off. */
 export async function findAskLine({ project, sessionId, key }: { project: string | null; sessionId: string | null; key: string | null }): Promise<{ project: string; id: string } | null> {
-  if ((!sessionId && !key) || typeof window.api.asksList !== "function") return null;
+  if (!useStore.getState().sideChats || (!sessionId && !key) || typeof window.api.asksList !== "function") return null;
   const projects = project ? [project] : ((await window.api.workHome())?.projects.map((p) => p.slug) ?? []);
   for (const slug of projects) {
     const list = await window.api.asksList({ project: slug });
@@ -52,12 +53,14 @@ export async function findAskLine({ project, sessionId, key }: { project: string
 
 export async function openPing(target: PingTarget | null, project: string | null, deps: PingLinkDeps): Promise<void> {
   if (!target || target.kind === "decision") {
-    if (target?.key && deps.openAsk) {
+    // Not awaited with side chats off: the click acts at once.
+    if (target?.key && deps.openAsk && useStore.getState().sideChats) {
       try {
         const found = await findAskLine({ project, sessionId: null, key: target.key });
         if (found) return deps.openAsk(found.project, found.id);
       } catch (e) {
-        deps.report(`Couldn’t open that line: ${errText(e).replace(/[.\s]+$/, "")}.`);
+        // The usual destination below still opens, and holds the same question.
+        console.warn("[asks] couldn't look for the line of a link:", errText(e));
       }
     }
     deps.goHome();

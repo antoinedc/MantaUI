@@ -117,6 +117,8 @@ export type AppConfig = {
   // pre-existing worktrees or the main checkout. Settings-only — rides
   // the generic configUpdate path.
   worktreeCleanOnClose?: boolean;
+  // Side chats: the projects that have them (src/server/asks). No setting screen; the app only reads it.
+  asks?: { lineProjects?: string[] };
   // Auto-rename chat-mode tmux windows from the conversation. When true,
   // ChatPanel periodically (every Nth user turn) asks opencode to summarize
   // the recent transcript into a 1-2 word title and renames the window via

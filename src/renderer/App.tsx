@@ -1448,10 +1448,11 @@ function Shell() {
               );
             };
             // a working conversation's notification, or its question's, opens its line
+            if (!useStore.getState().sideChats) return usual();
             findAskLine({ project: payload.project ?? null, sessionId: sid, key: payload.target?.kind === "decision" ? payload.target.key : null }).then(
               (found) => (found ? openAskRef.current(found.project, found.id) : usual()),
               (e: unknown) => {
-                useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open that line: ${String((e as Error)?.message ?? e)}` });
+                console.warn("[asks] couldn't look for the line of a notification:", e);
                 usual();
               },
             );
