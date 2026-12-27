@@ -17,3 +17,4 @@ const key=r=>JSON.stringify(r);
 for(const [n,c] of [["settle",settle],["stranded",str],["owed only",settle.split(" AND NOT")[0]],["failed only",str.split(" AND NOT")[0]]]){const a=T("  relaxed old "+n,G(OLD("d.id")+" AND "+c)).map(key).sort(),b=T("  relaxed new "+n,G(NEW("d.id")+" AND "+c)).map(key).sort();console.log("   SAME",a.length,b.length,key(a)===key(b))}
 T("launch look-up","SELECT r.source_span FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = 'x' ORDER BY r.created_at LIMIT 1");
 T("report look-up","SELECT data FROM request_delivery WHERE kind='job' ORDER BY rowid");
+T("report look-up new","SELECT data FROM request_delivery WHERE kind='job' AND json_extract(data,'$.childSessionId')='x' ORDER BY rowid"); // full read until the release that adds its index
