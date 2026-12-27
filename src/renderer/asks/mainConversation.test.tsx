@@ -71,3 +71,21 @@ describe("Following and Added to", () => {
     expect(rows()).toEqual(["u1", "a1", "a2", "u2", "a3"]);
   });
 });
+
+const posted = (id: string, info: Partial<OpencodeMessage["info"]>, words: string): OpencodeMessage => {
+  const m = asst(id, [text(id, words)]);
+  Object.assign(m.info, { background: true, ...info });
+  return m;
+};
+const note = (id: string, count: number) => posted(id, { askNote: { ask: CALENDAR.id, title: "Old title", count } }, "Old title");
+
+describe("the quiet line", () => {
+  it("is one row with the line's title and what you did, and opens the line", () => {
+    show([note("n1", 1), note("n2", 3)], { asks: mainAsks() });
+    const lines = [...h!.container.querySelectorAll<HTMLButtonElement>(".asks-quiet button")];
+    expect(lines.map((b) => b.textContent)).toEqual([`${CALENDAR.title} · You added a message`, `${CALENDAR.title} · You added 3 messages`]);
+    expect(rows()).toEqual(["n1", "n2"]);
+    press(lines[0]);
+    expect(open).toHaveBeenCalledWith(CALENDAR);
+  });
+});

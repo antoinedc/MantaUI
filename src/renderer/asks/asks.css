@@ -38,6 +38,11 @@
 .asks-ref i { font-style: normal; opacity: 0.65; }
 .asks-ref:hover { border-color: currentColor; }
 .asks-ref:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.asks-quiet { display: flex; justify-content: center; font-size: 12.5px; overflow-wrap: anywhere; }
+.asks-quiet > * { min-width: 0; min-height: 36px; padding: 8px 10px; border-radius: 7px; opacity: 0.75; }
+.asks-quiet button:hover { background: color-mix(in srgb, currentColor 7%, transparent); opacity: 1; }
+.asks-quiet button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.asks-quiet b { font-weight: 550; }
 @media (max-width: 1040px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 344px; }
   .asks-pane { width: 320px; }

@@ -80,6 +80,7 @@ import {
   widgetsToDraw,
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
+import { QuietLine } from "./asks/QuietLine";
 import { filedByRow, type MainAsks } from "./asks/model";
 
 // ===== Virtuoso context =====
@@ -1111,7 +1112,9 @@ function TranscriptBody({
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
-                const row = m.info.role === "user" && m.view?.handoff ? (
+                const row = asks && m.info.askNote ? (
+                  <QuietLine messageId={m.info.id} note={m.info.askNote} line={askById.get(m.info.askNote.ask)} onOpen={asks.open} />
+                ) : m.info.role === "user" && m.view?.handoff ? (
                   <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />
                 ) : block ? (
                   <BackgroundBlockRow block={block} names={backgroundNames} drawing={replyDrawing} />
