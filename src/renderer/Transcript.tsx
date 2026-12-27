@@ -81,7 +81,8 @@ import {
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
 import { QuietLine } from "./asks/QuietLine";
-import { filedByRow, withFinishes, type MainAsks } from "./asks/model";
+import { filedByRow, withFinishes, withoutResultPills, type MainAsks } from "./asks/model";
+import { HideTasksContext } from "./work/StepsLine";
 
 // ===== Virtuoso context =====
 //
@@ -715,11 +716,14 @@ function TranscriptBody({
   // above stays whole (the working line, jump-to-message and the run map read it); `drawBlocks` is what rows draw and what the row predicate sees. Both
   // derived values are stable by content, so the memoized rows keep their props.
   const stripCache = useRef(new WeakMap<Block[], Block[]>());
+  // On a main conversation with its list on, no task pill or card is drawn (the list is where tasks are followed).
+  const hideTasks = !!asks;
   const drawBlocks = useMemo(() => {
-    const blocks = withoutToolBlocks(layout.blocksByMessage, stripCache.current);
+    const told = withoutToolBlocks(layout.blocksByMessage, stripCache.current);
+    const blocks = hideTasks ? withoutResultPills(told) : told;
     if (standIns.length === 0) return blocks;
     return new Map([...blocks, ...layoutTranscript(standIns, { running: false, showThinking }).blocksByMessage]);
-  }, [layout, standIns, showThinking]);
+  }, [layout, standIns, showThinking, hideTasks]);
   const stepsRef = useRef<StepsByMessage | null>(null);
   const stepsByMessage = useMemo<StepsByMessage>(() => {
     stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(joined, layout.blocksByMessage, { running }));
@@ -790,12 +794,13 @@ function TranscriptBody({
     [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, drawBlocks, stepsByMessage],
   );
 
+  const runCards = hideTasks ? undefined : backgroundCards;
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
   const backgroundByRow = useMemo(() => {
-    const next = anchorBackgroundCards(backgroundCards ?? [], rows, backgroundByRowRef.current);
+    const next = anchorBackgroundCards(runCards ?? [], rows, backgroundByRowRef.current);
     backgroundByRowRef.current = next;
     return next;
-  }, [backgroundCards, rows]);
+  }, [runCards, rows]);
 
   const filed = useMemo(
     () => (asks ? filedByRow(joined, new Set(visibleMessages.map((m) => m.info.id)), asks.filed) : undefined),
@@ -1074,8 +1079,8 @@ function TranscriptBody({
                 </div>
                 {/* A background run can be the very first thing a session does;
                     its card must not wait for a first message to exist. */}
-                {backgroundCards && backgroundCards.length > 0 && (
-                  <ErrorBoundary><RunStatusLines cards={backgroundCards} /></ErrorBoundary>
+                {runCards && runCards.length > 0 && (
+                  <ErrorBoundary><RunStatusLines cards={runCards} /></ErrorBoundary>
                 )}
                 {handoffRow && <ErrorBoundary>{handoffRow}</ErrorBoundary>}
               </div>
@@ -1090,6 +1095,7 @@ function TranscriptBody({
         // horizontal --transcript-inset live on the Virtuoso root (inside the
         // scroller, so they scroll with it, exactly as the old container's own
         // padding did).
+        <HideTasksContext.Provider value={hideTasks}>
         <TaskContext.Provider value={taskContextValue}>
           <FoldScrollContext.Provider value={foldScroll}>
           {/* Defensive boundary around the whole transcript body: a single */}
@@ -1213,6 +1219,7 @@ function TranscriptBody({
           </ErrorBoundary>
           </FoldScrollContext.Provider>
         </TaskContext.Provider>
+        </HideTasksContext.Provider>
       )}
     </MotionConfig>
   );

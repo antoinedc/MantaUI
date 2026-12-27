@@ -2,6 +2,9 @@
 import type { AskFiled, AskFinish, AskLine, AskState } from "../../shared/askTypes";
 import type { OpencodeMessage } from "../../shared/types";
 import { isRenderableMessage } from "../chatUtils";
+import { ARCHITECT_AGENT_KEY } from "../agentDispatch";
+import { isBackgroundResultPart } from "../backgroundRun";
+import type { Block } from "../toolActivity";
 import type { LogoState } from "../work/StatusLogo";
 
 export const STATE_WORDS: Record<AskState, string> = { needs: "Needs you", stopped: "Didn’t finish", running: "Running", still: "Not moving", done: "Done", earlier: "Done" };
@@ -92,4 +95,21 @@ export function withFinishes(messages: OpencodeMessage[], sessionId: string, fin
     shown.splice(i < 0 ? shown.length : i, 0, m);
   }
   return { shown, standIns };
+}
+
+// Stable by the block list it came from, so a memoized row keeps its props.
+const noPillCache = new WeakMap<Block[], Block[]>();
+/** A finished-result line is nothing but a task pill, except an Architect's, which holds the proposals the user acts on. */
+export function withoutResultPills(blocksByMessage: ReadonlyMap<string, Block[]>): Map<string, Block[]> {
+  const out = new Map<string, Block[]>();
+  for (const [id, blocks] of blocksByMessage) {
+    let kept = noPillCache.get(blocks);
+    if (!kept) {
+      const left = blocks.filter((b) => !(b.kind === "part" && isBackgroundResultPart(b.part) && b.part.agent !== ARCHITECT_AGENT_KEY));
+      kept = left.length === blocks.length ? blocks : left;
+      noPillCache.set(blocks, kept);
+    }
+    out.set(id, kept);
+  }
+  return out;
 }

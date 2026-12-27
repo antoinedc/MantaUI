@@ -4,7 +4,11 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXAMPLE_ASKS_LIST } from "../../shared/askTypes";
-import type { OpencodeMessage } from "../../shared/types";
+import type { AgentChange, OpencodeMessage, OpencodePart } from "../../shared/types";
+import { ARCHITECT_AGENT_KEY } from "../agentDispatch";
+import type { BackgroundCard } from "../backgroundRun";
+import { resetGroupExpansion } from "../toolGroupExpansion";
+import { installMockApi } from "../testHarness";
 import { Transcript, type TranscriptProps } from "../Transcript";
 import { mount, resetStore, type Harness } from "../testHarness";
 import { viewed } from "../testRunViews";
@@ -20,7 +24,9 @@ let h: Harness | null = null;
 beforeEach(() => {
   resetStore();
   resetTranscriptMotion();
+  resetGroupExpansion();
   vi.clearAllMocks();
+  installMockApi({});
 });
 afterEach(() => {
   h?.unmount();
@@ -145,5 +151,49 @@ describe("the finish sentence", () => {
     resetTranscriptMotion();
     show(worked(), { asks: asks() });
     expect(stepsRow()).toBe("a1");
+  });
+});
+
+describe("task pills and cards", () => {
+  const card = { kind: "running", key: "j1", jobId: "j1", name: "fix-calendar", createdAt: T + 2000, paused: false, agentName: "Dev" } as BackgroundCard;
+  const result = (id: string, agent: string, jobId: string) =>
+    asst(id, [{ id: `${id}-bg`, messageID: id, type: "background-result", childSessionId: `ses_${jobId}`, jobId, state: "completed", name: "Look at the calendar", agent, text: "Done." } as unknown as OpencodePart]);
+  const convo = () => [
+    user("u1", "the calendar is slow"),
+    asst("a1", [tool("a1", "agent_start_task", { title: "Fix the calendar" }), text("a1", "On it.")]),
+    user("u2", "and then?"),
+    result("r1", "agent-dev", "j2"),
+  ];
+  const pills = () => [...h!.container.querySelectorAll(".wm-st")];
+  const openSteps = () => press(h!.container.querySelector<HTMLElement>(".wm-steps-line")!);
+  const tasks = () => h!.container.querySelectorAll('[data-testid="wm-step-task"]');
+
+  it("are drawn as before with the list off", () => {
+    show(convo(), { backgroundCards: [card] });
+    openSteps();
+    expect(pills()).toHaveLength(2);
+    expect(tasks()).toHaveLength(1);
+    expect(rows()).toEqual(["u1", "a1", "u2", "r1"]);
+  });
+
+  it("are left out with the list on: running cards, finished results and the steps list's tasks", () => {
+    show(convo(), { backgroundCards: [card], asks: mainAsks() });
+    openSteps();
+    expect(pills()).toHaveLength(0);
+    expect(tasks()).toHaveLength(0);
+    expect(rows()).toEqual(["u1", "a1", "u2"]);
+  });
+
+  it("still shows the Architect's proposal card, without its pill", async () => {
+    const proposal: AgentChange = {
+      id: "ach_1", kind: "create", slug: null, agentName: "Reviewer", sessionID: "ses_j3", messageID: "m", callID: "c", state: "pending", needsClick: true, reason: "ask",
+      before: null, after: "---\nname: Reviewer\n---\nYou review.\n", createdAt: 1, decidedAt: null, error: null, origin: { kind: "job", jobId: "j3" } as AgentChange["origin"],
+      mode: null, releasedAt: 1, decidedBy: null, summary: null, evidence: [], admission: [],
+    };
+    installMockApi({ agentsChangesForJob: () => Promise.resolve([proposal]) });
+    show([user("u1", "set up a reviewer"), result("r1", ARCHITECT_AGENT_KEY, "j3")], { asks: mainAsks() });
+    await h!.flush();
+    expect(h!.container.querySelector('[data-testid="agent-change-list"]')!.textContent).toContain("Reviewer");
+    expect(pills()).toHaveLength(0);
   });
 });
