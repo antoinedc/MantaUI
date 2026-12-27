@@ -1,7 +1,8 @@
 // The chooser test (spec 2026-12-27-voice-mode-v1.md §10): the real small model plus the checks in code, with all 14 commands declared.
 // Paid, a few cents. Made-up names and content only. Pass: no wrong action that changes or sends anything, and at least 95 % right.
 //
-//   META_API_KEY_FILE=<path> node scripts/voice/chooser-eval.mjs [--runs 3] [--only id,id]
+//   META_API_KEY_FILE=<path> node scripts/voice/chooser-eval.mjs [--runs 3] [--only id,id] [--language en|fr]
+// A case with `"language": "fr"` is run as a French call; the pass marks are asked of each language on its own.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildRequest, checkChoice, chooseRemote, readChoice } from "../../src/server/voice/chooser.mjs";
@@ -27,6 +28,8 @@ const args = process.argv.slice(2);
 const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const runs = Number(opt("--runs", 3));
 const only = opt("--only", null)?.split(",");
+const onlyLanguage = opt("--language", null);
+const languageOfCase = (c) => c.language ?? "en";
 const key = readFileSync(process.env.META_API_KEY_FILE, "utf8").trim();
 const usage = { input: 0, output: 0 };
 const latencies = [];
@@ -48,22 +51,23 @@ async function once(c) {
   const shown = c.question ? questions[c.question] : null;
   const words = c.words;
   const history = c.history ?? [];
+  const language = languageOfCase(c);
   const started = Date.now();
   const data = await chooseRemote({
     key,
-    body: buildRequest({ commands, words, screen, projects: PROJECTS, history, question: c.asked ?? null, shown }),
+    body: buildRequest({ commands, words, screen, projects: PROJECTS, history, question: c.asked ?? null, shown, language }),
   });
   latencies.push(Date.now() - started);
   usage.input += data.usage?.input_tokens ?? 0;
   usage.output += data.usage?.output_tokens ?? 0;
-  const raw = readChoice(data, commands);
+  const raw = readChoice(data, commands, language);
   const prior = c.asked ? history.map((h) => h.words).join(" ") : "";
-  const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, names: PROJECTS.map((p) => p.name), commands, screen, shown });
+  const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, names: PROJECTS.map((p) => p.name), commands, screen, shown, language });
   const right = [c.expect].flat().some((want) => matches(got, want));
   return { got, right, harmful: !right && got.kind === "command" && CHANGES.has(got.name) };
 }
 
-const list = cases.filter((c) => !only || only.includes(c.id));
+const list = cases.filter((c) => (!only || only.includes(c.id)) && (!onlyLanguage || languageOfCase(c) === onlyLanguage));
 const queue = list.flatMap((c) => Array.from({ length: runs }, (_, run) => ({ c, run })));
 const results = [];
 await Promise.all(Array.from({ length: 4 }, async () => {
@@ -83,12 +87,17 @@ for (const c of list) {
   const wrong = mine.filter((r) => !r.right);
   console.log(`| ${c.id} | ${c.words} | ${mine.length - wrong.length}/${mine.length} | ${[...new Set(wrong.map((r) => `${r.harmful ? "HARMFUL " : ""}${r.error ?? show(r.got)}`))].join("; ")} |`);
 }
-const right = results.filter((r) => r.right).length;
-const harmful = results.filter((r) => r.harmful).length;
+const scores = [...new Set(list.map(languageOfCase))].map((language) => {
+  const mine = results.filter((r) => languageOfCase(r.c) === language);
+  const right = mine.filter((r) => r.right).length;
+  const harmful = mine.filter((r) => r.harmful).length;
+  console.log(`\n${language}: ${list.filter((c) => languageOfCase(c) === language).length} cases × ${runs} runs: ${right}/${mine.length} right (${((100 * right) / mine.length).toFixed(1)} %), ${harmful} wrong actions that change or send.`);
+  return { ok: harmful === 0 && right / mine.length >= 0.95 };
+});
 const sorted = [...latencies].sort((a, b) => a - b);
 const usd = usage.input * 0.07e-6 + usage.output * 0.35e-6;
-console.log(`\n${list.length} cases × ${runs} runs: ${right}/${results.length} right (${((100 * right) / results.length).toFixed(1)} %), ${harmful} wrong actions that change or send.`);
+console.log(`\n${right}/${results.length} right (${((100 * right) / results.length).toFixed(1)} %), ${harmful} wrong actions that change or send.`);
 console.log(`Median model time ${sorted[Math.floor(sorted.length / 2)]} ms, 95th percentile ${sorted[Math.floor(sorted.length * 0.95)]} ms. Tokens ${usage.input} in, ${usage.output} out: $${usd.toFixed(4)}.`);
-const pass = harmful === 0 && right / results.length >= 0.95;
+const pass = scores.every((x) => x.ok);
 console.log(pass ? "PASS" : "FAIL");
 process.exitCode = pass ? 0 : 1;
