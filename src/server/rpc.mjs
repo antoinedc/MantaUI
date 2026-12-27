@@ -673,6 +673,7 @@ export function buildHandlers({
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
   readNeedsYou = null,
   spokenNotes = null, // one prompt per spoken noteId (spokenNotes.mjs)
+  voice = null, // voice mode (voice/wiring.mjs); null when not wired (tests): voice:status then says off
   // The box's keyed single-flight memo (src/server/work/needsMemo.mjs `createReadMemos`): `agents:conversations` and `agents:tasks` are read through it. Without it they are read directly.
   agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
@@ -1529,6 +1530,7 @@ export function buildHandlers({
     // /rpc — that split is the existing convention. Oldest first. Returned
     // records omit any audio bytes that might have been stored alongside
     // (there are none today, but the split is explicit).
+    "voice:status": () => (voice ? voice.status() : { available: false, reason: "off" }),
     "voice:list-notes": ({ sessionId } = {}) => voiceNotes.list({ sessionId }),
 
     // preload: ipcRenderer.invoke(IPC.uploadFiles, { projectName, localPaths })

@@ -92,6 +92,8 @@ const DEFAULT_CONFIG = {
   // `dailyCapUsd` is the cap per local day on pay-per-token keys. Written only through
   // `config:update`'s validate-and-merge (backgroundBudget.mjs); a partial stored value reads as its defaults.
   backgroundWork: { level: "normal", dailyCapUsd: 5, runWhenBusy: false },
+  // Voice mode (spec 2026-12-27-voice-mode-v1): "on" turns it on; anything else is off. No Settings row.
+  voiceMode: "off",
   // The desktop's IANA timezone, adopted by the box (src/server/boxTimeZone.mjs).
   // null until a desktop has reported one.
   boxTimeZone: null,

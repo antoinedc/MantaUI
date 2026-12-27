@@ -1,0 +1,517 @@
+// The desk: the promises of spec §10 that are its own (1, 2, 3, 6), and how turns and calls behave (§4, §9).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createDesk } from "./desk.mjs";
+import { command, fakeCall, HOME } from "./testKit.mjs";
+
+const AGENT_ERROR = Object.assign(new Error("That project's folder couldn't be found"), { name: "AgentError" });
+const chat = { "agents:open-project-chat": { sessionId: "ses_1" }, "opencode:prompt": {} };
+
+test("hello opens the service with the project names and says ready; none within 5 s ends the call", async () => {
+  const c = fakeCall();
+  await c.hello();
+  assert.deepEqual(c.calls.names, ["Harbor", "Lantern", "Bluebird", "Cedar Notes"]);
+  assert.deepEqual(c.sent.slice(0, 2), [{ t: "ready", callId: "c1" }, { t: "state", state: "listening" }]);
+  const late = fakeCall();
+  await late.clock.advance(5000);
+  assert.equal(late.ends()[0].code, "bad_hello");
+});
+
+test("a quick result is one line, after the words are understood", async () => {
+  const c = fakeCall({ choices: { "Open Harbor.": command("open_project", { project: "Harbor" }) } });
+  await c.hello();
+  await c.say("Open Harbor.");
+  assert.deepEqual(c.dos(), [{ name: "open_project", args: { project: "harbor" } }]);
+  assert.deepEqual(c.spoken(), ["On it. Harbor is open."]);
+  assert.deepEqual(c.said(), ["On it. Harbor is open."]);
+  assert.deepEqual(c.sent.filter((m) => m.t === "heard").at(-1), { t: "heard", id: "h1", text: "Open Harbor.", final: true });
+  assert.ok(c.audioOut.length > 0);
+});
+
+test("a slow result: the acknowledgement at once, the result when it is there, never a bare one", async () => {
+  let done;
+  const c = fakeCall({ choices: { "What's new?": command("whats_new") }, rpcs: { "agents:needs-you": () => new Promise((r) => (done = r)), "artifacts:ready": { counts: { byProject: {}, total: 0 } } } });
+  await c.hello();
+  await c.say("What's new?");
+  await c.clock.advance(399);
+  assert.deepEqual(c.spoken(), []);
+  await c.clock.advance(1);
+  assert.deepEqual(c.spoken(), ["Let me check."]);
+  done({ questions: [{ state: "open", project: "harbor" }, { state: "open", project: "lantern" }, { state: "open", project: "lantern" }] });
+  await c.clock.advance(1);
+  assert.deepEqual(c.spoken(), ["Let me check.", "Harbor needs an answer, and two more are waiting."]);
+  assert.deepEqual(c.dos(), [{ name: "open_home", args: {} }]);
+});
+
+test("acknowledgements take turns", async () => {
+  const c = fakeCall({ choices: { Back: command("go_back") } });
+  await c.hello();
+  for (let i = 0; i < 4; i++) await c.say("Back");
+  assert.deepEqual(c.spoken(), ["On it. Back.", "Sure. Back.", "Will do. Back.", "On it. Back."]);
+});
+
+test("a command that fails says so, with a reason for the person on the bar only, after the acknowledgement it already gave", async () => {
+  const c = fakeCall({ choices: { "Tell Harbor hi": command("tell_project", { project: "Harbor", message: "hi" }) }, rpcs: { "agents:open-project-chat": () => { throw AGENT_ERROR; } } });
+  await c.hello();
+  await c.say("Tell Harbor hi");
+  assert.deepEqual(c.spoken(), ["That didn't work."]);
+  assert.deepEqual(c.said(), ["That didn't work. That project's folder couldn't be found"]);
+  const secret = fakeCall({ choices: { "Tell Harbor hi": command("tell_project", { project: "Harbor", message: "hi" }) }, rpcs: { "agents:open-project-chat": () => { throw new Error("/home/x/secret failed"); } } });
+  await secret.hello();
+  await secret.say("Tell Harbor hi");
+  assert.deepEqual(secret.said(), ["That didn't work."]);
+});
+
+test("tell_project sends once to the project's chat, spoken, with an id of the call and the turn", async () => {
+  const c = fakeCall({ choices: { "Tell Lantern to add a dark mode": command("tell_project", { project: "Lantern", message: "Add a dark mode" }) }, rpcs: chat });
+  await c.hello();
+  await c.say("Tell Lantern to add a dark mode");
+  assert.deepEqual(c.calls.rpc, [
+    ["agents:open-project-chat", { project: "lantern" }],
+    ["opencode:prompt", { sessionId: "ses_1", text: "Add a dark mode", delivery: "steer", spoken: { noteId: "voice-c1-1", recordedAt: c.clock.now() } }],
+  ]);
+  assert.deepEqual(c.spoken(), ["On it. Sent to Lantern."]);
+});
+
+test("promise 1: what nothing here does is said, and nothing runs", async () => {
+  const c = fakeCall({ choices: { "Clear all the notes": { kind: "no_such_command", wanted: "clear notes" }, "Rename Harbor": { kind: "no_such_command", wanted: null } } });
+  await c.hello();
+  await c.say("Clear all the notes");
+  await c.say("Rename Harbor");
+  assert.deepEqual(c.spoken(), ["I can't clear notes yet.", "I can't do that yet."]);
+  assert.deepEqual(c.calls.rpc, []);
+  assert.deepEqual(c.dos(), []);
+});
+
+test("promise 2: every turn with words ends in a result, one question or silence", async () => {
+  const c = fakeCall({ choices: { "pizza tonight": { kind: "not_for_manta" }, "I don't clear all the notes": { kind: "unclear", question: "What should I do?" } } });
+  await c.hello();
+  await c.say("pizza tonight");
+  assert.deepEqual(c.spoken(), []);
+  await c.say("I don't clear all the notes");
+  assert.deepEqual(c.spoken(), ["What should I do?"]);
+});
+
+test("promise 3: a question before anything is sent, and the next words are read with the first", async () => {
+  const c = fakeCall({
+    choices: {
+      "Tell Harbor to use the red button, don't": command("tell_project", { project: "Harbor", message: "use the red button" }),
+      "Yes": command("tell_project", { project: "Harbor", message: "use the red button" }),
+    },
+    rpcs: chat,
+  });
+  await c.hello();
+  await c.say("Tell Harbor to use the red button, don't");
+  assert.deepEqual(c.spoken(), ["Should I send that or not?"]);
+  assert.deepEqual(c.calls.rpc, []);
+  await c.say("Yes");
+  assert.equal(c.calls.choose[1].question, "Should I send that or not?");
+  assert.equal(c.calls.choose[1].history[0].words, "Tell Harbor to use the red button, don't");
+  assert.equal(c.calls.rpc.filter(([ch]) => ch === "opencode:prompt").length, 1);
+});
+
+test("an unreachable chooser says so once, runs nothing and isn't retried", async () => {
+  const c = fakeCall({ choices: { "Open Harbor": () => Promise.reject(Object.assign(new Error("t"), { name: "TimeoutError" })) } });
+  await c.hello();
+  await c.say("Open Harbor");
+  assert.deepEqual(c.spoken(), ["That didn't go through. Say it again."]);
+  assert.equal(c.calls.choose.length, 1);
+  assert.deepEqual(c.dos(), []);
+});
+
+test("words added while choosing drop the choice: they are chosen together, and only that runs", async () => {
+  let first;
+  const c = fakeCall({
+    choices: {
+      "Open Harbor": () => new Promise((r) => (first = r)),
+      "Open Harbor no, Bluebird": command("open_project", { project: "Bluebird" }),
+    },
+  });
+  await c.hello();
+  await c.say("Open Harbor");
+  await c.say("no, Bluebird");
+  first(command("open_project", { project: "Harbor" }));
+  await c.clock.advance(1);
+  assert.deepEqual(c.dos(), [{ name: "open_project", args: { project: "bluebird" } }]);
+});
+
+test("a choice that arrives while he is still talking waits for his turn to end", async () => {
+  let first;
+  const c = fakeCall({ choices: { "Open Harbor": () => new Promise((r) => (first = r)) } });
+  await c.hello();
+  await c.say("Open Harbor");
+  c.on().speechStart();
+  first(command("open_project", { project: "Harbor" }));
+  await c.clock.advance(1);
+  assert.deepEqual(c.dos(), []);
+  c.on().turnEnd({ turn: 2 }); // noise: no words
+  await c.clock.advance(1);
+  assert.deepEqual(c.dos(), [{ name: "open_project", args: { project: "harbor" } }]);
+  assert.equal(c.calls.choose.length, 1);
+});
+
+test("promise 6: the same turn handed over twice, a repeated text and a repeated did run one command", async () => {
+  const c = fakeCall({ choices: { Back: command("go_back") }, autoDid: false });
+  await c.hello();
+  await c.say("Back");
+  c.on().turnEnd({ turn: 1 });
+  c.on().words({ turn: 1, text: "Back" });
+  c.on().turnEnd({ turn: 1 });
+  await c.clock.advance(1);
+  assert.equal(c.dos().length, 1);
+  const id = c.sent.find((m) => m.t === "do").id;
+  c.window({ t: "did", id, ok: true });
+  c.window({ t: "did", id, ok: true });
+  await c.clock.advance(1);
+  assert.deepEqual(c.spoken(), ["On it. Back."]);
+  c.window({ t: "text", id: "t1", text: "Back" });
+  await c.clock.advance(1);
+  c.window({ t: "text", id: "t1", text: "Back" });
+  await c.clock.advance(1);
+  assert.equal(c.dos().length, 2);
+});
+
+test("a window that says nothing for 5 s: it couldn't; a did that comes later is ignored", async () => {
+  const c = fakeCall({ choices: { "Open Harbor": command("open_project", { project: "Harbor" }) }, autoDid: false });
+  await c.hello();
+  await c.say("Open Harbor");
+  await c.clock.advance(5000);
+  assert.deepEqual(c.spoken(), ["On it.", "I couldn't open it."]);
+  c.window({ t: "did", id: c.sent.find((m) => m.t === "do").id, ok: true });
+  await c.clock.advance(100);
+  assert.equal(c.spoken().length, 2);
+});
+
+test("the window's refusals: nothing to go back to, and its own reason on the bar", async () => {
+  const c = fakeCall({ choices: { Back: command("go_back"), "Open Harbor": command("open_project", { project: "Harbor" }) }, autoDid: false });
+  await c.hello();
+  await c.say("Back");
+  c.window({ t: "did", id: "d1", ok: false, code: "nothing_there", message: "x" });
+  await c.clock.advance(1);
+  await c.say("Open Harbor");
+  c.window({ t: "did", id: "d2", ok: false, code: "failed", message: "The page didn't load." });
+  await c.clock.advance(1);
+  assert.deepEqual(c.spoken(), ["There's nothing to go back to.", "That didn't work."]);
+  assert.equal(c.said()[1], "That didn't work. The page didn't load.");
+});
+
+test("speaking over Manta stops it at once: hush, flush, and what was waiting stays on the bar unsaid", async () => {
+  const c = fakeCall({ choices: { "Open Harbor": command("open_project", { project: "Harbor" }) }, autoSay: false });
+  await c.hello();
+  await c.say("Open Harbor");
+  const id = "s1";
+  c.on().audio(Buffer.alloc(4));
+  c.on().speechStart();
+  assert.ok(c.calls.service.includes("hush"));
+  assert.deepEqual(c.sent.at(-1).t === "state" ? c.sent.at(-2) : c.sent.at(-1), { t: "flush", n: 1 });
+  c.on().sayDone({ id, spoken: "", cut: true });
+  await c.clock.advance(1);
+});
+
+test("stop_talking: silence, no second sentence, and the work goes on", async () => {
+  let done;
+  const c = fakeCall({
+    choices: { "Tell Harbor hi": command("tell_project", { project: "Harbor", message: "hi" }), Stop: command("stop_talking") },
+    rpcs: { "agents:open-project-chat": () => new Promise((r) => (done = r)), "opencode:prompt": {} },
+    autoSay: false,
+  });
+  await c.hello();
+  await c.say("Tell Harbor hi");
+  await c.clock.advance(400);
+  c.on().audio(Buffer.alloc(4));
+  await c.say("Stop");
+  assert.deepEqual(c.spoken(), ["On it."]);
+  c.on().sayDone({ id: "s1", spoken: "", cut: true });
+  done({ sessionId: "ses_1" });
+  await c.clock.advance(1);
+  assert.equal(c.calls.rpc.filter(([ch]) => ch === "opencode:prompt").length, 1);
+  assert.deepEqual(c.spoken(), ["On it."]); // no second sentence
+  assert.deepEqual(c.said(), ["On it.", "Sent to Harbor."]); // the result is on the bar
+});
+
+test("end_call says bye, then ends once it has been played", async () => {
+  const c = fakeCall({ choices: { Bye: command("end_call") }, autoSay: false });
+  await c.hello();
+  await c.say("Bye");
+  assert.deepEqual(c.spoken(), ["Bye."]);
+  c.on().audio(Buffer.alloc(4));
+  c.on().sayDone({ id: "s1", spoken: "Bye.", cut: false });
+  assert.deepEqual(c.ends(), []);
+  c.window({ t: "played" });
+  assert.deepEqual(c.ends(), [{ t: "ended", code: "bye", message: "Bye." }]);
+  assert.ok(c.calls.service.includes("closed"));
+});
+
+test("a minute of silence ends the call; noise and talk not for Manta don't reset it", async () => {
+  const c = fakeCall({ choices: { pizza: { kind: "not_for_manta" } } });
+  await c.hello();
+  await c.clock.advance(40_000);
+  await c.say("pizza");
+  c.on().speechStart();
+  c.on().turnEnd({ turn: 99 });
+  await c.clock.advance(19_000);
+  assert.deepEqual(c.ends(), []);
+  await c.clock.advance(1500);
+  assert.deepEqual(c.ends(), [{ t: "ended", code: "silence", message: "Call ended after a minute of silence." }]);
+});
+
+test("words for Manta restart the minute, also when muted", async () => {
+  const c = fakeCall({ choices: { Back: command("go_back") } });
+  await c.hello();
+  await c.clock.advance(50_000);
+  await c.say("Back");
+  await c.clock.advance(59_000);
+  assert.deepEqual(c.ends(), []);
+  c.window({ t: "mute", on: true });
+  await c.clock.advance(2000);
+  assert.equal(c.ends()[0].code, "silence");
+});
+
+test("muted: silence goes to the service every 40 ms, and the window's audio is left out", async () => {
+  const c = fakeCall();
+  await c.hello();
+  c.call.audio(Buffer.from([1, 1]));
+  c.window({ t: "mute", on: true });
+  await c.clock.advance(120);
+  c.call.audio(Buffer.from([2, 2]));
+  assert.equal(c.calls.audioIn.length, 4);
+  assert.ok(c.calls.audioIn.slice(1).every((b) => b.length === 1920 && b.every((v) => v === 0)));
+  c.window({ t: "mute", on: false });
+  await c.clock.advance(120);
+  assert.equal(c.calls.audioIn.length, 4);
+});
+
+test("55 minutes ends the call", async () => {
+  const c = fakeCall({ choices: { Back: command("go_back") } });
+  await c.hello();
+  for (let i = 0; i < 65; i++) {
+    await c.say("Back");
+    await c.clock.advance(50_000);
+  }
+  assert.deepEqual(c.ends(), []); // 54 minutes 10
+  await c.say("Back");
+  await c.clock.advance(50_000);
+  assert.equal(c.ends()[0].code, "limit");
+});
+
+test("two missed pings end the call within 15 s", async () => {
+  const c = fakeCall({ autoPong: false });
+  await c.hello();
+  await c.clock.advance(5000);
+  c.call.pong();
+  await c.clock.advance(10_000);
+  assert.ok(!c.calls.service.includes("terminated"));
+  await c.clock.advance(5000);
+  assert.ok(c.calls.service.includes("terminated"));
+  assert.ok(c.calls.service.includes("closed"));
+});
+
+test("the window ends the call, or goes away: the service is closed and a waiting command is not reported as done", async () => {
+  const c = fakeCall({ choices: { "Open Harbor": command("open_project", { project: "Harbor" }) }, autoDid: false });
+  await c.hello();
+  await c.say("Open Harbor");
+  c.window({ t: "end" });
+  assert.equal(c.ends()[0].code, "user");
+  assert.ok(c.calls.service.includes("closed"));
+  await c.clock.advance(10_000);
+  assert.ok(!c.spoken().some((s) => s.includes("Harbor is open")));
+  const gone = fakeCall();
+  await gone.hello();
+  gone.call.gone();
+  assert.deepEqual(gone.ends(), []);
+  assert.ok(gone.calls.service.includes("closed"));
+});
+
+test("the service refusing or dropping ends the call with the same words", async () => {
+  const refused = fakeCall({ openService: async () => { throw Object.assign(new Error("no"), { code: "refused" }); } });
+  await refused.hello();
+  assert.deepEqual(refused.ends(), [{ t: "ended", code: "service_refused", message: "The voice service stopped. Your work goes on." }]);
+  for (const [code, end] of [["lost", "service_lost"], ["limit", "service_refused"], ["refused", "service_refused"]]) {
+    const c = fakeCall();
+    await c.hello();
+    c.on().closed({ code, message: "x" });
+    assert.equal(c.ends()[0].code, end);
+    assert.equal(c.ends()[0].message, "The voice service stopped. Your work goes on.");
+  }
+});
+
+test("a second window takes over and the first says so; shutdown ends the one that is live", async () => {
+  const desk = createDesk();
+  const make = () => {
+    const c = fakeCall();
+    desk.start(() => c.call);
+    return c;
+  };
+  const first = make();
+  await first.hello(HOME);
+  const second = make();
+  assert.equal(first.ends()[0].code, "taken_over");
+  await second.hello(HOME);
+  await desk.close();
+  assert.deepEqual(second.ends(), [{ t: "ended", code: "box_stopping", message: "Your box is restarting. The call ended." }]);
+});
+
+test("the log has the words, the result, what was said, timings and billed seconds, and no audio", async () => {
+  const c = fakeCall({ choices: { Back: command("go_back") } });
+  await c.hello();
+  await c.say("Back");
+  const turn = c.calls.log.find((e) => e.event === "turn");
+  assert.equal(turn.words, "Back");
+  assert.equal(turn.result, "go_back");
+  assert.equal(turn.said, "On it. Back.");
+  assert.equal(typeof turn.choiceMs, "number");
+  assert.equal(typeof turn.resultMs, "number");
+  assert.equal(turn.billedSeconds, 12);
+});
+
+// Refusals and reversals across turns (spec §4; owner review, finding 1): from his words to what reaches the project's chat.
+const SEND_OR_NOT = "Should I send that or not?";
+const tell = (message, project = "Harbor") => command("tell_project", { project, message });
+
+async function converse(turns) {
+  const c = fakeCall({ choices: Object.fromEntries(turns), rpcs: chat });
+  await c.hello();
+  for (const [words] of turns) await c.say(words);
+  return { ...c, sentText: () => c.calls.rpc.filter(([channel]) => channel === "opencode:prompt").map(([, arg]) => arg.text) };
+}
+
+test("a don't from an earlier turn isn't forgotten: it asks what to tell the project, and a repeat doesn't send the reverse", async () => {
+  const c = await converse([
+    ["Tell them don't deploy tonight", tell("deploy tonight", "them")],
+    ["Harbor", tell("deploy tonight")],
+    ["Yes", tell("deploy tonight")],
+  ]);
+  assert.deepEqual(c.sentText(), []);
+  assert.deepEqual(c.spoken().slice(0, 2), ["Which project?", "What should I tell Harbor?"]);
+});
+
+test("a message that keeps the earlier don't is sent as said", async () => {
+  const c = await converse([["Tell them don't deploy", tell("don't deploy", "them")], ["Harbor", tell("don't deploy")]]);
+  assert.deepEqual(c.sentText(), ["don't deploy"]);
+});
+
+for (const refusal of ["No", "Nope, leave it", "Cancel that.", "No, thank you."]) {
+  test(`"${refusal}" closes the question: nothing is sent then or on a later "Okay, good"`, async () => {
+    const c = await converse([
+      ["Don't tell Harbor to deploy tonight", tell("deploy tonight")],
+      [refusal, tell("deploy tonight")],
+      ["Okay, good", tell("deploy tonight")],
+    ]);
+    assert.deepEqual(c.sentText(), []);
+    assert.deepEqual(c.spoken().slice(0, 2), [SEND_OR_NOT, "Okay, I'll leave it."]);
+    assert.equal(c.calls.choose[2].question, null);
+  });
+}
+
+test("a refusal with more words and no new command closes the question too, silently when it isn't for Manta", async () => {
+  const c = await converse([["Don't tell Harbor to deploy tonight", tell("deploy tonight")], ["Leave it, I changed my mind", tell("deploy tonight")], ["Yes", tell("deploy tonight")]]);
+  assert.deepEqual(c.sentText(), []);
+  const aside = await converse([["Don't tell Harbor to deploy tonight", tell("deploy tonight")], ["No, we get pizza", { kind: "not_for_manta" }], ["Yes", tell("deploy tonight")]]);
+  assert.deepEqual(aside.sentText(), []);
+  assert.equal(aside.spoken()[1], "What should I tell Harbor?");
+});
+
+test("only a clear yes to the send-or-not question sends", async () => {
+  for (const words of ["Okay, good", "Deploy tonight", "Yes but tomorrow"]) {
+    const c = await converse([["Don't tell Harbor to deploy tonight", tell("deploy tonight")], [words, tell("deploy tonight")]]);
+    assert.deepEqual(c.sentText(), [], words);
+  }
+  for (const words of ["Yes", "Yes, send it.", "Yes, send them.", "Send the message", "Go ahead"]) {
+    const c = await converse([["Don't tell Harbor to deploy tonight", tell("deploy tonight")], [words, tell("deploy tonight")]]);
+    assert.deepEqual(c.sentText(), ["deploy tonight"], words);
+  }
+});
+
+test("a no that opens a new command asks, and yes sends it once", async () => {
+  const c = await converse([["No, tell Harbor we ship Friday", tell("we ship Friday")], ["Yes", tell("we ship Friday")]]);
+  assert.deepEqual(c.sentText(), ["we ship Friday"]);
+  assert.equal(c.spoken()[0], SEND_OR_NOT);
+});
+
+test("the send-or-not question asked for a \"nope\" isn't answered by anything but yes", async () => {
+  const c = await converse([["Nope, tell Harbor we ship Friday", tell("we ship Friday")], ["Ship Friday", tell("ship Friday")]]);
+  assert.equal(c.spoken()[0], SEND_OR_NOT);
+  assert.deepEqual(c.sentText(), []);
+});
+
+test("after it asks what to tell the project, the refused words are gone: a new message sends", async () => {
+  const c = await converse([["Tell them don't deploy", tell("deploy", "them")], ["Harbor", tell("deploy")], ["Tell Harbor we ship Friday", tell("we ship Friday")]]);
+  assert.deepEqual(c.sentText(), ["we ship Friday"]);
+});
+
+test("a bare \"Cancel\" is a refusal, not a request the app can't do", async () => {
+  const c = await converse([["Don't tell Harbor to deploy tonight", tell("deploy tonight")], ["Cancel", { kind: "no_such_command", wanted: "cancel" }]]);
+  assert.equal(c.spoken()[1], "Okay, I'll leave it.");
+});
+
+// "Should I send that or not?" is answered once, by his very next words, and only a clear yes sends (owner review, round 2).
+const ASKED = ["Don't tell Harbor to deploy tonight", tell("deploy tonight")];
+const YES = ["Yes", tell("deploy tonight")];
+const LEAVE = "Okay, I'll leave it.";
+
+for (const [answer, heard] of [
+  ["Never mind", LEAVE], ["Don't", LEAVE], ["Don't send it", LEAVE], ["Not now", LEAVE], ["Forget it", LEAVE], ["No", LEAVE],
+  ["Okay", "What should I tell Harbor?"], ["What's new?", "What should I tell Harbor?"],
+]) {
+  test(`"${answer}" closes the send question for good: a later "Yes" sends nothing`, async () => {
+    const same = await converse([ASKED, [answer, tell("deploy tonight")], YES]);
+    assert.deepEqual(same.sentText(), []);
+    assert.deepEqual(same.spoken().slice(0, 2), [SEND_OR_NOT, heard]);
+    const aside = await converse([ASKED, [answer, { kind: "not_for_manta" }], YES]);
+    assert.deepEqual(aside.sentText(), []);
+    assert.deepEqual(aside.spoken(), [SEND_OR_NOT, "What should I tell Harbor?"]); // silence for the answer itself
+  });
+}
+
+test("a clear yes straight after the question sends once, and a second yes sends nothing more", async () => {
+  const c = await converse([ASKED, YES, YES]);
+  assert.deepEqual(c.sentText(), ["deploy tonight"]);
+});
+
+test("a yes that wasn't acted on has used the question up", async () => {
+  const answers = [{ kind: "not_for_manta" }, tell("deploy tonight")];
+  const c = fakeCall({ choices: { [ASKED[0]]: ASKED[1], Yes: () => answers.shift() }, rpcs: chat });
+  await c.hello();
+  for (const words of [ASKED[0], "Yes", "Yes"]) await c.say(words);
+  assert.deepEqual(c.calls.rpc, []);
+});
+
+test("an answer the chooser never got has used the question up", async () => {
+  const c = await converse([ASKED, ["Never mind", () => Promise.reject(new Error("down"))], YES]);
+  assert.deepEqual(c.sentText(), []);
+});
+
+test("a new message after the question runs on its own words", async () => {
+  const plain = await converse([ASKED, ["Tell Harbor we ship Friday", tell("we ship Friday")], YES]);
+  assert.deepEqual(plain.sentText(), ["we ship Friday"]);
+  for (const words of ["No, tell Harbor we ship Friday", "Forget it, tell Harbor we ship Friday"]) {
+    const c = await converse([ASKED, [words, tell("we ship Friday")]]);
+    assert.deepEqual([c.sentText(), c.spoken()[1]], [[], SEND_OR_NOT], words);
+    await c.say("Yes"); // the fake chooses "deploy tonight" for this: not said in the new words
+    assert.deepEqual(c.sentText(), [], words);
+  }
+  const yes = fakeCall({ choices: { [ASKED[0]]: ASKED[1], "No, tell Harbor we ship Friday": tell("we ship Friday"), Yes: tell("we ship Friday") }, rpcs: chat });
+  await yes.hello();
+  for (const words of [ASKED[0], "No, tell Harbor we ship Friday", "Yes", "Yes"]) await yes.say(words);
+  assert.deepEqual(yes.calls.rpc.filter(([ch]) => ch === "opencode:prompt").map(([, a]) => a.text), ["we ship Friday"]);
+});
+
+test("words that don't name the project need a yes of their own before anything is sent", async () => {
+  const c = await converse([ASKED, ["Deploy tonight", tell("deploy tonight")]]);
+  assert.deepEqual([c.sentText(), c.spoken()[1]], [[], SEND_OR_NOT]);
+});
+
+for (const words of ["Never mind", "Forget it"]) {
+  test(`"${words}" declines any other open question too`, async () => {
+    const c = await converse([["Tell them to run the tests", tell("run the tests", "them")], [words, tell("run the tests", "them")], ["Harbor", tell("run the tests")]]);
+    assert.deepEqual(c.spoken().slice(0, 2), ["Which project?", LEAVE]);
+    assert.deepEqual(c.sentText(), []);
+  });
+}
+
+test("words that only decline run nothing, even when the model picks a command for them", async () => {
+  for (const words of ["Never mind", "Nevermind", "Don't", "Do not send it", "Don't send it", "Not now", "Forget it"]) {
+    const c = await converse([ASKED, [words, command("go_back")]]);
+    assert.deepEqual([c.dos(), c.spoken()[1]], [[], LEAVE], words);
+  }
+});
