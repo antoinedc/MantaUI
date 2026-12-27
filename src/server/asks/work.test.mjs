@@ -48,6 +48,7 @@ function box(t, { lines = [PROJECT] } = {}) {
       Object.assign(session(args.id), { created: args, directory: args.directory, metadata: args.metadata });
     }),
     send: async (args) => lose("send", () => {
+      assert.equal(args.origin, undefined, "a copied message is never stamped as the user's own");
       const s = session(args.sessionId);
       if (s.records.some((r) => r.id === args.messageID)) return;
       s.records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock }, metadata: args.metadata, files: args.attachments?.map((a) => ({ name: a.filename, mime: a.mime, source: { type: "uri", uri: `file://${a.remotePath}` } })), delivery: args.delivery });

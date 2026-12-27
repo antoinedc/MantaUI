@@ -760,6 +760,16 @@ test("sendPrompt: a retry after a connection reset that DID reach opencode re-po
   assert.deepEqual([...stored], [["msg_client", "hello"]]);
 });
 
+test("sendPrompt passes a message's metadata on, beside a spoken note's", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
+    async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "hi", delivery: "steer", metadata: { askFrom: { sessionId: "ses_m", messageId: "msg_1" } }, spoken: { noteId: "n1", recordedAt: 5 } });
+    },
+  );
+  assert.deepEqual(calls.find((c) => c.path.endsWith("/prompt")).body.metadata, { askFrom: { sessionId: "ses_m", messageId: "msg_1" }, spoken: { noteId: "n1", recordedAt: 5 } });
+});
+
 test("sendPrompt: attachments → files, mentions → agents, messageID → id, delivery passed through", async () => {
   const calls = await withV2(
     { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
