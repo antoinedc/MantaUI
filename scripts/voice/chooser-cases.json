@@ -1063,6 +1063,27 @@
    ]
   },
   {
+   "id": "w13",
+   "words": "Yes.",
+   "expect": {
+    "command": "tell_project",
+    "args": {
+     "project": "Harbor",
+     "message": [
+      "not",
+      "deploy"
+     ]
+    }
+   },
+   "asked": "Should I send that or not?",
+   "history": [
+    {
+     "words": "No, tell Harbor not to deploy tonight.",
+     "said": "Should I send that or not?"
+    }
+   ]
+  },
+  {
    "id": "F01",
    "words": "Ouvre le projet Harbor.",
    "expect": {

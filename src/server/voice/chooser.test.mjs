@@ -1,7 +1,7 @@
 // The chooser: the request to the small model, and the pure checks of spec §4 that run before anything does.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRequest, checkChoice, chooseRemote, readChoice } from "./chooser.mjs";
+import { SEND_OR_NOT, buildRequest, checkChoice, chooseRemote, readChoice } from "./chooser.mjs";
 import { COMMANDS } from "./commands.mjs";
 
 const HOME = { view: "home", project: null, page: null };
@@ -41,6 +41,18 @@ test("the request marks what comes from pages as data, lists the last three exch
   assert.doesNotMatch(body.input, /words 1\b/);
   assert.match(body.input, /words 4/);
   assert.match(body.input, /Which project\?/);
+});
+
+test("only after the send question does the request say that a clear yes sends the earlier words", () => {
+  const rules = (question) => buildRequest({ commands: COMMANDS, words: "yes, send it", screen: HOME, projects: PROJECTS, question }).instructions;
+  assert.match(rules(SEND_OR_NOT), /clear yes.*sends those earlier words/);
+  for (const question of [null, "Which project?"]) assert.doesNotMatch(rules(question), /clear yes/, String(question));
+});
+
+test("the yes rule drops only a don't about telling or sending, and keeps one that belongs to the message", () => {
+  const { instructions } = buildRequest({ commands: COMMANDS, words: "yes", screen: HOME, projects: PROJECTS, question: SEND_OR_NOT });
+  assert.match(instructions, /leave out only .*about the telling or sending itself/i);
+  assert.match(instructions, /"not" or "never" that is part of what he wants said stays/);
 });
 
 test("a reply is one command or one of the three results", () => {
