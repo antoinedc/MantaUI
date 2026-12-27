@@ -1,0 +1,116 @@
+// Every sentence the box says or shows on the call bar, in each language a call can be in (box config `voiceLanguage`). The window has its own
+// table for its own words (src/renderer/voiceCall/text.ts). What counts as a yes or a no is NOT here: both languages are heard at once
+// (chooser.mjs).
+
+export const languageOf = (value) => (value === "fr" ? "fr" : "en");
+
+const EN_COUNTS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const FR_COUNTS = ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze", "douze"];
+const listed = (labels, or) => (labels.length < 2 ? labels.join("") : `${labels.slice(0, -1).join(", ")} ${or} ${labels.at(-1)}`);
+const title = (t) => String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+
+const en = {
+  didntWork: "That didn't work.",
+  didntGoThrough: "That didn't go through. Say it again.",
+  leftIt: "Okay, I'll leave it.",
+  serviceStopped: "The voice service stopped. Your work goes on.",
+  ends: {
+    user: "Call ended.",
+    bye: "Bye.",
+    silence: "Call ended after a minute of silence.",
+    limit: "The call reached 55 minutes. Press Talk to start a new one.",
+    taken_over: "A call started in another window.",
+    box_stopping: "Your box is restarting. The call ended.",
+    bad_hello: "The call couldn't start. Update the app and press Talk again.",
+  },
+  off: "Voice mode is off on this box.",
+  noKey: "Voice mode has no key on this box.",
+  acks: ["On it.", "Sure.", "Will do."],
+  letMeCheck: "Let me check.",
+  cantThat: "I can't do that yet.",
+  cant: (wanted) => `I can't ${wanted} yet.`,
+  unclear: "What should I do?",
+  sendOrNot: "Should I send that or not?",
+  whichProject: "Which project?",
+  whatTell: (name) => `What should I tell ${name}?`,
+  whatNote: "What should the note say?",
+  sendNote: "Should I send the note?",
+  allOrOne: "All of the notes, or one of them?",
+  whichNote: (n) => `Which note? You have ${EN_COUNTS[n] ?? n}.`,
+  noRecommended: (labels) => `That question has no recommended option. ${labels.length > 3 ? "The options are on screen." : `Which one: ${listed(labels, "or")}?`}`,
+  couldntOpen: "I couldn't open it.",
+  isOpen: (name) => `${name} is open.`,
+  homeOpen: "Home is open.",
+  pageOpen: (raw) => {
+    const t = title(raw);
+    if (!t) return "The page is open.";
+    return /\bpage$/i.test(t) ? `The ${t} is open.` : `The ${t} page is open.`;
+  },
+  noPage: (name) => `${name} has no page yet.`,
+  back: "Back.",
+  nothingBack: "There's nothing to go back to.",
+  nothingNeeds: "Nothing needs you.",
+  /** `name`: the first project waiting, or null; `answer`: it waits for an answer (else it has something ready); `more`: how many others wait. */
+  whatsNew: ({ name, answer, more }) => {
+    const first = name ? `${name} ${answer ? "needs an answer" : "has something ready"}` : answer ? "Something needs an answer" : "Something is ready";
+    return more === 0 ? `${first}.` : `${first}, and ${EN_COUNTS[more] ?? more} more ${more === 1 ? "is" : "are"} waiting.`;
+  },
+  noSummary: (name) => `There's no summary for ${name} yet.`,
+  chatNotReady: (name) => `${name}'s chat isn't ready yet. Say it again.`,
+  sentTo: (name) => `Sent to ${name}.`,
+  bye: "Bye.",
+};
+
+const fr = {
+  didntWork: "Ça n'a pas marché.",
+  didntGoThrough: "Ce n'est pas passé. Répète, s'il te plaît.",
+  leftIt: "D'accord, je laisse tomber.",
+  serviceStopped: "Le service vocal s'est arrêté. Ton travail continue.",
+  ends: {
+    user: "Appel terminé.",
+    bye: "Salut.",
+    silence: "Appel terminé après une minute de silence.",
+    limit: "L'appel a atteint 55 minutes. Appuie sur Parler pour en lancer un autre.",
+    taken_over: "Un appel a démarré dans une autre fenêtre.",
+    box_stopping: "Ton serveur redémarre. L'appel est terminé.",
+    bad_hello: "L'appel n'a pas pu démarrer. Mets l'application à jour et appuie de nouveau sur Parler.",
+  },
+  off: "Le mode vocal est désactivé sur ce serveur.",
+  noKey: "Le mode vocal n'a pas de clé sur ce serveur.",
+  acks: ["Je m'en occupe.", "D'accord.", "Ça marche."],
+  letMeCheck: "Je regarde.",
+  cantThat: "Je ne peux pas encore faire ça.",
+  cant: (wanted) => `Je ne peux pas encore ${wanted}.`,
+  unclear: "Qu'est-ce que je dois faire ?",
+  sendOrNot: "Je l'envoie ou pas ?",
+  whichProject: "Quel projet ?",
+  whatTell: (name) => `Qu'est-ce que je dis à ${name} ?`,
+  whatNote: "Qu'est-ce que je mets dans la note ?",
+  sendNote: "J'envoie la note ?",
+  allOrOne: "Toutes les notes, ou une seule ?",
+  whichNote: (n) => `Quelle note ? Tu en as ${FR_COUNTS[n] ?? n}.`,
+  noRecommended: (labels) => `Cette question n'a pas d'option recommandée. ${labels.length > 3 ? "Les options sont à l'écran." : `Laquelle : ${listed(labels, "ou")} ?`}`,
+  couldntOpen: "Je n'ai pas pu l'ouvrir.",
+  isOpen: (name) => `${name} est ouvert.`,
+  homeOpen: "Tu es sur l'accueil.",
+  pageOpen: (raw) => {
+    const t = title(raw);
+    return t ? `La page « ${t} » est ouverte.` : "La page est ouverte.";
+  },
+  noPage: (name) => `${name} n'a pas encore de page.`,
+  back: "Retour.",
+  nothingBack: "Il n'y a rien avant.",
+  nothingNeeds: "Rien ne t'attend.",
+  whatsNew: ({ name, answer, more }) => {
+    const first = name ? `${name} ${answer ? "attend ta réponse" : "a quelque chose de prêt"}` : answer ? "Quelque chose attend ta réponse" : "Quelque chose est prêt";
+    return more === 0 ? `${first}.` : `${first}, et ${more === 1 ? "un autre attend" : `${FR_COUNTS[more] ?? more} autres attendent`}.`;
+  },
+  noSummary: (name) => `Il n'y a pas encore de résumé pour ${name}.`,
+  summaryNotTranslated: (name) => `Je n'ai pas réussi à traduire le résumé de ${name}. Redemande-le-moi.`,
+  chatNotReady: (name) => `La discussion de ${name} n'est pas encore prête. Répète.`,
+  sentTo: (name) => `Envoyé à ${name}.`,
+  bye: "Salut.",
+};
+
+export const TEXTS = { en, fr };
+export const textsFor = (language) => TEXTS[languageOf(language)];

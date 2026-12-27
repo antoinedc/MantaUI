@@ -13,8 +13,13 @@ const REPLY_MS = 15_000; // a sentence whose reply doesn't start in this long is
 const CLOSE_MS = 3000;
 const NAMES_MAX = 200;
 
-const instructions = (names) =>
-  "You are only a voice. Speak only when an instruction tells you to. Say exactly the text between the markers, in English, and nothing before or after it." +
+// Meta has no language setting for what it hears (its docs, 27 Dec 2026): the instructions say it. A French call takes one of its French
+// voices; an English one keeps the default.
+const LANGUAGES = { en: { name: "English", voice: null, hears: "" }, fr: { name: "French", voice: "flannel", hears: " The user speaks French, sometimes mixed with English." } };
+
+const instructions = (names, language) =>
+  `You are only a voice. Speak only when an instruction tells you to. Say exactly the text between the markers, in ${language.name}, and nothing before or after it.` +
+  language.hears +
   (names.length ? ` The user's projects are called ${names.slice(0, NAMES_MAX).join(", ")}.` : "");
 
 const format = { type: "audio/pcm", rate: SAMPLE_RATE };
@@ -26,7 +31,8 @@ const format = { type: "audio/pcm", rate: SAMPLE_RATE };
  *   closed(c: { code: "refused" | "lost" | "limit", message: string }): void },
  *   connect?: (url: string) => import("ws").WebSocket, setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout, now?: () => number }} deps
  */
-export function openVoiceService({ key, names, on, connect = (url) => new WebSocket(url), setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
+export function openVoiceService({ key, names, on, language = "en", connect = (url) => new WebSocket(url), setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
+  const spoken = LANGUAGES[language] ?? LANGUAGES.en;
   const clean = (text) => (key ? String(text ?? "").split(key).join("[key]") : String(text ?? ""));
   const ws = connect(URL_VOICE);
   let connectedAt = null;
@@ -168,7 +174,7 @@ export function openVoiceService({ key, names, on, connect = (url) => new WebSoc
       if (say) throw new Error("one sentence at a time: the desk queues");
       const safe = String(text).replaceAll("<<<", "").replaceAll(">>>", "");
       const item = send("conversation.item.create", {
-        item: { type: "instruction", role: "developer", content: [{ type: "input_text", text: `Say exactly the text between the markers, in English, and nothing else.\n<<<\n${safe}\n>>>` }] },
+        item: { type: "instruction", role: "developer", content: [{ type: "input_text", text: `Say exactly the text between the markers, in ${spoken.name}, and nothing else.\n<<<\n${safe}\n>>>` }] },
       });
       say = { id, eventIds: [item], responseId: null, spoken: "", cut: false, timer: null };
       say.eventIds.push(send("response.create"));
@@ -220,10 +226,10 @@ export function openVoiceService({ key, names, on, connect = (url) => new WebSoc
         model: MODEL,
         authorization: { access_token: key },
         session: {
-          instructions: instructions(names),
+          instructions: instructions(names, spoken),
           audio: {
             input: { format, turn_detection: { create_response: false, vad_settings: { type: "native_vad", endpointing_delay_ms: END_OF_TURN_MS } } },
-            output: { format },
+            output: { format, ...(spoken.voice ? { voice: spoken.voice } : {}) },
           },
         },
       }));
