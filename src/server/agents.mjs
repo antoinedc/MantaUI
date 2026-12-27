@@ -1183,6 +1183,8 @@ export const ASK_LINE_RULES = [
   "- Work that goes beyond this reply: `start` the line with a brief that stands alone. Don't launch tasks for it yourself.",
   "- A line with its own conversation runs there: don't do its work, launch or check its tasks here. Pass what the user says about it, notifications too, with `add`. A joined message isn't passed on until you do.",
   "- One message about several lines: `add` it to each. When it is unclear which line they mean, ask them and change nothing.",
+  "- \"Take your recommendation on <line>\": `answer` it, alone in its call; if that is refused, ask them.",
+  "- A line's question they answer in their own words: `add` the message; its conversation then withdraws the card.",
   "- A message that wasn't read or whose reading failed: file it yourself with `open`, `add` or `none`.",
   "- A part of a read message that was left unfiled: `open` a line for it if it asks for something new, else close it with `none`.",
   "- What you do yourself: keep its sub-line with `now`, `finish` it when delivered, `drop` it when cancelled.",

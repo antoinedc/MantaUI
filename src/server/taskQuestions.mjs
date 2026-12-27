@@ -155,6 +155,7 @@ export function createTaskQuestions({
   defer = (fn) => setImmediate(fn), // (a test seam: an answer is delivered after the response that took it in)
   linkAsk = null, // `asks.link`: which ask a new card belongs to
   linkTimeoutMs = 5_000,
+  askQuestions = null, // side chats (asks/questions.mjs): { shownIn(sessionID), mainFor(cardId) }, or undefined while they aren't built yet
   itemFacts = null, // ({ itemId } | { project, number }) → { id, number, project, state, mergedInto, closedAt } | null (the tracker's read)
   post = null, // (sessionID, text, messageID) → one message of Manta's into a chat (the clearing notes); throws when it can't be sent
   log = console,
@@ -294,6 +295,13 @@ export function createTaskQuestions({
       }
     };
     say(q.parentSessionID);
+    // an ask's card shows in its main conversation too
+    askQuestions?.mainFor(q.id)?.then(
+      (main) => {
+        if (main && main !== q.parentSessionID) say(main);
+      },
+      (e) => log.warn?.(`[task-questions] couldn't find the main conversation of ${q.id}: ${errorText(e)}`),
+    );
     // a chat that was handed off lives on in its successor, which only refetches on a hint naming it: say it for the live end too
     sessions?.liveEnd?.(q.parentSessionID).then(
       (live) => {
@@ -1084,10 +1092,11 @@ export function createTaskQuestions({
    * written and delivers afterwards, in the same order as before: deliver (no lock held) → record the outcome → hint → milestone. A delivery that
    * fails puts the question back to open with the reason; one a restart cut short is settled by the sweep from the session. The same answer pressed
    * again while it is being sent (or after it was sent) is `unchanged`, never an error.
+   * `fromMessage`: the id of the user's typed message this answer was taken from (`answerRecommended`), kept with it.
    * @returns {Promise<{ok: true, sending?: true, question: object, done?: Promise<object>} | {ok: false, error: string, question?: object}>}
    *   `done` (with `sending`, and on the same answer pressed again while it is still being sent) settles with the outcome the delivery had, `{ok, question}` or `{ok: false, error}`; it never rejects.
    */
-  async function answer(id, answers, { via, confirmed } = {}) {
+  async function answer(id, answers, { via, confirmed, fromMessage } = {}) {
     // a spoken answer the person hasn't confirmed may only go where the settings don't ask first (read before the claim, so a refusal writes nothing)
     const spoken = unconfirmedVoice({ via, confirmed });
     // one heard in a call goes through its own lock, which `confirmed` doesn't open
@@ -1117,6 +1126,8 @@ export function createTaskQuestions({
         q.delivering = { messageID, at: now() };
         q.answer = picked;
         q.sent = { messageID, text };
+        if (fromMessage) q.answeredFrom = fromMessage;
+        else delete q.answeredFrom;
         return { write: true, result: { messageID, text, parentText: subagentAnswerText(q.owner?.title, q.questions, picked), rootJobId: q.rootJobId, target: structuredClone(q) } };
       });
     } catch (e) {
@@ -1150,6 +1161,24 @@ export function createTaskQuestions({
     return { ok: true, sending: true, question: sending, done: run };
   }
 
+  /**
+   * The user typed "take your recommendation" (asks spec §3.2): the card gets its recommended option of every question, through the same
+   * path as a press. A card the box put up opens a lock (a merge, a setting), so only a press answers it.
+   * @returns {Promise<{ok: true, question: object} | {ok: false, error: string}>}  the outcome of the delivery
+   */
+  async function answerRecommended(id, messageID) {
+    const q = await mutate((list) => ({ write: false, result: structuredClone(list.find((x) => x.id === id) ?? null) }));
+    if (!q) return { ok: false, error: NO_SUCH_QUESTION };
+    if (q.box) return { ok: false, error: "This one needs a press on the card" };
+    const picks = q.questions.map((x) => (x.options ?? []).filter((o) => /\(recommended\)\s*$/i.test(o.label)).map((o) => o.label));
+    if (picks.some((p) => p.length !== 1)) return { ok: false, error: "That question has no recommended option" };
+    const res = await answer(id, picks, { fromMessage: messageID });
+    const out = res.done ? await res.done : res;
+    // a press got there first: what was sent is not this message's doing
+    if (out.ok && out.question?.answeredFrom !== messageID) return { ok: false, error: "That question is already answered" };
+    return out;
+  }
+
   /** Every answer this process is still delivering has finished (only tests wait on it: the shutdown flush, shutdownFlush.mjs, doesn't, so a restart cuts a delivery short and the next boot's sweep settles its claim). */
   const idle = async () => {
     while (inflight.size > 0) await Promise.all([...inflight.values()].map((x) => x.run));
@@ -1178,6 +1207,7 @@ export function createTaskQuestions({
           q.error = error;
           q.answer = null;
           delete q.sent;
+          delete q.answeredFrom;
         } else {
           q.state = "answered";
           q.answeredAt = now();
@@ -1317,7 +1347,16 @@ export function createTaskQuestions({
       const round = records ? newestRound(records, q.rootJobId) : null;
       return { ...wire(round?.parentSessionID ? { ...q, parentSessionID: round.parentSessionID } : q), act };
     });
-    return out.filter((q) => sessionID === undefined || q.parentSessionID === sessionID).sort((a, b) => b.askedAt - a.askedAt);
+    if (sessionID === undefined) return out.sort((a, b) => b.askedAt - a.askedAt);
+    // a main conversation also lists its asks' cards, under the ask's title: the same stored question, so one answer settles it
+    const asks = (await askQuestions?.shownIn(sessionID)) ?? new Map();
+    return out
+      .flatMap((q) => {
+        if (q.parentSessionID === sessionID) return [q];
+        const title = asks.get(q.id);
+        return title ? [{ ...q, parentSessionID: sessionID, agentName: title }] : [];
+      })
+      .sort((a, b) => b.askedAt - a.askedAt);
   }
 
   /**
@@ -1666,6 +1705,7 @@ export function createTaskQuestions({
     read,
     hasForm,
     answer,
+    answerRecommended,
     idle,
     settle,
     noteKind,

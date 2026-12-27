@@ -5,6 +5,7 @@ import { createUserStarted } from "../chatCommandRules.mjs";
 import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
 import { createSessionFacts } from "./engine.mjs";
 import { createLineRoute, createLineTool } from "./lineTool.mjs";
+import { createAskQuestions } from "./questions.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
@@ -21,11 +22,12 @@ import { createAskWork } from "./work.mjs";
  * @param {object} deps.promptOrigins
  * @param {object} deps.correlator  the command correlator
  * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
+ * @param {(id: string, messageID: string) => Promise<{ok: boolean, error?: string, question?: object}>} deps.answerRecommended
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  */
 export function createSideChats({
-  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, runningSessions, publish, readJsonBody, respondJson,
+  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, readJsonBody, respondJson,
   warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
@@ -51,8 +53,10 @@ export function createSideChats({
     thread, publish, warn,
   });
 
+  const questions = createAskQuestions({ handle, lineProjects, thread, mainOf: work.mainOf, card });
+
   const lineTool = createLineTool({
-    handle, work, reader, lineProjects, trialProjects: () => asks.trialProjects(), facts,
+    handle, work, reader, questions, answerRecommended, lineProjects, trialProjects: () => asks.trialProjects(), facts,
     listMessages: (sid, o) => oc.listMessages(sid, o), timeline: (sid, o) => oc.listRawTimeline(sid, o), userStarted, thread, publish,
     readMessage: (sid, id) => oc.getMessage(sid, id), warn,
   });
@@ -67,6 +71,7 @@ export function createSideChats({
     work,
     reader,
     lineTool,
+    questions,
     asksRead,
     lineRoute: createLineRoute({ tool: lineTool, readJsonBody, respondJson, warn }),
     /** The correlator tied a message to its slash command: only now is it known to be one, so it is read now. */

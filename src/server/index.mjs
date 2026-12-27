@@ -251,6 +251,7 @@ import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
 import { createAskStore } from "./asks/store.mjs";
 import { createAsksRoute } from "./asks/routes.mjs";
 import { createSideChats } from "./asks/wiring.mjs";
+import { strictCard } from "./asks/questions.mjs";
 import { createHiddenEventFilter } from "./hiddenAsk.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
@@ -1917,6 +1918,8 @@ const { promise: knowledgeLayer, resolve: knowledgeLayerBuilt } = Promise.withRe
 const questionProjectOf = createQuestionProjectOf(() => knowledgeLayer);
 const taskQuestions = createTaskQuestions({
   linkAsk,
+  // side chats are built further down
+  askQuestions: { shownIn: async (sid) => sideChatsRef?.questions.shownIn(sid), mainFor: async (id) => sideChatsRef?.questions.mainFor(id) },
   delegate: delegateEngine,
   oc,
   publish: (payload) => {
@@ -3540,7 +3543,7 @@ const asksRoute = createAsksRoute({ engine: asks, lineNote: (sid) => sideChatsRe
 const sideChats = createSideChats({
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
   // read strictly: an unreadable question store must fail the list, not look like "no question"
-  promptOrigins, correlator: commandCorrelator, card: async (id) => (await taskQuestions.read(id)).question, runningSessions: () => sessionStatus.runningSessionIds(),
+  promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, readJsonBody: (req) => readJsonBody(req), respondJson,
 });
 sideChatsRef = sideChats;

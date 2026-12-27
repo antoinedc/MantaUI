@@ -57,3 +57,5 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's.
 - `read.mjs`: the list's data.
+- `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
+  recommended option (only alone in its call; never a card the box put up).
