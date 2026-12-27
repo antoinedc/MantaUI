@@ -84,13 +84,7 @@ export function createLoopback({ token, core, conversationOf, rootConversation, 
         await deliver(convId);
       } catch (e) {
         log("warn", `git_publish: the delivery failed: ${e?.message}`);
-        const why =
-          e?.code === "rewritten"
-            ? "commits already on the box were amended or rebased, so your new ones can't be added to them. " +
-              "If you rewrote history to remove a secret or private file, do not run the command below and do not publish: the old commit would be pushed. Stop and say so in your result. Otherwise: " +
-              `Run \`git merge -s ours ${e.delivered ?? "<the commit from before the rewrite, see git reflog>"}\` (your files stay as they are; this merge inside your own branch is allowed), then call git_publish again.`
-            : `this task's latest commits could not be delivered to the box (${e?.message}). Try git_publish again.`;
-        return [200, { ok: false, error: "delivery_failed", message: `Nothing was published: ${why}` }];
+        return [200, { ok: false, error: "delivery_failed", message: `Nothing was published: this task's latest commits could not be delivered to the box (${e?.message}). Try git_publish again.` }];
       }
     }
     if (req.method === "POST") {

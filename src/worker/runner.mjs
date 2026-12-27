@@ -431,6 +431,7 @@ export function createRunner({
    * or cleaned here). null: nobody could look.
    */
   async function uncommittedOf(t) {
+    if (t.unopened) return null;
     if (!t.path) return { count: 0, paths: [] };
     try {
       const { stdout } = await run("git", ["-C", t.path, "status", "--porcelain", "-z", "--untracked-files=all"], { maxBuffer: 1 << 26 });
@@ -667,6 +668,10 @@ export function createRunner({
         if (t.params.workdir.source !== "local") await setup(t, signal); // a folder of this box is taken as it is
         if (!signal?.aborted) await report(t.key, "prepared");
       } catch (e) {
+        if (e.code === "rewritten") {
+          t.unopened = true; // the folder holds an earlier round's commits: what is in it is not known to be saved
+          save(t);
+        }
         await failStep(t, "prepare-failed", e, signal);
       }
     },
