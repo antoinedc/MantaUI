@@ -34,6 +34,8 @@ function box(t, { lines = [PROJECT], reader = true } = {}) {
     postSynthetic: async (sid, body) => void session(sid).inbox.push({ type: "synthetic", ...body }),
     isRunning: async (sid) => w.running.has(sid),
     runs: async () => w.jobs,
+    inProject: async () => true, // every conversation here is in the project (wiring.test.mjs has the other case)
+    projectFolder: async () => null,
     repointSessions: (args) => repointJobSessions(args, { load: async () => w.jobs, save: async (next) => { w.jobs = next; } }),
     card: async () => null,
     publish, now: () => w.clock, warn: (m) => w.warnings.push(m),

@@ -328,3 +328,19 @@ test("a turn, a task or a card of a line announces the list without Manta using 
     assert.deepEqual((await after(event))[0], []);
   }
 });
+
+test("a line started from Manta's own chat works in the project's folder; with no folder, nothing is started", async (t) => {
+  const w = box(t);
+  w.session("ses_own").folder = "/home/sam/.manta/own";
+  const open = (title, message) => w.call("ses_own", [{ op: "open", title, project: PROJECT, messages: [message] }]);
+  const { results: [{ ask }] } = await open("Gift cards", w.says("Sell gift cards", "ses_own"));
+  const { results: [started] } = await w.call("ses_own", [{ op: "start", ask, brief: "Sell gift cards." }]);
+  assert.equal(w.session(started.sessionId).created.directory, DIR);
+  assert.equal((await w.projectScope(started.sessionId)).project, PROJECT);
+
+  w.folders = [];
+  const { results: [{ ask: other }] } = await open("Receipts", w.says("Add receipts", "ses_own"));
+  const refused = await w.call("ses_own", [{ op: "start", ask: other, brief: "Add receipts." }]).catch((e) => e);
+  assert.equal(refused.message ?? refused.error, "That project has no folder on this box, so nothing was started.");
+  assert.equal(w.asks.ask(other).work_session, null);
+});

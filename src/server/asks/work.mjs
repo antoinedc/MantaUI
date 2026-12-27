@@ -45,7 +45,7 @@ const quoted = (text) => text.split("\n").map((l) => `> ${l}`).join("\n");
 
 export function createAskWork({
   handle, lineEnabled, lineProjects, thread, userStarted, commandOf, readMessage, readMessageStrict, listInbox, readSession, createSession,
-  send, postSynthetic, noteBody, isRunning, runs, repointSessions, card, publish, now = Date.now, warn = console.warn,
+  send, postSynthetic, noteBody, isRunning, runs, repointSessions, card, publish, inProject, projectFolder, now = Date.now, warn = console.warn,
 }) {
   const store = createAskStore({ handle, now });
   const changed = (project) => publish({ kind: "asks.changed", payload: { project } });
@@ -218,8 +218,13 @@ export function createAskWork({
     const nowText = line === undefined ? null : checked(line, NOW_MAX, "sub-line");
     const main = mainOf(a.home_session);
     const parent = await readSession(live(main));
-    const directory = parent.state === "found" ? parent.session?.directory : null;
+    let directory = parent.state === "found" ? parent.session?.directory : null;
     if (!directory) refuse("unavailable", "Couldn't read the main conversation's folder. Try again", 503);
+    // A line started from Manta's own chat: the new conversation works in the project's folder, which is also what limits it to the project.
+    if (!(await inProject(live(main), a.project_slug))) {
+      directory = await projectFolder(a.project_slug);
+      if (!directory) refuse("unavailable", "That project has no folder on this box, so nothing was started.", 409);
+    }
     const model = parent.session.model;
     const ties = new Map(tiesOf(a.id).map((t) => [t.message_id, t.session_id]));
     for (const id of family(a.id).map((x) => store.ask(x).opened_message)) if (id && !ties.has(id)) ties.set(id, a.home_session);

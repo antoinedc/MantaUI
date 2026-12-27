@@ -59,6 +59,8 @@ function box(t, { lines = [PROJECT] } = {}) {
     }),
     isRunning: async (sid) => w.running.has(sid),
     runs: async () => w.jobs,
+    inProject: async () => true, // every conversation here is in the project (wiring.test.mjs has the other case)
+    projectFolder: async () => null,
     repointSessions: (args) => repointJobSessions(args, { load: async () => w.jobs, save: async (next) => { w.jobs = next; } }),
     card: async (id) => w.cards[id] ?? null,
     publish: (e) => w.events.push(e),

@@ -46,6 +46,8 @@ export function createSideChats({
     send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
     runs, repointSessions: (args) => delegate.repointSessions(args), card, publish, warn,
+    inProject: async (sid, project) => (await facts(sid)).project === project,
+    projectFolder: async (project) => (await agents.registeredFoldersOf(project))[0] ?? null,
     noteBody: (id, target) => notes.body(id, target),
   });
 
