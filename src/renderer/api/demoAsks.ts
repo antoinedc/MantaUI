@@ -49,7 +49,7 @@ const question: QuestionRequest = {
 } as unknown as QuestionRequest;
 
 export const demoAsksApi = {
-  asksList: ({ project }: { project: string }): Promise<AsksList> => Promise.resolve(project === "envie" ? { ...EXAMPLE_ASKS_LIST, asks } : { enabled: false }),
+  asksList: ({ project }: { project: string }): Promise<AsksList> => Promise.resolve(project === "envie" ? { ...EXAMPLE_ASKS_LIST, asks, finishes: EXAMPLE_ASKS_LIST.finishes.map((f) => ({ ...f, sessionId: demoActiveSessionId })) } : { enabled: false }),
   asksSeen: ({ ask }: { ask: string }): Promise<{ ok: true }> => {
     asks = asks.map((a) => (a.id === ask && a.state === "done" ? { ...a, seen: true, state: "earlier" as const } : a));
     changed();

@@ -136,5 +136,5 @@ export function useAsks({ project, uploadProject, showWhere }: {
     };
   }, [openId, back]);
 
-  return { on: !!list && asks.length > 0, asks, openId, openLine, visited, open, openIn, back, seen };
+  return { on: !!list && asks.length > 0, finishes: list?.finishes, asks, openId, openLine, visited, open, openIn, back, seen };
 }

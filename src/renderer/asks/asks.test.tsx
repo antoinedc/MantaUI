@@ -119,6 +119,11 @@ describe("useAsks", () => {
     expect(h.result.current.on).toBe(false);
   });
 
+  it("passes the finish sentences on for the main conversation", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.finishes).toEqual(EXAMPLE_ASKS_LIST.finishes));
+  });
+
   // criterion 16
   it("keeps a line shown as done in place until the next visit, then moves it", async () => {
     const h = hook();

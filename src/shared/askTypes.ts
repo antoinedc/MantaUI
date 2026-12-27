@@ -52,6 +52,17 @@ export interface AskFiled {
   how: "opened" | "added";
 }
 
+/** The sentence that says a line is finished, for the main conversation (the last 7 days). */
+export interface AskFinish {
+  ask: string;
+  title: string;
+  text: string;
+  /** The message it is posted as, and the conversation it belongs in. */
+  messageId: string;
+  sessionId: string;
+  at: number;
+}
+
 export type AsksList =
   | { enabled: false }
   | {
@@ -62,6 +73,7 @@ export type AsksList =
       untied: number;
       /** For the last 200 messages that opened or joined a line, oldest first. One message can have several. */
       filed: AskFiled[];
+      finishes: AskFinish[];
     };
 
 /** The `asks.changed` event's payload: read the project's list again. */
@@ -110,6 +122,9 @@ export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
       id: "ask_5f6a7b8c9d0e", title: "Shorter sign-up", state: "earlier", line: "Four questions instead of nine", result: "Sign-up now asks four questions.",
       link: "https://harbor.example/signup", movedAt: 1798000000000, seen: true, open: { sessionId: "ses_signup", cwd: "/home/sam/harbor" }, runs: [],
     },
+  ],
+  finishes: [
+    { ask: "ask_4e5f6a7b8c9d", title: "New-price email to owners", text: "The new prices went to every owner.", messageId: "msg_prices_done", sessionId: "ses_main", at: 1798280000000 },
   ],
   untied: 1,
   filed: [

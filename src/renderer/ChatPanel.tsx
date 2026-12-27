@@ -100,7 +100,7 @@ import { DelegateApprovalCard, ReadOnlyJobBar, ScheduledTasksCard, SecretsCard, 
 import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { LineHeader, StoppedCard } from "./asks/LineParts";
-import type { AskState } from "../shared/askTypes";
+import type { AskFinish, AskState } from "../shared/askTypes";
 import { useComposerController } from "./hooks/useComposerController";
 import { useTranscriptState } from "./hooks/useTranscriptState";
 import { underDraft, useCatchUp } from "./hooks/useCatchUp";
@@ -230,6 +230,9 @@ type Props = {
   routineRun?: RoutineRunBinding;
   // A line of the list of asks, opened in place of the main conversation: it has no window, its own header, and a text box that says who it is to.
   askLine?: { title: string; state: AskState; placeholder: string; uploadProject: string | null; onBack: () => void };
+  // The finish sentences of this project's lines, on the main conversation only. Not drawn yet: C3 takes it from the props here and hands it to
+  // <Transcript>, which draws one in conversation `sessionId` when no loaded message is `messageId` and `at` isn't older than the oldest loaded one.
+  askFinishes?: AskFinish[];
 };
 
 /** How long an idle send's transient inbox item may stay out of the pending card. */
