@@ -1,5 +1,11 @@
 // What the transcript shows inside a line's conversation (docs/screens/asks) that the main one doesn't.
-import type { ReactNode } from "react";
+import { memo, useContext, useEffect, type ReactNode } from "react";
+import type { AskRun } from "../../shared/askTypes";
+import { TaskContext } from "../chatShared";
+import { findJobById } from "../jobProgress";
+import { useStore } from "../store";
+import { ChildTranscript } from "../TaskCard";
+import { StatusLogo } from "../work/StatusLogo";
 import { CardMount } from "../components/CardMount";
 import { Linkified } from "../Linkified";
 import { DisclosureChevron } from "../ToolGroup";
@@ -40,6 +46,56 @@ export function ShowInConversation({ from, onShow }: { from: { sessionId: string
   return (
     <div className="asks-show">
       <button type="button" onClick={() => onShow(from)}>Show in the conversation</button>
+    </div>
+  );
+}
+
+/** One run of the line's, folded to its plain line. It opens in place on the run's own conversation, to read only. */
+export const LineRun = memo(function LineRun({ id, line, state }: AskRun) {
+  const ctx = useContext(TaskContext);
+  const childId = useStore((s) => findJobById(s.jobs, id)?.childSessionID ?? null);
+  const slot = `ask-run:${id}`;
+  const [open] = useGroupExpanded(slot);
+  const showChild = ctx?.showChild;
+  useEffect(() => {
+    if (open && childId) showChild?.(childId);
+  }, [open, childId, showChild]);
+  const messages = childId ? ctx?.childMessages.get(childId) : undefined;
+  // the brief the run was given is not the user's words: it is left out
+  const shown = messages?.filter((m) => m.info.role !== "user");
+  const unread = !childId ? state !== "running" : !messages && !!ctx?.failedChildren.has(childId);
+  return (
+    <div className="asks-run">
+      <Fold
+        slot={slot}
+        // closing it also stops the live re-reads of a run that is still going
+        onPress={(opening) => {
+          if (!opening && childId && ctx?.expanded.has(childId)) ctx.toggle(childId);
+        }}
+        label={
+          <>
+            {state === "running" && <StatusLogo state="run" />}
+            <span>{line}</span>
+          </>
+        }
+      >
+        <div className="asks-ins" role="group" aria-label={`${line}, read only`}>
+          {shown && shown.length > 0 ? <ChildTranscript childId={childId!} messages={shown} readOnly /> : <p>{unread ? "Couldn’t read this step’s conversation." : "Nothing to show yet."}</p>}
+          <p className="asks-ro">Part of the work, to read only. Write below to change something.</p>
+        </div>
+      </Fold>
+    </div>
+  );
+});
+
+/** What closes a line's conversation: the runs whose start isn't on screen. */
+export function LineEnd({ runs }: { runs: readonly AskRun[] }) {
+  if (runs.length === 0) return null;
+  return (
+    <div className="asks-end">
+      {runs.map((r) => (
+        <LineRun key={r.id} {...r} />
+      ))}
     </div>
   );
 }

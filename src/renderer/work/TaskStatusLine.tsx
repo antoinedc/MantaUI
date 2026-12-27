@@ -5,7 +5,7 @@
 
 import { memo, useContext } from "react";
 import { ArchitectChanges } from "../ArchitectChanges";
-import { HideTasksContext } from "./StepsLine";
+import { HideTasksContext, isTaskHidden } from "./StepsLine";
 import { OpenQuestionsByJobContext } from "./openSession";
 import { usePackageAgents } from "../packageAgents";
 import { ARCHITECT_AGENT_KEY, PACKAGE_AGENT_PREFIX, rootJobOf } from "../agentDispatch";
@@ -140,7 +140,7 @@ export const ResultStatusLine = memo(function ResultStatusLine({ part, at }: { p
   // what an Architect task proposed waits for a click: it stays in view, outside the fold
   const proposals = jobId && part.agent === ARCHITECT_AGENT_KEY ? <ArchitectChanges jobId={jobId} /> : null;
   // (the height is so that a row whose proposals are still being read, or are none, never measures as nothing)
-  if (hideTasks) return <div className="min-h-px">{proposals}</div>;
+  if (isTaskHidden(hideTasks, part.jobId || jobId, part.childSessionId)) return <div className="min-h-px">{proposals}</div>;
   return (
     <>
       <TaskLine

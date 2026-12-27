@@ -4,12 +4,14 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXAMPLE_ASKS_LIST } from "../../shared/askTypes";
-import type { OpencodeMessage } from "../../shared/types";
+import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
+import { ChatPanel } from "../ChatPanel";
+import { useStore } from "../store";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { Transcript, type TranscriptProps } from "../Transcript";
 import { viewed } from "../testRunViews";
-import { asst, text, user } from "../work/stepsFixtures";
+import { T, asst, text, tool, user } from "../work/stepsFixtures";
 import { resetTranscriptMotion, transcriptProps } from "../work/conversationTestSupport";
 
 const LINE = EXAMPLE_ASKS_LIST.asks[1];
@@ -79,5 +81,103 @@ describe("what Manta passed on", () => {
     show([info(user("u1", BRIEF), { askManta: { ask: LINE.id } })]);
     expect(buttons("What Manta passed on")).toHaveLength(0);
     expect(h!.container.textContent).toContain(BRIEF);
+  });
+});
+
+// The line's runs, through the chat view, which is what loads their conversations.
+describe("the line's runs", () => {
+  const SID = "s1";
+  const [RUN, DONE, OTHER] = ["0a1b2c3d", "1b2c3d4e", "9f8e7d6c"];
+  const runs = [
+    { id: RUN, line: "Trying it on older phones", state: "running" as const },
+    { id: DONE, line: "Checked twice: it holds", state: "done" as const },
+  ];
+  const job = (id: string, over: Partial<DelegateJob> = {}) =>
+    ({ id, name: `task-${id}`, title: `Task ${id}`, parentSessionID: SID, childSessionID: `ses_${id}`, status: "done", createdAt: T + 1500, ...over }) as DelegateJob;
+  const started = (mid: string, id: string) => {
+    const p = tool(mid, "agent_start_task", { title: `Task ${id}` });
+    Object.assign((p as unknown as { state: object }).state, { output: `Started (job ${id})` });
+    return p;
+  };
+  const result = (mid: string, id: string) =>
+    asst(mid, [{ id: `${mid}-bg`, messageID: mid, type: "background-result", childSessionId: `ses_${id}`, jobId: id, state: "completed", name: `Task ${id}`, text: "Done." } as unknown as OpencodePart]);
+  const parent = () => [
+    user("u1", "the calendar is slow"),
+    asst("a1", [started("a1", DONE), text("a1", "On it.")]),
+    user("u2", "and then?"),
+    result("r1", DONE),
+    result("r2", OTHER),
+    asst("a2", [text("a2", "Still testing.")]),
+  ];
+  const child = () => [user("c_u", "a brief written for the helper"), asst("c_a", [text("c_a", "Tried it on an old phone.")])];
+  const read = vi.fn();
+
+  const open = async (
+    { sessions = {}, jobs = [job(RUN, { status: "running" }), job(DONE), job(OTHER)], line = true }: { sessions?: Record<string, () => Promise<OpencodeMessage[]>>; jobs?: DelegateJob[]; line?: boolean } = {},
+  ) => {
+    read.mockImplementation((id: string) => (sessions[id] ? sessions[id]() : Promise.resolve(viewed(id === SID ? parent() : child()))));
+    installMockApi({ opencodeMessages: read });
+    useStore.getState().setJobs(jobs);
+    const askLine = { title: LINE.title, state: "running" as const, placeholder: "", uploadProject: null, onBack: () => {}, line: { ...LINE, runs }, project: "harbor", show: showInMain };
+    h = mount(<ChatPanel sessionId={SID} tmuxSession={null} windowIndex={null} cwd="/x" isActive {...(line ? { askLine } : {})} />);
+    await h.flush();
+    await h.flush();
+  };
+  const step = (words: string) => [...h!.container.querySelectorAll<HTMLButtonElement>(".asks-step")].find((b) => b.textContent === words)!;
+  const stepWords = () => [...h!.container.querySelectorAll(".asks-step")].map((b) => b.textContent);
+  const pills = () => [...h!.container.querySelectorAll(".wm-st")].map((e) => e.textContent);
+  const tasks = async () => {
+    for (const b of h!.container.querySelectorAll<HTMLElement>(".wm-steps-line")) press(b);
+    await h!.flush();
+    return [...h!.container.querySelectorAll('[data-testid="wm-step-task"]')].map((e) => e.textContent);
+  };
+  const press2 = async (el: HTMLElement) => {
+    press(el);
+    await h!.flush();
+    await h!.flush();
+  };
+
+  it("are folded steps: the started one where its task was started, the other at the end, with the running mark while running", async () => {
+    await open();
+    expect(stepWords()).toEqual(["Checked twice: it holds", "Trying it on older phones"]);
+    expect(step("Checked twice: it holds").closest("[data-item-index]")!.textContent).toContain("On it.");
+    expect(step("Trying it on older phones").closest("[data-item-index]")).toBeNull();
+    expect(step("Trying it on older phones").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Running");
+    expect(step("Checked twice: it holds").querySelector('[role="img"]')).toBeNull();
+    expect(read).not.toHaveBeenCalledWith(`ses_${DONE}`, expect.anything());
+  });
+
+  it("open in place on the run's conversation, to read only", async () => {
+    await open();
+    await press2(step("Checked twice: it holds"));
+    const body = h!.container.querySelector(".asks-ins")!;
+    expect(body.textContent).toContain("Tried it on an old phone.");
+    expect(body.textContent).toContain("Part of the work, to read only. Write below to change something.");
+    expect(body.textContent).not.toContain("a brief written for the helper");
+    expect(body.querySelectorAll("textarea, input")).toHaveLength(0);
+    await press2(step("Checked twice: it holds"));
+    expect(step("Checked twice: it holds").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("say so when the conversation can't be read", async () => {
+    await open({ sessions: { [`ses_${DONE}`]: () => Promise.reject(new Error("gone")) } });
+    await press2(step("Checked twice: it holds"));
+    expect(h!.container.querySelector(".asks-ins")!.textContent).toContain("Couldn’t read this step’s conversation.");
+  });
+
+  it("are not shown a second time as a pill, a card or a task of the steps list; another run's are left alone", async () => {
+    await open();
+    expect(pills().join()).not.toContain(`Task ${DONE}`);
+    expect(pills().join()).not.toContain(`Task ${RUN}`);
+    expect(pills().join()).toContain(`Task ${OTHER}`);
+    expect(await tasks()).toEqual([]);
+  });
+
+  it("change nothing in a conversation that isn't a line", async () => {
+    await open({ line: false });
+    expect(stepWords()).toEqual([]);
+    expect(pills().join()).toContain(`Task ${DONE}`);
+    expect(pills().join()).toContain(`Task ${RUN}`);
+    expect((await tasks()).join()).toContain(`Task ${DONE}`);
   });
 });

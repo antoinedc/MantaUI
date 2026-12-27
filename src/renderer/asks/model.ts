@@ -1,9 +1,10 @@
 // The list of asks as the screen shows it (docs/screens/asks): the groups, the words, and the one rule that is the screen's own to keep.
-import type { AskFiled, AskFinish, AskLine, AskState } from "../../shared/askTypes";
+import type { AskFiled, AskFinish, AskLine, AskRun, AskState } from "../../shared/askTypes";
 import type { OpencodeMessage } from "../../shared/types";
 import { isRenderableMessage } from "../chatUtils";
 import { ARCHITECT_AGENT_KEY } from "../agentDispatch";
 import { isBackgroundResultPart } from "../backgroundRun";
+import { conversationJobIds } from "../work/artifactMatch";
 import type { Block } from "../toolActivity";
 import type { LogoState } from "../work/StatusLogo";
 
@@ -97,17 +98,51 @@ export function withFinishes(messages: OpencodeMessage[], sessionId: string, fin
   return { shown, standIns };
 }
 
-// Stable by the block list it came from, so a memoized row keeps its props.
-const noPillCache = new WeakMap<Block[], Block[]>();
+/**
+ * Where each of a line's runs goes: under the row of the reply that started its task, the last row before it when that reply draws none,
+ * and at the end when the start isn't in what is loaded. `drawn` is the ids of the rows on screen.
+ */
+export function runsByRow(messages: readonly OpencodeMessage[], drawn: ReadonlySet<string>, runs: readonly AskRun[]): { byRow: Map<string, AskRun[]>; atEnd: AskRun[] } {
+  const startedAt = new Map<string, number>();
+  messages.forEach((m, i) => {
+    const calls = m.parts.filter((p) => p.type === "tool");
+    for (const id of conversationJobIds([{ ...m, parts: calls }], [])) if (!startedAt.has(id)) startedAt.set(id, i);
+  });
+  const rowFor = (start: number): string | undefined => {
+    for (let i = start; i < messages.length && messages[i].info.role === "assistant"; i++) if (drawn.has(messages[i].info.id)) return messages[i].info.id;
+    for (let i = start - 1; i >= 0; i--) if (drawn.has(messages[i].info.id)) return messages[i].info.id;
+    return undefined;
+  };
+  const byRow = new Map<string, AskRun[]>();
+  const atEnd: AskRun[] = [];
+  for (const run of runs) {
+    const start = startedAt.get(run.id);
+    const row = start === undefined ? undefined : rowFor(start);
+    if (row) byRow.set(row, [...(byRow.get(row) ?? []), run]);
+    else atEnd.push(run);
+  }
+  return { byRow, atEnd };
+}
+
+// Stable by the block list it came from (and by which tasks are left out), so a memoized row keeps its props.
+const ALL_TASKS = {};
+const noPillCache = new WeakMap<object, WeakMap<Block[], Block[]>>();
 /** A finished-result line is nothing but a task pill, except an Architect's, which holds the proposals the user acts on. */
-export function withoutResultPills(blocksByMessage: ReadonlyMap<string, Block[]>): Map<string, Block[]> {
+export function withoutResultPills(blocksByMessage: ReadonlyMap<string, Block[]>, only?: ReadonlySet<string>): Map<string, Block[]> {
   const out = new Map<string, Block[]>();
+  let cache = noPillCache.get(only ?? ALL_TASKS);
+  if (!cache) noPillCache.set(only ?? ALL_TASKS, (cache = new WeakMap()));
+  const hidden = (b: Block) =>
+    b.kind === "part" &&
+    isBackgroundResultPart(b.part) &&
+    b.part.agent !== ARCHITECT_AGENT_KEY &&
+    (!only || only.has(b.part.jobId ?? "") || only.has(b.part.childSessionId));
   for (const [id, blocks] of blocksByMessage) {
-    let kept = noPillCache.get(blocks);
+    let kept = cache.get(blocks);
     if (!kept) {
-      const left = blocks.filter((b) => !(b.kind === "part" && isBackgroundResultPart(b.part) && b.part.agent !== ARCHITECT_AGENT_KEY));
+      const left = blocks.filter((b) => !hidden(b));
       kept = left.length === blocks.length ? blocks : left;
-      noPillCache.set(blocks, kept);
+      cache.set(blocks, kept);
     }
     out.set(id, kept);
   }

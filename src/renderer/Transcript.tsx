@@ -25,6 +25,7 @@ import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared
 import { ActiveTodos, MessageRow } from "./MessageRow";
 import { FoldScrollContext } from "./FoldedMessage";
 import { useStore } from "./store";
+import { findJobById } from "./jobProgress";
 import { StatusLogo } from "./work/StatusLogo";
 import { WorkChatProvider, useProjectArtifacts } from "./work/WorkChatProvider";
 import { ChatArtifactCards } from "./work/ChatArtifactCard";
@@ -81,9 +82,9 @@ import {
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
 import { QuietLine } from "./asks/QuietLine";
-import { PassedOn, ShowInConversation } from "./asks/LineChat";
+import { LineEnd, LineRun, PassedOn, ShowInConversation } from "./asks/LineChat";
 import type { AskLine } from "../shared/askTypes";
-import { filedByRow, withFinishes, withoutResultPills, type MainAsks } from "./asks/model";
+import { filedByRow, runsByRow, withFinishes, withoutResultPills, type MainAsks } from "./asks/model";
 import { HideTasksContext } from "./work/StepsLine";
 
 // ===== Virtuoso context =====
@@ -111,6 +112,8 @@ export type TranscriptContext = {
   questions: QuestionRequest[];
   onReplyQuestion: (q: QuestionRequest, answers: string[][]) => void | Promise<void>;
   onRejectQuestion: (q: QuestionRequest) => void | Promise<void>;
+  /** Inside a line's conversation: what closes it, before the cards. */
+  lineEnd?: React.ReactNode;
   // The plan_exit card (the Build/Delegate/Keep-planning ask), rendered in the
   // tail the same way as question cards. Built by ChatPanel (closures over the
   // plan data + session); Transcript just mounts it.
@@ -465,6 +468,7 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
         paddingBottom: "var(--sp-6)",
       }}
     >
+      {context.lineEnd}
       {(context.pendingVoiceNote != null) && (
         <PendingVoiceRow
           pending={context.pendingVoiceNote}
@@ -722,10 +726,16 @@ function TranscriptBody({
   // derived values are stable by content, so the memoized rows keep their props.
   const stripCache = useRef(new WeakMap<Block[], Block[]>());
   // On a main conversation with its list on, no task pill or card is drawn (the list is where tasks are followed).
-  const hideTasks = !!asks;
+  // Inside a line, the same holds for the runs that are drawn as its folded steps, by job and by session.
+  const runIds = insideLine?.line.runs.map((r) => r.id).join(",") ?? "";
+  const runSessions = useStore((s) => (runIds ? runIds.split(",").map((id) => findJobById(s.jobs, id)?.childSessionID ?? "").join(",") : ""));
+  const hideTasks = useMemo<boolean | ReadonlySet<string>>(
+    () => !!asks || (runIds ? new Set([...runIds.split(","), ...runSessions.split(",")].filter(Boolean)) : false),
+    [asks, runIds, runSessions],
+  );
   const drawBlocks = useMemo(() => {
     const told = withoutToolBlocks(layout.blocksByMessage, stripCache.current);
-    const blocks = hideTasks ? withoutResultPills(told) : told;
+    const blocks = hideTasks ? withoutResultPills(told, hideTasks === true ? undefined : hideTasks) : told;
     if (standIns.length === 0) return blocks;
     return new Map([...blocks, ...layoutTranscript(standIns, { running: false, showThinking }).blocksByMessage]);
   }, [layout, standIns, showThinking, hideTasks]);
@@ -800,7 +810,10 @@ function TranscriptBody({
     [showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, drawBlocks, stepsByMessage],
   );
 
-  const runCards = hideTasks ? undefined : backgroundCards;
+  const runCards = useMemo(
+    () => (typeof hideTasks === "boolean" ? (hideTasks ? undefined : backgroundCards) : backgroundCards?.filter((c) => !hideTasks.has(c.jobId))),
+    [hideTasks, backgroundCards],
+  );
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
   const backgroundByRow = useMemo(() => {
     const next = anchorBackgroundCards(runCards ?? [], rows, backgroundByRowRef.current);
@@ -813,6 +826,9 @@ function TranscriptBody({
     [asks, joined, visibleMessages],
   );
   const askById = useMemo(() => new Map(asks?.lines.map((l) => [l.id, l])), [asks]);
+
+  const lineRuns = insideLine?.line.runs;
+  const placedRuns = useMemo(() => (lineRuns ? runsByRow(joined, new Set(rows.map((m) => m.info.id)), lineRuns) : undefined), [lineRuns, joined, rows]);
 
   // Rows that open a new turn: the role changes from the row above (prompt →
   // reply, reply → next prompt). Consecutive assistant rows are steps of ONE
@@ -909,6 +925,7 @@ function TranscriptBody({
   // What a folded message needs to keep its place when it opens or closes (FoldedMessage).
   const foldScroll = useMemo(() => ({ virtuosoRef, scrollerElRef, followingRef, onFollowingChange }), [virtuosoRef, scrollerElRef, followingRef, onFollowingChange]);
 
+  const lineEnd = placedRuns && placedRuns.atEnd.length > 0 ? <LineEnd runs={placedRuns.atEnd} /> : undefined;
   const virtuosoContext: TranscriptContext = {
     running,
     liveTurn,
@@ -926,6 +943,7 @@ function TranscriptBody({
     onReplyQuestion,
     onRejectQuestion,
     planCard,
+    lineEnd,
     handoffRow,
     earlierPart,
     pendingVoiceNote,
@@ -1089,6 +1107,7 @@ function TranscriptBody({
                   <ErrorBoundary><RunStatusLines cards={runCards} /></ErrorBoundary>
                 )}
                 {handoffRow && <ErrorBoundary>{handoffRow}</ErrorBoundary>}
+                {lineEnd}
               </div>
             </div>
           </motion.div>
@@ -1187,6 +1206,7 @@ function TranscriptBody({
                     ))}
                     {row}
                     {insideLine && m.info.role === "user" && m.info.askFrom && <ShowInConversation from={m.info.askFrom} onShow={insideLine.show} />}
+                    {placedRuns?.byRow.get(m.info.id)?.map((r) => <LineRun key={r.id} {...r} />)}
                     {asks && finished && (
                       <div className="asks-refs">
                         <LineLink line={finished} onOpen={asks.open} />
