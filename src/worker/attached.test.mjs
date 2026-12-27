@@ -48,7 +48,7 @@ test("start waits for the service's process and never spawns one", async () => {
   await assert.rejects(attached({ find: async () => null, startTimeoutMs: 300 }).start(), /did not answer/);
 });
 
-test("attach takes the same process only; alive asks the process, not the engine; stop and reap leave it alone", async () => {
+test("attach takes the same process only; alive asks the process, not the engine; stop, kill and reap leave it alone", async () => {
   const engine = attached();
   assert.equal(await engine.attach({ pid: service.pid + 1 }), false);
   assert.equal(await engine.attach({ pid: service.pid }), true);
@@ -58,8 +58,10 @@ test("attach takes the same process only; alive asks the process, not the engine
   assert.equal(asked.length, before, "a slow engine is not asked whether it lives");
   hang = false;
   engine.stop();
+  await engine.kill();
   assert.equal(await engine.reapOrphans(["ses_a"]), 0);
-  process.kill(service.pid, 0); // still there
+  await new Promise((r) => setTimeout(r, 200)); // a signal would have ended it by now
+  assert.equal(service.exitCode ?? service.signalCode, null); // still there
 });
 
 test("createSession only checks that the session is there, in the task's folder", async () => {

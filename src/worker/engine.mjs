@@ -15,6 +15,7 @@ import { ownCommands } from "../shared/jobEnd.mjs";
 export const RECORDS = "opencode-2.0";
 
 const CALL_TIMEOUT_MS = 30_000;
+const END_WAIT_MS = 10_000; // how long a killed engine may take to be gone
 const AGENT_WAIT_MS = 15_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
@@ -62,13 +63,19 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     }
   }
 
-  async function alive() {
+  /** Is its process there, whether or not it answers? */
+  function running() {
     if (!at) return false;
     try {
       process.kill(at.pid, 0);
+      return true;
     } catch {
       return false;
     }
+  }
+
+  async function alive() {
+    if (!running()) return false;
     try {
       await call("GET", "/api/plugin", { timeoutMs: 5000 });
       return true;
@@ -134,6 +141,22 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
       process.kill(-at.pid, "SIGTERM");
     } catch (e) {
       if (e.code !== "ESRCH") throw e;
+    }
+    at = null;
+  }
+
+  /** Ends the process group of an engine that no longer answers, and returns once nothing of the group is left. */
+  async function kill() {
+    if (!at) return;
+    const { pid } = at;
+    for (const end = Date.now() + END_WAIT_MS; ; await sleep(50)) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch (e) {
+        if (e.code !== "ESRCH") throw e;
+        break;
+      }
+      if (Date.now() > end) throw new Error(`engine: its process group ${pid} is still there ${END_WAIT_MS} ms after it was killed`);
     }
     at = null;
   }
@@ -456,5 +479,5 @@ export function createEngine({ binary, env, cwd, logFile, startTimeoutMs = 60_00
     return { ready, stop: () => controller.abort() };
   }
 
-  return { info, logFile, use, ping, start, attach, alive, stop, createSession, session, prompt, answer, abort, records, state, commands, stopCommand, reapOrphans, asks, facts, normalise, events };
+  return { info, logFile, use, ping, start, attach, alive, running, stop, kill, createSession, session, prompt, answer, abort, records, state, commands, stopCommand, reapOrphans, asks, facts, normalise, events };
 }

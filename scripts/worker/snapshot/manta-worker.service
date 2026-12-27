@@ -27,6 +27,8 @@ Restart=always
 RestartPreventExitStatus=3
 RestartSec=1
 KillMode=process
+# a process of a task killed for memory is that process's loss: the worker, and with it the task, goes on
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target
