@@ -197,3 +197,37 @@ describe("task pills and cards", () => {
     expect(pills()).toHaveLength(0);
   });
 });
+
+describe("the quiet line before the box has posted its note", () => {
+  const noted = (count: number, messageId: string) => ({ ask: CALENDAR.id, title: CALENDAR.title, count, messageId, sessionId: "s1", at: T + 5000 });
+  const convo = () => [user("u1", "the calendar is slow"), asst("a1", [text("a1", "Looking.")])];
+  const quiet = () => [...h!.container.querySelectorAll(".asks-quiet")].map((e) => e.textContent);
+
+  it("is drawn while the note waits, and the posted note takes the same row", () => {
+    const asks = mainAsks({ notes: [noted(1, "n1")] });
+    show(convo(), { asks });
+    expect(rows()).toEqual(["u1", "a1", "n1"]);
+    expect(quiet()).toEqual([`${CALENDAR.title} · You added a message`]);
+    const before = h!.container.querySelector('[data-message-id="n1"]');
+
+    const real = note("n1", 1);
+    real.info.time = { created: T + 9000, completed: T + 9000 };
+    h!.rerender(<Transcript {...props([...convo(), real], { asks })} />);
+    expect(rows()).toEqual(["u1", "a1", "n1"]);
+    expect(quiet()).toHaveLength(1);
+    expect(h!.container.querySelector('[data-message-id="n1"]')).toBe(before);
+  });
+
+  it("is one line with the count after writing twice", () => {
+    show(convo(), { asks: mainAsks({ notes: [noted(1, "n1")] }) });
+    h!.rerender(<Transcript {...props(convo(), { asks: mainAsks({ notes: [noted(2, "n2")] }) })} />);
+    expect(rows()).toEqual(["u1", "a1", "n2"]);
+    expect(quiet()).toEqual([`${CALENDAR.title} · You added 2 messages`]);
+  });
+
+  it("is left to the posted note with a box whose list has no notes", () => {
+    show([...convo(), note("n1", 1)], { asks: mainAsks({ notes: undefined }) });
+    expect(rows()).toEqual(["u1", "a1", "n1"]);
+    expect(quiet()).toHaveLength(1);
+  });
+});

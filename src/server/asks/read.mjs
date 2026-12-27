@@ -41,8 +41,9 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
  * @param {() => Iterable<string>} [deps.runningSessions]  the conversations running a turn now
  * @param {(project: string) => object[] | Promise<object[]>} [deps.finishes]  the finish sentences of the last 7 days, passed through
+ * @param {(project: string) => object[] | Promise<object[]>} [deps.notes]  the quiet notes of the last 7 days, passed through
  */
-export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], now = Date.now }) {
+export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], notes = () => [], now = Date.now }) {
   const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
 
   async function folderOf(sessionID) {
@@ -180,6 +181,7 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
         untied: untiedRuns(project, gathered, records),
         filed: store.filed(project, FILED_MAX),
         finishes: await finishes(project),
+        notes: await notes(project),
       };
     },
 

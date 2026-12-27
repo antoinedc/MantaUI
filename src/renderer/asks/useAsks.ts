@@ -150,7 +150,7 @@ export function useAsks({ project, uploadProject, showWhere }: {
   openRef.current = open;
   const openStable = useCallback((line: AskLine) => openRef.current(line), []);
   const main = useMemo<MainAsks | undefined>(
-    () => (on && list ? { lines: holdDone(list.asks, shownDone.current), filed: list.filed, finishes: list.finishes, open: openStable } : undefined),
+    () => (on && list ? { lines: holdDone(list.asks, shownDone.current), filed: list.filed, finishes: list.finishes, notes: list.notes, open: openStable } : undefined),
     [on, list, openStable],
   );
 

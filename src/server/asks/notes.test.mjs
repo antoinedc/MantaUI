@@ -14,7 +14,7 @@ const PROJECT = "harbor";
 function box(t, { lines = [PROJECT] } = {}) {
   const { store, origins } = askStores(t, "asks-notes-");
   const w = {
-    clock: 1_000_000, lines, sessions: {}, links: {}, cards: {}, warnings: [], running: new Set(), posts: 0,
+    clock: 1_000_000, lines, events: [], sessions: {}, links: {}, cards: {}, warnings: [], running: new Set(), posts: 0,
     fail: new Set(), // "post": fails before anything; "lost": posts, then the answer is lost
   };
   const session = (id) => (w.sessions[id] ??= { id, records: [], inbox: [], directory: "/home/sam/harbor", time: { updated: w.clock } });
@@ -24,7 +24,10 @@ function box(t, { lines = [PROJECT] } = {}) {
     getMessage: async (sid, id) => messages(sid).find((m) => m.info.id === id) ?? null,
     readMessageStrict: async (sid, id) => ({ state: session(sid).records.some((r) => r.id === id) ? "found" : "missing" }),
     listInbox: async (sid) => [...session(sid).inbox],
-    cancelInboxItem: async (sid, id) => { session(sid).inbox = session(sid).inbox.filter((i) => i.id !== id); },
+    cancelInboxItem: async (sid, id) => {
+      if (w.fail.delete("cancel")) throw new Error("cancel is unreachable");
+      session(sid).inbox = session(sid).inbox.filter((i) => i.id !== id);
+    },
     readSession: async (sid) => (w.sessions[sid] ? { state: "found", session: { directory: session(sid).directory, time: session(sid).time } } : { state: "missing" }),
     createSession: async (args) => void session(args.id),
     getSessionStatus: async (sid) => (w.running.has(sid) ? "busy" : "idle"),
@@ -57,7 +60,7 @@ function box(t, { lines = [PROJECT] } = {}) {
     w.side = createSideChats({
       handle: store.trackerHandle(), asks: engine, oc, handoff, delegate: { loadRecordsStrict: async () => [], repointSessions: async () => 0 },
       agents: facts, promptOrigins: origins, correlator: { isUserCommand: () => false, originOf: () => null }, card,
-      runningSessions: () => [], publish: () => {}, readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
+      runningSessions: () => [], publish: (e) => w.events.push(e), readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
     });
   };
   w.restart();
@@ -97,6 +100,8 @@ function box(t, { lines = [PROJECT] } = {}) {
   };
   /** The notes a conversation holds, taken or waiting, as the screen's lines. */
   w.notes = (sid = "ses_main") => [...session(sid).records, ...session(sid).inbox].filter((r) => r.metadata?.askNote);
+  /** What `asks:list` says of the notes. */
+  w.listed = async () => (await w.side.asksRead.list(PROJECT)).notes.map((x) => [x.ask, x.title, x.count, x.sessionId]);
   w.lines_ = (sid) => w.notes(sid).map((r) => [r.metadata.askNote.ask, r.metadata.askNote.title, r.metadata.askNote.count]);
   return w;
 }
@@ -262,4 +267,63 @@ test("a message accepted twice is noted once", async (t) => {
   w.side.reader.noteAccepted({ sessionId: sid, messageId: id, text: "one" });
   await w.settle();
   assert.equal(w.notes()[0].metadata.askNote.count, 1);
+});
+
+test("the list shows a note while it still waits, and says it changed", async (t) => {
+  const w = box(t);
+  const { ask, sid } = await w.line("Slow calendar");
+  w.running.add("ses_main");
+  w.events.length = 0;
+  await w.says(sid, "one");
+  assert.deepEqual(w.notes(), []);
+  assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 1, "ses_main"]]);
+  assert.ok(w.events.some((e) => e.kind === "asks.changed" && e.payload.project === PROJECT));
+  await w.says(sid, "two");
+  assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 2, "ses_main"]]);
+});
+
+test("a note replaced by one with a higher count is no longer listed, and the listed id is the posted one", async (t) => {
+  const w = box(t);
+  const { ask, sid } = await w.line("Slow calendar");
+  await w.says(sid, "one");
+  await w.says(sid, "two");
+  assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 2, "ses_main"]]);
+  const [listed] = (await w.side.asksRead.list(PROJECT)).notes;
+  assert.equal(listed.messageId, w.notes()[0].id);
+});
+
+test("one line is listed already when the post of the replacing note fails, or the cancel does", async (t) => {
+  for (const failure of ["post", "cancel"]) {
+    const w = box(t);
+    const { ask, sid } = await w.line("Slow calendar");
+    await w.says(sid, "one");
+    w.fail.add(failure);
+    await w.says(sid, "two");
+    assert.deepEqual(await w.listed(), [[ask, "Slow calendar", 2, "ses_main"]], failure);
+  }
+});
+
+test("a note a turn took while it was being replaced stays listed beside the new one", async (t) => {
+  const w = box(t);
+  const { ask, sid } = await w.line("Slow calendar");
+  await w.says(sid, "one");
+  const list = w.session("ses_main").inbox;
+  Object.defineProperty(w.session("ses_main"), "inbox", {
+    configurable: true,
+    get: () => list,
+    set: () => { w.session("ses_main").records.push(...list.splice(0)); },
+  });
+  await w.says(sid, "two");
+  assert.deepEqual((await w.listed()).map((l) => l[2]), [1, 1]);
+});
+
+test("notes older than 7 days are not listed", async (t) => {
+  const w = box(t);
+  const { sid } = await w.line("Slow calendar");
+  await w.says(sid, "one");
+  assert.equal((await w.listed()).length, 1);
+  const realNow = Date.now;
+  t.mock.method(Date, "now", () => realNow() + 8 * 24 * 60 * 60 * 1000);
+  w.restart();
+  assert.deepEqual(await w.listed(), []);
 });
