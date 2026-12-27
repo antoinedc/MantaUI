@@ -62,6 +62,8 @@ Not exposed to this. There the call goes to a local proxy that swaps the login o
 - Related files only while iterating; the full check once at the end, on a VM.
 
 **Before the PR, on one `dev-mantaui-` machine:** the check fails with no login rule and with a made-up login. Report the time it adds.
+**Run when built** (`login-check.mjs`, two real machines, no real login): fails on both with a 401. No rule: `Invalid bearer token`. Made-up login: `OAuth access token is invalid.`, so the edge did put it in. The check is one command of 0.31 to 0.38 s (an empty one: 0.2 s).
+
 **Report:** branch, commit, results, deviations. **On return:** send the branch to @tech-lead for owner review.
 
 ## Live check (lead, after release)
