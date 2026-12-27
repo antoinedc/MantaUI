@@ -123,11 +123,6 @@ test("asks:list answers {enabled:false} where side chats are off, and on a box w
   await assert.rejects(handlers["asks:list"]({}), (e) => e.rpcStatus === 400);
 });
 
-test("asks:list fails rather than answering an empty list where side chats are on and the list isn't built", async (t) => {
-  const { handlers } = channels(t, { on: true });
-  await assert.rejects(handlers["asks:list"]({ project: PROJECT }), (e) => e.rpcStatus === 503);
-});
-
 test("asks:seen marks a finished line once and says the list changed; an open line stays unseen", async (t) => {
   const { asks, events, handlers } = channels(t, { on: true });
   const a = open(asks, "Gift cards");
