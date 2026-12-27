@@ -834,7 +834,7 @@ export const explicitMethods = {
   ...(WM_AGENT_CHAT ? demoAgentChatApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   // the list of asks beside the project's conversation (`?demo&state=asks`)
-  ...(DEMO_STATE === "asks" ? { ...demoAsksApi, opencodeMessages: (sessionId: string) => Promise.resolve(demoAsksTranscript(sessionId)) } : {}),
+  ...(DEMO_STATE === "asks" ? { ...demoAsksApi, opencodeMessages: (sessionId: string) => Promise.resolve(viewed(demoAsksTranscript(sessionId))) } : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 
