@@ -37,6 +37,9 @@ import {
 import { baseModelId, composerResources, isFastModelId, shortModelName } from "./chatUtils";
 import { ModelPicker } from "./ModelPicker";
 import { MeasureColumn } from "./MeasureColumn";
+import { startCall, useInCall } from "./voiceCall/call";
+import { useVoiceAvailable, useVoiceLanguage } from "./voiceCall/availability";
+import { langOf, VOICE_TEXT } from "./voiceCall/text";
 import {
   AttachButton,
   AttachmentStrip,
@@ -355,6 +358,17 @@ export function InputArea({
   };
 }) {
   const resources = composerResources({ agentChat, scheduleCount, webhookCount });
+  // During a voice call the bar takes the composer's place; the composer stays mounted, so its draft survives.
+  const inCall = useInCall();
+  const voiceAvailable = useVoiceAvailable();
+  const talkLanguage = useVoiceLanguage();
+  const wasInCall = useRef(inCall);
+  useEffect(() => {
+    const ended = wasInCall.current && !inCall;
+    wasInCall.current = inCall;
+    // (a composer that is not on screen can't take the focus, so only the visible one does)
+    if (ended && document.activeElement === document.body) inputRef.current?.focus();
+  }, [inCall, inputRef]);
   const whyId = useId();
   const hasDraft = input.trim() !== "" || attachments.length > 0;
   const { voiceEnabled, voiceRecording, voiceProcessing, voiceAnnouncement } =
@@ -422,7 +436,7 @@ export function InputArea({
   const bgActive = backgroundRequested(slashToken, slash?.background ?? false);
   const highlightRef = useRef<HTMLDivElement | null>(null);
   return (
-    <div className="manta-composer shrink-0" ref={rowRef}>
+    <div className="manta-composer shrink-0" ref={rowRef} hidden={inCall}>
       {/* Mobile push-to-talk FAB (WhatsApp-style, bottom-right above the
           composer). Hold to record, release to insert the transcript into
           the composer for review. Positioned + sized by `.mobile-ptt-fab` in
@@ -754,6 +768,19 @@ export function InputArea({
             </motion.button>
           )}
         </AnimatePresence>
+        {!lite && !paused && voiceAvailable && (
+          <button
+            type="button"
+            className="h-7 px-2 rounded-sm text-meta font-semibold shrink-0 border border-border-subtle text-text-muted hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            lang={langOf(talkLanguage)}
+            onClick={() => {
+              if (typeaheadOpen) onTypeaheadCancel();
+              void startCall(); // every outcome is shown: the bar, or a toast with the reason
+            }}
+          >
+            {VOICE_TEXT[talkLanguage].talk}
+          </button>
+        )}
         </div>
         )}
         {slash && (

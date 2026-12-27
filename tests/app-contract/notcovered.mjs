@@ -11,6 +11,7 @@ const RULES = [
   [is("rpc:opencode:restart"), "restarts the chat backend (opencode) the whole suite is talking to; the cases after it would lose their sessions"],
   [is("rpc:server:update-apply"), "runs the box's self-update script, which replaces the server being tested"],
   [(s) => s.id === "rpc:voice:transcribe" || s.id.includes("/api/voice"), "needs a paid speech-to-text provider (Groq); no scripted stand-in exists for it"],
+  [(s) => s.id === "rpc:voice:status", "voice mode is off unless the box turns it on; the window's side is tested in src/renderer/App.voice.test.tsx against a fake box"],
 
   // ---- /events frames the box publishes only inside a flow the suite cannot start ------------------------------------------------
   [is("event:accounts.moved", "event:accounts.updated"), "published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"],

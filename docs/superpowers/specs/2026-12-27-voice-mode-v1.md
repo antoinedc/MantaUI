@@ -206,6 +206,8 @@ on: { speechStart(), speechEnd(), words({ turn, text, final }), turnEnd({ turn }
 ### 5.4 Settings and log
 
 - Box config `voiceMode`: `"on"`; anything else is off. Read at each `voice:status` and each start. No Settings row.
+- Box config `voiceLanguage`: `"en"` (default) or `"fr"` (what Manta says and the window's own words of voice mode; `voice:status` then answers `language: "fr"`). Yes and no are
+  heard in both languages whatever it says. Added 27 Dec 2026; it replaces "French" under **Out**.
 - `~/.manta/voice-log/<day>.jsonl` (through `statePath`, mode 0600, deleted after 14 days): per turn the words, the result, checks that
   failed, what was said, timings, billed seconds. No audio. No raw service events. The server log gets counts and codes only.
 

@@ -6,13 +6,10 @@
 // → "Let me check.", "doing" → "On it." and the like, null → nothing) and `run(ctx, args)`, which resolves to
 // `{ say?, detail?, end? }`: the sentence, what the bar also shows, or the call's end code. A thrown error is "That didn't work.".
 //
-// `ctx` (built by the desk): `screen`, `projects` [{slug,name}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
+// `ctx` (built by the desk): `t` (the sentences, text.mjs), `translate(text)` (only in a French call), `log(entry)`, `screen`, `projects` [{slug,name}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
 // `{ ok: true, data } | { ok: false, code, message } | { timedOut: true }`, `summaryOf(slug)`.
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
-
-const WINDOW_GAVE_NO_ANSWER = "I couldn't open it.";
-export const DIDNT_WORK = "That didn't work.";
 
 const object = (properties = {}, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const project = { type: "string", description: "One of the project names, exactly" };
@@ -23,43 +20,29 @@ const nameOf = (ctx, slug) => ctx.projects.find((p) => p.slug === slug)?.name ??
 export function projectOf(ctx, name) {
   if (name) {
     const found = ctx.projects.find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase());
-    return found ? { slug: found.slug, name: found.name } : { ask: "Which project?" };
+    return found ? { slug: found.slug, name: found.name } : { ask: ctx.t.whichProject };
   }
   const slug = ctx.screen.project;
   const current = slug ? nameOf(ctx, slug) : null;
-  return current ? { slug, name: current } : { ask: "Which project?" };
+  return current ? { slug, name: current } : { ask: ctx.t.whichProject };
 }
 
 /** A window's answer as a sentence: `done` when it says it did it, its own reason when it says it couldn't. Never a success without a `did`. */
-export async function inWindow(ctx, name, args, done, { nothing = null, silent = WINDOW_GAVE_NO_ANSWER } = {}) {
+export async function inWindow(ctx, name, args, done, { nothing = null, silent = ctx.t.couldntOpen } = {}) {
   const answer = await ctx.window(name, args);
   if (answer.timedOut) return { say: silent, plain: true };
   if (answer.ok) return { say: typeof done === "function" ? done(answer.data ?? {}) : done };
   if (answer.code === "nothing_there" && nothing) return { say: nothing, plain: true };
-  return { say: DIDNT_WORK, detail: answer.message, plain: true };
+  return { say: ctx.t.didntWork, detail: answer.message, plain: true };
 }
-
-const COUNTS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-const count = (n) => COUNTS[n] ?? String(n);
 
 /** The sentence of `whats_new`: who is waiting, how many more, or that nothing is. `needs` / `ready`: { byProject: { slug: n }, total }. */
 export function whatsNewSentence(ctx, needs, ready) {
   const total = needs.total + ready.total;
-  if (total === 0) return "Nothing needs you.";
+  if (total === 0) return ctx.t.nothingNeeds;
   const source = needs.total > 0 ? needs : ready;
   const slug = Object.keys(source.byProject).find((s) => source.byProject[s] > 0 && nameOf(ctx, s));
-  const first = slug
-    ? `${nameOf(ctx, slug)} ${needs.total > 0 ? "needs an answer" : "has something ready"}`
-    : needs.total > 0 ? "Something needs an answer" : "Something is ready";
-  const more = total - 1;
-  return more === 0 ? `${first}.` : `${first}, and ${count(more)} more ${more === 1 ? "is" : "are"} waiting.`;
-}
-
-/** A title as the sentence "The login page is open." wants it. */
-function pageOpen(title) {
-  const t = String(title ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
-  if (!t) return "The page is open.";
-  return /\bpage$/i.test(t) ? `The ${t} is open.` : `The ${t} page is open.`;
+  return ctx.t.whatsNew({ name: slug ? nameOf(ctx, slug) : null, answer: needs.total > 0, more: total - 1 });
 }
 
 export const COMMANDS = [
@@ -73,7 +56,7 @@ export const COMMANDS = [
     async run(ctx, args) {
       const p = projectOf(ctx, args.project);
       if (p.ask) return { say: p.ask, plain: true };
-      return inWindow(ctx, "open_project", { project: p.slug }, `${p.name} is open.`);
+      return inWindow(ctx, "open_project", { project: p.slug }, ctx.t.isOpen(p.name));
     },
   },
   {
@@ -83,7 +66,7 @@ export const COMMANDS = [
     runs: "window",
     sends: false,
     ack: "doing",
-    run: (ctx) => inWindow(ctx, "open_home", {}, "Home is open."),
+    run: (ctx) => inWindow(ctx, "open_home", {}, ctx.t.homeOpen),
   },
   {
     name: "open_page",
@@ -97,8 +80,8 @@ export const COMMANDS = [
       if (p.ask) return { say: p.ask, plain: true };
       const { rows } = await ctx.rpc("artifacts:all", { projects: [p.slug], kinds: ["page"], limit: 1 });
       const row = rows?.[0];
-      if (!row) return { say: `${p.name} has no page yet.` };
-      return inWindow(ctx, "open_page", { row }, pageOpen(row.title));
+      if (!row) return { say: ctx.t.noPage(p.name) };
+      return inWindow(ctx, "open_page", { row }, ctx.t.pageOpen(row.title));
     },
   },
   {
@@ -108,7 +91,7 @@ export const COMMANDS = [
     runs: "window",
     sends: false,
     ack: "doing",
-    run: (ctx) => inWindow(ctx, "go_back", {}, "Back.", { nothing: "There's nothing to go back to." }),
+    run: (ctx) => inWindow(ctx, "go_back", {}, ctx.t.back, { nothing: ctx.t.nothingBack }),
   },
   {
     name: "whats_new",
@@ -121,7 +104,7 @@ export const COMMANDS = [
       const [needs, ready] = await Promise.all([ctx.rpc("agents:needs-you"), ctx.rpc("artifacts:ready", {})]);
       const say = whatsNewSentence(ctx, needsCountsOf(needs), ready.counts);
       const opened = await ctx.window("open_home", {});
-      return opened.ok ? { say } : { say, detail: opened.timedOut ? WINDOW_GAVE_NO_ANSWER : opened.message };
+      return opened.ok ? { say } : { say, detail: opened.timedOut ? ctx.t.couldntOpen : opened.message };
     },
   },
   {
@@ -135,7 +118,15 @@ export const COMMANDS = [
       const p = projectOf(ctx, args.project);
       if (p.ask) return { say: p.ask, plain: true };
       const summary = await ctx.summaryOf(p.slug);
-      return { say: summary || `There's no summary for ${p.name} yet.` };
+      if (!summary) return { say: ctx.t.noSummary(p.name) };
+      if (!ctx.translate) return { say: summary };
+      // stored in English: it is said in French or not at all
+      try {
+        return { say: await ctx.translate(summary) };
+      } catch (e) {
+        ctx.log({ event: "translation_failed", turn: ctx.turn, error: e?.name === "TimeoutError" ? "timeout" : e?.status ? `status ${e.status}` : "error" });
+        return { say: ctx.t.summaryNotTranslated(p.name), plain: true };
+      }
     },
   },
   {
@@ -149,14 +140,14 @@ export const COMMANDS = [
       const p = projectOf(ctx, args.project);
       if (p.ask) return { say: p.ask, plain: true };
       const chat = await ctx.rpc("agents:open-project-chat", { project: p.slug });
-      if (!chat?.sessionId) return { say: DIDNT_WORK, detail: `${p.name}'s chat isn't ready yet. Say it again.`, plain: true };
+      if (!chat?.sessionId) return { say: ctx.t.didntWork, detail: ctx.t.chatNotReady(p.name), plain: true };
       await ctx.rpc("opencode:prompt", {
         sessionId: chat.sessionId,
         text: args.message,
         delivery: "steer",
         spoken: { noteId: `voice-${ctx.callId}-${ctx.turn}`, recordedAt: ctx.at },
       });
-      return { say: `Sent to ${p.name}.` };
+      return { say: ctx.t.sentTo(p.name) };
     },
   },
   {
@@ -178,6 +169,6 @@ export const COMMANDS = [
     runs: "box",
     sends: false,
     ack: null,
-    run: async () => ({ say: "Bye.", end: "bye" }),
+    run: async (ctx) => ({ say: ctx.t.bye, end: "bye" }),
   },
 ];
