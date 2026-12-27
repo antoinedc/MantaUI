@@ -210,8 +210,7 @@ export function createAskWork({
     const refuseSecond = (x) => {
       if (x.work_session) refuse("invalid_input", `${x.id} already has its conversation: use add`, 409);
     };
-    stillOpen(a);
-    refuseSecond(a);
+    refuseSecond(a); // a finished or dropped line without a conversation is taken up again
     if (typeof brief !== "string" || !brief.trim()) refuse("invalid_input", "start needs a brief");
     const nowText = line === undefined ? null : checked(line, NOW_MAX, "sub-line");
     const main = mainOf(a.home_session);
@@ -226,10 +225,10 @@ export function createAskWork({
     const session = `ses_${randomUUID().replaceAll("-", "")}`;
     const commit = () => {
       const fresh = store.survivor(a.id);
-      stillOpen(fresh);
       refuseSecond(fresh);
       store.mark(a.id, { work_session: session });
-      if (nowText) store.update(a.id, { now_text: nowText });
+      const reopen = fresh.state === "open" ? {} : REOPEN;
+      if (nowText || fresh.state !== "open") store.update(a.id, { ...reopen, ...(nowText ? { now_text: nowText } : {}) });
       keep(`ask:brief:${a.id}`, brief.trim());
       for (const m of messages) markTold(a.id, m.messageId);
       enqueue([
@@ -279,7 +278,7 @@ export function createAskWork({
     return { project: a.project_slug, commit };
   }
 
-  /** The sub-line, and the title when the goal itself changed. From its own conversation it also takes an ended line up again. */
+  /** The sub-line, and the title when the goal itself changed. It takes an ended line up again from the line's own conversation, or when it has none. */
   async function planNow({ ask: askId, now: line, title, sessionID }) {
     const a = await need(askId);
     const nowText = checked(line, NOW_MAX, "sub-line");
@@ -287,7 +286,7 @@ export function createAskWork({
     const own = !!a.work_session && parts(sessionID).includes(a.work_session);
     const commit = () => {
       const fresh = store.survivor(a.id);
-      if (!own) stillOpen(fresh);
+      if (!own && fresh.work_session) stillOpen(fresh);
       store.update(fresh.id, { ...(fresh.state === "open" ? {} : REOPEN), now_text: nowText, ...(name ? { title: name } : {}) });
       if (name && name !== fresh.title) store.event(fresh.id, "retitled", { from: fresh.title, to: name, by: sessionID });
       return { ask: fresh.id };

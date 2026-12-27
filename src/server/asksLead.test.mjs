@@ -5,7 +5,7 @@ import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ASK_RULES } from "./agents.mjs";
+import { ASK_LINE_RULES, ASK_RULES, ASK_WORK_RULES } from "./agents.mjs";
 import { createLeadAgentsEngine } from "./fixtures/leadAgentsEngine.mjs";
 import { createHiddenEventFilter, withoutHiddenCalls, withoutHiddenTurnFooters } from "./hiddenAsk.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -96,10 +96,12 @@ test("the lead brief carries the ask rules only in a chat that records asks", as
     await mkdir(join(base, "project"), { recursive: true });
     const session = { id: "ses_chat", directory: await realpath(join(base, "project")) };
     let offered = false;
+    let role = null;
     const engine = createLeadAgentsEngine({
       root, home: join(base, "home"), templatesDir,
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session }), sessionExists: async () => true, listQuestions: async () => [] },
       jobSessionState: async () => "none",
+      askLineRole: async () => role,
       asksOffered: async () => {
         if (offered === "throws") throw new Error("can't read");
         return offered;
@@ -111,6 +113,11 @@ test("the lead brief carries the ask rules only in a chat that records asks", as
     assert.ok(without.text.length > 0 && !without.text.includes(ASK_RULES));
     offered = true;
     assert.equal((await engine.leadBrief("ses_chat")).text.replace(`\n\n${ASK_RULES}`, ""), without.text);
+    offered = false;
+    for (const [as, rules] of [["main", ASK_LINE_RULES], ["work", ASK_WORK_RULES]]) {
+      role = as;
+      assert.equal((await engine.leadBrief("ses_chat")).text.replace(`\n\n${rules}`, ""), without.text);
+    }
     offered = "throws";
     assert.deepEqual(await engine.leadBrief("ses_chat"), { status: "unknown" });
   } finally {

@@ -350,7 +350,7 @@ test("a call is all or nothing, the same call again answers the same, and only t
   const a = w.line("Slow calendar");
   await assert.rejects(w.call([{ op: "now", ask: a.ask, now: "Looking" }, { op: "now", ask: "ask_000000000000", now: "x" }]), /There is no ask/);
   assert.equal(w.row(a.ask).now_text, null);
-  await assert.rejects(w.call([{ op: "drop", ask: a.ask, reason: "no" }, { op: "now", ask: a.ask, now: "Looking" }]), /already dropped/);
+  await assert.rejects(w.call([{ op: "drop", ask: a.ask, reason: "no" }, { op: "drop", ask: a.ask, reason: "no" }]), /already dropped/);
   assert.equal(w.row(a.ask).state, "open");
   const call = w.call([{ op: "now", ask: a.ask, now: "Looking" }]);
   const first = await call;
@@ -375,4 +375,30 @@ test("the route answers results, and refusals in the shape of POST /api/asks", a
   await route({ method: "POST", body: { ...call.input, callID: "call_forged" } }, {}, url);
   await route({ method: "GET" }, {}, url);
   assert.deepEqual([answers[0][0], answers[0][1].ok, answers[1][0], answers[1][1].code, answers[2][0]], [200, true, 403, "NOT_BOUND", 405]);
+});
+
+test("a finished line without a conversation is taken up again by start, with the later message", async (t) => {
+  const w = box(t);
+  const a = w.line("Slow calendar");
+  await w.call([{ op: "finish", ask: a.ask, result: "The calendar is quick now.", link: "https://example.com" }]);
+  w.answered();
+  const more = w.says("this doesn't work");
+  w.reads(more, { joined: [a.ask] });
+  const out = await w.one({ op: "start", ask: a.ask, brief: "Fix it." });
+  assert.equal(out.state, "open");
+  const row = w.row(a.ask);
+  assert.deepEqual([row.result, row.link, row.reason, row.ended_at], [null, null, null, null]);
+  assert.equal(w.got(out.sessionId).at(-1), "this doesn't work");
+});
+
+test("the main conversation's now takes up a finished line that has no conversation, not one that has", async (t) => {
+  const w = box(t);
+  const a = w.line("Slow calendar");
+  await w.call([{ op: "finish", ask: a.ask, result: "Done." }]);
+  assert.equal((await w.one({ op: "now", ask: a.ask, now: "Redoing it" })).state, "open");
+  assert.equal((await w.one({ op: "finish", ask: a.ask, result: "Done again." })).state, "done");
+  const b = await w.started("Gift cards");
+  await w.call([{ op: "finish", ask: b.ask, result: "Done." }], b.sid);
+  await assert.rejects(w.call([{ op: "now", ask: b.ask, now: "Redoing it" }]), /already done/);
+  await assert.rejects(w.call([{ op: "start", ask: b.ask, brief: "Again" }]), /use add/);
 });
