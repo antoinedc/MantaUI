@@ -326,8 +326,10 @@ function mapUser(m, { sessionID }) {
   (m.agents ?? []).forEach((a, i) => {
     parts.push({ id: `${m.id}:agent:${i}`, messageID: m.id, sessionID, type: "agent", name: a?.name });
   });
+  // the user's words copied into a side chat: where they were written
+  const from = m.metadata?.askFrom;
   return {
-    info: { id: m.id, sessionID, role: "user", time: { created: m.time?.created } },
+    info: { id: m.id, sessionID, role: "user", time: { created: m.time?.created }, ...(from ? { askFrom: { sessionId: from.sessionId, messageId: from.messageId } } : {}) },
     parts,
   };
 }
@@ -480,6 +482,19 @@ function mapTopicOutcome(m, { sessionID }) {
 }
 
 /**
+ * A side chat finished: the box's one sentence in the main conversation (`metadata.askDone`). The sentence is the record's `description`;
+ * its `text` is what the model reads.
+ */
+function mapAskDone(m, { sessionID }) {
+  const done = m.metadata?.askDone;
+  if (typeof done?.ask !== "string" || typeof m.description !== "string") return null;
+  return {
+    info: { id: m.id, sessionID, role: "assistant", time: { created: m.time?.created, completed: m.time?.created }, background: true, askDone: { ask: done.ask, title: done.title } },
+    parts: [{ id: `${m.id}:text:0`, messageID: m.id, sessionID, type: "text", text: m.description }],
+  };
+}
+
+/**
  * V2 timeline records (CHRONOLOGICAL) → the `{info, parts}[]` shape every
  * client reads (src/shared/types.ts OpencodeMessage). Records that are not
  * conversation (idle, agent/model/location switches, system, skill, shell,
@@ -502,7 +517,7 @@ export function mapTimeline(items, { sessionID, directory } = {}) {
       const mapped = mapBackgroundResult(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "synthetic" && m.metadata?.source === "manta") {
-      const mapped = mapTopicOutcome(m, { sessionID });
+      const mapped = mapTopicOutcome(m, { sessionID }) ?? mapAskDone(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "compaction" && m.status === "completed") {
       out.push({
