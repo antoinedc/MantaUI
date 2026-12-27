@@ -3228,11 +3228,6 @@ export function ChatPanel({
     [pendingVoiceNote, sessionId],
   );
 
-  // Memoized TaskContext value. Identity-stable across keystroke renders
-  // (input/typeahead state churn): only changes when one of the underlying
-  // subagent maps or showThinking flips. Without the memo, the Provider
-  // would re-render every TaskBody on every keystroke and the user would
-  // see the expand state visually flash through React's reconciliation.
   // What the transcript needs inside a line. Stable while the line doesn't change, so its rows aren't redrawn.
   const lineData = askLine?.line;
   const lineState = askLine?.state;
@@ -3246,6 +3241,11 @@ export function ChatPanel({
     [lineData, lineState, lineProject, showInMain],
   );
 
+  // Memoized TaskContext value. Identity-stable across keystroke renders
+  // (input/typeahead state churn): only changes when one of the underlying
+  // subagent maps or showThinking flips. Without the memo, the Provider
+  // would re-render every TaskBody on every keystroke and the user would
+  // see the expand state visually flash through React's reconciliation.
   const taskContextValue = useMemo<TaskContextValue>(
     () => ({
       expanded: expandedTasks,

@@ -726,7 +726,7 @@ function TranscriptBody({
   // derived values are stable by content, so the memoized rows keep their props.
   const stripCache = useRef(new WeakMap<Block[], Block[]>());
   // On a main conversation with its list on, no task pill or card is drawn (the list is where tasks are followed).
-  // Inside a line, the same holds for the runs that are drawn as its folded steps, by job and by session.
+  // Inside a line the same holds for the runs that are drawn as its folded steps, by job and by session.
   const runIds = insideLine?.line.runs.map((r) => r.id).join(",") ?? "";
   const runSessions = useStore((s) => (runIds ? runIds.split(",").map((id) => findJobById(s.jobs, id)?.childSessionID ?? "").join(",") : ""));
   const hideTasks = useMemo<boolean | ReadonlySet<string>>(
