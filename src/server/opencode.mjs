@@ -36,7 +36,7 @@ import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
 import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
-import { USER_COMMAND_REF } from "./chatCommandRules.mjs";
+import { CARD_DISMISSED_REF, USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
@@ -982,6 +982,9 @@ export function setRequestObserver(observer) { requestObserver = observer; }
 // message is posted. With a `topicId` its failure is the send's failure (nothing is posted); without one it is bookkeeping and only logged.
 let topicSendHook = null;
 export function setTopicSendHook(hook) { topicSendHook = hook ?? null; }
+// The reader of side chats (asks/reader): told of each accepted message of the user's. None until index.mjs installs it.
+let askReader = null;
+export function setAskReader(reader) { askReader = reader ?? null; }
 async function observeRequest(method, fact) {
   try { await requestObserver?.[method]?.(fact); }
   catch (e) {
@@ -1091,6 +1094,8 @@ async function postPrompt(sessionId, body, { typed = body.text, signal, origin =
     }
   }
   await observeRequest("afterPrompt", { ...requestFact, outcome: !refused ? "accepted" : refused.status >= 400 && refused.status < 500 ? "refused" : "unknown" });
+  // Not awaited: the reading is queued and a send is never delayed or refused by it.
+  if (!refused && mayRecord && (origin === "user" || sourceRef === USER_COMMAND_REF) && sourceRef !== CARD_DISMISSED_REF) askReader?.noteAccepted({ sessionId, messageId: id, text: typed });
   return refused;
 }
 
