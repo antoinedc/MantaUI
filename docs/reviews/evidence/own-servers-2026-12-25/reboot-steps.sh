@@ -15,5 +15,5 @@ case $1 in
     rel r2; for i in $(seq 200); do adm /list | grep -q '"release":"r2"' && break; sleep 1; done; waitup
     echo "  after an update: $(adm /list), keep $(systemctl is-active manta-ws@keep)"
     rm -rf /etc/systemd/system/manta-login.service.d # the shipped test's own
-    adm "/remove?id=$(id1)"; echo; sleep 4; left ;;
+    adm "/remove?id=$(id1)"; echo; t=$(date +%s); for i in $(seq 90); do left | grep -q "  OK " && break; sleep 1; done; echo "  removal took $(($(date +%s) - t)) s"; left ;;
 esac
