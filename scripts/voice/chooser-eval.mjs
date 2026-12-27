@@ -55,7 +55,7 @@ async function once(c) {
   const started = Date.now();
   const data = await chooseRemote({
     key,
-    body: buildRequest({ commands, words, screen, projects: PROJECTS, history, question: c.asked ?? null, shown, language }),
+    body: buildRequest({ commands, words, screen, projects: PROJECTS, history, question: c.asked ?? null, behind: c.asked ? history.map((h) => h.words).join(" ") || null : null, lastProject: c.lastProject ?? null, shown, language }),
   });
   latencies.push(Date.now() - started);
   usage.input += data.usage?.input_tokens ?? 0;

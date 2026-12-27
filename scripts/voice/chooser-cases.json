@@ -2319,6 +2319,30 @@
      "said": "Qu'est-ce que je dis à Harbor ?"
     }
    ]
-  }
+  },
+  {"id": "p01", "words": "Where are we on invoices in the Harbor project?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home"},
+  {"id": "p02", "words": "Where are we on refunds?", "expect": {"command": "ask_project", "args": {}}, "screen": "harbor"},
+  {"id": "p03", "words": "Has Nora replied?", "expect": {"command": "ask_project", "args": {}}, "screen": "harbor"},
+  {"id": "p04", "words": "Has Nora replied about the contract in Lantern?", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}, "screen": "home"},
+  {"id": "p05", "words": "Did Omar sign?", "expect": {"command": "ask_project", "args": {}}, "screen": "harbor"},
+  {"id": "p06", "words": "What did we decide about the login page for Bluebird?", "expect": {"command": "ask_project", "args": {"project": "Bluebird"}}, "screen": "home"},
+  {"id": "p07", "words": "Did the last release of cedar knots go out?", "expect": {"command": "ask_project", "args": {"project": "Cedar Notes"}}, "screen": "home"},
+  {"id": "p08", "words": "Is anything blocked on the payments in Harbor?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home"},
+  {"id": "p09", "words": "And on that same one, what about the emails?", "expect": {"command": "ask_project", "args": {}}, "screen": "harbor", "lastProject": "harbor", "history": [{"words": "Where are we on refunds in Harbor?", "said": "(answered about Harbor)"}]},
+  {"id": "p10", "words": "What about the invoices on the one on screen?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "harbor"},
+  {"id": "p11", "words": "Harbor", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home", "asked": "Which project?", "history": [{"words": "Where are we on refunds?", "said": "Which project?"}]},
+  {"id": "p12", "words": "The Lantern one.", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}, "screen": "home", "asked": "Which project?", "history": [{"words": "Where are we on refunds?", "said": "Which project?"}]},
+  {"id": "p13", "words": "No, that's not what I asked.", "expect": {"command": "ask_project", "args": {"again": true}}, "screen": "harbor", "history": [{"words": "Where are we on refunds in Harbor?", "said": "(answered about Harbor)"}]},
+  {"id": "p14", "words": "Can you look at the conversations?", "expect": {"command": "ask_project", "args": {"again": true}}, "screen": "harbor", "history": [{"words": "Where are we on refunds in Harbor?", "said": "(answered about Harbor)"}]},
+  {"id": "p15", "words": "Look again, please.", "expect": {"command": "ask_project", "args": {"again": true}}, "screen": "harbor", "history": [{"words": "Where are we on refunds in Harbor?", "said": "(answered about Harbor)"}]},
+  {"id": "p16", "words": "How is Harbor doing?", "expect": {"command": "project_status", "args": {"project": "Harbor"}}, "screen": "home"},
+  {"id": "p17", "words": "Ask Harbor to check the refunds.", "expect": {"command": "tell_project", "args": {"project": "Harbor"}}, "screen": "home"},
+  {"id": "p18", "words": "Tell Lantern that Nora replied.", "expect": {"command": "tell_project", "args": {"project": "Lantern"}}, "screen": "home"},
+  {"id": "p19", "words": "Did you send the invoices in Harbor?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home"},
+  {"id": "p20", "words": "Has the deploy of Bluebird been approved?", "expect": {"command": "ask_project", "args": {"project": "Bluebird"}}, "screen": "home"},
+  {"id": "p21", "words": "Est-ce que Nora a répondu ?", "expect": {"command": "ask_project", "args": {}}, "screen": "harbor", "language": "fr"},
+  {"id": "p22", "words": "On en est où sur les factures dans Harbor ?", "expect": {"command": "ask_project", "args": {"project": "Harbor"}}, "screen": "home", "language": "fr"},
+  {"id": "p23", "words": "Non, ce n'est pas ce que j'ai demandé.", "expect": {"command": "ask_project", "args": {"again": true}}, "screen": "harbor", "language": "fr", "history": [{"words": "Where are we on refunds in Harbor?", "said": "(answered about Harbor)"}]},
+  {"id": "p24", "words": "Qu'est-ce qu'on a décidé pour les remboursements de Lantern ?", "expect": {"command": "ask_project", "args": {"project": "Lantern"}}, "screen": "home", "language": "fr"}
  ]
 }
