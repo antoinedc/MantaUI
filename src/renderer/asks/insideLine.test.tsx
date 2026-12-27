@@ -104,6 +104,15 @@ describe("the closing row", () => {
     expect(row()!.textContent).toBe(words);
   });
 
+  it.each([
+    [new Date(2026, 11, 27, 14, 2).getTime(), "Dropped today 14:02"],
+    [new Date(2026, 11, 26, 9, 5).getTime(), "Dropped yesterday"],
+    [new Date(2026, 11, 18, 9, 5).getTime(), `Dropped ${new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2026, 11, 18))}`],
+  ])("says when a line was dropped", (movedAt, words) => {
+    at({ state: "earlier", dropped: true, movedAt });
+    expect(row()!.textContent).toBe(words);
+  });
+
   it("says what a line that isn't moving waits for, with its mark", () => {
     at({ state: "still", line: "Nothing has happened since Tuesday" });
     expect(row()!.textContent).toBe("Nothing has happened since Tuesday. Write below to get it going.");
@@ -117,6 +126,28 @@ describe("the closing row", () => {
 
   it("waits while the conversation is working", () => {
     at({ state: "still" }, true);
+    expect(row()).toBeNull();
+  });
+});
+
+describe("the status row of a running line", () => {
+  const convo = () => [user("u1", "the calendar is slow"), asst("a1", [text("a1", "Looking.")])];
+  const row = () => h!.container.querySelector(".asks-live");
+  const at = (over: Partial<typeof LINE>, running = false) => show(convo(), { insideLine: inside(over), running });
+
+  it("says the line's sentence with the running mark while only a background step works", () => {
+    at({ state: "running", line: "Found the cause, now testing the fix" });
+    expect(row()!.textContent).toBe("Found the cause, now testing the fix");
+    expect(row()!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Running");
+  });
+
+  it("is not drawn while the conversation itself is replying", () => {
+    at({ state: "running" }, true);
+    expect(row()).toBeNull();
+  });
+
+  it.each(["needs", "stopped", "still", "done", "earlier"] as const)("is not drawn for a %s line", (state) => {
+    at({ state });
     expect(row()).toBeNull();
   });
 });

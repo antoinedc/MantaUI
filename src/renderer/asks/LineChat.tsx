@@ -89,15 +89,23 @@ export const LineRun = memo(function LineRun({ id, line, state }: AskRun) {
   );
 });
 
-/** What closes a line's conversation: the runs whose start isn't on screen, then the closing row. */
+/** What closes a line's conversation: the runs whose start isn't on screen, then the status or closing row. `running`: it is replying. */
 export function LineEnd({ runs, line, running }: { runs: readonly AskRun[]; line: AskLine; running: boolean }) {
   const words = running ? null : closingWords(line, Date.now());
-  if (runs.length === 0 && !words) return null;
+  // only a background step is working: nothing else on screen says the line is going on
+  const live = !running && line.state === "running";
+  if (runs.length === 0 && !words && !live) return null;
   return (
     <div className="asks-end">
       {runs.map((r) => (
         <LineRun key={r.id} {...r} />
       ))}
+      {live && (
+        <div className="asks-live">
+          <StatusLogo state={STATE_MARK.running} label={STATE_WORDS.running} />
+          <span>{line.line}</span>
+        </div>
+      )}
       {words && (
         <div className="asks-closing" data-state={line.state}>
           {line.state === "still" && <StatusLogo state={STATE_MARK.still} label={STATE_WORDS.still} />}

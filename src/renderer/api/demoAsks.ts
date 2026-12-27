@@ -1,4 +1,5 @@
 // The demo's list of asks (`?demo&state=asks`): EXAMPLE_ASKS_LIST beside the project's conversation, with a short invented transcript per line. All of it is made up.
+import { annotateView } from "../../server/transcriptView.mjs";
 import type { AsksChangedHint, AsksList } from "../../shared/askTypes.js";
 import { EXAMPLE_ASKS_LIST } from "../../shared/askTypes.js";
 import type { DelegateJob, OpencodeMessage, QuestionRequest } from "../../shared/types.js";
@@ -70,7 +71,12 @@ function calendarTranscript(sessionId: string): OpencodeMessage[] {
   ];
 }
 
+// as a box sends them: tool calls grouped into runs, so a reply folds them into its steps line
 export function demoAsksTranscript(sessionId: string): OpencodeMessage[] {
+  return annotateView(rawTranscript(sessionId) as never) as unknown as OpencodeMessage[];
+}
+
+function rawTranscript(sessionId: string): OpencodeMessage[] {
   const run = RUNS.find(([id]) => sessionId === `ses_run_${id}`);
   if (run) return [msg(sessionId, `${sessionId}_a`, "assistant", run[4], AT - 350_000)];
   const story = STORIES[sessionId];
@@ -119,8 +125,9 @@ export const demoAsksApi = {
   opencodePermissions: () => Promise.resolve([]),
   opencodePrompt: (sessionId: string, text: string) => {
     sent.set(sessionId, [...(sent.get(sessionId) ?? []), msg(sessionId, `${sessionId}_s${sent.get(sessionId)?.length ?? 0}`, "user", text, AT)]);
-    const state = text === "Drop this one" ? ("earlier" as const) : ("running" as const);
-    asks = asks.map((a) => (a.open.sessionId === sessionId && !a.open.messageId ? { ...a, state, line: state === "earlier" ? "You dropped it" : "Going on after your message" } : a));
+    const dropped = text === "Drop this one";
+    const state = dropped ? ("earlier" as const) : ("running" as const);
+    asks = asks.map((a) => (a.open.sessionId === sessionId && !a.open.messageId ? { ...a, state, dropped, line: dropped ? "You dropped it" : "Going on after your message" } : a));
     changed();
     return Promise.resolve();
   },

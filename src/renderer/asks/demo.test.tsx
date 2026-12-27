@@ -41,4 +41,27 @@ describe("the demo's asks", () => {
     expect([...h.container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["What Manta passed on", "Show in the conversation", ...line.runs.map((r) => r.line)]));
     h.unmount();
   });
+
+  // as the app reads it: no stamping by the test, the demo's messages must come as a box sends them
+  it("folds a finished reply's tool calls into the steps line, with no tool card", async () => {
+    const list = await demoAsksApi.asksList({ project: "envie" });
+    if (!list.enabled) throw new Error("off");
+    const line = list.asks.find((a) => a.state === "running")!;
+    resetStore();
+    resetTranscriptMotion();
+    installMockApi({});
+    const h = mount(<Transcript {...transcriptProps(demoAsksTranscript(line.open.sessionId), false, { sessionId: line.open.sessionId, insideLine: { line, show: () => {} } })} />);
+    await act(async () => {});
+    expect(h.container.textContent).not.toMatch(/agent_?start_?task/i);
+    expect(h.container.querySelectorAll(".wm-steps-line")).toHaveLength(1);
+    h.unmount();
+  });
+
+  it("says Dropped, not Done, after Drop", async () => {
+    await demoAsksApi.opencodePrompt("ses_import", "Drop this one");
+    const list = await demoAsksApi.asksList({ project: "envie" });
+    if (!list.enabled) throw new Error("off");
+    const line = list.asks.find((a) => a.open.sessionId === "ses_import")!;
+    expect(line).toMatchObject({ state: "earlier", dropped: true });
+  });
 });
