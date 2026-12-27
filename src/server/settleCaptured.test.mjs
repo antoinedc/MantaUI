@@ -1,6 +1,7 @@
 // The settle check of a question a session asked (spec 2026-12-15 §5.4, AC-12): the pinned message goes to the asker, the question turns settled and is listed nowhere.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { effectivePolicy } from "./autonomy.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 
@@ -87,4 +88,33 @@ test("iPhone app C2: a question that stays the user's keeps the kind the check f
   assert.equal((await rig({ noteKind }).run(QUESTION())).settled, true);
   assert.deepEqual(noted.map(([id, kind]) => [id, kind]), [["sq_aaaaaaaaaaaaaaaa", "user-only"], ["sq_aaaaaaaaaaaaaaaa", "close-item"]]);
   assert.match(noted[1][2], /\S/, "the judged option goes with the kind");
+});
+
+const classifier = (over = {}) => {
+  const noted = [];
+  const r = rig({ get: async () => QUESTION(), noteKind: async (...a) => { noted.push(a); }, ...over });
+  return { ...r, noted, classify: r.run.classifyQuestion };
+};
+
+test("classifyQuestion keeps the kind and the judged option, also of an answer the settings would settle, and never settles", async () => {
+  const r = classifier();
+  await r.classify("sq_aaaaaaaaaaaaaaaa");
+  assert.deepEqual(r.noted, [["sq_aaaaaaaaaaaaaaaa", "close-item", "Yes, close all three (Recommended)"]]);
+  assert.deepEqual(r.settled, []);
+});
+
+test("classifyQuestion keeps what a question that stays the user's would do; an unreadable model step or a gone question keeps nothing", async () => {
+  const product = classifier({ askModel: reply({ kind: "product", product: true }) });
+  await product.classify("sq_aaaaaaaaaaaaaaaa");
+  assert.deepEqual(product.noted, [["sq_aaaaaaaaaaaaaaaa", "product", "Yes, close all three (Recommended)"]]);
+  for (const over of [{ askModel: async () => ({ ok: false, code: "unavailable" }) }, { get: async () => null }, { get: async () => QUESTION({ state: "answered" }) }]) {
+    const r = classifier(over);
+    await r.classify("sq_aaaaaaaaaaaaaaaa");
+    assert.deepEqual([r.noted, r.settled], [[], []]);
+  }
+});
+
+test("the box's wiring hands the store the judged option too (index.mjs once dropped it)", () => {
+  const source = readFileSync(new URL("./index.mjs", import.meta.url), "utf-8");
+  assert.match(source, /noteKind: taskQuestions\.noteKind,/);
 });

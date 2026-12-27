@@ -4837,6 +4837,63 @@ test("C2: an Auto recommendation doesn't open the other choice on a tracker hold
   assert.equal(posts.length, 1);
 });
 
+// Voice mode §6: an answer given in a call (`via: "voice-call"`, the box only)
+test("voice-call: a tracker hold goes through the lock: merge at Ask and no classification are refused and nothing changes, a product choice goes", async (t) => {
+  const { posts, postToManta } = noChatPosts();
+  let policy = async () => ({ merge: "ask" });
+  const w = world(t, { postToManta, autonomyPolicy: () => policy() });
+  const ask = async (title, act) => {
+    const id = await idOf(w, title);
+    await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "priority", text: `${title}?`, options: ["Yes", "No"], recommended: "Yes", ...(act ? { act } : {}) } });
+    return id;
+  };
+  const refused = async (id, said = { choice: "Yes" }) => {
+    const before = { events: eventCount(w, id), held: w.engine.item(id).held, rows: w.engine.dispatchRows(id) };
+    for (const confirmed of [undefined, true]) await rejects(w.engine.answerWait(answerOf(w, id, { ...said, via: "voice-call", ...(confirmed ? { confirmed } : {}) })), "CONFIRM_REQUIRED");
+    assert.deepEqual({ events: eventCount(w, id), held: w.engine.item(id).held, rows: w.engine.dispatchRows(id) }, before);
+  };
+  await refused(await ask("Merge the branch", { kind: "merge" }));
+  await refused(await ask("Nobody said what this does"));
+  const product = await ask("Centre it", { kind: "product" });
+  await refused(product, { answer: "something of my own" });
+  policy = async () => { throw new Error("unreadable"); };
+  await refused(product);
+  assert.deepEqual(posts, []);
+  policy = async () => ({ merge: "ask" });
+  assert.equal((await w.engine.answerWait(answerOf(w, product, { choice: "No", via: "voice-call" }))).ok, true);
+  assert.equal(posts.length, 1);
+});
+
+test("voice-call: a held question that names a deploy needs a tap with deploy at Ask and none at Auto, though classed as product", async (t) => {
+  const { posts, postToManta } = noChatPosts();
+  let level = "ask";
+  const w = world(t, { postToManta, autonomyPolicy: async () => ({ deploy: level }) });
+  for (const text of ["Approve the new layout and deploy it to production?", "The new layout is ready. Ship it?"]) {
+    level = "ask";
+    const id = await idOf(w, text);
+    await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "priority", text, options: ["Yes", "No"], recommended: "Yes", act: { kind: "product" } } });
+    const sent = posts.length;
+    await rejects(w.engine.answerWait(answerOf(w, id, { choice: "Yes", via: "voice-call" })), "CONFIRM_REQUIRED");
+    assert.equal(posts.length, sent, text);
+    level = "auto";
+    assert.equal((await w.engine.answerWait(answerOf(w, id, { choice: "Yes", via: "voice-call" }))).ok, true, text);
+  }
+});
+
+test("voice-call: a duty conflict is never settled by voice, confirmed or not", async (t) => {
+  const team = [{ slug: "h1", duties: ["sort"] }, { slug: "h2", duties: ["sort"] }];
+  const w = world(t, { capabilities: async () => team });
+  await idOf(w);
+  w.now += DAY + 1;
+  const conflicts = () => w.engine.fleetView().waits.filter((x) => x.reason === "duty-conflict");
+  const [conflict] = conflicts();
+  for (const confirmed of [undefined, true]) {
+    await rejects(w.engine.answerWait({ waitId: conflict.waitId, holdSeq: conflict.holdSeq, choice: "h2", via: "voice-call", confirmed }), "CONFIRM_REQUIRED");
+  }
+  assert.equal(conflicts().length, 1, "still the user's to settle");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM duty WHERE project_slug=? AND duty='sort' AND label_id IS NULL", P).n, 0);
+});
+
 // ---- nothing that may have gone out is repeated (failed-tasks design, brief 3): the gate in front of the retry ----
 
 /** A build task that ran out of time, its retry delay over; `w.may` is what the gate answers. */

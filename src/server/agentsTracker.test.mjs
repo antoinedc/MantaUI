@@ -1780,3 +1780,16 @@ test("a news post goes to the main chat; another tracker post keeps the chat use
     assert.deepEqual(f.world.prompts.map((p) => p.sessionId ?? p.sessionID), ["ses_main", "ses_busy"]);
   }, { extra: c.extra });
 });
+
+test("a failure card takes no answer heard in a call: CONFIRM_REQUIRED before recovery is called, confirmed or not; tapped or spoken on the phone as before", () => {
+  const seen = [];
+  return run(async (f) => {
+    for (const confirmed of [undefined, true]) {
+      const got = await f.engine.itemWaitAnswer({ waitId: "fq_1", choice: "Run it again", via: "voice-call", confirmed });
+      assert.deepEqual([got.ok, got.code, typeof got.error], [false, "CONFIRM_REQUIRED", "string"]);
+    }
+    assert.deepEqual(seen, []);
+    for (const via of [undefined, "voice"]) await f.engine.itemWaitAnswer({ waitId: "fq_1", choice: "Run it again", via });
+    assert.equal(seen.length, 2);
+  }, { extra: { failureQuestions: { waits: async () => [], answer: async (i) => { seen.push(i); return { ok: true }; }, dismiss: async () => ({ ok: true }) } } });
+});

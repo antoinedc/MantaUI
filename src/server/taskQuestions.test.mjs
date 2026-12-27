@@ -2512,3 +2512,86 @@ test("read: an unreadable store is an error, never 'no such question' — even a
   }
   await r.cleanup();
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Voice mode §6: an answer given in a call (`via: "voice-call"`, the box only)
+// ---------------------------------------------------------------------------------------------------------------------------
+const PICK = "Add to @conversion-cro";
+
+test("voice-call: an ordinary product choice goes, also the option that isn't the judged one; no settings ask about it", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  await r.tq.noteKind(id, "product", PICK);
+  assert.equal((await r.tq.answer(id, [["Create @pricing-copy"]], { via: "voice-call" })).ok, true);
+  await r.tq.idle();
+  assert.equal(r.calls.deliver.length, 1);
+});
+
+test("voice-call: a merge at Ask, an unclassified question and unreadable settings are refused and nothing moves, confirmed or not", async (t) => {
+  let readable = true;
+  const r = await rig({ policy: async () => { if (!readable) throw new Error("EACCES"); return BALANCED; } });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  const refused = async (said) => {
+    const before = await readFile(r.file, "utf-8");
+    for (const confirmed of [undefined, true]) {
+      const res = await r.tq.answer(id, [[PICK]], { via: "voice-call", confirmed });
+      assert.deepEqual([res.ok, res.code], [false, "CONFIRM_REQUIRED"], said);
+    }
+    await r.tq.idle();
+    assert.equal(await readFile(r.file, "utf-8"), before, said);
+    assert.equal(r.calls.deliver.length, 0, said);
+  };
+  await refused("not classified");
+  await r.tq.noteKind(id, "merge", PICK);
+  await refused("merge at Ask");
+  await r.tq.noteKind(id, "product", PICK);
+  readable = false;
+  await refused("unreadable settings");
+  assert.equal((await r.answered(id, [[PICK]])).ok, true, "a tap: as before");
+});
+
+test("voice-call: the settings are read at the answer, and a card with two questions needs a tap", async (t) => {
+  let policy = AUTONOMOUS;
+  const r = await rig({ policy: async () => policy });
+  t.after(r.cleanup);
+  const field = (key, description) => ({ key, title: key, description, type: "select", options: [{ label: "Yes", value: "y" }, { label: "No", value: "n" }] });
+  const two = await r.capture(FORM({ fields: [field("a", "First?"), field("b", "Second?")] }));
+  await r.tq.noteKind(two.id, "product");
+  assert.equal((await r.tq.answer(two.id, [["Yes"], ["No"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED");
+
+  const one = await r.capture(FORM({ id: "form_2", fields: [field("a", "Third?")] }));
+  await r.tq.noteKind(one.id, "merge", "Yes");
+  policy = BALANCED;
+  assert.equal((await r.tq.answer(one.id, [["Yes"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED");
+  policy = AUTONOMOUS;
+  assert.equal((await r.tq.answer(one.id, [["Yes"]], { via: "voice-call" })).ok, true);
+  await r.tq.idle();
+});
+
+test("voice-call: the box's own Merge card at Ask never reaches the merger", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const taken = [];
+  r.tq.onBoxAnswer("merge", async (q, a) => { taken.push(a); return { failed: false, delivery: "box" }; });
+  const { id } = await r.tq.raise({ sessionID: PARENT, question: "Merge it?", options: [{ label: "Merge", description: "" }, { label: "Don't merge", description: "" }], box: { kind: "merge", key: "k", sha: "s", base: "main" } });
+  assert.equal((await r.tq.answer(id, [["Merge"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED");
+  await r.tq.idle();
+  assert.deepEqual(taken, []);
+});
+
+test("voice-call: a question that names a deploy needs a tap with deploy at Ask, though classed as product and answered Yes; at Auto it goes", async (t) => {
+  let policy = effectivePolicy({ mode: "balanced" });
+  const r = await rig({ policy: async () => policy });
+  t.after(r.cleanup);
+  for (const [n, question] of ["Approve the new layout and deploy it to production?", "The new layout is ready. Ship it?"].entries()) {
+    policy = effectivePolicy({ mode: "balanced" });
+    const { id } = await r.capture(FORM({ id: `form_${n}`, fields: [{ key: "a", title: "Next", description: question, type: "select", options: [{ label: "Yes", value: "y" }, { label: "No", value: "n" }] }] }));
+    await r.tq.noteKind(id, "product", "Yes");
+    assert.equal((await r.tq.answer(id, [["Yes"]], { via: "voice-call" })).code, "CONFIRM_REQUIRED", question);
+    policy = effectivePolicy({ mode: "balanced", overrides: { deploy: "auto" } });
+    assert.equal((await r.tq.answer(id, [["Yes"]], { via: "voice-call" })).ok, true, question);
+    await r.tq.idle();
+  }
+});

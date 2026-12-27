@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
-import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers, LEVEL_WORDS, checkQuestions } from "./settle.mjs";
+import { actOf, CONFIRM_REQUIRED, spokenPick, unconfirmedVoice, VOICE_CALL, voiceCovers, LEVEL_WORDS, checkQuestions } from "./settle.mjs";
 import { NEWS_HEAD, NEWS_TAIL_WITH_REPLY, newsLine } from "./news.mjs";
 import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimitBook, jitterOf } from "./limits.mjs";
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
@@ -2598,14 +2598,21 @@ export function createTrackerEngine({
       }
     }
     // a spoken answer the person hasn't confirmed: refused before anything is read for it, projects created or posted
-    const needsTap = async (held, said) => {
-      let policy = null;
-      try { policy = await autonomyPolicy(); } catch (e) { log.warn?.(`[tracker] couldn't read the autonomy settings for a spoken answer: ${e?.message ?? e}`); }
-      return !voiceCovers(actOf(held.act?.kind, policy, held.recommended), said);
+    const readPolicy = async () => {
+      try { return await autonomyPolicy(); } catch (e) { log.warn?.(`[tracker] couldn't read the autonomy settings for a spoken answer: ${e?.message ?? e}`); return null; }
     };
-    const spoken = !dismiss && unconfirmedVoice(input);
+    const needsTap = async (held, said) => !voiceCovers(actOf(held.act?.kind, await readPolicy(), held.recommended), said);
+    // an answer heard in a call has its own lock, which `confirmed` doesn't open
+    const call = !dismiss && input.via === VOICE_CALL;
+    const lockedInCall = (held, settings) => spokenPick({
+      act: actOf(held.act?.kind, settings, held.recommended),
+      question: { questions: [{ question: held.text, options: (held.options ?? []).map((label) => ({ label })), multiple: false }] },
+      picked: [[choice ?? answer]],
+      settings,
+    }).tap;
+    const spoken = !dismiss && !call && unconfirmedVoice(input);
     const conflict = WAIT_ID_DUTY.exec(waitId);
-    if (conflict && spoken) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
+    if (conflict && (spoken || call)) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
     if (conflict) return settleConflict({ project: conflict[1], duty: conflict[2], holdSeq, dismiss, choice, typed: answer != null });
     const first = waitId.startsWith("itm_") ? itemRow(waitId) : null;
     if (!first) fail("NOT_FOUND", "This question is gone. Its item may have been merged into another one or removed", 404);
@@ -2614,6 +2621,7 @@ export function createTrackerEngine({
     const route0 = held0 && holdIsForUser(held0) ? routeOf(first, held0) : null;
     // (only for the question the caller named: a moved-on one is refused as stale below, and `holdSeq` pins what it would do)
     if (spoken && route0 && latestHeld(first.id)?.seq === holdSeq && (await needsTap(held0, choice ?? answer))) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
+    if (call && route0 && latestHeld(first.id)?.seq === holdSeq && lockedInCall(held0, await readPolicy())) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
     let seats = null;
     if (route0 && !dismiss) {
       if (route0.kind === "manta-step") {
@@ -2632,11 +2640,13 @@ export function createTrackerEngine({
       }
     }
     const actor = actorOf({ kind: "you", id: "user" });
+    const settingsNow = call ? await readPolicy() : null; // read again: the lock decides inside the transaction
     const done = transact(() => {
       const row = itemRow(first.id);
       const stale = staleReason(row, holdSeq);
       if (stale) fail("STALE", stale, 409);
       const held = parse(row.held);
+      if (call && lockedInCall(held, settingsNow)) fail(CONFIRM_REQUIRED.code, CONFIRM_REQUIRED.error, 409);
       const route = routeOf(row, held);
       if (!route0 || route.kind !== route0.kind || (!dismiss && route.kind === "resume" && route.how === "round" && !seats)) fail("STALE", "The question changed while it was being answered", 409);
       if (!dismiss) {

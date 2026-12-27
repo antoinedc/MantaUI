@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACTION_KINDS, LEVELS, decide, effectivePolicy } from "../autonomy.mjs";
 import { ACT_KINDS, parseBatchReply } from "./batch.mjs";
-import { actOf, voiceCovers, buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_CEILING, RULES_MAX } from "./settle.mjs";
+import { actOf, spokenPick, voiceCovers, buildSettlePrompt, checkQuestions, cutRules, isPureWait, judge, judgeModelAnswer, screen, RULES_CEILING, RULES_MAX } from "./settle.mjs";
 
 const AUTONOMOUS = effectivePolicy({ mode: "autonomous" }); // merge auto; deploy, publish, send, delete tell; spend ask
 const TELL_SPEND = effectivePolicy({ mode: "autonomous", overrides: { spend: "tell" } }); // the user's own settings (15 Dec 2026)
@@ -305,4 +305,100 @@ test("the option the check judged stays with the kind, also when the project's r
   const q = Q({ options: ["Fix it first", "Deploy it now"], recommended: "Fix it first" });
   const [d] = await checkQuestions({ questions: [q], policy: effectivePolicy({ mode: "autonomous", overrides: { edit_code: "auto" } }), askModel: reply(entry({ option: "Fix it first", kind: "edit_code" })), rules: {} });
   assert.deepEqual([d.settle, d.kind, d.option], [false, "edit_code", "Fix it first"]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Voice mode §6: the lock on an answer given in a call
+// ---------------------------------------------------------------------------------------------------------------------------
+const card = (labels = ["Centered", "Left"], over = {}) => ({ questions: [{ question: "Which layout?", options: labels.map((label) => ({ label, description: "" })), multiple: false, ...over }] });
+const tapFor = ({ kind = "product", option = "Centered", question = card(), picked = "Centered", settings = AUTONOMOUS } = {}) =>
+  spokenPick({ act: { kind, ...(option ? { option } : {}) }, question, picked: [[picked]], settings }).tap;
+
+test("spokenPick: every action kind needs a tap at Ask and at Never, and none at Auto or Tell me", () => {
+  for (const kind of ACT_KINDS.filter((k) => ACTION_KINDS.includes(k))) {
+    for (const level of LEVELS) assert.equal(tapFor({ kind, settings: { [kind]: level } }), level === "ask" || level === "never", `${kind} at ${level}`);
+    assert.equal(tapFor({ kind, settings: {} }), true, `${kind}, no level`);
+  }
+});
+
+test("spokenPick: the kinds no setting covers need no tap, a kind nobody knows does", () => {
+  for (const kind of ["product", "user-only", "split", "wait", "close-item"]) assert.equal(tapFor({ kind, settings: BALANCED }), false, kind);
+  for (const kind of [null, undefined, "nonsense", "learn_preference"]) assert.equal(spokenPick({ act: { kind, option: "Centered" }, question: card(), picked: [["Centered"]], settings: AUTONOMOUS }).tap, true, String(kind));
+  assert.equal(spokenPick({ act: null, question: card(), picked: [["Centered"]], settings: AUTONOMOUS }).tap, true);
+});
+
+test("spokenPick: settings that can't be read need a tap, whatever the kind", () => {
+  for (const kind of ["product", "wait", "close-item", "merge"]) assert.equal(tapFor({ kind, settings: null }), true, kind);
+});
+
+test("spokenPick: two questions on a card, several answers allowed, several picked, or free text need a tap", () => {
+  const one = card().questions[0];
+  assert.equal(tapFor({ question: { questions: [one, one] } }), true);
+  assert.equal(tapFor({ question: card(undefined, { multiple: true }) }), true);
+  assert.equal(spokenPick({ act: { kind: "product" }, question: card(), picked: [["Centered", "Left"]], settings: AUTONOMOUS }).tap, true);
+  assert.equal(tapFor({ picked: "something else" }), true);
+  assert.equal(tapFor({ question: card([]), picked: "yes" }), true);
+});
+
+test("spokenPick: after a wait or a close, only the option the check judged goes by voice", () => {
+  for (const kind of ["wait", "close-item"]) {
+    assert.equal(tapFor({ kind, picked: "Centered" }), false, kind);
+    assert.equal(tapFor({ kind, picked: "Left" }), true, kind);
+    assert.equal(tapFor({ kind, option: null }), true, `${kind}, no judged option`);
+  }
+  assert.equal(tapFor({ kind: "product", picked: "Left" }), false, "an ordinary product choice");
+});
+
+test('spokenPick: an option called "Merge it now" on a product question needs a tap with merge at Ask and none at Auto', () => {
+  const question = card(["Merge it now", "Change the colour"]);
+  const said = (settings) => tapFor({ question, option: "Change the colour", picked: "Merge it now", settings });
+  assert.equal(said(effectivePolicy({ mode: "balanced" })), true);
+  assert.equal(said(effectivePolicy({ mode: "balanced", overrides: { merge: "auto" } })), false);
+});
+
+test("spokenPick: each action word in the label or the description counts for its own kind", () => {
+  const words = { merge: ["merge", "Merging"], deploy: ["Deploy", "release", "deployed"], publish: ["publish"], send_external: ["Send", "sent"], delete_data: ["delete", "Remove", "removing"], spend: ["buy", "pay", "spend"] };
+  const allAuto = Object.fromEntries(ACTION_KINDS.map((k) => [k, "auto"]));
+  for (const [kind, list] of Object.entries(words)) {
+    for (const word of list) {
+      for (const question of [card([`${word} it`]), { questions: [{ options: [{ label: "Do it", description: `This will ${word} the branch` }], multiple: false }] }]) {
+        const picked = question.questions[0].options[0].label;
+        assert.equal(tapFor({ question, picked, settings: { ...allAuto, [kind]: "ask" } }), true, `${word} at Ask`);
+        assert.equal(tapFor({ question, picked, settings: allAuto }), false, `${word} at Auto`);
+      }
+    }
+  }
+  assert.equal(tapFor({ question: card(["Show the payload"]), picked: "Show the payload", settings: BALANCED }), false, "a word that only starts like one");
+});
+
+const LAYOUT = "Approve the new layout and deploy it to production?";
+const asked = (question, labels = ["Yes", "No"]) => ({ questions: [{ question, options: labels.map((label) => ({ label, description: "" })), multiple: false }] });
+const deployAt = (level) => effectivePolicy({ mode: "balanced", overrides: { deploy: level } });
+
+test("spokenPick: an action named by the question counts, whatever the answer says", () => {
+  for (const [question, labels, picked] of [[LAYOUT, ["Yes", "No"], "Yes"], ["The new layout is ready. Ship it?", ["Yes", "No"], "Yes"], ["The new layout is ready. What now?", ["Ship it", "Wait"], "Ship it"]]) {
+    const card = asked(question, labels);
+    assert.equal(tapFor({ question: card, picked, settings: deployAt("ask") }), true, `${question} ${picked} at Ask`);
+    assert.equal(tapFor({ question: card, picked, settings: deployAt("auto") }), false, `${question} ${picked} at Auto`);
+  }
+  assert.equal(tapFor({ question: asked("Which layout?", ["Centered", "Left"]), settings: BALANCED }), false);
+});
+
+test("spokenPick: the other ways of naming an action count for their own kind", () => {
+  const words = {
+    deploy: ["Ship it", "Shipping today", "Go live now", "Roll out the layout", "Rolled it out", "Push to production", "Push it to prod"],
+    publish: ["Post the announcement"],
+    send_external: ["Post a reply", "Email the customers", "E-mail them"],
+    delete_data: ["Erase the rows", "Wipe the disk"],
+    spend: ["Purchase the plan"],
+  };
+  const allAuto = Object.fromEntries(ACTION_KINDS.map((k) => [k, "auto"]));
+  for (const [kind, list] of Object.entries(words)) {
+    for (const phrase of list) {
+      for (const [question, picked] of [[asked(`${phrase}?`), "Yes"], [card([phrase]), phrase]]) {
+        assert.equal(tapFor({ question, picked, settings: { ...allAuto, [kind]: "ask" } }), true, `${phrase} at Ask`);
+        assert.equal(tapFor({ question, picked, settings: allAuto }), false, `${phrase} at Auto`);
+      }
+    }
+  }
 });

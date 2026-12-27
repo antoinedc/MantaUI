@@ -4594,7 +4594,8 @@ export interface QuestionAct {
 }
 /** How an answer was given, on `agents:question-answer` and `agents:item-wait-answer`. Absent `via`: tapped or typed. */
 export interface AnswerVia {
-  via?: "voice";
+  /** `voice-call`: the box's own, for an answer heard in a call (`confirmed` doesn't count for it). The RPC layer refuses it from a client. */
+  via?: "voice" | "voice-call";
   confirmed?: true;
 }
 /** A spoken, unconfirmed answer to a question that needs a tap: nothing was changed. */

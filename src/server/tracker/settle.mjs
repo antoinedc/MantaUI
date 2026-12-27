@@ -49,6 +49,52 @@ export const CONFIRM_REQUIRED = Object.freeze({ code: "CONFIRM_REQUIRED", error:
 /** Is this answer a spoken one the person has not confirmed? */
 export const unconfirmedVoice = ({ via, confirmed } = {}) => via === "voice" && confirmed !== true;
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// Voice mode §6 (docs/superpowers/specs/2026-12-27-voice-mode-v1.md): the lock on an answer given in a call. It also reads the chosen option's own
+// words, and lets a choice no setting covers go. The phone's `via: "voice"` above is a separate rule and stays as it is.
+// ---------------------------------------------------------------------------------------------------------------------------
+/** `via` of an answer heard in a call. The box's own word: the RPC layer refuses it from any client. */
+export const VOICE_CALL = "voice-call";
+/** Did a client send the box's own word? */
+export const clientSentVoiceCall = (input) => input?.via === VOICE_CALL;
+/** A reply to a chat's own question or permission that says it was spoken (any `via`) and wasn't confirmed by a tap. */
+export const unconfirmedSpoken = ({ via, confirmed } = {}) => via != null && confirmed !== true;
+
+/** The words that name an action, per kind (the kinds of KIND_WORDS a spoken choice could name). */
+const ACTION_NAMES = Object.freeze({
+  merge: /\b(merge[sdr]?|merging)\b/i,
+  deploy: /\b(deploy(s|ed|ing|ment)?|releas(e|es|ed|ing)|ship(s|ped|ping)?|(go|goes|going|gone|went) live|roll(s|ed|ing)?([ -]\w+)?[ -]?out|push(es|ed|ing)?( \w+){0,3}? to prod(uction)?)\b/i,
+  publish: /\b(publish(es|ed|ing)?|post(s|ed|ing)?)\b/i,
+  send_external: /\b(send(s|ing)?|sent|post(s|ed|ing)?|e-?mail(s|ed|ing)?)\b/i,
+  delete_data: /\b(delet(e|es|ed|ing|ion)|remov(e|es|ed|ing|al)|eras(e|es|ed|ing)|wip(e|es|ed|ing))\b/i,
+  spend: /\b(buy(s|ing)?|bought|pay(s|ing|ment|ments)?|paid|spend(s|ing)?|spent|purchas(e|es|ed|ing))\b/i,
+});
+const asksFirst = (kind, settings) => !["auto", "tell"].includes(decide(kind, settings));
+
+/**
+ * May this answer, given in a call, go without a tap? `act`: what answering does, as the box knows it (`{kind, option}`, `option` the one answer the
+ * check judged). `question`: the card (`{questions: [{question, options: [{label, description}], multiple}]}`). `picked`: the answers, one list per question.
+ * `settings`: the autonomy policy read just now, null when it can't be read.
+ * @returns {{tap: boolean, why: string}}
+ */
+export function spokenPick({ act, question, picked, settings }) {
+  const tap = (why) => ({ tap: true, why });
+  const questions = question?.questions ?? [];
+  if (questions.length !== 1 || questions[0].multiple === true) return tap("the card has more than one answer to give");
+  if (!settings) return tap("your settings couldn't be read");
+  const said = picked?.length === 1 && picked[0].length === 1 ? picked[0][0] : null;
+  const option = (questions[0].options ?? []).find((o) => o.label === said);
+  if (!option) return tap("it isn't one of the offered answers");
+  const kind = act?.kind;
+  if (!ACT_KINDS.includes(kind)) return tap("it isn't known what answering does");
+  if (SETTING_KINDS.includes(kind) && asksFirst(kind, settings)) return tap(`your settings ask first for: ${kind}`);
+  const words = [questions[0].question, option.label, option.description].filter(Boolean).join("\n"); // (a "Yes" names nothing: the question does)
+  const named = Object.keys(ACTION_NAMES).find((k) => ACTION_NAMES[k].test(words) && asksFirst(k, settings));
+  if (named) return tap(`the answer names an action your settings ask first for: ${named}`);
+  if (TRACKER_KINDS.includes(kind) && said !== act.option) return tap("it isn't the answer that was checked");
+  return { tap: false, why: "" };
+}
+
 /** The words of a level in a message to the user (a note, an event). */
 export const LEVEL_WORDS = Object.freeze({ auto: "done without asking", tell: "done, and you're told afterwards", tracker: "tracker bookkeeping, always allowed" });
 

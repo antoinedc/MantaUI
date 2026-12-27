@@ -34,7 +34,7 @@ import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { CARD_DISMISSED_REF } from "./chatCommandRules.mjs";
-import { actOf, CONFIRM_REQUIRED, unconfirmedVoice, voiceCovers } from "./tracker/settle.mjs";
+import { actOf, CONFIRM_REQUIRED, spokenPick, unconfirmedVoice, VOICE_CALL, voiceCovers } from "./tracker/settle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, placeholderAnswer, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
@@ -1090,7 +1090,9 @@ export function createTaskQuestions({
   async function answer(id, answers, { via, confirmed } = {}) {
     // a spoken answer the person hasn't confirmed may only go where the settings don't ask first (read before the claim, so a refusal writes nothing)
     const spoken = unconfirmedVoice({ via, confirmed });
-    const settings = spoken ? await readPolicy() : null;
+    // one heard in a call goes through its own lock, which `confirmed` doesn't open
+    const call = via === VOICE_CALL;
+    const settings = spoken || call ? await readPolicy() : null;
     let claim;
     try {
       claim = await mutate((list) => {
@@ -1105,7 +1107,10 @@ export function createTaskQuestions({
         if (q.delivering && q.answer && picked && JSON.stringify(picked) === JSON.stringify(q.answer)) return { write: false, result: { unchanged: wire(q), sendingAs: q.delivering.messageID, target: structuredClone(q) } };
         if (q.delivering) return { write: false, result: { refusal: ALREADY_SENDING, q: wire(q) } };
         if (!picked) return { write: false, result: { refusal: NEEDS_ANSWER, q: wire(q) } };
-        if (spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]))) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
+        const needsTap = call
+          ? spokenPick({ act: actFor(q, settings), question: q, picked, settings }).tap
+          : spoken && !(picked.length === 1 && picked[0].length === 1 && voiceCovers(actFor(q, settings), picked[0][0]));
+        if (needsTap) return { write: false, result: { refusal: CONFIRM_REQUIRED.error, code: CONFIRM_REQUIRED.code, q: wire(q) } };
         const messageID = mintMessageId();
         const text = answerText(q.questions, picked, { fromTask: q.fromTask });
         if (q.withdrawn) revive(q);
