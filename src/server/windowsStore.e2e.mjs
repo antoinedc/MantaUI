@@ -1,16 +1,23 @@
-// windowsStore.e2e.mjs — the trial record beside a REAL tmux, on a private socket and a private state folder. Not part of
+// windowsStore.e2e.mjs — the window record beside a REAL tmux, on a private socket and a private state folder. Not part of
 // `npm test`; run it on a throwaway machine:
 //
 //   node --import ./scripts/testSandbox.mjs src/server/windowsStore.e2e.mjs
 //
 // Opens 60 windows in 6 workspaces, ten at a time, then renames, marks, re-bases, deletes a folder, uses a symlinked one,
-// closes and restarts the store. No failing difference is expected. Prints the time of one comparison.
+// closes and restarts the store, once per mode ("shadow", "decide"). No failing difference is expected. "decide" then loses a
+// window, the whole tmux server, and a chat's number to another program. Prints the time of one listing's work in the record.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const MODE = process.argv[2];
+if (!MODE) {
+  // each mode in its own process: its own tmux socket and state folder
+  for (const mode of ["shadow", "decide"]) execFileSync(process.execPath, [...process.execArgv, process.argv[1], mode], { stdio: "inherit" });
+  process.exit(0);
+}
 const root = realpathSync(mkdtempSync(join(tmpdir(), "windows-e2e-")));
 // never the live tmux: a private socket folder, and no $TMUX (it would win over TMUX_TMPDIR)
 delete process.env.TMUX;
@@ -25,15 +32,15 @@ const lines = [];
 const times = [];
 let store;
 function start() {
-  store = createWindowsStore({ log: (line) => { lines.push(line); console.log(line); } });
-  tmux.setWindowsShadow({
-    ...store,
-    listed: (...args) => {
-      const from = performance.now();
-      store.listed(...args);
-      times.push(performance.now() - from);
-    },
-  });
+  store = createWindowsStore({ log: (line) => { lines.push(line); console.log(line); }, mode: MODE });
+  const { listed } = store;
+  store.listed = (...args) => {
+    const from = performance.now();
+    const out = listed(...args);
+    times.push(performance.now() - from);
+    return out;
+  };
+  tmux.setWindowsShadow(store);
 }
 const list = () => { tmux._resetProjectListCache(); return tmux.listProjects(null); };
 // tmux needs a moment before a new pane reports the holder command and its folder
@@ -51,6 +58,56 @@ async function quiet(step) {
 const folder = (name) => { const dir = join(root, name); mkdirSync(dir, { recursive: true }); return dir; };
 let made = 0;
 const oc = { createSession: async () => ({ id: `ses_e2e${++made}` }) };
+
+const sh = (...args) => execFileSync("tmux", args, { env: process.env, encoding: "utf8" });
+const chats = (projects) => projects.flatMap((p) => p.windows.filter((w) => w.opencodeSessionId).map((w) => `${p.tmuxSession}:${w.index}:${w.name}:${w.opencodeSessionId}`));
+/** A listing, the repairs it starts, and the listing after them. */
+const repair = async () => { await list(); await tmux.settleWindowRepairs(); await settle(); return list(); };
+const inTmux = () => sh("list-windows", "-a", "-F", "#{session_name}:#{window_index}:#{window_name}:#{@manta-session-id}").split("\n").filter((l) => /:ses_/.test(l));
+
+async function decideScenarios() {
+  const before = chats(await list());
+  const victim = (await list()).find((p) => p.tmuxSession === "w1").windows.find((w) => w.opencodeSessionId);
+
+  sh("kill-window", "-t", `w1:${victim.index}`);
+  assert.deepEqual(chats(await list()), before, "a killed window: still listed");
+  assert.deepEqual(chats(await repair()), before);
+  assert.deepEqual(inTmux().sort(), [...before].sort(), "repaired at its number");
+  console.log("-- killed window: repaired");
+
+  sh("kill-server");
+  assert.deepEqual(chats(await list()), before, "a killed server: still listed");
+  assert.deepEqual(chats(await repair()), before);
+  // the chat whose folder was deleted above can't come back
+  const missing = before.filter((c) => !inTmux().includes(c));
+  assert.equal(missing.length, 1, `not repaired: ${missing.length}`);
+  assert.ok(lines.includes("[windows] unrepaired reason=folder n=1"));
+  console.log("-- killed server: repaired");
+
+  sh("kill-window", "-t", `w1:${victim.index}`);
+  sh("new-window", "-d", "-t", `=w1:${victim.index}`, "-n", "theirs", "sleep", "1000");
+  assert.deepEqual(chats(await repair()), before, "the chat keeps its number");
+  await tmux.renameWindow({ sessionName: "w1", windowIndex: victim.index, newName: "mine" });
+  await tmux.killWindow({ sessionName: "w1", windowIndex: victim.index });
+  assert.equal(sh("display-message", "-p", "-t", `=w1:${victim.index}`, "#{window_name}").trim(), "theirs");
+  console.log("-- another program on a chat's number: untouched");
+
+  const kept = chats(await list());
+  await store.flush();
+  start(); // a server restart
+  assert.deepEqual(chats(await repair()), kept);
+  console.log("-- server restart: same chats");
+
+  const highest = Math.max(...(await list()).find((p) => p.tmuxSession === "w2").windows.map((w) => w.index));
+  await tmux.killWindow({ sessionName: "w2", windowIndex: highest });
+  const opened = await tmux.newWindow({ sessionName: "w2", windowName: "next", cwd: folder("next"), chatMode: true, oc });
+  assert.equal(opened.windowIndex, highest + 1, "a closed number is not given out again");
+  await tmux.killSession("w2");
+  const again = await tmux.newSession({ name: "w2", cwd: folder("again"), windowName: "again", chatMode: true, oc });
+  assert.equal(again.windowIndex, highest + 2);
+  console.log("-- numbers: never reused");
+  store.sum();
+}
 
 try {
   start();
@@ -77,7 +134,7 @@ try {
   const sorted = [...times].sort((a, b) => a - b);
   const p50 = sorted[Math.floor(sorted.length * 0.5)];
   const p95 = sorted[Math.floor(sorted.length * 0.95)];
-  console.log(`comparison with 60 windows: p50=${p50.toFixed(3)} ms p95=${p95.toFixed(3)} ms (n=${sorted.length})`);
+  console.log(`${MODE}: listing work in the record with 60 windows: p50=${p50.toFixed(3)} ms p95=${p95.toFixed(3)} ms (n=${sorted.length})`);
 
   const index = async (name, n) => (await list()).find((p) => p.tmuxSession === name).windows[n].index;
   await tmux.renameWindow({ sessionName: "w1", windowIndex: await index("w1", 1), newName: "renamed" });
@@ -134,9 +191,12 @@ try {
     return m && isFailingDiff(m[1], m[2], m[3] === "1");
   });
   assert.deepEqual(failing, [], "failing differences");
+  const onChats = lines.filter((l) => l.includes("mode=decide") && l.includes("chat=1") && !l.includes("kind=active"));
+  assert.deepEqual(onChats, [], "differences on a chat window");
+  if (MODE === "decide") await decideScenarios();
   assert.ok(!lines.some((l) => l.includes("off reason=error") || l.includes("save-failed")));
   assert.ok(p95 <= 0.5, `p95 ${p95} ms`);
-  console.log("e2e: PASS");
+  console.log(`e2e ${MODE}: PASS`);
 } finally {
   tmux.setWindowsShadow(null);
   await store?.flush();
