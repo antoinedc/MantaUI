@@ -60,3 +60,36 @@ export function filedByRow(messages: readonly OpencodeMessage[], drawn: Readonly
   put();
   return out;
 }
+
+// One stand-in per finish as read, so its row isn't redrawn by every streamed word.
+const standInCache = new WeakMap<AskFinish, OpencodeMessage>();
+function standInFor(f: AskFinish): OpencodeMessage {
+  let m = standInCache.get(f);
+  if (!m) {
+    m = {
+      info: { id: f.messageId, sessionID: f.sessionId, role: "assistant", time: { created: f.at, completed: f.at }, background: true, askDone: { ask: f.ask, title: f.title } },
+      parts: [{ id: `${f.messageId}:text:0`, messageID: f.messageId, type: "text", text: f.text }],
+    };
+    standInCache.set(f, m);
+  }
+  return m;
+}
+
+/**
+ * The box posts a finish sentence only once the conversation is idle, so until its message is loaded a stand-in with the same id takes
+ * its place: in that conversation, and not before what is loaded. It goes where the real one will land: by time, but never inside a reply.
+ */
+export function withFinishes(messages: OpencodeMessage[], sessionId: string, finishes: readonly AskFinish[]): { shown: OpencodeMessage[]; standIns: OpencodeMessage[] } {
+  const oldest = messages[0]?.info.time?.created;
+  const loaded = new Set(messages.map((m) => m.info.id));
+  const due = oldest == null ? [] : finishes.filter((f) => f.sessionId === sessionId && f.at >= oldest && !loaded.has(f.messageId)).sort((a, b) => a.at - b.at);
+  if (due.length === 0) return { shown: messages, standIns: [] };
+  const shown = [...messages];
+  const standIns = due.map(standInFor);
+  for (const m of standIns) {
+    const at = m.info.time!.created!;
+    const i = shown.findIndex((o) => (o.info.time?.created ?? 0) > at && (o.info.role === "user" || o.info.background === true));
+    shown.splice(i < 0 ? shown.length : i, 0, m);
+  }
+  return { shown, standIns };
+}

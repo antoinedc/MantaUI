@@ -81,7 +81,7 @@ import {
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
 import { QuietLine } from "./asks/QuietLine";
-import { filedByRow, type MainAsks } from "./asks/model";
+import { filedByRow, withFinishes, type MainAsks } from "./asks/model";
 
 // ===== Virtuoso context =====
 //
@@ -639,23 +639,6 @@ function TranscriptBody({
   motionStateRef,
   rowLocatorRef,
 }: TranscriptProps) {
-  // Entry motion (transcript-motion). A message that arrives while the user is
-  // watching animates in; a transcript they merely LOADED does not. The whole
-  // gate lives in `updateEntryMotion` (chatUtils, pure + tested) — see the
-  // comment there for the two invariants (primed / sticky) and the two earlier
-  // bugs that made this feature fire on history and never on new messages.
-  //
-  // The state lives in the parent-provided ref (shared with useTranscriptState,
-  // which registers reconciled ids against the same object) rather than a
-  // local one. Held in a ref, not state: it must not schedule a render, and
-  // folding the current message list into it during render is idempotent.
-  motionStateRef.current ??= createEntryMotionState();
-  const entryMotion = updateEntryMotion(
-    motionStateRef.current,
-    messages.map((m) => ({ id: m.info.id, role: m.info.role })),
-    isActive,
-  );
-
   // BET-874: Virtuoso must never be handed a row that renders nothing — a
   // zero-height item poisons its size cache (scroll jitter, wrong extents,
   // bad scrollToIndex). Filter the list ONCE so every delivered item is one
@@ -679,6 +662,28 @@ function TranscriptBody({
     () => (earlier.length === 0 ? liveMessages : parts.flatMap((p) => p.messages)),
     [earlier, parts, liveMessages],
   );
+  // Finish sentences whose message the box hasn't posted yet. Drawn and jumped to like messages; laid out apart, so a running reply's
+  // last tool run stays in the working line.
+  const finishes = asks?.finishes;
+  const { shown, standIns } = useMemo(() => withFinishes(joined, sessionId, finishes ?? []), [joined, sessionId, finishes]);
+
+  // Entry motion (transcript-motion). A message that arrives while the user is
+  // watching animates in; a transcript they merely LOADED does not. The whole
+  // gate lives in `updateEntryMotion` (chatUtils, pure + tested) — see the
+  // comment there for the two invariants (primed / sticky) and the two earlier
+  // bugs that made this feature fire on history and never on new messages.
+  //
+  // The state lives in the parent-provided ref (shared with useTranscriptState,
+  // which registers reconciled ids against the same object) rather than a
+  // local one. Held in a ref, not state: it must not schedule a render, and
+  // folding the current message list into it during render is idempotent.
+  motionStateRef.current ??= createEntryMotionState();
+  const entryMotion = updateEntryMotion(
+    motionStateRef.current,
+    (standIns.length === 0 ? messages : withFinishes(messages, sessionId, finishes ?? []).shown).map((m) => ({ id: m.info.id, role: m.info.role })),
+    isActive,
+  );
+
   // The box's run values (rev-merged by runEpoch.ts) and whether this box has them at all. Stored per session, so each
   // part is laid out with its own.
   const partIds = useMemo(() => parts.map((p) => p.sessionId), [parts]);
@@ -710,7 +715,11 @@ function TranscriptBody({
   // above stays whole (the working line, jump-to-message and the run map read it); `drawBlocks` is what rows draw and what the row predicate sees. Both
   // derived values are stable by content, so the memoized rows keep their props.
   const stripCache = useRef(new WeakMap<Block[], Block[]>());
-  const drawBlocks = useMemo(() => withoutToolBlocks(layout.blocksByMessage, stripCache.current), [layout]);
+  const drawBlocks = useMemo(() => {
+    const blocks = withoutToolBlocks(layout.blocksByMessage, stripCache.current);
+    if (standIns.length === 0) return blocks;
+    return new Map([...blocks, ...layoutTranscript(standIns, { running: false, showThinking }).blocksByMessage]);
+  }, [layout, standIns, showThinking]);
   const stepsRef = useRef<StepsByMessage | null>(null);
   const stepsByMessage = useMemo<StepsByMessage>(() => {
     stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(joined, layout.blocksByMessage, { running }));
@@ -744,7 +753,7 @@ function TranscriptBody({
 
   const drawnMessages = useMemo(
     () =>
-      joined.filter((m) =>
+      shown.filter((m) =>
         isRenderableRow(
           m,
           rowContext(
@@ -759,7 +768,7 @@ function TranscriptBody({
           ),
         ),
       ),
-    [joined, drawBlocks, stepsByMessage, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
+    [shown, drawBlocks, stepsByMessage, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
   );
   const visibleMessages = drawnMessages;
 
@@ -810,7 +819,7 @@ function TranscriptBody({
   // A message folded into a background row is drawn by that row: the row id and index the rest of this component addresses it by.
   const locateRow = useCallback(
     (messageId: string): RowLocation | null => {
-      const at = locateVisibleRow(messageId, joined, visibleMessages, layout);
+      const at = locateVisibleRow(messageId, shown, visibleMessages, layout);
       if (!at) return null;
       const rowId = bgPlan.anchorOf.get(at.rowId) ?? at.rowId;
       let found: RowLocation | null = at;
@@ -829,7 +838,7 @@ function TranscriptBody({
         },
       };
     },
-    [joined, visibleMessages, layout, bgPlan, rows],
+    [shown, visibleMessages, layout, bgPlan, rows],
   );
 
   // Hand ChatPanel a way to turn a message id into the row that draws it. The
@@ -1149,6 +1158,7 @@ function TranscriptBody({
                 // earlier row loads or settles) restyles instead of remounting.
                 const bg = backgroundByRow.get(m.info.id);
                 const delivered = artifactsByMessage.get(m.info.id);
+                const finished = m.info.askDone ? askById.get(m.info.askDone.ask) : undefined;
                 // a line the list doesn't hold has no title to say and nothing to open: it is left out
                 const named = filed?.get(m.info.id)?.flatMap((f) => {
                   const line = askById.get(f.ask);
@@ -1162,6 +1172,11 @@ function TranscriptBody({
                       </div>
                     ))}
                     {row}
+                    {asks && finished && (
+                      <div className="asks-refs">
+                        <LineLink line={finished} onOpen={asks.open} />
+                      </div>
+                    )}
                     {asks && named && named.length > 0 && (
                       <div className="asks-refs">
                         {named.map(({ line, how }) => (

@@ -8,7 +8,7 @@ import type { OpencodeMessage } from "../../shared/types";
 import { Transcript, type TranscriptProps } from "../Transcript";
 import { mount, resetStore, type Harness } from "../testHarness";
 import { viewed } from "../testRunViews";
-import { asst, text, user } from "../work/stepsFixtures";
+import { T, asst, text, tool, user } from "../work/stepsFixtures";
 import { resetTranscriptMotion, transcriptProps } from "../work/conversationTestSupport";
 import type { MainAsks } from "./model";
 
@@ -87,5 +87,63 @@ describe("the quiet line", () => {
     expect(rows()).toEqual(["n1", "n2"]);
     press(lines[0]);
     expect(open).toHaveBeenCalledWith(CALENDAR);
+  });
+});
+
+describe("the finish sentence", () => {
+  const PRICES = EXAMPLE_ASKS_LIST.asks[4];
+  const finish = { ask: PRICES.id, title: PRICES.title, text: "The new prices went to every owner.", messageId: "done1", sessionId: "s1", at: T + 5000 };
+  const real = () => {
+    const m = posted("done1", { askDone: { ask: PRICES.id, title: PRICES.title } }, finish.text);
+    m.info.time = { created: T + 9000, completed: T + 9000 };
+    return m;
+  };
+  const convo = () => [user("u1", "email the owners"), asst("a1", [text("a1", "Writing it.")])];
+  const later = (): OpencodeMessage[] => {
+    const u = user("u2", "and the calendar?");
+    const a = asst("a2", [text("a2", "Testing it.")]);
+    u.info.time = { created: T + 8000 };
+    a.info.time = { created: T + 8500 };
+    return [u, a];
+  };
+  const sentences = () => h!.container.textContent!.split(finish.text).length - 1;
+  const asks = () => mainAsks({ finishes: [finish] });
+
+  it("is drawn in its place before the box has posted it, and the posted message takes the same row", () => {
+    show([...convo(), ...later()], { asks: asks() });
+    expect(rows()).toEqual(["u1", "a1", "done1", "u2", "a2"]);
+    expect(sentences()).toBe(1);
+    expect(refs().map(rowOf)).toEqual(["done1"]);
+    expect(refs()[0].textContent).toBe(PRICES.title);
+    press(refs()[0]);
+    expect(open).toHaveBeenCalledWith(PRICES);
+    const before = h!.container.querySelector('[data-message-id="done1"]');
+
+    h!.rerender(<Transcript {...props([...convo(), real(), ...later()], { asks: asks() })} />);
+    expect(rows()).toEqual(["u1", "a1", "done1", "u2", "a2"]);
+    expect(sentences()).toBe(1);
+    expect(h!.container.querySelector('[data-message-id="done1"]')).toBe(before);
+  });
+
+  it("waits below a reply that is still going on", () => {
+    show([...convo(), asst("a3", [text("a3", "Still going.")])], { asks: asks(), running: true });
+    expect(rows()).toEqual(["u1", "a1", "a3", "done1"]);
+  });
+
+  it("is not drawn when it is older than what is loaded, nor in another conversation", () => {
+    show(convo(), { asks: mainAsks({ finishes: [{ ...finish, at: T - 1 }, { ...finish, messageId: "done2", sessionId: "other" }] }) });
+    expect(rows()).toEqual(["u1", "a1"]);
+    expect(sentences()).toBe(0);
+  });
+
+  it("leaves the reply its steps line, posted or not yet", () => {
+    const worked = () => [user("u1", "email the owners"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }), text("a1", "Sent.")])];
+    const stepsRow = () => h!.container.querySelector('[data-testid="wm-steps"]')?.closest("[data-message-id]")?.getAttribute("data-message-id");
+    show([...worked(), real()], { asks: asks() });
+    expect(stepsRow()).toBe("a1");
+    h!.unmount();
+    resetTranscriptMotion();
+    show(worked(), { asks: asks() });
+    expect(stepsRow()).toBe("a1");
   });
 });
