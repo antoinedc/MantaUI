@@ -7,6 +7,7 @@ import { EXAMPLE_ASKS_LIST } from "../../shared/askTypes";
 import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
 import { ChatPanel } from "../ChatPanel";
 import { useStore } from "../store";
+import { ARCHITECT_AGENT_KEY } from "../agentDispatch";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { Transcript, type TranscriptProps } from "../Transcript";
@@ -171,6 +172,17 @@ describe("the line's runs", () => {
     expect(pills().join()).not.toContain(`Task ${RUN}`);
     expect(pills().join()).toContain(`Task ${OTHER}`);
     expect(await tasks()).toEqual([]);
+    // the run's finished result leaves no empty row behind; the other run's row stays
+    expect(h!.container.querySelector('[data-message-id="r1"]')).toBeNull();
+    expect(h!.container.querySelector('[data-message-id="r2"]')).not.toBeNull();
+  });
+
+  it("leave no pill for a run of the Architect's, whose proposals keep their place", async () => {
+    const proposed = result("r1", DONE);
+    Object.assign(proposed.parts[0], { agent: ARCHITECT_AGENT_KEY });
+    await open({ sessions: { [SID]: () => Promise.resolve(viewed([user("u1", "set up a helper"), proposed])) } });
+    expect(h!.container.querySelector('[data-message-id="r1"]')).not.toBeNull();
+    expect(pills().join()).not.toContain(`Task ${DONE}`);
   });
 
   it("change nothing in a conversation that isn't a line", async () => {
