@@ -45,7 +45,12 @@ function readOwner(raw) {
   return v === "job" || v === "view" ? v : "user";
 }
 
-const withoutDeleted = (folder) => String(folder ?? "").replace(/ \(deleted\)$/, "");
+// run for every window of every listing: no regular expression
+const DELETED = " (deleted)";
+const withoutDeleted = (folder) => {
+  const path = String(folder ?? "");
+  return path.endsWith(DELETED) ? path.slice(0, -DELETED.length) : path;
+};
 const hasChat = (workspace) => workspace.windows.some((w) => w.chatId);
 const countChats = (workspaces) => workspaces.reduce((n, ws) => n + ws.windows.filter((w) => w.chatId).length, 0);
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0); // tmux's own order of session names
@@ -102,7 +107,12 @@ function differences(a, b) {
   // a shell renames itself and changes folder on its own: only the placeholder's are Manta's
   if (was.placeholder && was.name !== is.name) kinds.push("name");
   if (was.placeholder && withoutDeleted(was.folder) !== is.folder) kinds.push("folder");
-  for (const kind of ["owner", "worktree", "armed", "issue", "active"]) if (was[kind] !== is[kind]) kinds.push(kind);
+  // written out: a loop over the names costs more than the rest of this, and every window goes through it
+  if (was.owner !== is.owner) kinds.push("owner");
+  if (was.worktree !== is.worktree) kinds.push("worktree");
+  if (was.armed !== is.armed) kinds.push("armed");
+  if (was.issue !== is.issue) kinds.push("issue");
+  if (was.active !== is.active) kinds.push("active");
   return kinds;
 }
 
@@ -719,20 +729,24 @@ export function createWindowsStore({
     const claimed = new Set();
     const match = new Map(); // recorded chat window → listed window
     const chats = flatten(record.workspaces).filter((r) => r.window.chatId);
-    const pair = (test) => {
+    const place = (workspace, index) => `${workspace}\t${index}`;
+    const byId = new Map(live.map((l) => [l.id, l]));
+    const byPlace = new Map(live.map((l) => [place(l.workspace, l.window.index), l]));
+    const pair = (find) => {
       for (const r of chats) {
         if (match.has(r.window)) continue;
-        const found = live.find((l) => !claimed.has(l) && test(r, l));
-        if (!found) continue;
+        const found = find(r);
+        if (!found || claimed.has(found)) continue;
         match.set(r.window, found);
         claimed.add(found);
       }
     };
-    const samePlace = (r, l) => r.workspace === l.workspace && r.window.index === l.window.index;
-    pair((r, l) => r.window.id && r.window.idAt === current && l.id === r.window.id);
-    pair((r, l) => l.window.chatId === r.window.chatId && samePlace(r, l));
-    pair((r, l) => l.window.chatId === r.window.chatId);
-    pair((r, l) => l.window.chatId !== null && samePlace(r, l));
+    const atPlace = (r) => byPlace.get(place(r.workspace, r.window.index));
+    // by tmux's id, then the chat at its place, then the chat anywhere, then another chat at its place
+    pair((r) => (r.window.id && r.window.idAt === current ? byId.get(r.window.id) : undefined));
+    pair((r) => (atPlace(r)?.window.chatId === r.window.chatId ? atPlace(r) : undefined));
+    pair((r) => live.find((l) => !claimed.has(l) && l.window.chatId === r.window.chatId));
+    pair((r) => (atPlace(r)?.window.chatId ? atPlace(r) : undefined));
 
     for (const { workspace, window } of chats) {
       const ws = workspaceOf(workspace);
@@ -772,7 +786,9 @@ export function createWindowsStore({
     }
 
     // chats only tmux has
-    const held = (name, index) => workspaceOf(name)?.windows.some((w) => w.chatId && w.index === index);
+    const numbers = new Set(); // the places recorded chats hold
+    for (const ws of record.workspaces) for (const w of ws.windows) if (w.chatId) numbers.add(place(ws.name, w.index));
+    const held = (name, index) => numbers.has(place(name, index));
     for (const l of live) {
       if (claimed.has(l) || !l.window.chatId) continue;
       claimed.add(l);
@@ -783,6 +799,7 @@ export function createWindowsStore({
       const index = held(l.workspace, l.window.index) ? record.next[l.workspace] : l.window.index;
       const window = { ...l.window, index, id: l.id, idAt: current };
       ws.windows = [...ws.windows.filter((w) => w.chatId || w.index !== index), window];
+      numbers.add(place(l.workspace, index));
       bump(l.workspace, index);
       flag(window).session = l.workspace;
       if (!imported) diffs.push({ kind: "missing", chat: true });
