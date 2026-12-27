@@ -2,6 +2,7 @@
 // that has to reach a conversation is written, in the same transaction, to one saved outbox in `request_mutation`; `pump` delivers it and
 // the sweep retries. Ids (the conversation's and every message's) are saved before anything is sent, so a repeat finds what arrived.
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { mintPromptId } from "../commandOrigins.mjs";
 import { refuse } from "../requests/errors.mjs";
 import { CARD_POST_OPTIONS } from "../topics/outcome.mjs";
@@ -39,6 +40,24 @@ export function readingOf(store, messageId) {
 export function readerChoice(decided) {
   const { opened = [], joined = [], unfiled = [] } = decided ?? {};
   return { opened, joined, unfiled };
+}
+
+const notCopied = (names) => `\n\n[Not copied, ask the user for it again: ${names.join(", ")}]`;
+
+/** A queued message as it can be sent now. A file removed since it was queued (uploads are cleared after a while) is asked for again: OpenCode refuses a message naming it. */
+async function sendable({ text, attachments = [] }) {
+  const kept = [];
+  const gone = [];
+  for (const a of attachments) {
+    try {
+      await stat(a.remotePath);
+      kept.push(a);
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+      gone.push(a.filename ?? "unnamed");
+    }
+  }
+  return { text: gone.length ? `${text}${notCopied(gone)}` : text, ...(kept.length ? { attachments: kept } : {}) };
 }
 
 const quoted = (text) => text.split("\n").map((l) => `> ${l}`).join("\n");
@@ -95,7 +114,7 @@ export function createAskWork({
         if (f.url?.startsWith("file://")) attachments.push({ remotePath: f.url.slice(7), mime: f.mime, filename: f.filename });
         else lost.push(f.filename ?? "unnamed");
       }
-      const note = lost.length ? `\n\n[Not copied, ask the user for it again: ${lost.join(", ")}]` : "";
+      const note = lost.length ? notCopied(lost) : "";
       return { messageId, sessionId: sid, at: m.info.time?.created ?? 0, text: `${text}${note}`, attachments };
     }
     refuse("unavailable", `Couldn't read the user's message ${messageId}. Try again`, 503);
@@ -150,7 +169,7 @@ export function createAskWork({
       const target = live(store.survivor(e.ask).work_session);
       if (e.tried && (await arrived(target, e.id))) return;
       patch(e.id, { tried: true });
-      await send({ sessionId: target, messageID: e.id, text: e.text, delivery: "steer", ...(e.attachments ? { attachments: e.attachments } : {}), ...(e.metadata ? { metadata: e.metadata } : {}) });
+      await send({ sessionId: target, messageID: e.id, ...(await sendable(e)), delivery: "steer", ...(e.metadata ? { metadata: e.metadata } : {}) });
       return;
     }
     const target = live(e.session);

@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { mapTimeline } from "../../shared/opencodeV2.mjs";
 import { repointJobSessions } from "../delegate.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
@@ -51,6 +54,7 @@ function box(t, { lines = [PROJECT] } = {}) {
       assert.equal(args.origin, undefined, "a copied message is never stamped as the user's own");
       const s = session(args.sessionId);
       if (s.records.some((r) => r.id === args.messageID)) return;
+      if (args.attachments?.some((a) => !existsSync(a.remotePath))) throw Object.assign(new Error("Unable to read attachment"), { status: 400 });
       s.records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock }, metadata: args.metadata, files: args.attachments?.map((a) => ({ name: a.filename, mime: a.mime, source: { type: "uri", uri: `file://${a.remotePath}` } })), delivery: args.delivery });
     }),
     postSynthetic: async (sid, body) => lose("post", () => {
@@ -106,9 +110,19 @@ async function started(w, title = "Slow calendar", text = "the calendar is slow 
   return { ask, message, sid: out.sessionId };
 }
 
+/** A real file, as an upload leaves it; removed after the test. */
+function upload(t, name) {
+  const dir = mkdtempSync(join(tmpdir(), "asks-upload-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, name);
+  writeFileSync(path, "picture");
+  return { path, file: { name, mime: "image/png", source: { type: "uri", uri: `file://${path}` } } };
+}
+
 test("start opens one ordinary conversation with the brief and the user's words, each marked with where it came from", async (t) => {
   const w = box(t);
-  const first = w.says("the calendar is  slow\non phones", "ses_main", { files: [{ name: "shot.png", mime: "image/png", source: { type: "uri", uri: "file:///tmp/shot.png" } }] });
+  const shot = upload(t, "shot.png");
+  const first = w.says("the calendar is  slow\non phones", "ses_main", { files: [shot.file] });
   const second = w.says("mostly the month view");
   const ask = w.open("Slow calendar", [first, second]);
   const out = await w.work.start({ ask, brief: "Find why it is slow.", now: "Looking into it" });
@@ -119,7 +133,7 @@ test("start opens one ordinary conversation with the brief and the user's words,
   assert.match(brief.text, /Find why it is slow\./);
   assert.deepEqual(brief.metadata, { askManta: { ask } });
   assert.deepEqual([one.text, one.metadata], ["the calendar is  slow\non phones", { askFrom: { sessionId: "ses_main", messageId: first } }]);
-  assert.deepEqual(one.files.map((f) => f.source.uri), ["file:///tmp/shot.png"]);
+  assert.deepEqual(one.files.map((f) => f.source.uri), [`file://${shot.path}`]);
   assert.equal(two.text, "mostly the month view");
   const [shown] = mapTimeline([one], { sessionID: out.sessionId });
   assert.deepEqual([shown.info.askFrom, shown.info.askManta], [{ sessionId: "ses_main", messageId: first }, undefined]);
@@ -377,4 +391,23 @@ test("merging two lines with conversations passes on what was written inside the
   const why = w.says("those are the same thing");
   await w.work.merge({ ask: from.ask, into: into.ask, messages: [why], sessionID: "ses_main" });
   assert.match(w.texts(into.sid).at(-1), /> only in the month view/);
+});
+
+test("a file removed while its message waits is asked for again, and what waits behind it still arrives", async (t) => {
+  const w = box(t);
+  const gone = upload(t, "old.png");
+  const kept = upload(t, "new.png");
+  const message = w.says("the calendar looks like this", "ses_main", { files: [gone.file, kept.file] });
+  const ask = w.open("Slow calendar", [message]);
+  w.refused.add("send");
+  const out = await w.work.start({ ask, brief: "Look." });
+  assert.equal(out.delivered, false);
+  await w.work.tell({ ask, messages: [w.says("and on tablets too")], sessionID: "ses_main" });
+  rmSync(gone.path);
+  w.refused.clear();
+  await w.later(60_000);
+  const [, first, next] = w.got(out.sessionId);
+  assert.equal(first.text, "the calendar looks like this\n\n[Not copied, ask the user for it again: old.png]");
+  assert.deepEqual(first.files.map((f) => f.source.uri), [`file://${kept.path}`]);
+  assert.equal(next.text, "and on tablets too");
 });
