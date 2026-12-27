@@ -16,6 +16,7 @@ const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
 const BYE_PLAYED_MS = 4000;
 const SAY_MAX = 300;
+const SHOWN_MAX = 700; // the bar scrolls; what is spoken stays short
 export const realClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -27,10 +28,10 @@ export const realClock = {
 // Only an error written for a person goes on the bar; anything else is logged by its code and the bar says no more than "That didn't work.".
 const reasonOf = (e) => (e && (e.name === "AgentError" || e.name === "ArtifactError") && typeof e.message === "string" ? e.message : undefined);
 
-const clip = (text) => {
+const clip = (text, max = SAY_MAX) => {
   const s = String(text ?? "").replace(/https?:\/\/\S+/g, "").replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim();
-  if (s.length <= SAY_MAX) return s;
-  const cut = s.slice(0, SAY_MAX);
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
   return cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, cut.lastIndexOf(" "))).trim();
 };
 
@@ -87,6 +88,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   const seenTurns = new Set();
   const seenTexts = new Set();
   const history = [];
+  // what the commands remember of this call: the last project talked about (a command's, or where the screen moved, whichever is later),
+  // the last question asked about one, and how to stop the lookup under way
+  const talk = { project: null, last: null, lookup: null };
   let carry = null; // { words, question } after an `unclear`
 
   // window commands
@@ -116,7 +120,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   function speak(text, { detail = "", end = null } = {}) {
     if (ended) return;
     const said = clip(text);
-    queue.push({ id: `s${++saidNo}`, text: said, shown: clip(detail ? `${said} ${detail}` : said), end });
+    queue.push({ id: `s${++saidNo}`, text: said, shown: clip(detail ? `${said} ${detail}` : said, SHOWN_MAX), end });
     pump();
   }
 
@@ -208,7 +212,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const list = { projects: [] };
     try {
       list.projects = await projects();
-      const choice = await choose({ words, screen, projects: list.projects, history: [...history], question: carry?.question ?? null });
+      const choice = await choose({
+        words, screen, projects: list.projects, history: [...history], question: carry?.question ?? null, behind: carry?.words || null, lastProject: talk.project,
+      });
       result = { choice };
     } catch (e) {
       log({ event: "chooser_failed", turn: r.id, error: e?.name === "TimeoutError" ? "timeout" : e?.status ? `status ${e.status}` : "error" });
@@ -234,11 +240,12 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (asked?.question === t.sendOrNot) carry = null;
 
     const stopsBefore = stops;
-    const finish = (text, { detail = "", end: code = null } = {}) => {
-      exchange.said = text;
+    // `remember`: what later choices are told was said, when the sentence itself must not go back to the voice service's maker
+    const finish = (text, { detail = "", end: code = null, remember = null } = {}) => {
+      exchange.said = remember ?? text;
       log({ ...entry, said: detail ? `${text} ${detail}` : text, resultMs: clock.now() - r.endAt, billedSeconds: service.seconds() });
       // told to stop while this was on its way: it goes on the bar and isn't spoken
-      if (stops !== stopsBefore && !code) return send({ t: "said", id: `s${++saidNo}`, text: clip(detail ? `${text} ${detail}` : text) });
+      if (stops !== stopsBefore && !code) return send({ t: "said", id: `s${++saidNo}`, text: clip(detail ? `${clip(text)} ${detail}` : text, SHOWN_MAX) });
       speak(text, { detail, end: code });
     };
 
@@ -272,7 +279,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const command = commands.find((c) => c.name === choice.name);
     const ack = command.ack === "check" ? t.letMeCheck : command.ack === "doing" ? t.acks[ackNo++ % t.acks.length] : null;
     const ctx = {
-      screen, projects: list, callId, turn: r.id, at: r.endAt, t, log,
+      screen, projects: list, callId, turn: r.id, at: r.endAt, t, log, language, talk, clock,
+      words: prior ? `${prior} ${words}` : words,
       translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
       rpc, summaryOf, window: inWindow,
       hush: () => {
@@ -311,7 +319,9 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       return updateState();
     }
     const prefix = ack && !acked && !outcome.plain ? `${ack} ` : "";
-    finish(`${prefix}${outcome.say}`, { detail: outcome.detail, end: outcome.end ?? null });
+    // the command asks him something back (which project?): the next words answer it, with these behind them
+    if (outcome.ask && requestNo === r.id) carry = { words: [prior, words].filter(Boolean).join(" "), question: outcome.say };
+    finish(`${prefix}${outcome.say}`, { detail: outcome.detail, end: outcome.end ?? null, remember: outcome.remember });
   }
 
   // ---------- what the voice service hears ----------
@@ -430,6 +440,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (ended) return Promise.resolve();
     if (!silent) send({ t: "ended", code, message: endMessage(code) });
     ended = true;
+    talk.lookup?.abort();
     clock.clearTimeout(helloTimer);
     clock.clearInterval(ticker);
     if (muteTimer) clock.clearInterval(muteTimer);
@@ -458,6 +469,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         helloSeen = true;
         clock.clearTimeout(helloTimer);
         screen = msg.screen;
+        talk.project = screen.project;
         return void start().catch((e) => {
           failed(e);
           end("service_lost");
@@ -466,6 +478,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       if (!started) return;
       switch (msg.t) {
         case "screen":
+          if (msg.screen.project && msg.screen.project !== screen.project) talk.project = msg.screen.project;
           screen = msg.screen;
           return;
         case "text":

@@ -46,16 +46,18 @@ const FRENCH_RULES = [
 ].join("\n");
 
 /** The request body for the small model (Meta supports only the default `tool_choice`, "auto"; a reply with no call is a question). `commands`: the entries offered; `projects`: [{ slug, name }]; `history`: [{ words, said }]. */
-export function buildRequest({ commands, words, screen, projects, history = [], question = null, shown = null, language = "en" }) {
+export function buildRequest({ commands, words, screen, projects, history = [], question = null, behind = null, lastProject = null, shown = null, language = "en" }) {
   const nameOf = (slug) => projects.find((p) => p.slug === slug)?.name ?? null;
   const data = {
     view: screen.view,
     currentProject: nameOf(screen.project),
+    lastProjectTalkedAbout: nameOf(lastProject),
     page: screen.page ? { title: screen.page.title, openNote: screen.page.current, notes: screen.page.notes } : null,
     openQuestion: shown ? { text: shown.text, options: shown.options.map((o) => o.label) } : null,
     // what Manta said may quote a summary or a page title, so the exchanges and its question are data too
     earlierExchangesAlreadyHandled: history.slice(-HISTORY_MAX).map((h) => ({ user: h.words, manta: h.said })),
     questionMantaJustAsked: question,
+    ...(behind ? { wordsBehindThatQuestion: behind } : {}),
   };
   return {
     model: MODEL,
