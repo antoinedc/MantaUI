@@ -3,7 +3,7 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1176,6 +1176,42 @@ describe("exchange (request + response hooks)", () => {
     assert.equal(await look("top"), null);
     const bad = exchange.createParentLookup(async () => { throw new Error("x"); });
     assert.equal(await bad("a"), null);
+  });
+
+  describe("login added at the edge (a task machine)", () => {
+    // what the shipped worker service sets for the engine, and what provision.sh writes as the machine's only login
+    const unit = readFileSync(new URL("../worker/snapshot/manta-worker.service", import.meta.url), "utf8");
+    const env = { ...Object.fromEntries([...unit.matchAll(/^Environment=(MANTA_CLAUDE_\w+)=(.*)$/gm)].map((m) => [m[1], m[2]])), ANTHROPIC_CLI_VERSION: "2.1.300" };
+    const placeholderFile = join(scratch, "ex-placeholder.json");
+    writeFileSync(placeholderFile, JSON.stringify({ claudeAiOauth: { accessToken: "PLACEHOLDER", expiresAt: 4102444800000 } }));
+    const machine = () =>
+      make(fakeResolver(), undefined, { env, credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "no-seats"), liveFile: () => placeholderFile }) });
+    const shapeOf = async (req) => {
+      const headers = Object.fromEntries(req.headers);
+      delete headers["x-client-request-id"]; // new on every call
+      return { url: req.url, headers, body: await req.clone().text() };
+    };
+
+    test("the call after a 401 is signed and shaped exactly as the one before it", async () => {
+      const ex = machine();
+      const first = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(first);
+      const before = await shapeOf(first.request);
+      await ex.onResponse({ request: first.request, response: new Response('{"error":"Invalid bearer token"}', { status: 401 }) });
+
+      const next = { request: anthropicRequest(), sessionID: "s" };
+      await ex.onRequest(next);
+      assert.equal(bearerOf(next.request), "Bearer PLACEHOLDER");
+      assert.match(next.request.headers.get("anthropic-beta"), /oauth-2025-04-20/);
+      assert.equal(next.request.headers.get("x-app"), "cli");
+      assert.equal(next.request.headers.get("user-agent"), "claude-cli/2.1.300 (external, sdk-cli)");
+      assert.equal(next.request.headers.get("x-api-key"), null);
+      assert.equal(new URL(next.request.url).searchParams.get("beta"), "true");
+      const sent = JSON.parse(await next.request.clone().text());
+      assert.match(sent.system[0].text, /^x-anthropic-billing-header: /);
+      assert.equal(sent.tools[0].name, "mcp_Shell");
+      assert.deepEqual(await shapeOf(next.request), before);
+    });
   });
 
   describe("login proxy (a workspace on the user's own server)", () => {

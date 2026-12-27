@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
 import { test } from "node:test";
-import { checkRules, edgeRules, rotate } from "./edge.mjs";
+import { promisify } from "node:util";
+import { checkRules, edgeRules, loginCheck, HOSTS, OPENCODE_GO, rotate } from "./edge.mjs";
 import { createFakeFreestyle } from "./fakeFreestyle.mjs";
 
 const machine = async (f) => f.client.createVm({ slug: "a", tls: { rules: edgeRules({ token: "tok-1" }) } });
@@ -48,4 +51,54 @@ test("rotating on a machine with no rule fails instead of adding one", async () 
   const vm = await f.client.createVm({ slug: "b" });
   await assert.rejects(rotate(f.client, vm.id, { token: "tok-2" }), /no login rule/);
   assert.equal(f.rules.size, 0);
+});
+
+/** The real command, run by a shell, its address swapped for a local stand-in's. */
+async function runCheck(url) {
+  const command = loginCheck(HOSTS).replace("https://api.anthropic.com", url);
+  assert.ok(command.includes(url));
+  const { stdout, stderr } = await promisify(execFile)("sh", ["-c", command]);
+  assert.doesNotMatch(stdout + stderr, /placeholder|bearer|authorization|anthropic-/i, "no header is printed");
+  return stdout.trim();
+}
+async function standIn(t, status) {
+  const seen = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+      res.writeHead(status).end('{"error":"never printed"}');
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  return { url: `http://127.0.0.1:${server.address().port}`, seen };
+}
+
+test("the login check sends an empty call with the placeholder, and passes on any answer but 401", async (t) => {
+  const at = await standIn(t, 400);
+  assert.equal(await runCheck(at.url), "");
+  const [call] = at.seen;
+  assert.deepEqual([call.method, call.url, call.body], ["POST", "/v1/messages", "{}"]);
+  assert.equal(call.headers.authorization, "Bearer placeholder-replaced-at-the-edge");
+  assert.equal(call.headers["anthropic-version"], "2023-06-01");
+  assert.equal(call.headers["anthropic-beta"], "oauth-2025-04-20");
+});
+
+test("the login check fails on a 401, with the status and the address", async (t) => {
+  const at = await standIn(t, 401);
+  assert.equal(await runCheck(at.url), "HTTP status 401, address 127.0.0.1");
+});
+
+test("the login check fails when nothing answers", async () => {
+  const server = createServer();
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  await new Promise((r) => server.close(r));
+  assert.match(await runCheck(`http://127.0.0.1:${port}`), /^HTTP status 000, address/);
+});
+
+test("only calls to Claude are checked", () => {
+  assert.equal(loginCheck(OPENCODE_GO), null);
 });

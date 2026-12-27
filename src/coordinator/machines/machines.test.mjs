@@ -24,7 +24,7 @@ function world({ settings = {}, hello = true, ...options } = {}) {
   if (hello) w.f.hooks.exec = (vmId, command, o) => void (o?.stdin && setImmediate(() => w.m.onWorker("online", JSON.parse(o.stdin).workerId)));
   w.boot = () => {
     w.m = createMachines({
-      provider: createFreestyleProvider({ client: w.f.client, box: "box-1", runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
+      provider: createFreestyleProvider({ client: w.f.client, box: "box-1", loginRetryMs: 1, runningLimit: options.runningLimit, log: (level, msg) => w.logs.push(`${level} ${msg}`) }), core, state: openState(w.file), settings: () => w.settings, enrol: async () => ({ url: "https://box.example", code: CODE }),
       lookup: async (runKey) => w.runs[runKey] ?? null,
       images: { ready: (p) => (p === "none" ? null : { id: "sh-base", cpu: 8, memoryGiB: 16, storageGiB: 64 }), started: async (...a) => void w.snapshotStarts.push(a), sweep: async () => {} },
       now: () => w.t, acquireMs: 20_000, log: (level, msg) => w.logs.push(`${level} ${msg}`), ...options,
@@ -53,12 +53,56 @@ test("acquire: a machine from the project's snapshot with its limits, its login 
   assert.equal(vm.spec.maxRunSeconds, 2 * 3600 + 900);
   assert.equal(vm.spec.tls.rules[0].match.path.exact, "/v1/messages");
   assert.deepEqual(vm.spec.firewall.rules, [{ action: "allow", source: {}, destination: { public: true } }]);
-  const [{ command, stdin }] = vm.execs;
+  const [check, { command, stdin }] = vm.execs;
+  assert.match(check.command, /api\.anthropic\.com\/v1\/messages/, "the login is checked before the worker is enrolled");
+  assert.equal(vm.execs.length, 2);
   assert.deepEqual(JSON.parse(stdin), { url: "https://box.example", code: CODE, kind: "freestyle-task", vmId: vm.id, workerId: r.workerId });
   assert.doesNotMatch(command, /MARKER/);
   assert.deepEqual(w.coreCalls[0], ["add", { id: r.workerId, kind: "freestyle-task", lostAfterMs: 2.5 * HOUR, jobId: "job-1" }]);
   assert.deepEqual(w.snapshotStarts, [["proj", "sh-base"]]);
 });
+
+// ---- the login is checked from inside the machine before its worker may make a call ----
+const NOT_ADDED = "HTTP status 401, address 192.0.2.7";
+/** The check command answers each of `answers` in turn, then "" (passed); everything else as the world does. */
+function loginAnswers(w, ...answers) {
+  const exec = w.f.hooks.exec;
+  w.f.hooks.exec = (vmId, command, o) => (command.includes("api.anthropic.com") ? (answers.shift() ?? "") : exec?.(vmId, command, o));
+}
+const commands = (w) => w.f.calls.filter(([n]) => n === "exec").map(([, , command]) => command);
+const workerStarts = (w) => commands(w).filter((c) => /systemctl (enable -q --now|start) manta-worker/.test(c)).length;
+
+test("a machine whose calls leave without the login is deleted, its worker never started, and the error says so", async () => {
+  const w = world();
+  loginAnswers(w, NOT_ADDED, NOT_ADDED, NOT_ADDED);
+  await assert.rejects(w.acquire(), { message: `the model login is not added to this machine's calls (${NOT_ADDED})` });
+  assert.equal(commands(w).length, 3, "three tries and nothing else");
+  assert.equal(workerStarts(w), 0);
+  assert.equal(w.f.vms.size, 0);
+  assert.deepEqual(w.saved().machines, {});
+});
+
+test("a check that passes on the second try starts the worker once", async () => {
+  const w = world();
+  loginAnswers(w, NOT_ADDED);
+  await w.acquire();
+  assert.equal(commands(w).length, 3);
+  assert.equal(workerStarts(w), 1);
+});
+
+for (const [what, keep, git, left] of [["with nothing unsaved is deleted", false, SAVED, 0], ["with unsaved work is paused again, not deleted", true, LEFT, 1]]) {
+  test(`a woken machine whose calls leave without the login gets no worker; one ${what}`, async () => {
+    const w = world();
+    await w.acquire();
+    await w.m.pause("job-1:1", { keep, git });
+    w.f.calls.length = 0;
+    loginAnswers(w, NOT_ADDED, NOT_ADDED, NOT_ADDED);
+    await assert.rejects(w.m.resume("job-1:1", { runKey: "job-1:2", login: LOGIN, limitMs: HOUR }), /model login is not added/);
+    assert.equal(workerStarts(w), 0);
+    assert.equal(w.f.vms.size, left);
+    if (left) assert.equal(w.vm().state, "paused");
+  });
+}
 
 test("neither the login nor the enrol code reaches the file or the log", async () => {
   const w = world();
@@ -199,11 +243,11 @@ test("a paused machine stays paused: its worker and open connections are ended f
   const w = world();
   const first = await w.acquire();
   await w.m.pause("job-1:1", { keep: true, git: LEFT });
-  const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n === "exec" ? command.split(" >")[0] : n)).slice(1);
+  const order = () => w.f.calls.filter(([n]) => ["exec", "pauseVm", "startVm"].includes(n)).map(([n, , command]) => (n !== "exec" ? n : command.includes("api.anthropic.com") ? "login check" : command.split(" >")[0])).slice(2);
   assert.deepEqual(order(), ["systemctl stop manta-worker && ss -K -tn state established", "pauseVm"]);
   w.f.hooks.startVm = () => void setImmediate(() => w.m.onWorker("online", first.workerId));
   await w.m.resume("job-1:1", { login: LOGIN, limitMs: HOUR });
-  assert.deepEqual(order().slice(2), ["startVm", "systemctl start manta-worker"]);
+  assert.deepEqual(order().slice(2), ["startVm", "login check", "systemctl start manta-worker"]);
 });
 
 for (const [what, keep, git] of [["a clean one", false, SAVED], ["one kept for uncommitted files", true, LEFT]]) {
