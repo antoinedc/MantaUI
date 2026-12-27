@@ -1,4 +1,5 @@
 // Type-only, erased at compile time (preloadAccess.ts does the same).
+import type { AskDoneMetadata, AskNoteMetadata, AskFromMetadata, AskMantaMetadata } from "./askTypes.js";
 import type { PreflightResult, PreflightFailure } from "../main/installer/preflight.js";
 import type { HostFingerprint } from "../main/installer/fingerprint.js";
 import type { SshTarget } from "./sshTarget.js";
@@ -116,6 +117,8 @@ export type AppConfig = {
   // pre-existing worktrees or the main checkout. Settings-only — rides
   // the generic configUpdate path.
   worktreeCleanOnClose?: boolean;
+  // Side chats: the projects that have them (src/server/asks). No setting screen; the app only reads it.
+  asks?: { lineProjects?: string[] };
   // Auto-rename chat-mode tmux windows from the conversation. When true,
   // ChatPanel periodically (every Nth user turn) asks opencode to summarize
   // the recent transcript into a 1-2 word title and renames the window via
@@ -3469,6 +3472,12 @@ export type OpencodeMessageInfo = {
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
+  // Manta's own messages about a side chat, in the main conversation (askTypes.ts): the finish sentence, and the quiet line.
+  askDone?: AskDoneMetadata["askDone"];
+  askNote?: AskNoteMetadata["askNote"];
+  // Inside a line's conversation: where in the main conversation a user message was written, and a message that is Manta's or the box's words, not the user's.
+  askFrom?: AskFromMetadata["askFrom"];
+  askManta?: AskMantaMetadata["askManta"];
   // The user message an assistant message answers (V2 timeline: the last user message before it). The topics focus derives
   // an assistant reply's topic from this. Absent on a user message and on a message the box could not place.
   parentID?: string;

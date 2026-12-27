@@ -8,6 +8,7 @@ import { canonical, verifyRequestCall } from "../requests/delivery.mjs";
 import { refuse, requireObject, requireString } from "../requests/errors.mjs";
 import { createAskStore } from "./store.mjs";
 import { NOW_MAX, TITLE_MAX, askLine, messageLine, noteText, subLine, textProblem } from "./text.mjs";
+import { askOfSession } from "./work.mjs";
 
 const NOTE_ASKS = 20;
 const LIST_MAX = 100;
@@ -108,7 +109,7 @@ export function createSessionFacts({ classifySession, projectScope }) {
  * @param {() => Promise<object[]>} deps.runs  the run records; throws when they can't be read
  * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
  */
-export function createAsksEngine({ handle, configGet, facts, listMessages, timeline, userStarted, commandOf, thread, runs, card, now = Date.now, warn = console.warn }) {
+export function createAsksEngine({ handle, configGet, facts, listMessages, timeline, userStarted, commandOf, thread, runs, card, publish, now = Date.now, warn = console.warn }) {
   const store = createAskStore({ handle, now });
 
   async function trialProjects() {
@@ -122,6 +123,24 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     const at = now();
     store.save(SINCE, "", { ...known, [project]: at });
     return at;
+  }
+  const inBoth = new Set(); // projects already reported, so the log says it once
+  /** Side chats (2026-12-27-asks-part-2-build §6): on for the projects in `asks.lineProjects`. A project in the trial too stays in the trial. */
+  async function lineEnabled(project) {
+    const list = (await configGet())?.asks?.lineProjects;
+    if (!Array.isArray(list) || !list.includes(project)) return false;
+    if (!(await trialProjects()).includes(project)) return true;
+    if (!inBoth.has(project)) warn(`[asks] ${project} is in asks.lineProjects and asks.trialProjects: the trial wins, side chats stay off there`);
+    inBoth.add(project);
+    return false;
+  }
+  /** The projects with side chats on. */
+  async function lineProjects() {
+    const list = (await configGet())?.asks?.lineProjects;
+    if (!Array.isArray(list)) return [];
+    const on = [];
+    for (const p of list) if (typeof p === "string" && p && (await lineEnabled(p))) on.push(p);
+    return on;
   }
   async function enabledFor(project) {
     if (!(await trialProjects()).includes(project)) return false;
@@ -332,10 +351,19 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     return noteText({ asks, undecided: waiting, withProject: scope.own });
   }
 
-  async function resolveLink({ kind, ref, fromSession, named, continues, item, at }, where) {
-    const linked = (k, r) => (r ? store.link(k, r)?.ask_id || null : null);
+  /** The ask that stands for `id` now (a merged ask is read through the one it went into), or null. */
+  const current = (id) => (id ? (store.survivor(id)?.id ?? null) : null);
+
+  async function resolveLink({ kind, ref, fromSession, named, continues, item, at }, where, lines) {
+    const linked = (k, r) => (r ? current(store.link(k, r)?.ask_id) : null);
+    // What a working conversation makes belongs to its ask, whatever it names.
+    const working = async () => {
+      if (!fromSession || !lines.length) return null;
+      const a = askOfSession(store, thread, fromSession);
+      return a && lines.includes(a.project_slug) ? { askId: a.id, how: "work" } : null;
+    };
     const found = (askId, how) => (askId ? { askId, how } : null);
-    const known = (id) => (id && store.ask(id) ? id : null);
+    const known = current;
     const launcher = async () => {
       if (!fromSession) return null;
       const job = ((await runs()) ?? []).findLast((j) => j.childSessionID === fromSession);
@@ -347,13 +375,15 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       if (!name) return null;
       if (ASK_ID.test(name)) return found(known(name), "named");
       const from = await where();
-      const projects = from.own ? from.trial : [from.project];
+      const projects = from.own ? from.on : [from.project];
       const match = () => projects.flatMap((p) => store.openAsks(p, -1)).find((a) => plain(a.title) === plain(name))?.id;
       return found(match(), "named") ?? { askId: "", how: "waiting", wanted: name, late: () => found(match(), "named") };
     };
     // What a lead's reply makes without naming an ask takes the one ask the reply names; that may come after it is made.
     const byReply = async () => {
-      if (!fromSession || !(await where()).led) return null;
+      const from = fromSession ? await where() : null;
+      // With side chats on, a run of the main conversation is never given the ask its reply named.
+      if (!from?.led || (kind === "run" && lines.includes(from.project))) return null;
       const records = await timeline(fromSession, { maxPages: TIMELINE_PAGES });
       const replyIds = replyMessages(records);
       if (at < Math.min(...records.filter((r) => replyIds.includes(r.id)).map((r) => r.time?.created ?? Infinity))) return null; // made before this reply
@@ -370,14 +400,14 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     });
     const rules = {
       // A continued run keeps its ask unless it names another one (its own ask's title, open or not, is not another).
-      run: [async () => {
+      run: [working, async () => {
         const old = linked("run", continues);
         const hit = await byName();
         return hit && !(hit.how === "waiting" && old && plain(store.ask(old).title) === plain(named)) ? hit : found(old, "continues");
       }, async () => found(await launcher(), "launcher"), async () => found(linked("item", item), "item"), byReplyIfRead],
-      item: [byName, async () => found(await launcher(), "filer"), async () => found(linked("item", item), "parent"), byReplyIfRead],
-      card: [async () => found(await launcher(), "asker"), byReply],
-      delivery: [async () => found(await launcher(), "asker"), byReply],
+      item: [working, byName, async () => found(await launcher(), "filer"), async () => found(linked("item", item), "parent"), byReplyIfRead],
+      card: [working, async () => found(await launcher(), "asker"), byReply],
+      delivery: [working, async () => found(await launcher(), "asker"), byReply],
     };
     for (const rule of rules[kind]) {
       const hit = await rule();
@@ -410,19 +440,21 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
       const { kind, ref, fromSession = "" } = input ?? {};
       if (!LINK_KINDS.has(kind) || typeof ref !== "string" || !ref) throw new Error(`not a linkable record: ${kind} ${ref}`);
       const trial = await trialProjects();
-      if (!trial.length) return { ask: null, how: null };
+      const lines = await lineProjects();
+      const on = [...trial, ...lines];
+      if (!on.length) return { ask: null, how: null };
       const existing = store.link(kind, ref);
       const at = input.at ?? existing?.at ?? now();
       // Asked only when a rule needs it: a record that already has its ask never waits on it.
       let asked;
-      const where = () => (asked ??= (async () => ({ trial, ...(fromSession ? await facts(fromSession) : { led: false, project: null, own: false }) }))());
+      const where = () => (asked ??= (async () => ({ on, ...(fromSession ? await facts(fromSession) : { led: false, project: null, own: false }) }))());
       let hit = existing?.ask_id
-        ? { askId: existing.ask_id, how: existing.how }
-        : await resolveLink({ ...input, fromSession, named: input.named ?? existing?.wanted, at }, where);
+        ? { askId: current(existing.ask_id), how: existing.how }
+        : await resolveLink({ ...input, fromSession, named: input.named ?? existing?.wanted, at }, where, lines);
       const project = hit.askId ? store.ask(hit.askId)?.project_slug : (await where()).project;
       // Manta's own chat has no project: what waits there for its ask is kept.
-      if (!trial.includes(project) && !(!hit.askId && (await where()).own)) return { ask: null, how: null };
-      if (project) since(project);
+      if (!on.includes(project) && !(!hit.askId && (await where()).own)) return { ask: null, how: null };
+      if (trial.includes(project)) since(project);
       const nowText = kind === "run" ? (input.now ?? existing?.now_text ?? undefined) : undefined;
       const problem = nowText === undefined ? null : textProblem(nowText, NOW_MAX);
       const said = nowText === undefined || problem ? null : nowText.trim();
@@ -433,7 +465,12 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
         store.putLink({ kind, ref, askId: hit.askId, fromSession, how: hit.how, wanted: hit.askId ? null : (hit.wanted ?? null), nowText: said, at });
         // A new run's sub-line replaces the last one. Without one, only a sub-line written in this reply describes it: older text goes.
         if (newRun && hit.askId && !(said === null && store.ask(hit.askId).now_at >= replyStart)) store.update(hit.askId, { now_text: said }, ref);
+        // Work that starts in a finished line's own conversation reopens it.
+        if (newRun && hit.how === "work" && store.ask(hit.askId).state !== "open") {
+          store.update(hit.askId, { state: "open", result: null, link: null, reason: null, ended_at: null });
+        }
       });
+      if (lines.includes(project)) publish?.({ kind: "asks.changed", payload: { project } });
       return { ask: hit.askId || null, how: hit.how, ...(problem ? { nowRefused: problem } : {}) };
     } catch (e) {
       warn(`[asks] couldn't tie ${input?.kind} ${input?.ref} to an ask:`, e?.message ?? e);
@@ -452,7 +489,11 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
    * send the box is about to make (opencode's send hook).
    */
   async function cardAnswer({ sessionId, messageId, cardAnswer: isCard } = {}) {
-    if (!isCard || !(await scopeOf(sessionId)).projects.length) return;
+    if (!isCard) return;
+    const on = [...(await trialProjects()), ...(await lineProjects())];
+    if (!on.length) return;
+    const f = await facts(sessionId);
+    if (!f.led || !(f.own || on.includes(f.project))) return;
     let askId = "";
     for (const c of store.recentCards()) {
       if ((await card(c.ref))?.delivering?.messageID === messageId) {
@@ -472,5 +513,5 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     trial.forEach(since);
   }
 
-  return { enabledFor, offeredTo, apply, noteFor, link, openLines, cardAnswer, start };
+  return { enabledFor, trialProjects, lineEnabled, lineProjects, offeredTo, apply, noteFor, link, openLines, cardAnswer, start };
 }

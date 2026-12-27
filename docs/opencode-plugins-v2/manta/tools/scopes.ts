@@ -8,6 +8,7 @@
 //   lead       a chat the lead leads (`classify` = led)
 //   ownChat    an agent's own conversation (`ownChat`)
 //   asks       a chat whose asks are recorded: a trial project's led chat, or Manta's own while any project is on (asks `offeredTo`)
+//   askLine    where side chats are on: a chat Manta leads there, or the working conversation of one of its asks (lineTool `offeredTo`)
 //
 // The box decides (GET /api/agents/tool-set → { keep: [group…] }); this file is only the names. The group names are the box's
 // (src/server/toolScopes.mjs). scripts/opencode-v2/tool-scope.test.mjs checks that every name here is a registered tool, that no tool is
@@ -21,6 +22,7 @@ export const TOOL_SCOPES = {
   lead: ["agent_handoff", "agent_change", "git_merge", "project_remove", "research_source", "secret_share", "topic_start", "topic_suggest", "topic_done", "topic_title"],
   ownChat: ["agent_start_task"],
   asks: ["ask"],
+  askLine: ["ask_line"],
 } as const;
 
 export type ToolScope = keyof typeof TOOL_SCOPES;

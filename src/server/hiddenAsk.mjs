@@ -1,8 +1,8 @@
-// The `ask` tool is bookkeeping no chat shows (spec 2026-12-26-asks §2.6): its calls are dropped from what goes to CLIENTS, in the history
+// The `ask` and `ask_line` tools are bookkeeping no chat shows (spec 2026-12-26-asks §2.6): their calls are dropped from what goes to CLIENTS, in the history
 // read and the live stream. Internal readers keep them (the box verifies the running call from the transcript). Pure.
 import { visibleAssistantParts } from "./transcriptRuns.mjs";
 
-export const isHiddenTool = (name) => name === "ask";
+export const isHiddenTool = (name) => name === "ask" || name === "ask_line";
 const hidden = (part) => part?.type === "tool" && isHiddenTool(part.tool);
 
 /** `{ messages, ids }`: the messages without the hidden calls, and the ids of those that had one. */

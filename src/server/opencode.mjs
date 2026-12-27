@@ -36,7 +36,7 @@ import { endpointKey } from "../shared/endpointKey.mjs";
 import { splitPromptAttachments } from "./promptAttachments.mjs";
 import { attachedFilesNoteFile, neutraliseNoteMarker, withAttachedFiles } from "../shared/attachedFiles.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
-import { USER_COMMAND_REF } from "./chatCommandRules.mjs";
+import { CARD_DISMISSED_REF, USER_COMMAND_REF } from "./chatCommandRules.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
 import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
@@ -982,6 +982,9 @@ export function setRequestObserver(observer) { requestObserver = observer; }
 // message is posted. With a `topicId` its failure is the send's failure (nothing is posted); without one it is bookkeeping and only logged.
 let topicSendHook = null;
 export function setTopicSendHook(hook) { topicSendHook = hook ?? null; }
+// The reader of side chats (asks/reader): told of each accepted message of the user's. None until index.mjs installs it.
+let askReader = null;
+export function setAskReader(reader) { askReader = reader ?? null; }
 async function observeRequest(method, fact) {
   try { await requestObserver?.[method]?.(fact); }
   catch (e) {
@@ -1091,6 +1094,8 @@ async function postPrompt(sessionId, body, { typed = body.text, signal, origin =
     }
   }
   await observeRequest("afterPrompt", { ...requestFact, outcome: !refused ? "accepted" : refused.status >= 400 && refused.status < 500 ? "refused" : "unknown" });
+  // Not awaited: the reading is queued and a send is never delayed or refused by it.
+  if (!refused && mayRecord && (origin === "user" || sourceRef === USER_COMMAND_REF) && sourceRef !== CARD_DISMISSED_REF) askReader?.noteAccepted({ sessionId, messageId: id, text: typed });
   return refused;
 }
 
@@ -1191,9 +1196,9 @@ async function fileInputs(sessionId, attachments, { model, signal } = {}) {
  *
  * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, cardAnswer?: boolean, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, metadata, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -1211,7 +1216,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   }
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
-  if (spoken) body.metadata = { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } };
+  if (metadata || spoken) body.metadata = { ...metadata, ...(spoken ? { spoken: { noteId: spoken.noteId, recordedAt: spoken.recordedAt } } : {}) };
 
   const refused = await postPrompt(sessionId, body, { typed: text, signal, origin, sourceRef, cardAnswer, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {

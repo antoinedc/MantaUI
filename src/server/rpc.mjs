@@ -678,6 +678,8 @@ export function buildHandlers({
   agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
+  // The list of asks (src/server/asks/read.mjs): `asks:list`, `asks:seen`. Null when not wired (tests): the list is off.
+  asksRead = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
   // The user's own servers (serversApi.mjs). Null when not wired (tests): `servers:*` then answers that it failed.
@@ -1132,6 +1134,23 @@ export function buildHandlers({
       if (typeof e?.rpcStatus === "number") throw e;
       console.warn(`[research] sources ${route} failed:`, e?.message ?? e);
       throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
+  // The list of asks (side chats). `off`: what a box without the list answers. A refusal keeps its own sentence and status; anything else is
+  // logged and answered with a safe literal.
+  const asksCall = async (failed, value, fn, off) => {
+    if (typeof value !== "string" || !value) throw Object.assign(new Error(failed), { rpcStatus: 400 });
+    if (!asksRead) {
+      if (off) return off;
+      throw Object.assign(new Error("Side chats aren't available on this box."), { rpcStatus: 503 });
+    }
+    try {
+      return await fn(asksRead, value);
+    } catch (e) {
+      if (e instanceof RequestError) throw Object.assign(new Error(e.message), { rpcStatus: e.status });
+      console.warn("[asks] the list call failed:", e?.message ?? e);
+      throw Object.assign(new Error(failed), { rpcStatus: 500 });
     }
   };
 
@@ -3021,6 +3040,10 @@ export function buildHandlers({
         throw Object.assign(new Error("Couldn't read the sorting report"), { rpcStatus: 500 });
       }
     },
+
+    // ---- the list of asks (side chats; src/server/asks/read.mjs, wire types src/shared/askTypes.ts) ----
+    "asks:list": (input) => asksCall("Couldn't load the list. Try again", input?.project, (r, project) => r.list(project), { enabled: false }),
+    "asks:seen": (input) => asksCall("Couldn't mark that line as seen", input?.ask, (r, ask) => r.seen(ask)),
 
     // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
     "servers:list": () => (servers ? servers.list() : NO_SERVERS),

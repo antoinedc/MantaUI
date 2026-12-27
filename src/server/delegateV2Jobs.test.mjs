@@ -7759,3 +7759,15 @@ test("routine run that waited in the queue: its chat's window was closed meanwhi
   assert.equal(run.parentSessionID, PARENT);
   assert.deepEqual(opened, [PARENT]);
 });
+
+test("an ask's working conversation, with no window and no workspace on its folder, launches in the main conversation's workspace", async () => {
+  const w = world();
+  windowlessChat(w);
+  const listed = await w.deps.listProjects();
+  w.deps.listProjects = async () => [...listed, { tmuxSession: "shop", defaultCwd: "/elsewhere", windows: [{ index: 0, opencodeSessionId: "ses_main" }] }];
+  w.deps.mainSessionOf = (sid) => (sid === PARENT ? "ses_main" : sid);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.job(res.job.id).tmuxSession, "shop");
+  assert.equal(w.job(res.job.id).parentSessionID, PARENT);
+});

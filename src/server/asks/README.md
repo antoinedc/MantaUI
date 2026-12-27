@@ -3,7 +3,7 @@
 One record per thing the user asks for. Spec: `docs/superpowers/specs/2026-12-26-asks.md` §2 and "The contract of brief 1". Off unless
 the box config's `asks.trialProjects` names the project (by registry slug). Nothing here is shown to the user.
 
-Tables (`ask`, `ask_message`, `ask_link`, `ask_event`) are created by `../requests/store.mjs`.
+Tables (`ask`, `ask_message`, `ask_link`, `ask_event`, `ask_reading`) are created by `../requests/store.mjs`.
 
 ## Contract
 
@@ -45,3 +45,23 @@ A run or item that named a title not yet open, from the same conversation; and, 
 deliveries, runs and items made since the reply started that named none. A run or item never takes an ask that has ended.
 
 A card's ask is found from the card's own link, so it is known only once something has called `link({kind:"card"})` for that card.
+
+## Side chats
+
+On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12-27-asks-part-2-build.md`); put together in `wiring.mjs`.
+
+- `reader/` reads each message of the main conversation and opens or joins lines. A slash command is read as typed. A message written inside
+  a line is not read: it is recorded as `inside` for that line.
+- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the main conversation's per-reply note (unfiled messages, lines nothing
+  started on; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the main
+  conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
+- `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
+  conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
+- `read.mjs`: the list's data.
+- `questions.mjs`: an ask's question is one stored card, listed in its main conversation too. `ask_line` `answer` settles it with the
+  recommended option (only alone in its call; never a card the box put up).
+- `changes.mjs`: a turn of a working conversation, a task's new status or a card of a line publishes `asks.changed`; it watches the bus. The
+  app also reads the list again after a reconnect.
+- `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, one quiet line, no turn). It goes through
+  `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that counts them. `asks:list` has them
+  (`notes`) from the moment they are saved, so the screen draws the line before a turn takes the note.

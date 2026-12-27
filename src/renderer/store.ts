@@ -716,6 +716,8 @@ type State = {
   // reconcile, matching the other config setters.
   optInModel: (key: string) => Promise<void>;
   applyProjects: (projects: Project[]) => void;
+  /** Some project has side chats on (the box config's `asks.lineProjects`). */
+  sideChats: boolean;
   applyConfig: (c: AppConfig) => void;
   // BET-678: apply one sync payload — routes each changed field to the right
   // applier, advances the cursor, and schedules the persisted snapshot write.
@@ -938,6 +940,7 @@ export const useStore = create<State>((set, get) => ({
   pendingScreenshots: [],
   agentFileToast: null,
   appToasts: [],
+  sideChats: false,
   systemNotice: null,
   updatePrompt: null,
   updateTargets: [],
@@ -1179,6 +1182,7 @@ export const useStore = create<State>((set, get) => ({
       boxToken: c.boxToken ?? "",
       onboardingSkipped: c.onboardingSkipped ?? false,
       chatAutoAllow: c.chatAutoAllow ?? false,
+      sideChats: !!c.asks?.lineProjects?.length,
       autoRenameSessions: c.autoRenameSessions ?? false,
       alwaysShowUsage: c.alwaysShowUsage ?? false,
       optimizerEnabled: c.optimizerEnabled === true,

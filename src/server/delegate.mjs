@@ -996,6 +996,13 @@ function resolveChainOwner(projects, sessionID, deps) {
   return null;
 }
 
+// The workspace of the main conversation behind an ask's working conversation (`deps.mainSessionOf`): the last place to look, as such a
+// conversation has no window and its folder may be held by none.
+function mainConversationOwner(projects, sessionID, deps) {
+  const main = deps.mainSessionOf?.(sessionID);
+  return main && main !== sessionID ? resolveChainOwner(projects, main, deps) : null;
+}
+
 // The tmux session (workspace) that holds a folder: the one whose first folder or a window's folder IS it, else the one with the
 // deepest window / folder that contains it (a worktree of the project, a subfolder). Used when the asking chat has no window of its
 // own — its window was given to another chat or closed — so the job's window still lands in the project the work is for. Pure.
@@ -7960,7 +7967,8 @@ export async function startCommandJob(input, deps = {}) {
   const parentDirectory = input.parentDirectory || parentInfo.directory;
   if (!parentDirectory) return { ok: false, error: "parentDirectory is required" };
 
-  const owner = resolveOwner(await listProjects(), parentSessionID);
+  const projects = await listProjects();
+  const owner = resolveOwner(projects, parentSessionID) ?? mainConversationOwner(projects, parentSessionID, deps);
   if (!owner) return { ok: false, error: `could not resolve the tmux session owning ${parentSessionID}` };
 
   // The child's controls: what the composer shows, else the parent's own —
@@ -8451,7 +8459,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (!tmuxSession) {
       // the asking chat's own window; failing that (it has none) the workspace that holds the folder the work is for
       const projects = await listProjects();
-      const owner = resolveChainOwner(projects, parentSessionID, deps) ?? resolveDirectoryOwner(projects, parentDirectory);
+      const owner = resolveChainOwner(projects, parentSessionID, deps) ?? resolveDirectoryOwner(projects, parentDirectory) ?? mainConversationOwner(projects, parentSessionID, deps);
       if (!owner) return { ok: false, error: `could not resolve the tmux session owning ${parentSessionID}` };
       tmuxSession = owner.tmuxSession;
     }

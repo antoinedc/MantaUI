@@ -56,6 +56,7 @@ import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
 import { THIN_SOURCE_MIN } from "./researchLibrary.mjs";
 import { bytesOf } from "./contextReport.mjs";
+import { WORK_STAMP } from "./asks/work.mjs";
 import { DECISION_MARKER } from "./taskDecision.mjs";
 import { SPECIALIST_RESEARCH_TOOLS } from "../shared/researchTools.mjs";
 import * as autonomy from "./autonomy.mjs";
@@ -1172,6 +1173,43 @@ export const ASK_RULES = [
   "now: one plain sentence, 90 characters at most, on what is happening. Same rules.",
 ].join("\n");
 
+/** The main conversation's rules where side chats are on (spec 2026-12-27-asks-part-2-build §2), for chats offered `ask_line` there. */
+export const ASK_LINE_RULES = [
+  "## The user's list of asks",
+  "",
+  "The user sees a list: one line per thing they asked for. A reader opens lines and files their messages on them. You start the work and keep the lines right with the `ask_line` tool.",
+  "",
+  "- When a message of theirs asks for something or is about a line, call `lines` with your reply's first other tool call. It shows what each message opened or joined.",
+  "- Work that goes beyond this reply: `start` the line with a brief that stands alone. Don't launch tasks for it yourself.",
+  "- A line with its own conversation runs there: don't do its work, launch or check its tasks here. Pass what the user says about it, notifications too, with `add`. A joined message isn't passed on until you do.",
+  "- One message about several lines: `add` it to each. When it is unclear which line they mean, ask them and change nothing.",
+  "- \"Take your recommendation on <line>\": `answer` it, alone in its call; if that is refused, ask them.",
+  "- A line's question they answer in their own words: `add` the message; its conversation then withdraws the card.",
+  "- A message that wasn't read or whose reading failed: file it yourself with `open`, `add` or `none`.",
+  "- A part of a read message that was left unfiled: `open` a line for it if it asks for something new, else close it with `none`.",
+  "- What you do yourself: keep its sub-line with `now`, `finish` it when delivered, `drop` it when cancelled.",
+  "- A finished line is taken up again by `add` with a new message or, when it has no conversation of its own, by `start` (or `now` when you do it yourself).",
+  "- `merge` or `split` only when the user says two lines are one thing, or one line is two.",
+  "- In your reply name the line: \"Following <title>\" for one you took on, \"Added to <title>\" for a message you passed on. Never mention the tool or these steps.",
+  "- A line's finished result is already shown to the user: don't repeat it or notify.",
+].join("\n");
+
+/** The rules of an ask's working conversation (same spec, §2 and §4). */
+export const ASK_WORK_RULES = [
+  "## You run one line of the user's list",
+  "",
+  "This conversation is for one thing the user asked for, and the user can write here. You run it: do the work or hand it off, ask your own questions here, and keep the line true with `ask_line`.",
+  "",
+  "- `now`: one plain sentence on what is happening, whenever that changes. Change `title` only when the goal itself changed.",
+  "- `finish` with one sentence on what the user got, once it is delivered, live or accepted as asked. Manta shows it in their main chat.",
+  "- `drop` when the user cancels it; stop your tasks first. \"Drop this one\" from the user is that request, and \"Run it again\" means do the work again.",
+  "- When the user answers your open question in their own words, here or passed on, take its card down with `question_withdraw`.",
+  "- A finished line is taken up again with `now`, or by starting a task; a thanks reopens nothing.",
+  "- A clearly separate wish gets a line of its own: `lines` for the message's id, `open` it, `start` it, and say \"Following <title>\". When unsure, it stays in this line.",
+  "- `merge` or `split` only when the user says so.",
+  "- Never mention the tool or these steps.",
+].join("\n");
+
 /** " Based on: <topic> (N sources, saved D days ago); …." — what the fit check rested on, so the user sees it; "" for an older record. */
 /**
  * What the independent grader found, for the lead's result: both arms' met checks of the trial the proposal used (an update is compared with the
@@ -1639,6 +1677,8 @@ export function createAgentsEngine({
   trackerItemsOfJobs = null, // (jobIds) → { jobId: { number, title } }: the item each of these tasks is for; throws when the store can't be read
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   asksOffered = null, // (sessionID) → does this chat record asks (asks `offeredTo`)? null → no ask rules
+  askLineRole = null, // (sessionID) → "main" | "work" | null where side chats are on (lineTool `roleOf`); null → no side chat rules
+  isAskWorkSession = null, // (sessionID) → is it, through handoffs, the working conversation of an ask? It is never a project's chat.
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
   failureQuestions = null, // failure recovery, when it is on: `{ waits, answer, dismiss }` (work/recovery/engine.mjs); its waitIds start "fq_"
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
@@ -2912,7 +2952,9 @@ export function createAgentsEngine({
       if (!lead || owner !== lead.slug) return { kind: "not-led", session, why: NOT_LED_WHY.agentChat };
     }
     if (!jobSessionState) return { kind: "unknown" }; // not wired: never guess
-    return { kind: "led", session, ...(job === "ended" || isMarkedInternal(session) ? { finishedWork: true } : {}) };
+    // an ask's working conversation is led like any chat, and like an ended task's it is never THE chat of its project
+    const askWork = !!session.metadata?.[WORK_STAMP] || !!isAskWorkSession?.(sessionID);
+    return { kind: "led", session, ...(job === "ended" || isMarkedInternal(session) ? { finishedWork: true } : {}), ...(askWork ? { askWork: true } : {}) };
   }
 
   async function classifySession(sessionID) {
@@ -3207,9 +3249,13 @@ export function createAgentsEngine({
       }
     }
     let askRules = "";
-    if (asksOffered) {
+    if (asksOffered || askLineRole) {
       try {
-        askRules = (await asksOffered(sessionID)) ? ASK_RULES : "";
+        const role = askLineRole ? await askLineRole(sessionID) : null;
+        askRules = [
+          (await asksOffered?.(sessionID)) ? ASK_RULES : "",
+          role === "main" ? ASK_LINE_RULES : role === "work" ? ASK_WORK_RULES : "",
+        ].filter(Boolean).join("\n\n");
       } catch (e) {
         log.warn?.(`[agents] couldn't tell whether ${sessionID} records asks for the lead brief: ${e?.message ?? e}`);
         return { status: "unknown" };
@@ -10266,7 +10312,7 @@ export function createAgentsEngine({
     for (const w of newest) {
       if (w.tmuxSession === skipSession || (project && (await projectOf(w.rs.session?.directory)) !== project)) continue;
       const c = await classify(w.sessionId, lead, w.rs);
-      if (c.kind !== "led" || c.finishedWork) continue;
+      if (c.kind !== "led" || c.finishedWork || c.askWork) continue;
       out.push({ sessionId: w.sessionId, tmuxSession: w.tmuxSession, windowIndex: w.windowIndex });
       if (out.length >= limit) break;
     }
@@ -10370,7 +10416,7 @@ export function createAgentsEngine({
       const project = await trackerProjectOf(w.rs.session?.directory);
       if (!project || !wanted.has(project) || out[project]) continue;
       const c = await classify(w.sessionId, lead, w.rs);
-      if (c.kind === "led" && !c.finishedWork) out[project] = w.sessionId;
+      if (c.kind === "led" && !c.finishedWork && !c.askWork) out[project] = w.sessionId;
     }
     return out;
   }
@@ -10772,7 +10818,8 @@ export function createAgentsEngine({
     }
     if (rs?.state !== "found" || !rs.session || isMarkedInternal(rs.session)) return { text: "" };
     const lead = await leadEntry();
-    if (!lead || (await classify(sessionID, lead, rs)).kind !== "led") return { text: "" };
+    const c = lead ? await classify(sessionID, lead, rs) : null;
+    if (c?.kind !== "led" || c.askWork) return { text: "" };
     const project = await trackerProjectOf(rs.session.directory);
     // the news goes to one chat of the project (asked only when some waits); another gets its notes without it
     let withNews = false;

@@ -65,3 +65,19 @@ export function noteText({ asks, undecided, withProject = false }) {
   if (undecided.length) parts.push(`Earlier messages not yet recorded with the ask tool:\n${undecided.map(messageLine).join("\n")}`);
   return parts.join("\n\n");
 }
+
+/**
+ * The per-reply note of the main conversation where side chats are on (its own text: the one above belongs to the trial): the user's messages
+ * nobody has filed (`unfiled`: `{id, text, part}`, `part` when only that part of a read message is left) and the lines where nothing has
+ * started. Empty when there is neither.
+ */
+export function lineNoteText({ unfiled, idle, withProject = false }) {
+  const parts = [];
+  const one = (m) => {
+    const line = m.text ? messageLine(m) : `- ${m.id}`;
+    return m.part ? `${line} (only this part is left: open a line for it if it asks for something new, else close it with none)` : line;
+  };
+  if (unfiled.length) parts.push(`The user's messages not filed on the list yet (file each with ask_line):\n${unfiled.map(one).join("\n")}`);
+  if (idle.length) parts.push(`Lines where nothing has started (start them, or do the work and keep them with now):\n${idle.map((a) => `${askLine(a)}${withProject ? ` (${a.project_slug})` : ""}`).join("\n")}`);
+  return parts.join("\n\n");
+}

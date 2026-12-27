@@ -943,7 +943,7 @@ test("a caller that wants a fresh chat list never gets a pass that began before 
     world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
     const fresh1 = f.host.postToManta({ project: RONDA, messageId: "msg_f1", text: "one" });
     const fresh2 = f.host.postToManta({ project: RONDA, messageId: "msg_f2", text: "two" });
-    await new Promise((r) => setTimeout(r, 30)); // both fresh callers are waiting for the pass that is under way
+    await new Promise((r) => setTimeout(r, 500)); // both fresh callers are waiting for the pass that is under way (they read files first: 30 ms was too short on a loaded machine)
     release();
     assert.deepEqual(await background, { [RONDA]: "ses_old" }, "the background caller got the pass it joined");
     assert.deepEqual(await Promise.all([fresh1, fresh2]), [{ ok: true }, { ok: true }]);
@@ -1793,3 +1793,17 @@ test("a failure card takes no answer heard in a call: CONFIRM_REQUIRED before re
     assert.equal(seen.length, 2);
   }, { extra: { failureQuestions: { waits: async () => [], answer: async (i) => { seen.push(i); return { ok: true }; }, dismiss: async () => ({ ok: true }) } } });
 });
+
+test("an ask's working conversation is never the project's chat and gets no tracker notes, also after a handoff dropped its mark", () => run(async (f) => {
+  const at = (sid, updated, more = {}) => { f.world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated }, ...more }; };
+  at("ses_main", 1_000);
+  at("ses_marked", 9_000, { metadata: { mantaAsk: "ask_1" } });
+  at("ses_successor", 8_000);
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: ["ses_main", "ses_marked", "ses_successor"].map((opencodeSessionId, i) => ({ index: i + 1, opencodeSessionId, paneCurrentPath: f.folders[RONDA] })) });
+  assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_main" });
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "x" }), { ok: true });
+  assert.equal(f.world.prompts.at(-1).sessionId, "ses_main");
+  assert.deepEqual(await f.host.notesFor("ses_marked"), { text: "" });
+  assert.deepEqual(await f.host.notesFor("ses_successor"), { text: "" });
+  assert.notEqual((await f.host.notesFor("ses_main")).text, "");
+}, { extra: { trackerTakeNotes: (project) => `notes for ${project}`, isAskWorkSession: (sid) => sid === "ses_successor" } }));

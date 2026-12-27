@@ -35,6 +35,7 @@
 
 import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, ServerUpdateCheck, WorktreeInfo, DirListing } from "../../shared/types.js";
+import { demoAsksApi, demoAsksTranscript } from "./demoAsks.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
@@ -832,6 +833,8 @@ export const explicitMethods = {
   // the agents' own conversations (`&wmagents`): Manta's and Dev's, opened from the rail and the palette
   ...(WM_AGENT_CHAT ? demoAgentChatApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
+  // the list of asks beside the project's conversation (`?demo&state=asks`)
+  ...(DEMO_STATE === "asks" ? { ...demoAsksApi, opencodeMessages: (sessionId: string) => Promise.resolve(viewed(demoAsksTranscript(sessionId))) } : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 

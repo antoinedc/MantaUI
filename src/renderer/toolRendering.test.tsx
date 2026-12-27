@@ -386,6 +386,8 @@ function childTaskContext(msgs: OpencodeMessage[]): TaskContextValue {
     childLoadedAllRef: { current: new Map<string, boolean>() },
     loadEarlierChild: () => {},
     loadingChildEarlier: new Set(),
+    showChild: () => {},
+    failedChildren: new Set(),
     liveStatus: new Map(),
     showThinking: false,
   };
@@ -446,6 +448,8 @@ describe("TaskCard child 'Load earlier' header", () => {
         setMsgs((prev) => prev.slice());
       },
       loadingChildEarlier: new Set(),
+      showChild: () => {},
+      failedChildren: new Set(),
       liveStatus: new Map(),
       showThinking: false,
     };

@@ -1,13 +1,27 @@
-// The ask record's reads and writes (spec 2026-12-26-asks §2.1). The four tables live in the request store's file
+// The ask record's reads and writes (spec 2026-12-26-asks §2.1, 2026-12-27-asks-part-2-build §5). Its tables live in the request store's file
 // (requests/store.mjs creates them); `handle` is its `trackerHandle()`. Repeated calls and replies are kept in `request_mutation`, the
 // store's existing table for that. Every statement starts from an index (asksPlans in asks.test.mjs).
 import { randomBytes } from "node:crypto";
 
 export const ASK_SQL = Object.freeze({
   get: "SELECT * FROM ask WHERE id=?",
-  open: "SELECT * FROM ask WHERE project_slug=? AND state='open' ORDER BY updated_at DESC LIMIT ?",
-  ended: "SELECT * FROM ask WHERE project_slug=? AND state IN ('done','dropped') AND updated_at>=?",
-  insert: "INSERT INTO ask(id,project_slug,title,state,now_text,now_at,home_session,created_at,updated_at) VALUES (?,?,?,'open',?,?,?,?,?)",
+  // An ask merged into another is read through that one (`survivor`), so no list holds it.
+  open: "SELECT * FROM ask WHERE project_slug=? AND state='open' AND merged_into IS NULL ORDER BY updated_at DESC LIMIT ?",
+  ended: "SELECT * FROM ask WHERE project_slug=? AND state IN ('done','dropped') AND updated_at>=? AND merged_into IS NULL",
+  recent: "SELECT * FROM ask WHERE project_slug=? AND merged_into IS NULL ORDER BY updated_at DESC LIMIT ?",
+  byWork: "SELECT * FROM ask WHERE work_session=?",
+  mergedInto: "SELECT * FROM ask WHERE merged_into=?",
+  insert: "INSERT INTO ask(id,project_slug,title,state,now_text,now_at,home_session,created_at,updated_at,opening,opened_message) VALUES (?,?,?,'open',?,?,?,?,?,?,?)",
+  mark: "UPDATE ask SET work_session=?,opening=?,merged_into=?,seen_at=?,opened_message=? WHERE id=?",
+  messages: "SELECT * FROM ask_message WHERE ask_id=?",
+  filed: "SELECT m.message_id,m.ask_id,m.how,m.at FROM ask a JOIN ask_message m ON m.ask_id=a.id WHERE a.project_slug=? AND m.how IN ('opened','added')",
+  untie: "DELETE FROM ask_message WHERE message_id=? AND ask_id=?",
+  reading: "SELECT * FROM ask_reading WHERE message_id=?",
+  addReading: "INSERT OR IGNORE INTO ask_reading(message_id,session_id,project_slug,state,at) VALUES (?,?,?,?,?)",
+  moveReading: "UPDATE ask_reading SET state=?,version=COALESCE(?,version),model=COALESCE(?,model),shown=COALESCE(?,shown),answer=COALESCE(?,answer),decided=COALESCE(?,decided),ms=COALESCE(?,ms),tokens=COALESCE(?,tokens),ended_at=? WHERE message_id=? AND state=?",
+  pendingReadings: "SELECT * FROM ask_reading WHERE state='pending' AND at>=? ORDER BY at",
+  leftReadings: "SELECT * FROM ask_reading WHERE state IN ('failed','done') AND at>=?",
+  tiedTo: "SELECT ask_id FROM ask_message WHERE message_id=? AND ask_id<>''",
   update: "UPDATE ask SET title=?,state=?,now_text=?,now_at=?,result=?,link=?,reason=?,updated_at=?,ended_at=? WHERE id=?",
   event: "INSERT INTO ask_event(ask_id,kind,data,at) VALUES (?,?,?,?)",
   decided: "SELECT how FROM ask_message WHERE message_id=?",
@@ -31,15 +45,68 @@ export function createAskStore({ handle, now = Date.now }) {
     const row = get(ASK_SQL.saved, key);
     return row ? { hash: row.input_hash, value: JSON.parse(row.result) } : null;
   };
+  const json = (value) => (value === undefined || value === null ? null : JSON.stringify(value));
+  /** Sets the columns that aren't the ask's own movement: `updated_at` stays, so reading or seeing a line never moves it. */
+  function mark(id, patch) {
+    const next = { ...ask(id), ...patch };
+    run(ASK_SQL.mark, next.work_session, next.opening, next.merged_into, next.seen_at, next.opened_message, id);
+    return ask(id);
+  }
+  /** The ask that stands for `id` now: itself, or the one it was merged into (however many merges ago). Null when unknown. */
+  function survivor(id) {
+    const passed = new Set();
+    let a = ask(id);
+    while (a?.merged_into && !passed.has(a.id)) {
+      passed.add(a.id);
+      a = ask(a.merged_into);
+    }
+    return a;
+  }
   return {
     tx: (fn) => handle.tx(fn),
     ask,
+    mark,
+    survivor,
+    event,
+    /** Every state, newest movement first; merged asks left out. */
+    recentAsks: (project, max) => all(ASK_SQL.recent, project, max),
+    asksByWorkSession: (session) => all(ASK_SQL.byWork, session),
+    mergedInto: (id) => all(ASK_SQL.mergedInto, id),
+    messagesOf: (askId) => all(ASK_SQL.messages, askId),
+    untie: (messageId, askId) => run(ASK_SQL.untie, messageId, askId),
+    /** What the last `max` messages opened or joined, oldest first, each under the ask that stands for it now. */
+    filed(project, max) {
+      const rows = all(ASK_SQL.filed, project).sort((a, b) => a.at - b.at);
+      const newest = new Set([...new Set(rows.map((r) => r.message_id).reverse())].slice(0, max));
+      const out = new Map();
+      for (const r of rows) {
+        if (!newest.has(r.message_id)) continue;
+        const to = survivor(r.ask_id).id;
+        out.set(`${r.message_id} ${to}`, { messageId: r.message_id, ask: to, how: r.how });
+      }
+      return [...out.values()];
+    },
+    reading: (messageId) => get(ASK_SQL.reading, messageId) ?? null,
+    /** One row per message. False when it has one already. */
+    addReading: ({ messageId, sessionId, project, state = "pending" }) => run(ASK_SQL.addReading, messageId, sessionId, project, state, now()).changes === 1,
+    /**
+     * Moves a reading on from `from`; false when another writer got there first, and then the caller writes nothing. Open the lines in the
+     * same `tx` as this. `shown`, `answer`, `decided` and `tokens` are kept as JSON; what isn't given keeps its value.
+     */
+    moveReading(messageId, from, { state, version = null, model = null, shown, answer, decided, ms = null, tokens }) {
+      return run(ASK_SQL.moveReading, state, version, model, json(shown), json(answer), json(decided), ms, json(tokens), state === "pending" ? null : now(), messageId, from).changes === 1;
+    },
+    pendingReadings: (since) => all(ASK_SQL.pendingReadings, since),
+    /** Readings that ended, failed or done, newest first. */
+    leftReadings: (since) => all(ASK_SQL.leftReadings, since).sort((a, b) => b.at - a.at),
+    /** The asks a message is tied to. */
+    tiedTo: (messageId) => all(ASK_SQL.tiedTo, messageId).map((r) => r.ask_id),
     openAsks: (project, max) => all(ASK_SQL.open, project, max),
     endedAsks: (project, since) => all(ASK_SQL.ended, project, since).sort((a, b) => b.updated_at - a.updated_at),
-    create({ project, title, nowText = null, session }) {
+    create({ project, title, nowText = null, session, opening = null, openedMessage = null }) {
       const id = `ask_${randomBytes(6).toString("hex")}`;
       const at = now();
-      run(ASK_SQL.insert, id, project, title, nowText, nowText ? at : null, session, at, at);
+      run(ASK_SQL.insert, id, project, title, nowText, nowText ? at : null, session, at, at, opening, openedMessage);
       event(id, "title", { to: title });
       event(id, "state", { to: "open" });
       if (nowText) event(id, "now", { to: nowText });
@@ -58,6 +125,8 @@ export function createAskStore({ handle, now = Date.now }) {
       // `now_at`: when the sub-line was last written, also when it says the same again.
       if (said || patch.now_text != null) next.now_at = at;
       run(ASK_SQL.update, next.title, next.state, next.now_text, next.now_at, next.result, next.link, next.reason, at, next.ended_at, id);
+      // A line that reopens has not been seen finished.
+      if (next.state === "open" && before.state !== "open" && before.seen_at !== null) mark(id, { seen_at: null });
       for (const kind of ["title", "state"]) if (next[kind] !== before[kind]) event(id, kind, { from: before[kind], to: next[kind] });
       if (said) event(id, "now", { to: next.now_text ?? "", ...(run_ ? { run: run_ } : {}) });
       return ask(id);
