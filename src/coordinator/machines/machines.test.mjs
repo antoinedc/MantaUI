@@ -641,7 +641,7 @@ test("a full account that stays full after a delete: one machine goes, not every
 // the saved states of making room: the victim marked for deletion, then the victim gone with the new one only recorded
 for (const cut of ["deleteVm", "createVm"]) {
   test(`a restart while room is made, held at ${cut}: the same machines in the end`, async () => {
-    const w = world({ acquireMs: 100 });
+    const w = world({ acquireMs: 2000 });
     await rests(w, "unsaved:1", LEFT);
     await rests(w, "saved:1", SAVED);
     limited(w, 2);
