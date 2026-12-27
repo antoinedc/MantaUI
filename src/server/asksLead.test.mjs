@@ -124,3 +124,7 @@ test("the lead brief carries the ask rules only in a chat that records asks", as
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("the main conversation's side chat rules say a part left unfiled may be opened", () => {
+  assert.match(ASK_LINE_RULES, /part of a read message that was left unfiled: `open`/);
+});

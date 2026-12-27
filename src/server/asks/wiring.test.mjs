@@ -6,6 +6,7 @@ import { mapTimeline } from "../../shared/opencodeV2.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createAsksEngine, createSessionFacts } from "./engine.mjs";
+import { createAsksRoute } from "./routes.mjs";
 import { part } from "./reader/examples.fixture.mjs";
 import { createAskStore } from "./store.mjs";
 import { createSideChats } from "./wiring.mjs";
@@ -177,6 +178,7 @@ test("index.mjs connects the pieces", () => {
     /await sideChats\.launchRefusal\(body\)[\s\S]*delegateSteerResponse\(/,
     /await sideChats\.launchRefusal\(body\)[\s\S]*dispatch\("delegate", body\)/,
     /sideChats\.launchRefusal\(body\) : null;\s+if \(inLine\)[\s\S]*agentsEngine\.handoff\(body\)/,
+    /lineNote: \(sid\) => sideChatsRef\?\.lineTool\.noteFor\(sid\)/,
     /mainSessionOf: \(sid\) => sideChatsRef\?\.mainOf\(sid\)/,
   ]) assert.match(index, line);
 });
@@ -223,4 +225,56 @@ test("the list says which line was dropped, and leaves the field out otherwise",
   const { asks } = await w.side.asksRead.list(PROJECT);
   assert.deepEqual(asks.map((a) => [a.title, a.dropped]).sort(), [["Gift cards", true], ["Receipts", undefined]]);
   assert.equal("dropped" in asks.find((a) => a.title === "Receipts"), false);
+});
+
+test("the main conversation's note names what nobody filed and the lines nothing started on, and nothing else", async (t) => {
+  const w = box(t);
+  const note = () => w.side.lineTool.noteFor("ses_main");
+  assert.equal(await note(), "");
+
+  w.answer = "not an answer";
+  const unread = w.says("Add receipts");
+  await w.side.reader.settled([unread], 1000);
+  assert.equal(w.asks.reading(unread).state, "failed");
+  assert.match(await note(), new RegExp(`${unread}: "Add receipts"`));
+
+  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], "remark", "Receipts too", { owed: false })] });
+  const half = w.says("Sell gift cards. Maybe receipts too.");
+  await w.side.reader.settled([half], 1000);
+  const text = await note();
+  assert.match(text, new RegExp(`${half}: "Maybe receipts too\\." \\(only this part`));
+  const gift = w.asks.openAsks(PROJECT, -1).find((a) => a.title === "Gift cards");
+  assert.match(text, new RegExp(`nothing has started[^]*${gift.id}: Gift cards`));
+  assert.equal(await w.side.lineTool.noteFor("ses_own").then((n) => n.includes(`(${PROJECT})`)), true);
+
+  // Manta files both, and starts the line: nothing is left to say about them
+  await w.call("ses_main", [{ op: "open", title: "Receipts", messages: [half] }, { op: "none", messages: [unread] }]);
+  await w.call("ses_main", [{ op: "start", ask: gift.id, brief: "Sell gift cards." }]);
+  const after = await note();
+  assert.doesNotMatch(after, /not filed|Gift cards/);
+  assert.match(after, /: Receipts/);
+  assert.equal(await w.side.lineTool.noteFor(w.asks.ask(gift.id).work_session), "");
+});
+
+test("without side chats there is no note and no conversation is looked up; a message that can't be read is named by its id", async (t) => {
+  const off = box(t, { lines: [] });
+  assert.equal(await off.side.lineTool.noteFor("ses_main"), "");
+  assert.deepEqual(off.classified, []);
+
+  const w = box(t);
+  w.answer = "not an answer";
+  const id = w.says("Add receipts");
+  await w.side.reader.settled([id], 1000);
+  w.session("ses_main").records.length = 0;
+  assert.match(await w.side.lineTool.noteFor("ses_main"), new RegExp(`^- ${id}$`, "m"));
+});
+
+test("the note route gives the trial's note and side chats' own", async () => {
+  const sent = [];
+  const route = createAsksRoute({
+    engine: { noteFor: async () => "" }, lineNote: async (sid) => `lines of ${sid}`, readJsonBody: async () => ({}),
+    respondJson: (_res, status, body) => sent.push([status, body.text]),
+  });
+  await route({ method: "GET" }, {}, new URL("http://box/api/asks/note?sessionID=ses_main"));
+  assert.deepEqual(sent, [[200, "lines of ses_main"]]);
 });

@@ -8,13 +8,17 @@ import { replyInputs } from "../chatCommandRules.mjs";
 import { canonical, verifyRequestCall } from "../requests/delivery.mjs";
 import { RequestError, refuse, requireObject, requireString } from "../requests/errors.mjs";
 import { createAskStore } from "./store.mjs";
-import { NOW_MAX, TITLE_MAX, textProblem } from "./text.mjs";
+import { messageText } from "./reader/packet.mjs";
+import { NOW_MAX, TITLE_MAX, lineNoteText, textProblem } from "./text.mjs";
 import { askOfSession, readerChoice, readingOf } from "./work.mjs";
 
 export const READ_WAIT_MS = 20_000;
 const LIST_MAX = 100;
 const TIMELINE_PAGES = 5;
 const TEXT_SHOWN = 200;
+const NOTE_MAX = 5; // messages and lines the per-reply note names, newest first
+const NOTE_SINCE_MS = 24 * 60 * 60 * 1000; // older unfiled messages are not brought up again
+const NOTE_READ_MS = 700; // for the words of the messages: the whole note has 1.5 s
 export const LAUNCH_IN_LINE =
   'Nothing was started: each ask is worked on in its own side chat. Use ask_line with {op:"start", ask, brief} so the work runs in that line (a line that already has its conversation takes the user\'s message with add).';
 const BOTH = ["main", "work"];
@@ -34,12 +38,13 @@ const shown = (text) => (text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)
  * @param {() => Promise<string[]>} [deps.trialProjects]  the projects of the hidden trial, which keeps the `ask` tool
  * @param {(sessionID: string) => Promise<{led: boolean, project: string|null, own: boolean}>} deps.facts
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.listMessages  for the verified-call check
+ * @param {(sessionID: string, messageID: string) => Promise<object|null>} deps.readMessage  one `{info, parts}`, for the note
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.timeline  the newest raw records, oldest first
  * @param {(messageID: string, sessionID: string) => boolean} deps.userStarted
  * @param {(sessionID: string) => {parts: {sessionId: string}[]}} deps.thread
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  */
-export function createLineTool({ handle, work, reader = null, lineProjects, trialProjects = async () => [], facts, listMessages, timeline, userStarted, thread, publish, now = Date.now }) {
+export function createLineTool({ handle, work, reader = null, lineProjects, trialProjects = async () => [], facts, listMessages, readMessage, timeline, userStarted, thread, publish, now = Date.now, warn = console.warn }) {
   const store = createAskStore({ handle, now });
   const parts = (sid) => thread(sid).parts.map((p) => p.sessionId);
   const title = (value) => checked(value, TITLE_MAX, "title");
@@ -95,6 +100,56 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
     const a = askIn(caller, id);
     if (caller.role === "work" && !runs(caller, a)) refuse("invalid_input", `${a.id} is handled in another conversation`, 409);
     return a;
+  }
+
+  /** The words of a user's message, or "" when they can't be had in time: the note then names it by its id. */
+  async function wordsOf(sessionId, messageId) {
+    let timer;
+    const late = new Promise((r) => (timer = setTimeout(r, NOTE_READ_MS, null)));
+    try {
+      const m = await Promise.race([readMessage(sessionId, messageId), late]);
+      return m ? splitAttachedFiles(messageText(m)).text : "";
+    } catch (e) {
+      warn(`[asks] couldn't read ${messageId} for the note:`, e?.message ?? e);
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** What is left of the recent readings of these projects: failed ones nobody filed, and parts the reader left unfiled. */
+  function leftUnfiled(projects) {
+    const out = [];
+    for (const row of store.leftReadings(now() - NOTE_SINCE_MS)) {
+      if (out.length >= NOTE_MAX) break;
+      if (!projects.includes(row.project_slug)) continue;
+      const at = { sessionId: row.session_id, id: row.message_id };
+      const tied = store.tiedTo(row.message_id);
+      if (row.state === "failed") {
+        if (!tied.length) out.push(at);
+        continue;
+      }
+      const { opened, joined, unfiled } = readerChoice(JSON.parse(row.decided ?? "null"));
+      if (!unfiled.length) continue;
+      // Manta has taken the part once the message is on a line the reader didn't put it on.
+      const stands = (id) => store.survivor(id)?.id;
+      const readers = new Set([...opened, ...joined].map((x) => stands(x.ask)));
+      if (tied.every((id) => readers.has(stands(id)))) out.push({ ...at, text: unfiled.flatMap((u) => u.sentences).join(" "), part: true });
+    }
+    return out.reverse();
+  }
+
+  /** The main conversation's per-reply note (§1): what is left to file, and lines nothing has started on. "" for every other conversation. */
+  async function noteFor(sessionID) {
+    const caller = await callerOf(sessionID);
+    if (caller?.role !== "main") return "";
+    const unfiled = await Promise.all(leftUnfiled(caller.projects).map(async (m) => (m.part ? m : { ...m, text: await wordsOf(m.sessionId, m.id) })));
+    const idle = caller.projects
+      .flatMap((p) => store.openAsks(p, LIST_MAX))
+      .filter((a) => !a.work_session && !a.now_text && !store.linksOfAsk(a.id).some((l) => l.kind === "run"))
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .slice(0, NOTE_MAX);
+    return lineNoteText({ unfiled, idle, withProject: caller.own });
   }
 
   /** The user's messages an `open` or `none` is about: those named, else the one this reply answers. */
@@ -355,7 +410,7 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
     return { ...written.value, results };
   }
 
-  return { apply, roleOf, offeredTo, launchRefusal };
+  return { apply, roleOf, offeredTo, launchRefusal, noteFor };
 }
 
 /** POST /api/asks/line: the `ask_line` tool's one call. Behind the box's auth gate (index.mjs). */

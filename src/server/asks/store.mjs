@@ -20,6 +20,8 @@ export const ASK_SQL = Object.freeze({
   addReading: "INSERT OR IGNORE INTO ask_reading(message_id,session_id,project_slug,state,at) VALUES (?,?,?,?,?)",
   moveReading: "UPDATE ask_reading SET state=?,version=COALESCE(?,version),model=COALESCE(?,model),shown=COALESCE(?,shown),answer=COALESCE(?,answer),decided=COALESCE(?,decided),ms=COALESCE(?,ms),tokens=COALESCE(?,tokens),ended_at=? WHERE message_id=? AND state=?",
   pendingReadings: "SELECT * FROM ask_reading WHERE state='pending' AND at>=? ORDER BY at",
+  leftReadings: "SELECT * FROM ask_reading WHERE state IN ('failed','done') AND at>=?",
+  tiedTo: "SELECT ask_id FROM ask_message WHERE message_id=? AND ask_id<>''",
   update: "UPDATE ask SET title=?,state=?,now_text=?,now_at=?,result=?,link=?,reason=?,updated_at=?,ended_at=? WHERE id=?",
   event: "INSERT INTO ask_event(ask_id,kind,data,at) VALUES (?,?,?,?)",
   decided: "SELECT how FROM ask_message WHERE message_id=?",
@@ -95,6 +97,10 @@ export function createAskStore({ handle, now = Date.now }) {
       return run(ASK_SQL.moveReading, state, version, model, json(shown), json(answer), json(decided), ms, json(tokens), state === "pending" ? null : now(), messageId, from).changes === 1;
     },
     pendingReadings: (since) => all(ASK_SQL.pendingReadings, since),
+    /** Readings that ended, failed or done, newest first. */
+    leftReadings: (since) => all(ASK_SQL.leftReadings, since).sort((a, b) => b.at - a.at),
+    /** The asks a message is tied to. */
+    tiedTo: (messageId) => all(ASK_SQL.tiedTo, messageId).map((r) => r.ask_id),
     openAsks: (project, max) => all(ASK_SQL.open, project, max),
     endedAsks: (project, since) => all(ASK_SQL.ended, project, since).sort((a, b) => b.updated_at - a.updated_at),
     create({ project, title, nowText = null, session, opening = null, openedMessage = null }) {

@@ -54,6 +54,7 @@ export function createSideChats({
   const lineTool = createLineTool({
     handle, work, reader, lineProjects, trialProjects: () => asks.trialProjects(), facts,
     listMessages: (sid, o) => oc.listMessages(sid, o), timeline: (sid, o) => oc.listRawTimeline(sid, o), userStarted, thread, publish,
+    readMessage: (sid, id) => oc.getMessage(sid, id), warn,
   });
 
   const asksRead = createAsksRead({

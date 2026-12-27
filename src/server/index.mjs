@@ -3535,7 +3535,7 @@ const asks = createAsksEngine({
 });
 asksRef = asks;
 void asks.start().catch((e) => console.warn("[asks] couldn't note when the trial projects were turned on:", e?.message ?? e));
-const asksRoute = createAsksRoute({ engine: asks, readJsonBody: (req) => readJsonBody(req), respondJson });
+const asksRoute = createAsksRoute({ engine: asks, lineNote: (sid) => sideChatsRef?.lineTool.noteFor(sid), readJsonBody: (req) => readJsonBody(req), respondJson });
 // Side chats (src/server/asks), off unless `asks.lineProjects` names a project.
 const sideChats = createSideChats({
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,

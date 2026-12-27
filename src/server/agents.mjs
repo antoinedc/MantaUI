@@ -1184,6 +1184,7 @@ export const ASK_LINE_RULES = [
   "- A line with its own conversation runs there: don't do its work, launch or check its tasks here. Pass what the user says about it, notifications too, with `add`. A joined message isn't passed on until you do.",
   "- One message about several lines: `add` it to each. When it is unclear which line they mean, ask them and change nothing.",
   "- A message that wasn't read or whose reading failed: file it yourself with `open`, `add` or `none`.",
+  "- A part of a read message that was left unfiled: `open` a line for it if it asks for something new.",
   "- What you do yourself: keep its sub-line with `now`, `finish` it when delivered, `drop` it when cancelled.",
   "- A finished line is taken up again by `add` with a new message or, when it has no conversation of its own, by `start` (or `now` when you do it yourself).",
   "- `merge` or `split` only when the user says two lines are one thing, or one line is two.",

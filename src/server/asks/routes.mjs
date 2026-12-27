@@ -1,7 +1,7 @@
 // POST /api/asks: the `ask` tool's one call. GET /api/asks/note: the lead's per-reply note. Both behind the box's auth gate (index.mjs).
 import { RequestError } from "../requests/errors.mjs";
 
-export function createAsksRoute({ engine, readJsonBody, respondJson, warn = console.warn }) {
+export function createAsksRoute({ engine, lineNote = async () => "", readJsonBody, respondJson, warn = console.warn }) {
   return async (req, res, url) => {
     if (url.pathname === "/api/asks/note") {
       const sessionID = url.searchParams.get("sessionID");
@@ -9,7 +9,9 @@ export function createAsksRoute({ engine, readJsonBody, respondJson, warn = cons
       else if (!sessionID) respondJson(res, 400, { error: "sessionID is required" });
       else {
         try {
-          respondJson(res, 200, { text: await engine.noteFor(sessionID) });
+          // The trial's note and side chats' own: a conversation has one of them, so the other is empty.
+          const texts = [await engine.noteFor(sessionID), await lineNote(sessionID)];
+          respondJson(res, 200, { text: texts.filter(Boolean).join("\n\n") });
         } catch (e) {
           warn("[asks] couldn't build the note:", e?.message ?? e);
           // class-2 (BET-1460): read by the lead's plugin, never shown.
