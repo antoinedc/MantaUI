@@ -365,3 +365,14 @@ test("an idle working conversation is woken once after two hours, and the main o
   assert.deepEqual(await w.work.workSessions(), [sid]);
   assert.equal(w.row(ask).state, "open");
 });
+
+test("merging two lines with conversations passes on what was written inside the merged one", async (t) => {
+  const w = box(t);
+  const from = await started(w, "Slow calendar", "the calendar is slow");
+  const into = await started(w, "Phone app", "the phone app is slow");
+  const inside = w.says("only in the month view", from.sid);
+  w.asks.decide(inside, from.ask, from.sid, "inside");
+  const why = w.says("those are the same thing");
+  await w.work.merge({ ask: from.ask, into: into.ask, messages: [why], sessionID: "ses_main" });
+  assert.match(w.texts(into.sid).at(-1), /> only in the month view/);
+});

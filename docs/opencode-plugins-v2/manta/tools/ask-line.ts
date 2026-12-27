@@ -14,7 +14,7 @@ export const tools: ToolDef[] = [
       "1 to 20 operations per call, all applied or none. " +
       "Operations: lines (what each message you are answering opened or joined, with its id, and the open lines); start (ask, brief, now): open the line's own conversation; " +
       "add (ask, messages, context, now): pass the user's messages to it; now (ask, now, title); finish (ask, result, link); drop (ask, reason); " +
-      "open (title, project, now, messages) and none (messages): only for a message that wasn't read or whose reading failed, and open also for a part `lines` shows as unfiled; " +
+      "open (title, project, now, messages) and none (messages): only for a message that wasn't read or whose reading failed, and open or none also for a part `lines` shows as unfiled; " +
       "merge (ask, into, messages) and split (ask, title, messages, words): only when a message of the user's asks for it, named in `messages`. " +
       "Titles are about five everyday words.",
     input: input({

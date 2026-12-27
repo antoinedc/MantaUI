@@ -360,7 +360,12 @@ export function createAskWork({
     stillOpen(to);
     if (!messages?.length) refuse("invalid_input", "Name the user's message that asks for this");
     await Promise.all(messages.map((id) => named(id, sessionID)));
-    const ownCopies = async (a) => (await Promise.all(tiesOf(a.id).map((t) => copyOf(t.message_id, t.session_id)))).sort((x, y) => x.at - y.at);
+    // Where both have a conversation, what was written inside the merged one goes along.
+    const written = (a) => (to.work_session ? family(a.id).flatMap((x) => store.messagesOf(x)).filter((m) => m.how === "inside") : []);
+    const ownCopies = async (a) => {
+      const ties = new Map([...tiesOf(a.id), ...written(a)].map((t) => [t.message_id, t.session_id]));
+      return (await Promise.all([...ties].map(([id, sid]) => copyOf(id, sid)))).sort((x, y) => x.at - y.at);
+    };
     // Taken over: the survivor's messages are what the conversation hasn't seen. Both had one: the other's go to the survivor's.
     const theirs = from.work_session ? await ownCopies(to.work_session ? from : to) : [];
 

@@ -427,3 +427,21 @@ test("Manta's own chat keeps only the old `ask` tool while a trial project exist
   w.facts.ses_main = { led: true, project: PROJECT, own: false };
   assert.equal(await w.tool.roleOf("ses_main"), "main");
 });
+
+test("none closes a part left unfiled, so the note stops naming it; a message wholly on a line stays refused", async (t) => {
+  const w = box(t);
+  const half = w.says("Sell gift cards. Maybe receipts too.");
+  w.reads(half, { opened: ["Gift cards"], unfiled: [{ sentences: ["Maybe receipts too."] }] });
+  const whole = w.says("Add refunds");
+  w.reads(whole, { opened: ["Refunds"] });
+  assert.match(await w.tool.noteFor("ses_main"), /Maybe receipts too/);
+  const none = async (id) => {
+    const messageID = `msg_reply_${id}`;
+    const ops = [{ op: "none", messages: [id] }];
+    w.sessions.ses_main.records.push({ id: messageID, type: "assistant", callID: id, status: "running", ops, time: { created: ++w.clock } });
+    return w.tool.apply({ sessionID: "ses_main", messageID, callID: id, ops });
+  };
+  await none(half);
+  assert.doesNotMatch(await w.tool.noteFor("ses_main"), /Maybe receipts too/);
+  await assert.rejects(none(whole), /already filed/);
+});

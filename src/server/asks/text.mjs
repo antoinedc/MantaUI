@@ -75,7 +75,7 @@ export function lineNoteText({ unfiled, idle, withProject = false }) {
   const parts = [];
   const one = (m) => {
     const line = m.text ? messageLine(m) : `- ${m.id}`;
-    return m.part ? `${line} (only this part is left: open a line for it if it asks for something new)` : line;
+    return m.part ? `${line} (only this part is left: open a line for it if it asks for something new, else close it with none)` : line;
   };
   if (unfiled.length) parts.push(`The user's messages not filed on the list yet (file each with ask_line):\n${unfiled.map(one).join("\n")}`);
   if (idle.length) parts.push(`Lines where nothing has started (start them, or do the work and keep them with now):\n${idle.map((a) => `${askLine(a)}${withProject ? ` (${a.project_slug})` : ""}`).join("\n")}`);

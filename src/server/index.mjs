@@ -3539,7 +3539,8 @@ const asksRoute = createAsksRoute({ engine: asks, lineNote: (sid) => sideChatsRe
 // Side chats (src/server/asks), off unless `asks.lineProjects` names a project.
 const sideChats = createSideChats({
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
-  promptOrigins, correlator: commandCorrelator, card: (id) => taskQuestions.get(id), runningSessions: () => sessionStatus.runningSessionIds(),
+  // read strictly: an unreadable question store must fail the list, not look like "no question"
+  promptOrigins, correlator: commandCorrelator, card: async (id) => (await taskQuestions.read(id)).question, runningSessions: () => sessionStatus.runningSessionIds(),
   publish: BUS_PUBLISH_DEPS.publish, readJsonBody: (req) => readJsonBody(req), respondJson,
 });
 sideChatsRef = sideChats;
