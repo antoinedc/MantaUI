@@ -58,6 +58,13 @@ const en = {
   },
   noSummary: (name) => `There's no summary for ${name} yet.`,
   chatNotReady: (name) => `${name}'s chat isn't ready yet. Say it again.`,
+  lookupNotFound: (name) => `I didn't find that in ${name}'s conversations, tasks or tracker.`,
+  lookupPartial: (name) => `I couldn't read everything in ${name}, and I didn't find it in the rest.`,
+  lookupFailed: "I couldn't look that up.",
+  lookupSlow: "That's taking too long. Ask me again in a moment.",
+  whatToLookUp: "What should I look up?",
+  aboutProject: (name, say) => `${name}: ${say}`,
+  asOf: (date) => `As of ${date.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}:`,
   sentTo: (name) => `Sent to ${name}.`,
   bye: "Bye.",
 };
@@ -111,6 +118,13 @@ const fr = {
   summaryNotTranslated: (name) => `Je n'ai pas réussi à traduire le résumé de ${name}. Redemande-le-moi.`,
   chatNotReady: (name) => `La discussion de ${name} n'est pas encore prête. Répète.`,
   sentTo: (name) => `Envoyé à ${name}.`,
+  lookupNotFound: (name) => `Je n'ai pas trouvé ça dans les discussions, les tâches ni le tracker de ${name}.`,
+  lookupPartial: (name) => `Je n'ai pas pu tout lire dans ${name}, et je ne l'ai pas trouvé dans le reste.`,
+  lookupFailed: "Je n'ai pas pu chercher ça.",
+  lookupSlow: "C'est trop long. Redemande-le-moi dans un instant.",
+  whatToLookUp: "Qu'est-ce que je dois chercher ?",
+  aboutProject: (name, say) => `${name} : ${say}`,
+  asOf: (date) => `Au ${date.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })} :`,
   bye: "Salut.",
 };
 

@@ -45,6 +45,7 @@ const clip = (text, max = SAY_MAX) => {
  * @param {object[]} deps.commands
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc
  * @param {(slug: string) => Promise<string|null>} deps.summaryOf
+ * @param {(question: object) => Promise<object>} deps.lookup  the answer to a question about a project (lookup.mjs)
  * @param {() => Promise<{slug: string, name: string}[]>} deps.projects
  * @param {(entry: object) => void} deps.log
  * @param {"en"|"fr"} [deps.language]  what Manta says (text.mjs)
@@ -52,7 +53,7 @@ const clip = (text, max = SAY_MAX) => {
  * @param {object} [deps.clock]
  * @param {() => void} [deps.onEnd]
  */
-export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null }) {
+export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, lookup, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null }) {
   const t = textsFor(language);
   const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
   let screen = { view: "other", project: null, page: null };
@@ -282,7 +283,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       screen, projects: list, callId, turn: r.id, at: r.endAt, t, log, language, talk, clock,
       words: prior ? `${prior} ${words}` : words,
       translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
-      rpc, summaryOf, window: inWindow,
+      rpc, summaryOf, lookup, window: inWindow,
       hush: () => {
         stops++;
         hush();
