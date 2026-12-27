@@ -31,6 +31,8 @@ export interface AskLine {
   id: string;
   title: string;
   state: AskState;
+  /** The user dropped it: it is listed as `earlier`, and says "Dropped" rather than "Done". */
+  dropped?: boolean;
   /** The second line: one plain sentence on what is true now. */
   line: string;
   result?: string;

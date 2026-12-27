@@ -31,4 +31,17 @@ describe("a line's conversation", () => {
     [...h.container.querySelectorAll("button")].find((b) => b.textContent === "Back to Manta")!.click();
     expect(onBack).toHaveBeenCalled();
   });
+
+  it.each([
+    [{ dropped: true }, "Dropped"],
+    [{}, "Done"],
+  ])("says in its header pill whether a finished line was dropped (%o)", async (over, word) => {
+    installMockApi({});
+    resetStore();
+    const line = { ...EXAMPLE_ASKS_LIST.asks[1], state: "earlier" as const, runs: [], ...over };
+    const askLine = { title: line.title, state: line.state, placeholder: "", uploadProject: null, onBack: vi.fn(), line, project: "harbor", show: vi.fn() };
+    h = mount(<ChatPanel sessionId={SID} tmuxSession={null} windowIndex={null} cwd="/x" isActive askLine={askLine} />);
+    await h.flush();
+    expect(h.container.querySelector(".asks-pill")?.textContent).toBe(word);
+  });
 });

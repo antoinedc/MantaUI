@@ -3804,7 +3804,7 @@ export function ChatPanel({
         </div>
       </Modal>
       {askLine ? (
-        <LineHeader title={askLine.title} state={askLine.state} active={isActive} onBack={askLine.onBack} />
+        <LineHeader title={askLine.title} state={askLine.state} dropped={askLine.line.dropped} active={isActive} onBack={askLine.onBack} />
       ) : (
       <SessionHeader
         sessionId={sessionId}

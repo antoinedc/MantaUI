@@ -10,6 +10,8 @@ import type { Block } from "../toolActivity";
 import type { LogoState } from "../work/StatusLogo";
 
 export const STATE_WORDS: Record<AskState, string> = { needs: "Needs you", stopped: "Didn’t finish", running: "Running", still: "Not moving", done: "Done", earlier: "Done" };
+/** What a line's state is called: a dropped line is listed with the done ones, but was not done. */
+export const stateWords = (a: Pick<AskLine, "state" | "dropped">): string => (a.dropped ? "Dropped" : STATE_WORDS[a.state]);
 export const STATE_MARK: Record<AskState, LogoState> = { needs: "you", stopped: "bad", running: "run", still: "wait", done: "ok", earlier: "idle" };
 
 const GROUPS: Array<{ state: AskState; heading: string; count: string }> = [
@@ -32,12 +34,13 @@ export function groupAsks(asks: AskLine[]) {
 }
 
 /** The words that close a line's conversation. A stopped line has its card instead, and running work says itself. */
-export function closingWords(a: Pick<AskLine, "state" | "line" | "movedAt">, now: number): string | null {
+export function closingWords(a: Pick<AskLine, "state" | "dropped" | "line" | "movedAt">, now: number): string | null {
   if (a.state === "still") return `${/[.!?…]$/.test(a.line) ? a.line : `${a.line}.`} Write below to get it going.`;
   if (a.state !== "done" && a.state !== "earlier") return null;
   const day = dayLabel(a.movedAt, now);
-  if (day === "Today") return `Done today ${formatClockTime(a.movedAt)}`;
-  return `Done ${day === "Yesterday" ? "yesterday" : day}`;
+  const word = a.dropped ? "Dropped" : "Done";
+  if (day === "Today") return `${word} today ${formatClockTime(a.movedAt)}`;
+  return `${word} ${day === "Yesterday" ? "yesterday" : day}`;
 }
 
 /** The text box's words for a line's conversation. */

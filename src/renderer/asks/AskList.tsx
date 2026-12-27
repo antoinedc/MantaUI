@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { AskLine } from "../../shared/askTypes";
 import { StatusLogo } from "../work/StatusLogo";
-import { groupAsks, STATE_MARK, STATE_WORDS } from "./model";
+import { groupAsks, STATE_MARK, stateWords } from "./model";
 
 export function AskList({ asks, openId, onOpen, onSeen }: {
   asks: AskLine[];
@@ -51,7 +51,7 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
       setShow(false);
       onOpen(a);
     }}>
-      <StatusLogo state={STATE_MARK[a.state]} label={STATE_WORDS[a.state]} />
+      <StatusLogo state={STATE_MARK[a.state]} label={stateWords(a)} />
       <span className="asks-title">{a.title}</span>
       <span className="asks-sub">{a.line}</span>
     </button>

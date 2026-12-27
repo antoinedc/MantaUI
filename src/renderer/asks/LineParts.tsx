@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import type { AskState } from "../../shared/askTypes";
 import { Button } from "../Button";
-import { STATE_WORDS } from "./model";
+import { stateWords } from "./model";
 
-export function LineHeader({ title, state, active, onBack }: { title: string; state: AskState; active: boolean; onBack: () => void }) {
+export function LineHeader({ title, state, dropped, active, onBack }: { title: string; state: AskState; dropped?: boolean; active: boolean; onBack: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (active) heading.current?.focus({ preventScroll: true });
@@ -17,7 +17,7 @@ export function LineHeader({ title, state, active, onBack }: { title: string; st
         Back to Manta
       </Button>
       <h3 ref={heading} tabIndex={-1}>{title}</h3>
-      <span className="asks-pill" data-state={state}>{STATE_WORDS[state]}</span>
+      <span className="asks-pill" data-state={dropped ? "dropped" : state}>{stateWords({ state, dropped })}</span>
     </div>
   );
 }
