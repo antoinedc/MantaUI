@@ -5,6 +5,7 @@
 // again together; speech that added no words keeps it. A command runs once, with an id made of the call and the request.
 import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
 import { checkChoice } from "./chooser.mjs";
+import { labelOf } from "./names.mjs";
 import { textsFor } from "./text.mjs";
 
 export const SILENCE_MS = 60_000;
@@ -249,7 +250,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     const prior = asked?.words ?? "";
     const chosen = result.choice;
     const choice = checkChoice(chosen, {
-      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, names: list.map((p) => p.name), commands, screen, language,
+      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, projects: list, commands, screen, language,
     });
     entry.result = choice.kind === "command" ? choice.name : choice.kind;
     if (choice.kind !== chosen.kind) entry.checkFailed = chosen.name;
@@ -392,7 +393,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     let opened;
     try {
-      opened = await openService({ names: list.map((p) => p.name), on, language });
+      opened = await openService({ names: list.map(labelOf), on, language });
     } catch (e) {
       log({ event: "service_open_failed", code: e?.code ?? "error", message: e?.message });
       return end(e?.code === "lost" ? "service_lost" : "service_refused");

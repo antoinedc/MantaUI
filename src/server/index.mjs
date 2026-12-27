@@ -4105,6 +4105,7 @@ const voice = createVoice({
   configGet: () => local.configGet(),
   rpc: (channel, arg) => dispatch(rpcHandlers, channel, arg === undefined ? [] : [arg]),
   summaryOf: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug]?.short ?? null,
+  foldersOf: (slug) => agentsEngine.registeredFoldersOf(slug),
 });
 voice.keepLog();
 // before the drain closes the sockets: the window is told the call ended

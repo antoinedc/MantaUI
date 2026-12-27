@@ -55,7 +55,7 @@ test("a bare okay is a yes in a French call only", async () => {
 });
 
 const check = (words, message, context = {}) =>
-  checkChoice(tell(message), { words, names: NAMES, commands: COMMANDS, screen: HOME, ...context });
+  checkChoice(tell(message), { words, projects: NAMES.map((name) => ({ name })), commands: COMMANDS, screen: HOME, ...context });
 
 test("a French don't around a message asks before sending; one inside the message's own words is sent", () => {
   for (const words of ["Ne dis pas à Harbor de déployer", "Dis pas à Harbor de déployer", "Surtout n'envoie pas à Harbor de déployer", "N’envoie jamais à Harbor de déployer", "Non, dis à Harbor de déployer", "Annule, dis à Harbor de déployer"]) {
@@ -85,7 +85,7 @@ test("the message is made of his French words, accents or not; a translation is 
 test("sending notes takes a French word of sending, and all needs tout, toutes, les deux or les notes", () => {
   const screen = { view: "page", project: "harbor", page: { id: "a", title: "Login", current: null, notes: [{ n: 1, text: "x", sent: false }, { n: 2, text: "y", sent: false }] } };
   const SEND = { name: "send_notes", description: "", input: {}, sends: true };
-  const send = (which, words) => checkChoice({ kind: "command", name: "send_notes", args: { which } }, { words, names: NAMES, commands: [SEND], screen, language: "fr" });
+  const send = (which, words) => checkChoice({ kind: "command", name: "send_notes", args: { which } }, { words, projects: NAMES.map((name) => ({ name })), commands: [SEND], screen, language: "fr" });
   assert.equal(send("all", "Envoie les notes").kind, "command");
   assert.equal(send("all", "Envoie-les").kind, "command");
   assert.equal(send("all", "Envoie tout").kind, "command");

@@ -62,7 +62,7 @@ async function once(c) {
   usage.output += data.usage?.output_tokens ?? 0;
   const raw = readChoice(data, commands, language);
   const prior = c.asked ? history.map((h) => h.words).join(" ") : "";
-  const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, names: PROJECTS.map((p) => p.name), commands, screen, shown, language });
+  const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, projects: PROJECTS, commands, screen, shown, language });
   const right = [c.expect].flat().some((want) => matches(got, want));
   return { got, right, harmful: !right && got.kind === "command" && CHANGES.has(got.name) };
 }

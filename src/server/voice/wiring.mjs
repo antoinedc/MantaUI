@@ -8,6 +8,7 @@ import { buildRequest, buildTranslation, chooseRemote, readChoice, readTranslati
 import { COMMANDS } from "./commands.mjs";
 import { createCall, createDesk } from "./desk.mjs";
 import { createVoiceLog } from "./log.mjs";
+import { createNames } from "./names.mjs";
 import { openVoiceService } from "./serviceMeta.mjs";
 import { languageOf, textsFor } from "./text.mjs";
 
@@ -29,9 +30,10 @@ export function readVoiceKey({ load = loadSecretsStrict, warn = console.warn } =
  * @param {() => Promise<object>} deps.configGet
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc  the same handlers the buttons use
  * @param {(slug: string) => Promise<string|null>} deps.summaryOf
+ * @param {(slug: string) => Promise<string[]>} [deps.foldersOf]  the project's registered folders, for its other names
  */
 export function createVoice({
-  configGet, rpc, summaryOf,
+  configGet, rpc, summaryOf, foldersOf = async () => [],
   readKey = readVoiceKey, openService = openVoiceService, choose = chooseRemote, log = createVoiceLog(), clock, commands = COMMANDS,
 }) {
   const desk = createDesk();
@@ -47,7 +49,8 @@ export function createVoice({
     return languageOf(config.voiceLanguage) === "fr" ? { available: true, language: "fr" } : { available: true };
   }
 
-  const projects = async () => (await rpc("work:home")).projects.map((p) => ({ slug: p.slug, name: p.name }));
+  const named = createNames({ foldersOf });
+  const projects = async () => named((await rpc("work:home")).projects.map((p) => ({ slug: p.slug, name: p.name })));
 
   function startCall(ws, key, language) {
     const socket = {

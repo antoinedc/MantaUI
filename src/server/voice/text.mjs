@@ -32,6 +32,7 @@ const en = {
   unclear: "What should I do?",
   sendOrNot: "Should I send that or not?",
   whichProject: "Which project?",
+  orProject: (a, b) => `${a} or ${b}?`,
   whatTell: (name) => `What should I tell ${name}?`,
   whatNote: "What should the note say?",
   sendNote: "Should I send the note?",
@@ -84,6 +85,7 @@ const fr = {
   unclear: "Qu'est-ce que je dois faire ?",
   sendOrNot: "Je l'envoie ou pas ?",
   whichProject: "Quel projet ?",
+  orProject: (a, b) => `${a} ou ${b} ?`,
   whatTell: (name) => `Qu'est-ce que je dis à ${name} ?`,
   whatNote: "Qu'est-ce que je mets dans la note ?",
   sendNote: "J'envoie la note ?",
@@ -111,6 +113,9 @@ const fr = {
   sentTo: (name) => `Envoyé à ${name}.`,
   bye: "Salut.",
 };
+
+/** "Harbor or Lantern?" when a name was nearly one of them, else "Which project?". */
+export const whichOf = (t, closest) => (closest?.length === 2 ? t.orProject(...closest) : t.whichProject);
 
 export const TEXTS = { en, fr };
 export const textsFor = (language) => TEXTS[languageOf(language)];

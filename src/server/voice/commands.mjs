@@ -10,6 +10,8 @@
 // `{ ok: true, data } | { ok: false, code, message } | { timedOut: true }`, `summaryOf(slug)`.
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
+import { projectByName } from "./names.mjs";
+import { whichOf } from "./text.mjs";
 
 const object = (properties = {}, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const project = { type: "string", description: "One of the project names, exactly" };
@@ -19,8 +21,8 @@ const nameOf = (ctx, slug) => ctx.projects.find((p) => p.slug === slug)?.name ??
 /** The project a command is about: the one named, else the one on screen. Returns `{ slug, name }`, or `{ ask }` when neither says. */
 export function projectOf(ctx, name) {
   if (name) {
-    const found = ctx.projects.find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase());
-    return found ? { slug: found.slug, name: found.name } : { ask: ctx.t.whichProject };
+    const { project: found, closest } = projectByName(ctx.projects, name);
+    return found ? { slug: found.slug, name: found.name } : { ask: whichOf(ctx.t, closest) };
   }
   const slug = ctx.screen.project;
   const current = slug ? nameOf(ctx, slug) : null;

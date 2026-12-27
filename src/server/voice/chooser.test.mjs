@@ -14,7 +14,7 @@ const LEAVE = { name: "leave_note", description: "Leave a note.", input: { type:
 const ANSWER = { name: "answer_question", description: "Answer.", input: { type: "object", properties: { option: { type: "string" } }, required: ["option"] }, sends: true };
 const ALL = [...COMMANDS, SEND_NOTES, LEAVE, ANSWER];
 
-const check = (name, args, words, context = {}) => checkChoice({ kind: "command", name, args }, { words, names: NAMES, commands: ALL, screen: HOME, ...context });
+const check = (name, args, words, context = {}) => checkChoice({ kind: "command", name, args }, { words, projects: PROJECTS, commands: ALL, screen: HOME, ...context });
 const page = (drafts, current = null) => ({ view: "page", project: "harbor", page: { id: "a", title: "Login", current, notes: Array.from({ length: drafts }, (_, i) => ({ n: i + 1, text: "x", sent: false })) } });
 
 test("the request: the small model, minimal effort, not stored, one function per command and per result", () => {
@@ -76,7 +76,7 @@ test("wanted and question longer than the limit are replaced", () => {
 
 test("the project must be exactly one of the real names", () => {
   assert.equal(check("open_project", { project: "Harbor" }, "open harbor").kind, "command");
-  assert.deepEqual(check("open_project", { project: "Harbour Two" }, "open harbour two"), { kind: "unclear", question: "Which project?" });
+  assert.deepEqual(check("open_project", { project: "Harbour Two" }, "open harbour two"), { kind: "unclear", question: "Harbor or Lantern?" }); // nearly one of them: the closest two
   assert.deepEqual(check("open_page", { project: "Atlas" }, "open atlas"), { kind: "unclear", question: "Which project?" });
   assert.equal(check("open_page", {}, "show me the page").kind, "command");
 });
