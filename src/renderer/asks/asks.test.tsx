@@ -54,9 +54,14 @@ const onScreen = (id: string) =>
 
 let list: AsksList;
 let hint: (p: AsksChangedHint) => void;
+let stream: (ev: { sub: string }) => void;
 const api = {
   asksList: vi.fn(async () => list),
   asksSeen: vi.fn(async () => ({ ok: true as const })),
+  onStreamEvent: (cb: (ev: { sub: string }) => void) => {
+    stream = cb;
+    return () => {};
+  },
   onAsksChanged: (cb: (p: AsksChangedHint) => void) => {
     hint = cb;
     return () => {};
@@ -147,6 +152,13 @@ describe("useAsks", () => {
     await waitFor(() => expect(state()).toBe("earlier"));
   });
 
+  it("reads the list again after a reconnect", async () => {
+    const h = renderHook(({ p }) => useAsks({ project: p, uploadProject: null, showWhere }), { initialProps: { p: "envie" } });
+    await waitFor(() => expect(h.result.current.asks.length).toBeGreaterThan(1));
+    list = { ...EXAMPLE_ASKS_LIST, asks: EXAMPLE_ASKS_LIST.asks.slice(0, 1) };
+    act(() => stream({ sub: "resync" }));
+    await waitFor(() => expect(h.result.current.asks).toHaveLength(1));
+  });
   it("keeps the last list and says why when a re-read fails", async () => {
     const h = hook();
     await waitFor(() => expect(h.result.current.on).toBe(true));

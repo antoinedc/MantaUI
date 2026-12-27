@@ -80,7 +80,7 @@ async function box(t, { lines = [PROJECT] } = {}) {
   w.side = createSideChats({
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
     agents: { classifySession, projectScope }, promptOrigins: origins, correlator, card: strictCard(w.questions),
-    answerRecommended: (id, messageID) => w.questions.answerRecommended(id, messageID), runningSessions: () => [], publish,
+    answerRecommended: (id, messageID) => w.questions.answerRecommended(id, messageID), runningSessions: () => [], publish, subscribe: () => {},
     readJsonBody: async () => ({}), respondJson: () => {}, warn: () => {},
   });
   w.asks = createAskStore({ handle: store.trackerHandle() });

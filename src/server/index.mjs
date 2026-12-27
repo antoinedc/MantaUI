@@ -3544,7 +3544,7 @@ const sideChats = createSideChats({
   handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
   // read strictly: an unreadable question store must fail the list, not look like "no question"
   promptOrigins, correlator: commandCorrelator, card: strictCard(taskQuestions), answerRecommended: (id, messageID) => taskQuestions.answerRecommended(id, messageID), runningSessions: () => sessionStatus.runningSessionIds(),
-  publish: BUS_PUBLISH_DEPS.publish, readJsonBody: (req) => readJsonBody(req), respondJson,
+  publish: BUS_PUBLISH_DEPS.publish, subscribe: (listener) => bus.subscribe(listener), readJsonBody: (req) => readJsonBody(req), respondJson,
 });
 sideChatsRef = sideChats;
 oc.setAskReader(sideChats.reader);

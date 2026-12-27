@@ -3,6 +3,7 @@
 // (wiring.test.mjs). Nothing here does anything until `asks.lineProjects` names a project.
 import { createUserStarted } from "../chatCommandRules.mjs";
 import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
+import { createListChanges } from "./changes.mjs";
 import { createSessionFacts } from "./engine.mjs";
 import { createLineRoute, createLineTool } from "./lineTool.mjs";
 import { createAskQuestions } from "./questions.mjs";
@@ -26,9 +27,10 @@ import { createAskWork } from "./work.mjs";
  * @param {(id: string, messageID: string) => Promise<{ok: boolean, error?: string, question?: object}>} deps.answerRecommended
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ * @param {(listener: (event: object) => void) => void} deps.subscribe  the bus publish goes to
  */
 export function createSideChats({
-  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, readJsonBody, respondJson,
+  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, subscribe, readJsonBody, respondJson,
   warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
@@ -81,6 +83,9 @@ export function createSideChats({
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
     runningSessions, finishes: (project) => work.finishes(project), notes: (project) => notes.list(project),
   });
+
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish });
+  subscribe((evt) => void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e)));
 
   return {
     work,

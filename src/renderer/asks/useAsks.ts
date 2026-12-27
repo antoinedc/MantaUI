@@ -45,9 +45,14 @@ export function useAsks({ project, uploadProject, showWhere }: {
     const off = window.api.onAsksChanged?.((p) => {
       if (p.project === project) void load();
     });
+    // What changed while the box wasn't connected was announced to nobody.
+    const offStream = window.api.onStreamEvent?.((ev) => {
+      if (ev.sub === "resync") void load();
+    });
     return () => {
       live = false;
       off?.();
+      offStream?.();
       // the visit is over: its done lines move on, and the line that was open is closed
       shownDone.current.clear();
       seenSent.current.clear();

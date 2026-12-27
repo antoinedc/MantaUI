@@ -60,7 +60,7 @@ function box(t, { lines = [PROJECT] } = {}) {
     w.side = createSideChats({
       handle: store.trackerHandle(), asks: engine, oc, handoff, delegate: { loadRecordsStrict: async () => [], repointSessions: async () => 0 },
       agents: facts, promptOrigins: origins, correlator: { isUserCommand: () => false, originOf: () => null }, card,
-      runningSessions: () => [], publish: (e) => w.events.push(e), readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
+      runningSessions: () => [], publish: (e) => w.events.push(e), subscribe: () => {}, readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
     });
   };
   w.restart();

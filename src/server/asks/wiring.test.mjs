@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mapTimeline } from "../../shared/opencodeV2.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
+import { createBus } from "../events.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createAsksEngine, createSessionFacts } from "./engine.mjs";
 import { createAsksRoute } from "./routes.mjs";
@@ -18,20 +19,25 @@ const oneLine = JSON.stringify({ parts: [part([1], "request", "Sell gift cards",
 
 function box(t, { lines = [PROJECT], trial = [] } = {}) {
   const { store, origins } = askStores(t, "asks-wired-");
-  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], commands: new Map(), answer: oneLine };
+  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], commands: new Map(), answer: oneLine };
   const session = (id) => (w.sessions[id] ??= { id, records: [], calls: [], inbox: [], time: { updated: w.clock } });
   const thread = (sid) => createThreadResolver({ records: {}, links: {} })(sid);
   const classifySession = async (sid) => {
     w.classified.push(sid);
     return "led";
   };
-  const projectScope = async (sid) => (sid === "ses_own" ? { kind: "all" } : { kind: "project", project: PROJECT });
+  // Manta's own chat reaches everything; a conversation created for a line reaches what its folder belongs to
+  const projectScope = async (sid) => {
+    const folder = w.sessions[sid]?.created?.directory ?? w.sessions[sid]?.folder ?? DIR;
+    return sid === "ses_own" || folder !== DIR ? { kind: "all" } : { kind: "project", project: PROJECT };
+  };
+  w.projectScope = projectScope;
   const messages = (sid) => [...mapTimeline(session(sid).records.filter((r) => r.type === "user"), { sessionID: sid }), ...session(sid).calls];
   const oc = {
     getMessage: async (sid, id) => messages(sid).find((m) => m.info.id === id) ?? null,
     readMessageStrict: async (sid, id) => ({ state: session(sid).records.some((r) => r.id === id) ? "found" : "missing" }),
     listInbox: async (sid) => session(sid).inbox,
-    readSession: async (sid) => (w.sessions[sid] ? { state: "found", session: { directory: DIR, time: w.sessions[sid].time } } : { state: "missing" }),
+    readSession: async (sid) => (w.sessions[sid] ? { state: "found", session: { directory: w.sessions[sid].folder ?? DIR, time: w.sessions[sid].time } } : { state: "missing" }),
     createSession: async (args) => void Object.assign(session(args.id), { created: args }),
     getSessionStatus: async () => "idle",
     generateTextStrict: async (a) => {
@@ -52,6 +58,7 @@ function box(t, { lines = [PROJECT], trial = [] } = {}) {
   const config = { asks: { lineProjects: lines, trialProjects: trial } };
   const correlator = { originOf: (id) => w.commands.get(id) ?? null, isUserCommand: (_sid, id) => w.commands.has(id) };
   const card = async (id) => w.cards[id] ?? null;
+  w.bus = createBus();
   const publish = (e) => w.events.push(e);
   w.engine = createAsksEngine({
     handle: store.trackerHandle(), configGet: async () => config, facts: createSessionFacts({ classifySession, projectScope }),
@@ -60,7 +67,7 @@ function box(t, { lines = [PROJECT], trial = [] } = {}) {
   });
   w.side = createSideChats({
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
-    agents: { classifySession, projectScope }, promptOrigins: origins, correlator, card, runningSessions: () => [], publish,
+    agents: { classifySession, projectScope, registeredFoldersOf: async () => w.folders }, promptOrigins: origins, correlator, card, runningSessions: () => w.running, publish, subscribe: (fn) => w.bus.subscribe(fn),
     readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
   });
   w.asks = createAskStore({ handle: store.trackerHandle() });
@@ -277,4 +284,47 @@ test("the note route gives the trial's note and side chats' own", async () => {
   });
   await route({ method: "GET" }, {}, new URL("http://box/api/asks/note?sessionID=ses_main"));
   assert.deepEqual(sent, [[200, "lines of ses_main"]]);
+});
+
+test("a turn, a task or a card of a line announces the list without Manta using its tool, and nothing is announced with side chats off", async (t) => {
+  const lines = [PROJECT];
+  const w = box(t, { lines });
+  w.says("Sell gift cards");
+  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
+  const { results: [{ sessionId }] } = await w.call("ses_main", [{ op: "start", ask, brief: "Sell gift cards." }]);
+  w.jobs.push({ id: "job_1", status: "running", createdAt: ++w.clock, parentSessionID: sessionId, childSessionID: "ses_task" });
+  await w.engine.link({ kind: "run", ref: "job_1", fromSession: sessionId, named: ask });
+  w.cards.que_1 = { id: "que_1", state: "open", questions: [{ question: "Which colour?" }] };
+  await w.engine.link({ kind: "card", ref: "que_1", fromSession: sessionId, named: ask });
+
+  /** What the bus said, then what the announced list says. */
+  async function after(event) {
+    await flush();
+    w.events.length = 0;
+    w.bus.publish(event);
+    await flush();
+    const announced = w.events.filter((e) => e.kind === "asks.changed").map((e) => e.payload.project);
+    const [line] = (await w.side.asksRead.list(PROJECT)).asks ?? [];
+    return [announced, line?.state];
+  }
+  const turn = (running, sid = sessionId) => ({ kind: "stream", sub: running ? "running" : "turnComplete", sessionId: sid, payload: { running } });
+  const task = (status) => ({ kind: "delegate.updated", payload: { id: "job_1", status } });
+  const answered = { kind: "taskQuestion", payload: { id: "que_1", state: "answered" } };
+
+  w.cards.que_1.state = "answered";
+  assert.deepEqual(await after(answered), [[PROJECT], "running"]);
+  w.jobs[0].status = "failed";
+  assert.deepEqual(await after(task("failed")), [[PROJECT], "stopped"]);
+  assert.deepEqual((await after(task("failed")))[0], [], "the same status again says nothing");
+  w.running = [sessionId];
+  assert.deepEqual(await after(turn(true)), [[PROJECT], "running"]);
+  assert.deepEqual((await after(turn(true)))[0], []);
+  w.running = [];
+  assert.deepEqual(await after(turn(false)), [[PROJECT], "stopped"]);
+  assert.deepEqual((await after(turn(true, "ses_main")))[0], [], "the main conversation's turns don't move a line");
+
+  lines.length = 0;
+  for (const event of [turn(true), task("running"), { ...answered, payload: { id: "que_1", state: "open" } }]) {
+    assert.deepEqual((await after(event))[0], []);
+  }
 });
