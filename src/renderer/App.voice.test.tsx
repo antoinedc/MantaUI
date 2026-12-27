@@ -176,6 +176,7 @@ describe("a voice call in App", () => {
 
   it("Talk moves the focus to the bar, and a bar that only changes panel leaves the focus alone", async () => {
     await toConversation();
+    await act(() => new Promise<void>((r) => setTimeout(r, 50))); // (the conversation focuses its composer a frame after it opens)
     const f = fakeCall({ command: runWindowCommand });
     talk().focus(); // Chromium focuses a pressed button; jsdom's click() doesn't
     await press(talk());
