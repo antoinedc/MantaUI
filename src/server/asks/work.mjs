@@ -45,7 +45,7 @@ const quoted = (text) => text.split("\n").map((l) => `> ${l}`).join("\n");
 
 export function createAskWork({
   handle, lineEnabled, lineProjects, thread, userStarted, commandOf, readMessage, readMessageStrict, listInbox, readSession, createSession,
-  send, postSynthetic, isRunning, runs, repointSessions, card, publish, now = Date.now, warn = console.warn,
+  send, postSynthetic, noteBody, isRunning, runs, repointSessions, card, publish, now = Date.now, warn = console.warn,
 }) {
   const store = createAskStore({ handle, now });
   const changed = (project) => publish({ kind: "asks.changed", payload: { project } });
@@ -108,7 +108,8 @@ export function createAskWork({
 
   const outbox = () => value(OUTBOX) ?? [];
   const enqueue = (entries) => keep(OUTBOX, [...outbox(), ...entries.map((e) => ({ attempts: 0, ...e }))]);
-  const patch = (id, fields) => handle.tx(() => keep(OUTBOX, outbox().map((e) => (e.id === id ? { ...e, ...fields } : e))));
+  const write = (id, fields) => keep(OUTBOX, outbox().map((e) => (e.id === id ? { ...e, ...fields } : e)));
+  const patch = (id, fields) => handle.tx(() => write(id, fields));
   const drop = (id) => handle.tx(() => keep(OUTBOX, outbox().filter((e) => e.id !== id)));
   // Words of Manta's or the box's are marked, so no screen shows them as something the user wrote; a user's copied message says where from.
   const prompt = (ask, text, extra = {}) => ({ kind: "prompt", ask, id: mintPromptId(), text, metadata: { askManta: { ask } }, ...extra });
@@ -116,7 +117,9 @@ export function createAskWork({
     ...(m.attachments.length ? { attachments: m.attachments } : {}),
     metadata: { askFrom: { sessionId: m.sessionId, messageId: m.messageId } },
   });
-  const laneOf = (e) => (e.kind === "finish" ? `post:${e.ask}` : store.survivor(e.ask).id);
+  /** Posts to a main conversation (a finish, a note). The rest of the outbox goes to the ask's own. */
+  const isPost = (e) => e.kind === "finish" || e.kind === "note";
+  const laneOf = (e) => (e.kind === "finish" ? `post:${e.ask}` : e.kind === "note" ? `note:${e.session}` : store.survivor(e.ask).id);
 
   /** Is `id` already in the conversation, delivered or waiting? For a repeat only. Throws when that can't be told. */
   async function arrived(sessionId, id) {
@@ -155,7 +158,7 @@ export function createAskWork({
     if (e.tried && (await arrived(target, e.id))) return;
     patch(e.id, { tried: true });
     try {
-      await postSynthetic(target, {
+      await postSynthetic(target, e.kind === "note" ? await noteBody(e.id, target) : {
         id: e.id,
         text: `"${e.title}" is finished: ${e.text} The user already sees this sentence and the notification is already decided: don't repeat it or notify. (ask ${e.ask})`,
         description: e.text,
@@ -164,7 +167,7 @@ export function createAskWork({
       });
     } catch (err) {
       if (err?.status !== 404) throw err;
-      warn(`[asks] the result of ${e.ask} was not posted: its conversation is gone`);
+      warn(`[asks] the ${e.kind === "note" ? "note" : "result"} of ${e.ask} was not posted: its conversation is gone`);
     }
   }
 
@@ -195,7 +198,7 @@ export function createAskWork({
   /** Sends what is due, then says whether everything for this ask's conversation went out. */
   async function sent(askId) {
     await pump();
-    const left = outbox().find((e) => e.kind !== "finish" && store.survivor(e.ask).id === askId);
+    const left = outbox().find((e) => !isPost(e) && store.survivor(e.ask).id === askId);
     return { delivered: !left, ...(left?.problem ? { problem: left.problem } : {}) };
   }
 
@@ -463,7 +466,7 @@ export function createAskWork({
 
   /** One wake for a working conversation where nothing has moved for two hours. Never the main one. */
   async function wake(a, jobs) {
-    if (outbox().some((e) => e.kind !== "finish" && store.survivor(e.ask).id === a.id)) return;
+    if (outbox().some((e) => !isPost(e) && store.survivor(e.ask).id === a.id)) return;
     const links = linksOf(a.id);
     const mine = links.filter((l) => l.kind === "run").map((l) => jobs.get(l.ref)).filter(Boolean);
     if (mine.some((j) => RUN_LIVE.has(j.status))) return;
@@ -499,5 +502,8 @@ export function createAskWork({
   /** Where the conversations of open asks are now (the watcher of commands killed by a restart needs them). */
   const workSessions = async () => (await openWithConversation()).map((a) => live(a.work_session));
 
-  return { start, tell, finish, merge, split, plans, pump, sent, named, mainOf, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
+  // notes.mjs keeps its notes in this outbox. No transaction of its own here: the caller's, or the one statement.
+  const outboxOf = { list: outbox, add: enqueue, patch: write, newId: mintPromptId };
+
+  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
 }
