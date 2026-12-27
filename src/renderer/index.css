@@ -19,6 +19,7 @@
 @import "./work/wmRoutineReport.css";
 @import "./work/wmRoutineSettings.css";
 @import "./work/workConversation.css";
+@import "./voiceCall/voiceBar.css";
 
 @tailwind base;
 @tailwind components;

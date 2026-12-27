@@ -1,0 +1,25 @@
+/* The voice call's bar (voiceCall/VoiceBar.tsx): a row in the layout at the foot of whatever it is drawn in. No motion. */
+.voice-bar { flex: none; box-sizing: border-box; width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--border-subtle); background: var(--card); color: var(--tx1); font-size: 13.5px; }
+.voice-bar:focus { outline: none; }
+.voice-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.voice-bar-state { margin: 0; color: var(--tx3); white-space: nowrap; }
+.voice-bar-line { margin: 0; flex: 1 1 12rem; min-width: 0; max-height: 4.5em; overflow-y: auto; overflow-wrap: anywhere; line-height: 1.5; }
+.voice-bar-actions { display: flex; gap: 6px; margin-left: auto; }
+.voice-bar-btn { min-height: 28px; min-width: 56px; padding: 3px 10px; border: 1px solid var(--line2); border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.voice-bar-btn[aria-pressed="true"] { background: var(--wait-bg); color: var(--wait); border-color: currentColor; }
+.voice-bar-btn[aria-expanded="true"] { border-color: var(--accent); }
+.voice-bar-btn:disabled { opacity: 0.5; cursor: default; }
+.voice-bar-btn:focus-visible, .voice-bar-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.voice-bar-input { flex: 1 0 100%; box-sizing: border-box; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--canvas); color: inherit; font: inherit; }
+
+/* In a side panel the bar is its foot: the panel is a column while it holds one, and the bar stays at the bottom while the text scrolls. */
+dialog.wm-sheet[open]:has(> .voice-bar) { display: flex; flex-direction: column; }
+dialog.wm-sheet[open]:has(> .voice-bar) > * { flex-shrink: 0; }
+dialog.wm-sheet[open] > .wm-pagecol:has(~ .voice-bar) { flex-shrink: 1; }
+dialog.wm-sheet > .voice-bar { margin-top: auto; position: sticky; bottom: 0; }
+dialog.wm-sheet[data-expanded] > .voice-bar { max-width: none; }
+
+/* Settings covers the window: the bar is a second row, under both columns. */
+.wm-set:has(> .voice-bar) { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.wm-set:has(> .voice-bar) > :is(:first-child, :last-child) { grid-row: 1; min-height: 0; }
+.wm-set > .voice-bar { grid-column: 1 / -1; grid-row: 2; }

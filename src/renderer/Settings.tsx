@@ -78,6 +78,7 @@ import {
   type SettingEntry,
   type SettingSectionId,
 } from "../shared/settingsSchema";
+import { VoiceSlot } from "./voiceCall/VoiceBar";
 
 const PLATFORM = "desktop" as const;
 
@@ -1526,6 +1527,9 @@ export function Settings({
           })}
         </nav>
       </div>
+
+      {/* between the two columns, not last: the styles of Settings find its sidebar and content as first and last child */}
+      <VoiceSlot layer="settings" />
 
       {/* Main content area */}
       <div className="flex-1 flex flex-col min-w-0">

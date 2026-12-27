@@ -69,6 +69,10 @@ import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
 import { PagePanel } from "./work/PagePanel";
 import { InlineHtmlPanel } from "./work/InlineHtmlPanel";
+import { endCall } from "./voiceCall/call";
+import { refreshVoiceStatus } from "./voiceCall/availability";
+import { VoiceSlot } from "./voiceCall/VoiceBar";
+import { useVoiceWindow } from "./voiceCall/useVoiceWindow";
 import { DecisionContextPanel } from "./work/DecisionContextPanel";
 import { AgentSessionView } from "./work/AgentSessionView";
 import { SessionsTab } from "./work/SessionsTab";
@@ -1440,6 +1444,13 @@ function Shell() {
     void Notification.requestPermission();
   }, []);
 
+  // Voice call (voiceCall/): whether Talk is drawn is asked again with each new transport or reconnect.
+  const boxConnected = connectionState.state === "connected";
+  useEffect(() => {
+    void refreshVoiceStatus(); // never rejects
+  }, [apiGeneration, boxConnected]);
+  useEffect(() => () => endCall(), []);
+
   // Without this, dropping a file anywhere outside the terminal area causes
   // Chromium to navigate the renderer to the file:// URL.
   useEffect(() => {
@@ -1626,6 +1637,23 @@ function Shell() {
     () => (previewPath ? [artifactForPath(previewPath)] : []),
     [previewPath],
   );
+
+  // What a voice call sees of the window, and how it opens things: the same calls the clicks make.
+  useVoiceWindow({
+    wmView,
+    setWmView,
+    openWmPage,
+    openProject: wmProject.open,
+    activeWindow: activeProjectName && activeWindowByProject[activeProjectName] !== undefined ? { tmuxSession: activeProjectName, windowIndex: activeWindowByProject[activeProjectName] } : null,
+    settingsOpen,
+    clearOverlays: () => {
+      setSettingsOpen(false);
+      setSearchOpen(false);
+      setWmDrawerOpen(false);
+      setPreviewPath(null);
+      setResumeModalOpen(false);
+    },
+  });
 
   const activeWinName = activeProject?.windows.find(
     (w) => w.index === activeWindowByProject[activeProjectName!],
@@ -2413,6 +2441,7 @@ function Shell() {
             </>
           )}
         </div>
+        <VoiceSlot layer="main" />
       </main>
       {narrow && (
         <WmDrawer open={wmDrawerOpen} onClose={() => setWmDrawerOpen(false)}>
