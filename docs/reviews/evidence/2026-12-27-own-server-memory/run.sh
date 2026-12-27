@@ -27,6 +27,7 @@ vm() {
   delete
   slug=dev-better-ui-mem-$1-$(date +%s)
   freestyle vm create --snapshot-id "$2" --slug "$slug" --no-ssh --idle-timeout-seconds 900 --metadata purpose=dev-build --metadata project=better-ui >/dev/null || exit 1
+  freestyle vm resize "$slug" --storage 40960 >/dev/null || exit 1   # joining needs 20 GB free; the small image has 8
   for f in change.tgz base.tgz run.sh; do freestyle vm scp "$tmp/$f" "$slug:/root/$f" >/dev/null || exit 1; done
   on 'for t in change base; do mkdir -p /root/$t && tar -xzf /root/$t.tgz -C /root/$t; done; cp -a /root/change /work && chmod -R a+rwX /work' || exit 1
 }
