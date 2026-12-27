@@ -8,9 +8,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
+import { createDeliveryJournal } from "../requests/delivery.mjs";
+import { requestTitleOfChild, sourceMessageOfChild } from "../topics/requestFacts.mjs";
 import { createTrackerEngine } from "./engine.mjs";
 import { seq } from "../work/scaleFixture.mjs";
-import { unkeyedLookups } from "../work/queryPlan.mjs";
+import { planOf, unkeyedLookups } from "../work/queryPlan.mjs";
 
 const NOW = 1_800_000_000_000;
 const P = "proj-1";
@@ -114,4 +116,54 @@ test("one tracker pass over a live-sized history takes well under the freeze it 
 test("a pass opens no transaction for a finished item whose lines were already looked at", async (t) => {
   const { tx } = await onePass(t);
   assert.ok(tx < LOOKED_AT, `${tx} transactions for ${LOOKED_AT} such items (each one reads the whole store again)`);
+});
+
+/** A store opened by the real code (request store and delivery journal), in a folder of its own. */
+function openedStore(t) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-lookup-plans-"));
+  const path = join(dir, "state.sqlite");
+  const store = createRequestStore({ path, now: () => NOW });
+  const journal = createDeliveryJournal(store, path);
+  journal.get("job", "none");
+  t.after(() => { journal.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { path, store, journal };
+}
+
+/** The statements prepared while `fn` runs. */
+function preparedBy(t, fn) {
+  const seen = [];
+  const prepare = DatabaseSync.prototype.prepare;
+  const mock = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) { seen.push(sql); return prepare.call(this, sql); });
+  try { fn(); } finally { mock.mock.restore(); }
+  return seen;
+}
+
+test("the launch, title and report look-ups of a task search their session's index", (t) => {
+  const { path, journal } = openedStore(t);
+  const launchLookUps = (read) => preparedBy(t, () => read("ses_x", { path })).filter((sql) => /FROM operation o/.test(sql));
+  const reportLookUps = preparedBy(t, () => journal.jobsOfChild("ses_x"));
+  const db = new DatabaseSync(path, { readOnly: true });
+  t.after(() => db.close());
+  for (const [what, sqls, index] of [
+    ["launch", launchLookUps(sourceMessageOfChild), "SEARCH o USING INDEX operation_child (child_session_id=?)"],
+    ["title", launchLookUps(requestTitleOfChild), "SEARCH o USING INDEX operation_child (child_session_id=?)"],
+    ["report", reportLookUps, "SEARCH request_delivery USING INDEX request_delivery_job_child (<expr>=?)"],
+  ]) {
+    assert.equal(sqls.length, 1, `${what}: one statement`);
+    const plan = planOf(db, sqls[0]);
+    assert.ok(plan.includes(index), `${what}: ${plan.join(" | ")}`);
+  }
+});
+
+test("a store made before the session indexes gets both on first open, and a second open changes nothing", (t) => {
+  const { path, store, journal } = openedStore(t);
+  journal.close(); store.close();
+  const raw = (fn) => { const db = new DatabaseSync(path); try { return fn(db); } finally { db.close(); } };
+  raw((db) => db.exec("DROP INDEX IF EXISTS operation_child; DROP INDEX IF EXISTS request_delivery_job_child"));
+  const schema = () => raw((db) => ({ version: db.prepare("PRAGMA schema_version").get().schema_version, indexes: db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('operation_child','request_delivery_job_child') ORDER BY name").all().map((r) => r.name) }));
+  const open = () => { const s = createRequestStore({ path, now: () => NOW }), j = createDeliveryJournal(s, path); j.get("job", "none"); j.close(); s.close(); return schema(); };
+  assert.deepEqual(schema().indexes, []);
+  const first = open();
+  assert.deepEqual(first.indexes, ["operation_child", "request_delivery_job_child"]);
+  assert.deepEqual(open(), first);
 });

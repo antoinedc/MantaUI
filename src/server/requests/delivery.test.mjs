@@ -691,6 +691,27 @@ test("a tracked task's report carries two plain facts about its own checkout: it
   assert.equal((await say({ text: "After a commit" }, "r6")).payload.checkoutUnchanged, false, "a new commit");
 });
 
+test("a report from a first round and from a follow-up round reads that round's own start", async (t) => {
+  const w = await world(t); w.classify();
+  const dir = await repo(w);
+  const { job, started } = await trackedJob(w, dir, "launch-1");
+  const request = started.request;
+  const versionAt = async (key) => w.store.recordEvidence({ request, requestRevision: 1, sourceKey: key, kind: "code-version", summary: "v", payload: { commitSha: await git(dir, ["rev-parse", "HEAD"]), treeSha: "t" }, observedAt: 10 });
+  const say = async (codeVersionId, id) => { const reply = await w.delivery.report(reportCall(w, "request_report", job.childSessionID, { text: id, codeVersionId }, id)); return w.store.evidence({ request, limit: 50 }).items.map((i) => i.item).find((i) => i.id === reply.reportId); };
+  const facts = (r) => [r.payload.startedFromCodeVersion, r.payload.checkoutUnchanged, r.attemptId];
+  const first = await versionAt("first");
+  assert.deepEqual(facts(await say(first.id, "r1")), [true, true, started.attemptId]);
+
+  await commit(dir, "fix.txt", "x\n");
+  const second = await versionAt("second");
+  // the follow-up round is the same session on a new attempt, prepared as delegate prepares it
+  const round = w.delivery.journal.reserveRound(job, { jobId: "job_round_2", launchMessageId: "msg_round_2" });
+  await w.delivery.jobPrepared({ ...job, id: "job_round_2", launch: { messageId: "msg_round_2" }, requestTracking: round.requestTracking });
+  const attemptId = round.requestTracking.attemptId;
+  assert.deepEqual(facts(await say(second.id, "r2")), [true, true, attemptId]);
+  assert.deepEqual(facts(await say(first.id, "r3")), [false, true, attemptId]);
+});
+
 test("a task that starts in a folder with no repository, or a repository with no commit, is tracked like any other: its launch is recorded, and only the commits it leaves are code versions", async (t) => {
   const w = await world(t); w.classify();
   const versions = () => kindsOf(w).filter((k) => k === "code-version").length;
