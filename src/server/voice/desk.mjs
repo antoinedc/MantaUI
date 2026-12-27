@@ -15,8 +15,6 @@ const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
 const BYE_PLAYED_MS = 4000;
 const SAY_MAX = 300;
-export const DIDNT_GO_THROUGH = textsFor("en").didntGoThrough;
-
 export const realClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
