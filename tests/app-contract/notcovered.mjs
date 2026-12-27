@@ -20,6 +20,7 @@ const RULES = [
   [is("event:artifacts.changed", "event:needs.context", "event:work.changed"), "hints that a list changed; published from flows (a delivered artifact, a context text, an item that moved) that need a summary-model run or a tracked task"],
   [is("http:POST /api/artifacts/deliver", "http:POST /api/agents/project-remove", "http:POST /api/agent/question-withdraw"), "the box accepts these only from the running tool call of a chat it can verify; the scripted chat isn't enrolled in the project registry"],
   [is("http:POST /api/asks"), "the box accepts it only from the running `ask` call of a chat whose project is in asks.trialProjects, which is empty on the sandbox box"],
+  [is("http:POST /api/asks/line"), "the box accepts it only from the running `ask_line` call of a chat whose project is in asks.lineProjects, which is empty on the sandbox box; covered by src/server/asks/lineTool.test.mjs"],
   [is("event:stream/commandExecuted"), "GAP: published when the box's command correlator matches opencode's own command event to the user message; the sandbox ran the command (its reply is asserted in chat-command) but the correlation frame was not produced with the scripted model — to investigate before U7 reimplements the correlator"],
   [is("event:usage-stopped.updated"), "published when a conversation is stopped by a provider usage limit, which the scripted model cannot raise"],
   [is("event:desktopNotify"), "published only while a desktop app is connected and present (desktop-presence), which the sandbox has not"],
