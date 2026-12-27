@@ -651,6 +651,18 @@ test("decide: an old window id is never used after tmux restarted", async (t) =>
   assert.deepEqual(others.map((w) => w.name), ["secretstranger", "secretstranger"]);
 });
 
+test("decide: an old id is not used when a create sees the new tmux before any listing does", async (t) => {
+  const b = await decided(t);
+  b.fake.killServer();
+  const other = b.fake.stranger("secretproj", 5); // gets the id the first chat had
+  await tmux.newWindowGetIndex("secretproj", "secretnewone", b.folder("secretfolder"));
+  b.fake.log.length = 0;
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 1 });
+  await tmux.settleWindowRepairs();
+  assert.deepEqual(b.fake.log.filter((c) => c.startsWith("kill-window")), []);
+  assert.equal(b.fake.sessions.get("secretproj").windows.get(5), other);
+});
+
 test("decide: tmux gone, then back empty: the list never shrinks, all chats are repaired, one without its folder stays listed", async (t) => {
   const b = await decided(t);
   await tmux.newSession({ name: "secretgone", cwd: b.folder("secretdeleted"), windowName: "secretlost", chatMode: true, oc });
