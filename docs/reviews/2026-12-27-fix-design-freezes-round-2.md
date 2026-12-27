@@ -2,7 +2,7 @@
 
 Reviewed: `2ba7022d3` (live from 06:07 to 11:36). Scripts: `evidence/freezes-2026-12-27/`. Read-only; no production code changed.
 
-**Choice: build one small fix.** Three database look-ups cause 95% of the freezes (300 of 317 in 21.5 h). Each reads 15-30 MB of history to find a handful of rows, and stops the server while the
+**Choice: build one small fix.** Three database look-ups cause 94% of the freezes (307 of 325 in 21.5 h). Each reads 15-30 MB of history to find a handful of rows, and stops the server while the
 disk delivers it. Two indexes and one reordered query stop that. No worker, no new cache, no setting. **Under 5 freezes an hour is realistic on this box as it is.**
 
 ## 1. Own work or host pressure? Both, in the same freeze
@@ -22,14 +22,14 @@ disk delivers it. Two indexes and one reordered query stop that. No worker, no n
 
 ## 2. The causes
 
-What the thread was doing when V8 could first interrupt it (the first sample of each profile). 26 Dec 14:00 to 27 Dec 11:30:
+What the thread was doing when V8 could first interrupt it (the first sample of each profile). 26 Dec 14:00 to 27 Dec 11:40:
 
 | Look-up | Freezes | An hour | Data read | Runs |
 |---|---|---|---|---|
-| **B. Launch**: which message started this task? No index on the task's session | 157 (50%) | 7.3 | 29 MB | for each newly launched task |
-| **A. Tracker pass**: which finished tasks still owe something? Two queries walk all 5,710 finished tasks, then keep those of the 341 open items | 124 (39%) | 5.8 | 19 + 18 MB | every tracker pass |
-| **C. Agent report**: which task is reporting? Loads all 4,431 task records | 19 (6%) | 0.9 | 21 MB | for each report |
-| Everything else, no group over 1% | 17 (5%) | 0.8 | | |
+| **B. Launch**: which message started this task? No index on the task's session | 161 (50%) | 7.5 | 29 MB | for each newly launched task |
+| **A. Tracker pass**: which finished tasks still owe something? Two queries walk all 5,710 finished tasks, then keep those of the 341 open items | 126 (39%) | 5.9 | 19 + 18 MB | every tracker pass |
+| **C. Agent report**: which task is reporting? Loads all 4,431 task records | 20 (6%) | 0.9 | 21 MB | for each report |
+| Everything else, no group over 1% | 18 (6%) | 0.8 | | |
 
 - **B is CONFIRMED.** The exception at 10:46:09 is this query: 3.28 s in one read. It was caught whole because the profiler was already running for a tracker freeze.
 - **A and C: CONFIRMED as the place** (first sample, disk sleep, read size; A also reproduced at 3.4 s cold). Which of A's two queries is slower is unknown: an interrupt lands just after a query, in the next function. Both have the
@@ -95,7 +95,7 @@ Load counts running threads plus threads stuck on disk. This is one short window
 
 ## 6. The profiler
 
-- **Cost:** 2.3 s per start, 89% of it real CPU work. In 21.5 h: 28 s an hour on top of 36 s an hour frozen, so it adds about 77% to the wait.
+- **Cost:** 2.3 s per start, 89% of it real CPU work. In 21.5 h: 28 s an hour on top of 37 s an hour frozen, so it adds about 77% to the wait.
 - **Leave when it starts alone.** With the fix, its cost should fall with the freezes, to about 2 s an hour. The decision of 20 Dec stands.
 - **Fix what it says.** Add to the log line where the thread was when first interrupted. A few lines, no extra cost, and it would have named these causes at once.
 - Reopen only if starts still cost over 10 s an hour a day after release.
@@ -103,7 +103,7 @@ Load counts running threads plus threads stuck on disk. This is one short window
 ## 7. Target
 
 Removing A, B and C from the last 21.5 h leaves 0.8 freezes an hour. Expect more: other reads that ride on the data these three pull into memory will pay for themselves. **Keep under 5 an hour**, and add the number people feel:
-**seconds stopped per hour, profiler start included**. Today 64 (110 since the 06:07 restart); target under 15.
+**seconds stopped per hour, profiler start included**. Today 65 (106 between the 06:07 and 11:36 restarts); target under 15.
 
 ## 8. Brief for @dev
 
@@ -139,8 +139,8 @@ Its "led by" method has the fault described in section 2. Replace the instructio
 > lines with `journalctl -o short-iso-precise --since '-24h' | grep cpu-profile > <scratch file>` and run `node docs/reviews/evidence/freezes-2026-12-27/first-sample.mjs <scratch file> <start time>` from the live install. A function named there ran the slow read
 > or came right after it: before blaming it, check the query before it too. Apply this wherever this prompt says a freeze is "led by" something.
 >
-> **S5, three look-ups read only what they need (12+ hours live):** tracker pass, launch look-up and report look-up together cause under 1 freeze an hour (baseline 27 Dec: 14.0). All freezes of 2 s or more: under 5 an hour (baseline 14.7 over a day, 23 on the morning of
-> 27 Dec). Seconds stopped per hour, "frozen" plus "starting the profiler cost": under 15 (baseline 64). If profiler starts alone still cost over 10 s an hour, say so: the decision on when to profile is then worth reopening. On a fail, name the largest group and compare free memory and
+> **S5, three look-ups read only what they need (12+ hours live):** tracker pass, launch look-up and report look-up together cause under 1 freeze an hour (baseline 27 Dec: 14.3). All freezes of 2 s or more: under 5 an hour (baseline 15 over a day, 23 on the morning of
+> 27 Dec). Seconds stopped per hour, "frozen" plus "starting the profiler cost": under 15 (baseline 65). If profiler starts alone still cost over 10 s an hour, say so: the decision on when to profile is then worth reopening. On a fail, name the largest group and compare free memory and
 > load in `~/.manta/stall-recorder` with the baseline day before blaming the fix.
 
 Earlier passes and fails based on "led by" (S1, S1b, S3) are unreliable for causes that are database reads; the total freeze counts remain valid.
@@ -151,6 +151,6 @@ Earlier passes and fails based on "led by" (S1, S1b, S3) are unreliable for caus
 ## 11. Unproven
 - The freeze rate after the fix is computed, not observed.
 - The index's effect on the live store (inferred, see section 4) and its build time.
-- What remains once these three are gone, beyond the 17 freezes seen.
+- What remains once these three are gone, beyond the 18 freezes seen.
 - Whether the load split of one 18-minute window holds for a whole day.
 - Pauses under 2 s are not logged, so they are not in these counts.
