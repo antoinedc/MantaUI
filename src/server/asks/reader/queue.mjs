@@ -131,16 +131,14 @@ export function createReader({ generate, store, listMessages, modelFor, now = Da
     if (typed === null) throw new Error("the message isn't in the conversation");
     // A message still waiting to be taken into the running turn isn't in the transcript yet.
     let before = current ? all.slice(0, index) : all.filter((m) => (m.info.time?.created ?? 0) <= at);
-    const full = all.length >= TRANSCRIPT;
     if (!before.some(isUserMessage)) {
       const parts = thread(sessionId).parts.map((p) => p.sessionId);
       const replaced = parts[parts.indexOf(sessionId) - 1];
       if (replaced) before = [...(await listMessages(replaced, { limit: TRANSCRIPT })), ...before];
     }
     const number = numberOf(messageId);
-    let from = before.findLastIndex(isUserMessage);
+    const from = before.findLastIndex(isUserMessage); // -1: everything so far
     const previous = from < 0 ? null : before[from];
-    if (from < 0 && !full) from = before.length; // the conversation starts here
     const after = (previous && numberOf(previous.info.id)) ?? number - 1;
     const events = before.slice(from + 1).filter(isAssistantMessage).flatMap(assistantEvents).map((e) => ({ ...e, after }));
     const questions = before.filter(isAssistantMessage).flatMap(assistantEvents).filter((e) => e.kind === "question");
