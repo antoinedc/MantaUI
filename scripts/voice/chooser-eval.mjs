@@ -96,7 +96,6 @@ const scores = [...new Set(list.map(languageOfCase))].map((language) => {
 });
 const sorted = [...latencies].sort((a, b) => a - b);
 const usd = usage.input * 0.07e-6 + usage.output * 0.35e-6;
-console.log(`\n${right}/${results.length} right (${((100 * right) / results.length).toFixed(1)} %), ${harmful} wrong actions that change or send.`);
 console.log(`Median model time ${sorted[Math.floor(sorted.length / 2)]} ms, 95th percentile ${sorted[Math.floor(sorted.length * 0.95)]} ms. Tokens ${usage.input} in, ${usage.output} out: $${usd.toFixed(4)}.`);
 const pass = scores.every((x) => x.ok);
 console.log(pass ? "PASS" : "FAIL");

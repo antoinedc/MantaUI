@@ -37,6 +37,7 @@ const RULES = [
 const FRENCH_RULES = [
   "He speaks French, sometimes mixed with English. \"Dis à X\", \"demande à X\", \"envoie à X\" pass a message to a project.",
   "Write `question` and `wanted` in French, addressing him as \"tu\". `wanted` is a verb in the infinitive with its object, e.g. \"effacer les notes\".",
+  "One exception to never running earlier words again: when the question you just asked is \"Je l'envoie ou pas ?\" and the NEW words say yes (oui, vas-y, envoie, d'accord, c'est bon, yes), call tell_project with the project and the message of the earlier exchange, in his words. Do not ask again.",
   "A message or note text is his own French words, copied as he said them: never translate, rephrase or re-conjugate them. Keep \"ne ... pas\" if it is part of what he wants said.",
 ].join("\n");
 
