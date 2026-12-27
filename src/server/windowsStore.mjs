@@ -247,6 +247,7 @@ export function createWindowsStore({
   let attached = new Set(); // workspaces with a client attached, as last listed
   let hidden = new Set(); // workspaces where a window without a chat sits on a chat's number
   let listingFailed = false;
+  let lastInput = null; // what the last listing was built from: unchanged, the record can't differ and isn't saved
   const flags = new WeakMap(); // window → { lost, failed, suspect, reported, session }
   let off = false;
   let broken = false;
@@ -679,6 +680,7 @@ export function createWindowsStore({
       report(diffs, origin);
       settle();
       save();
+      lastInput = null;
       return recorded();
     });
   }
@@ -821,7 +823,10 @@ export function createWindowsStore({
     if (imported) log(`[windows] start imported=${countWindows(record.workspaces)}`);
     if (booting) log(`[windows] start decide chats=${countChats(record.workspaces)} diffs=${diffs.length}`);
     settle();
-    save();
+    // `started` counts every change and repair; comparing the whole record at every listing is most of its cost
+    const input = `${started}\n${sessStdout}${winStdout}`;
+    if (input !== lastInput) save();
+    lastInput = input;
 
     const out = record.workspaces.map((ws) => {
       const p = projects.find((x) => x.tmuxSession === ws.name);
@@ -948,6 +953,7 @@ export function createWindowsStore({
         return;
       }
       pending = false;
+      lastInput = null;
       if (!deciding) return;
       deciding = false;
       fromDisk = false;
