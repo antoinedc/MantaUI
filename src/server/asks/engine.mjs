@@ -489,7 +489,11 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
    * send the box is about to make (opencode's send hook).
    */
   async function cardAnswer({ sessionId, messageId, cardAnswer: isCard } = {}) {
-    if (!isCard || !(await scopeOf(sessionId)).projects.length) return;
+    if (!isCard) return;
+    const on = [...(await trialProjects()), ...(await lineProjects())];
+    if (!on.length) return;
+    const f = await facts(sessionId);
+    if (!f.led || !(f.own || on.includes(f.project))) return;
     let askId = "";
     for (const c of store.recentCards()) {
       if ((await card(c.ref))?.delivering?.messageID === messageId) {
@@ -509,5 +513,5 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     trial.forEach(since);
   }
 
-  return { enabledFor, lineEnabled, lineProjects, offeredTo, apply, noteFor, link, openLines, cardAnswer, start };
+  return { enabledFor, trialProjects, lineEnabled, lineProjects, offeredTo, apply, noteFor, link, openLines, cardAnswer, start };
 }

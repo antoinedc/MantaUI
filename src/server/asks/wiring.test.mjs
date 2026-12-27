@@ -1,0 +1,178 @@
+// Side chats as index.mjs wires them: the real engines and stores over a made-up box (conversations, model, runs). Invented data.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mapTimeline } from "../../shared/opencodeV2.mjs";
+import { askStores } from "../fixtures/askStores.mjs";
+import { createThreadResolver } from "../handoff/thread.mjs";
+import { createAsksEngine, createSessionFacts } from "./engine.mjs";
+import { part } from "./reader/examples.fixture.mjs";
+import { createAskStore } from "./store.mjs";
+import { createSideChats } from "./wiring.mjs";
+
+const PROJECT = "acme-shop";
+const DIR = "/home/sam/acme-shop";
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+const oneLine = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" })] });
+
+function box(t, { lines = [PROJECT], trial = [] } = {}) {
+  const { store, origins } = askStores(t, "asks-wired-");
+  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], commands: new Map(), answer: oneLine };
+  const session = (id) => (w.sessions[id] ??= { id, records: [], calls: [], inbox: [], time: { updated: w.clock } });
+  const thread = (sid) => createThreadResolver({ records: {}, links: {} })(sid);
+  const classifySession = async (sid) => {
+    w.classified.push(sid);
+    return "led";
+  };
+  const projectScope = async (sid) => (sid === "ses_own" ? { kind: "all" } : { kind: "project", project: PROJECT });
+  const messages = (sid) => [...mapTimeline(session(sid).records.filter((r) => r.type === "user"), { sessionID: sid }), ...session(sid).calls];
+  const oc = {
+    getMessage: async (sid, id) => messages(sid).find((m) => m.info.id === id) ?? null,
+    readMessageStrict: async (sid, id) => ({ state: session(sid).records.some((r) => r.id === id) ? "found" : "missing" }),
+    listInbox: async (sid) => session(sid).inbox,
+    readSession: async (sid) => (w.sessions[sid] ? { state: "found", session: { directory: DIR, time: w.sessions[sid].time } } : { state: "missing" }),
+    createSession: async (args) => void Object.assign(session(args.id), { created: args }),
+    getSessionStatus: async () => "idle",
+    generateTextStrict: async (a) => {
+      w.generated.push(a);
+      return w.answer;
+    },
+    listMessages: async (sid) => messages(sid),
+    listRawTimeline: async (sid) => session(sid).records,
+    listModels: async () => [{ providerID: "anthropic", id: "claude-opus-5-6" }],
+    lastUsedModel: async () => null,
+  };
+  const handoff = {
+    thread,
+    resolveAdmissionTarget: (sid) => ({ target: sid }),
+    admitPrompt: async (args) => void session(args.sessionId).records.push({ id: args.messageID, type: "user", text: args.text, time: { created: ++w.clock } }),
+    admitSynthetic: async (sid, body) => void session(sid).inbox.push({ type: "synthetic", ...body }),
+  };
+  const config = { asks: { lineProjects: lines, trialProjects: trial } };
+  const correlator = { originOf: (id) => w.commands.get(id) ?? null, isUserCommand: (_sid, id) => w.commands.has(id) };
+  const card = async (id) => w.cards[id] ?? null;
+  const publish = (e) => w.events.push(e);
+  w.engine = createAsksEngine({
+    handle: store.trackerHandle(), configGet: async () => config, facts: createSessionFacts({ classifySession, projectScope }),
+    listMessages: oc.listMessages, timeline: oc.listRawTimeline, userStarted: () => true, commandOf: correlator.originOf, thread,
+    runs: async () => w.jobs, card, publish,
+  });
+  w.side = createSideChats({
+    handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
+    agents: { classifySession, projectScope }, promptOrigins: origins, correlator, card, runningSessions: () => [], publish,
+    readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
+  });
+  w.asks = createAskStore({ handle: store.trackerHandle() });
+  w.session = session;
+  let n = 0;
+  /** The user sends a message: recorded as theirs and in the conversation. `tell`: opencode's send hook tells the reader. */
+  w.says = (text, sid = "ses_main", { tell = true } = {}) => {
+    const id = `msg_user${++n}`;
+    session(sid).records.push({ id, type: "user", text, time: { created: ++w.clock } });
+    origins.record({ messageID: id, sessionID: sid, origin: "user" });
+    if (tell) w.side.reader.noteAccepted({ sessionId: sid, messageId: id, text });
+    return id;
+  };
+  /** One `ask_line` call of the reply that answers the conversation's newest message. */
+  w.call = async (sid, ops) => {
+    const messageID = `msg_reply${++n}`;
+    const callID = `call_${n}`;
+    session(sid).records.push({ id: messageID, type: "assistant", content: [], time: { created: ++w.clock } });
+    session(sid).calls.push({ info: { id: messageID, role: "assistant" }, parts: [{ type: "tool", tool: "ask_line", callID, state: { status: "running", input: { ops } } }] });
+    return w.side.lineTool.apply({ sessionID: sid, messageID, callID, ops });
+  };
+  return w;
+}
+const keep = { status: "ok", keep: [] };
+
+test("with no side-chat project nothing is read, offered or listed, and no conversation is looked up", async (t) => {
+  const w = box(t, { lines: [] });
+  const id = w.says("Sell gift cards");
+  w.commands.set("msg_cmd", { name: "plan", arguments: "gift cards" });
+  w.side.noteCommand({ sessionId: "ses_main", messageID: "msg_cmd", name: "plan", arguments: "gift cards" });
+  await w.side.reader.settled([id, "msg_cmd"], 1000);
+  await w.side.reader.start();
+  await w.side.work.sweep();
+  assert.equal(w.generated.length, 0);
+  assert.equal(w.asks.reading(id), null);
+  assert.deepEqual(w.classified, []);
+  assert.equal(await w.side.lineTool.roleOf("ses_main"), null);
+  assert.deepEqual(await w.side.toolScope(keep, "ses_main"), keep);
+  assert.deepEqual(await w.side.asksRead.list(PROJECT), { enabled: false });
+  assert.deepEqual(await w.side.workSessions(), []);
+  assert.deepEqual(w.events, []);
+});
+
+test("a message is read and opens a line, which is started, finished from its conversation and shown in the list", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  const { results: [lines] } = await w.call("ses_main", [{ op: "lines" }]);
+  assert.equal(w.generated.length, 1);
+  assert.equal(lines.messages[0].reading, "done");
+  assert.deepEqual(lines.asks.map((a) => a.title), ["Gift cards"]);
+  const [{ ask }] = lines.asks;
+  assert.deepEqual(await w.side.toolScope(keep, "ses_main"), { status: "ok", keep: ["askLine"] });
+
+  const { results: [started] } = await w.call("ses_main", [{ op: "start", ask, brief: "Sell gift cards in the shop." }]);
+  assert.equal(started.delivered, true);
+  const work = started.sessionId;
+  assert.equal(w.session(work).created.directory, DIR);
+  assert.deepEqual(await w.side.workSessions(), [work]);
+  assert.equal(await w.side.lineTool.roleOf(work), "work");
+
+  await w.call(work, [{ op: "finish", ask, result: "Gift cards are on sale." }]);
+  const list = await w.side.asksRead.list(PROJECT);
+  assert.deepEqual(list.finishes.map((f) => [f.ask, f.text]), [[ask, "Gift cards are on sale."]]);
+});
+
+test("a slash command is read once it is tied to its command, as typed", async (t) => {
+  const w = box(t);
+  const id = w.says("The expanded text of a command", "ses_main", { tell: false });
+  w.commands.set(id, { name: "plan", arguments: "gift cards" });
+  w.side.noteCommand({ sessionId: "ses_main", messageID: id, name: "plan", arguments: "gift cards" });
+  await w.side.reader.settled([id], 1000);
+  assert.equal(w.asks.reading(id).state, "done");
+});
+
+test("the reader reads neither Manta's own chat nor a side chat", async (t) => {
+  const w = box(t);
+  const line = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.mark(line.id, { work_session: "ses_side" });
+  const ids = [w.says("Sell gift cards", "ses_own"), w.says("Make them blue", "ses_side")];
+  await w.side.reader.settled(ids, 1000);
+  await flush();
+  assert.equal(w.generated.length, 0);
+  assert.deepEqual(ids.map((id) => w.asks.reading(id)), [null, null]);
+});
+
+test("an answer to an ask's own card is tied to that ask and not read as a new message", async (t) => {
+  const w = box(t);
+  const line = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.mark(line.id, { work_session: "ses_side" });
+  w.session("ses_side");
+  await w.engine.link({ kind: "card", ref: "q1", fromSession: "ses_side" });
+  w.cards.q1 = { state: "open", delivering: { messageID: "msg_answer" } };
+  await w.engine.cardAnswer({ sessionId: "ses_main", messageId: "msg_answer", cardAnswer: true });
+  w.side.reader.noteAccepted({ sessionId: "ses_main", messageId: "msg_answer", text: "Blue" });
+  await w.side.reader.settled(["msg_answer"], 1000);
+  await flush();
+  assert.deepEqual(w.asks.decisions("msg_answer"), ["card"]);
+  assert.equal(w.asks.link("card", "q1").ask_id, line.id);
+  assert.equal(w.generated.length, 0);
+});
+
+test("index.mjs connects the pieces", () => {
+  const index = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
+  for (const line of [
+    /oc\.setAskReader\(sideChats\.reader\)/,
+    /void sideChats\.reader\.start\(\)/,
+    /sideChatsRef\?\.noteCommand\(t\)/,
+    /askLineRole: async \(sid\) => \(sideChatsRef \? sideChatsRef\.lineTool\.roleOf\(sid\) : null\)/,
+    /isAskWorkSession: \(sid\) => !!sideChatsRef\?\.work\.askOfSession\(sid\)/,
+    /asksRead: sideChats\.asksRead/,
+    /sideChats\.toolScope\(await agentsEngine\.toolSet\(sid\), sid\)/,
+    /if \(await sideChats\.lineRoute\(req, res, url\)\) return;/,
+    /startPoller\(\(\) => sideChats\.work\.sweep\(\)/,
+    /await sideChats\.workSessions\(\)/,
+  ]) assert.match(index, line);
+});

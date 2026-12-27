@@ -29,6 +29,7 @@ const shown = (text) => (text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)
  * @param {ReturnType<import("./work.mjs").createAskWork>} deps.work
  * @param {{settled: (messageIds: string[], waitMs: number) => Promise<object[]>}|null} [deps.reader]  absent: nothing is read
  * @param {() => Promise<string[]>} deps.lineProjects  the projects with side chats on
+ * @param {() => Promise<string[]>} [deps.trialProjects]  the projects of the hidden trial, which keeps the `ask` tool
  * @param {(sessionID: string) => Promise<{led: boolean, project: string|null, own: boolean}>} deps.facts
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.listMessages  for the verified-call check
  * @param {(sessionID: string, opts: object) => Promise<object[]>} deps.timeline  the newest raw records, oldest first
@@ -36,7 +37,7 @@ const shown = (text) => (text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)
  * @param {(sessionID: string) => {parts: {sessionId: string}[]}} deps.thread
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  */
-export function createLineTool({ handle, work, reader = null, lineProjects, facts, listMessages, timeline, userStarted, thread, publish, now = Date.now }) {
+export function createLineTool({ handle, work, reader = null, lineProjects, trialProjects = async () => [], facts, listMessages, timeline, userStarted, thread, publish, now = Date.now }) {
   const store = createAskStore({ handle, now });
   const parts = (sid) => thread(sid).parts.map((p) => p.sessionId);
   const title = (value) => checked(value, TITLE_MAX, "title");
@@ -56,6 +57,8 @@ export function createLineTool({ handle, work, reader = null, lineProjects, fact
     const f = await facts(sessionID);
     if (!f.led) return null;
     const mine = askOfSession(store, thread, sessionID);
+    // Manta's own chat would get both tools while a trial project exists: it keeps only `ask` and its rules (§6).
+    if (!mine && f.own && (await trialProjects()).length) return null;
     const projects = mine ? on.filter((p) => p === mine.project_slug) : f.own ? on : on.filter((p) => p === f.project);
     return projects.length ? { sessionID, role: mine ? "work" : "main", mine: mine?.id ?? null, projects, own: !mine && f.own } : null;
   }
@@ -89,18 +92,28 @@ export function createLineTool({ handle, work, reader = null, lineProjects, fact
     }
     return Promise.all([...new Set(ids)].map((id) => work.named(id, ctx.caller.sessionID)));
   }
-  /** Manta files a message only when nothing reads it or its reading failed. */
-  function refuseRead(messageId) {
+  /**
+   * Manta files a message only when nothing reads it or its reading failed. `opening`: the title of an `open`, which is also allowed
+   * when the reader left part of the message unfiled, once per title, so that wish isn't lost.
+   */
+  function refuseRead(messageId, opening = null) {
     const { state, decided } = readingOf(store, messageId);
     if (state === "pending") refuse("invalid_input", `${messageId} is still being read: call lines, then decide`, 409);
     if (state !== "done") return;
-    const { opened, joined } = readerChoice(decided);
+    const { opened, joined, unfiled } = readerChoice(decided);
+    if (opening !== null && unfiled.length) {
+      const same = (a) => a.title.trim().toLowerCase() === opening.toLowerCase();
+      const there = store.recentAsks(store.reading(messageId).project_slug, -1).find((a) => same(a) && store.messagesOf(a.id).some((m) => m.message_id === messageId));
+      if (!there) return;
+      const kept = store.survivor(there.id);
+      refuse("invalid_input", `${messageId} already has that line: ${kept.id} "${kept.title}"`, 409);
+    }
     const has = [...opened, ...joined].map((x) => store.survivor(x.ask)).map((a) => `${a.id} "${a.title}"`);
     refuse("invalid_input", `${messageId} is already filed: ${has.length ? has.join(", ") : "it asks for nothing new"}`, 409);
   }
   /** Inside the writing transaction: the reading is Manta's from here on, so a late reading opens nothing. */
-  function claim(m, project) {
-    refuseRead(m.messageId);
+  function claim(m, project, opening = null) {
+    refuseRead(m.messageId, opening);
     const { state } = readingOf(store, m.messageId);
     if (state === "none") store.addReading({ messageId: m.messageId, sessionId: m.sessionId, project, state: "lead" });
     else if (state === "failed") store.moveReading(m.messageId, "failed", { state: "lead" });
@@ -201,9 +214,9 @@ export function createLineTool({ handle, work, reader = null, lineProjects, fact
     const name = title(o.title);
     const nowText = o.now === undefined ? null : checked(o.now, NOW_MAX, "sub-line");
     const found = await messagesFor(o, ctx);
-    for (const m of found) refuseRead(m.messageId);
+    for (const m of found) refuseRead(m.messageId, name);
     const commit = () => {
-      for (const m of found) claim(m, project);
+      for (const m of found) claim(m, project, name);
       const a = store.create({ project, title: name, nowText, session: work.mainOf(caller.sessionID), openedMessage: found[0].messageId });
       for (const m of found) store.decide(m.messageId, a.id, m.sessionId, "opened");
       if (caller.mine) store.save(`ask:madeBy:${a.id}`, "", caller.mine);

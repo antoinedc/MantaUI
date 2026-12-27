@@ -45,7 +45,7 @@ function box(t, { lines = [PROJECT], reader = true } = {}) {
     },
   };
   const make = () => createLineTool({
-    handle: store.trackerHandle(), work, reader: reader ? fake : null, lineProjects: async () => w.lines,
+    handle: store.trackerHandle(), work, reader: reader ? fake : null, lineProjects: async () => w.lines, trialProjects: async () => w.trial ?? [],
     facts: async (sid) => w.facts[sid] ?? { led: true, project: PROJECT, own: false },
     listMessages: async (sid) => session(sid).records.filter((r) => r.type === "assistant").map((r) => ({
       info: { id: r.id, role: "assistant" },
@@ -401,4 +401,29 @@ test("the main conversation's now takes up a finished line that has no conversat
   await w.call([{ op: "finish", ask: b.ask, result: "Done." }], b.sid);
   await assert.rejects(w.call([{ op: "now", ask: b.ask, now: "Redoing it" }]), /already done/);
   await assert.rejects(w.call([{ op: "start", ask: b.ask, brief: "Again" }]), /use add/);
+});
+
+test("a part the reader left unfiled can still be opened, once per title; a fully filed message cannot", async (t) => {
+  const w = box(t);
+  const id = w.says("Sell gift cards, and print receipts");
+  w.reads(id, { opened: ["Gift cards"], unfiled: [{ sentences: ["print receipts"], kind: "request", wants: "Receipts" }] });
+  const open = (title) => w.call([{ op: "open", title, messages: [id] }]);
+  await assert.rejects(open("gift cards"), /already has that line/);
+  assert.equal((await open("Receipts")).results[0].title, "Receipts");
+  await assert.rejects(open("Receipts"), /already has that line/);
+  const full = w.says("Add a wishlist");
+  w.reads(full, { opened: ["Wishlist"] });
+  await assert.rejects(w.call([{ op: "open", title: "Something else", messages: [full] }]), /already filed/);
+  await assert.rejects(w.call([{ op: "none", messages: [id] }]), /already filed/);
+});
+
+test("Manta's own chat keeps only the old `ask` tool while a trial project exists", async (t) => {
+  const w = box(t);
+  w.facts.ses_main = { led: true, project: null, own: true };
+  assert.equal(await w.tool.roleOf("ses_main"), "main");
+  w.trial = ["orchard"];
+  assert.equal(await w.tool.roleOf("ses_main"), null);
+  assert.equal(await w.tool.offeredTo("ses_main"), false);
+  w.facts.ses_main = { led: true, project: PROJECT, own: false };
+  assert.equal(await w.tool.roleOf("ses_main"), "main");
 });

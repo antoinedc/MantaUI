@@ -1,0 +1,89 @@
+// Side chats put together for index.mjs (spec 2026-12-27-asks-part-2-build): the working conversations, the reader, the `ask_line` tool and
+// the list's data, over the box's own services. It is a module of its own so a test can run the real wiring over a made-up box
+// (wiring.test.mjs). Nothing here does anything until `asks.lineProjects` names a project.
+import { createUserStarted } from "../chatCommandRules.mjs";
+import { TOOL_SCOPE, withAsksScope } from "../toolScopes.mjs";
+import { createSessionFacts } from "./engine.mjs";
+import { createLineRoute, createLineTool } from "./lineTool.mjs";
+import { createAsksRead } from "./read.mjs";
+import { createModelFor, createReader } from "./reader/queue.mjs";
+import { createAskStore } from "./store.mjs";
+import { createAskWork } from "./work.mjs";
+
+/**
+ * @param {object} deps
+ * @param {object} deps.handle  the request store's `trackerHandle()`
+ * @param {ReturnType<import("./engine.mjs").createAsksEngine>} deps.asks  today's record: which projects have side chats on
+ * @param {typeof import("../opencode.mjs")} deps.oc
+ * @param {object} deps.handoff  the handoff engine
+ * @param {object} deps.delegate  the job engine
+ * @param {object} deps.agents  the agents engine
+ * @param {object} deps.promptOrigins
+ * @param {object} deps.correlator  the command correlator
+ * @param {(id: string) => Promise<object|null>} deps.card  one stored question card
+ * @param {() => Iterable<string>} deps.runningSessions
+ * @param {(event: {kind: string, payload: object}) => void} deps.publish
+ */
+export function createSideChats({
+  handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, runningSessions, publish, readJsonBody, respondJson,
+  warn = console.warn,
+}) {
+  const { lineEnabled, lineProjects } = asks;
+  const thread = (sid) => handoff.thread(sid);
+  const userStarted = createUserStarted({ promptOrigins, correlator });
+  const facts = createSessionFacts({ classifySession: (sid) => agents.classifySession(sid), projectScope: (sid) => agents.projectScope(sid) });
+  const runs = () => delegate.loadRecordsStrict();
+
+  const work = createAskWork({
+    handle, lineEnabled, lineProjects, thread, userStarted, commandOf: (id) => correlator.originOf(id),
+    readMessage: (sid, id) => oc.getMessage(sid, id), readMessageStrict: (sid, id) => oc.readMessageStrict(sid, id),
+    listInbox: (sid) => oc.listInbox(sid), readSession: (sid) => oc.readSession(sid), createSession: (args) => oc.createSession(args),
+    send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
+    isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    runs, repointSessions: (args) => delegate.repointSessions(args), card, publish, warn,
+  });
+
+  const reader = createReader({
+    generate: (a) => oc.generateTextStrict(a), store: createAskStore({ handle }), listMessages: (sid, o) => oc.listMessages(sid, o),
+    modelFor: createModelFor({ listModels: () => oc.listModels(), lastUsedModel: (sid) => oc.lastUsedModel(sid) }),
+    // With side chats off everywhere, a send doesn't even have its conversation looked up.
+    lineEnabled, facts: async (sid) => ((await lineProjects()).length ? facts(sid) : { led: false, project: null, own: false }),
+    thread, publish, warn,
+  });
+
+  const lineTool = createLineTool({
+    handle, work, reader, lineProjects, trialProjects: () => asks.trialProjects(), facts,
+    listMessages: (sid, o) => oc.listMessages(sid, o), timeline: (sid, o) => oc.listRawTimeline(sid, o), userStarted, thread, publish,
+  });
+
+  const asksRead = createAsksRead({
+    store: createAskStore({ handle }), lineEnabled, publish, runs, card,
+    liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
+    runningSessions, finishes: (project) => work.finishes(project),
+  });
+
+  return {
+    work,
+    reader,
+    lineTool,
+    asksRead,
+    lineRoute: createLineRoute({ tool: lineTool, readJsonBody, respondJson, warn }),
+    /** The correlator tied a message to its slash command: only now is it known to be one, so it is read now. */
+    noteCommand({ sessionId, messageID, name, arguments: args }) {
+      if (correlator.isUserCommand(sessionId, messageID)) reader.noteAccepted({ sessionId, messageId: messageID, text: `/${name} ${args}`.trim() });
+    },
+    /** `toolSet`'s answer with both asks groups this conversation gets. */
+    async toolScope(result, sessionID) {
+      return withAsksScope(await withAsksScope(result, sessionID, asks.offeredTo), sessionID, lineTool.offeredTo, TOOL_SCOPE.askLine);
+    },
+    /** Where working conversations are now, for the watcher of commands killed by a restart. Unreadable: the others are still watched. */
+    async workSessions() {
+      try {
+        return await work.workSessions();
+      } catch (e) {
+        warn("[asks] couldn't list the working conversations:", e?.message ?? e);
+        return [];
+      }
+    },
+  };
+}

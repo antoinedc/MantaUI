@@ -250,9 +250,8 @@ import { createRequestsRoute } from "./requests/routes.mjs";
 import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
 import { createAskStore } from "./asks/store.mjs";
 import { createAsksRoute } from "./asks/routes.mjs";
-import { createAsksRead } from "./asks/read.mjs";
+import { createSideChats } from "./asks/wiring.mjs";
 import { createHiddenEventFilter } from "./hiddenAsk.mjs";
-import { withAsksScope } from "./toolScopes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
@@ -510,6 +509,8 @@ const COMMAND_ORIGINS_PATH = statePath("command-origins.json");
 // Late-bound: the delegate engine (below) adopts a command's child session once
 // the last open command window of its parent has closed.
 let onCommandWindowClosed = () => {};
+// Side chats, built far down (asks/wiring.mjs): what asks about them earlier reads this.
+let sideChatsRef = null;
 const commandCorrelator = createCommandCorrelator({
   onWindowClosed: (w) => onCommandWindowClosed(w),
   origins: createOriginStore({
@@ -518,7 +519,10 @@ const commandCorrelator = createCommandCorrelator({
     log: (...a) => console.warn(...a),
   }),
   log: (...a) => console.log(...a),
-  onTag: (t) => streamInterp.emitCommandExecuted(t.sessionId, t),
+  onTag: (t) => {
+    streamInterp.emitCommandExecuted(t.sessionId, t);
+    sideChatsRef?.noteCommand(t);
+  },
 });
 oc.setCommandCorrelator(commandCorrelator);
 // The conversation archive (#93): requests about archived conversations. `onDeleted` takes the same path as OpenCode's own event.
@@ -3186,6 +3190,8 @@ const agentsEngine = createAgentsEngine({
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
   asksOffered: (sid) => asks.offeredTo(sid), // the ask record is built further down; a lead brief is asked long after boot
+  askLineRole: async (sid) => (sideChatsRef ? sideChatsRef.lineTool.roleOf(sid) : null),
+  isAskWorkSession: (sid) => !!sideChatsRef?.work.askOfSession(sid),
   topicsLead: {
     projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
     liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : undefined), // routines and Conversation: the project's chat; undefined = not built yet
@@ -3528,6 +3534,16 @@ const asks = createAsksEngine({
 asksRef = asks;
 void asks.start().catch((e) => console.warn("[asks] couldn't note when the trial projects were turned on:", e?.message ?? e));
 const asksRoute = createAsksRoute({ engine: asks, readJsonBody: (req) => readJsonBody(req), respondJson });
+// Side chats (src/server/asks), off unless `asks.lineProjects` names a project.
+const sideChats = createSideChats({
+  handle: requestsEngine.store.trackerHandle(), asks, oc, handoff: handoffEngine, delegate: delegateEngine, agents: agentsEngine,
+  promptOrigins, correlator: commandCorrelator, card: (id) => taskQuestions.get(id), runningSessions: () => sessionStatus.runningSessionIds(),
+  publish: BUS_PUBLISH_DEPS.publish, readJsonBody: (req) => readJsonBody(req), respondJson,
+});
+sideChatsRef = sideChats;
+oc.setAskReader(sideChats.reader);
+void sideChats.reader.start(); // (catches and logs its own failures)
+startPoller(() => sideChats.work.sweep(), { intervalMs: 60_000, label: "asks-sweep", skip: backoffWhileOcQueued("asks-sweep") });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
 // posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
 // unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
@@ -4113,11 +4129,7 @@ rpcHandlers = buildHandlers({
   spokenNotes: createSpokenNotes({ readMessage: (sessionId, messageId) => oc.readMessageStrict(sessionId, messageId) }),
   agentReads,
   topics: topicsEngine,
-  asksRead: createAsksRead({
-    store: createAskStore({ handle: requestsEngine.store.trackerHandle() }), lineEnabled: asks.lineEnabled, publish: BUS_PUBLISH_DEPS.publish,
-    runs: () => delegateEngine.loadRecordsStrict(), card: (id) => taskQuestions.get(id),
-    liveSession: (sid) => handoffEngine.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
-  }),
+  asksRead: sideChats.asksRead,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,
@@ -4694,7 +4706,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     chats: async () => {
       const slugs = ((await (await openedRegistry())?.list?.()) ?? []).map((p) => p.slug);
       const led = Object.values(await agentsEngine.ledChatsByProject(slugs)).map((sid) => handoffEngine.resolveAdmissionTarget(sid).target);
-      return [...new Set([...(await supervisorCandidates()), ...led])];
+      return [...new Set([...(await supervisorCandidates()), ...led, ...(await sideChats.workSessions())])];
     },
     jobs: loadSupervisorJobs,
     readCut: (sid, ran) => readCutCommands(sid, { listRawTimeline: (s, o) => oc.listRawTimeline(s, o), listInbox: (s, o) => oc.listInbox(s, o), redactText: redactCommandText }, ran),
@@ -5419,6 +5431,7 @@ const handleRequest = async (req, res) => {
   }
   if (await requestsRoute(req, res, url)) return;
   if (await asksRoute(req, res, url)) return;
+  if (await sideChats.lineRoute(req, res, url)) return;
   if (await trackerRoute(req, res, url)) return;
   if (await requestArtifacts.tools(req, res, url)) return;
 
@@ -5692,7 +5705,7 @@ const handleRequest = async (req, res) => {
         return;
       }
       const sid = url.searchParams.get("sessionID") || "";
-      const r = await withAsksScope(await agentsEngine.toolSet(sid), sid, asks.offeredTo);
+      const r = await sideChats.toolScope(await agentsEngine.toolSet(sid), sid);
       if (r.status === "unknown") respondJson(res, 503, { error: "couldn't work out this session's tools right now" });
       else respondJson(res, 200, r.cache === false ? { keep: r.keep, cache: false } : { keep: r.keep });
     } catch (e) {
