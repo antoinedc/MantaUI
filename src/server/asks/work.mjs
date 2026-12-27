@@ -110,7 +110,8 @@ export function createAskWork({
   const enqueue = (entries) => keep(OUTBOX, [...outbox(), ...entries.map((e) => ({ attempts: 0, ...e }))]);
   const patch = (id, fields) => handle.tx(() => keep(OUTBOX, outbox().map((e) => (e.id === id ? { ...e, ...fields } : e))));
   const drop = (id) => handle.tx(() => keep(OUTBOX, outbox().filter((e) => e.id !== id)));
-  const prompt = (ask, text, extra = {}) => ({ kind: "prompt", ask, id: mintPromptId(), text, ...extra });
+  // Words of Manta's or the box's are marked, so no screen shows them as something the user wrote; a user's copied message says where from.
+  const prompt = (ask, text, extra = {}) => ({ kind: "prompt", ask, id: mintPromptId(), text, metadata: { askManta: { ask } }, ...extra });
   const copy = (ask, m) => prompt(ask, m.text, {
     ...(m.attachments.length ? { attachments: m.attachments } : {}),
     metadata: { askFrom: { sessionId: m.sessionId, messageId: m.messageId } },

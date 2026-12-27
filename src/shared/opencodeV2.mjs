@@ -326,10 +326,11 @@ function mapUser(m, { sessionID }) {
   (m.agents ?? []).forEach((a, i) => {
     parts.push({ id: `${m.id}:agent:${i}`, messageID: m.id, sessionID, type: "agent", name: a?.name });
   });
-  // the user's words copied into a side chat: where they were written
+  // in a side chat: the user's words say where they were written (askFrom), Manta's or the box's own are marked (askManta)
   const from = m.metadata?.askFrom;
+  const manta = m.metadata?.askManta;
   return {
-    info: { id: m.id, sessionID, role: "user", time: { created: m.time?.created }, ...(from ? { askFrom: { sessionId: from.sessionId, messageId: from.messageId } } : {}) },
+    info: { id: m.id, sessionID, role: "user", time: { created: m.time?.created }, ...(from ? { askFrom: { sessionId: from.sessionId, messageId: from.messageId } } : {}), ...(manta ? { askManta: { ask: manta.ask } } : {}) },
     parts,
   };
 }

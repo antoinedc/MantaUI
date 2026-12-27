@@ -115,12 +115,14 @@ test("start opens one ordinary conversation with the brief and the user's words,
   assert.deepEqual(s.created, { id: out.sessionId, directory: "/home/sam/harbor", title: "Slow calendar", model: { providerID: "acme", modelID: "large" }, metadata: { mantaAsk: ask } });
   const [brief, one, two] = w.got(out.sessionId);
   assert.match(brief.text, /Find why it is slow\./);
-  assert.equal(brief.metadata, undefined);
+  assert.deepEqual(brief.metadata, { askManta: { ask } });
   assert.deepEqual([one.text, one.metadata], ["the calendar is  slow\non phones", { askFrom: { sessionId: "ses_main", messageId: first } }]);
   assert.deepEqual(one.files.map((f) => f.source.uri), ["file:///tmp/shot.png"]);
   assert.equal(two.text, "mostly the month view");
   const [shown] = mapTimeline([one], { sessionID: out.sessionId });
-  assert.deepEqual(shown.info.askFrom, { sessionId: "ses_main", messageId: first });
+  assert.deepEqual([shown.info.askFrom, shown.info.askManta], [{ sessionId: "ses_main", messageId: first }, undefined]);
+  const [mantas] = mapTimeline([brief], { sessionID: out.sessionId });
+  assert.deepEqual([mantas.info.askManta, mantas.info.askFrom], [{ ask }, undefined]);
   assert.deepEqual([w.row(ask).work_session, w.row(ask).now_text], [out.sessionId, "Looking into it"]);
   assert.deepEqual(w.events.at(-1), { kind: "asks.changed", payload: { project: PROJECT } });
   await assert.rejects(w.work.start({ ask, brief: "Again" }), /already has its conversation: use add/);
