@@ -81,7 +81,7 @@ import {
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
 import { QuietLine } from "./asks/QuietLine";
-import { ShowInConversation } from "./asks/LineChat";
+import { PassedOn, ShowInConversation } from "./asks/LineChat";
 import type { AskLine } from "../shared/askTypes";
 import { filedByRow, withFinishes, withoutResultPills, type MainAsks } from "./asks/model";
 import { HideTasksContext } from "./work/StepsLine";
@@ -789,10 +789,11 @@ function TranscriptBody({
   const askingKey = questions.map((q) => q.tool?.messageID ?? "").filter(Boolean).join("|");
   const askingMessageIds = useMemo(() => new Set(askingKey ? askingKey.split("|") : []), [askingKey]);
   const planRef = useRef<BackgroundPlan | null>(null);
+  const inLine = !!insideLine;
   const bgPlan = useMemo(() => {
-    planRef.current = stabilizePlan(planRef.current, planBackground(visibleMessages, { askingMessageIds }));
+    planRef.current = stabilizePlan(planRef.current, planBackground(visibleMessages, { askingMessageIds, passedOn: inLine }));
     return planRef.current;
-  }, [visibleMessages, askingMessageIds]);
+  }, [visibleMessages, askingMessageIds, inLine]);
   const rows = bgPlan.rows;
   const replyDrawing = useMemo<ReplyDrawing>(
     () => ({ showThinking, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles, blocksByMessage: drawBlocks, stepsByMessage }),
@@ -1132,7 +1133,9 @@ function TranscriptBody({
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
-                const row = asks && m.info.askNote ? (
+                const row = insideLine && m.info.role === "user" && m.info.askManta ? (
+                  <PassedOn messageId={m.info.id} text={concatUserMessageText(m)} />
+                ) : asks && m.info.askNote ? (
                   <QuietLine messageId={m.info.id} note={m.info.askNote} line={askById.get(m.info.askNote.ask)} onOpen={asks.open} />
                 ) : m.info.role === "user" && m.view?.handoff ? (
                   <HandoffRow messageId={m.info.id} text={concatUserMessageText(m)} at={m.info.time?.created} onPress={detach} />

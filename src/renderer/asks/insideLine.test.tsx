@@ -59,3 +59,25 @@ describe("a message you wrote in the main conversation", () => {
   });
 });
 
+describe("what Manta passed on", () => {
+  const BRIEF = "Find out why the calendar is slow. Keep it short.";
+  const convo = () => [info(user("u1", BRIEF), { askManta: { ask: LINE.id }, origin: { kind: "plugin" } }), asst("a1", [text("a1", "Looking.")])];
+
+  it("is folded under its own name, never a bubble of yours, and opens to its words; the reply stays", () => {
+    show(convo(), { insideLine: inside() });
+    const fold = buttons("What Manta passed on")[0];
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(h!.container.textContent).not.toContain(BRIEF);
+    expect(h!.container.textContent).toContain("Looking.");
+    press(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(h!.container.textContent).toContain(BRIEF);
+    expect(bubbles().join()).not.toContain(BRIEF);
+  });
+
+  it("is drawn as before outside a line", () => {
+    show([info(user("u1", BRIEF), { askManta: { ask: LINE.id } })]);
+    expect(buttons("What Manta passed on")).toHaveLength(0);
+    expect(h!.container.textContent).toContain(BRIEF);
+  });
+});

@@ -47,6 +47,12 @@
 .asks-show button { min-height: 28px; padding: 4px 6px; border-radius: 6px; text-decoration: underline; text-underline-offset: 2px; opacity: 0.75; }
 .asks-show button:hover { opacity: 1; }
 .asks-show button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.asks-step { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; margin-left: -6px; padding: 3px 6px; border-radius: 6px; font-size: 13px; text-align: left; opacity: 0.75; }
+.asks-step:hover { background: color-mix(in srgb, currentColor 7%, transparent); opacity: 1; }
+.asks-step:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.asks-step span { min-width: 0; overflow-wrap: anywhere; }
+.asks-ins { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: 4px; padding: 10px 14px; border-radius: 9px; background: var(--bg-soft); font-size: 13px; }
+.asks-ins p { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 1040px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 344px; }
   .asks-pane { width: 320px; }
