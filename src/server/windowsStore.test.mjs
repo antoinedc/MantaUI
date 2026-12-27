@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as tmux from "./tmux.mjs";
-import { createWindowsStore, createWindowsTrial } from "./windowsStore.mjs";
+import { createWindowsStore, createWindowsTrial, OPERATIONS } from "./windowsStore.mjs";
 import { writeJsonAtomic } from "./jsonStore.mjs";
+import { snapshotFrom } from "./topology.mjs";
 import { chainFake } from "./fixtures/tmuxChainFake.mjs";
 
 // every line any test logs, checked at the end for names
@@ -17,17 +18,23 @@ const EVERY_LINE = [];
 /** A tmux that holds sessions and windows and answers the commands tmux.mjs runs. */
 function fakeTmux() {
   const sessions = new Map(); // name → { path, windows: Map index → window }
-  const f = { sessions, startTime: 1000, down: false, failNext: null, gate: null, commands: [] };
-  const window = (cwd, name, command) => ({ name: name ?? command ?? "bash", cwd, command, options: {}, active: false });
+  // every command that changes something, with its arguments, in `log`; `timeoutNext` runs the command, then reports a timeout
+  const f = { sessions, startTime: 1000, pid: 100, nextId: 0, down: false, failNext: null, timeoutNext: null, faultLists: false, gate: null, commands: [], log: [], beforeNewWindow: null };
+  const window = (cwd, name, command) => ({ id: `@${f.nextId++}`, name: name ?? command ?? "bash", cwd, command, options: {}, active: false });
   const commandOf = (args) => (args.includes("sh") ? "sleep" : "bash");
   const flag = (c, x) => (c.includes(x) ? c[c.indexOf(x) + 1] : undefined);
+  const bare = (name) => name.replace(/^=/, "");
   const sessionOf = (name) => {
-    const s = sessions.get(name);
+    const s = sessions.get(bare(name));
     if (!s) throw new Error(`tmux exited 1: can't find session: ${name}`);
     return s;
   };
-  // "name:3", "name:=window-name", "=name:" (no window)
+  // "name:3", "name:=window-name", "=name:" (no window), "@7"
   const target = (t) => {
+    if (t.startsWith("@")) {
+      for (const [sessionName, s] of sessions) for (const [index, w] of s.windows) if (w.id === t) return { sessionName, s, index };
+      throw new Error(`tmux exited 1: can't find window: ${t}`);
+    }
     const at = t.lastIndexOf(":");
     const sessionName = t.slice(0, at).replace(/^=/, "");
     const s = sessionOf(sessionName);
@@ -45,22 +52,37 @@ function fakeTmux() {
   const activate = (s, w) => { for (const x of s.windows.values()) x.active = x === w; };
   const expand = (fmt, vars) => fmt.replace(/#\{\?(\w+),1,0\}|#\{([^}]*)\}/g, (_, cond, key) => (cond ? (vars[cond] ? "1" : "0") : vars[key] ?? ""));
 
-  f.transport = chainFake(async (cmd, args) => {
+  /** A window another program opened, at the lowest free number unless one is given. */
+  f.stranger = (name, index) => {
+    f.down = f.killed = false;
+    let s = sessions.get(name);
+    if (!s) sessions.set(name, (s = { path: "/srv", windows: new Map() }));
+    const w = window("/srv", "secretstranger", "npm");
+    s.windows.set(index ?? nextIndex(s), w);
+    return w;
+  };
+  f.killServer = () => { sessions.clear(); f.down = f.killed = true; f.startTime++; f.pid++; f.nextId = 0; };
+  const made = (args, index, w) => `${expand(flag(args, "-F"), { window_index: String(index), window_id: w.id, start_time: String(f.startTime), pid: String(f.pid) })}\n`;
+  const handle = async (args) => {
     const [verb] = args;
     if (verb.startsWith("list-") || verb === "show-window-options") {
+      if (f.faultLists) throw new Error("tmux exited 1: lost server");
       if (f.down) throw new Error("tmux exited 1: no server running on /tmp/fake");
     } else {
       f.commands.push(verb);
+      f.log.push(args.join(" "));
+      if (f.killed && verb !== "new-session") throw new Error("tmux exited 1: no server running on /tmp/fake");
+      if (verb === "new-session") f.down = f.killed = false;
       if (f.gate) await f.gate;
       if (f.failNext === verb) { f.failNext = null; throw new Error(`tmux exited 1: ${verb} failed`); }
     }
     let stdout = "";
     if (verb === "list-sessions") {
-      for (const [name, s] of sessions) stdout += `${expand(flag(args, "-F"), { session_name: name, session_path: s.path, start_time: String(f.startTime) })}\n`;
+      for (const [name, s] of [...sessions].sort((a, b) => (a[0] < b[0] ? -1 : 1))) stdout += `${expand(flag(args, "-F"), { session_name: name, session_path: s.path, start_time: String(f.startTime), pid: String(f.pid) })}\n`;
     } else if (verb === "list-windows") {
       for (const [name, s] of sessions) {
         for (const [index, w] of [...s.windows].sort((a, b) => a[0] - b[0])) {
-          stdout += `${expand(flag(args, "-F"), { session_name: name, window_index: String(index), window_name: w.name, window_active: w.active, pane_current_path: w.cwd, pane_current_command: w.command, ...w.options })}\n`;
+          stdout += `${expand(flag(args, "-F"), { session_name: name, window_index: String(index), window_name: w.name, window_active: w.active, pane_current_path: w.cwd, pane_current_command: w.command, window_id: w.id, ...w.options })}\n`;
         }
       }
     } else if (verb === "new-session") {
@@ -69,15 +91,16 @@ function fakeTmux() {
       const w = window(realpathSync(flag(args, "-c")), flag(args, "-n"), commandOf(args));
       w.active = true;
       sessions.set(name, { path: flag(args, "-c"), windows: new Map([[1, w]]) });
-      stdout = "1\n";
+      stdout = made(args, 1, w);
     } else if (verb === "new-window") {
-      const { s, index: wanted } = target(flag(args, "-t"));
+      const { s, sessionName, index: wanted } = target(flag(args, "-t"));
       const index = wanted ?? nextIndex(s);
-      if (s.windows.has(index)) throw new Error("tmux exited 1: create window failed: index in use");
+      f.beforeNewWindow?.(sessionName, index);
+      if (s.windows.has(index)) throw new Error(`tmux exited 1: create window failed: index ${index} in use`);
       const w = window(realpathSync(flag(args, "-c")), flag(args, "-n"), commandOf(args));
       s.windows.set(index, w);
-      activate(s, w);
-      stdout = args.includes("-P") ? `${index}\n` : "";
+      if (!args.includes("-d")) activate(s, w);
+      stdout = args.includes("-P") ? made(args, index, w) : "";
     } else if (verb === "set-window-option") {
       const { w } = windowAt(flag(args, "-t"));
       w.options[args.at(-2)] = args.at(-1);
@@ -85,7 +108,7 @@ function fakeTmux() {
       windowAt(flag(args, "-t")).w.name = args.at(-1);
     } else if (verb === "rename-session") {
       const s = sessionOf(flag(args, "-t"));
-      sessions.delete(flag(args, "-t"));
+      sessions.delete(bare(flag(args, "-t")));
       sessions.set(args.at(-1), s);
     } else if (verb === "kill-window") {
       const { s, sessionName, index } = windowAt(flag(args, "-t"));
@@ -95,7 +118,7 @@ function fakeTmux() {
       else if (wasActive) activate(s, [...s.windows.values()][0]);
     } else if (verb === "kill-session") {
       sessionOf(flag(args, "-t"));
-      sessions.delete(flag(args, "-t"));
+      sessions.delete(bare(flag(args, "-t")));
     } else if (verb === "select-window") {
       const { s, w } = windowAt(flag(args, "-t"));
       activate(s, w);
@@ -108,8 +131,10 @@ function fakeTmux() {
       from.s.windows.delete(from.index);
       to.s.windows.set(to.index, from.w);
     }
+    if (f.timeoutNext === verb) { f.timeoutNext = null; throw new Error(`tmux ${verb} timed out after 10s`); }
     return { stdout };
-  });
+  };
+  f.transport = chainFake((cmd, args) => handle(args));
   return f;
 }
 
@@ -372,6 +397,8 @@ test("listProjects and every answer are the same with the trial on, off, throwin
   assert.deepEqual(on.commands, off.commands, "no extra tmux command");
   // off is today's code path: the listing asks tmux for nothing more
   assert.doesNotMatch(off.args, /start_time|pane_current_command|@manta-forge-issue/);
+  // the window ids are "decide"'s only
+  assert.doesNotMatch(on.args, /window_id|#\{pid\}/);
   // the listing before this change (the fields the trial adds never reach it)
   assert.deepEqual(Object.keys(off.out.at(-1)[0].windows[0]), ["index", "name", "active", "paneCurrentPath", "opencodeSessionId", "worktreePath", "owner"]);
 
@@ -464,6 +491,391 @@ test("no other server file runs a tmux command that changes windows", () => {
     }
   }
   assert.deepEqual(found, []);
+});
+
+// ---------- "decide" (remove tmux, step 2) ----------
+
+/** A box whose record decides, with two chats in one workspace. */
+async function decided(t) {
+  const b = await box(t, { on: false });
+  b.topology = join(b.home, "topology.json");
+  b.start = (more = {}) => {
+    b.store = createWindowsStore({ path: b.file, log: b.log, mode: "decide", topologyPath: b.topology, ...more });
+    tmux.setWindowsShadow(b.store);
+    return b.store;
+  };
+  b.start();
+  /** A listing, the repairs it starts, and the listing after them. */
+  b.settle = async () => { await b.list(); await tmux.settleWindowRepairs(); return b.list(); };
+  await b.list();
+  await newWorkspace(b);
+  await chatWindow(b, "secretsecond");
+  await b.list();
+  return b;
+}
+
+/** What tmux alone would list, with the record out of the way. */
+async function fromTmux(b) {
+  tmux.setWindowsShadow(null);
+  const out = await b.list();
+  tmux.setWindowsShadow(b.store);
+  return out;
+}
+const chatsOf = (projects) => projects.flatMap((p) => p.windows.filter((w) => w.opencodeSessionId).map((w) => [p.tmuxSession, w.index, w.name, w.opencodeSessionId, w.paneCurrentPath]));
+const numbersOf = (projects, name = "secretproj") => projects.find((p) => p.tmuxSession === name)?.windows.map((w) => w.index) ?? [];
+const restarted = async (b) => { await b.store.flush(); b.lines.length = 0; b.start(); return b.settle(); };
+
+test("decide: every operation, then a listing: the list equals the record and tmux, no failure", async (t) => {
+  const b = await decided(t);
+  const dir = b.folder("secretfolder");
+  const same = async (what) => {
+    const listed = await b.settle();
+    assert.deepEqual(listed, await fromTmux(b), what);
+    assert.deepEqual(b.diffs(), [], what);
+  };
+  await same("start");
+  const fork = await tmux.newWindowGetIndex("secretproj", "secretfork", dir);
+  await tmux.restampSessionId("secretproj", fork, "ses_secretfork");
+  await same("fork");
+  const stamped = await tmux.createStampedChatWindow({ sessionName: "secretproj", tempName: "handoff-1", cwd: dir, sessionId: "ses_secrethandoff" });
+  await same("stamped window");
+  await tmux.stampOwner("secretproj", stamped, "job");
+  await tmux.stampViewArmed("secretproj", stamped);
+  await tmux.stampWorktreePath("secretproj", stamped, b.folder("secretworktree"));
+  await tmux.setWindowOption("secretproj", stamped, "@manta-forge-issue", "secret/repo#1");
+  assert.equal(await tmux.getWindowOption("secretproj", stamped, "@manta-forge-issue"), "secret/repo#1");
+  await same("marks");
+  await tmux.restampSessionId("secretproj", stamped, "ses_secretcleared");
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: stamped, newName: "secretrenamed" });
+  await tmux.selectWindow({ sessionName: "secretproj", windowIndex: 1 });
+  await tmux.rebaseHolder("secretproj", stamped, b.folder("secretparent"));
+  await same("new chat, rename, select, re-base");
+  await tmux.restoreChatWindow({ sessionName: "secretproj", windowIndex: 9, windowName: "secretrestored", cwd: dir, opencodeSessionId: "ses_secretrestored" });
+  await tmux.restoreChatWindow({ createSession: true, sessionName: "secretrestoredproj", windowIndex: 4, windowName: "secretmoved", cwd: dir, opencodeSessionId: "ses_secretmoved", mantaOwned: true });
+  await same("restore, with move-window");
+  await tmux.renameSession({ oldName: "secretrestoredproj", newName: "secretrenamedproj" });
+  await same("rename-session");
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  await tmux.killSession("secretrenamedproj");
+  await same("closes");
+  const sum = b.sum();
+  for (const op of OPERATIONS) assert.match(sum, new RegExp(`[=,]${op}:`), op);
+  assert.match(sum, / fail=0 other=0 repaired=0 unrepaired=0 chats=4$/);
+});
+
+test("decide: a chat's tmux window killed by hand stays listed with its number, name and marks, and is repaired", async (t) => {
+  const b = await decided(t);
+  await tmux.stampOwner("secretproj", 2, "job");
+  await tmux.stampWorktreePath("secretproj", 2, b.folder("secretworktree"));
+  await tmux.setWindowOption("secretproj", 2, "@manta-forge-issue", "secret/repo#1");
+  await tmux.selectWindow({ sessionName: "secretproj", windowIndex: 1 });
+  const before = await b.list();
+  b.sum();
+  b.fake.sessions.get("secretproj").windows.delete(2);
+  assert.deepEqual(await b.list(), before, "listed at once, before any repair");
+  assert.deepEqual(await b.settle(), before);
+  const w = b.fake.sessions.get("secretproj").windows.get(2);
+  assert.equal(w.name, "secretsecond");
+  assert.equal(w.active, false, "made detached");
+  assert.deepEqual(w.options, { "@manta-session-id": before[0].windows[1].opencodeSessionId, "@manta-owner": "job", "@manta-worktree-path": join(b.home, "secretworktree"), "@manta-forge-issue": "secret/repo#1" });
+  assert.deepEqual(b.diffs(), ["[windows] diff mode=decide origin=outside op=none kind=extra chat=1 n=1"]);
+  assert.ok(b.lines.includes("[windows] repaired n=1"));
+  assert.match(b.sum(), / fail=0 other=1 repaired=1 unrepaired=0 chats=2$/);
+});
+
+test("decide: the record wins over a change made by hand, logged once", async (t) => {
+  const b = await decided(t);
+  const before = await b.list();
+  const windows = b.fake.sessions.get("secretproj").windows;
+  const w = windows.get(2);
+  w.name = "secrethand";
+  w.options["@manta-session-id"] = "ses_secrethand";
+  windows.delete(2);
+  windows.set(7, w);
+  assert.deepEqual(await b.settle(), before);
+  await b.list();
+  assert.deepEqual(b.diffs().map((l) => l.match(/kind=(\w+)/)[1]).sort(), ["chat", "moved", "name"]);
+  assert.equal(windows.size, 2, "nothing repaired or opened");
+  // commands still reach the window, wherever it went
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 2, newName: "secretagain" });
+  assert.equal(w.name, "secretagain");
+});
+
+test("decide: another program takes a lost chat's number: closing and renaming the chat never reaches it", async (t) => {
+  const b = await decided(t);
+  await chatWindow(b, "secretthird");
+  await b.list();
+  b.fake.sessions.get("secretproj").windows.delete(2);
+  const other = b.fake.stranger("secretproj", 2);
+  const untouched = structuredClone(other);
+  const listed = await b.settle();
+  assert.deepEqual(numbersOf(listed), [1, 2, 3]);
+  assert.equal(listed[0].windows[1].name, "secretsecond", "the chat keeps the number; the other window is left out");
+  assert.ok(b.lines.includes("[windows] unrepaired reason=taken n=1"));
+  assert.match(b.sum(), / repaired=0 unrepaired=1 chats=3$/);
+  b.fake.log.length = 0;
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 2, newName: "secretnew" });
+  await tmux.selectWindow({ sessionName: "secretproj", windowIndex: 2 });
+  await tmux.stampOwner("secretproj", 2, "job");
+  await tmux.rebaseHolder("secretproj", 2, b.folder("secretparent"));
+  assert.equal((await b.list())[0].windows[1].name, "secretnew");
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  assert.deepEqual(numbersOf(await b.settle()), [1, 2, 3], "the program's window shows again once the number is free");
+  assert.deepEqual(b.fake.log, []);
+  assert.deepEqual(b.fake.sessions.get("secretproj").windows.get(2), untouched);
+});
+
+test("decide: closing a workspace's only listed chat leaves the program sharing its session running", async (t) => {
+  const b = await decided(t);
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  await b.list();
+  b.fake.sessions.get("secretproj").windows.delete(1);
+  const other = b.fake.stranger("secretproj", 1);
+  assert.deepEqual(numbersOf(await b.settle()), [1]);
+  await tmux.killSession("secretproj");
+  assert.equal(b.fake.sessions.get("secretproj").windows.get(1), other);
+});
+
+test("decide: an old window id is never used after tmux restarted", async (t) => {
+  const b = await decided(t);
+  b.fake.killServer();
+  // the other program's windows get the ids the chats had
+  const others = [b.fake.stranger("secretother", 1), b.fake.stranger("secretother", 2)];
+  b.fake.stranger("secretproj", 1);
+  b.fake.stranger("secretproj", 2);
+  await b.settle();
+  b.fake.log.length = 0;
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretnew" });
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  assert.deepEqual(b.fake.log, []);
+  assert.deepEqual(others.map((w) => w.name), ["secretstranger", "secretstranger"]);
+});
+
+test("decide: tmux gone, then back empty: the list never shrinks, all chats are repaired, one without its folder stays listed", async (t) => {
+  const b = await decided(t);
+  await tmux.newSession({ name: "secretgone", cwd: b.folder("secretdeleted"), windowName: "secretlost", chatMode: true, oc });
+  const before = chatsOf(await b.list());
+  rmSync(join(b.home, "secretdeleted"), { recursive: true });
+  b.fake.killServer();
+  assert.deepEqual(chatsOf(await b.list()), before, "no server");
+  await tmux.settleWindowRepairs();
+  for (let i = 0; i < 3; i++) assert.deepEqual(chatsOf(await b.settle()), before);
+  assert.deepEqual([...b.fake.sessions.keys()], ["secretproj"]);
+  assert.deepEqual(numbersOf(await fromTmux(b)), [1, 2]);
+  assert.equal(b.lines.filter((l) => l === "[windows] unrepaired reason=folder n=1").length, 1, "tried once");
+  assert.match(b.sum(), / repaired=2 unrepaired=1 chats=3$/);
+  assert.equal((await b.list()).find((p) => p.tmuxSession === "secretgone").mantaOwned, true);
+  assert.ok((await tmux.listSessionNames()).includes("secretgone"), "its name is taken");
+
+  // a tmux that answers with nothing
+  b.fake.sessions.clear();
+  assert.deepEqual(chatsOf(await b.list()), before);
+  await tmux.settleWindowRepairs();
+  assert.deepEqual(numbersOf(await fromTmux(b)), [1, 2]);
+});
+
+test("decide: a closed number is never given out again, after a restart and after closing the workspace too", async (t) => {
+  const b = await decided(t);
+  await chatWindow(b, "secretthird"); // 1, 2, 3
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 3 });
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  await chatWindow(b, "secretfourth");
+  await chatWindow(b, "secretfifth");
+  assert.deepEqual(numbersOf(await b.settle()), [1, 4, 5]);
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 5 });
+  await restarted(b);
+  await chatWindow(b, "secretsixth");
+  assert.deepEqual(numbersOf(await b.list()), [1, 4, 6]);
+  await tmux.killSession("secretproj");
+  await restarted(b);
+  await newWorkspace(b);
+  assert.deepEqual(numbersOf(await b.list()), [7]);
+  await tmux.renameSession({ oldName: "secretproj", newName: "secretrenamed" });
+  const again = await tmux.newWindow({ sessionName: "secretrenamed", windowName: "secretn", cwd: b.folder("secretfolder"), chatMode: true, oc });
+  assert.equal(again.windowIndex, 8, "the numbers follow a rename");
+  // the create path that remakes a workspace tmux lost
+  b.fake.killServer();
+  const remade = await tmux.newWindow({ sessionName: "secretrenamed", windowName: "secretm", cwd: b.folder("secretfolder"), chatMode: true, oc });
+  assert.ok(remade.windowIndex > 8);
+  assert.ok(numbersOf(await b.settle(), "secretrenamed").includes(remade.windowIndex));
+});
+
+test("decide: ten chats opened at once while another program opens windows: ten numbers, no failure", async (t) => {
+  const b = await decided(t);
+  let asked = 0;
+  b.fake.beforeNewWindow = (session, index) => { if (++asked % 3 === 0) b.fake.stranger(session, index); };
+  const made = await Promise.all(Array.from({ length: 10 }, (_, i) => chatWindow(b, `secretten${i}`)));
+  b.fake.beforeNewWindow = null;
+  assert.equal(new Set(made.map((m) => m.windowIndex)).size, 10);
+  const listed = await b.settle();
+  assert.equal(chatsOf(listed).length, 12);
+  assert.equal(new Set(numbersOf(listed)).size, numbersOf(listed).length);
+  assert.deepEqual(b.diffs(), []);
+});
+
+test("decide: windows without a chat opened and closed right after a Manta change appear and go, nothing logged", async (t) => {
+  const b = await decided(t);
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretnew" });
+  b.fake.stranger("secretproj", 3);
+  b.fake.stranger("secretother", 1);
+  const shown = await b.list();
+  assert.deepEqual(shown, await fromTmux(b));
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretnewer" });
+  b.fake.sessions.get("secretproj").windows.delete(3);
+  b.fake.sessions.delete("secretother");
+  assert.deepEqual(await b.list(), await fromTmux(b));
+  assert.deepEqual(b.diffs(), []);
+});
+
+test("decide: a listing that failed or overlapped a change answers with the record and the last windows without a chat", async (t) => {
+  const b = await decided(t);
+  b.fake.stranger("secretother", 1);
+  const before = await b.list();
+  b.fake.faultLists = true;
+  assert.deepEqual(await b.list(), before);
+  await b.list();
+  assert.equal(b.lines.filter((l) => l === "[windows] listing-failed").length, 1);
+  b.fake.faultLists = false;
+  let release;
+  b.fake.gate = new Promise((r) => { release = r; });
+  const renaming = tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretslow" });
+  await new Promise((r) => setImmediate(r));
+  b.fake.sessions.get("secretproj").windows.delete(2);
+  assert.deepEqual(await b.list(), before);
+  b.fake.gate = null;
+  release();
+  await renaming;
+});
+
+test("decide: a close or a rename that timed out but happened is not undone", async (t) => {
+  const b = await decided(t);
+  b.fake.timeoutNext = "kill-window";
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  assert.deepEqual(numbersOf(await b.settle()), [1], "the closed chat does not come back");
+  assert.deepEqual(numbersOf(await fromTmux(b)), [1]);
+  b.fake.timeoutNext = "rename-window";
+  await assert.rejects(tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretlate" }), /timed out/);
+  assert.equal((await b.settle())[0].windows[0].name, "secretlate");
+  // one that did not happen leaves the chat as it was
+  b.fake.failNext = "kill-window";
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 1 });
+  assert.deepEqual(numbersOf(await b.settle()), [1]);
+  b.fake.failNext = "rename-window";
+  await assert.rejects(tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretnope" }), /rename-window failed/);
+  assert.equal((await b.settle())[0].windows[0].name, "secretlate");
+});
+
+test("decide: another version ran in between: its result is kept; with an empty tmux the record is", async (t) => {
+  const b = await decided(t);
+  await b.store.flush();
+  // the other version closed one chat, renamed one and opened one
+  tmux.setWindowsShadow(null);
+  await tmux.killWindow({ sessionName: "secretproj", windowIndex: 2 });
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretthen" });
+  await chatWindow(b, "secretadded");
+  const theirs = await b.list();
+  writeFileSync(b.topology, JSON.stringify(snapshotFrom(theirs, Date.now() + 60_000)));
+  b.lines.length = 0;
+  b.start();
+  assert.deepEqual(await b.settle(), theirs);
+  assert.deepEqual(b.lines, ["[windows] start imported=2", "[windows] start decide chats=2 diffs=0"]);
+
+  await b.store.flush();
+  writeFileSync(b.topology, JSON.stringify({ version: 1, capturedAt: Date.now() + 120_000, sessions: [] }));
+  b.fake.sessions.clear();
+  b.start();
+  assert.deepEqual(chatsOf(await b.settle()), chatsOf(theirs));
+});
+
+test("decide: an older topology.json leaves the record in charge", async (t) => {
+  const b = await decided(t);
+  const before = await b.list();
+  b.fake.sessions.get("secretproj").windows.get(1).name = "secrethand";
+  writeFileSync(b.topology, JSON.stringify(snapshotFrom(await fromTmux(b), 1)));
+  assert.deepEqual(await restarted(b), before);
+});
+
+test("decide: a version 1 file is used, and ids and numbers come from the first listing", async (t) => {
+  const b = await seeded(t);
+  const before = await b.list();
+  await b.store.flush();
+  assert.equal(JSON.parse(readFileSync(b.file, "utf8")).version, 1);
+  b.fake.sessions.get("secretproj").windows.get(2).name = "secrethand";
+  b.store = createWindowsStore({ path: b.file, log: b.log, mode: "decide", topologyPath: join(b.home, "none.json") });
+  tmux.setWindowsShadow(b.store);
+  b.lines.length = 0;
+  assert.deepEqual(chatsOf(await b.list()), chatsOf(before));
+  assert.equal(b.lines.at(-1), "[windows] start decide chats=2 diffs=1");
+  await b.store.flush();
+  const doc = JSON.parse(readFileSync(b.file, "utf8"));
+  assert.equal(doc.version, 2);
+  assert.deepEqual(doc.next, { secretproj: 3 });
+  assert.ok(doc.workspaces[0].windows.every((w) => w.id && w.idAt));
+});
+
+test("decide: a broken file is kept as .bad and tmux imported; a full disk and a throwing store leave the actions working", async (t) => {
+  const b = await decided(t);
+  const before = await b.list();
+  await b.store.flush();
+  writeFileSync(b.file, "{ broken");
+  assert.deepEqual(await restarted(b), before);
+  assert.equal(readFileSync(`${b.file}.bad`, "utf8"), "{ broken");
+  assert.deepEqual(b.lines, ["[windows] start unreadable", "[windows] start imported=2", "[windows] start decide chats=2 diffs=0"]);
+
+  await b.store.flush();
+  b.start({ write: async () => { throw Object.assign(new Error("secret full"), { code: "ENOSPC" }); } });
+  await b.list();
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretfull" });
+  assert.equal((await b.list())[0].windows[0].name, "secretfull");
+
+  await b.store.flush();
+  b.start({ realpath: boom });
+  await b.list();
+  await chatWindow(b, "secretafter");
+  assert.equal(b.store.broken, true);
+  await tmux.renameWindow({ sessionName: "secretproj", windowIndex: 1, newName: "secretbroken" });
+  assert.deepEqual(await b.list(), await fromTmux(b));
+  assert.equal(b.lines.filter((l) => l === "[windows] off reason=error").length, 1);
+});
+
+test("the switch: shadow to decide waits for a listing without a chat difference; back lets tmux decide; off deletes", async (t) => {
+  const b = await box(t, { on: false });
+  await newWorkspace(b);
+  await chatWindow(b, "secretsecond");
+  let setting = "shadow";
+  let store = null;
+  const trial = createWindowsTrial({
+    configGet: async () => ({ windowsStore: setting }),
+    setShadow: (s) => { store = s; tmux.setWindowsShadow(s); },
+    path: b.file, log: b.log,
+    createStore: (o) => createWindowsStore({ ...o, topologyPath: join(b.home, "none.json") }),
+  });
+  await trial.tick();
+  await b.list();
+  setting = "decide";
+  await trial.tick();
+  assert.equal(store.deciding, false);
+  b.fake.sessions.get("secretproj").windows.get(2).options["@manta-session-id"] = "ses_secrethand";
+  await b.list();
+  assert.equal(store.deciding, false, "a chat differs: not yet");
+  await b.list();
+  assert.equal(store.deciding, true);
+  assert.equal(b.lines.at(-1), "[windows] start decide chats=2 diffs=0");
+
+  setting = "shadow";
+  await trial.tick();
+  assert.equal(store.deciding, false);
+  b.fake.sessions.get("secretproj").windows.delete(2);
+  b.fake.log.length = 0;
+  assert.deepEqual(numbersOf(await b.list()), [1]);
+  await tmux.settleWindowRepairs();
+  assert.deepEqual(b.fake.log, []);
+  await store.flush();
+  assert.equal(JSON.parse(readFileSync(b.file, "utf8")).version, 1);
+
+  setting = "off";
+  await trial.tick();
+  assert.equal(existsSync(b.file), false);
 });
 
 // last: it reads what every test above logged
