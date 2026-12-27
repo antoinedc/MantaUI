@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXAMPLE_ASKS_LIST, type AsksChangedHint, type AsksList } from "../../shared/askTypes";
 import { AskList } from "./AskList";
@@ -7,6 +8,43 @@ import { StoppedCard } from "./LineParts";
 import { useAsks } from "./useAsks";
 import { findAskLine, openPing } from "../work/pingLink";
 import { useStore } from "../store";
+
+// the few helpers these tests need, on React's own act()
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let roots: Root[] = [];
+function render(el: ReactElement) {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  act(() => root.render(el));
+  return (next: ReactElement) => act(() => root.render(next));
+}
+function renderHook<T>(use: (p: { p: string | null }) => T, { initialProps }: { initialProps: { p: string | null } }) {
+  const result = {} as { current: T };
+  const Probe = (props: { p: string | null }) => ((result.current = use(props)), null);
+  const rerender = render(<Probe {...initialProps} />);
+  return { result, rerender: (next: { p: string | null }) => rerender(<Probe {...next} />) };
+}
+function cleanup() {
+  roots.forEach((r) => act(() => r.unmount()));
+  roots = [];
+  document.body.innerHTML = "";
+}
+const find = (text: string) => [...document.querySelectorAll<HTMLElement>("body *")].find((e) => e.textContent === text) ?? null;
+const screen = {
+  queryByText: find,
+  getByText: (t: string) => find(t)!,
+  getAllByRole: (_role: string) => [...document.querySelectorAll("h4")],
+  getByRole: (_role: string) => document.querySelector("[role=alert]")!,
+};
+const fireEvent = {
+  click: (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true }))),
+  keyDown: (el: Element, init: KeyboardEventInit) => act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }))),
+};
+const waitFor = (check: () => unknown) =>
+  vi.waitFor(async () => {
+    await act(async () => {});
+    check();
+  });
 
 let observed: Array<{ el: Element; cb: IntersectionObserverCallback }> = [];
 const onScreen = (id: string) =>

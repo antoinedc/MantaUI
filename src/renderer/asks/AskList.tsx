@@ -47,7 +47,10 @@ export function AskList({ asks, openId, onOpen, onSeen }: {
   }, [unseen]);
 
   const row = (a: AskLine) => (
-    <button key={a.id} type="button" className="asks-row" data-ask-row={a.id} data-state={a.state} aria-current={openId === a.id || undefined} onClick={() => onOpen(a)}>
+    <button key={a.id} type="button" className="asks-row" data-ask-row={a.id} data-state={a.state} aria-current={openId === a.id || undefined} onClick={() => {
+      setShow(false);
+      onOpen(a);
+    }}>
       <StatusLogo state={STATE_MARK[a.state]} label={STATE_WORDS[a.state]} />
       <span className="asks-title">{a.title}</span>
       <span className="asks-sub">{a.line}</span>

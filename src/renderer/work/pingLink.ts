@@ -39,7 +39,7 @@ export function revealDecisionCard(key: string, { raf = requestAnimationFrame, n
 
 /** The line a notification is about: the one whose working conversation sent it, or whose open question it is. Null where no list is on. */
 export async function findAskLine({ project, sessionId, key }: { project: string | null; sessionId: string | null; key: string | null }): Promise<{ project: string; id: string } | null> {
-  if (!sessionId && !key) return null;
+  if ((!sessionId && !key) || typeof window.api.asksList !== "function") return null;
   const projects = project ? [project] : ((await window.api.workHome())?.projects.map((p) => p.slug) ?? []);
   for (const slug of projects) {
     const list = await window.api.asksList({ project: slug });

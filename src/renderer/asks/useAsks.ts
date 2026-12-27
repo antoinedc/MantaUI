@@ -55,7 +55,7 @@ export function useAsks({ project, uploadProject, showWhere }: {
     };
   }, [project, fail]);
 
-  const list = read && read.project === project && read.list.enabled ? read.list : null;
+  const list = read && read.project === project && read.list?.enabled ? read.list : null;
   const asks = list ? holdDone(list.asks, shownDone.current) : [];
   for (const a of asks) if (a.state === "done") shownDone.current.add(a.id);
   const openLine = wanted && wanted.project === project ? (asks.find((a) => a.id === wanted.id && !a.open.messageId) ?? null) : null;
@@ -91,11 +91,12 @@ export function useAsks({ project, uploadProject, showWhere }: {
   const back = useCallback(() => {
     if (!openId) return;
     setWanted(null);
-    requestAnimationFrame(() => {
+    // after the main conversation has taken the focus it takes on coming back
+    setTimeout(() => {
       const row = document.querySelector<HTMLElement>(`[data-ask-row="${openId}"]`);
       row?.focus({ preventScroll: true });
       if (row && document.activeElement !== row) document.querySelector<HTMLElement>(".asks-bar-btn")?.focus();
-    });
+    }, 60);
   }, [openId]);
 
   const open = useCallback(
