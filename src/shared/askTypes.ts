@@ -117,3 +117,13 @@ export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
     { messageId: "msg_calendar_more", ask: "ask_1b2c3d4e5f6a", how: "added" },
   ],
 };
+
+/** The metadata of a user message that was passed from the main conversation into a working one: where it was written. */
+export interface AskFromMetadata {
+  askFrom: { sessionId: string; messageId: string };
+}
+
+/** The metadata of the one finish sentence posted in the main conversation. */
+export interface AskDoneMetadata {
+  askDone: { ask: string; title: string };
+}

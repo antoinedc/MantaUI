@@ -4,6 +4,10 @@ import { Bell, type LucideIcon } from "lucide-react";
 import { Sidebar, type SidebarHandle } from "./Sidebar";
 import { NoConversationNotice } from "./NoConversationNotice";
 import { ChatPanel } from "./ChatPanel";
+import { AskList } from "./asks/AskList";
+import { useAsks } from "./asks/useAsks";
+import { linePlaceholder } from "./asks/model";
+import { findAskLine } from "./work/pingLink";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { useTitleBarOverlaySync } from "./titleBarOverlay";
 import { IS_MAC } from "./platform";
@@ -349,6 +353,7 @@ function Shell() {
       onHome={() => openWmPage({ page: "home" })}
       onOpenProject={(slug) => {
         useStore.setState({ activeDraftId: null });
+        asks.back();
         wmProject.open(slug);
       }}
       onTeam={() => openWmPage({ page: "team" })}
@@ -467,6 +472,23 @@ function Shell() {
 
   // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
   const wmProject = useWmProject({ wmView, setWmView, activeChatSessionId });
+  // Side chats: the list beside the project's Conversation tab, and a line opened in place of the conversation.
+  const asks = useAsks({
+    project: wmProject.view?.tab === "conversation" ? wmProject.view.slug : null,
+    uploadProject: activeProjectName,
+    showWhere: wmProject.showWhere,
+  });
+  const openAsk = (project: string, id: string) => {
+    useStore.setState({ activeDraftId: null });
+    setSettingsOpen(false);
+    asks.openIn(project, id);
+    wmProject.open(project, "conversation");
+  };
+  // the session of the line on screen: its notifications are not news there
+  const lineSessionRef = useRef<string | null>(null);
+  lineSessionRef.current = asks.openLine?.open.sessionId ?? null;
+  const openAskRef = useRef(openAsk);
+  openAskRef.current = openAsk;
   useEffect(() => {
     currentBackRef.current = () => pageBack(wmView, wmProject.name, wmView?.page === "schedule" ? routinesSummary?.routines.find((r) => r.id === wmView.id)?.name : undefined);
   }, [wmView, wmProject.name, routinesSummary]);
@@ -487,7 +509,7 @@ function Shell() {
   const wmPings = useWmPings({
     pageSlug: wmProject.view?.slug ?? null,
     conversationOnScreen: !paneAside && !settingsOpen,
-    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug, "overview"); } }, // a notification names the project as its place: the Overview, not the tab it was left on
+    links: { openAsk: (project, id) => openAskRef.current(project, id), goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug, "overview"); } }, // a notification names the project as its place: the Overview, not the tab it was left on
   });
   const wmPingsRef = useRef(wmPings);
   wmPingsRef.current = wmPings;
@@ -1390,7 +1412,7 @@ function Shell() {
       const wmRoute = wmPingsRef.current.route(payload);
       if (wmRoute === "suppress" || wmRoute === "toast") return;
       const sid = payload.sessionId;
-      if (document.hasFocus() && sid && activeChatRef.current === sid) return;
+      if (document.hasFocus() && sid && (lineSessionRef.current ?? activeChatRef.current) === sid) return;
       if (typeof Notification === "undefined") return;
       if (Notification.permission !== "granted") return;
       const show = () => {
@@ -1405,19 +1427,29 @@ function Shell() {
             } catch {
               /* no-op */
             }
-            if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
-            // A routine notification carries only the run id: the pane resolves its routine and
-            // opens the routine page with that run selected (spec §5.4).
-            if (payload.routineRunId) {
-              openRoutineRunRef.current(payload.routineRunId);
-              return;
-            }
-            if (!sid) return;
-            findConversationOwner(sid).then(
-              (owner) => {
-                if (owner) setActive(owner.tmuxSession, owner.windowIndex);
+            const usual = () => {
+              if (wmPingsRef.current.follow(payload)) return; // WM-P9: a ping leads to its Home card, artifact or task
+              // A routine notification carries only the run id: the pane resolves its routine and
+              // opens the routine page with that run selected (spec §5.4).
+              if (payload.routineRunId) {
+                openRoutineRunRef.current(payload.routineRunId);
+                return;
+              }
+              if (!sid) return;
+              findConversationOwner(sid).then(
+                (owner) => {
+                  if (owner) setActive(owner.tmuxSession, owner.windowIndex);
+                },
+                (e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open that conversation: ${String((e as Error)?.message ?? e)}` }),
+              );
+            };
+            // a working conversation's notification, or its question's, opens its line
+            findAskLine({ project: payload.project ?? null, sessionId: sid, key: payload.target?.kind === "decision" ? payload.target.key : null }).then(
+              (found) => (found ? openAskRef.current(found.project, found.id) : usual()),
+              (e: unknown) => {
+                useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open that line: ${String((e as Error)?.message ?? e)}` });
+                usual();
               },
-              (e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open that conversation: ${String((e as Error)?.message ?? e)}` }),
             );
           };
         } catch {
@@ -1456,7 +1488,7 @@ function Shell() {
   }, []);
 
   // The Explorer's window keys only apply while a chat pane is the visible view.
-  const explorerKeysLive = activeChatSessionId != null && !paneAside && !settingsOpen;
+  const explorerKeysLive = activeChatSessionId != null && !paneAside && !settingsOpen && !asks.openId;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -2280,14 +2312,17 @@ function Shell() {
             name={wmProject.name}
             tab={wmProject.view.tab}
             busy={wmProject.busy}
-            onTab={(t) => void wmProject.selectTab(t)}
+            onTab={(t) => {
+              if (t === "conversation") asks.back();
+              void wmProject.selectTab(t);
+            }}
             onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
             menuOpen={wmDrawerOpen}
             leadRef={setBarLead}
             controlsRef={setBarControls}
           />
         )}
-        <div className="flex-1 relative">
+        <div className={asks.on ? "flex-1 relative asks-on" : "flex-1 relative"}>
           {projects.length === 0 && !loaded ? (
             // Config hasn't arrived yet. `loaded` is false on the FIRST paint
             // (it flips in applyConfig, after main.tsx's async configGet), so
@@ -2332,7 +2367,7 @@ function Shell() {
                 // still has the panel mounted — fork/delete buttons
                 // gracefully no-op then.
                 const owner = resolveSessionOwner(projects, sid);
-                const isActiveChat = !paneAside && sid === activeChatSessionId;
+                const isActiveChat = !paneAside && !asks.openId && sid === activeChatSessionId;
                 const ownerWinName = owner
                   ? (projects
                       .find((p) => p.tmuxSession === owner.tmuxSession)
@@ -2364,6 +2399,24 @@ function Shell() {
                   </PanelShell>
                 );
               })}
+              {asks.visited.map(({ line, project, uploadProject }) => {
+                const active = asks.openId === line.id && wmProject.view?.slug === project;
+                return (
+                  <PanelShell key={`ask:${line.id}`} active={active}>
+                    <div className="h-full" data-asks-region>
+                      <ChatPanel
+                        sessionId={line.open.sessionId}
+                        tmuxSession={null}
+                        windowIndex={null}
+                        cwd={line.open.cwd}
+                        isActive={active}
+                        askLine={{ title: line.title, state: asks.openId === line.id && asks.openLine ? asks.openLine.state : line.state, placeholder: linePlaceholder(line), uploadProject, onBack: asks.back }}
+                      />
+                    </div>
+                  </PanelShell>
+                );
+              })}
+              {asks.on && <AskList asks={asks.asks} openId={asks.openId} onOpen={asks.open} onSeen={asks.seen} />}
               {/* New-session DRAFT layer: shown over the always-mounted
                   session panels when a draft is the active view (user hit +
                   / Cmd+N/T). The session panels below stay mounted, so

@@ -144,6 +144,8 @@ export function InputArea({
   submit,
   onSubmitAfterTurn,
   abort,
+  to,
+  escapeAborts = true,
   running,
   refreshing,
   attachments,
@@ -262,6 +264,10 @@ export function InputArea({
   sendLabel?: string;
   /** The text box's placeholder (the full composer's own when absent). */
   placeholder?: string;
+  /** A line's conversation: the box says who the message is to. */
+  to?: string;
+  /** False where Escape leaves the conversation: it must not stop the run. */
+  escapeAborts?: boolean;
   // The whole voice hook result (BET-836): the recording session state
   // (phase/elapsedMs/nearLimit/liveWindowRef), the actions (start/pause/
   // resume/send/discard), the discard-arm state, and the a11y announcements.
@@ -499,6 +505,11 @@ export function InputArea({
             §B). They are part of the message being composed, so they share
             the box; context chips (folder / branch) sit ABOVE the box in the
             SessionHeader because they describe the session. */}
+        {to && (
+          <div className="text-meta text-text-faint">
+            To: <b className="text-text">{to}</b>
+          </div>
+        )}
         {attachments.length > 0 && (
           <AttachmentStrip attachments={attachments} onRemove={onRemoveAttachment} />
         )}
@@ -617,13 +628,13 @@ export function InputArea({
               }
               return;
             }
-            if (e.key === "Escape" && running) {
+            if (e.key === "Escape" && running && escapeAborts) {
               e.preventDefault();
               abort();
             }
           }}
           onPaste={onPaste}
-          placeholder={running ? BUSY_PLACEHOLDER : (placeholder ?? "Reply, or describe the next task…")}
+          placeholder={to ? placeholder : running ? BUSY_PLACEHOLDER : (placeholder ?? "Reply, or describe the next task…")}
           rows={1}
           spellCheck={false}
           className={

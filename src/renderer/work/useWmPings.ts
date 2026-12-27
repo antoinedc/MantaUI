@@ -56,7 +56,7 @@ export function useWmPings({ pageSlug, conversationOnScreen, links }: {
   pageSlug: string | null;
   /** No full-pane page (Home, a project's page, Team, Schedules, Settings…) is over the conversation. */
   conversationOnScreen: boolean;
-  links: Pick<PingLinkDeps, "goHome" | "openProject">;
+  links: Pick<PingLinkDeps, "goHome" | "openProject" | "openAsk">;
 }) {
   const pushAppToast = useStore((s) => s.pushAppToast);
   const activeProjectName = useStore((s) => s.activeProjectName);
@@ -72,10 +72,10 @@ export function useWmPings({ pageSlug, conversationOnScreen, links }: {
     return () => getMantaPreload()?.reportViewedProject?.(null);
   }, [beacon]);
 
-  const { goHome, openProject } = links;
+  const { goHome, openProject, openAsk } = links;
   const follow = useCallback(
-    (target: PingToast["target"], project: string | null) => void openPing(target, project, { goHome, openProject, report: (message) => pushAppToast({ tone: "error", message }) }),
-    [goHome, openProject, pushAppToast],
+    (target: PingToast["target"], project: string | null) => void openPing(target, project, { goHome, openProject, openAsk, report: (message) => pushAppToast({ tone: "error", message }) }),
+    [goHome, openProject, openAsk, pushAppToast],
   );
 
   return {
