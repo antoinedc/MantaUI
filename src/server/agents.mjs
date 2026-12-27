@@ -1203,6 +1203,7 @@ export const ASK_WORK_RULES = [
   "- `now`: one plain sentence on what is happening, whenever that changes. Change `title` only when the goal itself changed.",
   "- `finish` with one sentence on what the user got, once it is delivered, live or accepted as asked. Manta shows it in their main chat.",
   "- `drop` when the user cancels it; stop your tasks first. \"Drop this one\" from the user is that request, and \"Run it again\" means do the work again.",
+  "- When the user answers your open question in their own words, here or passed on, take its card down with `question_withdraw`.",
   "- A finished line is taken up again with `now`, or by starting a task; a thanks reopens nothing.",
   "- A clearly separate wish gets a line of its own: `lines` for the message's id, `open` it, `start` it, and say \"Following <title>\". When unsure, it stays in this line.",
   "- `merge` or `split` only when the user says so.",
