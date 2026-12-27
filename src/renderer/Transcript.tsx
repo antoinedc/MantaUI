@@ -79,6 +79,8 @@ import {
   canonicalMediaToDraw,
   widgetsToDraw,
 } from "./chatUtils";
+import { LineLink } from "./asks/LineLink";
+import { filedByRow, type MainAsks } from "./asks/model";
 
 // ===== Virtuoso context =====
 //
@@ -563,6 +565,8 @@ export type TranscriptProps = {
   handoffRow?: React.ReactNode;
   // See TranscriptContext.earlierPart.
   earlierPart?: React.ReactNode;
+  /** On the main conversation of a project whose list of asks is on: the lines it names. */
+  asks?: MainAsks;
   /** The earlier parts of this conversation, drawn above `messages` (the live part), and how to load more of them. */
   history?: ThreadHistory;
   // What the chat already knows about the senders of its background messages (schedule / routine / hook names, cadences), keyed by
@@ -625,6 +629,7 @@ function TranscriptBody({
   backgroundCards,
   handoffRow,
   earlierPart,
+  asks,
   history,
   backgroundNames = NO_NAMES,
   scrollerElRef,
@@ -781,6 +786,12 @@ function TranscriptBody({
     backgroundByRowRef.current = next;
     return next;
   }, [backgroundCards, rows]);
+
+  const filed = useMemo(
+    () => (asks ? filedByRow(joined, new Set(visibleMessages.map((m) => m.info.id)), asks.filed) : undefined),
+    [asks, joined, visibleMessages],
+  );
+  const askById = useMemo(() => new Map(asks?.lines.map((l) => [l.id, l])), [asks]);
 
   // Rows that open a new turn: the role changes from the row above (prompt →
   // reply, reply → next prompt). Consecutive assistant rows are steps of ONE
@@ -1135,6 +1146,11 @@ function TranscriptBody({
                 // earlier row loads or settles) restyles instead of remounting.
                 const bg = backgroundByRow.get(m.info.id);
                 const delivered = artifactsByMessage.get(m.info.id);
+                // a line the list doesn't hold has no title to say and nothing to open: it is left out
+                const named = filed?.get(m.info.id)?.flatMap((f) => {
+                  const line = askById.get(f.ask);
+                  return line ? [{ line, how: f.how }] : [];
+                });
                 return (
                   <div style={turnStartIds.has(m.info.id) ? TURN_START_PAD : undefined}>
                     {marks.before.get(m.info.id)?.map((mark, i) => (
@@ -1143,6 +1159,13 @@ function TranscriptBody({
                       </div>
                     ))}
                     {row}
+                    {asks && named && named.length > 0 && (
+                      <div className="asks-refs">
+                        {named.map(({ line, how }) => (
+                          <LineLink key={line.id} line={line} prefix={how === "opened" ? "Following" : "Added to"} onOpen={asks.open} />
+                        ))}
+                      </div>
+                    )}
                     {bg && (
                       <div style={{ marginTop: "var(--block-gap)" }}>
                         <ErrorBoundary><RunStatusLines cards={bg} /></ErrorBoundary>

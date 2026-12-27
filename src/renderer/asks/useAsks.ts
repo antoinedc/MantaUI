@@ -1,8 +1,8 @@
 // The state of the list and of the line opened in place of the conversation. App owns the views; `project` is the slug while its Conversation tab is on screen.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AskLine, AsksList } from "../../shared/askTypes";
 import { useStore } from "../store";
-import { holdDone } from "./model";
+import { holdDone, type MainAsks } from "./model";
 
 export type OpenedLine = { line: AskLine; project: string; uploadProject: string | null };
 
@@ -136,5 +136,15 @@ export function useAsks({ project, uploadProject, showWhere }: {
     };
   }, [openId, back]);
 
-  return { on: !!list && asks.length > 0, finishes: list?.finishes, asks, openId, openLine, visited, open, openIn, back, seen };
+  const on = !!list && asks.length > 0;
+  // One object per read of the list, so the main conversation isn't handed a new one on every render.
+  const openRef = useRef(open);
+  openRef.current = open;
+  const openStable = useCallback((line: AskLine) => openRef.current(line), []);
+  const main = useMemo<MainAsks | undefined>(
+    () => (on && list ? { lines: holdDone(list.asks, shownDone.current), filed: list.filed, finishes: list.finishes, open: openStable } : undefined),
+    [on, list, openStable],
+  );
+
+  return { on, main, finishes: list?.finishes, asks, openId, openLine, visited, open, openIn, back, seen };
 }

@@ -2392,7 +2392,7 @@ function Shell() {
                       registerModelControl={registerModelControl}
                       unregisterModelControl={unregisterModelControl}
                       seedPrompt={seedPrompt?.sid === sid ? seedPrompt : undefined}
-                      askFinishes={sid === activeChatSessionId ? asks.finishes : undefined}
+                      mainAsks={sid === activeChatSessionId ? asks.main : undefined}
                     />
                     </ExplorerSplit>
                     </WmMenuProvider>

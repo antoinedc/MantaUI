@@ -32,6 +32,12 @@
 .asks-stopped p { margin-top: 3px; opacity: 0.8; }
 .asks-stopped .asks-error { color: var(--danger); opacity: 1; }
 .asks-stopped div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.asks-refs { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 6px; margin-top: var(--block-gap); }
+.asks-ref { display: inline-flex; align-items: center; gap: 9px; max-width: 100%; min-height: 32px; padding: 6px 13px 6px 10px; border: 1px solid var(--border-subtle); border-radius: 99px; background: var(--bg-soft); font-size: 13px; text-align: left; }
+.asks-ref span { min-width: 0; overflow-wrap: anywhere; }
+.asks-ref i { font-style: normal; opacity: 0.65; }
+.asks-ref:hover { border-color: currentColor; }
+.asks-ref:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 1040px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 344px; }
   .asks-pane { width: 320px; }
