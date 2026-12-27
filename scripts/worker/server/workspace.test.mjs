@@ -16,13 +16,21 @@ function world(t, { memoryGB = 8 } = {}) {
   for (const d of [join(paths.state, "workspaces"), join(paths.state, "homes"), join(paths.state, "images/proj/project"), join(paths.releases, "r1"), paths.units]) mkdirSync(d, { recursive: true });
   symlinkSync(join(paths.releases, "r1"), join(paths.releases, "current"));
   writeFileSync(join(paths.state, "config.json"), '{"proxyPort":8790}');
+  writeFileSync(join(paths.units, "mantaworkspaces.slice"), "[Slice]\n"); // as install.mjs leaves it
   paths.rootHome = join(root, "root-home");
   mkdirSync(paths.rootHome);
   // as `probe` leaves it
   mkdirSync(paths.run);
   writeFileSync(join(paths.run, "walls-ok"), "ok");
   writeFileSync(join(root, "resolv.conf"), "nameserver 127.0.0.53\nnameserver 192.0.2.53\n");
-  const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null, downloads: [] };
+  const cgroup = join(root, "cgroup");
+  const w = { paths, users: new Set(), calls: [], inputs: [], clock: 1_000_000, cutAt: null, downloads: [], available: 4e9, memoryMax: "infinity" };
+  /** The tasks' group as the kernel shows it: all it is charged with, and the parts of that in memory.stat. */
+  w.tasksUse = (current, stat = {}) => {
+    mkdirSync(cgroup, { recursive: true });
+    writeFileSync(join(cgroup, "memory.current"), `${current}\n`);
+    writeFileSync(join(cgroup, "memory.stat"), Object.entries({ anon: 0, file: 0, shmem: 0, inactive_file: 0, active_file: 0, slab_reclaimable: 0, ...stat }).map(([k, v]) => `${k} ${v}\n`).join(""));
+  };
   async function run(command, args, { input } = {}) {
     w.calls.push([command, ...args].join(" "));
     w.onCommand?.(w.calls.at(-1));
@@ -42,6 +50,8 @@ function world(t, { memoryGB = 8 } = {}) {
     if (command === "cp") cpSync(args[2], args[3], { recursive: true });
     if (command === "pgrep") return { status: 1 };
     if (command === "du") return { status: 0, stdout: `${w.imageBytes ?? 1000}\t${args[1]}\n` };
+    if (command === "systemctl" && args[1] === "--property=MemoryMax") return { status: 0, stdout: `${w.memoryMax}\n` };
+    if (command === "systemctl" && args[0] === "set-property") w.memoryMax = args.at(-1).replace("MemoryMax=", "");
     if (command === "systemctl" && args[0] === "show") return { status: 0, stdout: `${w.status}\n` };
     return { status: 0 };
   }
@@ -49,7 +59,8 @@ function world(t, { memoryGB = 8 } = {}) {
     paths,
     run,
     now: () => w.clock,
-    memory: () => ({ total: memoryGB * 1e9, available: 4e9 }),
+    memory: () => ({ total: memoryGB * 1e9, available: w.available }),
+    cgroup,
     freeDisk: () => 50e9,
     resolveHost: async () => (w.boxAddresses ?? ["203.0.113.7"]).map((address) => ({ address })),
     resolvConf: join(root, "resolv.conf"),
@@ -87,8 +98,57 @@ test("the entry refuses before it touches anything", () => {
   }
 });
 
-test("how many at once: (memory − 1 GB) ÷ 1.5 GB, from 1 to 10", () => {
-  assert.deepEqual([1, 4.09, 8.2, 64].map((gb) => capacity(gb * 1e9)), [1, 2, 4, 10]);
+test("how many at once: (memory − 1 GB) ÷ 3 GB, from 1 to 10", () => {
+  // servers of 2.5 GB, 3.8 GiB, 7.6 GiB, 15.6 GiB and 31 GiB
+  assert.deepEqual([2.5e9, 3.8 * 2 ** 30, 7.6 * 2 ** 30, 15.6 * 2 ** 30, 31 * 2 ** 30].map(capacity), [1, 1, 2, 5, 10]);
+});
+
+const setLimits = (w) => w.calls.filter((c) => c.startsWith("systemctl set-property"));
+
+// 4 GB available with idle tasks, less the 1 GB reserve
+test("readings set the tasks' memory limit: what is free or theirs, less 1 GB, and never under 0.5 GB", async (t) => {
+  const limitWith = async (available, taken) => {
+    const w = world(t);
+    w.available = available;
+    if (taken) w.tasksUse(taken, { anon: taken });
+    await w.call("readings");
+    return Number(w.memoryMax);
+  };
+  assert.equal(await limitWith(3e9, 0), 2e9, "idle");
+  assert.equal(await limitWith(1e9, 2e9), 2e9, "a task holding 2 GB leaves the limit as idle");
+  assert.equal(await limitWith(3.5e9, 0), 2.5e9);
+  assert.equal(await limitWith(1.5e9, 0), 0.5e9, "the user's programs holding 2 GB more lower it by 2 GB");
+  assert.equal(await limitWith(0.2e9, 0), 0.5e9, "the floor");
+});
+
+test("the tasks' file cache is not what they hold, shared memory is", async (t) => {
+  const w = world(t);
+  w.available = 2e9;
+  // 3 GB charged: 1 GB of their own, 0.4 GB shared (in `file`, can't be dropped), 1.6 GB that can
+  w.tasksUse(3e9, { anon: 1e9, file: 1.7e9, shmem: 0.4e9, inactive_file: 0.8e9, active_file: 0.5e9, slab_reclaimable: 0.3e9 });
+  await w.call("readings");
+  assert.equal(w.memoryMax, String(2e9 + 1.4e9 - 1e9));
+});
+
+test("the limit is set for this boot, once, and again only when it moves by more than 256 MB", async (t) => {
+  const w = world(t);
+  await w.call("readings"); // no group yet: set all the same
+  assert.deepEqual(setLimits(w), ["systemctl set-property --runtime mantaworkspaces.slice MemoryMax=3000000000"]);
+  w.available = 4.25e9;
+  await w.call("readings");
+  w.available = 3.75e9;
+  await w.call("readings");
+  assert.equal(setLimits(w).length, 1);
+  w.available = 3.7e9;
+  await w.call("readings");
+  assert.equal(w.memoryMax, "2700000000");
+  assert.equal(setLimits(w).length, 2);
+});
+
+test("a limit that can't be set fails the reading", async (t) => {
+  const w = world(t);
+  w.cutAt = "systemctl set-property";
+  await assert.rejects(w.call("readings"), /cut at/);
 });
 
 test("make, login, start, rest, wake, remove; each again", async (t) => {
@@ -125,7 +185,7 @@ test("make, login, start, rest, wake, remove; each again", async (t) => {
 });
 
 test("two workspaces get their own port and placeholder; a full server takes no more", async (t) => {
-  const w = world(t, { memoryGB: 4.09 });
+  const w = world(t, { memoryGB: 7.6 });
   await w.make("a");
   await w.make("b");
   assert.match(w.dropIn("a"), /LOOPBACK_PORT=8800\n/);
@@ -182,7 +242,7 @@ test("a long copy holds up only its own workspace: another is made, and readings
   while (!w.calls.some((c) => c.startsWith("cp "))) await new Promise((r) => setTimeout(r, 10));
   assert.equal((await w.make("b")).state, "made");
   const readings = await w.call("readings");
-  assert.deepEqual([readings.running, readings.max, readings.memoryTotal, readings.memoryAvailable, readings.diskFree], [2, 4, 8e9, 4e9, 50e9]);
+  assert.deepEqual([readings.running, readings.max, readings.memoryTotal, readings.memoryAvailable, readings.diskFree], [2, 2, 8e9, 4e9, 50e9]);
   assert.ok(readings.cores >= 1 && readings.load >= 0);
   // the same workspace again waits for the first, so nothing of it is made twice
   let again = null;
@@ -196,7 +256,7 @@ test("a long copy holds up only its own workspace: another is made, and readings
 });
 
 test("two made at once never take the same port or the last place", async (t) => {
-  const w = world(t, { memoryGB: 4.09 });
+  const w = world(t, { memoryGB: 7.6 });
   const made = await Promise.allSettled(["a", "b", "c"].map((n) => w.make(n)));
   assert.equal(made.filter((r) => r.status === "fulfilled").length, 2);
   const ports = made.flatMap((r) => (r.status === "fulfilled" ? [/PORT=(\d+)/.exec(w.dropIn(r.value.name))[1]] : []));
@@ -339,6 +399,15 @@ test("uninstall leaves no workspace, unit, user, file or release", async (t) => 
   assert.deepEqual(readdirSync(w.paths.units), []);
   assert.deepEqual([w.paths.state, w.paths.releases, w.paths.run].map((p) => existsSync(p)), [false, false, false]);
   assert.ok(w.calls.includes("systemctl disable --quiet --now manta-link.service"));
+  assert.ok(w.calls.includes("systemctl revert mantaworkspaces.slice"), "the limit set at run time goes too");
+});
+
+// the link goes on reading while an uninstall it was asked for runs
+test("a reading after the slice is gone sets no limit, which would be left behind", async (t) => {
+  const w = world(t);
+  rmSync(join(w.paths.units, "mantaworkspaces.slice"));
+  await w.call("readings");
+  assert.deepEqual(setLimits(w), []);
 });
 
 test("uninstall takes away what a cut wall proof left", async (t) => {

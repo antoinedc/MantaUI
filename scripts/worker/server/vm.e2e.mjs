@@ -227,7 +227,7 @@ async function competing(enrolFile) {
   await until("memory to run out", () => !alive(pid) || !alive(service), 120_000);
   rmSync(`${home}/go-memory`);
   await sleep(3000);
-  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -E 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
+  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -iE 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
   check("the workspace's daemon and engine go on after that kill", daemonPid("a") === daemon && shTry("systemctl is-active manta-ws@a") === "active" && !!enginePid("a"), `daemon ${daemon} → ${daemonPid("a")}, engine ${enginePid("a")}`);
   shTry("systemctl stop users-own-memory; systemctl reset-failed users-own-memory");
   sh("swapon -a");

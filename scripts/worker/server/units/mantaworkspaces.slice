@@ -1,3 +1,5 @@
 # Every task workspace (walls.conf), together. No dash in the name: it would nest this under a parent of normal weight.
 [Slice]
 CPUWeight=20
+# or a task over its memory limit (workspace.mjs sets MemoryMax) would fill the user's swap instead of losing a process
+MemorySwapMax=0

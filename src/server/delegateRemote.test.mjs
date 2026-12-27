@@ -1460,6 +1460,12 @@ test("a task's prompt asks for the Result line; a read-only one is not asked", (
   assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null }), /no file or test names/);
 });
 
+test("a machine task is told what a killed command means; a task on the box is not", () => {
+  const killed = /A command that ends with "Killed" or exit code 137 probably ran out of this machine's memory/;
+  assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null, machine: true }), killed);
+  assert.doesNotMatch(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), killed);
+});
+
 // ---- a tracker task takes a machine when the box has no slot ----
 
 const tracked = (over = {}) => input({
