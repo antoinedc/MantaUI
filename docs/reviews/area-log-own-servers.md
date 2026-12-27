@@ -34,6 +34,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-25 | A task on a Freestyle machine ended twice with a 401: its calls left without the login | The box assumes a setting took effect on the machine | specced, brief ready | `2026-12-25-fix-design-machine-login-missing.md`; own servers not exposed | lead launches @dev; on return @tech-lead |
 | 2026-12-27 | The same, back on 26 Dec, built | The box assumes a setting took effect on the machine (fixed, general) | signed off, live unverified | `2026-12-27-owner-review-machine-login-missing.md`; 24f8c8b4cb | lead merges, updates the box, starts one cloud task and a follow-up at once; reverts if a working login is refused twice |
 | 2026-12-27 | #486 A user's server almost unusable for 80 minutes, 13 memory kills | tasks may take all of a server's memory | specced, brief ready; no memory run yet | `2026-12-27-fix-design-own-server-memory.md` | lead launches @dev on the box (VM key); on return @tech-lead; until then two tasks can still take the pilot server down |
+| 2026-12-27 | The same, built | tasks may take all of a server's memory (fixed, general) | signed off, live unverified | `2026-12-27-owner-review-own-server-memory.md`; 95ce731d | lead merges, updates the box, runs the live check. The outage was not reproduced: the first memory kill on the pilot is the proof |
 
 ## Cause groups
 
@@ -47,4 +48,4 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | A safety check run under other conditions than the real thing | 1 | walls proven without the name-server exceptions a task gets |
 | A rule made for the box or Freestyle applied to a user's server | 4 | Freestyle's 20 s limit on making a workspace (fixed); **open:** "no room" taken for a full account (PR 3, step 2); a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |
 | A machine short of memory is taken for a dead opencode | 3 | the worker stopped with any process killed for memory; three unanswered checks counted as dead while the process exists (both fixed) |
-| Tasks may take all of a server's memory | 1 | **open:** no limit on the tasks' group, and a task counted at about half its real size |
+| Tasks may take all of a server's memory | 1 | no limit on the tasks' group, and a task counted at about half its real size (both fixed) |
