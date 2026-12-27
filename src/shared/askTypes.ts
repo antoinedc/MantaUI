@@ -138,6 +138,11 @@ export interface AskFromMetadata {
   askFrom: { sessionId: string; messageId: string };
 }
 
+/** The metadata of a user message that is not the user's words: Manta's brief or a note of the box's. Drawn folded. */
+export interface AskMantaMetadata {
+  askManta: { ask: string };
+}
+
 /** The metadata of the one finish sentence posted in the main conversation. */
 export interface AskDoneMetadata {
   askDone: { ask: string; title: string };

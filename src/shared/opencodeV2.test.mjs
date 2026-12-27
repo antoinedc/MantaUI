@@ -558,3 +558,10 @@ test("a subagent is a background one when asked to be, or (2.6.7, no such input)
   assert.equal(isBackgroundSubagent({ agent: "general" }, { sessionID: "ses_c", status: "completed" }), false);
   assert.equal(normalizeToolMetadata("subagent", { sessionID: "ses_c", status: "running" }, {}).background, true);
 });
+
+test("a note that the user wrote in a side chat maps to a message carrying askNote", () => {
+  const note = { ask: "ask_1", title: "Slow calendar on phones", count: 2 };
+  const [m] = mapTimeline([{ id: "msg_n", type: "synthetic", time: { created: 5 }, text: "for the model", metadata: { source: "manta", askNote: note } }], { sessionID: "ses_1" });
+  assert.deepEqual(m.info.askNote, note);
+  assert.equal(m.info.background, true);
+});
