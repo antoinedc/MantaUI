@@ -37,12 +37,12 @@
   .asks-pane { width: 320px; }
 }
 @media (max-width: 780px) {
-  .asks-on > .absolute:not(.wm-draft-layer) { right: 0; top: 46px; }
+  .asks-on > .absolute:not(.wm-draft-layer) { right: 0; top: 62px; }
   .asks-bar { display: block; position: absolute; top: 4px; left: 16px; right: 16px; }
   .asks-bar-btn { display: flex; flex-wrap: wrap; column-gap: 10px; width: 100%; min-height: 36px; align-items: center; padding: 4px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-soft); font-size: 13px; }
   .asks-bar-btn [data-state="needs"] { color: var(--accent); }
   .asks-bar-btn [data-state="stopped"] { color: var(--danger); }
-  .asks-pane { display: none; top: 46px; left: 12px; width: auto; }
+  .asks-pane { display: none; top: 62px; left: 12px; width: auto; }
   .asks-pane[data-show] { display: flex; }
   .asks-on:has(> .asks-pane[data-show]) > .absolute:not(.asks-pane, .asks-bar, .wm-draft-layer) { visibility: hidden; }
   .asks-lh { padding-inline: 16px; }
