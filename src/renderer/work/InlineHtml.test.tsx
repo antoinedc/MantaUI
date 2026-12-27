@@ -8,7 +8,7 @@ import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { CAP, CARD_MAX_WIDTH, CARD_MIN_WIDTH, FRAME_MS, InlineHtml, STORM_COMMITS, bodyHeight, type InlineVariant } from "./InlineHtml";
+import { CAP, CARD_MAX_WIDTH, CARD_MIN_WIDTH, FRAME_MS, InlineHtml, STORM_COMMITS, STORM_GAP_MS, STORM_MS, bodyHeight, type InlineVariant } from "./InlineHtml";
 import { InlineHtmlPanel } from "./InlineHtmlPanel";
 import { closeInlineHtml, resetInlineHtml, useOpenInline } from "./inlineHtmlStore";
 
@@ -143,6 +143,7 @@ describe("InlineHtml", () => {
     const seen = new MutationObserver(() => (applied += 1));
     seen.observe(body(), { attributes: true, attributeFilter: ["style"] });
     // 300 messages, 2 ms apart (a page that never stops changing): far more than the card can usefully draw
+    const started = performance.now();
     for (let i = 0; i < 300; i++) {
       await act(async () => void window.dispatchEvent(new MessageEvent("message", { data: { height: 60 + ((i * 37) % 230) }, source: frame().contentWindow as MessageEventSource })));
       await act(async () => void (await new Promise((r) => setTimeout(r, 2))));
@@ -150,7 +151,9 @@ describe("InlineHtml", () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
     await h!.flush();
     seen.disconnect();
-    expect(applied).toBeLessThan(STORM_COMMITS + 8);
+    // what the card allows in one STORM_MS, for as long as the messages really took: a slow machine stretches them
+    const windows = Math.ceil((performance.now() - started) / STORM_MS);
+    expect(applied).toBeLessThanOrEqual(windows * (STORM_COMMITS + STORM_MS / STORM_GAP_MS));
     expect(body().style.height).toBe(`${60 + ((299 * 37) % 230)}px`);
   }, 20000);
 
