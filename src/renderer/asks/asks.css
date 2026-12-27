@@ -55,6 +55,10 @@
 .asks-ins p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .asks-run { margin-top: var(--block-gap); }
 .asks-end .asks-run:first-child { margin-top: 0; }
+.asks-closing { display: flex; align-items: center; gap: 8px; margin-top: var(--block-gap); font-size: 12.5px; overflow-wrap: anywhere; }
+.asks-closing span { min-width: 0; }
+.asks-closing:not([data-state="still"]) { opacity: 0.75; }
+.asks-closing:not([data-state="still"])::after { content: ""; flex: 1; height: 1px; background: var(--border-subtle); }
 .asks-ro { border-top: 1px solid var(--border-subtle); padding-top: 8px; font-size: 12.5px; opacity: 0.65; }
 @media (max-width: 1040px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 344px; }

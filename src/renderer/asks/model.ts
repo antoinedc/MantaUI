@@ -1,7 +1,8 @@
 // The list of asks as the screen shows it (docs/screens/asks): the groups, the words, and the one rule that is the screen's own to keep.
 import type { AskFiled, AskFinish, AskLine, AskRun, AskState } from "../../shared/askTypes";
 import type { OpencodeMessage } from "../../shared/types";
-import { isRenderableMessage } from "../chatUtils";
+import { formatClockTime, isRenderableMessage } from "../chatUtils";
+import { dayLabel } from "../work/artifactsView";
 import { ARCHITECT_AGENT_KEY } from "../agentDispatch";
 import { isBackgroundResultPart } from "../backgroundRun";
 import { conversationJobIds } from "../work/artifactMatch";
@@ -28,6 +29,15 @@ export function groupAsks(asks: AskLine[]) {
     groups: GROUPS.map((g) => ({ ...g, lines: asks.filter((a) => a.state === g.state) })).filter((g) => g.lines.length > 0),
     earlier: asks.filter((a) => a.state === "earlier"),
   };
+}
+
+/** The words that close a line's conversation. A stopped line has its card instead, and running work says itself. */
+export function closingWords(a: Pick<AskLine, "state" | "line" | "movedAt">, now: number): string | null {
+  if (a.state === "still") return `${/[.!?…]$/.test(a.line) ? a.line : `${a.line}.`} Write below to get it going.`;
+  if (a.state !== "done" && a.state !== "earlier") return null;
+  const day = dayLabel(a.movedAt, now);
+  if (day === "Today") return `Done today ${formatClockTime(a.movedAt)}`;
+  return `Done ${day === "Yesterday" ? "yesterday" : day}`;
 }
 
 /** The text box's words for a line's conversation. */

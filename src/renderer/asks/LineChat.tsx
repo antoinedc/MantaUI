@@ -1,6 +1,6 @@
 // What the transcript shows inside a line's conversation (docs/screens/asks) that the main one doesn't.
 import { memo, useContext, useEffect, type ReactNode } from "react";
-import type { AskRun } from "../../shared/askTypes";
+import type { AskLine, AskRun } from "../../shared/askTypes";
 import { TaskContext } from "../chatShared";
 import { findJobById } from "../jobProgress";
 import { useStore } from "../store";
@@ -10,6 +10,7 @@ import { CardMount } from "../components/CardMount";
 import { Linkified } from "../Linkified";
 import { DisclosureChevron } from "../ToolGroup";
 import { useGroupExpanded } from "../toolGroupExpansion";
+import { closingWords, STATE_MARK, STATE_WORDS } from "./model";
 import "./asks.css";
 
 /** A folded row of a line's conversation: closed until pressed, and it stays as left while the list scrolls it away and back. */
@@ -88,14 +89,21 @@ export const LineRun = memo(function LineRun({ id, line, state }: AskRun) {
   );
 });
 
-/** What closes a line's conversation: the runs whose start isn't on screen. */
-export function LineEnd({ runs }: { runs: readonly AskRun[] }) {
-  if (runs.length === 0) return null;
+/** What closes a line's conversation: the runs whose start isn't on screen, then the closing row. */
+export function LineEnd({ runs, line, running }: { runs: readonly AskRun[]; line: AskLine; running: boolean }) {
+  const words = running ? null : closingWords(line, Date.now());
+  if (runs.length === 0 && !words) return null;
   return (
     <div className="asks-end">
       {runs.map((r) => (
         <LineRun key={r.id} {...r} />
       ))}
+      {words && (
+        <div className="asks-closing" data-state={line.state}>
+          {line.state === "still" && <StatusLogo state={STATE_MARK.still} label={STATE_WORDS.still} />}
+          <span>{words}</span>
+        </div>
+      )}
     </div>
   );
 }

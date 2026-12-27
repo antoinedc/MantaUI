@@ -85,6 +85,42 @@ describe("what Manta passed on", () => {
   });
 });
 
+describe("the closing row", () => {
+  const NOW = new Date(2026, 11, 27, 20, 0).getTime();
+  const convo = () => [user("u1", "the calendar is slow"), asst("a1", [text("a1", "Looking.")])];
+  const row = () => h!.container.querySelector(".asks-closing");
+  const at = (over: Partial<typeof LINE>, running = false) => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    h = mount(<Transcript {...transcriptProps(viewed(convo()), running, { insideLine: inside(over) })} />);
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["done", new Date(2026, 11, 27, 18, 40).getTime(), "Done today 18:40"],
+    ["earlier", new Date(2026, 11, 26, 9, 5).getTime(), "Done yesterday"],
+    ["done", new Date(2026, 11, 18, 9, 5).getTime(), `Done ${new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2026, 11, 18))}`],
+  ] as const)("says when a %s line was finished", (state, movedAt, words) => {
+    at({ state, movedAt });
+    expect(row()!.textContent).toBe(words);
+  });
+
+  it("says what a line that isn't moving waits for, with its mark", () => {
+    at({ state: "still", line: "Nothing has happened since Tuesday" });
+    expect(row()!.textContent).toBe("Nothing has happened since Tuesday. Write below to get it going.");
+    expect(row()!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Not moving");
+  });
+
+  it.each(["running", "needs", "stopped"] as const)("is not drawn for a %s line", (state) => {
+    at({ state });
+    expect(row()).toBeNull();
+  });
+
+  it("waits while the conversation is working", () => {
+    at({ state: "still" }, true);
+    expect(row()).toBeNull();
+  });
+});
+
 // The line's runs, through the chat view, which is what loads their conversations.
 describe("the line's runs", () => {
   const SID = "s1";
