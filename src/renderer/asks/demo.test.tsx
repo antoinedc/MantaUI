@@ -50,7 +50,7 @@ describe("the demo's asks", () => {
     resetStore();
     resetTranscriptMotion();
     installMockApi({});
-    const h = mount(<Transcript {...transcriptProps(demoAsksTranscript(line.open.sessionId), false, { sessionId: line.open.sessionId, insideLine: { line, show: () => {} } })} />);
+    const h = mount(<Transcript {...transcriptProps(viewed(demoAsksTranscript(line.open.sessionId)), false, { sessionId: line.open.sessionId, insideLine: { line, show: () => {} } })} />);
     await act(async () => {});
     expect(h.container.textContent).not.toMatch(/agent_?start_?task/i);
     expect(h.container.querySelectorAll(".wm-steps-line")).toHaveLength(1);
