@@ -1737,6 +1737,8 @@ const delegateEngine = createDelegateEngine({
       if (typeof evt.payload?.id === "string") routinesEngine.onJobEvent(evt.payload.id).catch((e) => console.warn("[routines] a task event failed:", e?.message ?? e));
     }
   },
+  // an ask's working conversation has no window: where no workspace holds its folder, its launches use the main conversation's
+  mainSessionOf: (sid) => sideChatsRef?.mainOf(sid),
   // a routine run whose project chat has no window, in a folder no workspace holds: the chat is opened again (read at call time)
   openSessionChat: (input) => agentsEngine.openSessionChat(input),
   // a routine run's task posts only its findings card (or nothing); the run's line learns whether the card arrived
@@ -5656,6 +5658,11 @@ const handleRequest = async (req, res) => {
         return;
       }
       const body = (await readJsonBody(req)) ?? {};
+      const inLine = path === "/api/agents/handoff" ? await sideChats.launchRefusal(body) : null;
+      if (inLine) {
+        respondJson(res, 200, { ok: false, error: inLine });
+        return;
+      }
       respondJson(res, 200, await (path === "/api/agents/change" ? agentsEngine.change(body) : agentsEngine.handoff(body)));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (lead brief hook, agent_handoff / agent_change tools) — relays the message to the model.
@@ -6059,6 +6066,11 @@ const handleRequest = async (req, res) => {
             respondJson(res, 403, { error: outside });
             return;
           }
+          const inLine = await sideChats.launchRefusal(body);
+          if (inLine) {
+            respondJson(res, 409, { error: inLine });
+            return;
+          }
           // a job that is still running is steered, not given another round
           const steered = await delegateSteerResponse(delegateEngine, id, body, { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
           if (steered) {
@@ -6117,6 +6129,11 @@ const handleRequest = async (req, res) => {
       // Collection routes (/api/delegate): create + list.
       if (req.method === "POST") {
         const body = await readJsonBody(req);
+        const inLine = await sideChats.launchRefusal(body);
+        if (inLine) {
+          respondJson(res, 400, { error: inLine });
+          return;
+        }
         // BET-418 §A: trust mode (chatAutoAllow) skips the approval card.
         const result = await requestDeliveryRegistration.dispatch("delegate", body);
         if (!result.ok) {

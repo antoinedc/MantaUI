@@ -174,5 +174,53 @@ test("index.mjs connects the pieces", () => {
     /if \(await sideChats\.lineRoute\(req, res, url\)\) return;/,
     /startPoller\(\(\) => sideChats\.work\.sweep\(\)/,
     /await sideChats\.workSessions\(\)/,
+    /await sideChats\.launchRefusal\(body\)[\s\S]*delegateSteerResponse\(/,
+    /await sideChats\.launchRefusal\(body\)[\s\S]*dispatch\("delegate", body\)/,
+    /sideChats\.launchRefusal\(body\) : null;\s+if \(inLine\)[\s\S]*agentsEngine\.handoff\(body\)/,
+    /mainSessionOf: \(sid\) => sideChatsRef\?\.mainOf\(sid\)/,
   ]) assert.match(index, line);
+});
+
+test("a launch from the main conversation that names an ask is refused; from the line it goes through and is tied to it", async (t) => {
+  const w = box(t);
+  const line = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.mark(line.id, { work_session: "ses_side" });
+  assert.match(await w.side.launchRefusal({ sessionID: "ses_main", ask: line.id }), /ask_line.*start/);
+  assert.match(await w.side.launchRefusal({ sessionID: "ses_main", ask: "A title not opened yet" }), /ask_line/);
+  assert.equal(await w.side.launchRefusal({ sessionID: "ses_main" }), null);
+  assert.equal(await w.side.launchRefusal({ sessionID: "ses_side", ask: line.id }), null);
+  // Manta's own chat: only what belongs to a side-chat project
+  assert.match(await w.side.launchRefusal({ sessionID: "ses_own", ask: "gift cards" }), /ask_line/);
+  assert.match(await w.side.launchRefusal({ sessionID: "ses_own", ask: "Else", project: PROJECT }), /ask_line/);
+  assert.equal(await w.side.launchRefusal({ sessionID: "ses_own", ask: "Something else", project: "other" }), null);
+  assert.equal((await w.engine.link({ kind: "run", ref: "job1", fromSession: "ses_side" })).ask, line.id);
+});
+
+test("without side chats a launch that names an ask goes through, and no conversation is looked up", async (t) => {
+  const w = box(t, { lines: [] });
+  assert.equal(await w.side.launchRefusal({ sessionID: "ses_main", ask: "Gift cards" }), null);
+  assert.deepEqual(w.classified, []);
+});
+
+test("a message written inside a line is recorded as decided for it and not read", async (t) => {
+  const w = box(t);
+  const line = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.mark(line.id, { work_session: "ses_side" });
+  const id = w.says("Make them blue", "ses_side");
+  await w.side.reader.settled([id], 1000);
+  await flush();
+  assert.deepEqual(w.asks.decisions(id), ["inside"]);
+  assert.equal(w.asks.messagesOf(line.id)[0].message_id, id);
+  assert.equal(w.generated.length, 0);
+});
+
+test("the list says which line was dropped, and leaves the field out otherwise", async (t) => {
+  const w = box(t);
+  w.session("ses_main");
+  const gone = w.asks.create({ project: PROJECT, title: "Gift cards", session: "ses_main" });
+  w.asks.create({ project: PROJECT, title: "Receipts", session: "ses_main" });
+  w.asks.update(gone.id, { state: "dropped", reason: "No longer wanted", ended_at: Date.now() });
+  const { asks } = await w.side.asksRead.list(PROJECT);
+  assert.deepEqual(asks.map((a) => [a.title, a.dropped]).sort(), [["Gift cards", true], ["Receipts", undefined]]);
+  assert.equal("dropped" in asks.find((a) => a.title === "Receipts"), false);
 });

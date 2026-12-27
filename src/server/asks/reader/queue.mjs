@@ -1,6 +1,7 @@
 // The reader (2026-12-27-asks-part-2-build §1 and §2): files each user message on the list of asks while Manta is answering. One message at
 // a time per project, because each reading depends on the list the last one left. A reading that can't be made is `failed`, and then Manta
 // files the message itself; `ask_reading`'s state is what lets only one of them open lines. Knows nothing of the method beyond its five fields.
+import { askOfSession } from "../work.mjs";
 import { method as versionA } from "./method.mjs";
 import { assistantEvents, buildPacket, capMessage, isAssistantMessage, isUserMessage, messageAttachments, messageText } from "./packet.mjs";
 
@@ -60,12 +61,17 @@ export function createReader({ generate, store, listMessages, modelFor, now = Da
     chains.set(job.project, next);
   }
 
-  /** The project whose list this conversation's messages go on; null when they aren't read (Manta's own chat, side chats, side chats off). */
-  async function projectOf(sessionId) {
+  /**
+   * The project whose list this conversation's messages go on; null when they aren't read (Manta's own chat, side chats, side chats off).
+   * What is written inside a line belongs to that line: recorded as such, so it is never undecided, and not read.
+   */
+  async function projectOf(sessionId, messageId) {
     const f = await facts(sessionId);
     if (!f.led || !f.project || !(await lineEnabled(f.project))) return null; // Manta's own chat has no project
-    const inside = thread(sessionId).parts.some((p) => store.asksByWorkSession(p.sessionId).length);
-    return inside ? null : f.project;
+    const line = askOfSession(store, thread, sessionId);
+    if (!line) return f.project;
+    store.decide(messageId, line.id, sessionId, "inside");
+    return null;
   }
 
   /** A card's answer belongs to the card's ask. Read only when the card had none (the send hook records which, before the send). */
@@ -77,7 +83,7 @@ export function createReader({ generate, store, listMessages, modelFor, now = Da
     const at = now();
     expect(messageId);
     intake = intake.then(async () => {
-      const project = await projectOf(sessionId);
+      const project = await projectOf(sessionId, messageId);
       if (!project || answersAnAsk(messageId)) return end(messageId);
       const fresh = store.tx(() => {
         if (!store.addReading({ messageId, sessionId, project })) return false;

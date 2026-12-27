@@ -72,6 +72,20 @@ export function createSideChats({
     noteCommand({ sessionId, messageID, name, arguments: args }) {
       if (correlator.isUserCommand(sessionId, messageID)) reader.noteAccepted({ sessionId, messageId: messageID, text: `/${name} ${args}`.trim() });
     },
+    /**
+     * Asked by the launch routes before anything starts, with the request's body: the sentence that refuses it, or null. When it can't be
+     * told which conversation this is, a launch that names an ask is refused too.
+     */
+    async launchRefusal(body) {
+      try {
+        return await lineTool.launchRefusal({ sessionID: body?.sessionID, ask: body?.ask, project: body?.project });
+      } catch (e) {
+        warn("[asks] couldn't check a launch that names an ask:", e?.message ?? e);
+        return "Couldn't check which conversation this is, so nothing was started. Try again";
+      }
+    },
+    /** The main conversation a working conversation's launch belongs to (itself otherwise): it lends its workspace. */
+    mainOf: (sid) => work.mainOf(sid),
     /** `toolSet`'s answer with both asks groups this conversation gets. */
     async toolScope(result, sessionID) {
       return withAsksScope(await withAsksScope(result, sessionID, asks.offeredTo), sessionID, lineTool.offeredTo, TOOL_SCOPE.askLine);

@@ -114,6 +114,7 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
       title: ask.title,
       state,
       line,
+      ...(ask.state === "dropped" ? { dropped: true } : {}),
       ...(ask.result ? { result: ask.result } : {}),
       ...(ask.link ? { link: ask.link } : {}),
       movedAt: Math.max(ask.updated_at, ...mine.map((r) => endedAt(r.job))),

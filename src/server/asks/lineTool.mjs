@@ -15,6 +15,8 @@ export const READ_WAIT_MS = 20_000;
 const LIST_MAX = 100;
 const TIMELINE_PAGES = 5;
 const TEXT_SHOWN = 200;
+export const LAUNCH_IN_LINE =
+  'Nothing was started: each ask is worked on in its own side chat. Use ask_line with {op:"start", ask, brief} so the work runs in that line (a line that already has its conversation takes the user\'s message with add).';
 const BOTH = ["main", "work"];
 const MAIN = ["main"];
 
@@ -65,6 +67,21 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
   /** "main", "work", or null: does this conversation get the tool, and which rules? Throws when it can't be told. */
   const roleOf = async (sessionID) => (await callerOf(sessionID))?.role ?? null;
   const offeredTo = async (sessionID) => !!(await roleOf(sessionID));
+
+  /**
+   * Why a launch (handoff, delegate, another round) that names an ask can't start, or null: from the main conversation the work runs in the
+   * ask's line. From Manta's own chat, which is no one project's, that is when the launch or the named ask belongs to a side-chat project.
+   */
+  async function launchRefusal({ sessionID, ask: named, project } = {}) {
+    const name = typeof named === "string" ? named.trim().toLowerCase() : "";
+    if (!name || !sessionID) return null;
+    const caller = await callerOf(sessionID);
+    if (caller?.role !== "main") return null;
+    if (!caller.own || caller.projects.includes(project)) return LAUNCH_IN_LINE;
+    const lined = caller.projects.includes(store.survivor(named.trim())?.project_slug)
+      || caller.projects.some((p) => store.openAsks(p, -1).some((a) => a.title.trim().toLowerCase() === name));
+    return lined ? LAUNCH_IN_LINE : null;
+  }
 
   function askIn(caller, id) {
     const a = store.survivor(id);
@@ -338,7 +355,7 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
     return { ...written.value, results };
   }
 
-  return { apply, roleOf, offeredTo };
+  return { apply, roleOf, offeredTo, launchRefusal };
 }
 
 /** POST /api/asks/line: the `ask_line` tool's one call. Behind the box's auth gate (index.mjs). */
