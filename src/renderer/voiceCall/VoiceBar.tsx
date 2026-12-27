@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { TEXT_MAX } from "../../shared/voiceWire.mjs";
-import { endCall, sendText, setDraft, setMuted, setTyping, useCall } from "./call";
+import { endCall, sendText, setDraft, setMuted, setTyping, takeBarFocus, useCall } from "./call";
 
 type Layer = "main" | "settings" | "sheet";
 // A native modal dialog is above Settings (a fixed overlay), which is above the main area; among dialogs the newest is on top.
@@ -42,9 +42,12 @@ export function VoiceBar() {
   const input = useRef<HTMLInputElement>(null);
   const bar = useRef<HTMLElement>(null);
   const typeButton = useRef<HTMLButtonElement>(null);
-  // Talk's button leaves the screen with the composer: the focus comes to the bar, not to the page
+  // Talk's button leaves the screen with the composer: the focus comes to the bar, not to the page. (Chromium still reports the hidden button as focused here.)
   useEffect(() => {
-    if (document.activeElement === document.body) bar.current?.focus();
+    if (!takeBarFocus()) return;
+    const at = document.activeElement;
+    const typingElsewhere = at?.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])') && !at.closest("[hidden]");
+    if (!typingElsewhere) bar.current?.focus();
   }, []);
   useEffect(() => {
     if (typing) input.current?.focus();

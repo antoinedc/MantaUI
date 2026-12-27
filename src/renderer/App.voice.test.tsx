@@ -16,7 +16,7 @@ import { closeWorkItem, openWorkItem } from "./work/taskPanelStore";
 import { endVisit } from "./work/projectVisit";
 import { art, countsData, homeData } from "./work/homeFixtures";
 import { itemData, projectData } from "./work/projectFixtures";
-import { endCall, getCall, setCallDeps } from "./voiceCall/call";
+import { endCall, getCall, setCallDeps, startCall } from "./voiceCall/call";
 import { resetWindowCommands, runWindowCommand } from "./voiceCall/windowCommands";
 import { fakeCall } from "./voiceCall/fakeCall";
 
@@ -172,6 +172,38 @@ describe("a voice call in App", () => {
     expect(bar()).toBeNull();
     expect(q<HTMLTextAreaElement>(".manta-composer textarea")!.value).toBe("half a thought");
     expect(q<HTMLElement>(".manta-composer")!.hidden).toBe(false);
+  });
+
+  it("Talk moves the focus to the bar, and a bar that only changes panel leaves the focus alone", async () => {
+    await toConversation();
+    const f = fakeCall({ command: runWindowCommand });
+    talk().focus(); // Chromium focuses a pressed button; jsdom's click() doesn't
+    await press(talk());
+    await act(async () => f.answer());
+    await settle();
+    expect(document.activeElement).toBe(bar());
+    bar()!.blur();
+    await act(async () => openArtifactPage(PAGE));
+    await settle();
+    expect(bar()!.closest('dialog[data-testid="wm-artifact-page"]')).not.toBeNull();
+    expect(document.activeElement).not.toBe(bar());
+    await act(async () => closeArtifactPage());
+    await settle();
+    expect(bar()!.closest("dialog")).toBeNull();
+    expect(document.activeElement).not.toBe(bar());
+  });
+
+  it("leaves the focus with someone typing elsewhere when the call starts", async () => {
+    await toConversation();
+    fakeCall({ command: runWindowCommand });
+    await act(() => new Promise<void>((r) => setTimeout(r, 50))); // (the conversation focuses its composer a frame after it opens)
+    const elsewhere = document.body.appendChild(document.createElement("textarea"));
+    elsewhere.focus();
+    await act(async () => void (await startCall()));
+    await settle();
+    expect(bar()).not.toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 
   it("shows the bar inside the page panel, in place of the page's composer", async () => {

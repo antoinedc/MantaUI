@@ -417,6 +417,8 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       }
       missedPings++;
       socket.ping();
+      // the window can't see pings: the state again tells it the box is still there
+      if (state) send({ t: "state", state });
     }
     if (!started) return;
     if (now - startedAt >= LIMIT_MS) return end("limit");

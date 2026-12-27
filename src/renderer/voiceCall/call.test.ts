@@ -118,6 +118,47 @@ describe("a voice call", () => {
     expect(f.toasts).toEqual([["The connection to your box dropped. The call ended.", "error"]]);
   });
 
+  describe("a box that goes silent", () => {
+    afterEach(() => vi.useRealTimers());
+    const fakeLive = async () => {
+      vi.useFakeTimers();
+      return live();
+    };
+    const LOST = [["The connection to your box dropped. The call ended.", "error"]];
+
+    it("after 15 s without a message the call ends and the microphone is released", async () => {
+      const f = await fakeLive();
+      vi.advanceTimersByTime(14_999);
+      expect(getCall().phase).toBe("live");
+      vi.advanceTimersByTime(1);
+      expect(getCall().phase).toBe("idle");
+      expect(f.audio.close).toHaveBeenCalledTimes(1);
+      expect(f.toasts).toEqual(LOST);
+    });
+
+    it("any message, audio too, starts the 15 s again, and a repeated state leaves what is shown as it was", async () => {
+      const f = await fakeLive();
+      f.box({ t: "said", id: "s1", text: "Harbor is open." });
+      f.box({ t: "state", state: "listening" });
+      const shown = getCall();
+      for (let i = 0; i < 12; i++) {
+        vi.advanceTimersByTime(5000);
+        f.box({ t: "state", state: "listening" });
+      }
+      vi.advanceTimersByTime(10_000);
+      f.socket().onmessage!({ data: new ArrayBuffer(100) });
+      vi.advanceTimersByTime(14_999);
+      expect(getCall()).toEqual(shown);
+      expect(f.toasts).toEqual([]);
+    });
+
+    it("a call that has ended leaves no timer behind", async () => {
+      await fakeLive();
+      endCall();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it("closing the window releases the microphone", async () => {
     const f = await live();
     window.dispatchEvent(new Event("pagehide"));

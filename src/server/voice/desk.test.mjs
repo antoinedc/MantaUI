@@ -306,6 +306,15 @@ test("two missed pings end the call within 15 s", async () => {
   assert.ok(c.calls.service.includes("closed"));
 });
 
+test("each 5 s ping repeats the current state, so the window can tell a quiet call from a lost one", async () => {
+  const c = fakeCall();
+  await c.hello();
+  const before = c.sent.length;
+  await c.clock.advance(15_000);
+  const listening = { t: "state", state: "listening" };
+  assert.deepEqual(c.sent.slice(before), [listening, listening, listening]);
+});
+
 test("the window ends the call, or goes away: the service is closed and a waiting command is not reported as done", async () => {
   const c = fakeCall({ choices: { "Open Harbor": command("open_project", { project: "Harbor" }) }, autoDid: false });
   await c.hello();

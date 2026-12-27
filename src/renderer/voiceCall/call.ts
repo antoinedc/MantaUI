@@ -8,6 +8,8 @@ import { openAudio, type AudioHandlers, type AudioIo } from "./audio";
 import { runWindowCommand, type DidResult } from "./windowCommands";
 
 export const LOST_MESSAGE = "The connection to your box dropped. The call ended.";
+// The box says something at least every 5 s. A network that goes away without closing the socket shows only as silence.
+const SILENT_BOX_MS = 15_000;
 
 export type CallView = {
   phase: "idle" | "connecting" | "live";
@@ -73,8 +75,20 @@ export const useInCall = (): boolean => useSyncExternalStore(subscribe, () => vi
 // What the window shows, told to the box in `hello` and again on each change.
 let screen: Screen = { view: "other", project: null, page: null };
 
-type Call = { socket: VoiceSocket | null; audio: AudioIo | null; done: Set<string>; typed: number };
+type Call = { socket: VoiceSocket | null; audio: AudioIo | null; done: Set<string>; typed: number; barFocus: boolean; silent?: ReturnType<typeof setTimeout> };
 let call: Call | null = null;
+
+/** True once per call: the bar takes the focus when Talk opens it, not when it only moves to another panel. */
+export function takeBarFocus(): boolean {
+  const wanted = call?.barFocus ?? false;
+  if (call) call.barFocus = false;
+  return wanted;
+}
+
+const awaitBox = (mine: Call) => {
+  clearTimeout(mine.silent);
+  mine.silent = setTimeout(() => finish(LOST_MESSAGE), SILENT_BOX_MS);
+};
 
 const send = (msg: ToBox) => {
   if (call?.socket?.readyState === 1) call.socket.send(JSON.stringify(msg));
@@ -91,6 +105,7 @@ function finish(message?: string, tone: "error" | "info" = "error"): void {
   const ended = call;
   if (!ended) return;
   call = null;
+  clearTimeout(ended.silent);
   ended.audio?.close();
   if (ended.socket) {
     ended.socket.onopen = ended.socket.onmessage = ended.socket.onclose = ended.socket.onerror = null;
@@ -112,7 +127,7 @@ const micProblem = (e: unknown): string => {
 /** Talk: the microphone first, then the socket. */
 export async function startCall(): Promise<void> {
   if (call) return;
-  const mine: Call = { socket: null, audio: null, done: new Set(), typed: 0 };
+  const mine: Call = { socket: null, audio: null, done: new Set(), typed: 0, barFocus: true };
   call = mine;
   set({ ...IDLE, phase: "connecting" });
   let audio: AudioIo;
@@ -142,6 +157,7 @@ export async function startCall(): Promise<void> {
     socket.onopen = () => send({ t: "hello", v: VOICE_PROTOCOL, screen });
     socket.onmessage = (e) => {
       if (call !== mine) return;
+      if (view.phase === "live") awaitBox(mine);
       if (typeof e.data !== "string") return audio.play(e.data as ArrayBuffer);
       const msg = parseToWindow(e.data);
       if (msg) receive(mine, msg); // an unknown `t` is ignored (§5.2)
@@ -158,6 +174,7 @@ export async function startCall(): Promise<void> {
 function receive(mine: Call, msg: ToWindow): void {
   switch (msg.t) {
     case "ready":
+      awaitBox(mine);
       return set({ phase: "live" });
     case "state":
       return set({ state: msg.state });
