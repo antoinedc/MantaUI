@@ -89,19 +89,19 @@ Nothing new is needed: `ajv` checks answers, the existing store and chat view st
 ## Pilot
 One project, 20 asks or one week, spec section 5 bars: owners that redid work or asked again at most 1 in 10; tokens per ask no higher than before; no lost result. Added, reported without a bar: **user corrections per 20 lines** (merge, split, moved), failed or slow readings, lines nobody started, `lines`-only steps. A daily check is created when it is turned on.
 
-One-line risks, no requirement: a crash between OpenCode accepting a message and the box noting it is found by the hourly re-read.
+One-line risk, no requirement: a crash between OpenCode accepting a message and the box noting it leaves that message unread; the next note lists it as undecided, as today.
 
 ---
 # Briefs for @dev
 
 **Common.** Read the spec, sections 3 and 8, and this file. Off by default: with `asks.lineProjects` empty nothing changes for anyone. No control or step beyond `docs/screens/asks/`. No agent names or roles in code. Public repository: invented data only. New state in the asks tables with `CREATE TABLE IF NOT EXISTS` or an added column; queries start from an index. While iterating: `npm run test:file -- <file>`. Once at the end on a VM: `~/.local/bin/fs-run.sh better-ui <worktree> 'npm ci && npm run typecheck && npm test'`. Commit, don't merge. **On return: send the branch to @tech-lead for owner review.**
 
-**Order.** 0 first (half a day at most of review and build, small). Then A, B and C at once: B and C on fake data. D after A. E (iPhone) later. A file has one owner.
+**Order.** 0 first (small). Then A, B and C at once: B and C on fake data. D after A. E (iPhone) later. A file has one owner.
 
 ## Brief 0: the shared contract (S)
 - **Goal:** what the others code against, doing nothing yet.
 - **Own:** `src/server/requests/store.mjs` (table creation), `src/server/asks/store.mjs`, `engine.mjs` (exports only), `src/shared/askTypes.ts`, `src/shared/api.ts`, `src/server/rpc.mjs` (channels), `src/renderer/api/httpApi.ts`.
-- **Build:** `ask_reading` (section 5); on `ask`: `work_session`, `opening`, `merged_into`, `seen_at`, `opened_message`; `lineEnabled(project)`; channels `asks:list(project)` and `asks:seen(ask)`; event `asks.changed {project}`. `asks:list` answers `{enabled, asks: [{id, title, state, line, result?, link?, movedAt, question?, seen, open: {sessionId, messageId?, cwd}, runs: [{id, line, state}]}], untied}`. `state`: `running`, `needs`, `stopped`, `still`, `done`, `earlier`.
+- **Build:** `ask_reading` (section 5); on `ask`: `work_session`, `opening`, `merged_into`, `seen_at`, `opened_message`; `lineEnabled(project)`; channels `asks:list(project)` and `asks:seen(ask)`; event `asks.changed {project}`. `asks:list` answers `{enabled, asks: [{id, title, state, line, result?, link?, movedAt, question?, seen, open: {sessionId, messageId?, cwd}, runs: [{id, line, state}]}], untied, filed: [{messageId, ask, how}]}`. `filed` (`opened` or `added`, the last 200 messages) feeds the approved "Following" and "Added to" under Manta's reply. `state`: `running`, `needs`, `stopped`, `still`, `done`, `earlier`.
 - **Done when:** existing asks tests pass unchanged; the hash test of section 6 exists; `asks:list` answers `{enabled:false}` when off.
 
 ## Brief A: working conversations (M to L)
@@ -123,16 +123,16 @@ One-line risks, no requirement: a crash between OpenCode accepting a message and
 
 ## Brief C: the list on the desktop (M to L)
 - **Goal:** the approved screen: list beside the conversation, a line opens in place of it.
-- **Own:** new `src/server/asks/read.mjs` (answers `asks:list`); new `src/renderer/asks/`; `App.tsx`, `ChatPanel.tsx`, `shell/useWmProject.ts`, `shell/wmView.ts`, `work/pingLink.ts`; demo data in `api/demoAsks.ts`.
-- **Build:** spec 3.6; `decisions.md` rules; everything reuses the existing chat view, composer, status mark and question card. Load `modern-web-guidance` first. Texts wrap to two lines. "Seen" is sent when a finished line is on screen. Unsent text is kept per line. A push opens its line. Task pills are left out of the main conversation where the project is on.
+- **Own:** new `src/server/asks/read.mjs` (answers `asks:list`); new `src/renderer/asks/`; `App.tsx`, `ChatPanel.tsx`, `Transcript.tsx`, `MessageRow.tsx`, `shell/useWmProject.ts`, `shell/wmView.ts`, `work/pingLink.ts`; demo data in `api/demoAsks.ts`.
+- **Build:** spec 3.6; `decisions.md` rules; everything reuses the existing chat view, composer, status mark and question card. Load `modern-web-guidance` first. Texts wrap to two lines. "Seen" is sent when a finished line is on screen. Unsent text is kept per line. A push opens its line. "Following" and "Added to" come from `filed`. A quiet line is one row component, `asks/QuietLine.tsx`, drawn from a posted note's metadata `{askNote: {ask, title, count}}`; D posts it. Task pills are left out of the main conversation where the project is on.
 - **Not:** server rules, merge or move controls, iPhone, removals.
 - **Done when:** spec 3.7 criteria 9, 13, 16, 17, 21 pass; with the project off, the page is unchanged; `?demo&desktop&state=asks` shows every state, light and dark, at 390 px and wide, compared with the mockup; keyboard: open, Escape back to the same row.
 - **Checks:** `npx vitest run src/renderer/asks`, screenshots on a VM.
 
 ## Brief D: notes, questions, `answer` (S to M, after A)
 - **Goal:** both conversations stay in step, and one answer settles a question everywhere.
-- **Own:** new `src/server/asks/notes.mjs`, `questions.mjs`; `taskQuestions.mjs`; the quiet-line row in `src/renderer/asks/QuietLine.tsx`; its one mount in `Transcript.tsx`; the `answer` op's handler, registered in `lineTool.mjs`.
-- **Build:** spec 3.2 (`answer`), 3.4, 3.5.
+- **Own:** new `src/server/asks/notes.mjs`, `questions.mjs`; `taskQuestions.mjs`; the `answer` op's handler, registered in `lineTool.mjs`.
+- **Build:** spec 3.2 (`answer`), 3.4, 3.5. The note carries the metadata C draws; no renderer file is touched.
 - **Done when:** spec 3.7 criteria 5, 10, 14, 19 pass. Independent case: "take your recommendation" with two open questions changes nothing and Manta asks.
 - **Checks:** `npm run test:file -- src/server/asks/notes.test.mjs`, same for `questions`.
 
