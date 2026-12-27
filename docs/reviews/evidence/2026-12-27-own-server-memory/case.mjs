@@ -118,6 +118,7 @@ must("make a --image proj --limit-ms 14400000 --keep-ms 3600000");
 must("login a", "stand-in-login\n");
 must("start a", JSON.stringify({ url: `http://${BOX_IP}:18080`, code: server.mintEnrol(), kind: "byo" }));
 await until("the worker", () => server.enrolments.length && server.online("w1"));
+server.store.tx(() => server.store.putWorker({ ...server.store.getWorker("w1"), jobId: undefined })); // the stand-in ties a worker to "job-1"; here it gets one job per case
 await until("OpenCode", enginePid);
 writeFileSync(`${STATE}/homes/a/hog.js`, HOG);
 sh(`dd if=/dev/zero of=${STATE}/homes/a/big bs=1M count=2048 status=none; chown mw-a ${STATE}/homes/a/big ${STATE}/homes/a/hog.js`);
