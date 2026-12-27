@@ -34,6 +34,8 @@ const shown = (text) => (text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)
  * @param {object} deps.handle  the request store's `trackerHandle()`
  * @param {ReturnType<import("./work.mjs").createAskWork>} deps.work
  * @param {{settled: (messageIds: string[], waitMs: number) => Promise<object[]>}|null} [deps.reader]  absent: nothing is read
+ * @param {ReturnType<import("./questions.mjs").createAskQuestions>} deps.questions
+ * @param {(cardId: string, messageID: string) => Promise<{ok: boolean, error?: string, question?: object}>} deps.answerRecommended
  * @param {() => Promise<string[]>} deps.lineProjects  the projects with side chats on
  * @param {() => Promise<string[]>} [deps.trialProjects]  the projects of the hidden trial, which keeps the `ask` tool
  * @param {(sessionID: string) => Promise<{led: boolean, project: string|null, own: boolean}>} deps.facts
@@ -44,7 +46,7 @@ const shown = (text) => (text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)
  * @param {(sessionID: string) => {parts: {sessionId: string}[]}} deps.thread
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  */
-export function createLineTool({ handle, work, reader = null, lineProjects, trialProjects = async () => [], facts, listMessages, readMessage, timeline, userStarted, thread, publish, now = Date.now, warn = console.warn }) {
+export function createLineTool({ handle, work, reader = null, questions, answerRecommended, lineProjects, trialProjects = async () => [], facts, listMessages, readMessage, timeline, userStarted, thread, publish, now = Date.now, warn = console.warn }) {
   const store = createAskStore({ handle, now });
   const parts = (sid) => thread(sid).parts.map((p) => p.sessionId);
   const title = (value) => checked(value, TITLE_MAX, "title");
@@ -343,7 +345,33 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
     };
   }
 
-  // Every operation: its fields, the ones it needs, who may call it, and its plan. Brief D registers `answer` here.
+  /**
+   * "Take your recommendation on <ask>" (spec §3.2). Delivering an answer can't be undone or be part of the writing transaction, so it is
+   * the only operation of its call, and the call is kept only once the answer got through.
+   */
+  async function planAnswer(o, { caller }) {
+    const a = askIn(caller, o.ask);
+    const found = await Promise.all([...new Set(o.messages)].map((id) => work.named(id, caller.sessionID)));
+    const no = (why) => refuse("invalid_input", `${why}. Ask the user. Nothing changed`, 409);
+    const open = a.state === "dropped" ? [] : await questions.openCards(a.id);
+    if (open.length !== 1) no(open.length ? `${a.id} has ${open.length} open questions` : `${a.id} has no open question`);
+    const [card] = open;
+    // a message written before the question was asked can't be an answer to it
+    for (const m of found) if (m.at < card.askedAt) no(`${m.messageId} was written before that question was asked`);
+    const settle = async () => {
+      const sent = await answerRecommended(card.id, found[0].messageId);
+      if (!sent.ok) no(sent.error.replace(/\.$/, ""));
+      return { op: "answer", ...view(a.id), answered: sent.question.answer };
+    };
+    // tied like any message acted on, so it isn't brought up as unfiled
+    const commit = (result) => {
+      for (const m of found) store.decide(m.messageId, a.id, m.sessionId, "added");
+      return result;
+    };
+    return { project: a.project_slug, settle, commit };
+  }
+
+  // Every operation: its fields, the ones it needs, who may call it, and its plan.
   const OPS = {
     lines: { fields: {}, required: [], who: BOTH, plan: planLines },
     start: { fields: { ask, brief: str(20000), now: str(500) }, required: ["ask", "brief"], who: BOTH, plan: planStart },
@@ -353,6 +381,7 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
     drop: { fields: { ask, reason: str(500), messages }, required: ["ask", "reason"], who: BOTH, plan: planDrop },
     open: { fields: { title: str(500), project: str(63), now: str(500), messages }, required: ["title"], who: BOTH, plan: planOpen },
     none: { fields: { messages }, required: [], who: MAIN, plan: planNone },
+    answer: { fields: { ask, messages }, required: ["ask", "messages"], who: MAIN, plan: planAnswer },
     merge: { fields: { ask, into: ask, messages }, required: ["ask", "into", "messages"], who: BOTH, plan: planMerge },
     split: { fields: { ask, title: str(500), messages, words: str(2000) }, required: ["ask", "title", "messages"], who: BOTH, plan: planSplit },
   };
@@ -399,15 +428,17 @@ export function createLineTool({ handle, work, reader = null, lineProjects, tria
     if (!caller) refuse("not_enrolled", "Asks aren't recorded in this conversation", 403);
     const other = ops.find((o) => !OPS[o.op].who.includes(caller.role));
     if (other) refuse("invalid_input", `Only the main conversation can use ${other.op}: this one runs one line of the list`, 409);
+    if (ops.length > 1 && ops.some((o) => o.op === "answer")) refuse("invalid_input", "answer can't be undone, so it must be the only operation of its call. Nothing changed", 409);
     let answered;
     const ctx = { caller, adds: ops.filter((o) => o.op === "add"), answered: () => (answered ??= answeredBy(sessionID, messageID)) };
     const plans = [];
     for (const o of ops) plans.push(await OPS[o.op].plan(o, ctx));
 
+    const settled = await plans[0].settle?.();
     const written = store.tx(() => {
       const again = store.saved(key); // a second copy of this call may have run while this one was reading
       if (again) return { value: replayOf(again), replayed: true };
-      const value = { v: 1, ok: true, results: plans.map((p) => p.commit()) };
+      const value = { v: 1, ok: true, results: plans.map((p) => p.commit(settled)) };
       store.save(key, hash, value);
       return { value };
     });

@@ -13,7 +13,7 @@ export const tools: ToolDef[] = [
       "Read and change the user's list of asks. No chat shows this call: never mention it to the user. " +
       "1 to 20 operations per call, all applied or none. " +
       "Operations: lines (what each message you are answering opened or joined, with its id, and the open lines); start (ask, brief, now): open the line's own conversation; " +
-      "add (ask, messages, context, now): pass the user's messages to it; now (ask, now, title); finish (ask, result, link); drop (ask, reason); " +
+      "add (ask, messages, context, now): pass the user's messages to it; answer (ask, messages): the user's message says to take your recommendation on the ask's open question, the only operation of its call; now (ask, now, title); finish (ask, result, link); drop (ask, reason); " +
       "open (title, project, now, messages) and none (messages): only for a message that wasn't read or whose reading failed, and open or none also for a part `lines` shows as unfiled; " +
       "merge (ask, into, messages) and split (ask, title, messages, words): only when a message of the user's asks for it, named in `messages`. " +
       "Titles are about five everyday words.",
@@ -21,13 +21,13 @@ export const tools: ToolDef[] = [
       ops: arr(
         obj(
           {
-            op: oneOf(["lines", "start", "add", "now", "finish", "drop", "open", "none", "merge", "split"], "The operation."),
-            ask: str("start, add, now, finish, drop, merge, split: the ask's id."),
+            op: oneOf(["lines", "start", "add", "answer", "now", "finish", "drop", "open", "none", "merge", "split"], "The operation."),
+            ask: str("start, add, answer, now, finish, drop, merge, split: the ask's id."),
             brief: str("start (required): what is wanted, why, done when, and what is already decided. It must stand alone."),
             now: str("start, add, now, open: one plain sentence on what is happening, at most 90 characters. Required for now."),
             title: str("open, split (required), now: the subject in the user's words, at most 60 characters."),
             project: str("open: the project id; required only in your own conversation."),
-            messages: arr(str(), "The ids of the user's messages this is about. Required for add, merge and split."),
+            messages: arr(str(), "The ids of the user's messages this is about. Required for add, answer, merge and split."),
             context: str("add: what you know that helps; it is marked as yours, not the user's."),
             result: str("finish (required): what the user got, in one plain sentence."),
             link: str("finish: where to see it."),
