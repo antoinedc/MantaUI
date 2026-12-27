@@ -1,6 +1,6 @@
 /* The list of asks and a line's conversation (docs/screens/asks). Nothing here applies until the list is on (`.asks-on`). */
 .asks-on > .absolute:not(.wm-draft-layer) { right: 376px; }
-.asks-pane { position: absolute; top: 0; right: 12px; bottom: 12px; width: 352px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-soft); }
+.asks-pane { position: absolute; top: 0; right: 12px; bottom: 12px; width: 352px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--card); }
 .asks-bar { display: none; }
 .asks-head { padding: 14px 16px 6px; font-size: 13px; font-weight: 600; }
 .asks-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 10px; }
@@ -19,8 +19,9 @@
 .asks-row[data-state="earlier"] .asks-title { font-weight: 450; opacity: 0.75; }
 .asks-fold { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 34px; margin-top: 8px; padding: 8px; border-radius: 8px; font-size: 13px; text-align: left; }
 .asks-fold[aria-expanded="true"] svg { rotate: 90deg; }
-.asks-lh { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 28px 10px; min-width: 0; }
-.asks-lh h3 { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.asks-lh { display: flex; align-items: center; gap: 10px; padding: 8px 28px 10px; min-width: 0; }
+.asks-lh > button { flex: none; }
+.asks-lh h3 { min-width: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .asks-lh h3:focus { outline: none; }
 .asks-pill { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: 99px; font-size: 12.5px; font-weight: 550; background: color-mix(in srgb, currentColor 10%, transparent); }
 .asks-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -28,12 +29,13 @@
 .asks-pill[data-state="stopped"] { color: var(--danger); }
 .asks-pill[data-state="still"] { color: var(--warn); }
 .asks-pill[data-state="done"], .asks-pill[data-state="earlier"] { color: var(--ok); }
-.asks-stopped { margin: 8px 0; padding: 14px 16px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-soft); }
+.asks-pill[data-state="dropped"] { color: var(--tx2); }
+.asks-stopped { margin: 8px 0; padding: 14px 16px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--card); }
 .asks-stopped p { margin-top: 3px; opacity: 0.8; }
 .asks-stopped .asks-error { color: var(--danger); opacity: 1; }
 .asks-stopped div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .asks-refs { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 6px; margin-top: var(--block-gap); }
-.asks-ref { display: inline-flex; align-items: center; gap: 9px; max-width: 100%; min-height: 32px; padding: 6px 13px 6px 10px; border: 1px solid var(--border-subtle); border-radius: 99px; background: var(--bg-soft); font-size: 13px; text-align: left; }
+.asks-ref { display: inline-flex; align-items: center; gap: 9px; max-width: 100%; min-height: 32px; padding: 6px 13px 6px 10px; border: 1px solid var(--border-subtle); border-radius: 99px; background: var(--card); font-size: 13px; text-align: left; }
 .asks-ref span { min-width: 0; overflow-wrap: anywhere; }
 .asks-ref i { font-style: normal; opacity: 0.65; }
 .asks-ref:hover { border-color: currentColor; }
@@ -44,8 +46,8 @@
 .asks-quiet button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .asks-quiet b { font-weight: 550; }
 .asks-show { display: flex; justify-content: flex-end; margin-top: 4px; font-size: 12.5px; }
-.asks-show button { min-height: 28px; padding: 4px 6px; border-radius: 6px; text-decoration: underline; text-underline-offset: 2px; opacity: 0.75; }
-.asks-show button:hover { opacity: 1; }
+.asks-show button { min-height: 28px; padding: 4px 6px; border-radius: 6px; color: var(--accent); text-underline-offset: 2px; }
+.asks-show button:hover { text-decoration: underline; }
 .asks-show button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .asks-step { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; margin-left: -6px; padding: 3px 6px; border-radius: 6px; font-size: 13px; text-align: left; opacity: 0.75; }
 .asks-step:hover { background: color-mix(in srgb, currentColor 7%, transparent); opacity: 1; }
@@ -55,6 +57,8 @@
 .asks-ins p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .asks-run { margin-top: var(--block-gap); }
 .asks-end .asks-run:first-child { margin-top: 0; }
+.asks-live { display: flex; align-items: center; gap: 8px; margin-top: var(--block-gap); overflow-wrap: anywhere; }
+.asks-live span { min-width: 0; }
 .asks-closing { display: flex; align-items: center; gap: 8px; margin-top: var(--block-gap); font-size: 12.5px; overflow-wrap: anywhere; }
 .asks-closing span { min-width: 0; }
 .asks-closing:not([data-state="still"]) { opacity: 0.75; }
@@ -67,13 +71,13 @@
 @media (max-width: 780px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 0; top: 62px; }
   .asks-bar { display: block; position: absolute; top: 4px; left: 16px; right: 16px; }
-  .asks-bar-btn { display: flex; flex-wrap: wrap; column-gap: 10px; width: 100%; min-height: 36px; align-items: center; padding: 4px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-soft); font-size: 13px; }
+  .asks-bar-btn { display: flex; flex-wrap: wrap; column-gap: 10px; width: 100%; min-height: 36px; align-items: center; padding: 4px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--card); font-size: 13px; }
   .asks-bar-btn [data-state="needs"] { color: var(--accent); }
   .asks-bar-btn [data-state="stopped"] { color: var(--danger); }
   .asks-pane { display: none; top: 62px; left: 12px; width: auto; }
   .asks-pane[data-show] { display: flex; }
   .asks-on:has(> .asks-pane[data-show]) > .absolute:not(.asks-pane, .asks-bar, .wm-draft-layer) { visibility: hidden; }
-  .asks-lh { padding-inline: 16px; }
+  .asks-lh { flex-wrap: wrap; padding-inline: 16px; }
   .asks-lh h3 { order: 3; flex-basis: 100%; }
   .asks-lh .asks-pill { margin-left: auto; }
 }

@@ -506,7 +506,7 @@ export function InputArea({
             the box; context chips (folder / branch) sit ABOVE the box in the
             SessionHeader because they describe the session. */}
         {to && (
-          <div className="text-meta text-text-faint">
+          <div className="rounded-md bg-accent-bg px-2.5 py-1 text-meta text-text-muted [overflow-wrap:anywhere]">
             To: <b className="text-text">{to}</b>
           </div>
         )}
