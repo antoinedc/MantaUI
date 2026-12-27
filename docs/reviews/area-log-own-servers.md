@@ -30,6 +30,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-27 | Finished machine tasks whose last commits never came back, built | a rewritten branch is refused by the box (fixed, general); a dropped commit still on the box gets published (new, from my design) | changes requested, round 1 | `2026-12-27-owner-review-rewritten-task-branch.md`; a6c57ba7 | @dev: send the branch's position also when no commit is left; on return @tech-lead |
 | 2026-12-27 | The same, round 2 | a dropped commit still on the box gets published (fixed, general) | signed off | `2026-12-27-owner-review-rewritten-task-branch.md`; 9ba6f761 | lead merges, updates the box, runs the two-step live check. Known limit: a machine lost between a reset to the base and the next commit, publish or end |
 | 2026-12-27 | Cloud tasks cut off, "opencode stopped before it finished" (3 runs, 2 machines) | a machine short of memory is taken for a dead opencode | specced, brief ready; no work lost | `2026-12-27-fix-design-cloud-task-cut-off.md` | lead launches @dev; on return @tech-lead |
+| 2026-12-27 | The same, built | a machine short of memory is taken for a dead opencode (fixed, general) | signed off, live unverified | `2026-12-27-owner-review-cloud-task-cut-off.md`; 8b7b97da | lead merges, updates the box, runs the live check on a rebuilt image |
 
 ## Cause groups
 
@@ -42,4 +43,4 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | Root trusts what it unpacked | 1 | archive owners kept |
 | A safety check run under other conditions than the real thing | 1 | walls proven without the name-server exceptions a task gets |
 | A rule made for the box or Freestyle applied to a user's server | 4 | Freestyle's 20 s limit on making a workspace (fixed); **open:** "no room" taken for a full account (PR 3, step 2); a refused placeholder taken for a dead login; a Freestyle task's follow-up sent to the server |
-| A machine short of memory is taken for a dead opencode | 3 | **open:** the worker is stopped with any process killed for memory; three unanswered checks count as dead while the process exists |
+| A machine short of memory is taken for a dead opencode | 3 | the worker stopped with any process killed for memory; three unanswered checks counted as dead while the process exists (both fixed) |
