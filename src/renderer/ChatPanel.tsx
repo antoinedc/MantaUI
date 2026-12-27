@@ -100,7 +100,7 @@ import { DelegateApprovalCard, ReadOnlyJobBar, ScheduledTasksCard, SecretsCard, 
 import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
 import { LineHeader, StoppedCard } from "./asks/LineParts";
-import type { AskState } from "../shared/askTypes";
+import type { AskLine, AskState } from "../shared/askTypes";
 import type { MainAsks } from "./asks/model";
 import { useComposerController } from "./hooks/useComposerController";
 import { useTranscriptState } from "./hooks/useTranscriptState";
@@ -230,7 +230,16 @@ type Props = {
   // (RoutineComposer) sends the report to the project chat; the run's own session is never written to.
   routineRun?: RoutineRunBinding;
   // A line of the list of asks, opened in place of the main conversation: it has no window, its own header, and a text box that says who it is to.
-  askLine?: { title: string; state: AskState; placeholder: string; uploadProject: string | null; onBack: () => void };
+  askLine?: {
+    title: string;
+    state: AskState;
+    placeholder: string;
+    uploadProject: string | null;
+    onBack: () => void;
+    line: AskLine;
+    project: string;
+    show: (project: string, from: { sessionId: string; messageId: string }) => void;
+  };
   // What the main conversation shows about the lines, where the project's list is on.
   mainAsks?: MainAsks;
 };
@@ -3222,6 +3231,19 @@ export function ChatPanel({
   // subagent maps or showThinking flips. Without the memo, the Provider
   // would re-render every TaskBody on every keystroke and the user would
   // see the expand state visually flash through React's reconciliation.
+  // What the transcript needs inside a line. Stable while the line doesn't change, so its rows aren't redrawn.
+  const lineData = askLine?.line;
+  const lineState = askLine?.state;
+  const lineProject = askLine?.project;
+  const showInMain = askLine?.show;
+  const insideLine = useMemo(
+    () =>
+      lineData && lineState && lineProject != null && showInMain
+        ? { line: { ...lineData, state: lineState }, show: (from: { sessionId: string; messageId: string }) => showInMain(lineProject, from) }
+        : undefined,
+    [lineData, lineState, lineProject, showInMain],
+  );
+
   const taskContextValue = useMemo<TaskContextValue>(
     () => ({
       expanded: expandedTasks,
@@ -3891,6 +3913,7 @@ export function ChatPanel({
               ) : planCard
             }
             backgroundCards={backgroundCards}
+            insideLine={insideLine}
             handoffRow={handoffRowNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             history={readOnlyView || routineRun ? undefined : thread}

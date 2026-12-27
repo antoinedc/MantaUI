@@ -2,6 +2,7 @@
 // A line's conversation is the chat view: what differs is its header, who the text box says it is to, and that Escape there leaves it.
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXAMPLE_ASKS_LIST } from "../../shared/askTypes";
 import { ChatPanel } from "../ChatPanel";
 import { emitStreamAndFlush, installMockApi, mount, resetStore, type Harness } from "../testHarness";
 
@@ -18,7 +19,7 @@ describe("a line's conversation", () => {
     const { bus } = installMockApi({ opencodeAbort: abort });
     resetStore();
     const onBack = vi.fn();
-    const askLine = { title: "Slow calendar on phones", state: "running" as const, placeholder: "Reply, or say what to change…", uploadProject: "harbor", onBack };
+    const askLine = { title: "Slow calendar on phones", state: "running" as const, placeholder: "Reply, or say what to change…", uploadProject: "harbor", onBack, line: { ...EXAMPLE_ASKS_LIST.asks[1], runs: [] }, project: "harbor", show: vi.fn() };
     h = mount(<ChatPanel sessionId={SID} tmuxSession={null} windowIndex={null} cwd="/x" isActive askLine={askLine} />);
     await h.flush();
     await emitStreamAndFlush(bus, h, { sub: "running", sessionId: SID, payload: { running: true } });

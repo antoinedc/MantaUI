@@ -99,16 +99,24 @@ export function useAsks({ project, uploadProject, showWhere }: {
     }, 60);
   }, [openId]);
 
+  /** The main conversation of a project, at one of its messages. */
+  const show = useCallback(
+    (p: string, from: { sessionId: string; messageId: string }) => {
+      setWanted(null);
+      showWhere(p, from).catch((e: unknown) => fail(errText(e)));
+    },
+    [showWhere, fail],
+  );
+
   const open = useCallback(
     (line: AskLine) => {
       if (!project) return;
       const { sessionId, messageId } = line.open;
       if (!messageId) return setWanted({ project, id: line.id });
       // done on the spot: the main conversation, at its message
-      setWanted(null);
-      showWhere(project, { sessionId, messageId }).catch((e: unknown) => fail(errText(e)));
+      show(project, { sessionId, messageId });
     },
-    [project, showWhere, fail],
+    [project, show],
   );
 
   /** A notification leads here: the line opens once that project's list is read. */
@@ -146,5 +154,5 @@ export function useAsks({ project, uploadProject, showWhere }: {
     [on, list, openStable],
   );
 
-  return { on, main, finishes: list?.finishes, asks, openId, openLine, visited, open, openIn, back, seen };
+  return { on, main, finishes: list?.finishes, asks, openId, openLine, visited, open, openIn, show, back, seen };
 }

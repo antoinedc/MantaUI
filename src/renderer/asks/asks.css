@@ -43,6 +43,10 @@
 .asks-quiet button:hover { background: color-mix(in srgb, currentColor 7%, transparent); opacity: 1; }
 .asks-quiet button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .asks-quiet b { font-weight: 550; }
+.asks-show { display: flex; justify-content: flex-end; margin-top: 4px; font-size: 12.5px; }
+.asks-show button { min-height: 28px; padding: 4px 6px; border-radius: 6px; text-decoration: underline; text-underline-offset: 2px; opacity: 0.75; }
+.asks-show button:hover { opacity: 1; }
+.asks-show button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (max-width: 1040px) {
   .asks-on > .absolute:not(.wm-draft-layer) { right: 344px; }
   .asks-pane { width: 320px; }

@@ -81,6 +81,8 @@ import {
 } from "./chatUtils";
 import { LineLink } from "./asks/LineLink";
 import { QuietLine } from "./asks/QuietLine";
+import { ShowInConversation } from "./asks/LineChat";
+import type { AskLine } from "../shared/askTypes";
 import { filedByRow, withFinishes, withoutResultPills, type MainAsks } from "./asks/model";
 import { HideTasksContext } from "./work/StepsLine";
 
@@ -569,6 +571,8 @@ export type TranscriptProps = {
   earlierPart?: React.ReactNode;
   /** On the main conversation of a project whose list of asks is on: the lines it names. */
   asks?: MainAsks;
+  /** Inside a line's conversation: the line, and the way back to a message of the main conversation. */
+  insideLine?: { line: AskLine; show: (from: { sessionId: string; messageId: string }) => void };
   /** The earlier parts of this conversation, drawn above `messages` (the live part), and how to load more of them. */
   history?: ThreadHistory;
   // What the chat already knows about the senders of its background messages (schedule / routine / hook names, cadences), keyed by
@@ -632,6 +636,7 @@ function TranscriptBody({
   handoffRow,
   earlierPart,
   asks,
+  insideLine,
   history,
   backgroundNames = NO_NAMES,
   scrollerElRef,
@@ -1178,6 +1183,7 @@ function TranscriptBody({
                       </div>
                     ))}
                     {row}
+                    {insideLine && m.info.role === "user" && m.info.askFrom && <ShowInConversation from={m.info.askFrom} onShow={insideLine.show} />}
                     {asks && finished && (
                       <div className="asks-refs">
                         <LineLink line={finished} onOpen={asks.open} />

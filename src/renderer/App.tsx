@@ -2411,7 +2411,7 @@ function Shell() {
                         windowIndex={null}
                         cwd={line.open.cwd}
                         isActive={active}
-                        askLine={{ title: line.title, state: asks.openId === line.id && asks.openLine ? asks.openLine.state : line.state, placeholder: linePlaceholder(line), uploadProject, onBack: asks.back }}
+                        askLine={{ title: line.title, state: asks.openId === line.id && asks.openLine ? asks.openLine.state : line.state, placeholder: linePlaceholder(line), uploadProject, onBack: asks.back, line, project, show: asks.show }}
                       />
                     </div>
                   </PanelShell>
