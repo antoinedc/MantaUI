@@ -31,6 +31,8 @@ export interface AskLine {
   id: string;
   title: string;
   state: AskState;
+  /** The user dropped it: it is listed as `earlier`, and says "Dropped" rather than "Done". */
+  dropped?: boolean;
   /** The second line: one plain sentence on what is true now. */
   line: string;
   result?: string;
@@ -52,6 +54,17 @@ export interface AskFiled {
   how: "opened" | "added";
 }
 
+/** The sentence that says a line is finished, for the main conversation (the last 7 days). */
+export interface AskFinish {
+  ask: string;
+  title: string;
+  text: string;
+  /** The message it is posted as, and the conversation it belongs in. */
+  messageId: string;
+  sessionId: string;
+  at: number;
+}
+
 export type AsksList =
   | { enabled: false }
   | {
@@ -62,6 +75,7 @@ export type AsksList =
       untied: number;
       /** For the last 200 messages that opened or joined a line, oldest first. One message can have several. */
       filed: AskFiled[];
+      finishes: AskFinish[];
     };
 
 /** The `asks.changed` event's payload: read the project's list again. */
@@ -111,9 +125,27 @@ export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
       link: "https://harbor.example/signup", movedAt: 1798000000000, seen: true, open: { sessionId: "ses_signup", cwd: "/home/sam/harbor" }, runs: [],
     },
   ],
+  finishes: [
+    { ask: "ask_4e5f6a7b8c9d", title: "New-price email to owners", text: "The new prices went to every owner.", messageId: "msg_prices_done", sessionId: "ses_main", at: 1798280000000 },
+  ],
   untied: 1,
   filed: [
     { messageId: "msg_prices", ask: "ask_4e5f6a7b8c9d", how: "opened" },
     { messageId: "msg_calendar_more", ask: "ask_1b2c3d4e5f6a", how: "added" },
   ],
 };
+
+/** The metadata of a user message that was passed from the main conversation into a working one: where it was written. */
+export interface AskFromMetadata {
+  askFrom: { sessionId: string; messageId: string };
+}
+
+/** The metadata of a user message that is not the user's words: Manta's brief or a note of the box's. Drawn folded. */
+export interface AskMantaMetadata {
+  askManta: { ask: string };
+}
+
+/** The metadata of the one finish sentence posted in the main conversation. */
+export interface AskDoneMetadata {
+  askDone: { ask: string; title: string };
+}

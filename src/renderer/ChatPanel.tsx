@@ -99,6 +99,9 @@ import {
 import { DelegateApprovalCard, ReadOnlyJobBar, ScheduledTasksCard, SecretsCard, WebhooksCard } from "./PanelCards";
 import { CardStack, type PinnedCardRender } from "./components/CardStack";
 import { useSessionResources } from "./hooks/useSessionResources";
+import { LineHeader, StoppedCard } from "./asks/LineParts";
+import type { AskLine, AskState } from "../shared/askTypes";
+import type { MainAsks } from "./asks/model";
 import { useComposerController } from "./hooks/useComposerController";
 import { useTranscriptState } from "./hooks/useTranscriptState";
 import { underDraft, useCatchUp } from "./hooks/useCatchUp";
@@ -226,6 +229,19 @@ type Props = {
   // Mounted on a routine run's session (spec §6.5): header crumb, the run bar, the instruction block and the report card. Its composer
   // (RoutineComposer) sends the report to the project chat; the run's own session is never written to.
   routineRun?: RoutineRunBinding;
+  // A line of the list of asks, opened in place of the main conversation: it has no window, its own header, and a text box that says who it is to.
+  askLine?: {
+    title: string;
+    state: AskState;
+    placeholder: string;
+    uploadProject: string | null;
+    onBack: () => void;
+    line: AskLine;
+    project: string;
+    show: (project: string, from: { sessionId: string; messageId: string }) => void;
+  };
+  // What the main conversation shows about the lines, where the project's list is on.
+  mainAsks?: MainAsks;
 };
 
 /** How long an idle send's transient inbox item may stay out of the pending card. */
@@ -255,6 +271,8 @@ export function ChatPanel({
   seedPrompt,
   readOnlyView,
   routineRun,
+  askLine,
+  mainAsks,
 }: Props) {
   // chatAutoAllow / setChatAutoAllow / optInModels / optInModel are subscribed
   // INSIDE useComposerController now (they feed the composer's trust toggle +
@@ -524,6 +542,8 @@ export function ChatPanel({
     spliceMessage,
     loadEarlierChildTranscript,
     toggleTaskExpand,
+    showChild,
+    failedChildren,
     loadedAllRef,
     fetchOpts,
     childLoadedAllRef,
@@ -592,7 +612,7 @@ export function ChatPanel({
     // Session history is keyed by the owning tmux window (survives /clear).
     historyScope: { tmuxSession, windowIndex },
     // Attachments upload to the session's tmux project (SSH/HTTP).
-    uploadProjectName: tmuxSession,
+    uploadProjectName: askLine ? askLine.uploadProject : tmuxSession,
     refreshing,
     paused,
     sendError: null, // read from useSseBus's own state below, not the controller
@@ -3208,6 +3228,19 @@ export function ChatPanel({
     [pendingVoiceNote, sessionId],
   );
 
+  // What the transcript needs inside a line. Stable while the line doesn't change, so its rows aren't redrawn.
+  const lineData = askLine?.line;
+  const lineState = askLine?.state;
+  const lineProject = askLine?.project;
+  const showInMain = askLine?.show;
+  const insideLine = useMemo(
+    () =>
+      lineData && lineState && lineProject != null && showInMain
+        ? { line: { ...lineData, state: lineState }, show: (from: { sessionId: string; messageId: string }) => showInMain(lineProject, from) }
+        : undefined,
+    [lineData, lineState, lineProject, showInMain],
+  );
+
   // Memoized TaskContext value. Identity-stable across keystroke renders
   // (input/typeahead state churn): only changes when one of the underlying
   // subagent maps or showThinking flips. Without the memo, the Provider
@@ -3221,6 +3254,8 @@ export function ChatPanel({
       childLoadedAllRef,
       loadEarlierChild: loadEarlierChildTranscript,
       loadingChildEarlier,
+      showChild,
+      failedChildren,
       liveStatus: liveChildStatus,
       showThinking,
     }),
@@ -3230,6 +3265,8 @@ export function ChatPanel({
       childMessages,
       loadEarlierChildTranscript,
       loadingChildEarlier,
+      showChild,
+      failedChildren,
       liveChildStatus,
       showThinking,
     ],
@@ -3454,6 +3491,15 @@ export function ChatPanel({
     backgroundCardsRef.current = next;
     return next;
   }, [jobs, partIds, joined, jobOwnership, pendingAgentTasks]);
+
+  // A press on the stopped card is an ordinary message from the user; the card says so when it can't be sent.
+  const sendFromUser = useCallback(
+    async (text: string) => {
+      const messageID = mintMessageId();
+      await sendWithRetry(() => window.api.opencodePrompt(sessionId, text, sessionModel ?? undefined, [], undefined, undefined, { messageID }));
+    },
+    [sessionId, sessionModel],
+  );
 
   // The handoff row lives in the transcript tail (after the todos), not
   // the pinned stack; memoized on the row so streaming never re-renders it.
@@ -3757,6 +3803,9 @@ export function ChatPanel({
           </div>
         </div>
       </Modal>
+      {askLine ? (
+        <LineHeader title={askLine.title} state={askLine.state} dropped={askLine.line.dropped} active={isActive} onBack={askLine.onBack} />
+      ) : (
       <SessionHeader
         sessionId={sessionId}
         branch={branch}
@@ -3815,6 +3864,7 @@ export function ChatPanel({
         onCreatePr={() => void confirmShip()}
         onEnsureShipPreview={() => void ensureShipPreview()}
       />
+      )}
       {routineRun && <RoutineRunBar binding={routineRun} />}
 
       {/* The transcript region owns its own positioning context so the
@@ -3832,6 +3882,7 @@ export function ChatPanel({
           <OpenQuestionsByJobContext.Provider value={openQuestionsByJob}>
           <Transcript
             messages={shownMessages ?? messages ?? NO_MESSAGES}
+            asks={mainAsks}
             virtuosoRef={virtuosoRef}
             sessionId={sessionId}
             setMessages={setMessages}
@@ -3859,8 +3910,16 @@ export function ChatPanel({
             onRetryVoiceNote={retryVoiceNote}
             onReplyQuestion={answerAnyQuestion}
             onRejectQuestion={dismissAnyQuestion}
-            planCard={routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : planCard}
+            planCard={
+              routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : askLine?.state === "stopped" && !running ? (
+                <>
+                  {planCard}
+                  <StoppedCard send={sendFromUser} disabled={paused} />
+                </>
+              ) : planCard
+            }
             backgroundCards={backgroundCards}
+            insideLine={insideLine}
             handoffRow={handoffRowNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             history={readOnlyView || routineRun ? undefined : thread}
@@ -3946,6 +4005,7 @@ export function ChatPanel({
         slash={{ token: slashToken, background: runInBackground, onBackgroundChange: setRunInBackground }}
         abort={abort}
         running={running}
+        {...(askLine ? { to: askLine.title, placeholder: askLine.placeholder, escapeAborts: false } : {})}
       />
       </>
       )}

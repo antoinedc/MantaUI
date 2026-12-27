@@ -200,14 +200,14 @@ const questionToolPart = (m: OpencodeMessage): boolean => m.parts.some((p) => p.
  */
 export function planBackground(
   visible: ReadonlyArray<OpencodeMessage>,
-  { askingMessageIds = new Set<string>() }: { askingMessageIds?: ReadonlySet<string> } = {},
+  { askingMessageIds = new Set<string>(), passedOn = false }: { askingMessageIds?: ReadonlySet<string>; /** Inside a line, Manta's own messages (`askManta`) are drawn folded there, not as a source row. */ passedOn?: boolean } = {},
 ): BackgroundPlan {
   type Item = { row: OpencodeMessage } | { unit: BackgroundUnit };
   const items: Item[] = [];
   let any = false;
   for (let i = 0; i < visible.length; i++) {
     const m = visible[i];
-    const kind = backgroundKindOf(m);
+    const kind = passedOn && m.info.askManta ? null : backgroundKindOf(m);
     if (!kind) {
       items.push({ row: m });
       continue;

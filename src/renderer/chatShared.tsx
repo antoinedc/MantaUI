@@ -154,6 +154,10 @@ export type TaskContextValue = {
   childLoadedAllRef: React.MutableRefObject<Map<string, boolean>>;
   loadEarlierChild: (childId: string) => void;
   loadingChildEarlier: Set<string>;
+  /** Marks a child as shown and reads its transcript; pressing again reads again (a line's folded step). */
+  showChild: (childId: string) => void;
+  /** The children whose last read failed. */
+  failedChildren: ReadonlySet<string>;
   // Live child running/idle from session.status / session.idle events.
   // Overrides the parent's stale `state.status` for the running pulse.
   liveStatus: Map<string, "running" | "idle">;

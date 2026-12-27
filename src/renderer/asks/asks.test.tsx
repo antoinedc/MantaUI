@@ -1,0 +1,221 @@
+// @vitest-environment jsdom
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EXAMPLE_ASKS_LIST, type AsksChangedHint, type AsksList } from "../../shared/askTypes";
+import { AskList } from "./AskList";
+import { StoppedCard } from "./LineParts";
+import { useAsks } from "./useAsks";
+import { findAskLine, openPing } from "../work/pingLink";
+import { useStore } from "../store";
+
+// the few helpers these tests need, on React's own act()
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let roots: Root[] = [];
+function render(el: ReactElement) {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  act(() => root.render(el));
+  return (next: ReactElement) => act(() => root.render(next));
+}
+function renderHook<T>(use: (p: { p: string | null }) => T, { initialProps }: { initialProps: { p: string | null } }) {
+  const result = {} as { current: T };
+  const Probe = (props: { p: string | null }) => ((result.current = use(props)), null);
+  const rerender = render(<Probe {...initialProps} />);
+  return { result, rerender: (next: { p: string | null }) => rerender(<Probe {...next} />) };
+}
+function cleanup() {
+  roots.forEach((r) => act(() => r.unmount()));
+  roots = [];
+  document.body.innerHTML = "";
+}
+const find = (text: string) => [...document.querySelectorAll<HTMLElement>("body *")].find((e) => e.textContent === text) ?? null;
+const screen = {
+  queryByText: find,
+  getByText: (t: string) => find(t)!,
+  getAllByRole: (_role: string) => [...document.querySelectorAll("h4")],
+  getByRole: (_role: string) => document.querySelector("[role=alert]")!,
+};
+const fireEvent = {
+  click: (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true }))),
+  keyDown: (el: Element, init: KeyboardEventInit) => act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }))),
+};
+const waitFor = (check: () => unknown) =>
+  vi.waitFor(async () => {
+    await act(async () => {});
+    check();
+  });
+
+let observed: Array<{ el: Element; cb: IntersectionObserverCallback }> = [];
+const onScreen = (id: string) =>
+  act(() => {
+    for (const o of observed) if ((o.el as HTMLElement).dataset.askRow === id) o.cb([{ target: o.el, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+  });
+
+let list: AsksList;
+let hint: (p: AsksChangedHint) => void;
+const api = {
+  asksList: vi.fn(async () => list),
+  asksSeen: vi.fn(async () => ({ ok: true as const })),
+  onAsksChanged: (cb: (p: AsksChangedHint) => void) => {
+    hint = cb;
+    return () => {};
+  },
+};
+const toast = vi.fn();
+const showWhere = vi.fn(async () => {});
+
+beforeEach(() => {
+  list = EXAMPLE_ASKS_LIST;
+  observed = [];
+  vi.clearAllMocks();
+  useStore.setState({ pushAppToast: toast });
+  (window as unknown as { api: unknown }).api = api;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private cb: IntersectionObserverCallback) {}
+      observe(el: Element) {
+        observed.push({ el, cb: this.cb });
+      }
+      disconnect() {}
+    },
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const hook = (project: string | null = "harbor") => renderHook(({ p }) => useAsks({ project: p, uploadProject: "harbor", showWhere }), { initialProps: { p: project } });
+const line = (id: string) => EXAMPLE_ASKS_LIST.asks.find((a) => a.id === id)!;
+const DONE = "ask_4e5f6a7b8c9d";
+const CALENDAR = "ask_1b2c3d4e5f6a";
+
+describe("the list", () => {
+  it("lists each state under its heading, Not moving included, and folds Done earlier", () => {
+    render(<AskList asks={EXAMPLE_ASKS_LIST.asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
+    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Needs you", "Didn’t finish", "Running", "Not moving", "Done since you last looked"]);
+    expect(screen.queryByText("Shorter sign-up")).toBeNull();
+    fireEvent.click(screen.getByText("Done earlier · 1"));
+    expect(screen.getByText("Shorter sign-up")).toBeTruthy();
+  });
+
+  // criterion 16
+  it("sends seen only once a finished line is on screen, and once", () => {
+    const seen = vi.fn();
+    render(<AskList asks={EXAMPLE_ASKS_LIST.asks} openId={null} onOpen={() => {}} onSeen={seen} />);
+    expect(seen).not.toHaveBeenCalled();
+    onScreen(DONE);
+    expect(seen).toHaveBeenCalledWith(DONE);
+  });
+});
+
+describe("useAsks", () => {
+  it("is off where the box says so", async () => {
+    list = { enabled: false };
+    const h = hook();
+    await waitFor(() => expect(api.asksList).toHaveBeenCalled());
+    expect(h.result.current.on).toBe(false);
+  });
+
+  it("passes the finish sentences on for the main conversation", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.finishes).toEqual(EXAMPLE_ASKS_LIST.finishes));
+  });
+
+  // criterion 16
+  it("keeps a line shown as done in place until the next visit, then moves it", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.on).toBe(true));
+    act(() => h.result.current.seen(DONE));
+    act(() => h.result.current.seen(DONE));
+    expect(api.asksSeen.mock.calls).toEqual([[{ ask: DONE }]]);
+    list = { ...EXAMPLE_ASKS_LIST, asks: EXAMPLE_ASKS_LIST.asks.map((a) => (a.id === DONE ? { ...a, state: "earlier", seen: true } : a)) };
+    await act(async () => hint({ project: "harbor" }));
+    const state = () => h.result.current.asks.find((a) => a.id === DONE)!.state;
+    expect(state()).toBe("done");
+    h.rerender({ p: null });
+    h.rerender({ p: "harbor" });
+    await waitFor(() => expect(state()).toBe("earlier"));
+  });
+
+  it("keeps the last list and says why when a re-read fails", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.on).toBe(true));
+    api.asksList.mockRejectedValueOnce(new Error("Couldn't load the list. Try again"));
+    await act(async () => hint({ project: "harbor" }));
+    expect(h.result.current.on).toBe(true);
+    expect(toast).toHaveBeenCalledWith({ tone: "error", message: "Couldn't load the list. Try again" });
+  });
+
+  // criterion 13
+  it("opens a line in place of the conversation and keeps its panel after going back", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.on).toBe(true));
+    act(() => h.result.current.open(line(CALENDAR)));
+    expect(h.result.current.openId).toBe(CALENDAR);
+    await waitFor(() => expect(h.result.current.visited.map((v) => v.line.id)).toEqual([CALENDAR]));
+    act(() => h.result.current.back());
+    expect(h.result.current.openId).toBeNull();
+    expect(h.result.current.visited).toHaveLength(1);
+  });
+
+  it("goes back on Escape, but not when a menu took the key", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.on).toBe(true));
+    act(() => h.result.current.open(line(CALENDAR)));
+    const menu = document.body.appendChild(Object.assign(document.createElement("div"), { role: "menu" }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(h.result.current.openId).toBe(CALENDAR);
+    menu.remove();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(h.result.current.openId).toBeNull();
+  });
+
+  // criterion 17
+  it("opens something done on the spot in the main conversation at its message", async () => {
+    const h = hook();
+    await waitFor(() => expect(h.result.current.on).toBe(true));
+    act(() => h.result.current.open(line(DONE)));
+    expect(showWhere).toHaveBeenCalledWith("harbor", { sessionId: "ses_main", messageId: "msg_prices" });
+    expect(h.result.current.openId).toBeNull();
+  });
+});
+
+// criterion 21
+describe("a notification", () => {
+  beforeEach(() => Object.assign(api, { workHome: async () => ({ projects: [{ slug: "harbor" }] }) }));
+
+  it("finds the line of a working conversation and of its question", async () => {
+    expect(await findAskLine({ project: null, sessionId: "ses_calendar", key: null })).toEqual({ project: "harbor", id: CALENDAR });
+    expect(await findAskLine({ project: "harbor", sessionId: null, key: "question:tq_1" })).toEqual({ project: "harbor", id: "ask_0a1b2c3d4e5f" });
+    expect(await findAskLine({ project: "harbor", sessionId: "ses_main", key: null })).toBeNull();
+  });
+
+  it("about a line's question opens that line instead of Home", async () => {
+    const deps = { goHome: vi.fn(), openProject: vi.fn(), openAsk: vi.fn(), report: vi.fn() };
+    await openPing({ kind: "decision", key: "question:tq_1" }, "harbor", deps);
+    expect(deps.openAsk).toHaveBeenCalledWith("harbor", "ask_0a1b2c3d4e5f");
+    expect(deps.goHome).not.toHaveBeenCalled();
+  });
+});
+
+describe("It stopped here", () => {
+  it("sends the user's words for each button", async () => {
+    for (const [button, words] of [["Run again", "Run it again"], ["Drop", "Drop this one"]]) {
+      const send = vi.fn(async () => {});
+      render(<StoppedCard send={send} />);
+      await act(async () => void fireEvent.click(screen.getByText(button)));
+      expect(send).toHaveBeenCalledWith(words);
+      cleanup();
+    }
+  });
+
+  it("says why when the message can't be sent, and can be pressed again", async () => {
+    render(<StoppedCard send={async () => Promise.reject(new Error("offline"))} />);
+    await act(async () => void fireEvent.click(screen.getByText("Run again")));
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't send the message: offline");
+    expect((screen.getByText("Run again").closest("button") as HTMLButtonElement).disabled).toBe(false);
+  });
+});

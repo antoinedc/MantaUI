@@ -10,7 +10,7 @@
 // and diffs of a finished reply are reachable from its steps. Its open state is the run's, keyed by the run's id (`toolGroupExpansion`), as in the transcript's own tool-run lines. No new kind
 // of control: the head is the same chevron-and-text disclosure the line above it is.
 
-import { memo, useContext } from "react";
+import { createContext, memo, useContext } from "react";
 import { ChevronRight, FileText, Globe, List, Pencil, Rocket, Search, Terminal, Wrench, type LucideIcon } from "lucide-react";
 import { CardMount } from "../components/CardMount";
 import { DisclosureChevron, ToolActivityList } from "../ToolGroup";
@@ -38,6 +38,15 @@ const ICONS: Record<string, LucideIcon> = {
   bash: Terminal,
   delegate: Rocket,
 };
+
+/**
+ * Which tasks get no pill or card here: all of them in a main conversation whose list of asks is on (they are followed there), and, inside
+ * a line, the ones drawn as its folded steps (their job and session ids).
+ */
+export const HideTasksContext = createContext<boolean | ReadonlySet<string>>(false);
+
+export const isTaskHidden = (hide: boolean | ReadonlySet<string>, ...ids: Array<string | null | undefined>): boolean =>
+  typeof hide === "boolean" ? hide : ids.some((id) => !!id && hide.has(id));
 
 /** One task a row started: "#202 Dev · Sonnet 5.5 · Merge with main". Every part that is known is said; none is made up. */
 function StartedTask({ task }: { task: StepTask }) {
@@ -68,7 +77,9 @@ function StartedTask({ task }: { task: StepTask }) {
 /** One step of the list (also the agent session view's, `AgentSessionView.tsx`). */
 export function StepItem({ row, showThinking }: { row: StepRow; showThinking: boolean }) {
   const Icon = ICONS[row.kind] ?? Wrench;
+  const hideTasks = useContext(HideTasksContext);
   const at = formatClockTime(row.at);
+  const tasks = row.tasks.filter((t) => !isTaskHidden(hideTasks, t.jobId));
   const [open, toggle] = useGroupExpanded(row.group.id);
   return (
     <li className="wm-step">
@@ -80,9 +91,9 @@ export function StepItem({ row, showThinking }: { row: StepRow; showThinking: bo
           {row.detail && <span className="wm-step-detail"> · {row.detail}</span>}
           <DisclosureChevron open={open} />
         </button>
-        {row.tasks.length > 0 && (
+        {tasks.length > 0 && (
           <ul className="wm-step-tasks">
-            {row.tasks.map((t) => (
+            {tasks.map((t) => (
               <StartedTask key={t.key} task={t} />
             ))}
           </ul>

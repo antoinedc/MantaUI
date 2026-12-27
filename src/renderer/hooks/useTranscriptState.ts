@@ -71,6 +71,8 @@ export type TranscriptState = {
   // so the TaskCard's "Load earlier" button can disable + show feedback.
   childLoadedAllRef: React.MutableRefObject<Map<string, boolean>>;
   loadingChildEarlier: Set<string>;
+  showChild: (childId: string) => void;
+  failedChildren: Set<string>;
   isActiveRef: React.MutableRefObject<boolean>;
   refetchOwedWhileInactive: React.MutableRefObject<boolean>;
   wantQuestionScroll: React.MutableRefObject<boolean>;
@@ -396,6 +398,17 @@ export function useTranscriptState(params: {
     );
   }, [sessionId, scheduleRefetch, setMessages]);
 
+  const [failedChildren, setFailedChildren] = useState<Set<string>>(new Set());
+  const markChild = useCallback((childId: string, failed: boolean) => {
+    setFailedChildren((prev) => {
+      if (prev.has(childId) === failed) return prev;
+      const next = new Set(prev);
+      if (failed) next.add(childId);
+      else next.delete(childId);
+      return next;
+    });
+  }, []);
+
   const fetchChildTranscript = useCallback((childId: string) => {
     // Tail-first, matching the main session: the first fetch pulls only the
     // tail unless "Load earlier" has already pulled the full history.
@@ -409,9 +422,11 @@ export function useTranscriptState(params: {
           next.set(childId, m);
           return next;
         });
+        markChild(childId, false);
       })
-      .catch(() => { /* non-fatal */ });
-  }, []);
+      // Kept: whoever shows the child says it couldn't be read.
+      .catch(() => markChild(childId, true));
+  }, [markChild]);
 
   const loadEarlierChildTranscript = useCallback((childId: string) => {
     setLoadingChildEarlier((prev) => new Set(prev).add(childId));
@@ -441,6 +456,12 @@ export function useTranscriptState(params: {
       }
       return next;
     });
+  }, [fetchChildTranscript]);
+
+  const showChild = useCallback((childId: string) => {
+    childSessionIds.current.add(childId);
+    setExpandedTasks((prev) => (prev.has(childId) ? prev : new Set(prev).add(childId)));
+    fetchChildTranscript(childId);
   }, [fetchChildTranscript]);
 
   // Session-change reset
@@ -528,6 +549,8 @@ export function useTranscriptState(params: {
     fetchChildTranscript,
     loadEarlierChildTranscript,
     toggleTaskExpand,
+    showChild,
+    failedChildren,
     loadedAllRef,
     fetchOpts,
     childLoadedAllRef,

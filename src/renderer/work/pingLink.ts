@@ -10,6 +10,8 @@ import { openWorkItem } from "./taskPanelStore";
 export type PingLinkDeps = {
   goHome: () => void;
   openProject: (slug: string) => void;
+  /** Opens a line of a project's list of asks. */
+  openAsk?: (project: string, id: string) => void;
   /** Says why a link couldn't be followed. */
   report: (message: string) => void;
 };
@@ -35,8 +37,29 @@ export function revealDecisionCard(key: string, { raf = requestAnimationFrame, n
   raf(look);
 }
 
+/** The line a notification is about: the one whose working conversation sent it, or whose open question it is. Null where no list is on. */
+export async function findAskLine({ project, sessionId, key }: { project: string | null; sessionId: string | null; key: string | null }): Promise<{ project: string; id: string } | null> {
+  if ((!sessionId && !key) || typeof window.api.asksList !== "function") return null;
+  const projects = project ? [project] : ((await window.api.workHome())?.projects.map((p) => p.slug) ?? []);
+  for (const slug of projects) {
+    const list = await window.api.asksList({ project: slug });
+    if (!list?.enabled) continue;
+    const line = list.asks.find((a) => !a.open.messageId && ((sessionId && a.open.sessionId === sessionId) || (key && a.question && key.split(":").includes(a.question.id))));
+    if (line) return { project: slug, id: line.id };
+  }
+  return null;
+}
+
 export async function openPing(target: PingTarget | null, project: string | null, deps: PingLinkDeps): Promise<void> {
   if (!target || target.kind === "decision") {
+    if (target?.key && deps.openAsk) {
+      try {
+        const found = await findAskLine({ project, sessionId: null, key: target.key });
+        if (found) return deps.openAsk(found.project, found.id);
+      } catch (e) {
+        deps.report(`Couldn’t open that line: ${errText(e).replace(/[.\s]+$/, "")}.`);
+      }
+    }
     deps.goHome();
     if (target?.key) revealDecisionCard(target.key);
     return;
