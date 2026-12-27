@@ -65,6 +65,15 @@ async function lookUp(ctx, asked) {
   }
 }
 
+/** One line per lookup: times, how much was read of each kind and what failed. Never the text of a source or an answer. */
+function logLookup(ctx, result, ms) {
+  ctx.log({
+    event: "lookup", turn: ctx.turn, ms, ...result.stats,
+    found: result.found === true,
+    ...(result.aborted ? { result: result.slow ? "too_slow" : "dropped" } : {}),
+  });
+}
+
 /** A window's answer as a sentence: `done` when it says it did it, its own reason when it says it couldn't. Never a success without a `did`. */
 export async function inWindow(ctx, name, args, done, { nothing = null, silent = ctx.t.couldntOpen } = {}) {
   const answer = await ctx.window(name, args);
@@ -175,7 +184,9 @@ export const COMMANDS = [
       const kept = { slug: p.slug, question: asked.question, words: asked.words, lookFor: asked.lookFor, answer: asked.previous };
       talk.last = kept;
       talk.project = p.slug;
+      const startedAt = ctx.clock.now();
       const result = await lookUp(ctx, asked);
+      logLookup(ctx, result, ctx.clock.now() - startedAt);
       if (result.aborted) return result.slow ? { say: ctx.t.lookupSlow, plain: true } : {};
       kept.answer = result.say;
       const say = result.found && args.project === undefined ? ctx.t.aboutProject(p.name, result.say) : result.say;
