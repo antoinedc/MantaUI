@@ -42,7 +42,7 @@ Three short commands from the server instead of one long one inside the machine:
 It catches a login missing at start or wake. One that goes missing during a task still ends that round; the next round then works, which is what failed on 26 Dec. That reading of 26 Dec is likely, not proven.
 
 ## What I ran
-- Related tests: @@TESTS@@
+- Related tests: on a throwaway machine, all tests of the coordinator's machines, runs and link, the own-server scripts, the server's workers and the Claude add-on: 633 tests, 628 pass, 0 fail, 5 skipped.
 - With the new variable set for the test run itself (as on a cloud machine): the add-on's 131 pass.
 - Broken on purpose: no check at wake, 3 tests fail; no variable in the service file, 1 fails; 429 refused, none fails (finding 4).
 - `login-check.mjs` again on two real machines: 401 on all six tries, 0.31 to 0.39 s; Anthropic's words differ (`Invalid bearer token` without a rule, `OAuth access token is invalid.` with the made-up login). Both deleted.
