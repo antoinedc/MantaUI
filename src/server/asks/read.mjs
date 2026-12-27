@@ -30,7 +30,7 @@ function runLine(job, said, agents) {
 const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
 
 /**
- * The last five are the box facts the list is made from.
+ * `runs` to `runningSessions` are the box facts the list is made from.
  * @param {object} deps
  * @param {ReturnType<import("./store.mjs").createAskStore>} deps.store
  * @param {(project: string) => Promise<boolean>} deps.lineEnabled
@@ -40,8 +40,9 @@ const endedAt = (job) => job.finishedAt ?? job.createdAt ?? 0;
  * @param {(sessionID: string) => string} deps.liveSession  where a conversation is now, after handoffs
  * @param {(sessionID: string) => Promise<{state: string, session?: {directory?: string}}>} deps.readSession
  * @param {() => Iterable<string>} [deps.runningSessions]  the conversations running a turn now
+ * @param {(project: string) => object[] | Promise<object[]>} [deps.finishes]  the finish sentences of the last 7 days, passed through
  */
-export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], now = Date.now }) {
+export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSession, readSession, runningSessions = () => [], finishes = () => [], now = Date.now }) {
   const folders = new Map(); // session -> {cwd, at}; the app reads the list on every change
 
   async function folderOf(sessionID) {
@@ -177,6 +178,7 @@ export function createAsksRead({ store, lineEnabled, publish, runs, card, liveSe
         asks: views.sort((a, b) => b.movedAt - a.movedAt),
         untied: untiedRuns(project, gathered, records),
         filed: store.filed(project, FILED_MAX),
+        finishes: await finishes(project),
       };
     },
 

@@ -252,3 +252,17 @@ test("when the run records can't be read, the call fails instead of answering a 
   w.runsBroken = true;
   await assert.rejects(w.list(), /disk gone/);
 });
+
+test("the answer carries the finish sentences it is given, unchanged, and none without a source", async (t) => {
+  const w = box(t);
+  assert.deepEqual((await w.list()).finishes, []);
+  const finishes = [{ ask: "ask_0a1b2c3d4e5f", title: "Tide times", text: "Tide times are on the home page.", messageId: "msg_f1", sessionId: "ses_main", at: 5 }];
+  const asked = [];
+  const read = createAsksRead({
+    store: w.asks, lineEnabled: async () => true, publish: () => {}, runs: async () => [], card: async () => null,
+    liveSession: (sid) => sid, readSession: async () => ({ state: "missing" }),
+    finishes: (project) => { asked.push(project); return finishes; },
+  });
+  assert.deepEqual((await read.list(PROJECT)).finishes, finishes);
+  assert.deepEqual(asked, [PROJECT]);
+});
