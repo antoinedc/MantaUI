@@ -52,6 +52,37 @@ export interface ServerBox {
   diskFreeGb: number | null;
 }
 
+/** What a sandbox provider takes now; the first that applies, in this order. A newer box may send another. */
+export type SandboxState = "off" | "no_address" | "unknown" | "switching" | "key_refused" | "unreachable" | "account_full" | "full" | "daily_limit" | "ready";
+
+/** One provider of sandboxes (`src/server/sandboxes.mjs`): counts and codes, never sentences. */
+export interface Sandbox {
+  id: string;
+  name: string;
+  /** The secret its key is saved under. */
+  secret: string;
+  state: SandboxState;
+  /** `off`: turned off in the box's settings file. */
+  why?: "settings";
+  /** `key_refused`: the key is in a file the box's settings name. */
+  keyFile?: true;
+  /** `unreachable`: since when it hasn't answered. */
+  since?: number;
+  /** `account_full`: when a task is next tried. */
+  until?: number;
+  /** As the limit counts them. */
+  running: number;
+  maxRunning: number;
+  todayUsd: number;
+  dailyUsd: number;
+  /** A sandbox started now. */
+  each: { cores: number; memoryGb: number; hourUsd: number };
+  /** The last 30 UTC days (`YYYY-MM-DD`), open sandboxes included; `null`: it can't be read. */
+  usage: { from: number; days: { day: string; usd: number; hours: number }[] } | null;
+  /** Tasks whose work is only on a paused sandbox; `first`: at most 5, the ones deleted soonest. */
+  unsaved: { count: number; first: { title: string; project: string; deleteAt: number }[] };
+}
+
 export interface ServersList {
   box: ServerBox;
   canAdd: boolean;
@@ -59,6 +90,8 @@ export interface ServersList {
   whyNot?: "macos" | "no_address";
   servers: ServerRow[];
   adding: ServerJoining[];
+  /** Missing on a box older than this. */
+  sandboxes?: Sandbox[];
 }
 
 export interface ServersAddCommand {

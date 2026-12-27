@@ -161,7 +161,6 @@ describe("the list", () => {
     expect(all('ul[aria-label="Your servers"] > li')).toEqual([boxRow()]);
     expect([...boxRow().querySelectorAll("b, small, .wm-pill, span:not(.wm-pill), p")].map((e) => e.textContent)).toEqual([
       "my-box", "This box", "Ready", "1 of 4 tasks running", "Processor 20% used", "Memory 40% used", "90 GB disk free",
-      "Your chats run here, and tasks when no other server takes them.",
     ]);
     expect(boxRow().querySelector("button")).toBeNull();
     expect(button("Add server")).toBeTruthy();
@@ -173,7 +172,7 @@ describe("the list", () => {
     expect(all('ul[aria-label="Your servers"] > li')[0]).toBe(boxRow());
     const pill = boxRow().querySelector(".wm-pill")!;
     expect([pill.getAttribute("data-tone"), pill.textContent]).toEqual(["quiet", "Full"]);
-    expect(boxRow().querySelector("p")!.textContent).toBe("New tasks wait here until one of these ends, unless another server has room.");
+    expect(boxRow().querySelector("p")).toBeNull();
     expect(boxRow().textContent).not.toContain("Processor");
   });
 

@@ -571,3 +571,38 @@ test("a failed wake whose delete fails too: giving the round up doesn't bring th
   assert.deepEqual(await box.submit("j1", 3), { ok: true, key: "j1:3", fresh: true });
   assert.notEqual(box.vms()[0].id, vm.id);
 });
+
+const saved = (box) => JSON.parse(readFileSync(join(box.dir, "machines.json"), "utf8"));
+const used = (box) => Object.values(saved(box).usage.freestyle.days).reduce((sum, d) => ({ usd: sum.usd + d.usd, hours: sum.hours + d.hours }), { usd: 0, hours: 0 });
+
+test("usage: preparing a project adds cost and no hours; a task's result ends its hours", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  await until(() => used(box).usd > 0);
+  assert.equal(used(box).hours, 0);
+  await box.submit();
+  await endRound(box);
+  const { hours } = used(box);
+  assert.ok(hours > 0 && hours < 0.1, `the seconds it ran: ${hours}`);
+  assert.equal(Object.values(saved(box).machines)[0].agentSince, undefined);
+});
+
+test("a provider that gets no answer is remembered from when, until it answers again; the account's pause says until when", LONG, async (t) => {
+  const box = await createBox(t);
+  await box.ready();
+  const from = Date.now();
+  box.control({ fail: { "*": { unanswered: true } } }); // every call: one answer, as to a background snapshot check, ends the outage
+  await box.sweep();
+  const since = saved(box).silent.freestyle;
+  assert.ok(since >= from && since <= Date.now());
+  await box.sweep();
+  assert.equal(saved(box).silent.freestyle, since, "the first failure's time stays");
+  box.control({});
+  await box.sweep();
+  assert.deepEqual(saved(box).silent, {});
+  box.control({ fail: { createVm: { status: 429, code: "LIMIT_EXCEEDED" } } });
+  await box.submit().catch(() => {});
+  const capacity = await box.link.capacity();
+  assert.equal(capacity.blocked, "full");
+  assert.ok(capacity.until > Date.now());
+});

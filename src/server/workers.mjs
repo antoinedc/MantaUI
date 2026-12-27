@@ -5,7 +5,7 @@ import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startCoordinator } from "../coordinator/link/client.mjs";
 import { FILE_HEADER, SESSIONS_HEADER } from "../coordinator/link/common.mjs";
@@ -23,6 +23,7 @@ import { isDirectLoopbackRequest } from "./accountsRoute.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { isQuestionForm } from "../shared/opencodeV2.mjs";
 import { readOpencodeConfig } from "./providers.mjs";
+import { readFreestyleSandbox } from "./sandboxes.mjs";
 
 const PLUGIN = fileURLToPath(new URL("../coordinator/runs/plugin.mjs", import.meta.url));
 const OWN_PLUGIN = fileURLToPath(new URL("../coordinator/runs/ownPlugin.mjs", import.meta.url));
@@ -419,6 +420,29 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         return job?.title || job?.name || "a task";
       };
       return views.map((v) => ({ ...v, unsaved: v.unsaved?.map(titleOf) ?? null }));
+    },
+    /** The sandbox providers as the app's list has them (`sandboxes.mjs`). Never throws. */
+    async sandboxes() {
+      return [
+        await readFreestyleSandbox({
+          settings: read,
+          settingsFileThere: () => existsSync(settingsFile),
+          keyCopy,
+          publicUrl: () => testOverrides.publicUrl ?? publicUrl(),
+          stateFile: statePath("coordinator-machines.json"),
+          live: async () => {
+            if (!ensure()) throw new Error(UNREACHABLE);
+            return link.capacity();
+          },
+          taskOf: async (runKey) => {
+            const mine = (await ofTask(runKey)).filter((j) => j.place.key);
+            if (!mine.length) return { title: "a task", project: "" };
+            const job = newestAttempt(mine);
+            return { title: job.title || job.name || "a task", project: job.project?.name || basename(job.parentDirectory ?? "") };
+          },
+          log: (line) => log(`[workers] ${line}`),
+        }),
+      ];
     },
     /** Does a task run, or start, on that server? Throws when that can't be known. */
     async serverBusy(serverId) {

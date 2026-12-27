@@ -503,3 +503,95 @@
 :root .fixed.inset-0.z-50.bg-bg.text-text.flex .text-title.font-semibold.tracking-tight {
   font-weight: 650;
 }
+
+/* ---- Servers: a sandbox provider's panel (settings/SandboxParts.tsx) --------------------------------------------------------------------------------------- */
+:root .wm-set .wm-card.wm-sandbox {
+  container: wm-sandbox / inline-size;
+}
+:root .wm-sandbox-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+:root .wm-sandbox-figs {
+  display: flex;
+  flex: none;
+  gap: 4px 20px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--tx3);
+  text-align: right;
+}
+:root .wm-sandbox-figs > span {
+  display: block;
+  min-width: 74px;
+  white-space: nowrap;
+}
+:root .wm-sandbox-figs b {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--tx1);
+}
+:root .wm-sandbox-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px 32px;
+  align-items: start;
+  margin-top: 8px;
+}
+@container wm-sandbox (min-width: 601px) {
+  :root .wm-sandbox-body[data-two] {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  }
+}
+@container wm-sandbox (max-width: 600px) {
+  :root .wm-sandbox-head {
+    flex-direction: column;
+    gap: 6px;
+  }
+  :root .wm-sandbox-figs {
+    text-align: left;
+  }
+}
+:root .wm-sandbox-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+:root .wm-sandbox-table :is(th, td) {
+  padding: 4px 0 4px 14px;
+  font-weight: 400;
+  text-align: right;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+:root .wm-sandbox-table :is(th, td):first-child {
+  padding-left: 0;
+  text-align: left;
+}
+:root .wm-sandbox-table thead th {
+  color: var(--tx3);
+}
+:root .wm-sandbox-table tbody tr {
+  border-top: 1px solid var(--border-subtle);
+}
+/* a task's title wraps; the date beside it does not */
+:root .wm-sandbox-unsaved :is(th, td):first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root .wm-sandbox-unsaved thead th.text-warn {
+  color: var(--wait);
+}
+:root .wm-sandbox-keep {
+  margin: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--tx3);
+}

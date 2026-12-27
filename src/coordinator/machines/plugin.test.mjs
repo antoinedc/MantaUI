@@ -12,7 +12,8 @@ const LOGIN = { token: "MARKER-model-token" };
 const CLEAN = { branch: "task/j1", baseSha: "a".repeat(40), headSha: "a".repeat(40), delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } };
 const LEFT = { ...CLEAN, uncommitted: { count: 1, paths: ["website/og.png"] } };
 
-async function world(t, extra = {}, deps = {}) {
+/** `saved`: what the machines' file holds before the plugin starts. */
+async function world(t, extra = {}, deps = {}, saved = null) {
   const rig = await createRig(t);
   const release = join(rig.dir, "release");
   mkdirSync(join(release, "src"), { recursive: true });
@@ -21,6 +22,7 @@ async function world(t, extra = {}, deps = {}) {
   let plugin;
   fake.hooks.exec = (_vm, _command, o) => void (o?.stdin && setImmediate(() => plugin.worker("online", JSON.parse(o.stdin).workerId)));
   const stateFile = join(rig.dir, "machines.json");
+  if (saved) writeFileSync(stateFile, JSON.stringify(saved));
   const logs = [];
   const config = { machines: { url: "https://relay.example", box: "join-x", prefix: "dev-mantaui-join-", stateFile, releaseRoot: release, settings: { maxMachines: 2, dailyUsd: 30, projects: { "proj-1": { setup: "true" } } }, ...extra } };
   const log = (level, msg) => logs.push(`${level} ${msg}`);
@@ -137,4 +139,14 @@ test("prepare: a failed build is logged and tried again at a later call, at most
   w.plugin.prepare("proj-1", source);
   await until(() => w.plugin.prepare("proj-1", source).ready);
   assert.equal(builds(w), 2);
+});
+
+test("a damaged usage ledger doesn't hold back a result: the machine is paused and the ledger left as it is", async (t) => {
+  const damaged = { freestyle: { from: 0, days: null } };
+  const w = await world(t, {}, {}, { usage: damaged });
+  const key = w.submit();
+  await w.plugin.submitted(key, LOGIN);
+  assert.deepEqual(await w.plugin.result({ key, git: CLEAN }), {});
+  assert.equal(w.task().state, "paused");
+  assert.deepEqual(JSON.parse(readFileSync(w.stateFile, "utf8")).usage, damaged);
 });

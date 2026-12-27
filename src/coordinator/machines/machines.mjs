@@ -4,6 +4,7 @@
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { workLeftOn } from "../../shared/workerProtocol/runReducer.mjs";
 import { book, worstCase } from "./spend.mjs";
+import { addCost, addHours, ledgerOf, workEnd } from "./usage.mjs";
 
 const HOUR = 3600;
 const KEEP_SECONDS = { saved: 4 * HOUR, unsaved: 7 * 24 * HOUR }; // every paused machine's disk is billed; a later follow-up gets a new one
@@ -96,12 +97,25 @@ export function createMachines({
     if (!records[runKey]) throw new Error(`run ${runKey} has no machine`);
     return records[runKey];
   };
+  const ledger = () => ledgerOf(state.data, provider.usageId);
+  /** The task's agent hours are booked, once: at its result, or else as its machine stops. */
+  function endWork(rec) {
+    if (rec.agentSince === undefined) return false;
+    addHours(ledger(), rec.agentSince, workEnd(rec, now()), now());
+    delete rec.agentSince;
+    return true;
+  }
   function stopBilling(rec) {
-    if (rec.billing) book(state.data.days, rec.billing, now());
+    endWork(rec);
+    if (rec.billing) {
+      book(state.data.days, rec.billing, now());
+      addCost(ledger(), rec.billing, now());
+    }
     rec.billing = null;
   }
 
   async function discard(rec) {
+    endWork(rec);
     rec.state = "doomed";
     state.save();
     core.worker(rec.workerId, "revoke"); // nothing on a machine being deleted may speak again
@@ -244,6 +258,7 @@ export function createMachines({
       }
       log("info", `run ${runKey}: ${clock.line("machine ready in")}`);
       rec.state = "running";
+      rec.agentSince = now(); // its worker is ready
       state.save();
       images.started(projectId, image.id).catch((e) => log("warn", `old snapshot of ${projectId} not deleted: ${e.message}`));
       return { workerId, vmId: rec.vmId };
@@ -255,6 +270,8 @@ export function createMachines({
    * that, the provider deletes it. From then on its disk and saved memory are what is billed.
    */
   async function pauseRecord(rec, keep, git, until) {
+    // before the provider is asked: a slow pause is no work of the task's
+    if (endWork(rec)) state.save();
     const seconds = until ? Math.max(60, Math.ceil((until - now()) / 1000)) : keep ? KEEP_SECONDS.unsaved : KEEP_SECONDS.saved;
     await provider.rest(rec.vmId, {
       forMs: seconds * 1000,
@@ -325,6 +342,8 @@ export function createMachines({
         throw e;
       }
       log("info", `run ${runKey}: ${clock.line("machine ready in")}`);
+      rec.agentSince = now();
+      state.save();
       return { workerId: rec.workerId, vmId: rec.vmId };
     }
   }
@@ -495,6 +514,10 @@ export function createMachines({
 
   return {
     acquire,
+    /** The task's result is in: its agent hours end here, however long the pause takes. */
+    worked(runKey) {
+      if (records[runKey] && endWork(records[runKey])) state.save();
+    },
     pause,
     resume,
     extend,

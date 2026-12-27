@@ -38,14 +38,34 @@ async function whenFree(work) {
   }
 }
 
+/** `client`, telling `contact` after each call whether the provider answered it. A failure that says neither tells nothing. */
+function watched(client, contact) {
+  return Object.fromEntries(
+    Object.entries(client).map(([name, call]) => [
+      name,
+      async (...args) => {
+        try {
+          const answer = await call(...args);
+          contact(true);
+          return answer;
+        } catch (e) {
+          if (e?.unanswered) contact(false);
+          else if (e?.status) contact(true);
+          throw e;
+        }
+      },
+    ]),
+  );
+}
+
 export function createPlugin({ core, store, gateway, events, config, client, clientFor, provider: given, now = Date.now, log = (level, msg) => process.stderr.write(`${level} ${msg}\n`) }) {
   const m = config.machines;
   /** `key` → the key to call with; without it `m.keyFile` is read at each call. */
   const clientOf = client ? () => client : (clientFor ?? ((key) => createFreestyleClient({ keyFile: () => m.keyFile, key })));
   // with Manta's own copy of the key, the calls go with the one in use, not with whatever the file says now
   // a server of the user's own comes with its provider (`ownPlugin.mjs`); everything else is a Freestyle account's
-  const provider = given ?? freestyleFromConfig(m, { client: clientOf(m.usedKeyFile ? () => base.account.key() : undefined), log });
-  const listWith = (key) => freestyleFromConfig(m, { client: clientOf(() => key), log }).list();
+  const provider = given ?? freestyleFromConfig(m, { client: watched(clientOf(m.usedKeyFile ? () => base.account.key() : undefined), (answered) => base.contact(answered)), log });
+  const listWith = (key) => freestyleFromConfig(m, { client: watched(clientOf(() => key), (answered) => base.contact(answered)), log }).list();
   /**
    * What is on the job's machine after this run, as a result's `git`. A run that never started added nothing: it is what the last round
    * that ran left. (The machines' own sweep must read it the same way, so they get this store.)
@@ -240,7 +260,8 @@ export function createPlugin({ core, store, gateway, events, config, client, cli
       const size = data.snapshots[projectId]?.current ?? cheapest;
       const { cpu, memoryGiB, storageGiB } = size ?? {};
       const next = size ? [{ cpu, memoryGiB, storageGiB, since: now(), maxRunSeconds: NEXT_RUN_SECONDS }] : [];
-      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked } : {}) };
+      const until = account.pausedUntil();
+      return { machines: Object.values(data.machines).filter((r) => r.state !== "paused").length, spentUsd: worstCase(data.days, [...openRuns(), ...next], now()), ...(blocked ? { blocked, ...(until ? { until } : {}) } : {}) };
     },
 
     /** Before anything of a submission is stored. → why it is refused, or null. */

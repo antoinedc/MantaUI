@@ -55,6 +55,12 @@ function modelEnv(hosts) {
 /** Ours = our slug AND this box's id. A delete that isn't sure does nothing. */
 const ownsVm = (vm, { prefix, box }) => (vm.slug.startsWith(`${prefix}task-`) || vm.slug.startsWith(`${prefix}build-`)) && vm.metadata.owner === "manta" && vm.metadata.box === box;
 
+/** What a machine of a project that asks for `cpu` and `memoryGiB` is made with. */
+export function sizesOf({ cpu, memoryGiB }) {
+  const base = baseFor({ cpu, memoryGiB });
+  return { cpu: Math.max(base.cpu, cpu), memoryGiB: Math.max(base.memoryGiB, memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
+}
+
 export function createFreestyleProvider({ client, box, prefix = "manta-", hosts = HOSTS, runningLimit = 400, imageTtlSeconds, partBytes = PART_BYTES, log = () => {} }) {
   if (!box || box.length > 63) throw new Error("machines need this box's id (1 to 63 characters)");
   const scope = { prefix, box };
@@ -93,10 +99,9 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
     imageName: (projectId, key, id) => `${owned}${slugPart(projectId)}-${key.slice(0, 8)}-${id}`,
     refusal,
     checkLogin: (login) => void edgeRules(login, {}, hosts),
-    sizes({ cpu, memoryGiB }) {
-      const base = baseFor({ cpu, memoryGiB });
-      return { cpu: Math.max(base.cpu, cpu), memoryGiB: Math.max(base.memoryGiB, memoryGiB), storageGiB: Math.max(base.storageGiB, MIN_STORAGE_GIB) };
-    },
+    /** The key of its usage ledger (`usage.mjs`). */
+    usageId: "freestyle",
+    sizes: sizesOf,
     async room({ id } = {}) {
       const account = await client.listVms();
       const vm = account.vms.find((v) => v.id === id);

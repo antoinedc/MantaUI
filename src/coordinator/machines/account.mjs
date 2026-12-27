@@ -116,6 +116,8 @@ export function createAccount({ keyFile, usedFile, state, refusal, listWith, idl
       }
       return pause && now() < pause.until && pause.hash === hash ? pause.why : null;
     },
+    /** While it is paused: when a task is next tried. */
+    pausedUntil: () => pause?.until,
     /** A call for a machine or an image failed. */
     refused(error) {
       const why = refusal(error);

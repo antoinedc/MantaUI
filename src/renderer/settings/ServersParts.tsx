@@ -147,7 +147,7 @@ export function AddPanel({ panel, joining, headingRef, onClose, onRetry }: {
 }
 
 /** What every row shows: the name, a quiet note beside it, the pill, the readings and the reason. */
-function RowText({ name, note, tone, word, why, readings }: { name: string; note?: string; tone: PillTone; word: string; why: string; readings: string[] }) {
+export function RowText({ name, note, tone, word, why, readings }: { name: string; note?: string; tone: PillTone; word: string; why: string; readings: string[] }) {
   return (
     <div className="min-w-0 flex-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

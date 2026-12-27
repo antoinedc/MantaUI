@@ -34,13 +34,13 @@ describe("Settings → Servers in the window", () => {
     const ids = SETTING_SECTIONS.map((s) => s.id);
     expect(ids[ids.indexOf("box") + 1]).toBe("servers");
     expect(SETTING_SECTIONS.find((s) => s.id === "servers")!.group).toBe("SETUP");
-    expect(searchSettings(SETTINGS, "server", "desktop").map((e) => e.id)).toContain("serversCard");
+    for (const q of ["server", "sandbox", "Freestyle", "usage", "cost"]) expect(searchSettings(SETTINGS, q, "desktop").map((e) => e.id), q).toContain("serversCard");
     expect(searchSettings(SETTINGS, "server", "mobile").map((e) => e.id)).not.toContain("serversCard");
   });
 
   it("opens the page", async () => {
     await open("servers");
-    expect(h!.text()).toContain("Handed-off tasks that use a Claude model can run on servers of your own.");
+    expect(h!.text()).toContain("Handed-off tasks that use a Claude model can run on any of these.");
     expect(h!.text()).toContain("This box");
   });
 

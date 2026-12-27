@@ -15,6 +15,7 @@ import { createAccount } from "./account.mjs";
 import { createImages } from "./images.mjs";
 import { createMachines } from "./machines.mjs";
 import { openState } from "./state.mjs";
+import { beginUsage } from "./usage.mjs";
 
 /** The result is not held back for longer than this by a slow pause; the pause goes on, and the sweep comes back to what failed. */
 const PAUSE_WAIT_MS = 20_000;
@@ -25,6 +26,17 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
   const m = config.machines;
   let settings = m.settings;
   const state = openState(m.stateFile);
+  // the provider's usage ledger begins with the first start that has it; a user's own server has none
+  if (provider.usageId && beginUsage(state.data, provider.usageId, now())) state.save();
+  /** A call to the provider got an answer, or got none: since when it doesn't answer is kept for the Servers page. */
+  function contact(answered) {
+    const id = provider.usageId;
+    if (!id || answered === (state.data.silent?.[id] === undefined)) return;
+    state.data.silent ??= {};
+    if (answered) delete state.data.silent[id];
+    else state.data.silent[id] = now();
+    state.save();
+  }
   const refused = (e) => account.refused(e);
   const images = createImages({ provider, state, releaseRoot: () => m.releaseRoot, settings: () => settings, now, log, refused });
   const account = createAccount({ keyFile: m.keyFile, usedFile: m.usedKeyFile, state, refusal: provider.refusal, listWith, idle: () => machines.idle() && images.idle(), changed: images.forget, onRefused, now, log });
@@ -82,6 +94,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
     /** → `{ note }` when the machine is kept for work that is nowhere else, `{}` otherwise. Never throws: the result must go on. */
     async result({ key, git }) {
       if (!state.data.machines[key]) return {};
+      machines.worked(key);
       let timer;
       const paused = machines.pause(key, { keep: workLeftOn(git), git }).then(
         ({ note }) => (note ? { note } : {}),
@@ -97,6 +110,7 @@ export function createPlugin({ core, store, gateway, config, provider, listWith,
     worker: (name, workerId) => machines.onWorker(name, workerId),
     machines,
     account,
+    contact,
     stop() {
       clearImmediate(first);
       machines.stop();
