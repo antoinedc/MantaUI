@@ -18,6 +18,8 @@ import { chunkPart, splitRecord } from "../shared/workerProtocol/records.mjs";
 import { jobKey } from "../shared/workerProtocol/workerJobReducer.mjs";
 
 const run = promisify(execFile);
+/** How long an engine whose process is there may go without one answer before it is given up. */
+const SILENT_MS = 10 * 60_000;
 const sleep = (ms, signal) =>
   new Promise((done) => {
     if (signal?.aborted) return done();
@@ -137,7 +139,8 @@ export function createRunner({
   const busy = new Set(); // background work, for `idle()`
   let ticker = null;
   let closed = false;
-  let misses = 0;
+  let misses = 0; // checks in a row that found no process
+  let silentSince = null; // since when its process is there and it has not answered
 
   const track = (promise, what) => {
     const p = Promise.resolve(promise).catch((e) => log(`${what}: ${clean(e)}`));
@@ -953,10 +956,28 @@ export function createRunner({
   }
 
   async function engineCheck() {
-    if (await engine.alive()) return void (misses = 0);
-    if (++misses < 3) return;
+    if (await engine.alive()) {
+      if (silentSince !== null) log("the engine answers again");
+      silentSince = null;
+      misses = 0;
+      return;
+    }
+    // a process that is there may only be starved (a machine short of memory): it is given time, not taken for dead
+    if (engine.running()) {
+      misses = 0;
+      if (silentSince === null) {
+        silentSince = now();
+        log("the engine does not answer, but its process is there: its tasks are kept");
+      }
+      if (now() - silentSince < SILENT_MS) return;
+      await engine.kill(); // before another is started: two must never run together
+      log(`the engine gave no answer for ${SILENT_MS / 60_000} minutes and was ended: its running tasks are cut off, and it is started again`);
+    } else {
+      if (++misses < 3) return;
+      log("the engine is gone: its running tasks are cut off, and it is started again");
+    }
     misses = 0;
-    log("the engine is gone: its running tasks are cut off, and it is started again");
+    silentSince = null;
     for (const key of Object.keys(core.jobs())) {
       if (tasks.has(key)) engineWasLost(tasks.get(key));
       await report(key, "opencodeLost");

@@ -76,7 +76,9 @@ export function createAttachedEngine({ env = process.env, find = findServiceEngi
     return true;
   }
 
-  const alive = async () => pid !== null && exists(pid);
+  // judged by its process alone: it is never "there but not answering", so it is never ours to end
+  const running = () => pid !== null && exists(pid);
+  const alive = async () => running();
 
   /** The server made the session; this only checks that it is there, in the folder the task works in. */
   async function createSession({ id, directory }, { signal } = {}) {
@@ -90,7 +92,9 @@ export function createAttachedEngine({ env = process.env, find = findServiceEngi
     start,
     attach,
     alive,
+    running,
     stop: () => {},
+    kill: async () => {},
     createSession,
     // a command that outlived an engine we don't own may be anyone's: it is left to run
     reapOrphans: async () => 0,

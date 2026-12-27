@@ -1,0 +1,163 @@
+// Independent case: the shipped image steps, unit, worker and opencode on a 2 CPU / 4 GB machine; only the model is scripted.
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { startMockAnthropic } from "../../../scripts/opencode-v2/mock-anthropic.mjs";
+import { packRelease } from "../machines/images.mjs";
+import { git, until } from "../workers/rig.mjs";
+import { createJoinRig } from "./rig.mjs";
+
+const FULL = process.env.CASE === "fix";
+const H = "/home/manta-worker";
+const IN = "/root/manta-in";
+const DROPIN = "/etc/systemd/system/manta-worker.service.d";
+const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sh = (c) => {
+  try {
+    return execFileSync("bash", ["-c", c], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (e) {
+    return String(e.stdout ?? "").trim();
+  }
+};
+const checks = [];
+const check = (name, ok, detail = "") => {
+  checks.push(ok);
+  say(ok ? "PASS" : "FAIL", name, "|", detail);
+};
+
+// ---- the scripted model ----
+const shell = (command) => ({ kind: "tool", name: "shell", input: { command, description: "x", timeout: 1500000 } });
+const fill = `node -e 'const h=[];for(;;)h.push(Buffer.alloc(16*1048576,1))'; echo "exit $?"`;
+// slowly into the last of the memory, as a growing test run does
+writeFileSync(
+  "/usr/local/bin/creep.cjs",
+  `const fs = require("fs"); const h = [];
+const free = () => Number(/MemAvailable:\\s+(\\d+)/.exec(fs.readFileSync("/proc/meminfo", "utf8"))[1]) / 1024;
+while (free() > 150) h.push(Buffer.alloc(16 * 1048576, 1));
+setInterval(() => h.push(Buffer.alloc(1048576, 1)), 400);`,
+);
+const scripts = {
+  mem: [shell(`for i in 1 2 3; do ${fill}; done`), shell(`node /usr/local/bin/creep.cjs; echo "exit $?"`), shell("sleep 75; echo SLEPT"), shell("echo hi > a2.txt && git add a2.txt && git commit -qm after-memory && echo ok"), "all done"],
+  wedge: [shell("exec -a wedge-orphan sleep 1400"), "done"],
+  after: [shell("echo again"), "still works"],
+};
+const turns = [];
+const mock = await startMockAnthropic({
+  decideFn: (body) => {
+    if (!(body.tools ?? []).some((t) => t.name === "shell")) return { kind: "text", text: "title" };
+    const name = /SCRIPT\[([\w-]+)\]/.exec(JSON.stringify(body.messages[0]))?.[1];
+    const turn = body.messages.filter((m) => m.role === "assistant").length;
+    turns.push(`${name}:${turn}`);
+    say("model asked:", name, "turn", turn);
+    const step = scripts[name]?.[turn] ?? "ok";
+    return typeof step === "string" ? { kind: "text", text: step } : step;
+  },
+});
+const { rig } = await createJoinRig({ after() {} });
+
+// ---- the machine, made by the shipped provision.sh ----
+say("building the machine as shipped");
+mkdirSync(IN, { recursive: true });
+await packRelease("/work", `${IN}/release.tgz`);
+git(rig.repo, "bundle", "create", "-q", `${IN}/project.bundle`, "refs/heads/main");
+writeFileSync(`${IN}/setup.sh`, "true\n");
+for (const f of ["provision.sh", "manta-worker.service"]) cpSync(`/work/scripts/worker/snapshot/${f}`, `${IN}/${f}`);
+execFileSync("bash", [`${IN}/provision.sh`], { env: { ...process.env, IN, NODE_VERSION: process.versions.node, BASE_REF: "refs/heads/main", BRANCH: "main" }, stdio: ["ignore", "ignore", "inherit"] });
+sh("systemd-machine-id-setup");
+say("unit as shipped:", sh("cmp /etc/systemd/system/manta-worker.service /work/scripts/worker/snapshot/manta-worker.service && echo identical"), "|", sh("systemctl --version | head -1"), "|", sh("free -m | sed -n 2,3p"), "| cpus", sh("nproc"));
+
+// what the product does at enrolment, plus the scripted model's address
+writeFileSync(`${H}/.config/opencode/opencode.jsonc`, JSON.stringify({ providers: { anthropic: { settings: { baseURL: `${mock.url}/v1` } } } }));
+mkdirSync(DROPIN, { recursive: true });
+writeFileSync(`${DROPIN}/model.conf`, "[Service]\nEnvironment=ANTHROPIC_API_KEY=placeholder\nEnvironment=MANTA_CODEMODE_TRIAL=0\n");
+mkdirSync(`${H}/.manta-worker/default`, { recursive: true });
+rig.core.addWorker({ id: "w1", kind: "freestyle-task", jobId: "case" });
+writeFileSync(`${H}/.manta-worker/default/enroll.json`, JSON.stringify({ url: `http://127.0.0.1:${rig.port}`, code: rig.gateway.mintEnrol({ workerId: "w1" }).code, kind: "freestyle-task" }));
+sh(`chown -R manta-worker:manta-worker ${H}/.manta-worker ${H}/.config/opencode; chmod 700 ${H}/.manta-worker ${H}/.manta-worker/default`);
+writeFileSync("/proc/self/oom_score_adj", "-1000"); // the stand-in for the box is not on the machine in real life
+sh("systemctl daemon-reload; systemctl start manta-worker");
+
+const worker = () => sh("systemctl show -p MainPID --value manta-worker");
+const restarts = () => sh("systemctl show -p NRestarts --value manta-worker");
+const engine = () => {
+  try {
+    return JSON.parse(readFileSync(`${H}/.local/state/opencode/service.json`, "utf8")).pid;
+  } catch {
+    return null;
+  }
+};
+const engines = () => sh("ps -eo pid,args | grep '[s]erve --service'").split("\n").filter(Boolean);
+const orphans = () => sh("ps -eo pid,args | grep '[w]edge-orphan sleep\\|^ *[0-9]* [w]edge-orphan'").split("\n").filter(Boolean);
+const kills = () => sh("dmesg | grep -o 'Killed process [0-9]* ([^)]*)'").split("\n").filter(Boolean);
+const keyOf = { mem: "case:1", wedge: "case:2", after: "case:3" };
+function submit(name) {
+  const [jobId, attempt] = keyOf[name].split(":");
+  rig.core.submit({
+    jobId,
+    attempt: Number(attempt),
+    params: {
+      kind: "job", convId: `conv-${name}`, projectId: "proj-1", credMode: "edge",
+      workdir: { source: "bundle", branch: "task/case", baseSha: rig.baseSha, localPath: rig.repo, author: { name: "Owner", email: "owner@example.com" } },
+      session: { id: `ses_${name.padEnd(26, "0")}`, agent: "build", model: "anthropic/claude-haiku-4-5", ruleset: [{ action: "*", resource: "*", effect: "allow" }], title: name, prompt: { messageId: `msg_first_${name}`, text: `SCRIPT[${name}] go` } },
+      limits: { ceilingMs: 3600000, stallMs: 900000 },
+    },
+  });
+  if (!rig.core.offer(keyOf[name], "w1")) throw new Error(`${name} was not offered`);
+}
+const resultOf = (name) => rig.results.find((r) => r.key === keyOf[name]);
+async function result(name, ms) {
+  await until(() => resultOf(name), ms);
+  return resultOf(name);
+}
+
+try {
+  await until(() => rig.core.linkState("w1") === "online", 90000);
+  const w = worker();
+  const e = engine();
+  say("worker", w, "opencode", e);
+  submit("mem");
+  await until(() => turns.includes("mem:2") || resultOf("mem"), 900000);
+  say("after the memory kills: worker", worker(), "restarts", restarts(), "opencode", engine(), "|", kills().join(", "));
+  if (!resultOf("mem")) {
+    await sleep(4000);
+    const p = engine();
+    process.kill(p, "SIGSTOP");
+    say("opencode", p, "is there but does not answer");
+    await sleep(170000);
+    process.kill(p, "SIGCONT");
+    say("opencode goes on");
+  }
+  const r = await result("mem", 600000);
+  say("result", JSON.stringify(r).slice(0, 500));
+  check("the kernel killed at least 4 processes for memory", kills().length >= 4, kills().join(", "));
+  check("the worker kept its process", worker() === w && restarts() === "0", `${w} -> ${worker()}, restarts ${restarts()}`);
+  check("opencode kept its process", engine() === e, `${e} -> ${engine()}`);
+  check("the task ended done", r.outcome === "done" && r.resultText === "all done" && r.git.commits === 1 && r.git.delivered === true, `${r.outcome} ${r.endCode}`);
+  if (FULL) {
+    submit("wedge");
+    await until(() => orphans().length > 0, 60000);
+    await sleep(3000);
+    const p = engine();
+    process.kill(p, "SIGSTOP");
+    const from = Date.now();
+    say("opencode", p, "never answers again");
+    const lost = await result("wedge", 900000);
+    const took = Date.now() - from;
+    say("result", JSON.stringify(lost).slice(0, 400));
+    check("lost only after 10 minutes", lost.endCode === "engine-lost" && took > 600000, `${lost.endCode} after ${Math.round(took / 1000)} s`);
+    await until(() => engine() && engine() !== p, 60000);
+    await sleep(8000);
+    check("the old opencode is gone and exactly one runs", engines().length === 1 && !engines()[0].trim().startsWith(`${p} `), engines().join(" ; "));
+    check("the worker is the same process", worker() === w, worker());
+    check("the lost task's command is gone", orphans().length === 0, orphans().join(" ; "));
+    submit("after");
+    const next = await result("after", 90000);
+    check("the next run works", next.outcome === "done" && next.resultText === "still works", `${next.outcome} ${next.endCode}`);
+  }
+} catch (err) {
+  check("ran to the end", false, err.message);
+}
+say("worker log:");
+console.log(sh("grep -E 'manta-worker|node\\[|Killed process' /var/log/syslog | grep -vE 'left-over|remains running|unclean' | grep -iE 'engine|oom|slept|link lost|Scheduled|Started|error|Killed' | cut -c12-260 | tail -45"));
+say(checks.every(Boolean) ? "CASE OK" : "CASE FAILED", `${checks.filter(Boolean).length}/${checks.length}`);
+process.exit(checks.every(Boolean) ? 0 : 1);
