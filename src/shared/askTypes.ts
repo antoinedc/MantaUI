@@ -1,0 +1,119 @@
+// The list of asks behind side chats (docs/superpowers/specs/2026-12-27-asks-part-2-build.md): what `asks:list` and `asks:seen` answer, the
+// `asks.changed` event, and the metadata of the main conversation's quiet line. The box builds these (src/server/asks/read.mjs).
+import type { DelegateJobStatus } from "./types.js";
+
+/**
+ * Where a line stands, which is also the group it is listed in.
+ * `running`: work is going on. `needs`: it waits for the user. `stopped`: it didn't finish. `still`: open, and nothing has moved.
+ * `done`: finished on Manta's word and not seen yet. `earlier`: dropped, or finished and seen. A line the screen showed as `done` stays
+ * where it was until the next visit: that is the screen's to keep.
+ */
+export type AskState = "running" | "needs" | "stopped" | "still" | "done" | "earlier";
+
+/** A run of the ask's, shown as one folded step inside the line. */
+export interface AskRun {
+  id: string;
+  /** Plain words: what the step is, then its outcome. */
+  line: string;
+  state: DelegateJobStatus;
+}
+
+/** What opens when the line is pressed. */
+export interface AskTarget {
+  sessionId: string;
+  /** Set for something done on the spot: the message of the main conversation to open at. */
+  messageId?: string;
+  /** The conversation's folder (the chat view needs it; a working conversation has no window to take it from). */
+  cwd: string;
+}
+
+export interface AskLine {
+  id: string;
+  title: string;
+  state: AskState;
+  /** The second line: one plain sentence on what is true now. */
+  line: string;
+  result?: string;
+  link?: string;
+  /** When the ask last moved, in ms. Seeing a line doesn't move it. */
+  movedAt: number;
+  /** The open question that makes the line `needs`. */
+  question?: { id: string; text: string };
+  /** The user has seen it finished (stored on the box, so every device agrees). */
+  seen: boolean;
+  open: AskTarget;
+  runs: AskRun[];
+}
+
+/** A user message that opened a line or joined one: "Following" and "Added to" under Manta's reply to it. */
+export interface AskFiled {
+  messageId: string;
+  ask: string;
+  how: "opened" | "added";
+}
+
+export type AsksList =
+  | { enabled: false }
+  | {
+      enabled: true;
+      /** Newest movement first. */
+      asks: AskLine[];
+      /** How many runs belong to no ask. They never make a line. */
+      untied: number;
+      /** For the last 200 messages that opened or joined a line, oldest first. One message can have several. */
+      filed: AskFiled[];
+    };
+
+/** The `asks.changed` event's payload: read the project's list again. */
+export interface AsksChangedHint {
+  project: string;
+}
+
+/** The metadata of a note posted in the main conversation, drawn as one quiet line: "<title> · You added a message". */
+export interface AskNoteMetadata {
+  askNote: {
+    ask: string;
+    title: string;
+    /** How many messages in a row this line stands for. */
+    count: number;
+  };
+}
+
+/** Invented data in the shape of an `asks:list` answer, one line per state: the desktop's fake data. */
+export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
+  enabled: true,
+  asks: [
+    {
+      id: "ask_0a1b2c3d4e5f", title: "Blocking berths for repairs", state: "needs", line: "What about berths that are already booked?", movedAt: 1798362000000, seen: false,
+      question: { id: "tq_1", text: "What should happen when a berth is already booked on those days?" },
+      open: { sessionId: "ses_berths", cwd: "/home/sam/harbor" },
+      runs: [{ id: "job_1", line: "Checked by a second pair of eyes: one case isn't clear", state: "done" }],
+    },
+    {
+      id: "ask_1b2c3d4e5f6a", title: "Slow calendar on phones", state: "running", line: "Found the cause, now testing the fix", movedAt: 1798361400000, seen: false,
+      open: { sessionId: "ses_calendar", cwd: "/home/sam/harbor" },
+      runs: [{ id: "job_2", line: "Trying it on older phones", state: "running" }],
+    },
+    {
+      id: "ask_2c3d4e5f6a7b", title: "Import of last year's bookings", state: "stopped", line: "214 bookings have no email address", movedAt: 1798290000000, seen: false,
+      open: { sessionId: "ses_import", cwd: "/home/sam/harbor" }, runs: [],
+    },
+    {
+      id: "ask_3d4e5f6a7b8c", title: "Reviews from past guests", state: "still", line: "Nothing has happened since Tuesday", movedAt: 1798030000000, seen: false,
+      open: { sessionId: "ses_reviews", cwd: "/home/sam/harbor" }, runs: [],
+    },
+    {
+      id: "ask_4e5f6a7b8c9d", title: "New-price email to owners", state: "done", line: "Sent to every owner", result: "The new prices went to every owner.",
+      movedAt: 1798280000000, seen: false, open: { sessionId: "ses_main", messageId: "msg_prices", cwd: "/home/sam/harbor" }, runs: [],
+    },
+    {
+      id: "ask_5f6a7b8c9d0e", title: "Shorter sign-up", state: "earlier", line: "Four questions instead of nine", result: "Sign-up now asks four questions.",
+      link: "https://harbor.example/signup", movedAt: 1798000000000, seen: true, open: { sessionId: "ses_signup", cwd: "/home/sam/harbor" }, runs: [],
+    },
+  ],
+  untied: 1,
+  filed: [
+    { messageId: "msg_prices", ask: "ask_4e5f6a7b8c9d", how: "opened" },
+    { messageId: "msg_calendar_more", ask: "ask_1b2c3d4e5f6a", how: "added" },
+  ],
+};

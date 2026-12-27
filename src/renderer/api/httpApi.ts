@@ -434,6 +434,7 @@ type Kind =
   | "agentFleet"
   | "work.changed"
   | "artifacts.changed"
+  | "asks.changed"
   | "needs.context";
 
 // Stream-kind listeners receive the DERIVED envelope `{sub, sessionId, payload}`
@@ -474,6 +475,7 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   agentFleet: new Set(),
   "work.changed": new Set(),
   "artifacts.changed": new Set(),
+  "asks.changed": new Set(),
   "needs.context": new Set(),
 };
 
@@ -1444,6 +1446,9 @@ export const httpApi: Api = {
   workDrop: (input) => rpc("work:drop", input),
   workLooked: (input) => rpc("work:looked", input),
   needsContext: (input) => rpc("needs:context", input),
+  asksList: (input) => rpcOptional("asks:list", { enabled: false }, input),
+  asksSeen: (input) => rpc("asks:seen", input),
+  onAsksChanged: (cb) => on("asks.changed", cb),
   artifactsReady: (input) => rpc("artifacts:ready", input ?? {}),
   artifactsAll: (input) => rpc("artifacts:all", input ?? {}),
   artifactsGet: (input) => rpc("artifacts:get", input),

@@ -250,6 +250,7 @@ import { createRequestsRoute } from "./requests/routes.mjs";
 import { createAsksEngine, createSessionFacts } from "./asks/engine.mjs";
 import { createAskStore } from "./asks/store.mjs";
 import { createAsksRoute } from "./asks/routes.mjs";
+import { createAsksRead } from "./asks/read.mjs";
 import { createHiddenEventFilter } from "./hiddenAsk.mjs";
 import { withAsksScope } from "./toolScopes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
@@ -4112,6 +4113,11 @@ rpcHandlers = buildHandlers({
   spokenNotes: createSpokenNotes({ readMessage: (sessionId, messageId) => oc.readMessageStrict(sessionId, messageId) }),
   agentReads,
   topics: topicsEngine,
+  asksRead: createAsksRead({
+    store: createAskStore({ handle: requestsEngine.store.trackerHandle() }), lineEnabled: asks.lineEnabled, publish: BUS_PUBLISH_DEPS.publish,
+    runs: () => delegateEngine.loadRecordsStrict(), card: (id) => taskQuestions.get(id),
+    liveSession: (sid) => handoffEngine.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
+  }),
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,

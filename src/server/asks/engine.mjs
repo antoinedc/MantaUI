@@ -123,6 +123,16 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     store.save(SINCE, "", { ...known, [project]: at });
     return at;
   }
+  const inBoth = new Set(); // projects already reported, so the log says it once
+  /** Side chats (2026-12-27-asks-part-2-build §6): on for the projects in `asks.lineProjects`. A project in the trial too stays in the trial. */
+  async function lineEnabled(project) {
+    const list = (await configGet())?.asks?.lineProjects;
+    if (!Array.isArray(list) || !list.includes(project)) return false;
+    if (!(await trialProjects()).includes(project)) return true;
+    if (!inBoth.has(project)) warn(`[asks] ${project} is in asks.lineProjects and asks.trialProjects: the trial wins, side chats stay off there`);
+    inBoth.add(project);
+    return false;
+  }
   async function enabledFor(project) {
     if (!(await trialProjects()).includes(project)) return false;
     since(project);
@@ -472,5 +482,5 @@ export function createAsksEngine({ handle, configGet, facts, listMessages, timel
     trial.forEach(since);
   }
 
-  return { enabledFor, offeredTo, apply, noteFor, link, openLines, cardAnswer, start };
+  return { enabledFor, lineEnabled, offeredTo, apply, noteFor, link, openLines, cardAnswer, start };
 }

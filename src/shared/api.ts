@@ -17,6 +17,7 @@ import type {
   SendToChatInput,
   SendToChatResult,
 } from "./routines.js";
+import type { AsksChangedHint, AsksList } from "./askTypes.js";
 import type { ServersAddCommand, ServersError, ServersList, ServersRemoved } from "./servers.js";
 import type {
   AccountsRowStates,
@@ -1658,6 +1659,12 @@ export interface Api {
   workDrop(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
   /** Write: the project's Overview has been on screen. Monotonic on the box. */
   workLooked(input: { project: string; at: number }): Promise<{ lastLookedAt: number | null }>;
+  /** A project's list of asks (side chats). `{enabled: false}` where it is off, and on a box without it. */
+  asksList(input: { project: string }): Promise<AsksList>;
+  /** Write: this finished line has been on screen. Idempotent; an open ask stays unseen. */
+  asksSeen(input: { ask: string }): Promise<{ ok: true }>;
+  /** Bus kind `asks.changed`: a line of this project changed. A hint: refetch. */
+  onAsksChanged(cb: (p: AsksChangedHint) => void): () => void;
   /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */
   needsContext(input: { key: string }): Promise<NeedsContext>;
   artifactsReady(input?: { project?: string }): Promise<ArtifactsReady>;

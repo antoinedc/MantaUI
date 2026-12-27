@@ -35,6 +35,7 @@ const RULES = [
   [is("event:stream/planMode"), "published when the plan agent enters or leaves plan mode (needs the plan agent's own flow)"],
   [is("event:stream/retry", "event:stream/sessionError"), "need a provider error or a rate limit; the scripted model cannot be made to fail on demand"],
   [is("event:stream/truncation"), "published for a transcript longer than the box's view window (hundreds of messages)"],
+  [is("event:asks.changed"), "published when a finished line of the list is first seen; the sandbox box has no project in asks.lineProjects, so it has no line; covered by src/server/asks/lines.test.mjs"],
   [is("event:servers.changed"), "published when a server joins, changes state or is removed, which needs a second machine that joins the box as root; covered by src/server/serversApi.test.mjs over the box's real list"],
 ];
 

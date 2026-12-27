@@ -1,5 +1,5 @@
 {"generatedBy":"tests/app-contract/inventory.mjs",
-"summary":{"surfaces":446,"byConsumer":{"desktop":373,"ios":246,"tools":59},"byKind":{"rpc":286,"http":85,"event":69,"pty":6,"sse":0},"withCase":405,"appUsedWithCase":"353/390"},
+"summary":{"surfaces":449,"byConsumer":{"desktop":376,"ios":246,"tools":59},"byKind":{"rpc":288,"http":85,"event":70,"pty":6,"sse":0},"withCase":407,"appUsedWithCase":"355/393"},
 "surfaces":[
 {"id":"event:accounts.moved","surface":"event","name":"accounts.moved","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
 {"id":"event:accounts.updated","surface":"event","name":"accounts.updated","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":null,"notCovered":"published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"},
@@ -8,6 +8,7 @@
 {"id":"event:agentFleet","surface":"event","name":"agentFleet","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/HomeScreen.swift"],"case":"jobs-lifecycle"},
 {"id":"event:appControl","surface":"event","name":"appControl","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"tools-session"},
 {"id":"event:artifacts.changed","surface":"event","name":"artifacts.changed","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/HomeScreen.swift","ios:mobile/native/MantaUI/ReplyCards.swift"],"case":null,"notCovered":"hints that a list changed; published from flows (a delivered artifact, a context text, an item that moved) that need a summary-model run or a tracked task"},
+{"id":"event:asks.changed","surface":"event","name":"asks.changed","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":null,"notCovered":"published when a finished line of the list is first seen; the sandbox box has no project in asks.lineProjects, so it has no line; covered by src/server/asks/lines.test.mjs"},
 {"id":"event:delegate.approval.requested","surface":"event","name":"delegate.approval.requested","consumers":["ios"],"refs":["ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":"jobs-approval"},
 {"id":"event:delegate.updated","surface":"event","name":"delegate.updated","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaEventSubscription.swift"],"case":"jobs-lifecycle"},
 {"id":"event:desktopNotify","surface":"event","name":"desktopNotify","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":null,"notCovered":"published only while a desktop app is connected and present (desktop-presence), which the sandbox has not"},
@@ -233,6 +234,8 @@
 {"id":"rpc:artifacts:seen","surface":"rpc","name":"artifacts:seen","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Work.swift"],"case":"channels-writes"},
 {"id":"rpc:artifacts:send-feedback","surface":"rpc","name":"artifacts:send-feedback","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
 {"id":"rpc:artifacts:share-page","surface":"rpc","name":"artifacts:share-page","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-writes"},
+{"id":"rpc:asks:list","surface":"rpc","name":"asks:list","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-asks"},
+{"id":"rpc:asks:seen","surface":"rpc","name":"asks:seen","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-asks"},
 {"id":"rpc:auth:pair","surface":"rpc","name":"auth:pair","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Settings.swift"],"case":"pairing-flow"},
 {"id":"rpc:background:status","surface":"rpc","name":"background:status","consumers":["desktop"],"refs":["desktop:src/renderer/api/httpApi.ts"],"case":"channels-reads"},
 {"id":"rpc:claude:login-cancel","surface":"rpc","name":"claude:login-cancel","consumers":["desktop","ios"],"refs":["desktop:src/renderer/api/httpApi.ts","ios:mobile/native/MantaUI/MantaAPIClient+Accounts.swift"],"case":"channels-reads"},
