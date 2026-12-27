@@ -154,7 +154,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE INDEX IF NOT EXISTS ask_link_recent ON ask_link(kind,at);
         CREATE INDEX IF NOT EXISTS ask_link_from ON ask_link(from_session,ask_id);
         CREATE TABLE IF NOT EXISTS ask_event (ask_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS ask_event_ask ON ask_event(ask_id,at);`);
+        CREATE INDEX IF NOT EXISTS ask_event_ask ON ask_event(ask_id,at);
+        CREATE INDEX IF NOT EXISTS operation_child ON operation(child_session_id);`);
       ensureWorkSchema(d); // the work-modes run table (src/server/work): additive, after the tracker tables it points at
       // Older v1 checkpoints already contain immutable uncertain outputs. Add
       // server-issued selectors without rewriting their accepted JSON/hash.
