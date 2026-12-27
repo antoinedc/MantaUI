@@ -88,11 +88,14 @@ export function useAsks({ project, uploadProject, showWhere }: {
     if (openUnseen) seen(openUnseen);
   }, [openUnseen, seen]);
 
+  const focusing = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(focusing.current), []);
   const back = useCallback(() => {
     if (!openId) return;
     setWanted(null);
     // after the main conversation has taken the focus it takes on coming back
-    setTimeout(() => {
+    clearTimeout(focusing.current);
+    focusing.current = setTimeout(() => {
       const row = document.querySelector<HTMLElement>(`[data-ask-row="${openId}"]`);
       row?.focus({ preventScroll: true });
       if (row && document.activeElement !== row) document.querySelector<HTMLElement>(".asks-bar-btn")?.focus();
