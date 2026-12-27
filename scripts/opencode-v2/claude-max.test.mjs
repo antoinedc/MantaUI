@@ -571,7 +571,7 @@ describe("seat resolver", () => {
     // no cached answer + a short budget → the failure says it was a timeout
     const t1 = Date.now();
     assert.deepEqual(await r.seatFor("claude", { sessionID: "fresh", parentSessionID: null }, { budgetMs: 200 }), { ok: false, why: "timeout" });
-    assert.ok(Date.now() - t1 < 1_000);
+    assert.ok(Date.now() - t1 < seats.RESOLVE_BUDGET_MS / 2, "the short budget was used, not the full one");
   });
 
   test("cache is capped at 500 entries (oldest evicted)", async () => {
