@@ -156,7 +156,7 @@ And a failed update keeps the old version working, shows the reason and is tried
   toward its daily limit.
 - FR-10 A task is suitable by today's rules for machines (own worktree, Claude model, not a routine or the Architect, no file named that
   only the box has, its starting commit known), but for every project and every other specialist, without a list.
-- FR-11 A server can take a task when it answered within 5 s at this launch, has room by today's rule (places from its memory, at least 1 GB
+- FR-11 A server can take a task when it answered within 5 s at this launch, has room by today's rule (places from its memory, one per 3 GB after 1 GB, from 1 to 10; at least 1 GB
   of memory available, at least 10 GB of disk free), has the project prepared, has a supported version, and is not being removed or
   resting (FR-12). Among those, the highest score wins:
   `score = min( (places − running − 1) ÷ places, (available memory − 1.5 GB) ÷ total memory, max(0, 1 − 1-minute load ÷ cores) )`
@@ -164,9 +164,9 @@ And a failed update keeps the old version working, shows the reason and is tried
 
   | Server | Places, running | Memory: available of total | Load, cores | Score |
   |---|---|---|---|---|
-  | A | 10, 2 | 10 of 16 GB | 2, 8 | min(0.70, 0.53, 0.75) = **0.53, chosen** |
-  | B | 2, 0 | 3 of 4 GB | 0.1, 2 | min(0.50, 0.38, 0.95) = 0.38 |
-  | C | 10, 0 | 14 of 16 GB | 8, 8 | min(0.90, 0.78, 0) = 0 |
+  | A | 5, 2 | 10 of 16 GB | 2, 8 | min(0.40, 0.53, 0.75) = **0.40, chosen** |
+  | B | 2, 0 | 4 of 8 GB | 0.1, 2 | min(0.50, 0.31, 0.95) = 0.31 |
+  | C | 5, 0 | 14 of 16 GB | 8, 8 | min(0.80, 0.78, 0) = 0 |
 
 - FR-12 If the chosen server refuses or fails to start the task, the next one is tried within the same 45 s, then the box. Two failed
   starts in a row rest a server for 15 minutes; then one task tries it again.

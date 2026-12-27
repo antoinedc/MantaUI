@@ -223,11 +223,12 @@ async function competing(enrolFile) {
   usersService("users-own-memory", `const held = []; for (let left = ${hold}; left > 0; left -= 268435456) held.push(Buffer.alloc(Math.min(left, 268435456), 1)); setInterval(() => {}, 1e9)`);
   await until("the user's service to hold its memory", () => Number(shTry("systemctl show -p MemoryCurrent --value users-own-memory")) > hold * 0.95);
   const service = Number(shTry("systemctl show -p MainPID --value users-own-memory"));
+  must("readings"); // as the link would: the tasks' limit follows what the user's service now holds
   writeFileSync(`${home}/go-memory`, "");
   await until("memory to run out", () => !alive(pid) || !alive(service), 120_000);
   rmSync(`${home}/go-memory`);
   await sleep(3000);
-  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -E 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
+  check("memory runs out: the task is killed, not the user's service, though that holds more", !alive(pid) && alive(service) && shTry("systemctl is-active users-own-memory") === "active", `${shTry(`journalctl -k --no-pager -o cat | grep -iE 'Out of memory' | tail -n 2 | cut -c1-200`)}; the user's service held ${(hold / 1e9).toFixed(1)} GB`);
   check("the workspace's daemon and engine go on after that kill", daemonPid("a") === daemon && shTry("systemctl is-active manta-ws@a") === "active" && !!enginePid("a"), `daemon ${daemon} → ${daemonPid("a")}, engine ${enginePid("a")}`);
   shTry("systemctl stop users-own-memory; systemctl reset-failed users-own-memory");
   sh("swapon -a");

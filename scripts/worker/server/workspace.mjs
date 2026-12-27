@@ -37,11 +37,17 @@ export const PATHS = Object.freeze({
   rootHome: "/root",
 });
 
+/** The one group every task workspace runs in (units/mantaworkspaces.slice), and its folder in the kernel. */
+const SLICE = "mantaworkspaces.slice";
+const SLICE_CGROUP = `/sys/fs/cgroup/${SLICE}`;
+
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/;
 const NUMBER = /^[1-9][0-9]{0,11}$/;
 const FIRST_PORT = 8800;
 const GB = 1e9;
 const MAX_WORKSPACES = 10;
+/** A limit this close to the one in place is not set again. */
+const LIMIT_STEP = 0.256 * GB;
 const LOGIN_USER = "manta-login";
 const DAY = 86_400_000;
 /** As the box keeps what a task left: stopped, its files stay. */
@@ -56,7 +62,7 @@ const INSTALL_FAILED = 3;
 const HOME = "/home/manta-worker";
 
 /** Every unit install.mjs installs. */
-export const UNITS = Object.freeze(["manta-ws@.service", "manta-ws@.service.d/walls.conf", "manta-ws@.socket", "mantaworkspaces.slice", "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer", "manta-link.service"]);
+export const UNITS = Object.freeze(["manta-ws@.service", "manta-ws@.service.d/walls.conf", "manta-ws@.socket", SLICE, "manta-login.socket", "manta-login.service", "manta-expire.service", "manta-expire.timer", "manta-link.service"]);
 
 const metadata = new BlockList();
 metadata.addAddress(METADATA);
@@ -190,8 +196,8 @@ const PREPARE = [
  */
 const taskSetup = (install) => (install ? `export PATH="\${MANTA_WORKER_PATH:-$PATH}:$PATH"; { ${install}; } || { echo "the install failed; install what you need" >&2; : > "\${MANTA_SETUP_FAILED:-/dev/null}"; }` : "true");
 
-/** (memory − 1 GB) ÷ 1.5 GB, from 1 to 10. */
-export const capacity = (totalBytes) => Math.min(MAX_WORKSPACES, Math.max(1, Math.floor((totalBytes - GB) / (1.5 * GB))));
+/** (memory − 1 GB) ÷ 3 GB, from 1 to 10: a test run or a typecheck takes up to about 3 GB. */
+export const capacity = (totalBytes) => Math.min(MAX_WORKSPACES, Math.max(1, Math.floor((totalBytes - GB) / (3 * GB))));
 
 function meminfo() {
   const text = readFileSync("/proc/meminfo", "utf8");
@@ -219,7 +225,7 @@ export async function writeAtomic(file, text, mode = 0o600) {
   await rename(`${file}.tmp`, file);
 }
 
-export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true, update, download, fromLink = false } = {}) {
+export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.now, memory = meminfo, freeDisk, lock = fileLock(paths.state), cores = availableParallelism, load = () => loadavg()[0], resolveHost = (h) => lookup(h, { all: true }), resolvConf = "/etc/resolv.conf", portFree = async () => true, update, download, fromLink = false, cgroup = SLICE_CGROUP } = {}) {
   const records = join(paths.state, "workspaces");
   const homes = join(paths.state, "homes");
   const images = join(paths.state, "images");
@@ -269,10 +275,38 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     return { room: full ? 0 : Math.max(0, max - busy), max };
   }
 
+  /** What the tasks hold that the kernel can't take back: all their group is charged with, less its file cache and freeable slab. */
+  async function tasksHold() {
+    let current, stat;
+    try {
+      current = Number(await readFile(join(cgroup, "memory.current"), "utf8"));
+      stat = await readFile(join(cgroup, "memory.stat"), "utf8");
+    } catch (e) {
+      if (e.code === "ENOENT") return 0; // no task has run since the boot
+      throw e;
+    }
+    // not `file`: it counts shared memory, which can't be dropped
+    const freeable = ["inactive_file", "active_file", "slab_reclaimable"].reduce((sum, key) => sum + Number(new RegExp(`^${key} (\\d+)$`, "m").exec(stat)?.[1]), 0);
+    if (!Number.isFinite(current - freeable)) throw new Error(`the memory of ${SLICE} can't be read`);
+    return Math.max(0, current - freeable);
+  }
+
+  /**
+   * The memory all tasks may take together: what is free or already theirs, less the 1 GB the placement rule keeps, so that a task
+   * that wants more loses a process and the server doesn't notice. Set for this boot, and followed with every reading.
+   */
+  async function limitTasks(available) {
+    if (!existsSync(join(paths.units, SLICE))) return; // uninstalled meanwhile: a limit set now would be left behind
+    const limit = Math.floor(Math.max(GB / 2, available + (await tasksHold()) - GB));
+    const present = (await systemctl("show", "--property=MemoryMax", "--value", SLICE)).stdout.trim();
+    if (present === "infinity" || Math.abs(Number(present) - limit) > LIMIT_STEP) await systemctl("set-property", "--runtime", SLICE, `MemoryMax=${limit}`);
+  }
+
   /** What Manta chooses a server by. No lock is taken: it must answer during a long copy or install. */
   async function readings() {
     const mem = memory();
     const running = (await all()).filter((r) => r.state !== "resting" && r.state !== "removing").length;
+    await limitTasks(mem.available);
     return { memoryTotal: mem.total, memoryAvailable: mem.available, load: load(), cores: cores(), diskFree: disk(), running, max: capacity(mem.total), walls: existsSync(wallsFile) };
   }
 
@@ -752,6 +786,11 @@ export function createWorkspaces({ paths = PATHS, run: exec = run, now = Date.no
     if (installed("manta-login.service")) await systemctl("stop", "manta-login.service");
     // asked by the link itself, stopping it would cut this verb off: it ends once it has sent the answer
     if (installed("manta-link.service")) await systemctl("disable", "--quiet", ...(fromLink ? [] : ["--now"]), "manta-link.service");
+    // the limit set at run time is a file of systemd's own, which outlives the unit's. The unit's goes at once: no reading sets it again
+    if (installed(SLICE)) {
+      await systemctl("revert", SLICE);
+      await rm(join(paths.units, SLICE), { force: true });
+    }
     for (const unit of [...UNITS, "manta-ws@.service.d"]) await rm(join(paths.units, unit), { recursive: true, force: true });
     await systemctl("daemon-reload");
     if ((await exec("getent", ["passwd", LOGIN_USER], { ok: [0, 2] })).status === 0) await exec("userdel", [LOGIN_USER]);

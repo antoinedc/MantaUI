@@ -66,20 +66,20 @@ test("two at once: the earlier row of the table wins", () => {
   }
 });
 
-// The spec's FR-11 table: A 10 places/2 running, 10 of 16 GB, load 2 of 8 → 0.53; B 2/0, 3 of 4 GB, 0.1 of 2 → 0.38; C 10/0, 14 of 16, 8 of 8 → 0.
+// The spec's FR-11 table: A 5 places/2 running, 10 of 16 GB, load 2 of 8 → 0.40; B 2/0, 4 of 8 GB, 0.1 of 2 → 0.31; C 5/0, 14 of 16, 8 of 8 → 0.
 const entry = (id, over, more = {}) => ({ id, addedAt: 1, readings: readings(over), placing: 0, ...more });
-const A = entry("A", { max: 10, running: 2, memoryAvailable: 10 * GB, memoryTotal: 16 * GB, load: 2, cores: 8 });
-const B = entry("B", { max: 2, running: 0, memoryAvailable: 3 * GB, memoryTotal: 4 * GB, load: 0.1, cores: 2 });
-const C = entry("C", { max: 10, running: 0, memoryAvailable: 14 * GB, memoryTotal: 16 * GB, load: 8, cores: 8 });
+const A = entry("A", { max: 5, running: 2, memoryAvailable: 10 * GB, memoryTotal: 16 * GB, load: 2, cores: 8 });
+const B = entry("B", { max: 2, running: 0, memoryAvailable: 4 * GB, memoryTotal: 8 * GB, load: 0.1, cores: 2 });
+const C = entry("C", { max: 5, running: 0, memoryAvailable: 14 * GB, memoryTotal: 16 * GB, load: 8, cores: 8 });
 
 test("FR-11's table: A, then B, then C", () => {
   const ranked = rankServers([C, B, A]);
   assert.deepEqual(ranked.map((s) => s.id), ["A", "B", "C"]);
-  assert.deepEqual(ranked.map((s) => Math.round(s.score * 100) / 100), [0.53, 0.38, 0]);
+  assert.deepEqual(ranked.map((s) => Math.round(s.score * 100) / 100), [0.4, 0.31, 0]);
 });
 
 test("tasks being placed count as running", () => {
-  const busy = { ...A, placing: 5 }; // (10 - 7 - 1) / 10 = 0.2
+  const busy = { ...A, placing: 1 }; // (5 - 3 - 1) / 5 = 0.2
   assert.deepEqual(rankServers([busy, B]).map((s) => s.id), ["B", "A"]);
 });
 
