@@ -63,7 +63,7 @@ export function createReader({ generate, store, listMessages, modelFor, now = Da
   /** The project whose list this conversation's messages go on; null when they aren't read (Manta's own chat, side chats, side chats off). */
   async function projectOf(sessionId) {
     const f = await facts(sessionId);
-    if (!f.led || f.own || !f.project || !(await lineEnabled(f.project))) return null;
+    if (!f.led || !f.project || !(await lineEnabled(f.project))) return null; // Manta's own chat has no project
     const inside = thread(sessionId).parts.some((p) => store.asksByWorkSession(p.sessionId).length);
     return inside ? null : f.project;
   }
