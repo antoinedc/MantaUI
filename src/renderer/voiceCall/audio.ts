@@ -1,5 +1,7 @@
 // The browser's microphone and speaker for a voice call. `openAudio` asks for the microphone first, so a refusal opens no socket (call.ts).
 
+import { voiceText } from "./availability";
+
 export type AudioIo = {
   /** Queue 16-bit mono PCM at 24 kHz. */
   play(pcm: ArrayBuffer): void;
@@ -19,7 +21,7 @@ export type AudioHandlers = {
 };
 
 export async function openAudio({ onFrame, onDrained, onLost }: AudioHandlers): Promise<AudioIo> {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error("This page can’t use a microphone. Open your box over https.");
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error(voiceText().noMicApi);
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
   let ctx: AudioContext | null = null;
   let closed = false;

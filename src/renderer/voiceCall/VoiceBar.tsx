@@ -3,7 +3,9 @@
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { TEXT_MAX } from "../../shared/voiceWire.mjs";
+import { useVoiceLanguage } from "./availability";
 import { endCall, sendText, setDraft, setMuted, setTyping, takeBarFocus, useCall } from "./call";
+import { langOf, VOICE_TEXT } from "./text";
 
 type Layer = "main" | "settings" | "sheet";
 // A native modal dialog is above Settings (a fixed overlay), which is above the main area; among dialogs the newest is on top.
@@ -34,11 +36,11 @@ export function VoiceSlot({ layer, active = true }: { layer: Layer; active?: boo
   return active && top === id && call.phase !== "idle" ? <VoiceBar /> : null;
 }
 
-const STATE_WORDS = { listening: "Listening", thinking: "Thinking…", speaking: "Speaking" } as const;
-
 export function VoiceBar() {
   const { phase, state, muted, line, announced, typing, draft } = useCall();
   const connecting = phase === "connecting";
+  const language = useVoiceLanguage();
+  const t = VOICE_TEXT[language];
   const input = useRef<HTMLInputElement>(null);
   const bar = useRef<HTMLElement>(null);
   const typeButton = useRef<HTMLButtonElement>(null);
@@ -59,23 +61,23 @@ export function VoiceBar() {
     setTyping(false);
     typeButton.current?.focus();
   };
-  const why = connecting ? "Connecting…" : undefined;
+  const why = connecting ? t.connecting : undefined;
   return (
-    <section ref={bar} tabIndex={-1} className="voice-bar" aria-label="Voice call" data-state={connecting ? "connecting" : state} data-testid="voice-bar">
-      <p className="voice-bar-state">{connecting ? "Connecting…" : muted ? `Muted · ${STATE_WORDS[state]}` : STATE_WORDS[state]}</p>
+    <section ref={bar} tabIndex={-1} className="voice-bar" aria-label={t.barLabel} lang={langOf(language)} data-state={connecting ? "connecting" : state} data-testid="voice-bar">
+      <p className="voice-bar-state">{connecting ? t.connecting : muted ? t.muted(t.states[state]) : t.states[state]}</p>
       <p className="voice-bar-line">{line}</p>
       <span className="sr-only" aria-live="polite">
         {said}
       </span>
       <div className="voice-bar-actions">
         <button type="button" className="voice-bar-btn" aria-pressed={muted} disabled={connecting} title={why} onClick={() => setMuted(!muted)}>
-          Mute
+          {t.mute}
         </button>
         <button ref={typeButton} type="button" className="voice-bar-btn" aria-expanded={typing} disabled={connecting} title={why} onClick={() => (typing ? closeType() : setTyping(true))}>
-          Type
+          {t.type}
         </button>
         <button type="button" className="voice-bar-btn voice-bar-end" onClick={() => endCall()}>
-          End
+          {t.end}
         </button>
       </div>
       {typing && (
@@ -83,7 +85,7 @@ export function VoiceBar() {
           ref={input}
           className="voice-bar-input"
           type="text"
-          aria-label="Type to Manta"
+          aria-label={t.inputLabel}
           data-esc-owned="" // Settings' own Esc leaves this one alone
           maxLength={TEXT_MAX}
           value={draft}

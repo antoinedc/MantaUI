@@ -38,7 +38,8 @@ import { baseModelId, composerResources, isFastModelId, shortModelName } from ".
 import { ModelPicker } from "./ModelPicker";
 import { MeasureColumn } from "./MeasureColumn";
 import { startCall, useInCall } from "./voiceCall/call";
-import { useVoiceAvailable } from "./voiceCall/availability";
+import { useVoiceAvailable, useVoiceLanguage } from "./voiceCall/availability";
+import { langOf, VOICE_TEXT } from "./voiceCall/text";
 import {
   AttachButton,
   AttachmentStrip,
@@ -354,6 +355,7 @@ export function InputArea({
   // During a voice call the bar takes the composer's place; the composer stays mounted, so its draft survives.
   const inCall = useInCall();
   const voiceAvailable = useVoiceAvailable();
+  const talkLanguage = useVoiceLanguage();
   const wasInCall = useRef(inCall);
   useEffect(() => {
     const ended = wasInCall.current && !inCall;
@@ -759,12 +761,13 @@ export function InputArea({
           <button
             type="button"
             className="h-7 px-2 rounded-sm text-meta font-semibold shrink-0 border border-border-subtle text-text-muted hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            lang={langOf(talkLanguage)}
             onClick={() => {
               if (typeaheadOpen) onTypeaheadCancel();
               void startCall(); // every outcome is shown: the bar, or a toast with the reason
             }}
           >
-            Talk
+            {VOICE_TEXT[talkLanguage].talk}
           </button>
         )}
         </div>

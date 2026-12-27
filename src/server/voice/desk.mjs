@@ -4,8 +4,8 @@
 // A request is `open` (words are still coming) → `choosing` → done. Speech before the choice is used drops the choice and chooses the words
 // again together; speech that added no words keeps it. A command runs once, with an id made of the call and the request.
 import { DID_MS, FRAME_BYTES, FRAME_MS, HELLO_MS, SEND_NOTES_DID_MS, parseToBox } from "../../shared/voiceWire.mjs";
-import { SEND_OR_NOT, checkChoice } from "./chooser.mjs";
-import { DIDNT_WORK } from "./commands.mjs";
+import { checkChoice } from "./chooser.mjs";
+import { textsFor } from "./text.mjs";
 
 export const SILENCE_MS = 60_000;
 export const LIMIT_MS = 55 * 60_000;
@@ -15,24 +15,6 @@ const TICK_MS = 1000;
 const ACK_WAIT_MS = 400;
 const BYE_PLAYED_MS = 4000;
 const SAY_MAX = 300;
-const ACKS = ["On it.", "Sure.", "Will do."];
-
-export const DIDNT_GO_THROUGH = "That didn't go through. Say it again.";
-const LEFT_IT = "Okay, I'll leave it.";
-const SERVICE_STOPPED = "The voice service stopped. Your work goes on.";
-
-const END_MESSAGES = {
-  user: "Call ended.",
-  bye: "Bye.",
-  silence: "Call ended after a minute of silence.",
-  limit: "The call reached 55 minutes. Press Talk to start a new one.",
-  taken_over: "A call started in another window.",
-  box_stopping: "Your box is restarting. The call ended.",
-  bad_hello: "The call couldn't start. Update the app and press Talk again.",
-  service_refused: SERVICE_STOPPED,
-  service_lost: SERVICE_STOPPED,
-};
-
 export const realClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -63,10 +45,14 @@ const clip = (text) => {
  * @param {(slug: string) => Promise<string|null>} deps.summaryOf
  * @param {() => Promise<{slug: string, name: string}[]>} deps.projects
  * @param {(entry: object) => void} deps.log
+ * @param {"en"|"fr"} [deps.language]  what Manta says (text.mjs)
+ * @param {(text: string, names: string[]) => Promise<string>} [deps.translate]  English → French; throws when it can't
  * @param {object} [deps.clock]
  * @param {() => void} [deps.onEnd]
  */
-export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, projects, log, clock = realClock, onEnd = () => {} }) {
+export function createCall({ callId, socket, openService, choose, commands, rpc, summaryOf, projects, log, clock = realClock, onEnd = () => {}, language = "en", translate = null }) {
+  const t = textsFor(language);
+  const endMessage = (code) => (code === "service_refused" || code === "service_lost" ? t.serviceStopped : t.ends[code] ?? t.ends.user);
   let screen = { view: "other", project: null, page: null };
   let service = null;
   let started = false;
@@ -195,7 +181,18 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   // Nothing here is expected to throw. If it does, he is told: a request never just disappears.
   function failed(e) {
     log({ event: "desk_failed", error: String(e?.name ?? "error"), message: String(e?.message ?? e) });
-    speak(DIDNT_WORK);
+    speak(t.didntWork);
+  }
+
+  // A box error is written in English. In a French call it is translated for the bar; if that fails, the English reason beats none.
+  async function reasonInLanguage(reason) {
+    if (!reason || !translate) return reason;
+    try {
+      return await translate(reason, []);
+    } catch (e) {
+      log({ event: "translation_failed", error: String(e?.name ?? "error") });
+      return reason;
+    }
   }
 
   async function chooseFor(r) {
@@ -233,7 +230,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
 
     // "Send it or not?" is answered by his very next words or never: whatever becomes of them, it and the words behind it are gone.
     const asked = carry;
-    if (asked?.question === SEND_OR_NOT) carry = null;
+    if (asked?.question === t.sendOrNot) carry = null;
 
     const stopsBefore = stops;
     const finish = (text, { detail = "", end: code = null } = {}) => {
@@ -247,12 +244,12 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     if (result.failed) {
       lastAddressed = at;
       entry.result = "failed";
-      return finish(DIDNT_GO_THROUGH);
+      return finish(t.didntGoThrough);
     }
     const prior = asked?.words ?? "";
     const chosen = result.choice;
     const choice = checkChoice(chosen, {
-      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, names: list.map((p) => p.name), commands, screen,
+      words: prior ? `${prior} ${words}` : words, latest: words, question: asked?.question ?? null, names: list.map((p) => p.name), commands, screen, language,
     });
     entry.result = choice.kind === "command" ? choice.name : choice.kind;
     if (choice.kind !== chosen.kind) entry.checkFailed = chosen.name;
@@ -268,13 +265,14 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
       return finish(choice.question);
     }
     carry = null;
-    if (choice.kind === "declined") return finish(LEFT_IT);
-    if (choice.kind === "no_such_command") return finish(choice.wanted ? `I can't ${choice.wanted} yet.` : "I can't do that yet.");
+    if (choice.kind === "declined") return finish(t.leftIt);
+    if (choice.kind === "no_such_command") return finish(choice.wanted ? t.cant(choice.wanted) : t.cantThat);
 
     const command = commands.find((c) => c.name === choice.name);
-    const ack = command.ack === "check" ? "Let me check." : command.ack === "doing" ? ACKS[ackNo++ % ACKS.length] : null;
+    const ack = command.ack === "check" ? t.letMeCheck : command.ack === "doing" ? t.acks[ackNo++ % t.acks.length] : null;
     const ctx = {
-      screen, projects: list, callId, turn: r.id, at: r.endAt,
+      screen, projects: list, callId, turn: r.id, at: r.endAt, t, log,
+      translate: translate ? (text) => translate(text, list.map((p) => p.name)) : null,
       rpc, summaryOf, window: inWindow,
       hush: () => {
         stops++;
@@ -289,7 +287,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
         return await command.run(ctx, choice.args);
       } catch (e) {
         log({ event: "command_failed", turn: r.id, command: command.name, error: String(e?.code ?? e?.name ?? "error") });
-        return { say: DIDNT_WORK, detail: reasonOf(e), plain: true };
+        return { say: t.didntWork, detail: await reasonInLanguage(reasonOf(e)), plain: true };
       }
     })().then((o) => (outcome = o));
 
@@ -394,7 +392,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
     }
     let opened;
     try {
-      opened = await openService({ names: list.map((p) => p.name), on });
+      opened = await openService({ names: list.map((p) => p.name), on, language });
     } catch (e) {
       log({ event: "service_open_failed", code: e?.code ?? "error", message: e?.message });
       return end(e?.code === "lost" ? "service_lost" : "service_refused");
@@ -429,7 +427,7 @@ export function createCall({ callId, socket, openService, choose, commands, rpc,
   /** Ends the call. `silent`: the window is already gone. */
   function end(code, { silent = false } = {}) {
     if (ended) return Promise.resolve();
-    if (!silent) send({ t: "ended", code, message: END_MESSAGES[code] ?? END_MESSAGES.user });
+    if (!silent) send({ t: "ended", code, message: endMessage(code) });
     ended = true;
     clock.clearTimeout(helloTimer);
     clock.clearInterval(ticker);
