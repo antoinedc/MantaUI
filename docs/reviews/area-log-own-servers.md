@@ -28,6 +28,7 @@ Spec `docs/superpowers/specs/2026-12-24-own-servers.md`; build decisions `2026-1
 | 2026-12-26 | #486 PR 3 "Add, list and remove", gate removed | new feature | signed off | `2026-12-26-owner-review-own-servers-pr3.md`; 74096453a2 | lead merges when the full check passes; PR 4 changes two sentences (a lost task is told to the chat, it does not go on by itself); five notes open |
 | 2026-12-27 | Finished machine tasks whose last commits never came back | a rewritten branch is refused by the box (9 of 672 runs in 3 days) | specced, brief ready; two tasks' commits recovered | `2026-12-27-fix-design-rewritten-task-branch.md` | lead launches @dev; on return @tech-lead |
 | 2026-12-27 | Finished machine tasks whose last commits never came back, built | a rewritten branch is refused by the box (fixed, general); a dropped commit still on the box gets published (new, from my design) | changes requested, round 1 | `2026-12-27-owner-review-rewritten-task-branch.md`; a6c57ba7 | @dev: send the branch's position also when no commit is left; on return @tech-lead |
+| 2026-12-27 | The same, round 2 | a dropped commit still on the box gets published (fixed, general) | signed off | `2026-12-27-owner-review-rewritten-task-branch.md`; 9ba6f761 | lead merges, updates the box, runs the two-step live check. Known limit: a machine lost between a reset to the base and the next commit, publish or end |
 
 ## Cause groups
 

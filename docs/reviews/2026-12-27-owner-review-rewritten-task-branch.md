@@ -62,3 +62,19 @@ On a cloud machine started after the update (an older one keeps its old worker),
 1. A small task commits a file, amends it in a later step, and ends. Its last commit is the tip of its branch on the box. A follow-up starts from it.
 2. A second task commits a harmless `dropped.txt`, in a later step resets to its base, then publishes. The publish says "Nothing to publish", the branch
    does not exist on GitHub, and the task's branch on the box is at its base.
+
+Tell both tasks to do exactly this: tasks are otherwise told not to amend. For step 2 the task must start from a commit that is already on GitHub,
+or the publish has something to push.
+
+## Round 2: 9ba6f761
+```
+VERDICT: SIGN OFF
+COMMIT: 9ba6f761   CORPUS: the seven files, 161 tests, all pass   UNVERIFIED: a real cloud machine; the full suite is @dev's report
+```
+- The blocking finding is fixed as asked: one condition and one bundle range in `deliver`. The new test file is the evidence file, unchanged.
+  Putting the old condition back fails four of the five tests, and the replaced one in `git.test.mjs`.
+- Note, not blocking: the send after each tool step still skips a branch that is exactly at its base. The box keeps the dropped commit until the task's
+  next commit, publish or end. It gets out only if the machine is lost in that time, a follow-up then starts from the box's copy and publishes, and the
+  secret scan doesn't know the content. Nobody outside can set this off. Already so on main. Of 967 machine runs that started and ended
+  (24-27 Dec), 9 ended with a revoked machine. If `checkpoint` is next changed: skip only when the head is `t.deliveredHead ?? t.baseSha`
+  (tried: the 46 runner tests pass).
