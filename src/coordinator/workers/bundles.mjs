@@ -1,6 +1,7 @@
 // Code to and from a machine, as git bundles (HTTP.base, HTTP.work). A machine has no login and no path into the repository: what it
-// uploads is opened in a throwaway repository that only borrows the box's objects, checked there (object format, one head, descent from
-// the run's base and from what was delivered before), and only then moves ONE ref, the run's own branch, forward, by compare-and-set.
+// uploads is opened in a throwaway repository that only borrows the box's objects, checked there (object format, one head, history shared
+// with the run's base, nobody else's commits on the branch), and only then moves ONE ref, the run's own branch, by compare-and-set. That
+// branch follows the machine's, also when the machine rewrote its history.
 // Every git command is the server's hardened runner (no hook, argv never parsed by a shell) in a child process.
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
@@ -323,14 +324,10 @@ export function createBundles({ store, repoDir, git = createGitRunner({ defaultT
       if ((await unpackedBytes(q)) > maxUnpackedBytes) refuse(413, "The upload is too large once unpacked.");
       if ((await out(q, "cat-file", "-t", "refs/quarantine/head")) !== "commit" || (await out(q, "rev-parse", "refs/quarantine/head")) !== head) refuse(409, "The bundle's head is not that commit.");
 
+      if ((await tryOut(q, "merge-base", baseSha, head)) === null) refuse(409, "These commits share no history with the commit the task started from.");
+      // The machine may have rewritten its history: a tip this run started from or delivered is replaced. Any other holds somebody else's commits.
       const current = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);
-      for (const [from, sentence] of [
-        [baseSha, "These commits don't descend from the commit the task started from."],
-        [store.getDelivered(run.key), "These commits don't contain what the task delivered before."],
-        [current, "The task's branch has commits these don't contain."],
-      ]) {
-        if (from && !(await isAncestor(q, from, head))) refuse(409, sentence);
-      }
+      if (current && current !== baseSha && current !== store.getDelivered(run.key) && !(await isAncestor(q, current, head))) refuse(409, "The task's branch has commits these don't contain.");
       await guardBranch(repo, branch, ref);
       // the objects first, under no ref: the check of every object runs again as they arrive
       if ((await tryOut(repo, ...SAFE_TRANSFER, ...fetch, "--no-write-fetch-head", "--no-auto-maintenance", q, "refs/quarantine/head")) === null)

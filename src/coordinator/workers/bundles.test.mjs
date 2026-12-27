@@ -111,7 +111,7 @@ test("delivering creates the run's branch, then only moves it forward; nothing e
   git(s.rig.repo, "fsck", "--full");
 });
 
-test("commits that don't descend from the base, or drop delivered work, are refused", async (t) => {
+test("unrelated history is refused; a rewrite of delivered work replaces it", async (t) => {
   const s = await setup(t);
   const clone = await s.machine();
   git(clone, "checkout", "--quiet", "--orphan", "island");
@@ -123,10 +123,9 @@ test("commits that don't descend from the base, or drop delivered work, are refu
   assert.equal((await s.put(s.bundle(clone), good)).status, 200);
   git(clone, "reset", "--quiet", "--hard", s.rig.baseSha);
   const rewritten = commit(clone, "e.txt");
-  const r = await s.put(s.bundle(clone), rewritten);
-  assert.equal(r.status, 409);
-  assert.match(r.body.error, /delivered before/);
-  assert.equal(s.branchHead(), good);
+  assert.equal((await s.put(s.bundle(clone), rewritten)).status, 200);
+  assert.equal(s.branchHead(), rewritten);
+  assert.equal(git(s.rig.repo, "rev-parse", `${s.a.branch}@{1}`), good, "the replaced tip stays in the reflog");
   s.unchanged();
 });
 
@@ -235,15 +234,15 @@ test("a commit with a tree git's checks reject never reaches the project", async
   s.unchanged();
 });
 
-test("two uploads at once: one history wins, the branch is never mixed", async (t) => {
+test("two uploads at once: they are applied in order, the branch is never mixed", async (t) => {
   const s = await setup(t);
   const one = await s.machine("m1");
   const two = await s.machine("m2");
   const a = commit(one, "one.txt");
   const b = commit(two, "two.txt");
   const [ra, rb] = await Promise.all([s.put(s.bundle(one), a), s.put(s.bundle(two), b)]);
-  assert.deepEqual([ra.status, rb.status].sort(), [200, 409]);
-  assert.equal(s.branchHead(), ra.status === 200 ? a : b);
+  assert.deepEqual([ra.status, rb.status], [200, 200]);
+  assert.ok([a, b].includes(s.branchHead()));
   s.unchanged();
 });
 

@@ -623,6 +623,16 @@ describe("finishing", () => {
     expect(r).toMatchObject({ endCode: "prepare-failed", git: { uncommitted: { count: 0, paths: [] } } });
   });
 
+  it("does not say nothing was left when a follow-up cannot open a folder that holds commits", async () => {
+    git.checkout = async () => {
+      throw Object.assign(new Error("branch task/diverged and the run's base have gone different ways; it is left as it is"), { code: "rewritten" });
+    };
+    stack.submit("diverged", "x");
+    const r = await stack.result("diverged", 10_000);
+    expect(r.endCode).toBe("prepare-failed");
+    expect(r.git.uncommitted ?? null).toBe(null); // unknown: the machine is kept for 7 days
+  });
+
   it("skips a frame the core refuses and goes on", async () => {
     const s = await running("bad");
     s.records.push({ id: 5, type: "user", text: "an id that can't travel" });

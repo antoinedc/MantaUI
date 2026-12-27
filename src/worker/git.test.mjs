@@ -144,28 +144,34 @@ test("deliver: nothing new uploads nothing; new commits go up once, twice is onc
   assert.equal(git(repo, "rev-parse", "HEAD"), head);
 });
 
-test("deliver: a rewritten branch is reported, not forced", async (t) => {
-  const { remote, served, machine, repo, base, args } = await checkedOut(t);
+test("deliver: a rewritten branch is sent, and the box's branch follows it", async (t) => {
+  const { remote, served, machine, repo, args } = await checkedOut(t);
   const first = commit(repo, "a.txt", "a\n");
   await machine.deliver(args);
   git(repo, "commit", "--amend", "-qm", "rewritten");
-  await assert.rejects(machine.deliver(args), (e) => e.code === "rewritten" && e.delivered === first);
-  assert.equal(served.uploads.length, 1);
-  assert.equal(git(remote.dir, "rev-parse", "refs/heads/manta/job-1"), first);
-  assert.equal(served.uploadAttempts, 1, "nothing was sent again");
-  // what the publish error tells the agent to run gets delivery going again
-  git(repo, "merge", "-q", "-s", "ours", "-m", "keep delivered history", first);
-  assert.equal((await machine.deliver(args)).delivered, true);
-  assert.equal(git(remote.dir, "rev-parse", "refs/heads/manta/job-1"), git(repo, "rev-parse", "HEAD"));
+  const amended = git(repo, "rev-parse", "HEAD");
+  assert.notEqual(amended, first);
+  assert.deepEqual(await machine.deliver(args), { headSha: amended, commits: 1, delivered: true });
+  assert.equal(served.uploads.length, 2);
+  assert.equal(git(remote.dir, "rev-parse", "refs/heads/manta/job-1"), amended);
 });
 
-test("deliver: a history that no longer holds the run's base is reported before anything is sent", async (t) => {
-  const { served, machine, repo, args } = await checkedOut(t);
+test("deliver: a reset to the base after a delivery is sent; the box's branch moves to the base", async (t) => {
+  const { remote, served, machine, repo, base, args } = await checkedOut(t);
+  commit(repo, "a.txt", "a\n");
+  await machine.deliver(args);
+  git(repo, "reset", "-q", "--hard", base);
+  assert.deepEqual(await machine.deliver(args), { headSha: base, commits: 0, delivered: true });
+  assert.equal(served.uploadAttempts, 2);
+  assert.equal(git(remote.dir, "rev-parse", "refs/heads/manta/job-1"), base);
+});
+
+test("deliver: a refusal from the box carries the server's sentence", async (t) => {
+  const { machine, repo, args } = await checkedOut(t);
   git(repo, "checkout", "-q", "--orphan", "elsewhere");
   git(repo, "commit", "-qm", "unrelated");
   git(repo, "branch", "-f", "manta/job-1", "elsewhere");
-  await assert.rejects(machine.deliver(args), (e) => e.code === "rewritten");
-  assert.equal(served.uploadAttempts, 0);
+  await assert.rejects(machine.deliver(args), { message: "These commits share no history with the commit the task started from." });
 });
 
 test("deliver: an upload that fails says so and is tried again by the next call", async (t) => {
