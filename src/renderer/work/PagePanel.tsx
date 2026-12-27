@@ -27,6 +27,7 @@ import { agoText, sharedText, versionLabel } from "./pageView";
 import { ReadState } from "./ReadState";
 import { DelayedLoader } from "./DelayedLoader";
 import { Sheet } from "./Sheet";
+import { useInCall } from "../voiceCall/call";
 import { usePageEndSpace } from "./usePageEndSpace";
 import { useWorkRead } from "./useWorkRead";
 
@@ -172,6 +173,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const src = page?.url && data?.availability === "available" ? page.url : null;
   useEffect(() => setLoaded(false), [src]);
 
+  const inCall = useInCall();
   const frameRef = useRef<PageFrameHandle>(null);
   const pins = usePagePins({ page, frameRef, loaded });
   const [float, setFloat] = useState<HTMLDivElement | null>(null);
@@ -320,7 +322,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
                 ) : null}
               </div>
             )}
-            <div className="wm-pcard">
+            <div className="wm-pcard" hidden={inCall}>
               <div className="wm-pblur" aria-hidden="true" />
               <PageComposer
                 row={data.row}

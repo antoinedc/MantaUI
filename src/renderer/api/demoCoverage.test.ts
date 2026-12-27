@@ -300,8 +300,10 @@ export const DEMO_UNIMPLEMENTED = [
   "voiceFetchNote",
   "voiceListNotes",
   "voiceRetryNote",
+  "voiceStatus",
   "voiceTranscribe",
   "voiceUploadNote",
+  "voiceUrl",
   "webhookDelete",
   "webhookList",
 ];

@@ -25,6 +25,7 @@ import { VOICE_TAP_HOLD_MS, VOICE_CONFIRM_DISCARD_MS } from "../../shared/wavefo
 import { IS_MAC } from "../platform";
 import type { VoiceNoteRecord } from "../../shared/types";
 import type { PendingVoiceNote } from "../VoiceNote";
+import { useInCall } from "../voiceCall/call";
 
 export type Voice = {
   voiceEnabled: boolean;
@@ -94,6 +95,7 @@ export function useVoice(params: {
     paused = false,
   } = params;
   const pausedRef = useRef(paused);
+  const inCall = useInCall();
   pausedRef.current = paused;
 
   // When the user presses Enter, or ends a push-to-talk hold (the
@@ -356,7 +358,8 @@ export function useVoice(params: {
   // stopPropagation while a take is active so the composer's own handlers do
   // not also fire.
   useEffect(() => {
-    if (!voiceEnabled || !keybinds) return;
+    // (during a voice call the composer is off screen: a take started by the shortcut would record unseen)
+    if (!voiceEnabled || !keybinds || inCall) return;
 
     const isShortcut = (e: KeyboardEvent) => {
       if (e.altKey || !e.shiftKey) return false;
@@ -457,7 +460,7 @@ export function useVoice(params: {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [voiceEnabled, keybinds, inputRef]);
+  }, [voiceEnabled, keybinds, inCall, inputRef]);
 
   return {
     voiceEnabled,
