@@ -167,3 +167,87 @@ test("a store made before the session indexes gets both on first open, and a sec
   assert.deepEqual(first.indexes, ["operation_child", "request_delivery_job_child"]);
   assert.deepEqual(open(), first);
 });
+
+/** The tracker's two queries for finished tasks that still owe something, as a pass issues them (from a pass over `store`). */
+async function endedQueries(t, store) {
+  const seen = new Set();
+  const engine = createTrackerEngine({
+    requestStore: recording(store, seen, { tx: 0 }), setup: async () => ({ labels: [], rules: [] }), now: () => NOW, autoKick: false, landed: async () => false,
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} },
+  });
+  t.after(() => engine.stop());
+  await engine.tick();
+  const only = (fragment) => {
+    const found = [...seen].filter((sql) => sql.includes(fragment));
+    assert.equal(found.length, 1, `one statement with ${fragment}`);
+    return found[0];
+  };
+  return { settle: only("e.kind='handler-settled'"), stranded: only("e.kind='end-checked'") };
+}
+
+test("neither query for finished tasks walks them all by state: both start from the open items", async (t) => {
+  const { store } = openedStore(t);
+  for (const [what, sql] of Object.entries(await endedQueries(t, store))) {
+    const plan = planOf(store.trackerHandle(), sql);
+    assert.ok(!plan.some((step) => step.includes("dispatch_state")), `${what}: ${plan.join(" | ")}`);
+    assert.ok(plan.some((step) => /^SEARCH d USING INDEX \S+ \(item_id=\?\)$/.test(step)), `${what}: ${plan.join(" | ")}`);
+  }
+});
+
+// The two queries as they were before they started from the items: the rows, and their order, must not change.
+const ENDED_OF_OPEN_ITEM = `FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
+  AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)`;
+const BEFORE = {
+  settle: `SELECT d.id AS id ${ENDED_OF_OPEN_ITEM}
+    AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-owed' AND json_extract(e.data,'$.dispatchId')=d.id)
+    AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-settled' AND json_extract(e.data,'$.dispatchId')=d.id)`,
+  stranded: `SELECT d.* ${ENDED_OF_OPEN_ITEM}
+    AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.jobId')=d.job_id AND json_extract(e.data,'$.status')='failed')
+    AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.dispatchId')=d.id AND json_extract(e.data,'$.jobId')=d.job_id)`,
+};
+
+test("the queries for finished tasks give the same rows in the same order as before", async (t) => {
+  const { store } = openedStore(t);
+  const now = await endedQueries(t, store);
+  const h = store.trackerHandle();
+  h.tx(() => {
+    h.run("INSERT INTO label(id,project_slug,name,handlers,next) VALUES ('lab_1',?,'L1','[]','[]'),('lab_2',?,'L2','[]','[]')", P, P);
+    let number = 0;
+    const item = (id, state = "open", held = null) => h.run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,dedupe_key,created_at,updated_at,held) VALUES (?,?,?,'t','w','box','b',?,'{}',?,?,?,?)", id, P, ++number, state, id, NOW, NOW, held);
+    const event = (itemId, kind, data) => h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,?,'{}',?,?)", itemId, kind, JSON.stringify(data), NOW);
+    /** One round of a label on an item that ended: it owes its handler decision and its run failed. */
+    const ended = (id, itemId, { label = "lab_1", round = 1, state = "ended", handler = "h1", nextAt = 100, removed = false } = {}) => {
+      h.run("INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at) VALUES (?,?,?,?,?,?,?,'s','m','c',?)", id, itemId, label, round, state, handler, `job_${id}`, nextAt);
+      h.run("INSERT INTO item_label(item_id,label_id,round,added_at,removed_at) VALUES (?,?,?,?,?)", itemId, label, round, NOW, removed ? NOW : null);
+      event(itemId, "handler-owed", { dispatchId: id });
+      event(itemId, "work-ended", { jobId: `job_${id}`, status: "failed" });
+    };
+    // made in this order, so rows sharing a time are told apart by the order they were written in
+    for (const [id, state, held] of [["open", "open"], ["active", "active"], ["held", "open", '{"reason":"stuck"}'], ["done", "done"], ["dropped", "dropped"], ["rounds", "open"], ["unlabelled", "open"], ["settled", "open"], ["checked", "open"], ["manta", "open"], ["running", "open"], ["two", "open"]]) item(id, state, held);
+    ended("d_open", "open", { nextAt: 300 });
+    ended("d_active", "active", { nextAt: 100 });
+    ended("d_held", "held");
+    ended("d_done", "done");
+    ended("d_dropped", "dropped");
+    ended("d_round1", "rounds", { removed: true });
+    ended("d_round2", "rounds", { round: 2, nextAt: 200 });
+    ended("d_unlabelled", "unlabelled", { removed: true });
+    ended("d_settled", "settled");
+    event("settled", "handler-settled", { dispatchId: "d_settled" });
+    ended("d_checked", "checked", { nextAt: 50 });
+    event("checked", "end-checked", { dispatchId: "d_checked", jobId: "job_d_checked" });
+    ended("d_manta", "manta", { handler: "manta" });
+    ended("d_running", "running", { state: "launched" });
+    ended("d_two_b", "two", { label: "lab_2", nextAt: 100 });
+    ended("d_two_a", "two", { nextAt: 100 });
+  });
+  const expected = {
+    settle: ["d_checked", "d_active", "d_two_b", "d_two_a", "d_round2", "d_open"],
+    stranded: ["d_active", "d_settled", "d_two_b", "d_two_a", "d_round2", "d_open"],
+  };
+  for (const what of ["settle", "stranded"]) {
+    const rows = h.all(now[what]);
+    assert.deepEqual(rows, h.all(BEFORE[what]), what);
+    assert.deepEqual(rows.map((r) => r.id), expected[what], what);
+  }
+});

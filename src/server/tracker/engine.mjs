@@ -1638,16 +1638,21 @@ export function createTrackerEngine({
     hold(i.id, TASK_FAILED, `The task for "${lab.name}" on #${i.number} stopped ${tries + 1} times (tried again ${tries} times), the last time because: ${why}`, actor, cause, { labelId: lab.id, round: d.round, subject: lab.name });
   }
 
+  // Ended rows of the items still open and not held, for the two looks below. It starts from the items (few) and not from the ended rows (every finished
+  // task ever): CROSS JOIN keeps that order, and the `+` stops SQLite reading the state index for each item. Ordered as the state index would give them.
+  const ENDED_OF_OPEN_ITEM = "FROM item i CROSS JOIN dispatch d ON d.item_id=i.id WHERE +d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')";
+
   /**
    * Rows that ended failed BEFORE retries covered their end (or whose end was never judged), with the label still open and nothing running: the
    * task's record is read once and judged like any end, so work that died silently is retried or put to the user, not left. Each row is looked
    * at once (an `end-checked` event), so a record the job store has since dropped is not asked about on every pass.
    */
   async function retryStrandedEnds() {
-    const rows = all(`SELECT d.* FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
+    const rows = all(`SELECT d.* ${ENDED_OF_OPEN_ITEM}
       AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)
       AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.jobId')=d.job_id AND json_extract(e.data,'$.status')='failed')
-      AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.dispatchId')=d.id AND json_extract(e.data,'$.jobId')=d.job_id)`);
+      AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='end-checked' AND json_extract(e.data,'$.dispatchId')=d.id AND json_extract(e.data,'$.jobId')=d.job_id)
+      ORDER BY d.next_at, d.rowid`);
     for (const row of rows) {
       let job;
       try { job = await jobById(row.job_id); } catch (e) { log.warn?.(`[tracker] couldn't read the job store for ${row.id}: ${e?.message ?? e}`); continue; }
@@ -1903,10 +1908,11 @@ export function createTrackerEngine({
 
   /** Every pass: each round whose end owes a decision (written with the end) and has not been settled is looked at again. */
   async function settleHandlerEnds() {
-    const rows = all(`SELECT d.id AS id FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
+    const rows = all(`SELECT d.id AS id ${ENDED_OF_OPEN_ITEM}
       AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)
       AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-owed' AND json_extract(e.data,'$.dispatchId')=d.id)
-      AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-settled' AND json_extract(e.data,'$.dispatchId')=d.id)`);
+      AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-settled' AND json_extract(e.data,'$.dispatchId')=d.id)
+      ORDER BY d.next_at, d.rowid`);
     for (const r of rows) {
       try { await settleEnded(r.id); } catch (e) { log.warn?.(`[tracker] couldn't settle the end of ${r.id}: ${e?.message ?? e}`); }
     }
