@@ -7,6 +7,7 @@ import {
   copyFileSync,
   rmSync,
   mkdirSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -52,6 +53,8 @@ function makeTempRepo() {
   mkdirSync(scriptsDir, { recursive: true });
   copyFileSync(GATE_SH, join(scriptsDir, "check-duplication-gate.sh"));
   copyFileSync(JCPD_CONFIG, join(dir, ".jscpd.json"));
+  // the installed jscpd: without it `npx` downloads the newest release on every run
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"), "dir");
   execSync("git init -q", { cwd: dir });
   execSync("git config user.email test@test.local", { cwd: dir });
   execSync("git config user.name test", { cwd: dir });
