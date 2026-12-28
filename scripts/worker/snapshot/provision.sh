@@ -58,6 +58,7 @@ chmod 755 "$IN"
 chmod 644 "$IN/project.bundle" "$IN/setup.sh"
 # the user's own commands: their programs, and what npm installs
 if [ -f "$IN/commands.sh" ]; then
+  mkdir -p "$IN/commands"
   chmod -R a+rX "$IN/commands.sh" "$IN/commands"
   as_user env "${recipe_env[@]}" bash "$IN/commands.sh" "$IN/commands"
 fi

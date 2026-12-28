@@ -60,6 +60,10 @@ test("a launch submits the whole model, the author, and rules moved to the machi
   assert.deepEqual(params.session.ruleset, [
     { action: "*", resource: "*", effect: "deny" },
     { action: "external_directory", resource: "/home/manta-worker/x/*", effect: "allow" },
+    { action: "external_directory", resource: "/home/me/x/*", effect: "allow" },
+    // the task's checkout, by the project's path too
+    { action: "external_directory", resource: "/repo", effect: "allow" },
+    { action: "external_directory", resource: "/repo/*", effect: "allow" },
     { action: "subagent", resource: "*", effect: "deny" },
   ]);
 });
@@ -774,4 +778,10 @@ for (const how of ["launch", "follow-up"]) {
 
 test("a follow-up of a Freestyle task has 135 s also with a server listed", async (t) => {
   assert.deepEqual(await answeredAfter(t, 135_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
+});
+
+test("a rule about the box's home holds under both of its names", async () => {
+  const { machineRules } = await import("./remoteJobs.mjs");
+  const rules = machineRules([{ permission: "read", pattern: "/home/me/.manta-secrets/*", action: "deny" }, { permission: "read", pattern: "~/x", action: "deny" }], "/home/me");
+  assert.deepEqual(rules.map((r) => r.resource), ["/home/manta-worker/.manta-secrets/*", "/home/me/.manta-secrets/*", "~/x", "/home/manta-worker/x", "/home/me/x", "*"]);
 });

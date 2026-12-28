@@ -98,7 +98,9 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       size = 0;
     }
     if (size) await send(chunks);
-    await client.exec(vmId, `cat ${target}.* >${target} && rm ${target}.*`, { timeoutMs: 300000 });
+    const at = target.lastIndexOf("/");
+    const file = target.slice(at + 1);
+    await client.exec(vmId, `cd ${target.slice(0, at)} && cat ${file}.* >joined && rm ${file}.* && mv joined ${file}`, { timeoutMs: 300000 });
   }
 
   /** The very bytes that were searched for secrets, or the build fails. */
@@ -148,7 +150,7 @@ export function createFreestyleProvider({ client, box, prefix = "manta-", hosts 
       await client.exec(vm.id, `mkdir -p ${IN}`);
       for (const [file, bytes] of Object.entries(files)) await client.writeFile(vm.id, `${IN}/${file}`, bytes);
       await sendProject(vm.id, project, limitMs);
-      await client.exec(vm.id, `mkdir -p ${IN}/commands`);
+      if (programs.length) await client.exec(vm.id, `mkdir -p ${IN}/commands`);
       for (const [i, program] of programs.entries()) await sendProgram(vm.id, program, `${IN}/commands/${i}`);
       await client.exec(vm.id, `NODE_VERSION=${sh(process.versions.node)} BASE_REF=${sh(project.ref)} BRANCH=${sh(project.ref.replace(/^refs\/(heads|remotes\/[^/]+)\//, ""))} bash ${IN}/provision.sh 2>&1`, { timeoutMs: 1800000 });
       const snap = await client.snapshotVm(vm.id, { slug: image, ...(imageTtlSeconds ? { ttlSeconds: imageTtlSeconds } : {}) });
