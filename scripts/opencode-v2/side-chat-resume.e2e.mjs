@@ -128,6 +128,7 @@ try {
       return delivery.deliver(a);
     },
     abortSession: (sid) => oc.abortSession(sid), boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
+    isDelivering: (sid) => delivery.isBusy(sid) || delivery.queuedSessions().includes(sid),
     isRunningNow: async (sid) => (await oc.listActiveSessionIds()).includes(sid), candidates: () => side.workSessions(),
     log: (l) => {
       lines.push(l);

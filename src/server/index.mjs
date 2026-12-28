@@ -4761,6 +4761,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     abortSession: (sid) => oc.abortSession(sid),
     boxAbortedAt: (sid) => oc.boxAbortedAt(sid),
     isRunningNow: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    isDelivering: (sid) => promptDelivery.isBusy(sid) || promptDelivery.queuedSessions().includes(sid),
     store: createSupervisorStore(), // the user's Stops and each chat's budgets and escalated end survive a restart
     // (side chats too: an end the event stream missed is found)
     candidates: async () => [...(await supervisorCandidates()), ...(await sideChats.workSessions())],
