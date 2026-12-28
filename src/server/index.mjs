@@ -4114,8 +4114,9 @@ const voice = createVoice({
     needsYou: () => needsYouMemo.get(),
     trackerItems: (slug, cursor) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, state: ["open", "active", "done", "dropped"], cursor }),
     readItem: (slug, id) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, item: id }),
+    taskResult: (slug, id) => workFeed.taskResult({ project: slug, item: id }),
     summary: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug] ?? null,
-    searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50, textMax: 1500 }),
+    searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50, withText: true }),
     recentSessions: newestSessionsOf({
       sessionsFor: (slug) => knowledgeEngine.sessionMap.sessionsFor(slug),
       internalSessions: () => internalSessionIds(),

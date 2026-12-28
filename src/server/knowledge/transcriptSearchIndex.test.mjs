@@ -1286,9 +1286,9 @@ test("the ranking statement looks matches up by row id and part id; the text is 
   });
 });
 
-test("textMax: only message text rows come back, each with its text cut between words and who wrote it; without it nothing changes", async (t) => {
+test("withText: only message text rows come back, each with its stored text whole and who wrote it; without it nothing changes", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable");
-  const long = `harbor ${"settled ".repeat(30)}end`;
+  const long = `harbor ${"settled ".repeat(600)}end`;
   const seed = {
     sessions: [{ id: "s1", directory: "/h" }],
     messages: [{ id: "m1", sessionId: "s1", data: { role: "assistant" } }],
@@ -1302,24 +1302,23 @@ test("textMax: only message text rows come back, each with its text cut between 
     const usual = await idx.search({ query: "harbor" });
     assert.deepEqual(usual.hits.map((h) => h.field).sort(), ["input", "output", "text"]);
     assert.ok(usual.hits.every((h) => !("text" in h)));
-    const cut = await idx.search({ query: "harbor", textMax: 40 });
-    assert.deepEqual(cut.hits.map((h) => [h.field, h.role, h.text]), [["text", "assistant", "harbor settled settled settled settled"]]);
-    assert.equal(cut.hits[0].snippet, usual.hits.find((h) => h.field === "text").snippet);
+    const whole = await idx.search({ query: "harbor", withText: true });
+    assert.deepEqual(whole.hits.map((h) => [h.field, h.role, h.text]), [["text", "assistant", long]]);
+    assert.equal(whole.hits[0].snippet, usual.hits.find((h) => h.field === "text").snippet);
   }, { provenanceFilter: NO_FILTER });
 });
 
-test("textMax: the response may hold 64 KiB, so more long messages than the usual budget would fit", async (t) => {
+test("withText: the response holds 50 whole texts of the largest stored size, however much escaping they need", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable");
   const seed = {
     sessions: [{ id: "s1" }],
     messages: [{ id: "m1", sessionId: "s1", data: { role: "assistant" } }],
-    parts: linearParts("p", 50, (i) => `harbor ${i} ${"word ".repeat(400)}`),
+    parts: linearParts("p", 50, (i) => `harbor ${i} ${"\u0001".repeat(9000)}`),
   };
   await withIndexSource(seed, async (_fixture, idx) => {
     await idx.sync();
-    const out = await idx.search({ query: "harbor", textMax: 1500, limit: 50 });
-    const bytes = Buffer.byteLength(JSON.stringify({ hits: out.hits }));
-    assert.ok(bytes > 48 * 1024 && bytes <= 64 * 1024, String(bytes));
-    assert.equal(out.truncated, true);
+    const out = await idx.search({ query: "harbor", withText: true, limit: 50 });
+    assert.equal(out.hits.length, 50);
+    assert.ok(out.hits.every((h) => Buffer.byteLength(h.text) === 8 * 1024));
   }, { provenanceFilter: NO_FILTER });
 });

@@ -10,6 +10,7 @@ const PROMPT_MAX_CHARS = 12_000;
 const SOURCE_MAX_CHARS = 1500;
 const SAME_SOURCE_CHARS = 400;
 const NOTES_SHOWN = 5;
+const RESULT_MAX = 300;
 const NOTE_KINDS = new Set(["commented", "suggested", "handler-report", "label-removed"]);
 const DAY_MS = 24 * 60 * 60_000;
 const ACTIVITY_MAX = 50;
@@ -40,6 +41,19 @@ function messageSource(kind, { id, role, at, parts }) {
     .join("\n")
     .trim();
   return text ? { key: `message:${id}`, kind, at: at ?? null, who: role === "user" ? "the user" : "an agent", text } : null;
+}
+
+/** `text` with secrets removed and paths, addresses and e-mail addresses masked, to be cut only after; null when secrets can't be checked. */
+async function checked(redactor, text) {
+  const clean = await redactor.redact(text);
+  return clean.unavailable ? null : maskIdentifiers(clean.text);
+}
+
+/** How a task's last run ended, for its source. */
+async function resultPart(result, redactor) {
+  if (!result) return null;
+  const text = result.text ? await checked(await redactor(), result.text) : null;
+  return line(`last run ${result.status}`, result.at && stamp(result.at), text && atWords(text.replace(/\s+/g, " ").trim(), RESULT_MAX));
 }
 
 /** How many of the search words a text holds. */
@@ -84,7 +98,7 @@ function ranked(list, { terms, names }, textOf, timeOf) {
  * Each reader of section 2's table, as `(add) → Promise`: what it has read is added as it arrives. `recent`: this project's own
  * conversations, newest activity first.
  */
-function sourceReaders(readers, { slug, terms, names }) {
+function sourceReaders(readers, { slug, terms, names, redactor }) {
   const ofProject = async (sid) => (await readers.sessionProject(sid)) === slug;
   const recent = (async () => {
     const hidden = await readers.internalSessions();
@@ -147,14 +161,15 @@ function sourceReaders(readers, { slug, terms, names }) {
       for (const { source } of listed) add(source);
       const opened = ranked(listed, { terms, names }, (l) => l.source.text, (l) => l.source.at ?? 0).slice(0, TRACKER_OPENED);
       await Promise.all(opened.map(async ({ item, source }) => {
-        const events = (await readers.readItem(slug, item.id))?.item?.events ?? [];
+        const [read, result] = await Promise.all([readers.readItem(slug, item.id), readers.taskResult(slug, item.id)]);
+        const events = read?.item?.events ?? [];
         // newest first: a long task is cut at its end
         const notes = events
           .filter((e) => NOTE_KINDS.has(e.kind) && (e.data?.note ?? e.data?.text))
           .slice(-NOTES_SHOWN)
           .reverse()
           .map((e) => `${stamp(e.at)}: ${e.data.note ?? e.data.text}`);
-        add({ ...source, text: line(source.text, ...notes) });
+        add({ ...source, text: line(source.text, await resultPart(result, redactor), ...notes) });
       }));
     },
     async summary(add) {
@@ -169,7 +184,7 @@ function sourceReaders(readers, { slug, terms, names }) {
         // folders can be shared: a hit counts only when its conversation is this project's
         if (hidden.has(h.sessionID) || !(await ofProject(h.sessionID))) continue;
         const source = messageSource("conversation", { id: h.messageID, role: h.role, at: h.at, parts: [{ type: "text", text: h.text }] });
-        if (source) add({ ...source, key: `found:${h.partID}` });
+        if (source) add({ ...source, key: `found:${h.partID}`, whole: true });
       }
     },
     // the index lags behind: the newest conversations are read directly
@@ -218,18 +233,30 @@ async function gather(sources, { ms, clock, signal, warn }) {
 /**
  * The sources as the writer gets them. Kept: the best of `ranked`, one for those that begin alike, each with secrets removed and paths,
  * addresses and e-mail addresses masked BEFORE it is cut, up to the prompt's budget. Sent oldest first. Null when secrets can't be checked.
+ * A `whole` source (a search hit: its stored text) is checked and cut before the ranking, which then reads only what would be sent.
  */
 async function prepare(found, { terms, names, redactor, now }) {
   const time = (s) => (s.live ? now : s.at ?? 0);
+  const list = [];
+  for (const s of found) {
+    if (!s.whole) {
+      list.push(s);
+      continue;
+    }
+    const text = await checked(redactor, s.text);
+    if (text === null) return null;
+    // `same`: compared as it was found, like the message read directly
+    list.push({ ...s, text: text.slice(0, SOURCE_MAX_CHARS), same: s.text.slice(0, SAME_SOURCE_CHARS) });
+  }
   const single = new Map(); // how it begins → the newest source beginning so
-  for (const s of [...found].sort((a, b) => time(a) - time(b))) single.set(s.text.slice(0, SAME_SOURCE_CHARS), s);
+  for (const s of list.sort((a, b) => time(a) - time(b))) single.set(s.same ?? s.text.slice(0, SAME_SOURCE_CHARS), s);
   const kept = [];
   let used = 0;
   for (const s of ranked([...single.values()], { terms, names }, (s) => s.text, time)) {
     if (used >= PROMPT_MAX_CHARS) break;
-    const clean = await redactor.redact(s.text);
-    if (clean.unavailable) return null;
-    const text = maskIdentifiers(clean.text).slice(0, Math.min(SOURCE_MAX_CHARS, PROMPT_MAX_CHARS - used));
+    const clean = s.whole ? s.text : await checked(redactor, s.text);
+    if (clean === null) return null;
+    const text = clean.slice(0, Math.min(SOURCE_MAX_CHARS, PROMPT_MAX_CHARS - used));
     used += text.length;
     kept.push({ ...s, text });
   }
@@ -346,7 +373,8 @@ function forSpeech({ say, detail }) {
 
 /**
  * @param {object} readers  `workProject(slug)`, `workActivity(slug)`, `needsYou()`, `trackerItems(slug, cursor)`, `readItem(slug, id)`,
- *   `summary(slug)`, `searchConversations(slug, query)` (hits with `text` and `role`), `recentSessions(slug)` (newest first),
+ *   `taskResult(slug, id)` (the last ended run, its text whole),
+ *   `summary(slug)`, `searchConversations(slug, query)` (hits with their whole `text` and `role`), `recentSessions(slug)` (newest first),
  *   `sessionProject(sessionId)`, `internalSessions()`, `messages(sessionId)`, `redactor()`, `writer(sessionId|null)`, `generate(a)`
  * @returns {(a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>}
  */
@@ -368,7 +396,9 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
 
     const terms = [...new Set(plain(lookFor || question).split(/[^\p{L}\p{N}'#-]+/u).filter((w) => w.length > 1))].slice(0, LOOK_FOR_MAX);
     const names = namesAsked(question, lookFor, ownNames);
-    const { recent, sources } = sourceReaders(readers, { slug, terms, names });
+    let checker; // one read of the stored secrets for the whole question
+    const redactorOnce = () => (checker ??= Promise.resolve().then(() => readers.redactor()));
+    const { recent, sources } = sourceReaders(readers, { slug, terms, names, redactor: redactorOnce });
     const gathered = await gather(sources, { ms: gatherMs, clock, signal, warn });
     stats.gatherMs = clock.now() - startedAt;
     stats.unread = gathered.unread;
@@ -377,7 +407,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
 
     let redactor, prepared = null;
     try {
-      redactor = await readers.redactor();
+      redactor = await redactorOnce();
       prepared = await prepare(gathered.found, { terms, names, redactor, now: clock.now() });
     } catch (e) {
       warn(`[voice] couldn't check a question's sources for secrets: ${errorCode(e)}`);
@@ -412,7 +442,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     const cited = Array.isArray(reply.sources) ? reply.sources.map((id) => prepared.find((s) => s.id === id)) : [];
     if (!cited.length || cited.some((s) => !s)) return rejected("sources");
     const say = typeof reply.say === "string" ? reply.say.trim() : "";
-    const detail = typeof reply.detail === "string" ? atWords(reply.detail.trim(), DETAIL_MAX) : "";
+    const detail = typeof reply.detail === "string" ? reply.detail.trim() : "";
     if (!say) return rejected("empty");
     const basis = [name, ...cited.map((s) => `${s.date} ${s.text}`)].join("\n");
     if (unsupportedFacts(`${say}\n${detail}`, basis).length) return rejected("facts");
@@ -423,6 +453,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
       if (clean.unavailable) return cant("secret_check");
       safe[key] = withoutNumbers(maskIdentifiers(clean.text));
     }
+    safe.detail = atWords(safe.detail, DETAIL_MAX); // last: a number or a secret cut in two would not be recognised
     // an answer from something older than a day says as of when; what is running or waiting now needs no date
     const at = Math.max(0, ...cited.map((s) => s.at ?? 0));
     if (!cited.some((s) => s.live) && at && clock.now() - at > DAY_MS) safe.say = `${t.asOf(new Date(at))} ${safe.say}`;

@@ -235,10 +235,10 @@ test("real worker threads: a sync on the writer makes the reader answer, scoped 
   }
 });
 
-test("searchTranscripts with textMax passes it on and hands back each hit's text and role", async () => {
+test("searchTranscripts with withText passes it on and hands back each hit's text and role", async () => {
   const { index, workers } = host({ search: () => envelope([{ sessionId: "s", messageId: "m", partId: "p", snippet: "x", at: 5, text: "all of it", role: "user" }]) });
-  const r = await index.searchTranscripts({ query: "x", directories: ["/d"], textMax: 1500 });
-  assert.equal(workers[0].messages[0].args.textMax, 1500);
+  const r = await index.searchTranscripts({ query: "x", directories: ["/d"], withText: true });
+  assert.equal(workers[0].messages[0].args.withText, true);
   assert.deepEqual(r.hits, [{ sessionID: "s", messageID: "m", partID: "p", snippet: "x", at: 5, text: "all of it", role: "user" }]);
   await index.stop();
 });

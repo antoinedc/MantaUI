@@ -204,6 +204,17 @@ test("a failed run's row says how long it went, and the task's result keeps its 
   assert.deepEqual(reported.result, { status: "failed", at: T - 2 * HOUR, text: "Stopped at the migration" }, "the agent's own words are not replaced by the end reason");
 }));
 
+test("the task's last result is also read whole, for a reader that has to check it before cutting it", withFixture(async (w) => {
+  const it = w.item({ number: 1, title: "Long report", state: "open" });
+  const feed = w.feed();
+  assert.equal(feed.taskResult({ project: P, item: it.id }), null, "no run has ended");
+  w.run({ job: "done", item: it.id, status: "done", createdAt: T - 3 * HOUR, startedAt: T - 3 * HOUR, endedAt: T - 2 * HOUR });
+  const note = `first line\n${"and more ".repeat(100)}end`;
+  w.event({ item: it.id, kind: "handler-report", at: T - 2 * HOUR, data: { note } });
+  assert.deepEqual(feed.taskResult({ project: P, item: it.id }), { status: "done", at: T - 2 * HOUR, text: note });
+  assert.equal((await feed.item({ item: it.id })).result.text.length, 300, "the panel still cuts it");
+}));
+
 test("A3.1 on a tie the largest kind follows the template's order; names say 'N more' from the count", withFixture(async (w) => {
   const a = w.item({ number: 1, title: "A", state: "done" });
   const b = w.item({ number: 2, title: "B", state: "done" });

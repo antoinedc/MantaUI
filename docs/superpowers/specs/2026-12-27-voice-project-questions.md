@@ -22,9 +22,9 @@ Cause (CONFIRMED, code and call log): only `project_status` takes a question abo
 |---|---|---|
 | Now, next, recent activity | `work:project`, `work:activity` | 50 rows |
 | Open questions | `agents:needs-you`, this project only | 10 |
-| Tracker, all states | tracker engine `read`, the list then each opened task | 100 titles ranked by the question's names, else by `lookFor`; 5 opened, each with its last five notes |
+| Tracker, all states | tracker engine `read`, the list then each opened task | 100 titles ranked by the question's names, else by `lookFor`; 5 opened, each with its last run's result (status, date, 300 characters) and its last five notes |
 | Summary | project summaries, with `writtenAt` | 1 |
-| Older conversations | `knowledgeTranscripts.searchTranscripts` (any term, limit 50, message text only) | each hit's first 1,500 characters |
+| Older conversations | `knowledgeTranscripts.searchTranscripts` (any term, limit 50, message text only) | each hit's stored text (8 KiB at most), checked and masked, then cut to 1,500 characters before ranking |
 | Newest conversations | db task over the project's `sessionMap` sessions (top-level, newest update first), then `listMessages({limit: 20, slim: true})` | 4 conversations |
 
 - The newest conversations are read directly because the index lags: its newest entry was 13 min old on the loaded box.

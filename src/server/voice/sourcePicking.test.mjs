@@ -1,9 +1,16 @@
 // Which sources a question about a busy project is answered from (docs/reviews/2026-12-28-fix-design-voice-answers.md): fakes and a synthetic
 // database only, made-up names.
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { runDbTask, _setOffloadMode } from "../dbOffload.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
+import { createSecretScanner } from "../knowledge/secretScan.mjs";
+import { createTranscriptSearchIndex } from "../knowledge/transcriptSearchIndex.mjs";
+import { toEngineHits } from "../transcriptIndex.mjs";
 import { createLookup } from "./lookup.mjs";
 import { fakeClock } from "./testKit.mjs";
 import { newestSessionsOf } from "./wiring.mjs";
@@ -32,6 +39,7 @@ function rig({ said = [], over = {}, reply } = {}) {
     trackerItems: async () => ({ items: NOISE }),
     readItem: async (_slug, id) => ({ item: { ...NOISE.find((i) => i.id === id), events: [] } }),
     summary: async () => null,
+    taskResult: async () => null,
     searchConversations: async () => ({ hits: said.map((s, i) => conversation(s[1], s[0], i)), status: "ok" }),
     recentSessions: async () => [],
     sessionProject: (sid) => (sid.startsWith("ses_a") ? "harbor" : "lantern"),
@@ -207,4 +215,104 @@ test("after a restart the newest chats come from the database: child tasks, inte
     _setOffloadMode("worker");
     fixture.close();
   }
+});
+
+const finished = (text) => async () => ({ status: "done", at: at(11, 14, 56), text });
+
+test("an open task whose last run ended says so, with the date and the result", async () => {
+  const r = rig({ over: { trackerItems: async () => ({ items: TASKS_ONE }), taskResult: finished(`Sent the three transfers. ${"and checked ".repeat(60)}`) } });
+  await r.ask("Is the transfers task finished?", "transfers task finished");
+  const { text } = r.sources()[0];
+  assert.match(text, /last run done · 2026-12-11 14:56 · Sent the three transfers\./);
+  assert.ok(text.slice(text.indexOf("Sent the three")).length <= 300, "the result is at most 300 characters");
+});
+
+test("the last result sits between the task's line and its dated notes", async () => {
+  const r = rig({ over: { ...withNotes, taskResult: finished("Sent the three transfers.") } });
+  await r.ask("Has Nora replied?", "Nora replied transfers");
+  inOrder([r.sources()[0].text], ["Money to move", "Sent the three", "2026-12-11 14:56: Nora"]);
+  const { text } = r.sources()[0];
+  assert.ok(text.indexOf("Money to move") < text.indexOf("Sent the three") && text.indexOf("Sent the three") < text.indexOf("2026-12-11 14:56: Nora"), text);
+});
+
+// Secrets that a cut would leave unrecognisable: a key made here, and a stored value with spaces. Made-up words only.
+const { privateKey: KEY } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+const STORED = "zorblat quuxen flimmery wobbet drindle";
+/** `head`, then filler, so that what follows starts at character `where`. */
+const startingAt = (head, where) => `${head} ${"ok ".repeat(where)}`.slice(0, where - 1) + "\n";
+const scanner = createSecretScanner({ secretValues: () => [STORED] });
+const real = { redactor: () => scanner.snapshot() };
+/** No 24 characters of the key's body, no word of the stored value. */
+function noPartOfThem(text) {
+  const body = KEY.split("\n").filter((l) => l && !l.startsWith("-----")).join("");
+  for (let i = 0; i + 24 <= body.length; i += 8) assert.ok(!text.includes(body.slice(i, i + 24)), "a part of the key");
+  for (const word of STORED.split(" ")) assert.ok(!text.includes(word), `a part of the stored value: ${word}`);
+}
+/** A writer that repeats everything it was given. */
+const repeat = (sources) => ({ found: true, say: sources.map((s) => s.text).join("\n"), detail: sources.map((s) => s.text).join("\n"), sources: sources.map((s) => s.id) });
+
+test("through the index: a key and a stored value that cross character 1,500 reach neither the prompt nor the answer", { skip: !hasSqlite }, async () => {
+  const texts = [`${startingAt("Nora deploy key:", 1000)}${KEY}`, `${startingAt("Nora passphrase:", 1480)}${STORED} done`];
+  const fixture = await createFixtureDb({
+    sessions: [{ id: "ses_a", directory: "/h" }],
+    messages: texts.map((_, i) => ({ id: `m${i}`, sessionId: "ses_a", data: { role: "assistant" } })),
+    parts: texts.map((text, i) => ({ id: `p${i}`, messageId: `m${i}`, sessionId: "ses_a", timeCreated: at(11, 9 + i), data: { type: "text", text } })),
+  });
+  const path = join(tmpdir(), `voice-index-${process.pid}.sqlite`);
+  const index = createTranscriptSearchIndex({ path, provenanceFilter: async () => [] });
+  _setOffloadMode("inline");
+  try {
+    await withFixtureDb(fixture, async () => {
+      await index.sync();
+      const searchConversations = async (_slug, query) => {
+        const out = await index.search({ query, anyTerms: true, limit: 50, withText: true });
+        return { hits: toEngineHits(out), status: out.status };
+      };
+      const r = rig({ over: { ...real, searchConversations, trackerItems: async () => ({ items: [] }) }, reply: repeat });
+      const out = await r.ask("Has Nora replied?", "Nora replied");
+      assert.equal(r.sources().length, 2);
+      assert.equal(out.found, true, out.stats.failed);
+      for (const text of [r.prompts[0], out.say, out.detail]) noPartOfThem(text);
+    });
+  } finally {
+    _setOffloadMode("worker");
+    index.close();
+    fixture.close();
+    rmSync(path, { force: true });
+  }
+});
+
+test("secrets are removed before the cut in the newest chats, a task's reason, its notes and its result", async () => {
+  const task = { ...TASKS_ONE[0], why: `${startingAt("Move money.", 1200)}${KEY}` };
+  const r = rig({
+    over: {
+      ...real,
+      searchConversations: async () => ({ hits: [], status: "ok" }),
+      recentSessions: async () => ["ses_a"],
+      messages: async () => [{ info: { id: "m1", role: "user", time: { created: at(11, 9) } }, parts: [{ type: "text", text: `${startingAt("Nora key:", 1000)}${KEY}` }] }],
+      trackerItems: async () => ({ items: [task, { ...task, id: "itm_n", number: 8, why: "short" }] }),
+      readItem: async (_slug, id) => ({ item: { events: id === "itm_n" ? [{ kind: "commented", at: at(2, 8), data: { text: `${startingAt("key", 1200)}${KEY}` } }] : [] } }),
+      taskResult: async (_slug, id) => (id === "itm_n" ? { status: "done", at: at(3, 8), text: `${startingAt("Set it.", 280)}${STORED} done` } : null),
+    },
+    reply: repeat,
+  });
+  const out = await r.ask("Has Nora replied?", "Nora replied");
+  assert.match(r.prompts[0], /Set it\./);
+  for (const text of [r.prompts[0], out.say, out.detail]) noPartOfThem(text);
+});
+
+test("a number across the detail's cut is removed whole", async () => {
+  const detail = `${"word ".repeat(38)}06 12 34 56 78 and more`;
+  const r = rig({ said: [[at(11, 9), "Nora's number is 06 12 34 56 78."]], over: { trackerItems: async () => ({ items: [] }) }, reply: (s) => ({ found: true, say: "Nora replied.", detail, sources: [s[0].id] }) });
+  const out = await r.ask("Has Nora replied?", "Nora replied");
+  assert.doesNotMatch(out.detail, /06|12/);
+  assert.ok(out.detail.length <= 200, out.detail);
+});
+
+test("a search hit is ranked by what of it is sent: a name past character 1,500 doesn't count", async () => {
+  const filler = Array.from({ length: 12 }, (_, i) => [at(9, i), `a reply ${i} ${"x".repeat(1400)}`]);
+  const r = rig({ said: [[at(1, 9), "Nora agreed."], [at(2, 9), `${"zz ".repeat(600)}Nora`], ...filler], over: { trackerItems: async () => ({ items: [] }) } });
+  await r.ask("Has Nora replied?", "Nora reply");
+  assert.equal(r.sources()[0].text, "Nora agreed.");
+  assert.ok(!r.sources().some((s) => s.text.startsWith("zz ")));
 });

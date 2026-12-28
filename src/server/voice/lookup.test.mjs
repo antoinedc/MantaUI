@@ -18,7 +18,7 @@ function rig(over = {}, reply = (s) => ({ found: true, say: "Nora replied.", sou
     workActivity: async () => ({ rows: [] }),
     needsYou: async () => ({}),
     trackerItems: async () => ({ items: [] }),
-    readItem: async () => ({}),
+    readItem: async () => ({}), taskResult: async () => null,
     summary: async () => null,
     searchConversations: async () => ({ hits: [], status: "ok" }),
     recentSessions: () => ["ses_a"],

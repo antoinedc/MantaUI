@@ -28,7 +28,7 @@ function replay({ harbor, lantern, choices, language, ...more }) {
   };
   const slugs = { [`ses_${harbor}`]: harbor, [`ses_${lantern}`]: lantern };
   const lookup = createLookup({
-    workProject: async () => ({}), workActivity: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), readItem: async () => ({}),
+    workProject: async () => ({}), workActivity: async () => ({}), needsYou: async () => ({}), trackerItems: async () => ({}), readItem: async () => ({}), taskResult: async () => null,
     summary: async () => null, searchConversations: async () => ({}),
     recentSessions: () => Object.keys(slugs), sessionProject: (sid) => slugs[sid], internalSessions: async () => new Set(),
     messages: async (sid) => store[slugs[sid]].map((text, i) => ({ info: { id: `${sid}-${i}`, role: "assistant", time: { created: AT - i } }, parts: [{ type: "text", text }] })),

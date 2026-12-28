@@ -119,8 +119,9 @@ export const TRANSCRIPT_SEARCH_INDEX_LIMITS = Object.freeze({
   searchScanWindow: 200,
   // Spec §4.2: 24 KiB returned text per call, measured on the serialized response.
   responseBudgetBytes: 24 * 1024,
-  // The same for a search that asks for message text (`textMax`).
-  textResponseBudgetBytes: 64 * 1024,
+  // The same for a search that asks for message text (`withText`): its most hits, each a whole stored field and its snippet (8 KiB each
+  // at most, a snippet of unbroken text being all of it; 6 bytes a byte once escaped) and what is said about it.
+  textResponseBudgetBytes: 50 * (2 * 6 * 8 * 1024 + 4 * 1024),
   // Extraction bounds — explicit; omissions are REPORTED, never silent drops.
   maxScalars: 64,
   maxNodes: 512,
@@ -216,30 +217,22 @@ const rowTextSql = (body = "") => `SELECT indexed_evidence.rowid AS rid, indexed
 
 const ROW_TEXT_SQL = rowTextSql();
 
-// A message text's first `textMax` characters, and one more to tell it was cut. `textMax` is an integer checked by the caller.
-const bodyColumn = (textMax) => (textMax ? `, CASE WHEN indexed_evidence.field = 'text' THEN substr(indexed_evidence.text, 1, ${textMax + 1}) END AS body` : "");
-
-/** `text` in at most `max` characters, cut between words when it can be: half a secret would get past the scanner that reads it later. */
-function cutText(text, max) {
-  if (text.length <= max) return text;
-  const head = text.slice(0, max + 1);
-  const space = head.search(/\s+\S*$/);
-  return space > 0 ? head.slice(0, space) : head.slice(0, max);
-}
+// A message's text as it is stored, never cut here: its reader has to check it for secrets first, and half a secret would get past that.
+const bodyColumn = (withText) => (withText ? ", CASE WHEN indexed_evidence.field = 'text' THEN indexed_evidence.text END AS body" : "");
 
 const ROW_ROLE_SQL = "SELECT id, role FROM indexed_messages WHERE id IN (SELECT value FROM json_each(?))";
 
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** The rows of one search, best first, each with its `field` and `snip`. `params[0]` is the MATCH expression. */
-function rankedRows(db, where, params, window, textMax) {
+function rankedRows(db, where, params, window, withText) {
   // one snapshot for both statements: a sync between them could give a row id to another part
   db.exec("SAVEPOINT ranked_search");
   try {
     const mapped = db.prepare("SELECT value FROM index_meta WHERE key = ?").get(BACKFILL_KEY)?.value === "done";
-    const rows = db.prepare(rankSql(where, mapped, bodyColumn(textMax))).all(...params, window);
+    const rows = db.prepare(rankSql(where, mapped, bodyColumn(withText))).all(...params, window);
     if (!mapped) return rows;
-    const text = new Map(db.prepare(textMax ? rowTextSql(bodyColumn(textMax)) : ROW_TEXT_SQL).all(params[0], JSON.stringify(rows.map((r) => r.rid))).map((r) => [r.rid, r]));
+    const text = new Map(db.prepare(withText ? rowTextSql(bodyColumn(true)) : ROW_TEXT_SQL).all(params[0], JSON.stringify(rows.map((r) => r.rid))).map((r) => [r.rid, r]));
     const roles = new Map(db.prepare(ROW_ROLE_SQL).all(JSON.stringify(rows.map((r) => r.message_id))).map((m) => [m.id, m.role]));
     return rows
       .map((r) => ({ ...r, field: text.get(r.rid).field, snip: text.get(r.rid).snip, body: text.get(r.rid).body, role: roles.get(r.message_id) ?? null }))
@@ -1163,11 +1156,11 @@ export function createTranscriptSearchIndex(deps = {}) {
      * carries `directory` and `at` (the source update time, ms). No pagination (a
      * `cursor` is rejected); `truncated`/`omittedCount` say when more
      * existed. Internal sessions are excluded from the authoritative
-     * registry, independent of mirror progress. `textMax`: only message text
-     * rows of the ranked ones, each also carrying `text` cut at that many
-     * characters, in a larger response budget.
+     * registry, independent of mirror progress. `withText`: only message text
+     * rows of the ranked ones, each also carrying its stored `text` whole
+     * (at most 8 KiB), in a larger response budget.
      */
-    async search({ query, sessionId, projectId, directory, directories, anyTerms = false, includeInternal = false, limit, cursor, provenanceFilter: provenanceOverride, textMax: textAsked } = {}) {
+    async search({ query, sessionId, projectId, directory, directories, anyTerms = false, includeInternal = false, limit, cursor, provenanceFilter: provenanceOverride, withText = false } = {}) {
       if (closed) return closedEnvelope("search");
       const base = baseEnvelope();
       const resolveProvenance = provenanceOverride ?? provenanceFilter;
@@ -1188,7 +1181,6 @@ export function createTranscriptSearchIndex(deps = {}) {
         dirSet = [...new Set(directories.filter((d) => typeof d === "string" && d !== ""))];
       }
       const cap = clampLimit(limit, TRANSCRIPT_SEARCH_INDEX_LIMITS.searchHitsDefault, TRANSCRIPT_SEARCH_INDEX_LIMITS.searchHitsMax);
-      const textMax = Number.isInteger(textAsked) && textAsked > 0 ? textAsked : 0;
 
       // The registry is resolved ALWAYS (authoritative labels + uniform
       // fail-closed), and used to FILTER unless the caller opts in.
@@ -1219,7 +1211,7 @@ export function createTranscriptSearchIndex(deps = {}) {
         const where = ["indexed_evidence MATCH ?", ...filters.map(([, f]) => f)];
         const params = [parsed.expr, ...filters.map(([, , v]) => v)];
         const window = TRANSCRIPT_SEARCH_INDEX_LIMITS.searchScanWindow;
-        const raw = rankedRows(indexDb, where, params, window, textMax);
+        const raw = rankedRows(indexDb, where, params, window, withText);
         const totals = indexDb
           .prepare("SELECT count(*) AS total, sum(incomplete = 1 OR truncated = 1) AS incomplete FROM indexed_parts")
           .get();
@@ -1235,7 +1227,7 @@ export function createTranscriptSearchIndex(deps = {}) {
             filteredInternal++;
             continue;
           }
-          if (textMax && row.field !== "text") continue;
+          if (withText && row.field !== "text") continue;
           hits.push({
             sessionId: row.session_id,
             messageId: row.message_id,
@@ -1248,7 +1240,7 @@ export function createTranscriptSearchIndex(deps = {}) {
             at: row.source_time ?? null,
             directory: row.directory ?? null,
             snippet: row.snip ?? "",
-            ...(textMax ? { text: cutText(row.body ?? "", textMax) } : {}),
+            ...(withText ? { text: row.body ?? "" } : {}),
           });
           if (hits.length >= cap) break;
         }
@@ -1259,7 +1251,7 @@ export function createTranscriptSearchIndex(deps = {}) {
         let omittedCount = Math.max(0, raw.length - filteredInternal - hits.length);
         let truncated = omittedCount > 0 || raw.length >= window;
         const serialized = () => byteLen(JSON.stringify({ hits }));
-        const budget = textMax ? TRANSCRIPT_SEARCH_INDEX_LIMITS.textResponseBudgetBytes : TRANSCRIPT_SEARCH_INDEX_LIMITS.responseBudgetBytes;
+        const budget = withText ? TRANSCRIPT_SEARCH_INDEX_LIMITS.textResponseBudgetBytes : TRANSCRIPT_SEARCH_INDEX_LIMITS.responseBudgetBytes;
         while (hits.length > 0 && serialized() > budget) {
           hits.pop();
           omittedCount++;
