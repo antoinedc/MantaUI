@@ -1,5 +1,5 @@
 // Type-only, erased at compile time (preloadAccess.ts does the same).
-import type { AskDoneMetadata, AskNoteMetadata, AskFromMetadata, AskMantaMetadata } from "./askTypes.js";
+import type { AskDoneMetadata, AskFromMetadata, AskMantaMetadata } from "./askTypes.js";
 import type { PreflightResult, PreflightFailure } from "../main/installer/preflight.js";
 import type { HostFingerprint } from "../main/installer/fingerprint.js";
 import type { SshTarget } from "./sshTarget.js";
@@ -3472,9 +3472,8 @@ export type OpencodeMessageInfo = {
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
-  // Manta's own messages about a side chat, in the main conversation (askTypes.ts): the finish sentence, and the quiet line.
+  // Manta's own message about a side chat, in the main conversation (askTypes.ts): the finish sentence.
   askDone?: AskDoneMetadata["askDone"];
-  askNote?: AskNoteMetadata["askNote"];
   // Inside a line's conversation: where in the main conversation a user message was written, and a message that is Manta's or the box's words, not the user's.
   askFrom?: AskFromMetadata["askFrom"];
   askManta?: AskMantaMetadata["askManta"];

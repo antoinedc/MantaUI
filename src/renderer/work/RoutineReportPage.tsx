@@ -332,7 +332,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
             </div>
             <ul className="wm-chips">
               {items.map((i) => (
-                <li key={i.key} className={`wm-ichip wm-ichip-${i.status}`} title={i.detail || i.title}>
+                <li key={i.key} className={`wm-tone-chip wm-ichip wm-ichip-${i.status}`} data-tone={i.status === "resolved" ? "ok" : i.status === "still-open" ? "wait" : undefined} title={i.detail || i.title}>
                   <span className="wm-ichip-st">{ITEM_WORD[i.status]}</span>
                   <span className="wm-ichip-tt">{i.title}</span>
                 </li>
