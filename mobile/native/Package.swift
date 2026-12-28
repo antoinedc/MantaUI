@@ -66,6 +66,7 @@ let package = Package(
                 "GitForgeModels.swift",
                 "HandoffModels.swift",
                 "InboxModels.swift",
+                "LineRules.swift",
                 "MantaError.swift",
                 "MantaModels.swift",
                 "MantaNavigationModels.swift",
@@ -206,6 +207,7 @@ let package = Package(
                 "AskWordsTests.swift",
                 "AsksStoreTests.swift",
                 "AskPageTests.swift",
+                "LineRulesTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
