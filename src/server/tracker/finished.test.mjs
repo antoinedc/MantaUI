@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -315,6 +315,31 @@ test("an item a person filed, worked in two tracker rounds merged as one squash,
   for (const commitSha of [one, two]) h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'code-version','{}',?,?)", mine.id, JSON.stringify({ commitSha, directory: r.dir, branch: "topic" }), w.now);
   await w.pass();
   assert.equal(w.state(mine.id), "done");
+});
+
+test("git says whether a version contains an earlier one, and whether a branch only wrote documents", async (t) => {
+  const r = repo(t);
+  const landed = createLandedCheck({ recheckMs: 0 });
+  r.git("checkout", "-qb", "topic");
+  const [one, two] = [r.commit("one"), r.commit("two")];
+  assert.deepEqual([await landed.holds(r.dir, two, one), await landed.holds(r.dir, one, two)], [true, false]);
+  assert.equal(await landed.onlyDocuments(r.dir, two), false);
+  r.git("checkout", "-q", "main");
+  const branch = (name, ...files) => {
+    r.git("checkout", "-q", "main");
+    r.git("checkout", "-qb", name);
+    mkdirSync(join(r.dir, "docs"), { recursive: true });
+    return files.map((f) => r.commit(f)).at(-1);
+  };
+  const page = branch("mockup", "docs/mockup.html", "docs/review.md");
+  const tips = new Map();
+  assert.equal(await landed.onlyDocuments(r.dir, page, tips), true);
+  for (const [name, ...files] of [["mixed", "docs/guide.md", "shop.js"], ["docs-code", "docs/tool.ts"], ["prompt", "prompt.md"]]) {
+    assert.equal(await landed.onlyDocuments(r.dir, branch(name, ...files)), false, name);
+  }
+  assert.equal(await landed.onlyDocuments(r.dir, "f".repeat(40)), false, "a commit git doesn't have proves nothing");
+  rmSync(r.dir, { recursive: true, force: true });
+  assert.deepEqual([await landed.holds(r.dir, two, one), await landed.onlyDocuments(r.dir, page, tips)], [true, true], "answers about commits are remembered");
 });
 
 test("one pass asks git about at most 20 items it has no answer for; the rest follow in later passes", async (t) => {
