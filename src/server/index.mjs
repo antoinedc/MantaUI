@@ -4157,6 +4157,8 @@ const secretAccess = createSecretAccess({
     routinesEngine.isRunSession(sid) || ((await delegateEngine.loadRecordsStrict()) ?? []).some((j) => j.childSessionID === sid),
   publish: BUS_PUBLISH_DEPS.publish,
 });
+// Secrets filed under Manta's shared workspace no longer reach projects: nor may the copies already written (secretAccess.mjs).
+secretAccess.removeSharedWorkspaceFiles().catch((e) => console.warn(`[secrets] couldn't remove the old shared-workspace files: ${e?.message ?? e}`));
 
 rpcHandlers = buildHandlers({
   secretAccess,

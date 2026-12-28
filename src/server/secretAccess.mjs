@@ -5,7 +5,7 @@
 // and its ordinary chats share them.
 //
 // Entries saved before that are filed under a workspace (tmux session) name. They stay readable where they were (that
-// workspace's windows, `manta-agents` included), and a project's chats also get them when the name is certainly that
+// workspace's windows), and a project's chats also get them when the name is certainly that
 // project's: a workspace that exists now (live or stored) has exactly that name, capitals included, and is linked to the
 // project, and nothing else claims it, in any capitals (every other workspace, workspace folder and project folder, removed
 // projects too). A folder's name alone is never enough. Only such a certain entry is retired when the project saves the
@@ -18,9 +18,15 @@
 //
 // A background task gets no more than before: the entries of the workspace it runs in, plus the project's own when that
 // workspace is the project's or Manta's, or (a workspace of no project) when the secret was saved in it.
+//
+// Entries saved under Manta's own workspace (`manta-agents`) are the exception: it holds every project's chats and nothing
+// says whose they are, so only work that belongs to no project gets them. A project is told to have it saved again; the
+// stored entry stays.
 
-import { basename } from "node:path";
+import { readdir, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { homedir } from "node:os";
+import { secretsRoot } from "../shared/paths.mjs";
 import {
   findShareable,
   isValidProject,
@@ -39,6 +45,10 @@ const UNPLACED =
 const NOT_A_PROJECT = `"${MANTA_WORKSPACE}" holds Manta's own chats of every project, so a secret can't be saved for it. Pick a project.`;
 
 const isAgents = (name) => typeof name === "string" && name.toLowerCase() === MANTA_WORKSPACE;
+/** An entry saved under Manta's own workspace, before secrets were filed under projects. */
+const isSharedWorkspaceEntry = (s) => s.scope === "project" && !s.registered && isAgents(s.project);
+const saveAgain = (key) =>
+  `"${key}" is an older secret saved under Manta's shared workspace, so no project can use it. Ask the user to save it again for this project.`;
 const stripDeleted = (path) => String(path ?? "").replace(/ \(deleted\)$/, "");
 
 /**
@@ -166,6 +176,7 @@ export function createSecretAccess({
     const rank = (s) => {
       if (s.registered) return slug && s.project === slug && reaches(s) ? 0 : null;
       const own = !!workspace && s.project === workspace;
+      if (isAgents(s.project) && scope.kind !== "all") return null;
       if (own && at.matchedBy === "session") return 1;
       if (slug && !background && certain(s.project, slug)) return s.project === near ? 1 : 2;
       return own ? 3 : null;
@@ -174,7 +185,7 @@ export function createSecretAccess({
     if (slug) target = { project: slug, registered: true };
     // deliberately no project (home, Manta's folders): a workspace of the user's still keeps its own, as before
     else if (scope.kind === "all" && at?.matchedBy === "session" && !isAgents(workspace)) target = { project: workspace };
-    return { rank, target, workspace: at?.matchedBy === "session" ? workspace : null };
+    return { rank, target, workspace: at?.matchedBy === "session" ? workspace : null, inProject: !!slug };
   }
 
   /** The same, for a read: when it can't be worked out the caller still gets shared and conversation secrets. */
@@ -230,6 +241,9 @@ export function createSecretAccess({
   async function provide({ key, sessionID, byDirectory = false }) {
     const access = await readAccess(sessionID, { byDirectory });
     const result = await provideSecret({ key, sessionID, project: access.rank, ...(dir ? { dir } : {}) }, { load });
+    if (!result.ok && access.inProject && load().some((s) => s.key === key && isSharedWorkspaceEntry(s))) {
+      return { ...result, error: saveAgain(key) };
+    }
     if (!result.ok && !access.target && /^No secret named/.test(result.error)) {
       return { ...result, error: `${result.error} Couldn't tell which project this conversation belongs to, so it may be missing project secrets.` };
     }
@@ -294,8 +308,25 @@ export function createSecretAccess({
     const scope = await projectScope(sessionID);
     const rank = scope.kind === "all" ? null : (await readAccess(sessionID, {}, known)).rank;
     const found = findShareable(secrets, { key, project, sessionID, nameOf, rank });
+    // nothing else by that name: a project's chat is told why the old one isn't offered
+    if (/^No project or conversation secret/.test(found.error) && scope.kind === "project" && secrets.some((s) => s.key === key && isSharedWorkspaceEntry(s))) {
+      return { error: saveAgain(key) };
+    }
     return found.entry ? { ...found, projectName: nameOf(found.entry) } : found;
   }
 
-  return { list, provide, set, find };
+  /** At server start: the copies of those entries written for a project's work before it stopped getting them. */
+  async function removeSharedWorkspaceFiles() {
+    const projects = join(dir ?? secretsRoot(), "projects");
+    let names;
+    try {
+      names = await readdir(projects);
+    } catch (e) {
+      if (e?.code === "ENOENT") return;
+      throw e;
+    }
+    for (const name of names.filter(isAgents)) await rm(join(projects, name), { recursive: true, force: true });
+  }
+
+  return { list, provide, set, find, removeSharedWorkspaceFiles };
 }
