@@ -10,11 +10,8 @@ import { COMMANDS } from "../../src/server/voice/commands.mjs";
 
 const object = (properties, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const text = (description) => ({ type: "string", description });
-// The five commands of later deliveries (spec §3), declared as they will be offered.
+// The two commands of a later delivery (spec §3), declared as they will be offered.
 const LATER = [
-  { name: "show_note", description: "Show one note on the open page.", input: object({ which: text("first, next, previous, last, or a note number") }), sends: false },
-  { name: "leave_note", description: "Add a note to the open page. `text` is the note, in the user's own words.", input: object({ text: text("The note") }), sends: false },
-  { name: "send_notes", description: "Send notes of the open page that are not sent yet.", input: object({ which: text("\"this\" (one note), \"all\", or note numbers such as \"1,3\"") }), sends: true },
   { name: "show_question", description: "Show the open question of a project (or the current one) that waits for the user's answer.", input: object({ project: text("Project name") }, []), sends: false },
   { name: "answer_question", description: "Answer the question shown, with one of its options.", input: object({ option: text("The option number, or \"recommended\"") }), sends: true },
 ];

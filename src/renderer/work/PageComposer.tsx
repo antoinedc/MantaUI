@@ -8,7 +8,7 @@
 // marked sent (only the revisions that went: a note changed while the send was in flight stays a pending draft): a newer version of the page shows them resolved.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
 import { Button } from "../Button";
 import type { Attachment } from "../chatShared";
 import { errText } from "../agents/agentsView";
@@ -17,13 +17,12 @@ import { InputArea } from "../InputArea";
 import { ComposerOutcome } from "../ComposerOutcome";
 import { MeasureColumn } from "../MeasureColumn";
 import { NOT_DRAWN } from "../RoutineComposer";
-import { mintMessageId } from "../sendRetry";
 import type { PendingScreenshot } from "../store";
-import { sendFailure, tellProject, tellSession } from "./instruct";
-import { clearIfUnchanged, clearSendError, endSend, getDraft, getSend, messageIdFor, setDraft, startSend, subscribeDrafts } from "./pageDraftStore";
-import { markOffered, markSent, setSentLine, type PageNote } from "./pageNotesStore";
-import { notesBlock, sendLabel, type Spot } from "./pageNotesView";
-import { feedbackMessage, sentLine, toLine } from "./pageView";
+import { clearSendError, getDraft, getSend, setDraft, subscribeDrafts } from "./pageDraftStore";
+import type { PageNote } from "./pageNotesStore";
+import { sendLabel, type Spot } from "./pageNotesView";
+import { toLine } from "./pageView";
+import { sendPageNotes } from "./sendPageNotes";
 
 /** What InputArea requires and a composer with no files never reads: the routine composer's list of inert props, and no attachments. */
 const NOT_DRAWN_HERE = {
@@ -108,40 +107,17 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
 
   const submit = useCallback(async () => {
     if (getSend(lineage).pending || !target) return;
-    const sentDraft = input;
     const pinned = drafts;
-    if (!sentDraft.trim() && pinned.length === 0) {
+    if (!input.trim() && pinned.length === 0) {
       setError("Write something, or pin a note on the page, first.");
       return;
     }
-    startSend(lineage);
-    markOffered(lineage, pinned);
     setOwnError(null);
     setNotice(null);
-    let failure: string | null = null;
-    try {
-      const notes = pinned.length ? notesBlock(pinned, { shown, spots: pins?.spots ?? [], audioUrl: (id) => `${pins?.audioBase ?? ""}/api/voice/${id}` }) : undefined;
-      const text = feedbackMessage({ title: row.title, shown, latest: latest.version, artifactId: row.id, text: sentDraft, notes });
-      // one message id per text: the same words sent again after a failure are the same message
-      const messageId = messageIdFor(lineage, text, mintMessageId);
-      let sent: ArtifactFeedbackSent | null = null;
-      if (target.to === "task") sent = await window.api.artifactsSendFeedback({ id: latest.id, text, messageId });
-      else if (target.to === "project") await tellProject(row.project, text, messageId);
-      else await tellSession(target.sessionId, text, messageId);
-      // only the draft that was sent is cleared: words typed while it was in flight stay for the next one
-      clearIfUnchanged(lineage, sentDraft);
-      const line = sentLine(target, row.projectName, sent, pinned.length);
-      if (pinned.length) {
-        markSent(lineage, pinned, latest.version);
-        setSentLine(lineage, { text: line, version: latest.version });
-      }
-      setNotice(line);
-      if (pinned.length) pins?.onSent();
-    } catch (e) {
-      failure = `Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`;
-    } finally {
-      endSend(lineage, failure);
-    }
+    const out = await sendPageNotes({ row, shown, latest, lineage, target, spots: pins?.spots ?? [], audioBase: pins?.audioBase ?? null }, pinned, input);
+    if (!out?.ok) return; // why it failed is in the page's send (`send.error`)
+    setNotice(out.line);
+    if (pinned.length) pins?.onSent();
   }, [target, input, drafts, pins, row, shown, latest, lineage, setError]);
   submitRef.current = () => void submit();
 

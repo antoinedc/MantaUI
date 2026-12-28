@@ -28,6 +28,16 @@ const en = {
   previousDidNotOpen: "The previous screen didn’t open.",
   failed: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   cannot: "This version of the app can’t do that.",
+  noPageOpen: "No page is open.",
+  pageNotReady: "The page isn’t ready for notes yet.",
+  noWords: "The note has no words.",
+  noNotes: "There are no notes on this page.",
+  noSuchNote: "There’s no such note.",
+  alreadySent: "That note was already sent.",
+  noteUnsaved: "The note being written isn’t added yet.",
+  noteDidNotOpen: "The note didn’t open.",
+  sendBusy: "A send is already going out.",
+  sendFailed: (message: string) => message,
 };
 
 export type VoiceText = typeof en;
@@ -63,6 +73,16 @@ const fr: VoiceText = {
   previousDidNotOpen: "L’écran précédent ne s’est pas ouvert.",
   failed: (e) => `Ça n’a pas marché (${errorName(e)}).`,
   cannot: "Cette version de l’application ne sait pas faire ça.",
+  noPageOpen: "Aucune page n’est ouverte.",
+  pageNotReady: "La page n’est pas encore prête pour les notes.",
+  noWords: "La note est vide.",
+  noNotes: "Il n’y a pas de note sur cette page.",
+  noSuchNote: "Cette note n’existe pas.",
+  alreadySent: "Cette note a déjà été envoyée.",
+  noteUnsaved: "La note en cours d’écriture n’est pas encore ajoutée.",
+  noteDidNotOpen: "La note ne s’est pas ouverte.",
+  sendBusy: "Un envoi est déjà en cours.",
+  sendFailed: () => "L’envoi a échoué.",
 };
 
 export const VOICE_TEXT: Record<VoiceLanguage, VoiceText> = { en, fr };
