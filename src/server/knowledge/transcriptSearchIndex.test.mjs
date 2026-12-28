@@ -37,6 +37,7 @@ import {
   _defaultSearchIndexPath,
   _setSyncFault,
   _evidenceDeleteSql,
+  _searchSql,
 } from "./transcriptSearchIndex.mjs";
 import { ftsAnyTermExpression, ftsMatchExpression, FTS_ANY_TERM_MAX } from "../ftsQuery.mjs";
 import {
@@ -1203,4 +1204,77 @@ test("#1901 an index file written before evidence_rows upgrades in place: bounde
   } finally {
     cleanupIndexPath(indexPath);
   }
+});
+
+/** An index of parts of many shapes: several fields per part (tool parts), ties in rank, two folders. */
+async function rankedFixture(run) {
+  const sessions = [{ id: "s1", directory: "/repo-a", timeCreated: NOW, timeUpdated: NOW }, { id: "s2", directory: "/repo-b", timeCreated: NOW, timeUpdated: NOW }];
+  const messages = [{ id: "m1", sessionId: "s1", role: "user" }, { id: "m2", sessionId: "s2", role: "assistant" }];
+  const words = ["alpha", "beta", "gamma", "delta"];
+  const parts = Array.from({ length: 80 }, (_, i) => {
+    const text = `${words[i % 4]} ${words[(i >> 2) % 4]} ${"filler ".repeat(i % 7)}`;
+    const data = i % 5 === 0 ? { type: "tool", tool: "bash", state: { status: "completed", input: { command: text }, output: `${text} alpha` } } : { type: "text", text };
+    return { id: `p${i}`, messageId: i % 2 ? "m2" : "m1", sessionId: i % 2 ? "s2" : "s1", timeCreated: NOW - i, timeUpdated: NOW - i, data };
+  });
+  await withIndexSource({ sessions, messages, parts }, async (_fixture, idx, indexPath) => {
+    await idx.sync({ limit: 500 });
+    const meta = (value) => {
+      const db = new DatabaseSync(indexPath);
+      try {
+        db.prepare("UPDATE index_meta SET value = ? WHERE key = 'evidence_rows_backfill'").run(value);
+      } finally {
+        db.close();
+      }
+    };
+    await run({ idx, indexPath, meta });
+  });
+}
+const SEARCHES = [
+  { query: "alpha beta gamma", anyTerms: true, limit: 50 },
+  { query: "alpha", anyTerms: true, limit: 50, directories: ["/repo-b"] },
+  { query: "alpha beta", limit: 20 },
+  { query: "delta filler", anyTerms: true, sessionId: "s1" },
+];
+
+test("ranking by row id gives the same hits, order and snippets as reading the text while ranking", { skip: !hasSqlite }, async (t) => {
+  await rankedFixture(async ({ idx, meta }) => {
+    const ranked = [];
+    for (const q of SEARCHES) ranked.push(await idx.search({ ...q, provenanceFilter: NO_FILTER }));
+    meta('{"cursor":0}'); // the backfill pending: the query that reads the text while ranking
+    for (const [i, q] of SEARCHES.entries()) {
+      const before = await idx.search({ ...q, provenanceFilter: NO_FILTER });
+      assert.ok(before.hits.length > 3, JSON.stringify(q));
+      assert.deepEqual({ ...ranked[i], observedAt: null }, { ...before, observedAt: null }, JSON.stringify(q));
+    }
+  });
+});
+
+test("while the evidence_rows backfill is unfinished, rows it hasn't mapped are still found", { skip: !hasSqlite }, async (t) => {
+  await rankedFixture(async ({ idx, indexPath, meta }) => {
+    const all = await idx.search({ query: "alpha beta", anyTerms: true, limit: 50, provenanceFilter: NO_FILTER });
+    const db = new DatabaseSync(indexPath);
+    db.exec("DELETE FROM evidence_rows WHERE rid > 3");
+    db.close();
+    meta('{"cursor":3}');
+    const pending = await idx.search({ query: "alpha beta", anyTerms: true, limit: 50, provenanceFilter: NO_FILTER });
+    assert.deepEqual(pending.hits, all.hits);
+  });
+});
+
+test("the ranking statement looks matches up by row id and part id; the text is read by row id", { skip: !hasSqlite }, async (t) => {
+  await rankedFixture(async ({ indexPath }) => {
+    const db = new DatabaseSync(indexPath);
+    try {
+      const plan = (sql, ...params) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((r) => r.detail);
+      const { rank, text } = _searchSql();
+      const ranking = plan(rank, "alpha", 200);
+      assert.match(ranking[0], /SCAN indexed_evidence VIRTUAL TABLE/);
+      assert.match(ranking[1], /SEARCH evidence_rows USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+      assert.match(ranking[2], /SEARCH indexed_parts USING .*\(part_id=\?\)/);
+      assert.doesNotMatch(rank, /snippet|indexed_evidence\.(field|part_id)/);
+      assert.match(plan(text, "alpha", "[1,2]")[0], /indexed_evidence VIRTUAL TABLE/);
+    } finally {
+      db.close();
+    }
+  });
 });

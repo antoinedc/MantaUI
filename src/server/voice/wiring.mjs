@@ -8,6 +8,8 @@ import { buildRequest, buildTranslation, chooseRemote, readChoice, readTranslati
 import { COMMANDS } from "./commands.mjs";
 import { createCall, createDesk } from "./desk.mjs";
 import { createVoiceLog } from "./log.mjs";
+import { createLookup } from "./lookup.mjs";
+import { createNames } from "./names.mjs";
 import { openVoiceService } from "./serviceMeta.mjs";
 import { languageOf, textsFor } from "./text.mjs";
 
@@ -29,12 +31,15 @@ export function readVoiceKey({ load = loadSecretsStrict, warn = console.warn } =
  * @param {() => Promise<object>} deps.configGet
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc  the same handlers the buttons use
  * @param {(slug: string) => Promise<string|null>} deps.summaryOf
+ * @param {(slug: string) => Promise<string[]>} [deps.foldersOf]  the project's registered folders, for its other names
+ * @param {object} deps.readers  what a question about a project is answered from (lookup.mjs): read functions only
  */
 export function createVoice({
-  configGet, rpc, summaryOf,
+  configGet, rpc, summaryOf, foldersOf = async () => [], readers,
   readKey = readVoiceKey, openService = openVoiceService, choose = chooseRemote, log = createVoiceLog(), clock, commands = COMMANDS,
 }) {
   const desk = createDesk();
+  const lookup = createLookup(readers, clock ? { clock } : {});
 
   /** Deletes the log's old days now and once a day, whether voice mode is on or not. */
   const keepLog = () => startPoller(() => log.prune(), { intervalMs: PRUNE_EVERY_MS, label: "voice-log-prune" });
@@ -47,7 +52,8 @@ export function createVoice({
     return languageOf(config.voiceLanguage) === "fr" ? { available: true, language: "fr" } : { available: true };
   }
 
-  const projects = async () => (await rpc("work:home")).projects.map((p) => ({ slug: p.slug, name: p.name }));
+  const named = createNames({ foldersOf });
+  const projects = async () => named((await rpc("work:home")).projects.map((p) => ({ slug: p.slug, name: p.name })));
 
   function startCall(ws, key, language) {
     const socket = {
@@ -70,6 +76,7 @@ export function createVoice({
       commands,
       rpc,
       summaryOf,
+      lookup,
       projects,
       log: (entry) => void log.write(entry),
       clock,

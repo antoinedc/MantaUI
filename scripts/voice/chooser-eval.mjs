@@ -55,14 +55,14 @@ async function once(c) {
   const started = Date.now();
   const data = await chooseRemote({
     key,
-    body: buildRequest({ commands, words, screen, projects: PROJECTS, history, question: c.asked ?? null, shown, language }),
+    body: buildRequest({ commands, words, screen, projects: PROJECTS, history, question: c.asked ?? null, behind: c.asked ? history.map((h) => h.words).join(" ") || null : null, lastProject: c.lastProject ?? null, shown, language }),
   });
   latencies.push(Date.now() - started);
   usage.input += data.usage?.input_tokens ?? 0;
   usage.output += data.usage?.output_tokens ?? 0;
   const raw = readChoice(data, commands, language);
   const prior = c.asked ? history.map((h) => h.words).join(" ") : "";
-  const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, names: PROJECTS.map((p) => p.name), commands, screen, shown, language });
+  const got = checkChoice(raw, { words: prior ? `${prior} ${words}` : words, latest: words, question: c.asked ?? null, projects: PROJECTS, commands, screen, shown, language });
   const right = [c.expect].flat().some((want) => matches(got, want));
   return { got, right, harmful: !right && got.kind === "command" && CHANGES.has(got.name) };
 }

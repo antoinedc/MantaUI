@@ -6,25 +6,72 @@
 // → "Let me check.", "doing" → "On it." and the like, null → nothing) and `run(ctx, args)`, which resolves to
 // `{ say?, detail?, end? }`: the sentence, what the bar also shows, or the call's end code. A thrown error is "That didn't work.".
 //
-// `ctx` (built by the desk): `t` (the sentences, text.mjs), `translate(text)` (only in a French call), `log(entry)`, `screen`, `projects` [{slug,name}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
-// `{ ok: true, data } | { ok: false, code, message } | { timedOut: true }`, `summaryOf(slug)`.
+// `ctx` (built by the desk): `t` (the sentences, text.mjs), `translate(text)` (only in a French call), `log(entry)`, `screen`, `projects` [{slug,name,aka?}], `callId`, `turn`, `at`, `rpc(channel, arg)`, `window(name, args)` →
+// `{ ok: true, data } | { ok: false, code, message } | { timedOut: true }`, `summaryOf(slug)`, `lookup(question)` (lookup.mjs), `words`
+// (his, with those behind the question they answer), `language`, `clock`, and `talk`: what the call remembers ({ project, last, lookup }).
+// An outcome may also hold `ask: true` (the sentence asks him something: his next words answer it) and `remember` (what later choices are
+// told was said instead of it).
 
 import { needsCountsOf } from "../work/needsCounts.mjs";
+import { projectByName } from "./names.mjs";
+import { whichOf } from "./text.mjs";
+
+/** A question whose answer isn't there by then is dropped. */
+export const LOOKUP_MS = 15_000;
 
 const object = (properties = {}, required = Object.keys(properties)) => ({ type: "object", properties, required, additionalProperties: false });
 const project = { type: "string", description: "One of the project names, exactly" };
 
 const nameOf = (ctx, slug) => ctx.projects.find((p) => p.slug === slug)?.name ?? null;
 
-/** The project a command is about: the one named, else the one on screen. Returns `{ slug, name }`, or `{ ask }` when neither says. */
+/**
+ * The project a command is about: the one named, else the last one talked about or shown in this call, else the one on screen. It becomes
+ * the last one talked about. Returns `{ slug, name }`, or `{ ask }` when none says.
+ */
 export function projectOf(ctx, name) {
+  let found;
   if (name) {
-    const found = ctx.projects.find((p) => p.name.toLowerCase() === String(name).trim().toLowerCase());
-    return found ? { slug: found.slug, name: found.name } : { ask: ctx.t.whichProject };
+    const { project: named, closest } = projectByName(ctx.projects, name);
+    if (!named) return { ask: whichOf(ctx.t, closest) };
+    found = { slug: named.slug, name: named.name };
+  } else {
+    const slug = ctx.talk?.project ?? ctx.screen.project;
+    const current = slug ? nameOf(ctx, slug) : null;
+    if (!current) return { ask: ctx.t.whichProject };
+    found = { slug, name: current };
   }
-  const slug = ctx.screen.project;
-  const current = slug ? nameOf(ctx, slug) : null;
-  return current ? { slug, name: current } : { ask: ctx.t.whichProject };
+  if (ctx.talk) ctx.talk.project = found.slug;
+  return found;
+}
+
+/** Looks up `asked` for at most `LOOKUP_MS`. A newer question or the end of the call stops it: then nothing is said. */
+async function lookUp(ctx, asked) {
+  const { talk, clock } = ctx;
+  talk.lookup?.abort();
+  const controller = (talk.lookup = new AbortController());
+  let slow = false;
+  const timer = clock.setTimeout(() => {
+    slow = true;
+    controller.abort();
+  }, LOOKUP_MS);
+  // raced, so a reader or a writer that doesn't stop can't be heard after the cut-off
+  const stopped = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve({ aborted: true }), { once: true }));
+  try {
+    const result = await Promise.race([ctx.lookup({ ...asked, language: ctx.language, signal: controller.signal }), stopped]);
+    return controller.signal.aborted ? { aborted: true, slow, stats: result.stats } : result;
+  } finally {
+    clock.clearTimeout(timer);
+    if (talk.lookup === controller) talk.lookup = null;
+  }
+}
+
+/** One line per lookup: times, how much was read of each kind and what failed. Never the text of a source or an answer. */
+function logLookup(ctx, result, ms) {
+  ctx.log({
+    event: "lookup", turn: ctx.turn, ms, ...result.stats,
+    found: result.found === true,
+    ...(result.aborted ? { result: result.slow ? "too_slow" : "dropped" } : {}),
+  });
 }
 
 /** A window's answer as a sentence: `done` when it says it did it, its own reason when it says it couldn't. Never a success without a `did`. */
@@ -77,7 +124,7 @@ export const COMMANDS = [
     ack: "doing",
     async run(ctx, args) {
       const p = projectOf(ctx, args.project);
-      if (p.ask) return { say: p.ask, plain: true };
+      if (p.ask) return { say: p.ask, plain: true, ask: true };
       const { rows } = await ctx.rpc("artifacts:all", { projects: [p.slug], kinds: ["page"], limit: 1 });
       const row = rows?.[0];
       if (!row) return { say: ctx.t.noPage(p.name) };
@@ -108,16 +155,57 @@ export const COMMANDS = [
     },
   },
   {
+    name: "ask_project",
+    description: "Answer a question about a project (what happened, where something stands, whether someone replied, what was decided), looked up in its conversations, tasks, open questions and tracker. Never to tell or ask the project's chat something.",
+    input: object({
+      question: { type: "string", description: "The question, complete, in his words" },
+      look_for: { type: "string", description: "3 to 8 search words: names as heard, plus nouns in English and in his language" },
+      project,
+      again: { type: "boolean", description: "True when he says the answer was not what he asked, or to look again" },
+    }, ["question", "look_for"]),
+    runs: "box",
+    sends: false,
+    ack: "check",
+    async run(ctx, args) {
+      const { talk } = ctx;
+      // "that's not what I asked": the box, not the model, says which question that was
+      const last = args.again === true ? talk.last : null;
+      if (args.again === true && !last) return { say: ctx.t.whatToLookUp, plain: true };
+      const p = last && args.project === undefined ? { slug: last.slug, name: nameOf(ctx, last.slug) } : projectOf(ctx, args.project);
+      if (p.ask) return { say: p.ask, plain: true, ask: true };
+      const asked = {
+        slug: p.slug,
+        name: p.name,
+        question: last?.question ?? args.question,
+        words: last?.words ?? ctx.words,
+        lookFor: last?.lookFor || args.look_for,
+        previous: last?.answer ?? null,
+      };
+      const kept = { slug: p.slug, question: asked.question, words: asked.words, lookFor: asked.lookFor, answer: asked.previous };
+      talk.last = kept;
+      talk.project = p.slug;
+      const startedAt = ctx.clock.now();
+      const result = await lookUp(ctx, asked);
+      logLookup(ctx, result, ctx.clock.now() - startedAt);
+      if (result.aborted) return result.slow ? { say: ctx.t.lookupSlow, plain: true } : {};
+      kept.answer = result.say;
+      const say = result.found && args.project === undefined ? ctx.t.aboutProject(p.name, result.say) : result.say;
+      return { say, detail: result.detail, plain: true, remember: result.found ? `(answered about ${p.name})` : null };
+    },
+  },
+  {
     name: "project_status",
-    description: "Say how a project is doing: its short summary. Without a project, the current one.",
+    description: "Say how a project is doing (\"how is X doing?\"): its short summary. Without a project, the current one.",
     input: object({ project }, []),
     runs: "box",
     sends: false,
     ack: "check",
     async run(ctx, args) {
       const p = projectOf(ctx, args.project);
-      if (p.ask) return { say: p.ask, plain: true };
+      if (p.ask) return { say: p.ask, plain: true, ask: true };
       const summary = await ctx.summaryOf(p.slug);
+      // so "that's not what I asked" looks his question up
+      if (ctx.talk) ctx.talk.last = { slug: p.slug, question: ctx.words, words: ctx.words, lookFor: "", answer: summary };
       if (!summary) return { say: ctx.t.noSummary(p.name) };
       if (!ctx.translate) return { say: summary };
       // stored in English: it is said in French or not at all

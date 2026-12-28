@@ -318,6 +318,7 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
+import { contextAround } from "./boxReadContext.mjs";
 import { createVoice } from "./voice/wiring.mjs";
 import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
@@ -4106,6 +4107,25 @@ const voice = createVoice({
   configGet: () => local.configGet(),
   rpc: (channel, arg) => dispatch(rpcHandlers, channel, arg === undefined ? [] : [arg]),
   summaryOf: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug]?.short ?? null,
+  foldersOf: (slug) => agentsEngine.registeredFoldersOf(slug),
+  // what a question about a project is answered from (voice/lookup.mjs): reads only, nothing that sends or wakes a conversation
+  readers: {
+    workProject: (slug) => workFeed.project({ project: slug }),
+    workActivity: (slug) => workFeed.activity({ project: slug, limit: 50 }),
+    needsYou: () => needsYouMemo.get(),
+    trackerItems: (slug, cursor) => trackerEngine.read({ kind: "you", id: "user", project: slug }, { project: slug, state: ["open", "active", "done", "dropped"], cursor }),
+    workItem: (slug, id) => workFeed.item({ project: slug, item: id }),
+    summary: async (slug) => (await projectSummariesWriter?.viewAll())?.[slug] ?? null,
+    searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50 }),
+    around: (sessionId, messageId) => contextAround({ sessionId, messageId, before: 1, after: 3 }),
+    recentSessions: () => [...sessionLastActivityAt].sort((a, b) => b[1] - a[1]).map(([sid]) => sid),
+    sessionProject: (sid) => knowledgeEngine.sessionMap.get(sid)?.slug ?? null,
+    internalSessions: () => internalSessionIds(),
+    messages: (sid) => oc.listMessages(sid, { limit: 20, slim: true }),
+    redactor: () => trialScanner.snapshot(),
+    writer: (sid) => summaryModel.resolveCheapWriter(sid),
+    generate: (a) => oc.generateTextStrict(a),
+  },
 });
 voice.keepLog();
 // before the drain closes the sockets: the window is told the call ended
