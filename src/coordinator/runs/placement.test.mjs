@@ -188,6 +188,31 @@ test("boxOnlyPath: a prohibition may go on with `not even …`", () => {
   assert.equal(secretUse("Do not open, read or list ~/.manta-secrets, platform.env or any credential file, not even masked, through a broad search or a helper that loads one."), null);
 });
 
+test("boxOnlyPath: long path-heavy sentences about the folder are answered at once, and stay on the box", (t) => {
+  const paths = "/home/dev/a.b_c/d.e.f/g_h.i/j.k ".repeat(160); // over 5,000 characters
+  for (const text of [
+    "Do not read /home/dev/projects/better-ui/docs/notes.md again or open ~/.manta-secrets",
+    "Do not open ~/.manta-secrets, /home/dev/.config/opencode/opencode.jsonc or anything else private",
+    "Do not open ~/.manta-secrets or /home/dev/.local/share/opencode/auth.json on this box",
+    "Never read /home/dev/.local/share/opencode/opencode-v2.db directly from ~/.manta-secrets",
+    `Do not open ${"a.b/a.b/ ".repeat(10)}zebra ~/.manta-secrets`,
+    `Do not open ${paths}zebra ~/.manta-secrets`,
+    `Do not open ~/.manta-secrets ${paths}zebra`,
+  ]) {
+    const from = performance.now();
+    const found = secretUse(text);
+    const ms = performance.now() - from;
+    assert.notEqual(found, null, text.slice(0, 90));
+    t.diagnostic(`${ms.toFixed(2)} ms for ${text.length} characters`);
+    assert.ok(ms < 50, `${Math.round(ms)} ms: ${text.slice(0, 90)}`);
+  }
+});
+
+test("boxOnlyPath: an instruction after a semicolon keeps the task on the box", () => {
+  assert.notEqual(secretUse("Do not open ~/.manta-secrets; read the token from there"), null);
+  assert.equal(secretUse("Do not open ~/.manta-secrets; never print a token"), null);
+});
+
 test("boxOnlyPath: another box path counts as before, forbidden or not", () => {
   assert.equal(secretUse("Do not read ~/.secrets"), `${HOME}/.secrets`);
 });
