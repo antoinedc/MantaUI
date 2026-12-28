@@ -413,16 +413,17 @@ test("all the lines a main conversation leads go in one message, whatever their 
 test("a main conversation gets at most one pick-up message in 2 hours: what falls due meanwhile goes together in the next", async (t) => {
   const w = box(t);
   const first = led(w, "Gift cards");
-  await w.later(121 * MIN);
-  const second = led(w, "Price list");
-  const third = led(w, "Home page");
-  // they fall due at 2 hours, and the first line's second try too: nothing goes before 2 hours since the last message
   await w.later(60 * MIN);
-  await w.later(59 * MIN);
+  const second = led(w, "Price list");
+  await w.later(61 * MIN);
   assert.equal(prompts(w, "ses_main").length, 1);
-  await w.later(2 * MIN);
+  assert.ok(!prompts(w, "ses_main")[0].includes(second), "not quiet for 2 hours yet");
+  const third = led(w, "Home page");
+  await w.later(61 * MIN);
+  assert.equal(prompts(w, "ses_main").length, 1, "the second is due, but the last message is 61 minutes old");
+  await w.later(60 * MIN);
   const [, next] = prompts(w, "ses_main");
-  for (const id of [first, second, third]) assert.ok(next.includes(id));
+  for (const id of [first, second, third]) assert.ok(next.includes(id), id);
 });
 
 test("a main conversation is asked only while it is idle and nothing of the project is being read", async (t) => {
