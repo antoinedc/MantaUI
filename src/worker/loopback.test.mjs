@@ -125,3 +125,12 @@ test("no other call waits for a delivery", async (t) => {
   await ask("/api/progress", "POST");
   assert.equal(sent.length, 1);
 });
+
+test("resource_snapshot is answered with this machine's own figures, also with the link down", async (t) => {
+  const { sent, ask } = await setup(t, () => ({ error: "unreachable" }));
+  const [status, body] = await ask(`/api/resource-snapshot?directory=${encodeURIComponent(process.cwd())}`);
+  assert.equal(status, 200);
+  assert.equal(body.disk.path, process.cwd());
+  assert.ok(body.memory.totalBytes > 0);
+  assert.equal(sent.length, 0);
+});

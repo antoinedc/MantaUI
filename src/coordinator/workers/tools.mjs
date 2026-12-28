@@ -19,7 +19,7 @@ export const ALLOWED = Object.freeze({
   "/api/progress": post(["label", "step", "total", "state", "detail", "milestone"]), // no `sinks`: the card only, never a notification
   "/api/requests/context": get([...CALL, "cursor"]),
   "/api/requests/report": post([...CALL, "text", "label", "codeVersionId", "refersTo"]), // no requestId: a task reports on its own
-  "/api/tracker/file": tracker(["title", "why", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority"]), // no `project`: the box takes it from the task, and refuses an argument the call didn't have
+  "/api/tracker/file": tracker(["title", "why", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority", "serious", "ask"]), // no `project`: the box takes it from the task, and refuses an argument the call didn't have
   "/api/tracker/read": tracker(["item", "state", "includeHidden", "cursor"]),
   "/api/tracker/suggest": tracker(["item", "labels", "priority", "note"]),
   "/api/tracker/comment": tracker(["item", "text"]),
@@ -46,6 +46,8 @@ export const ALLOWED = Object.freeze({
   "/api/agent/fetch": post(CALL),
   "/api/agent/merge": post([...CALL, "number", "commit", "whenChecksPass", "method"]),
   "/api/agent/merge-command": post(["command"]),
+  "/api/agent/command-check": post(["tool", "command"]),
+  "/api/agent/question-withdraw": post([...CALL, "id", "reason", "note", "replacedBy", "restore"]),
   "/api/agents/tool-set": get([]),
   "/api/optimizer/policy": get([], { identity: ["sessionID", "directory"] }),
   "/api/optimizer/constraints": get([]),
@@ -68,7 +70,6 @@ const REFUSALS = [
   [/^\/api\/secrets(\/|$)/, "Secrets stay on the box: a task on its own machine can't read them. A task that needs one runs on the box."],
   [/^\/api\/delegate(\/|$)/, "A task on its own machine can't start other tasks."],
   [/^\/api\/routines(\/|$)/, "A task on its own machine can't manage routines."],
-  [/^\/api\/resource-snapshot$/, "The box's resources are not this machine's: use `free -h` and `df -h` here."],
 ];
 const BOX = "That controls the box, which a task on its own machine can't do.";
 

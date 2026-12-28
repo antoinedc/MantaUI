@@ -38,7 +38,11 @@ const PARENT = "ses_parent";
 const REPO = "/repo";
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
-const KEEP_HISTORY = "Add new commits; don't amend or rebase commits already made.";
+const MACHINE_ONLY = [
+  "You are working in an isolated git checkout in your current folder, on a branch of its own.",
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.",
+  "Run tests directly here, not through fs-run: this machine has no key for it.",
+];
 
 /** The coordinator's side: one run per key, however often it is asked for. */
 function fakeRemote() {
@@ -197,8 +201,7 @@ test("launch: an accepted task has its place and session in the record, and no w
   assert.equal(opts.prompt, job.launch.text);
   assert.ok(opts.prompt.includes("Commit your work to that branch"));
   assert.ok(!opts.prompt.includes("/wt/"), "no box folder in a machine's prompt");
-  assert.ok(opts.prompt.includes(KEEP_HISTORY));
-  assert.ok(opts.prompt.includes("If a commit holds a secret or private file, don't publish the branch; say so in your result."));
+  for (const line of MACHINE_ONLY) assert.ok(opts.prompt.includes(line), line);
   assert.deepEqual(opts.permission.at(-1), { permission: "subagent", pattern: "*", action: "deny" });
 });
 
@@ -215,7 +218,6 @@ test("refusal: today's launch on the same record; its fields are a local job's",
   assert.equal(job.launchState, "running");
   assert.equal(w.calls.send.length, 1);
   assert.ok(w.calls.send[0].text.includes("isolated git worktree at /wt/fix-the-bug, on branch job/fix-the-bug"));
-  assert.ok(!w.calls.send[0].text.includes(KEEP_HISTORY), "a task on the box is told nothing about rewriting");
   const fields = (j) => Object.keys(JSON.parse(JSON.stringify(j))).sort();
   assert.deepEqual(fields(job), fields(plain));
 });
@@ -530,6 +532,35 @@ test("a run lost to the engine whose record is complete and sent nothing is resu
   await report(w, job, { outcome: "failed", endCode: "engine-lost", resultText: "", complete: true });
   await settled(() => resumed.length === 1);
   assert.deepEqual(resumed, [job.id]);
+});
+
+test("the opening text differs between box and machine only in where the task works", () => {
+  const opening = (more) => buildJobPrompt({ prompt: "Fix it", worktree: "/wt/x", branch: "job/x", ...more }).split("\n");
+  const box = opening({});
+  const machine = opening({ worktree: null, branch: null, machine: true });
+  assert.deepEqual(machine.filter((l) => !box.includes(l)), MACHINE_ONLY);
+  const boxOnly = box.filter((l) => !machine.includes(l));
+  assert.equal(boxOnly.length, 3);
+  assert.match(boxOnly[0], /^You are working in an isolated git worktree at \/wt\/x, on branch job\/x\.$/);
+  assert.match(boxOnly[1], /^Put scratch files in /);
+  assert.equal(boxOnly[2], "All of it is deleted when the task ends; commit what must stay.");
+});
+
+test("a task started with the earlier machine wording moves to the box without any of it", async () => {
+  const w = world();
+  const job = await start(w);
+  const earlier =
+    'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
+    "and if it still doesn't fit, say so in your report.\n" +
+    "Add new commits; don't amend or rebase commits already made. " +
+    "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
+  const record = w.job(job.id);
+  record.launch.text = record.launch.text.replace(`${MACHINE_ONLY.join("\n")}\n`, `${MACHINE_ONLY.join("\n")}\n${earlier}`);
+  assert.ok(record.launch.text.includes("run fewer things at once"));
+  await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
+  const sent = w.calls.send[0].text;
+  assert.ok(sent.includes("isolated git worktree at /wt/fix-the-bug"));
+  for (const gone of [...MACHINE_ONLY, "run fewer things", "amend or rebase", "private file"]) assert.ok(!sent.includes(gone), gone);
 });
 
 test("prepare-failed on a first attempt runs once on the box, on the same record", async () => {
@@ -1530,12 +1561,6 @@ test("a task's prompt asks for the Result line; a read-only one is not asked", (
   // the words the user can't use are named; a task with no repository hears nothing about git
   assert.match(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), /no branches, commits, file or test names/);
   assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null }), /no file or test names/);
-});
-
-test("a machine task is told what a killed command means; a task on the box is not", () => {
-  const killed = /A command that ends with "Killed" or exit code 137 probably ran out of this machine's memory/;
-  assert.match(buildJobPrompt({ prompt: "p", worktree: null, branch: null, machine: true }), killed);
-  assert.doesNotMatch(buildJobPrompt({ prompt: "p", worktree: "/wt/x", branch: "b" }), killed);
 });
 
 // ---- a tracker task takes a machine when the box has no slot ----

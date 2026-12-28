@@ -548,6 +548,11 @@ const resultLineAsk = (inGit) =>
 const MACHINE_WHERE =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
   "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
+  "Run tests directly here, not through fs-run: this machine has no key for it.\n";
+// (the earlier wording is stored in running jobs' prompts, and `boxAgain` still replaces it)
+const MACHINE_WHERE_WAS =
+  "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
   "Run tests directly here, not through fs-run: this machine has no key for it.\n" +
   'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
   "and if it still doesn't fit, say so in your report.\n" +
@@ -9053,7 +9058,7 @@ async function startOnBox(job, deps, { input } = {}) {
       branchedFrom: wt.branchedFrom ?? undefined,
       ...(wt.startedBare ? { startedBare: true } : {}),
       executionDirectory,
-      launch: { ...j.launch, text: j.launch.text.replace(MACHINE_WHERE, where) },
+      launch: { ...j.launch, text: j.launch.text.replace(MACHINE_WHERE_WAS, where).replace(MACHINE_WHERE, where) },
       launchState: "creating",
     }),
     deps,

@@ -66,7 +66,7 @@ export async function recordSetup(path, setup) {
   writeFileSync(marker, hash);
 }
 
-const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing. If your work needs them, install what you need first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.";
+const INSTALL_FAILED_NOTE = "Note from Manta: this project's packages did not install when this task started, so they may be missing.";
 const commandList = (commands) => commands.map((c) => ({ id: c.id ?? "", command: c.command, startedAt: c.startedAt ?? 0 }));
 const addCommands = (into, more) => [...into, ...commandList(more).filter((c) => !into.some((x) => x.id === c.id))];
 const nudgeText = (commands) =>

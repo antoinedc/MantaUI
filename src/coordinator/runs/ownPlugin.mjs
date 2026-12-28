@@ -25,7 +25,7 @@ const REMOVED_REASON = "stopped: its server was removed";
 export const UNSAFE_NOTE = "Its server's safety check failed and the task was stopped there.";
 /** The reason a run is given up with; the core keeps it as the run's `endReason`, so it outlives a restart of this process. */
 const UNSAFE_REASON = "stopped: its server's safety check failed";
-const installFailedText = (install) => `Note from Manta: this project's packages did not install when its copy for this server was prepared, so they may be missing. If your work needs them, run \`${install}\` first and read its error. If they still can't be installed, say so in your report and name the checks you could not run.`;
+const installFailedText = (install) => `Note from Manta: this project's packages did not install (\`${install}\`) when its copy for this server was prepared, so they may be missing.`;
 const INSTALL_FAILED_NOTE = "The project's packages did not install on the server, so checks that need them may not have run.";
 // (npm 12 runs no install script without the flag)
 const BUN = 'command -v bun >/dev/null || npm install -g --no-audit --no-fund --allow-scripts=bun --prefix "$HOME/.local" bun; bun install --frozen-lockfile';

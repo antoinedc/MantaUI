@@ -8,9 +8,11 @@
 // With a `token` (a server of the user's own, where other tasks share the loopback interface) every request needs it, reads too.
 //
 // Answered here, never sent: what the add-ons ask before a model step (the box is too far to ask each time, and for a task on a
-// machine the answer is fixed), the Claude sign-in add-on's questions about seats, and `git_fetch`, which needs this machine's files.
+// machine the answer is fixed), the Claude sign-in add-on's questions about seats, `git_fetch`, which needs this machine's files, and
+// `resource_snapshot`, whose figures are this machine's own.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { resourceSnapshot } from "../server/resourceSnapshot.mjs";
 import { FileRefusal } from "./files.mjs";
 
 const NO_SEAT = { seatId: null, live: true }; // the Claude add-on then uses its placeholder login, which the edge replaces
@@ -49,6 +51,10 @@ export function createLoopback({ token, core, conversationOf, rootConversation, 
     const url = new URL(req.url, "http://127.0.0.1");
     const local = `${req.method} ${url.pathname}`;
     if (Object.hasOwn(LOCAL, local)) return [200, LOCAL[local]];
+    if (local === "GET /api/resource-snapshot") {
+      const snapshot = await resourceSnapshot({ directory: url.searchParams.get("directory") });
+      return [snapshot.ok ? 200 : 400, snapshot];
+    }
     if (!["GET", "POST", "DELETE"].includes(req.method)) return [405, { error: "method not allowed" }];
     const most = url.pathname === "/api/media" ? MAX_MEDIA_BODY_BYTES : MAX_BODY_BYTES;
     const chunks = [];

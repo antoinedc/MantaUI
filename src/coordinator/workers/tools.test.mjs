@@ -43,7 +43,6 @@ test("everything not listed is refused with a plain sentence and never reaches t
     ["POST", "/api/delegate", /other tasks/],
     ["POST", "/api/delegate/abc/stop", /other tasks/],
     ["POST", "/api/routines", /routines/],
-    ["GET", "/api/resource-snapshot", /not this machine's/],
     ["POST", "/api/app-control", /controls the box/],
     ["POST", "/api/notify", /controls the box/],
     ["POST", "/api/handoff", /controls the box/],

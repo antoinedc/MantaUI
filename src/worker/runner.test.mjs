@@ -566,7 +566,6 @@ describe("an install that fails at a task's start", () => {
   it("is told to the agent in its first message, and the task still runs", async () => {
     await running("nopkg", { setup: failing });
     expect(engine.prompts[0].text).toMatch(/packages did not install when this task started/);
-    expect(engine.prompts[0].text).toMatch(/name the checks you could not run/);
     expect(engine.prompts[0].text.match(/Note from Manta/g)).toHaveLength(1);
   });
 
