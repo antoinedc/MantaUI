@@ -375,7 +375,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       <tr role="row"><td role="cell">How a mockup says what it can do</td><td role="cell" data-th="Astra 6.3">A separate written list of screens and moves, with every control tied to it</td><td role="cell" data-th="Fable 5.2">Mark the page’s ordinary controls, nothing more</td><td role="cell" class="pick" data-th="Chosen">Mark the controls and name what each must show; a short list only for what a control can’t say</td><td role="cell" data-th="Why">Least work for whoever writes the mockup, and “done” is checked against what is visible</td></tr>
       <tr role="row"><td role="cell">A canvas</td><td role="cell" data-th="Astra 6.3">Keep one: boards on a surface</td><td role="cell" data-th="Fable 5.2">Drop it; notes on the page are enough</td><td role="cell" class="pick" data-th="Chosen">Boards on a surface that moves and zooms</td><td role="cell" data-th="Why">It is what you asked for: several designs laid out</td></tr>
       <tr role="row"><td role="cell">What can be resized</td><td role="cell" data-th="Astra 6.3">Only what the mockup’s author allowed</td><td role="cell" data-th="Fable 5.2">Any element</td><td role="cell" class="pick" data-th="Chosen">Any element, saying so when the layout decides the size</td><td role="cell" data-th="Why">No recent mockup marks anything as resizable, so nothing would have had handles</td></tr>
-      <tr role="row"><td role="cell">Diagrams</td><td role="cell" data-th="Astra 6.3">The official drawing tool, drawn when the page is written</td><td role="cell" data-th="Fable 5.2">A lighter third-party one, drawn by the box on delivery</td><td role="cell" class="pick" data-th="Chosen">The official tool, drawn when the page is written</td><td role="cell" data-th="Why">It now draws without a browser; the other has been quiet since May and carries a restrictive licence</td></tr>
+      <tr role="row"><td role="cell">Diagrams</td><td role="cell" data-th="Astra 6.3">The official drawing tool, drawn when the page is written</td><td role="cell" data-th="Fable 5.2">A lighter third-party one, drawn by the box on delivery</td><td role="cell" class="pick" data-th="Chosen">The official tool, drawn when the page is written</td><td role="cell" data-th="Why">It now draws without a browser; the other has had no update since May, and a part it depends on has stricter licence terms (EPL or GPL)</td></tr>
       <tr role="row"><td role="cell">Understanding what you say</td><td role="cell" data-th="Astra 6.3">Exact label words, matched in the window</td><td role="cell" data-th="Fable 5.2">Labels given to the general voice chooser</td><td role="cell" class="pick" data-th="Chosen">A second, separate choice that sees only the mockup’s stored labels and can only return one of them</td><td role="cell" data-th="Why">You can phrase it naturally, and text written by a page never reaches the part that can message projects</td></tr>
     </tbody>
   </table>
@@ -497,12 +497,21 @@ const labelOf = opt => opt.firstChild.textContent.trim();
 const optionOf = (control, value) => value == null ? $$(`[data-manta-control="${control}"]`).find(shown) ?? null : $(`[data-manta-control="${control}"][data-manta-value="${value}"]`);
 const tokens = el => el.dataset.result.split(/\s+/).filter(Boolean);
 const fingerprint = () => [plane.innerText, plane.className, plane.offsetHeight, $$('[hidden]', plane).length].join('|');
-/** Is the named result showing? It must be on something that is showing, and no other result of the same choice may be showing with it. */
+/** Can a person see it? Not hidden in any way, and inside the part of the surface that is on screen. */
+function inSight(el) {
+  if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+  const r = el.getBoundingClientRect(), v = surface.getBoundingClientRect();
+  return Math.min(r.right, v.right) - Math.max(r.left, v.left) >= 24 && Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top) >= 24;
+}
+/** Is the named result in sight? Boards moved out of sight are fitted back first. No other result of the same choice may be showing with it. */
 function resultShowing(opt) {
   const name = opt.dataset.mantaShows, c = opt.dataset.mantaControl;
   const rivals = (opt.dataset.mantaValue != null ? $$(`[data-manta-control="${c}"][data-manta-value]`).map(o => o.dataset.mantaShows) : Object.values(RESULT)).filter(n => n && n !== name);
   const showing = new Set($$('[data-result]', viewer).filter(shown).flatMap(tokens));
-  return showing.has(name) && !rivals.some(n => showing.has(n));
+  if (!showing.has(name) || rivals.some(n => showing.has(n))) return false;
+  const seen = () => $$('[data-result]', viewer).some(el => tokens(el).includes(name) && inSight(el));
+  if (!seen() && S.canvas) fit();
+  return seen();
 }
 /** After a press: "done" only when the named result is showing. With no name the most that can be said is "the page changed". */
 function verdict(opt, before) {
@@ -797,7 +806,10 @@ $('#say').addEventListener('click', e => {
     return answer('k-unclear', 'Nothing pressed', `“${a.label}” is only there when “${labelOf(optionOf(c, v))}” is showing.`);
   }
   const label = labelOf(opt);
-  if (opt.getAttribute('aria-pressed') === 'true' && (!opt.dataset.mantaShows || resultShowing(opt))) return answer('k-done', 'Already there', `“${label}” is already showing.`);
+  if (opt.getAttribute('aria-pressed') === 'true') {
+    if (!opt.dataset.mantaShows) return answer('k-changed', 'Already selected, not confirmed', `“${label}” was already selected. This mockup does not name what should appear, so no screen is confirmed.`);
+    if (resultShowing(opt)) return answer('k-done', 'Already there', `“${label}” is already showing.`);
+  }
   const [kind, lead, text] = SENTENCE[press(opt)](label, opt);
   answer(kind, lead, text);
 });

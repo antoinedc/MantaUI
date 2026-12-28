@@ -153,7 +153,10 @@ After a press the box's in-page script decides, within 600 ms:
 | **Already there** | The named result is already showing | "“Usual case” is already showing." |
 | **Nothing pressed** | Prerequisite not met, request unclear, page changed since, or Add a note is on | The reason, or one short question |
 
-- "Showing" = the element has a box on screen and is not `visibility: hidden`.
+- "Showing" = a person can see it: not hidden by `display`, `visibility` or `opacity`, and inside the visible part of the
+  boards surface. When the boards were moved away, the script fits them back first and checks again; if it still can't be
+  seen, the verdict is **Not done**.
+- An option that names no result and was already selected is reported as "already selected, not confirmed", never as showing.
 - Setting a dropdown and reading it back never counts. A control wired to nothing gives **Not done** in both checks. (In the
   blind phase Fable's runner reported success for a dropdown with no handler; this rule is the fix.)
 - The weaker verdict is always worded as weaker.
@@ -385,7 +388,7 @@ Each step is useful alone.
 | Resize scope | Only elements the author marked resizable | Any element | Any element, honest when the layout decides | None of the nine recent mockups marks anything resizable |
 | Handles drawn by | The app, over the frame | The page, like today's markers | The page | Pages scroll inside the frame; markers already live there |
 | Drafts | On the device | On the box | On the box | A draft made at the desk should be there on the next device |
-| Diagrams | Official Mermaid at author time; Dagre for interactive flows | beautiful-mermaid, drawn by the box at delivery | Official Mermaid 13 at author time, two orientations | The official tool draws without a browser now; one stack; the other is quiet since May and depends on an EPL/GPL library |
+| Diagrams | Official Mermaid at author time; Dagre for interactive flows | beautiful-mermaid, drawn by the box at delivery | Official Mermaid 13 at author time, two orientations | The official tool draws without a browser now; one stack; the other (MIT itself) has had no push since May and depends on elkjs (EPL-2.0 or GPL-3.0) |
 | Voice matching | Exact label words, matched in the window; the box sees no labels | Labels to the general chooser as data | A second, separate choice over stored labels only | Natural phrasing without giving page text to the part that can message projects |
 | Head button name | "Add a note" (correct) | "Comment" (from an out-of-date README) | "Add a note" / "Notes 3" / "Done" | It is what `PageNotes.tsx` renders |
 | Text editing in place | Not included | Included | Left out | Not asked for |
