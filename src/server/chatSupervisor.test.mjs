@@ -88,6 +88,18 @@ describe("a side chat of an open line", () => {
     assert.match(r.toLead()[0].text, /check whether anything it sends, publishes or deploys already took effect/);
   });
 
+  test("a Stop pressed before OpenCode was killed, its interrupt never recorded, still holds", async () => {
+    const r = rig({ chat: SIDE, pending: line, candidates: [LEAD] });
+    const startedAt = r.clock.now();
+    await r.clock.advance(5 * SEC);
+    await r.sup.noteUserStop(LEAD);
+    // what the store says of the killed turn: interrupted, timed at the start of its unfinished reply
+    r.state.lastEnd = { outcome: "interrupted", at: startedAt, succeededAt: null };
+    await r.sup.noteReconnect();
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+  });
+
   test("never after the user's Stop", async () => {
     const r = rig({ chat: SIDE, pending: line });
     await r.sup.noteUserStop(LEAD);

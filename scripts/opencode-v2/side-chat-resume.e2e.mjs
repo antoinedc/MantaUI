@@ -9,6 +9,7 @@
 //     once the command has ended, with the task's row saying the chat carried on.
 // [B] the side chat's turn fails with a provider error (no route) with nothing else in flight: the supervisor wakes it about a minute later.
 // [C] OpenCode restarts while the side chat runs a command: it is woken once and its turn completes.
+// [D] the same when OpenCode is killed outright (out of memory), which leaves the turn's reply unfinished.
 //
 // SAFETY: sandbox only (own port, random password, own HOME/XDG and state folder). The live opencode (:4096) and manta-server (:8787) are never contacted.
 
@@ -42,7 +43,7 @@ const lastUser = (body) => JSON.stringify((body.messages ?? []).filter((m) => m.
 const decideFn = (body) => {
   const shell = (body.tools ?? []).map((t) => t.name).find((n) => /^(shell|bash)$/i.test(n));
   if (shell && /SCENARIO-BG/.test(lastUser(body)) && !/tool_result/.test(lastUser(body))) return { kind: "tool", name: shell, input: { command: "sleep 25", background: true } };
-  if (shell && /SCENARIO-RESTART/.test(lastUser(body)) && !/tool_result|Keep going/.test(lastUser(body))) return { kind: "tool", name: shell, input: { command: "sleep 600" } };
+  if (shell && /SCENARIO-(RESTART|KILL)/.test(lastUser(body)) && !/tool_result|Keep going/.test(lastUser(body))) return { kind: "tool", name: shell, input: { command: "sleep 600" } };
   return { kind: "text", text: /Keep going/.test(allText(body)) ? "Carried on." : "ok" };
 };
 
@@ -174,7 +175,7 @@ try {
     await until("the command ended and its result woke the chat", async () => (await oc.listRunningShells({ directory: repo })).length === 0 && !(await oc.listActiveSessionIds()).includes(a.sid));
     await sleep(1_000);
     const after = await lineOf(a.id);
-    check("then an ordinary line, the task's row saying the chat carried on", after.state === "still" && /didn't finish, the chat carried on$/.test(after.runs[0].line), j(after));
+    check("then an ordinary line, the task's row saying the chat carried on", after.state === "waiting" && /didn't finish, the chat carried on$/.test(after.runs[0].line), j(after));
     jobs.length = 0;
     done(a.id);
   }
@@ -212,6 +213,22 @@ try {
     check("the chat carried on: its turn succeeded", await until("the woken turn ended", async () => (await lastEnd(c.sid)).outcome === "succeeded"));
     await sleep(10_000);
     check("one wake only, and no report", wakesOf(c.sid).length === 1 && !lines.some((l) => l.includes(`escalate session=${c.sid}`)), j({ wakes: wakesOf(c.sid), lines }));
+  }
+  console.log("\n[D] OpenCode is killed while the side chat runs a command");
+  {
+    const d = await newLine("Price list");
+    await oc.sendPrompt({ sessionId: d.sid, text: "SCENARIO-KILL try it" });
+    await until("the command runs", async () => (await oc.listRunningShells({ directory: repo })).some((s) => s.sessionID === d.sid));
+    await sleep(2_000);
+    check("while it runs, it is not read as a broken turn", (await oc.readLastTurnEnd(d.sid)) === null, j(await lastEnd(d.sid)));
+    await kill("SIGKILL");
+    await serve();
+    console.log(`  records after the kill: ${j((await oc.listRawTimeline(d.sid)).map((r) => [r.type, r.finish, r.error?.type, !!r.time?.completed]))}`);
+    await until("the wake was sent", async () => wakesOf(d.sid).length > 0, 150_000);
+    check("woken after the kill, told to check what already took effect", /check whether anything it sends, publishes or deploys already took effect/.test(wakesOf(d.sid)[0]?.text ?? ""), j({ wake: wakesOf(d.sid)[0], end: await lastEnd(d.sid) }));
+    check("the chat carried on: its turn succeeded", await until("the woken turn ended", async () => (await lastEnd(d.sid)).outcome === "succeeded"));
+    await sleep(10_000);
+    check("one wake only, and no report", wakesOf(d.sid).length === 1 && !lines.some((l) => l.includes(`escalate session=${d.sid}`)), j({ wakes: wakesOf(d.sid), lines }));
   }
 } catch (e) {
   check("probe ran to completion", false, e?.stack ?? String(e));

@@ -16,3 +16,13 @@ test("an idle record, or anything newer, speaks instead", () => {
   assert.equal(lastTurnEndOf([cut, { type: "user", time: { created: 50 } }]), null);
   assert.equal(lastTurnEndOf([]), null);
 });
+
+const open = { type: "assistant", time: { created: 30 } };
+
+test("an unfinished reply is an interrupted turn only when OpenCode says the chat isn't running", () => {
+  const rows = [idle(10, "succeeded"), { type: "user", time: { created: 20 } }, open];
+  assert.deepEqual(lastTurnEndOf(rows, { running: false }), { outcome: "interrupted", at: 30, succeededAt: 10 });
+  assert.equal(lastTurnEndOf(rows).outcome, "succeeded"); // running, or not asked: the last recorded end
+  assert.equal(lastTurnEndOf([open]), null);
+  assert.equal(lastTurnEndOf([{ ...open, time: { created: 30, completed: 31 } }], { running: false }), null);
+});

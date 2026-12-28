@@ -1794,12 +1794,18 @@ export async function listRawTimeline(sessionId, { type, signal, maxPages = TIME
  */
 export async function readLastTurnEnd(sessionId, { signal } = {}) {
   // (the API's `type` filter has no "idle": the newest page is read and the idle records picked out of it)
-  const idle = await listRawTimeline(sessionId, { maxPages: 1, limit: 20, signal });
-  return lastTurnEndOf(idle);
+  const read = () => listRawTimeline(sessionId, { maxPages: 1, limit: 20, signal });
+  const rows = await read();
+  if (!isUnfinishedReply(rows.at(-1))) return lastTurnEndOf(rows);
+  // An unfinished reply is a turn still running, or one a killed OpenCode left behind: only OpenCode says which (a failed read throws).
+  if ((await listActiveSessionIds({ strict: true })).includes(sessionId)) return lastTurnEndOf(rows);
+  return lastTurnEndOf(await read(), { running: false }); // (read again: it may have ended in between)
 }
 
-/** `readLastTurnEnd` over a session's newest records, oldest first. Pure. */
-export function lastTurnEndOf(records) {
+const isUnfinishedReply = (r) => r?.type === "assistant" && !r.error && !r.time?.completed && Number.isFinite(r.time?.created);
+
+/** `readLastTurnEnd` over a session's newest records, oldest first. `running: false`: OpenCode said no turn of it runs. Pure. */
+export function lastTurnEndOf(records, { running } = {}) {
   const ends = records.filter((r) => r?.type === "idle" && Number.isFinite(r.time?.created) && typeof r.outcome === "string");
   const ok = [...ends].reverse().find((r) => r.outcome === "succeeded");
   const succeededAt = ok ? ok.time.created : null;
@@ -1808,6 +1814,8 @@ export function lastTurnEndOf(records) {
   if (tail?.type === "assistant" && tail.error?.type === "aborted" && Number.isFinite(tail.time?.created)) {
     return { outcome: "interrupted", at: tail.time.completed ?? tail.time.created, succeededAt };
   }
+  // A killed OpenCode leaves the reply without even that. Its start is the time: a Stop the user pressed during it still covers it.
+  if (running === false && isUnfinishedReply(tail)) return { outcome: "interrupted", at: tail.time.created, succeededAt };
   const last = ends[ends.length - 1];
   if (!last) return null;
   return { outcome: last.outcome, ...(last.error ? { error: errorFromV2(last.error) } : {}), at: last.time.created, succeededAt };
