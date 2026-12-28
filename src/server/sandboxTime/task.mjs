@@ -39,24 +39,28 @@ function liveJobs(db) {
   return new Set(rows.map((r) => r.key.slice(0, r.key.lastIndexOf(":"))));
 }
 
-// Only what the time rules use is taken out of a record: no output, no error text.
-const FIELDS = (from) => `json_extract(${from}, '$.type') AS type, json_extract(${from}, '$.name') AS name,
-  json_extract(${from}, '$.state.input.command') AS command, json_extract(${from}, '$.time.created') AS created,
-  json_extract(${from}, '$.time.ran') AS ran, json_extract(${from}, '$.time.streamed') AS streamed,
-  json_extract(${from}, '$.time.completed') AS completed`;
+// Only what the time rules use is taken out of a record: no output, no error text. (One extraction of all of it: one per value parses
+// the whole record each time, six times slower on a real store.)
 const RECORDS = `SELECT p.writer_worker AS writer, m.type AS message, p.ordinal,
-    ${FIELDS("p.payload")},
-    coalesce(json_extract(p.payload, '$.state.metadata.shellID'), json_extract(p.payload, '$.metadata.shellID')) AS shellID,
+    json_extract(p.payload, '$.type', '$.name', '$.state.input.command', '$.time', '$.state.metadata.shellID', '$.metadata.shellID') AS fields,
     CASE WHEN p.ordinal = 0 AND json_type(p.payload, '$.content') = 'array' THEN json_extract(p.payload, '$.content') END AS content
   FROM main.part p JOIN main.message m ON m.conv_id = p.conv_id AND m.message_id = p.message_id
   WHERE p.conv_id = ? AND m.type IN ('assistant', 'synthetic') AND json_valid(p.payload)
   ORDER BY m.seq, p.ordinal`;
 
-/** A tool call written inside its message's first part, as the columns of RECORDS. */
-const inline = (t) => ({
-  type: t.type, name: t.name, command: t.state?.input?.command, created: t.time?.created, ran: t.time?.ran,
-  completed: t.time?.completed, shellID: t.state?.metadata?.shellID,
+const itemOf = (type, name, command, time, shellID) => ({
+  type, name: name ?? undefined, command: command ?? undefined, shellID: shellID ?? undefined,
+  created: time?.created, ran: time?.ran, streamed: time?.streamed, completed: time?.completed,
 });
+
+/** A stored record → its items: itself, and the tool calls written inside a message's first part. */
+function itemsOf(row) {
+  const [type, name, command, time, toolShell, messageShell] = JSON.parse(row.fields);
+  if (row.message === "synthetic") return [itemOf("synthetic", name, command, time, messageShell)];
+  const own = itemOf(row.ordinal === 0 ? "assistant" : type, name, command, time, toolShell);
+  const inside = row.content ? JSON.parse(row.content).map((t) => itemOf(t.type, t.name, t.state?.input?.command, t.time, t.state?.metadata?.shellID)) : [];
+  return [own, ...inside];
+}
 
 /** One conversation's records, for the time rules, and the provider of the sandbox that wrote them (null: none did). */
 function recordsOf(statement, convId, workers) {
@@ -64,16 +68,13 @@ function recordsOf(statement, convId, workers) {
   let provider = null;
   for (const row of statement.all(convId)) {
     const writer = workers.get(row.writer);
-    const items = row.message === "synthetic" ? [{ ...row, type: "synthetic" }] : row.ordinal === 0 ? [{ ...row, type: "assistant" }, ...(row.content ? JSON.parse(row.content).map(inline) : [])] : [row];
-    for (const item of items) {
+    for (const item of itemsOf(row)) {
       if (item.type === "synthetic") {
-        if (item.shellID) records.push({ type: "synthetic", shellID: item.shellID, created: item.created }); // (only an end)
-        continue;
+        if (item.shellID) records.push(item); // (only the end of a background command)
+      } else if (writer && (item.type === "assistant" || item.type === "tool")) {
+        provider = writer;
+        records.push(item);
       }
-      if (!writer || (item.type !== "assistant" && item.type !== "tool")) continue;
-      provider = writer;
-      const at = (v) => v ?? undefined;
-      records.push({ type: item.type, name: item.name, command: at(item.command), shellID: at(item.shellID), created: at(item.created), ran: at(item.ran), streamed: at(item.streamed), completed: at(item.completed) });
     }
   }
   return { records, provider };
@@ -123,7 +124,7 @@ export function sandboxTimeSummary(db, { file, now, names = {}, budgetMs = 8_000
   const deadline = Date.now() + budgetMs;
   const kept = readSummary(file);
   const workers = sandboxWorkers(db);
-  const live = until === undefined ? liveJobs(db) : new Set();
+  const live = liveJobs(db);
   const statement = db.prepare(RECORDS);
   const all = [...jobsOf(db, undefined, until)];
   const cutoff = keepMs === null ? -Infinity : now - keepMs;
@@ -140,8 +141,8 @@ export function sandboxTimeSummary(db, { file, now, names = {}, budgetMs = 8_000
       next.tasks[id] = old;
       continue;
     }
-    // (read as of `until`, a task still running today counts up to then)
-    const isLive = until === undefined ? live.has(id) : true;
+    // (read as of `until`: a task was running then if it runs today or was written to later)
+    const isLive = live.has(id) || (until !== undefined && convs.some((c) => c.updated > until));
     const missing = !old || old.sig !== sigOf(convs);
     const spent = () => Date.now() >= deadline && !(missing && fresh === 0);
     const read = readTask(statement, convs, workers, { now, live: isLive, until, spent });
@@ -172,7 +173,7 @@ export function sandboxTimeSummary(db, { file, now, names = {}, budgetMs = 8_000
       from: entry.from ?? convs[0].created,
       ms: entry.ms,
       rev: entry.sig,
-      running: live.has(id),
+      running: until === undefined && live.has(id),
       now: running.get(id),
     });
   }

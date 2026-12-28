@@ -3040,10 +3040,11 @@ test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats 
 
 test("servers:* go to the servers' calls, and say so when the box has none", async () => {
   const asked = [];
-  const servers = { list: async () => "list", addCommand: async () => "command", remove: async (input) => (asked.push(input), "removed") };
+  const servers = { list: async () => "list", addCommand: async () => "command", remove: async (input) => (asked.push(input), "removed"), time: async () => "time", timeSteps: async (input) => (asked.push(input), "steps") };
   const handlers = buildHandlers({ ...makeDeps([]), servers });
   assert.deepEqual([await handlers["servers:list"](), await handlers["servers:addCommand"](), await handlers["servers:remove"]({ id: "s1" })], ["list", "command", "removed"]);
-  assert.deepEqual(asked, [{ id: "s1" }]);
+  assert.deepEqual([await handlers["servers:time"](), await handlers["servers:timeSteps"]({ id: "j1" })], ["time", "steps"]);
+  assert.deepEqual(asked, [{ id: "s1" }, { id: "j1" }]);
   const none = buildHandlers(makeDeps([]));
   assert.equal((await none["servers:list"]()).ok, false);
 });

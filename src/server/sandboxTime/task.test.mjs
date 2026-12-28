@@ -143,3 +143,12 @@ test("without a store there is nothing to read and none is made", async () => {
   assert.equal(existsSync(statePath("coordinator.sqlite")), false);
   world = sandboxTimeStore(statePath("unused.sqlite"));
 });
+
+test("read as of an earlier moment, an unfinished command counts only in a task that was still running then", async () => {
+  const at = NOW - DAY;
+  const parts = [{ reply: [at, at + 10 * S] }, { shell: "npm test", at: [at + 10 * S, null] }];
+  world.conv("j-over", { created: at, updated: at + 20 * S, parts });
+  world.conv("j-then", { created: at, updated: NOW, parts });
+  const got = byId(await read({ file: null, keepMs: null, until: at + 100 * S, now: at + 100 * S }));
+  assert.deepEqual([got["j-over"].ms, got["j-then"].ms], [{ model: 10 * S }, { model: 10 * S, tests: 90 * S }]);
+});
