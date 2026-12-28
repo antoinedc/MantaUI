@@ -142,6 +142,37 @@ const search = (label) => {
 };
 if (MODE === "bulk") search("before");
 
+// MODE=search: the backlog archived with the product's own copy code, straight from the stopped file (no mover); then the searches, and the memory of ONE query over everything
+if (MODE === "search") {
+  const sqlite = await import("node:sqlite"), { copyToArchive } = await import("../../../src/server/historyArchiveFile.mjs");
+  const ids = old.flatMap((t) => t.m.map((i) => id[i])), t = Date.now();
+  for (let i = 0; i < ids.length; i += 200) copyToArchive(sqlite, { livePath: DB, sessions: ids.slice(i, i + 200).map((x) => ({ id: x, info: { id: x } })) });
+  const d = new DatabaseSync(DB);
+  d.exec("PRAGMA foreign_keys=OFF; begin; create temp table gone(id text primary key)");
+  const g = d.prepare("insert into gone values (?)");
+  ids.forEach((x) => g.run(x));
+  d.exec("delete from session_message where session_id in (select id from gone); delete from session_v2 where id in (select id from gone); commit; PRAGMA wal_checkpoint(TRUNCATE)");
+  d.close();
+  say("archived for the search", { conversations: ids.length, archiveGB: +(statSync(ARCH).size / 1e9).toFixed(2), min: Math.round((Date.now() - t) / 6e4) });
+  kids.splice(0).forEach((k) => k.kill("SIGKILL")); // the memory hog too
+  await sleep(3000);
+  cap("search");
+  for (const part of ["windows", "chats", "all"]) {
+    cold();
+    say("memory free before, MB", sh("free -m | awk 'NR==2{print $7}'"));
+    let peak = 0, out = "";
+    const c = spawn("bash", ["-c", `echo $$ > /sys/fs/cgroup/search/cgroup.procs; exec node ${HERE}/search.mjs ${part} ${R}/forty.json`], { cwd: "/work", env: { ...env, MANTA_STATE_HOME: `${R}/shome` }, stdio: ["ignore", "pipe", "inherit"] });
+    c.stdout.on("data", (b) => (out += b));
+    const w = setInterval(() => { try { peak = Math.max(peak, +/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${c.pid}/status`, "utf8"))[1] / 1e6); } catch {} }, 200);
+    const end = await new Promise((r) => c.once("exit", (code, signal) => r({ code, signal })));
+    clearInterval(w);
+    say(`search after, ${part}`, { ...end, peakMemoryGB: +peak.toFixed(2), out: out.trim().split("\n").pop() });
+  }
+  say("kernel", sh("dmesg | grep -i 'out of memory\\|oom-kill' | tail -2 | cut -c1-200 || true"));
+  say("done", "ok");
+  process.exit(0);
+}
+
 // ---- the box ----
 const allow = (ts) => { const free = new Set(ts.flatMap((t) => t.m.map((i) => id[i]))); writeFileSync(`${HOME}/.manta/webhooks.json`, JSON.stringify({ hooks: id.filter((x) => !free.has(x)).map((x, i) => ({ id: `h${i}`, sessionID: x })) })); };
 const setConst = (o) => {
