@@ -5,8 +5,8 @@
 // Clicking it expands the run's tool cards (the existing ToolCall / PatchCard,
 // each with its own disclosure for output / diff / subagent transcript).
 //
-// `ToolActivityList` is shared with the working line (Transcript.tsx), which
-// shows the run at the tail of a running turn and expands the very same list.
+// `ToolActivityList` is shared with the working line (Transcript.tsx), which,
+// opened, lists the run at the tail of a running turn with it.
 // What the run says (label, tone, failures) and which calls belong to it are the BOX's (`group.view`, WS11 D11);
 // toolActivity.ts decides only where the block sits. This file only draws it.
 
@@ -28,15 +28,18 @@ export const TOOL_DETAILS_UPDATE_NOTE = "Update your box to see tool details";
 export const ToolActivityList = memo(function ToolActivityList({
   group,
   showThinking,
+  embedded = false,
 }: {
   group: ToolGroup;
   showThinking: boolean;
+  /** Inside a container that already draws the rule (the opened working line). */
+  embedded?: boolean;
 }) {
   // A run with exactly ONE tool call opens its card straight away, so the diff
   // or output is one click from the line rather than two.
   const { calls } = group.view;
   return (
-    <div className="mt-2 ml-1 pl-3 border-l border-border-subtle flex flex-col gap-2">
+    <div className={embedded ? "flex flex-col gap-2" : "mt-2 ml-1 pl-3 border-l border-border-subtle flex flex-col gap-2"}>
       {group.fallback && <UpdateBoxNote text={TOOL_DETAILS_UPDATE_NOTE} />}
       {group.items.map((p) => (
         <AssistantPart

@@ -195,6 +195,10 @@ final class ChatSessionStore: ObservableObject {
     /// opens the Activity sheet from it. When the turn settles it becomes an
     /// ordinary row with the same id.
     @Published private(set) var trailingRun: ToolRun?
+    /// The running turn's output+reasoning tokens (the working line and its sheet).
+    @Published private(set) var liveTurnTokens: Double = 0
+    /// Whether the running turn has run any command yet, including ones that have since left the working line.
+    @Published private(set) var turnRan = false
     /// Whether the transcript's todo card is expanded. Kept per session for the
     /// life of the app (`TodoCardExpansion`), so leaving and re-opening a chat
     /// does not collapse a list the user opened.
@@ -1229,6 +1233,12 @@ final class ChatSessionStore: ObservableObject {
         // frame: only publish a real change so the working line is not re-drawn
         // for nothing.
         if trailingRun != tail.trailing { trailingRun = tail.trailing }
+        let turnTokens = sendingNewTurn
+            ? 0 : WorkingLine.tokens(messages: messages, steps: streamState?.stepTokens ?? [:])
+        if liveTurnTokens != turnTokens { liveTurnTokens = turnTokens }
+        let ran = !sendingNewTurn
+            && WorkingLine.hasRunCommands(messages: messages, liveCallMessageIDs: liveRuns.parts.map(\.messageID))
+        if turnRan != ran { turnRan = ran }
 
         // The todo card: the LAST row of the transcript (after the queued
         // prompts), present at most once.
@@ -2730,6 +2740,8 @@ extension ChatSessionStore {
         widgets = []
         inProgressText = ""
         trailingRun = nil
+        liveTurnTokens = 0
+        turnRan = false
         running = false
         turnComplete = false
         context = nil

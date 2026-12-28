@@ -789,6 +789,20 @@ final class MantaEventStreamRouterTests: XCTestCase {
         XCTAssertEqual(state.runningTools.count, 0)
     }
 
+    /// Each ended step leaves its output+reasoning tokens for the working line; a new turn starts from nothing.
+    func testStepEndedRecordsTokensAndANewTurnClearsThem() throws {
+        let step = try MantaStreamFrame.parse(#"{"kind":"stream","sub":"stepEnded","sessionId":"ses_1","payload":{"messageID":"m1","tokens":{"input":9,"output":30,"reasoning":12,"cache":{"read":0,"write":0}}}}"#)
+        let running = try MantaStreamFrame.parse(#"{"kind":"stream","sub":"running","sessionId":"ses_1","payload":{"running":true}}"#)
+        var state = MantaStreamRouter.applying(running, to: nil)
+        state = MantaStreamRouter.applying(step, to: state)
+        XCTAssertEqual(state.stepTokens, ["m1": 42])
+        state = MantaStreamRouter.applying(running, to: state)
+        XCTAssertEqual(state.stepTokens, ["m1": 42], "a repeated running frame is the same turn")
+        state.running = false
+        state = MantaStreamRouter.applying(running, to: state)
+        XCTAssertEqual(state.stepTokens, [:])
+    }
+
     // MARK: - This turn's ended tools stay (activity-parity live fix)
 
     /// An ended tool leaves `runningTools` but stays in `turnTools`, in start

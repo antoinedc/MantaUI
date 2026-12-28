@@ -399,6 +399,49 @@ final class TranscriptViewTests: XCTestCase {
         XCTAssertEqual(trunc.output.compactMap { $0.view?.truncation?.kind }, ["output-cap", "tool-cutoff", "context-wall", "output-cap"])
         XCTAssertTrue(trunc.output.compactMap { $0.view?.truncation }.allSatisfy { $0.hint != nil })
     }
+
+    // MARK: The working line
+
+    private func msg(_ id: String, _ role: String, output: Double? = nil, tool: String? = nil, finished: Bool = false) -> OpencodeMessage {
+        var info = OpencodeMessageInfo(id: id, sessionID: "s", role: OpencodeRole(rawValue: role),
+                                       time: nil, modelID: nil, providerID: nil)
+        if let output { info.tokens = OpencodeTokenUsage(output: output) }
+        var parts: [OpencodePart] = []
+        if let tool { parts.append(OpencodePart(type: "tool", id: id + "t", messageID: id, extra: ["tool": .string(tool)])) }
+        var m = OpencodeMessage(info: info, parts: parts)
+        if finished { m.view = TranscriptMessageView(turn: TranscriptTurnView(verbSeedId: id)) }
+        return m
+    }
+
+    func testTheWorkingLineIsTheWordThenTheTokens() {
+        XCTAssertEqual(WorkingLine.text(verb: "Contemplating", tokens: 15_100), "Contemplating… 15.1k tokens")
+        XCTAssertEqual(WorkingLine.text(verb: "Contemplating", tokens: 0), "Contemplating…")
+    }
+
+    func testTheSheetStatusOmitsWhatIsNotKnown() {
+        XCTAssertEqual(WorkingLine.status(elapsed: "19s", tokens: 640), "running · 19s · 640 tokens")
+        XCTAssertEqual(WorkingLine.status(elapsed: nil, tokens: 0), "running")
+    }
+
+    func testLiveTokensAreThisTurnsReadStepsPlusTheOnesEndedSince() {
+        let messages = [msg("u0", "user"), msg("a0", "assistant", output: 999, finished: true),
+                        msg("u1", "user"), msg("a1", "assistant", output: 100)]
+        XCTAssertEqual(WorkingLine.tokens(messages: messages, steps: ["a0": 999, "a1": 100, "a2": 40]), 140)
+    }
+
+    func testAFinishedTurnsTokensAreNotTheNewTurns() {
+        let messages = [msg("u0", "user"), msg("a0", "assistant", output: 999, finished: true)]
+        XCTAssertEqual(WorkingLine.tokens(messages: messages, steps: [:]), 0)
+        XCTAssertEqual(WorkingLine.tokens(messages: messages, steps: ["a1": 7]), 7)
+    }
+
+    func testHasRunCommandsBeforeAndAfterTheFirstOne() {
+        let before = [msg("u0", "user"), msg("a0", "assistant", tool: "bash", finished: true), msg("u1", "user")]
+        XCTAssertFalse(WorkingLine.hasRunCommands(messages: before, liveCallMessageIDs: ["a0"]))
+        XCTAssertTrue(WorkingLine.hasRunCommands(messages: before, liveCallMessageIDs: ["a1"]))
+        XCTAssertTrue(WorkingLine.hasRunCommands(messages: before + [msg("a1", "assistant", tool: "read")], liveCallMessageIDs: []))
+        XCTAssertFalse(WorkingLine.hasRunCommands(messages: before + [msg("a1", "assistant", tool: "todowrite")], liveCallMessageIDs: []))
+    }
 }
 
 /// `Fixtures/transcript-view.golden.json`: raw messages + the box's `view` annotation for each scenario. A test resource

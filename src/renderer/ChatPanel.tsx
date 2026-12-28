@@ -3891,7 +3891,6 @@ export function ChatPanel({
             showThinking={showThinking}
             running={running}
             liveTurn={liveTurn}
-            progress={liveProgress}
             isActive={isActive}
             activeTodos={activeTodos}
             onDismissTodos={dismissTodos}

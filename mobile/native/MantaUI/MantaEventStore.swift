@@ -83,6 +83,9 @@ struct MantaSessionStreamState: Equatable, Sendable {
     /// so the Plan chip turns itself off the moment the model exits planning.
     var planOn: Bool?
     var subagents: [StreamSubagentPayload] = []
+    /// message id → output+reasoning tokens of this turn's finished steps (`stepEnded`): the working line's count between
+    /// transcript reads.
+    var stepTokens: [String: Double] = [:]
     /// The box's per-window rollup (busy beneath, direct subagent count, stopped) — WS11 D7. Replayed in the connect
     /// snapshot for every windowed session and streamed on change; nil until the first frame (or on an older box).
     var windowStatus: StreamWindowStatusPayload?
@@ -223,6 +226,7 @@ enum MantaStreamRouter {
             }
         case "running":
             if let p = try? frame.decodedPayload(StreamRunningPayload.self) {
+                if p.running && s.running != true { s.stepTokens = [:] }
                 s.running = p.running
                 s.runningSince = resolveRunningSince(running: p.running, since: p.since, current: s.runningSince)
                 // A new turn clears any stale error surfaced by the previous one.
@@ -276,6 +280,10 @@ enum MantaStreamRouter {
                 s.tools[p.idx] = t
                 // Stays in `toolStartOrder`: an ended call is still this turn's
                 // (`runningTools` filters on `ended`).
+            }
+        case "stepEnded":
+            if let p = try? frame.decodedPayload(StreamStepEndedPayload.self), !p.messageID.isEmpty {
+                s.stepTokens[p.messageID] = (p.tokens.output ?? 0) + (p.tokens.reasoning ?? 0)
             }
         case "truncation":
             s.truncation = try? frame.decodedPayload(StreamTruncationPayload.self)

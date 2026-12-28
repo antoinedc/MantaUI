@@ -5,8 +5,8 @@ import SwiftUI
 //
 // A run of tool calls is ONE quiet line in the transcript (`ActivityRunRowView`):
 // status dot · summary · "· N failed" · chevron. Tapping it — or the working
-// line, while the run is still the tail of a running turn — opens the Activity
-// sheet (`ActivitySheet`): one row per call, each expandable in place.
+// line of a running turn — opens the Activity sheet (`ActivitySheet`): one row
+// per call, each expandable in place.
 //
 // The wording and the grouping are the BOX's (`part.view`, `message.view.runs`,
 // the `toolRuns` frame — WS11 D11); detail extraction is the pure, Foundation-only
@@ -18,6 +18,9 @@ import SwiftUI
 /// moves from the working line into the transcript — so the sheet survives the
 /// transcript re-rendering underneath it.
 struct ActivityTarget: Identifiable, Equatable {
+    /// Opened from the working line: the sheet follows the running turn (its tail run, or none yet) instead of one run.
+    static let workingID = "working"
+
     let runID: String
     var id: String { runID }
 }
@@ -269,19 +272,27 @@ struct ActivitySheet: View {
     @State private var userToggled: [String: Bool] = [:]
     /// The same for the runs of a whole reply's list (run id).
     @State private var openRuns: [String: Bool] = [:]
+    /// Opened from the working line: the last run the turn's tail showed, kept once it settles into the transcript.
+    @State private var lastRunID: String?
     /// "Show reasoning & full output" (desktop Ctrl+O): app-wide, persisted.
     @AppStorage(TranscriptDisplayOptions.defaultsKey) private var showDetails = false
 
     var body: some View {
         // The id names a whole reply (its steps line) or one run (the working line, a run of the reply).
-        let reply = store.replySteps(id: runID)
-        let run = reply == nil ? store.activityRun(id: runID) : nil
+        let working = runID == ActivityTarget.workingID
+        let reply = working ? nil : store.replySteps(id: runID)
+        let run = working
+            ? store.trailingRun ?? lastRunID.flatMap { store.activityRun(id: $0) }
+            : reply == nil ? store.activityRun(id: runID) : nil
         NavigationStack {
             Group {
                 if let reply {
                     replyList(reply)
                 } else if let run {
                     callList(run)
+                } else if working {
+                    // Nothing to list yet: the title says so.
+                    Color.clear
                 } else {
                     unavailable
                 }
@@ -292,6 +303,8 @@ struct ActivitySheet: View {
                 ToolbarItem(placement: .principal) {
                     if let reply {
                         headline(reply.headline.title, reply.headline.rest)
+                    } else if working && store.running {
+                        workingTitle(run)
                     } else {
                         titleBlock(run)
                     }
@@ -299,6 +312,18 @@ struct ActivitySheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+        .onChange(of: store.trailingRun?.id, initial: true) { _, id in
+            if let id { lastRunID = id }
+        }
+        .onChange(of: store.running) { _, running in
+            guard working else { return }
+            if running {
+                lastRunID = store.trailingRun?.id
+            } else if lastRunID == nil {
+                // The turn ended without a command to show: the sheet goes with its line.
+                dismiss()
             }
         }
         .presentationDetents([.medium, .large])
@@ -334,6 +359,34 @@ struct ActivitySheet: View {
             status = ChatDuration.text(seconds: run?.totalDurationSeconds) ?? ""
         }
         return headline(summary?.label ?? "Activity", status)
+    }
+
+    /// The running turn's title: what ran over "running · elapsed · tokens", failures in red.
+    private func workingTitle(_ run: ToolRun?) -> some View {
+        let title = run?.view.label ?? (store.turnRan ? "Activity" : "No commands yet")
+        let failed = run?.view.failed ?? 0
+        let start = store.runningStart
+        let turnTokens = store.liveTurnTokens
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = start.map { SessionTimerFormat.elapsed(context.date.timeIntervalSince($0)) }
+            let status = WorkingLine.status(elapsed: elapsed, tokens: turnTokens)
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                Group {
+                    if failed > 0 {
+                        Text("\(status)\(Text(" · \(failed) failed").foregroundColor(tokens.danger))")
+                    } else {
+                        Text(status)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private func headline(_ title: String, _ status: String) -> some View {

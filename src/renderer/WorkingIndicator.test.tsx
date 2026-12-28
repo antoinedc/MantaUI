@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 //
-// Component tests for WorkingIndicator (BET-694). The row is a real status
-// line while a turn runs — loader + present-tense verb + live elapsed + token
-// count — and it mounts/unmounts (animated by CardMount) instead of reserving
-// a permanent slot, so idle renders NO row. We assert the rendered text, not
-// pixels.
+// Component tests for WorkingIndicator (BET-694). While a turn runs the line says only loader + word + token count, always in
+// the same type, and it is a button that opens on the elapsed time, the counts, the failures and the commands. It
+// mounts/unmounts (animated by CardMount) instead of reserving a permanent slot. We assert the rendered text, not pixels.
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { act } from "react";
 import { mount, type Harness } from "./testHarness";
 import { WorkingIndicator } from "./Transcript";
 import { presentVerbFor } from "./chatShared";
 import type { LiveTurn } from "./chatUtils";
 import { pinDemoClock } from "./clock";
 import { useStore } from "./store";
+import { isGroupExpanded, resetGroupExpansion } from "./toolGroupExpansion";
 import { layoutTranscript, type ToolGroup } from "./toolActivity";
 import { viewed } from "./testRunViews";
 import type { OpencodeMessage, OpencodePart } from "../shared/types";
@@ -31,89 +31,15 @@ describe("WorkingIndicator", () => {
     h?.unmount();
     h = null;
     useStore.setState({ videoRenderNow: null });
+    resetGroupExpansion();
+    vi.useRealTimers();
   });
 
-  it("renders the present verb, live elapsed, and token count while running", () => {
-    pinDemoClock(T0);
-    const liveTurn = makeLiveTurn();
-    h = mount(<WorkingIndicator running liveTurn={liveTurn} />);
-    const expected = `${presentVerbFor(liveTurn.verbSeedId)}… · 1m43s · 432 tokens`;
-    // Collapse whitespace: the row interleaves segments as separate text
-    // nodes within a flex span, so text() joins without the " · " separators
-    // except where they are literal strings. Match on a normalized form.
-    expect(h!.text().replace(/\s+/g, " ").trim()).toContain(expected);
-    // The loader is still there (existing assertion).
-    expect(h!.container.querySelector('[role="img"][data-state="run"]')).toBeTruthy();
-  });
-
-  it("renders NO token segment when tokens is 0", () => {
-    pinDemoClock(T0);
-    const liveTurn = makeLiveTurn({ tokens: 0 });
-    h = mount(<WorkingIndicator running liveTurn={liveTurn} />);
-    const text = h!.text();
-    expect(text).toContain(`${presentVerbFor(liveTurn.verbSeedId)}… · 1m43s`);
-    expect(text).not.toContain("tokens");
-  });
-
-  it("falls back to the loader + label when running but liveTurn is null", () => {
-    h = mount(<WorkingIndicator running liveTurn={null} />);
-    expect(h!.text()).toContain("Working…");
-    expect(h!.container.querySelector('[role="img"][data-state="run"]')).toBeTruthy();
-    expect(h!.text()).not.toContain("NaN");
-    expect(h!.text()).not.toContain("undefined");
-  });
-
-  it("renders no row when idle — no reserved slot above the composer", () => {
-    h = mount(<WorkingIndicator running={false} liveTurn={null} />);
-    expect(h!.container.querySelector(".manta-working-indicator")).toBeNull();
-  });
-
-  it("owns no vertical margin — the tail container's gap does the spacing", () => {
-    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
-    const row = h!.container.querySelector(".manta-working-indicator") as HTMLElement;
-    expect(row).toBeTruthy();
-    expect(row.style.marginTop).toBe("");
-    expect(row.style.marginBottom).toBe("");
-  });
-
-  it("renders the working progress label as a headline + faint meta tail (BET-791 [C8])", () => {
-    pinDemoClock(T0);
-    const liveTurn = makeLiveTurn();
-    const progress = {
-      sessionID: "s1",
-      label: "Running integration tests",
-      step: 3,
-      total: 5,
-      state: "working" as const,
-      detail: "",
-      updatedAt: 0,
-    };
-    h = mount(<WorkingIndicator running liveTurn={liveTurn} progress={progress} />);
-    const label = h!.container.querySelector(".text-text.font-medium");
-    expect(label?.textContent).toBe("Running integration tests");
-    const meta = h!.container.querySelector(".text-text-faint.text-meta");
-    expect(meta?.textContent).toBe("· 3/5 · 1m43s · 432 tokens");
-  });
-
-  it("does NOT split out a blocked progress label — it yields to the blocked card", () => {
-    pinDemoClock(T0);
-    const liveTurn = makeLiveTurn();
-    const progress = {
-      sessionID: "s1",
-      label: "Running integration tests",
-      step: 3,
-      total: 5,
-      state: "blocked" as const,
-      detail: "decide",
-      updatedAt: 0,
-    };
-    h = mount(<WorkingIndicator running liveTurn={liveTurn} progress={progress} />);
-    expect(h!.container.querySelector(".text-text.font-medium")).toBeNull();
-    const meta = h!.container.querySelector(".text-text-faint.text-meta");
-    expect(meta?.textContent).toBe(`${presentVerbFor(liveTurn.verbSeedId)}… · 1m43s · 432 tokens`);
-  });
-
-  // ----- Tool run at the tail (collapsed tool activity) -----
+  const line = () => h!.container.querySelector(".manta-working-indicator button") as HTMLButtonElement;
+  const closed = () => line().textContent?.replace(/\s+/g, " ").trim();
+  const press = () => act(() => line().click());
+  const detail = () => h!.container.querySelector('[data-testid="working-summary"]')?.textContent;
+  const word = () => presentVerbFor("msg_1");
 
   let n = 0;
   const tool = (name: string, input: Record<string, unknown>, status = "completed") =>
@@ -128,92 +54,113 @@ describe("WorkingIndicator", () => {
     if (!trailing) throw new Error("fixture has no trailing run");
     return trailing;
   };
-  const headline = () => h!.container.querySelector(".text-text.font-medium")?.textContent;
-  const meta = () => h!.container.querySelector(".text-text-faint.text-meta")?.textContent;
-  const workingProgress = {
-    sessionID: "s1",
-    label: "Step 3/5: wiring the handler",
-    step: 3,
-    total: 5,
-    state: "working" as const,
-    detail: "",
-    updatedAt: 0,
-  };
 
-  it("headlines the LIVE tool with its meta run (count, elapsed, tokens)", () => {
+  it("before the first command: the word and the tokens, nothing else", () => {
     pinDemoClock(T0);
-    const g = group(
-      tool("read", { filePath: "/a/x.ts" }),
-      tool("read", { filePath: "/a/y.ts" }),
-      tool("edit", { filePath: "/src/Transcript.tsx" }, "running"),
-    );
-    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} />);
-    expect(headline()).toBe("Editing Transcript.tsx…");
-    expect(meta()).toBe("· 3 tools · 1m43s · 432 tokens");
-    expect(h.container.querySelector("button")).toBeTruthy(); // clickable
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn({ tokens: 15_100 })} />);
+    expect(closed()).toBe(`${word()}… 15.1k tokens`);
+    expect(h.container.querySelector('[role="img"][data-state="run"]')).toBeTruthy();
   });
 
-  it("omits 'N tools' for a single tool, and treats a pending tool as live", () => {
-    pinDemoClock(T0);
-    const g = group(tool("bash", { description: "Run the tests" }, "pending"));
-    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} />);
-    expect(headline()).toBe("Run the tests…");
-    expect(meta()).toBe("· 1m43s · 432 tokens");
+  it("with no tokens yet: the word alone", () => {
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn({ tokens: 0 })} />);
+    expect(closed()).toBe(`${word()}…`);
   });
 
-  it("shows the red failed count after the meta", () => {
-    pinDemoClock(T0);
-    const g = group(
-      tool("bash", { description: "a" }, "error"),
-      tool("bash", { description: "b" }, "running"),
-    );
-    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} />);
-    const failed = h.container.querySelector(".text-danger");
-    expect(failed?.textContent).toBe("· 1 failed");
+  it("running with no turn in the transcript yet: 'Working…', and it still opens", () => {
+    h = mount(<WorkingIndicator running liveTurn={null} />);
+    expect(closed()).toBe("Working…");
+    press();
+    expect(detail()).toBe("No commands yet");
   });
 
-  it("between tools: keeps today's verb and moves the run summary into the meta", () => {
+  it("during a command, and after a failure, the closed line says the same: no tool name, counts, time or red", () => {
     pinDemoClock(T0);
-    const liveTurn = makeLiveTurn();
-    const g = group(
-      tool("read", { filePath: "/a/x.ts" }),
-      tool("read", { filePath: "/a/y.ts" }),
-      tool("bash", { command: "ls" }),
-    );
-    h = mount(<WorkingIndicator running liveTurn={liveTurn} toolGroup={g} />);
-    expect(headline()).toBeUndefined();
-    expect(meta()).toBe(
-      `${presentVerbFor(liveTurn.verbSeedId)}… · Read 2 files, ran a command · 1m43s · 432 tokens`,
-    );
+    const g = group(tool("bash", { description: "a" }, "error"), tool("bash", { description: "Run the tests" }, "running"));
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} turnRan />);
+    expect(closed()).toBe(`${word()}… 432 tokens`);
+    expect(h.container.querySelector(".text-danger")).toBeNull();
+    expect(h.container.querySelector(".font-medium")).toBeNull();
   });
 
-  it("progress label + live tool: the tool wins the headline, the label moves into the meta", () => {
+  it("is a button that reports whether it is open, and opens before the first command on time and 'No commands yet'", () => {
     pinDemoClock(T0);
-    const g = group(
-      tool("write", { filePath: "/a/h.mjs" }),
-      tool("edit", { filePath: "/a/i.mjs" }),
-      tool("bash", { description: "Typecheck" }, "running"),
-    );
-    h = mount(
-      <WorkingIndicator running liveTurn={makeLiveTurn()} progress={workingProgress} toolGroup={g} />,
-    );
-    expect(headline()).toBe("Typecheck…");
-    expect(meta()).toBe("· Step 3/5: wiring the handler · 3 tools · 1m43s · 432 tokens");
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
+    expect(line().getAttribute("aria-expanded")).toBe("false");
+    expect(detail()).toBeUndefined();
+    press();
+    expect(line().getAttribute("aria-expanded")).toBe("true");
+    expect(detail()).toBe("1m43s · No commands yet");
   });
 
-  it("progress label, no running tool: today's progress rendering is kept", () => {
+  it("opened: elapsed time, what ran, failures in red, then the commands", () => {
     pinDemoClock(T0);
-    const g = group(tool("read", { filePath: "/a/x.ts" }));
-    h = mount(
-      <WorkingIndicator running liveTurn={makeLiveTurn()} progress={workingProgress} toolGroup={g} />,
-    );
-    expect(headline()).toBe("Step 3/5: wiring the handler");
-    expect(meta()).toBe("· 3/5 · 1m43s · 432 tokens");
+    const g = group(tool("bash", { command: "ls" }), tool("bash", { command: "pwd" }, "error"));
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} turnRan />);
+    press();
+    expect(detail()).toBe("1m43s · Ran 2 commands · 1 failed");
+    expect(h.container.querySelector('[data-testid="working-summary"] .text-danger')?.textContent).toBe("1 failed");
+    // The commands themselves, as the list draws them (their own disclosure buttons, not the line's).
+    expect(h.container.querySelectorAll('button[aria-expanded]:not([title$="tool calls"])')).toHaveLength(2);
   });
 
-  it("no tail run: no button, no chevron — exactly today's line", () => {
+  it("opened on a single command: '1 command'", () => {
     pinDemoClock(T0);
-    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={null} />);
-    expect(h.container.querySelector("button")).toBeNull();
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={group(tool("bash", { command: "ls" }, "running"))} turnRan />);
+    press();
+    expect(detail()).toBe("1m43s · 1 command");
+  });
+
+  it("opened after the commands left the line (text followed them): the time, and no claim that nothing ran", () => {
+    pinDemoClock(T0);
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} turnRan />);
+    press();
+    expect(detail()).toBe("1m43s");
+  });
+
+  it("stays open when the first command arrives, and that run stays open where it settles", () => {
+    pinDemoClock(T0);
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
+    press();
+    const g = group(tool("bash", { command: "ls" }));
+    h.rerender(<WorkingIndicator running liveTurn={makeLiveTurn()} toolGroup={g} turnRan />);
+    expect(line().getAttribute("aria-expanded")).toBe("true");
+    expect(detail()).toBe("1m43s · 1 command");
+    expect(isGroupExpanded(g.id)).toBe(true);
+    press();
+    expect(isGroupExpanded(g.id)).toBe(false);
+  });
+
+  it("starts closed again on the next turn", () => {
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
+    press();
+    h.rerender(<WorkingIndicator running={false} liveTurn={null} />);
+    h.rerender(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
+    expect(line().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("the opened time ticks on its own", () => {
+    vi.useFakeTimers();
+    pinDemoClock(T0);
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
+    press();
+    act(() => {
+      pinDemoClock(T0 + 2_000);
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(detail()).toBe("1m45s · No commands yet");
+  });
+
+  it("renders no row when idle — no reserved slot above the composer", () => {
+    h = mount(<WorkingIndicator running={false} liveTurn={null} />);
+    expect(h!.container.querySelector(".manta-working-indicator")).toBeNull();
+  });
+
+  it("owns no vertical margin — the tail container's gap does the spacing", () => {
+    h = mount(<WorkingIndicator running liveTurn={makeLiveTurn()} />);
+    const row = h!.container.querySelector(".manta-working-indicator") as HTMLElement;
+    expect(row).toBeTruthy();
+    expect(row.style.marginTop).toBe("");
+    expect(row.style.marginBottom).toBe("");
   });
 });

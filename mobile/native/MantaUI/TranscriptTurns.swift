@@ -56,6 +56,68 @@ enum TranscriptTurns {
     }
 }
 
+// MARK: - The working line
+//
+// The line of a running turn says a word and the turn's tokens, nothing else; the Activity sheet says the rest.
+
+enum WorkingLine {
+    static func text(verb: String, tokens: Double) -> String {
+        tokens > 0 ? "\(verb)… \(TranscriptTurnFormat.tokens(tokens))" : "\(verb)…"
+    }
+
+    /// The line under the sheet's title while the turn runs. `elapsed` is nil when the turn's start is unknown.
+    static func status(elapsed: String?, tokens: Double) -> String {
+        var parts = ["running"]
+        if let elapsed { parts.append(elapsed) }
+        if tokens > 0 { parts.append(TranscriptTurnFormat.tokens(tokens)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Output + reasoning tokens of the running turn: what the last transcript read holds, plus the steps that ended since.
+    static func tokens(messages: [OpencodeMessage], steps: [String: Double]) -> Double {
+        let turn = runningTurn(messages)
+        var byID: [String: Double] = [:]
+        for m in turn {
+            byID[m.info.id] = (m.info.tokens?.output ?? 0) + (m.info.tokens?.reasoning ?? 0)
+        }
+        let known = Set(messages.map(\.info.id))
+        for (id, n) in steps where byID[id] != nil || !known.contains(id) {
+            byID[id] = max(byID[id] ?? 0, n)
+        }
+        return byID.values.reduce(0, +)
+    }
+
+    /// Whether the running turn has run any command, in the last transcript read or since (`liveCallMessageIDs`: the
+    /// messages that own the live ledger's calls).
+    static func hasRunCommands(messages: [OpencodeMessage], liveCallMessageIDs: [String]) -> Bool {
+        let turn = runningTurn(messages)
+        let inTranscript = turn.contains { m in
+            m.parts.contains { p in
+                if p.type == "patch" { return true }
+                guard p.type == "tool" else { return false }
+                let tool = ChatJSON.string(p.extra["tool"]) ?? ""
+                return tool != "todowrite" && tool != "todo_write"
+            }
+        }
+        if inTranscript { return true }
+        let current = Set(turn.map(\.info.id))
+        let known = Set(messages.map(\.info.id))
+        return liveCallMessageIDs.contains { current.contains($0) || !known.contains($0) }
+    }
+
+    /// The assistant messages of the turn at the tail. Empty when the tail is a FINISHED turn (the box stamped it): the new
+    /// turn's own messages have not been read yet.
+    private static func runningTurn(_ messages: [OpencodeMessage]) -> [OpencodeMessage] {
+        var start = 0
+        for i in messages.indices.reversed() {
+            if messages[i].info.role.rawValue == "user" { start = i + 1; break }
+            if TranscriptTurns.isBackgroundResult(messages[i]) { start = i; break }
+        }
+        let turn = messages[start...].filter { $0.info.role.rawValue == "assistant" }
+        return turn.contains { $0.view?.turn != nil } ? [] : turn
+    }
+}
+
 enum TranscriptTurnFormat {
     /// Port of `formatDuration`: "<1s", "59s", "1m44s", "2h3m4s" (no spaces).
     static func duration(ms: Double) -> String {
