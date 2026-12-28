@@ -78,6 +78,7 @@ import {
   type TokenUsage,
 } from "./chatShared";
 import { crossesBoundary, shouldSwitch, boundaryPhrase, BOUNDARY } from "../shared/routingBoundary.mjs";
+import { resolveMaxRunningJobs, takesBoxSlot } from "../shared/jobLimit.mjs";
 // The box-level model catalog, per-session model choice, and agent catalog are
 // subscribed INSIDE useComposerController now. ChatPanel keeps `setSessionChoice`
 // only for the /clear model carry-forward.
@@ -3330,7 +3331,22 @@ export function ChatPanel({
   // part, never the question text); an older box sends none and the question stays an ordinary card. These are also EXCLUDED from the inline transcript question
   // rendering below so they never appear twice (once inline as a generic
   // QuestionCard, once in the stack).
+  const [jobLimit, setJobLimit] = useState<number | null>(null);
   const planQuestions = useMemo(() => questions.filter((q) => q.plan != null), [questions]);
+  // Read when a plan card shows: the box's limit can change while the app runs.
+  const hasPlanCard = planQuestions.length > 0;
+  useEffect(() => {
+    if (!hasPlanCard) return;
+    let live = true;
+    window.api.configGet().then(
+      (c) => live && setJobLimit(resolveMaxRunningJobs(c.maxRunningJobs).limit),
+      // (unknown: the button stays usable and the box's own refusal is shown)
+      (e: unknown) => console.warn("couldn't read the box's job limit:", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [hasPlanCard]);
   const planDataByQuestion = useMemo(
     () => new Map(planQuestions.map((q) => [q.id, q.plan as NonNullable<QuestionRequest["plan"]>])),
     [planQuestions],
@@ -3356,14 +3372,11 @@ export function ChatPanel({
     () => readSavedDelegateModel(delegateProjectKey),
     [delegateProjectKey],
   );
-  // Hard cap of ten concurrent background jobs, box-wide (MAX_RUNNING_JOBS in
-  // src/server/delegate.mjs). At the cap the split control is disabled with a
-  // title saying so, rather than accepting the click and failing after.
-  const runningDelegates = useMemo(
-    () => Object.values(jobs).filter((j) => j.status === "running").length,
-    [jobs],
-  );
-  const atDelegateCap = runningDelegates >= 10;
+  // The box runs a limited number of background jobs (its own setting). At the
+  // limit the split control is disabled with a title saying so, rather than
+  // accepting the click and failing after. Unknown until read: not disabled.
+  const runningDelegates = useMemo(() => Object.values(jobs).filter(takesBoxSlot).length, [jobs]);
+  const atDelegateCap = jobLimit !== null && runningDelegates >= jobLimit;
 
   const rememberDelegateModel = useCallback(
     (m: ModelSelection | null) => writeSavedDelegateModel(delegateProjectKey, m),
@@ -3427,6 +3440,9 @@ export function ChatPanel({
           sessionID: sessionId,
           directory: cwd,
           model: m ? { providerID: m.providerID, modelID: m.modelID } : undefined,
+        })
+        .then((res) => {
+          if (res?.ok === false) setSendError(res.error ?? "The background job couldn't be started");
         })
         .catch((e: unknown) => {
           setSendError(String((e as Error)?.message ?? e));

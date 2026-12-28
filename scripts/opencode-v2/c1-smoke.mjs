@@ -616,7 +616,7 @@ try {
   {
     const p = await newParent();
     const saved = await jobsNow();
-    const fiveRunning = Array.from({ length: B.MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap0000${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
+    const fiveRunning = Array.from({ length: B.maxRunningJobs() }, (_, i) => ({ id: `cap0000${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
     await saveJobsB([...saved, ...fiveRunning]);
     const before = (await oc.listSessions(sb.dirs.repo)).length;
     const capRes = await engine.startCommandJob({ parentSessionID: p.id, command: "smokecmd", arguments: "cap" });

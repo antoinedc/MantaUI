@@ -29,6 +29,8 @@ export type SessionLink = {
 };
 
 export type AppConfig = {
+  /** Hand-set in the box's config.json: how many tasks it runs at once (`jobLimit.mjs`). No screen writes it. */
+  maxRunningJobs?: unknown;
   projects: ProjectMeta[];
   // ----- HTTP/relay transport (M6 onboarding, BET-49) -----
   // Base URL of the manta-server the desktop pairs with, e.g.
@@ -3328,7 +3330,7 @@ export type DelegateApproval = {
 // chat session the job nests under; `directory` is the repo the worktree is
 // created in; `prompt` is the seeded instruction. Mirrors the /api/delegate
 // POST body. Result is { ok } or { ok:false, error } (e.g. no parent session,
-// at the MAX_RUNNING_JOBS cap, or the caller isn't a chat session).
+// at the running-tasks limit, or the caller isn't a chat session).
 export type DelegateStartInput = {
   prompt: string;
   sessionID: string;

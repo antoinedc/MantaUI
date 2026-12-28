@@ -1,12 +1,13 @@
 // The joined path of a run that is given up while Freestyle won't delete: the real job engine, the server's `remote`, the link, the
 // coordinator's process and its machines over the fake Freestyle.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../../shared/jobLimit.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createDelegateEngine, MAX_RUNNING_JOBS, startJob } from "../../server/delegate.mjs";
+import { createDelegateEngine, startJob } from "../../server/delegate.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "../../server/fixtures/delegateWorldFakes.mjs";
 import { createWorkers } from "../../server/workers.mjs";
 import { createRepeatGate } from "../../server/work/recovery/repeatGate.mjs";
@@ -189,7 +190,7 @@ test("stop on such a task really ends it", LONG, async (t) => {
 test("a tracker task refused, asked again, then stopped before it starts: the coordinator still answers, with one result", LONG, async (t) => {
   const w = await handOff(t, { prepareFails: null, start: false });
   const { box } = w;
-  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `box${i}`, status: "running", origin: "delegate", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2" })));
+  w.jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => ({ id: `box${i}`, status: "running", origin: "delegate", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2" })));
   const jobId = "job_aaaaaaaa-0000-4000-8000-000000000001";
   const ask = (tries) => startJob({
     prompt: "Fix the parser", name: "fix it", parentSessionID: "ses_tracker", parentDirectory: box.repo, isolation: "worktree", agent: "agent-dev", model: "anthropic/claude-haiku-4-5", actor: "agent",

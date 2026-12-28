@@ -5,6 +5,7 @@
 //  - it survives a restart, waits on the budget, fails after 24 h with one result, and a request-bound one keeps its reservation;
 //  - the tracker may hold at most 8 slots and never takes a slot a queued chat task waits for.
 // Every opencode / tmux / git call is a fake over one in-memory world; nothing live.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir } from "node:fs/promises";
@@ -12,17 +13,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, CAP_ERROR, QUEUE_MAX_WAIT_MS, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { policyKey, normalizePolicy } from "./autonomy.mjs";
 import * as oc from "./opencode.mjs";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { maxRunningJobs, trackerMaxRunning } from "./jobLimit.mjs";
+import * as local from "./local.mjs";
+import { statePath } from "../shared/paths.mjs";
 import { delegateStopResponse } from "./delegateRoute.mjs";
 import { waitingWords, ordinal } from "../shared/jobQueue.mjs";
 import { causeOf } from "../shared/failureCause.mjs";
 
+/** The tracker's share of a box that sets no limit. */
+const TRACKER_SHARE = DEFAULT_MAX_RUNNING_JOBS - 2;
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
 const OTHER = "ses_other";
@@ -165,7 +172,7 @@ const noLaunch = (w) => {
 };
 
 test("the 11th handoff is queued at position 1: a record with its ids, and nothing made", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const res = await startJob(chatInput(), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(res.queued, true);
@@ -178,12 +185,12 @@ test("the 11th handoff is queued at position 1: a record with its ids, and nothi
   assert.match(rec.launch.messageId, /^msg_/);
   assert.equal(rec.parentSessionID, PARENT, "its result is owed to the asking chat");
   noLaunch(w);
-  assert.equal(w.jobs.filter((j) => j.status === "running").length, MAX_RUNNING_JOBS, "a queued record holds no slot");
+  assert.equal(w.jobs.filter((j) => j.status === "running").length, DEFAULT_MAX_RUNNING_JOBS, "a queued record holds no slot");
   assert.equal("queued" in res.job, false, "the stored input stays on the box");
 });
 
 test("a queued task whose chat was replaced starts in the replacement's workspace, and its result is still the asking chat's", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
   // the chat handed off: its successor has the window now, in a workspace that is not the folder's
   w.deps.listProjects = async () => [
@@ -200,7 +207,7 @@ test("a queued task whose chat was replaced starts in the replacement's workspac
 
 test("run item: a queued launch is bound while it waits and again when it starts, under the same id", async () => {
   const bound = [];
-  const w = world({ running: MAX_RUNNING_JOBS, extra: { bindRun: async (job, ctx) => (bound.push([job.id, job.status, ctx.named]), { item: { id: "itm_1", number: 3, project: "p", how: "named" } }) } });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { bindRun: async (job, ctx) => (bound.push([job.id, job.status, ctx.named]), { item: { id: "itm_1", number: 3, project: "p", how: "named" } }) } });
   const named = { item: "#3", project: "p" };
   const id = (await startJob(chatInput({ itemRef: named }), w.deps)).job.id;
   assert.deepEqual(bound, [[id, "queued", named]]);
@@ -211,14 +218,14 @@ test("run item: a queued launch is bound while it waits and again when it starts
 });
 
 test("without queueIfFull a full box still refuses with the cap error (the tracker, the inbox, the forge)", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const res = await startJob(chatInput({ queueIfFull: undefined }), w.deps);
   assert.deepEqual([res.ok, res.error], [false, CAP_ERROR]);
   assert.equal(w.jobs.some((j) => j.status === "queued"), false);
 });
 
 test("the 10th job's end starts the queued one with the same ids, and its result reaches the asking chat once", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
   noLaunch(w);
 
@@ -235,7 +242,7 @@ test("the 10th job's end starts the queued one with the same ids, and its result
   assert.equal(w.calls.send[0].messageID, queued.launch.messageId);
   assert.equal(w.calls.addWorktree.length, 1, "it gets a worktree like an immediate launch");
   assert.match(w.calls.send[0].text, /Fix the parser/);
-  assert.equal(w.jobs.filter((j) => j.status === "running").length, MAX_RUNNING_JOBS, "it took the slot that freed");
+  assert.equal(w.jobs.filter((j) => j.status === "running").length, DEFAULT_MAX_RUNNING_JOBS, "it took the slot that freed");
 
   // its end: exactly one result, to the chat that asked, under the id minted when it was queued
   const engine = createDelegateEngine(w.deps);
@@ -250,7 +257,7 @@ test("the 10th job's end starts the queued one with the same ids, and its result
 });
 
 test("work is started oldest first, across projects, one slot at a time", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const first = (await startJob(chatInput(), w.deps)).job;
   w.state.now += 1000;
   const second = (await startJob(chatInput({ taskBrief: "Other work", prompt: "Other work", name: "other", title: "Other", parentSessionID: PARENT, parentDirectory: "/elsewhere" }), w.deps)).job;
@@ -264,7 +271,7 @@ test("work is started oldest first, across projects, one slot at a time", async 
 });
 
 test("the same brief asked again by the same chat is the same record, with its place in line", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const one = await startJob(chatInput(), w.deps);
   const again = await startJob(chatInput({ prompt: "Fix the parser\n\n---\nproject notes (a retry prompt)" }), w.deps);
   assert.equal(again.ok, true);
@@ -279,7 +286,7 @@ test("the same brief asked again by the same chat is the same record, with its p
 });
 
 test("a writer's handoff asked again while it waits is not asked of the user again: no second approval card", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const engine = createDelegateEngine(w.deps);
   const ask = () => engine.startJobWithApproval({ ...chatInput(), tools: [{ permission: "bash", pattern: "**" }], trustMode: false });
   const first = ask(); // waits on the user's decision
@@ -294,7 +301,7 @@ test("a writer's handoff asked again while it waits is not asked of the user aga
 });
 
 test("the same brief for two projects is two queued tasks; for one project it is one", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const a = (await startJob(chatInput({ projectKey: "proj-a", parentDirectory: "/repo-a" }), w.deps)).job;
   const b = (await startJob(chatInput({ projectKey: "proj-b", parentDirectory: "/repo-b" }), w.deps)).job;
   assert.notEqual(a.id, b.id, "another project is another task, not the first one's record");
@@ -310,7 +317,7 @@ test("the same brief for two projects is two queued tasks; for one project it is
 });
 
 test("stopping a queued job removes it and posts nothing; a second stop is refused", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
   const res = await stopOwnedJob(queued.id, { sessionID: PARENT }, w.deps);
   assert.deepEqual(res, { ok: true, queued: true });
@@ -330,7 +337,7 @@ test("stopping a queued job removes it and posts nothing; a second stop is refus
 });
 
 test("a queued task whose chat is gone is taken away by the sweep, and a delete removes it too; neither posts anything", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const orphan = (await startJob(chatInput(), w.deps)).job;
   const other = (await startJob(chatInput({ parentSessionID: "ses_alive", taskBrief: "Second", prompt: "Second", name: "second" }), w.deps)).job;
   w.deps.sessionExists = async (sid) => sid !== PARENT;
@@ -367,7 +374,7 @@ const finishedTask = (over = {}) => ({
   ...over,
 });
 const withFinishedTask = (extra = {}) => {
-  const w = world({ running: MAX_RUNNING_JOBS, extra: { pathExists: async () => true, ...extra } });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { pathExists: async () => true, ...extra } });
   const old = finishedTask();
   w.jobs.push(old);
   w.sessions.set(old.childSessionID, { id: old.childSessionID, parentID: PARENT, directory: "/wt/old", agent: "build" });
@@ -610,14 +617,14 @@ test("a request-bound round of a specialist's task keeps the settings it must ru
 const pausedTracker = (n) => runningJob(300 + n, { status: "paused", pausedAt: T0, tracker: { itemId: "itm_1", labelId: "lbl_1", label: "needs review", round: 1, dispatchId: `dsp_p${n}`, project: "p" } });
 
 test("resuming a paused tracker task is refused at 8 running tracker tasks, and into a slot a queued chat task waits for; a chat's own paused task resumes", async () => {
-  const w = world({ tracker: TRACKER_MAX_RUNNING });
+  const w = world({ tracker: TRACKER_SHARE });
   w.jobs.push(pausedTracker(1));
   const refused = await resumeJob(w.jobs.find((j) => j.status === "paused").id, w.deps);
   assert.deepEqual([refused.ok, refused.error, refused.retriable], [false, CAP_ERROR, true], "a 9th tracker task is not allowed, resumed or not");
   assert.equal(w.jobs.find((j) => j.status === "paused").status, "paused");
 
   // fewer tracker tasks, but a chat task is waiting for a slot that has just freed: the resume does not take it
-  const v = world({ running: MAX_RUNNING_JOBS });
+  const v = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const waiting = (await startJob(chatInput(), v.deps)).job;
   v.jobs[0].status = "done";
   v.jobs.push(pausedTracker(2));
@@ -634,7 +641,7 @@ test("the stop route says a queued task never started", async () => {
 });
 
 test("queued records survive a restart and start at boot when slots are free", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
   // the box restarts with every slot still taken: nothing starts
   const rebooted = createDelegateEngine(w.deps);
@@ -653,7 +660,7 @@ test("queued records survive a restart and start at boot when slots are free", a
 test("every settle pass of the sweeper starts queued work that a free slot can take", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "delegate-queue-store-"));
   const storePath = join(dir, "jobs.json");
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
   // the box's own store file from here on: the sweeper reads and writes its path
   w.jobs[0].status = "done";
@@ -672,7 +679,7 @@ test("every settle pass of the sweeper starts queued work that a free slot can t
 });
 
 test("a tracker launch is refused at 8 running tracker tasks while a chat handoff starts; it never takes a slot a queued chat task waits for", async () => {
-  const w = world({ tracker: TRACKER_MAX_RUNNING });
+  const w = world({ tracker: TRACKER_SHARE });
   const trackerInput = (n) => ({
     prompt: `tracker work ${n}`,
     parentSessionID: "ses_tracker",
@@ -688,10 +695,10 @@ test("a tracker launch is refused at 8 running tracker tasks while a chat handof
   assert.equal(chat.ok, true, JSON.stringify(chat));
   assert.equal(chat.queued, undefined, "2 slots are left for work a person asked for: it starts at once");
   assert.equal(w.job(chat.job.id).status, "running");
-  assert.equal(w.jobs.filter((j) => j.status === "running").length, TRACKER_MAX_RUNNING + 1);
+  assert.equal(w.jobs.filter((j) => j.status === "running").length, TRACKER_SHARE + 1);
 
   // fewer tracker tasks, but a chat task waiting for a slot: the tracker does not jump it
-  const v = world({ running: MAX_RUNNING_JOBS });
+  const v = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const waiting = (await startJob(chatInput(), v.deps)).job;
   v.jobs[0].status = "done"; // a slot is free, the queue has not looked yet
   const early = await startJob(trackerInput(2), v.deps);
@@ -703,7 +710,7 @@ test("a tracker launch is refused at 8 running tracker tasks while a chat handof
 test("a budget refusal at the start leaves the record queued with waitReason budget; the next pass asks again", async () => {
   const gate = { ok: false, reason: "the daily budget is spent" };
   const asked = [];
-  const w = world({ running: MAX_RUNNING_JOBS, extra: { queuedStartGate: async (rec) => (asked.push(rec.id), gate) } });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { queuedStartGate: async (rec) => (asked.push(rec.id), gate) } });
   const queued = (await startJob(chatInput(), w.deps)).job;
   w.jobs[0].status = "done";
   assert.equal(await startQueued(w.deps), 0);
@@ -721,7 +728,7 @@ test("a budget refusal at the start leaves the record queued with waitReason bud
 });
 
 test("a record that waited 24 h ends failed and the asking chat gets that one result", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(chatInput(), w.deps)).job;
   w.state.now = T0 + QUEUE_MAX_WAIT_MS - 1;
   await startQueued(w.deps);
@@ -742,7 +749,7 @@ test("a record that waited 24 h ends failed and the asking chat gets that one re
 });
 
 test("a queued task that can't start ends failed with the reason and one result, and the rest of the line goes on", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const bad = (await startJob(chatInput(), w.deps)).job;
   const good = (await startJob(chatInput({ taskBrief: "Second", prompt: "Second", name: "second" }), w.deps)).job;
   let tries = 0;
@@ -759,7 +766,7 @@ test("a queued task that can't start ends failed with the reason and one result,
 });
 
 test("a specialist's queued task gets its autonomy settings read again at the start (restoreQueuedInput)", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   let policyReads = 0;
   w.deps.restoreQueuedInput = async (input) => ({ ...input, autonomy: { load: async () => (policyReads++, MODES.balanced), check: () => null } });
   const input = chatInput({ specialist: true, autonomyFlags: { writer: true, handoff: true }, autonomy: { load: async () => MODES.balanced, check: () => null } });
@@ -774,7 +781,7 @@ test("a specialist's queued task gets its autonomy settings read again at the st
 });
 
 test("a specialist's queued task waits (stays queued) until the agents engine has handed over its checks", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const input = chatInput({ specialist: true, autonomyFlags: { writer: true, handoff: true }, autonomy: { load: async () => MODES.balanced, check: () => null } });
   const queued = (await startJob(input, w.deps)).job;
   w.jobs[0].status = "done";
@@ -784,7 +791,7 @@ test("a specialist's queued task waits (stays queued) until the agents engine ha
 });
 
 test("delegate_list rows say where a queued task stands: its place among all queued work", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const a = (await startJob(chatInput(), w.deps)).job;
   w.state.now += 5;
   const b = (await startJob(chatInput({ parentSessionID: "ses_third", taskBrief: "B", prompt: "B", name: "b" }), w.deps)).job;
@@ -806,7 +813,7 @@ test("the waiting words", () => {
 
 // ---- a request-bound handoff keeps its reservation while it waits ----
 
-async function trackedWorld(t, { running = MAX_RUNNING_JOBS, extra = {} } = {}) {
+async function trackedWorld(t, { running = DEFAULT_MAX_RUNNING_JOBS, extra = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), "delegate-queue-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -931,7 +938,7 @@ test("an edit run's task gets its own worktree and branch", async () => {
 });
 
 test("a routine run's task that finds the box full waits in the queue with the ids it was given, then starts under them", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS });
   const res = await startJob(routineInput(), w.deps);
   assert.equal(res.queued, true);
   const waiting = w.job(ids().jobId);
@@ -1162,7 +1169,7 @@ test("an effort the model doesn't have is refused with the levels it has, and no
 });
 
 test("a queued task starts with its effort", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS, getTaskModel: async () => GPT_A } });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS, getTaskModel: async () => GPT_A } });
   const res = await startJob(chatInput({ effort: "high" }), w.deps);
   assert.equal(res.queued, true);
   assert.equal(res.job.effort, "high");
@@ -1325,7 +1332,7 @@ test("a tracked task accepted by a machine holding the last slot: the queued tas
     if (job.parentSessionID !== PARENT) return { accepted: false, why: "not this one" };
     return new Promise((resolve) => (answer = () => resolve({ accepted: true, sessionId: job.childSessionID })));
   };
-  const { w, delivery, body, launch, repo } = await trackedWorld(t, { running: MAX_RUNNING_JOBS - 1, extra });
+  const { w, delivery, body, launch, repo } = await trackedWorld(t, { running: DEFAULT_MAX_RUNNING_JOBS - 1, extra });
   const pending = delivery.dispatch({ tool: "agent_handoff", input: body, launch });
   await until(() => answer);
   const other = await startJob(untracked(repo), w.deps);
@@ -1361,7 +1368,7 @@ test("a tracked task sent back to the queue after it was reported started ends s
   const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
   assert.equal(reply.status, "started");
   const job = w.jobs.find((j) => j.requestTracking);
-  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
+  w.jobs.push(...Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => runningJob(i)));
   await engine.remoteResult(job.rootJobId, 1, { outcome: "failed", endCode: "prepare-failed" });
   assert.equal(w.job(job.id).status, "queued");
   assert.deepEqual(await stopJob(job.id, w.deps), { ok: true });
@@ -1387,7 +1394,7 @@ function notesWorld(over = {}) {
 }
 
 test("notes: slow at a queued start, the task keeps its place with nothing made and no message, and starts once on a later try", async () => {
-  const w = notesWorld({ running: MAX_RUNNING_JOBS });
+  const w = notesWorld({ running: DEFAULT_MAX_RUNNING_JOBS });
   const first = (await startJob(notesInput(), w.deps)).job;
   w.state.now += 1000;
   const second = (await startJob(chatInput({ taskBrief: "Second", prompt: "Second", name: "second", title: "Second" }), w.deps)).job;
@@ -1433,7 +1440,7 @@ test("notes: a permanent problem ends a queued task as before, with the same mes
     ["another project's notes", async () => ({ slug: "other-1a2b3c4d5e" }), async () => ({ slug: "other-1a2b3c4d5e" })],
     ["the notes store never started", async () => { throw Object.assign(new Error("down"), { permanent: true }); }, async () => { throw Object.assign(new Error("down"), { permanent: true }); }],
   ]) {
-    const w = notesWorld({ running: MAX_RUNNING_JOBS });
+    const w = notesWorld({ running: DEFAULT_MAX_RUNNING_JOBS });
     const queued = (await startJob(notesInput(), w.deps)).job;
     Object.assign(w.notes, { check, pin });
     w.jobs.splice(0, 1);
@@ -1467,7 +1474,7 @@ test("notes: a restart between tries keeps the task waiting, and 24 h is still t
 });
 
 test("notes: found at the check but too slow at the send, the launch that was made is kept and sent once by a later pass", async () => {
-  const w = notesWorld({ running: MAX_RUNNING_JOBS });
+  const w = notesWorld({ running: DEFAULT_MAX_RUNNING_JOBS });
   const queued = (await startJob(notesInput(), w.deps)).job;
   w.notes.pin = hang;
   w.jobs.splice(0, 1);
@@ -1525,7 +1532,7 @@ test("notes: a held task counts as held only until its retry is due, then newer 
 });
 
 test("notes: once the check passes, a task that stays queued is waiting for a slot again", async () => {
-  const w = notesWorld({ running: MAX_RUNNING_JOBS - 1 });
+  const w = notesWorld({ running: DEFAULT_MAX_RUNNING_JOBS - 1 });
   w.notes.check = hang;
   const a = (await startJob(notesInput(), w.deps)).job;
   w.state.now += 60_000;
@@ -1551,7 +1558,7 @@ function machineNotesWorld(over = {}, { accept = true } = {}) {
 }
 
 test("notes, machines on: a full box offers no held task to a machine, at launch or in a pass, until its retry is due and the notes load", async () => {
-  const w = machineNotesWorld({ running: MAX_RUNNING_JOBS });
+  const w = machineNotesWorld({ running: DEFAULT_MAX_RUNNING_JOBS });
   w.notes.check = hang;
   const res = await startJob(notesInput({ isolation: "worktree" }), w.deps);
   assert.equal(res.queued, true);
@@ -1763,7 +1770,7 @@ test("an agent's default effort that can't be checked is left out, and the task 
 test("a queued task with the agent's default effort starts without it when it can't be checked by then", async () => {
   let readable = true;
   const listModels = async () => { if (!readable) throw new Error("model list unavailable"); return EFFORT_MODELS; };
-  const w = world({ running: MAX_RUNNING_JOBS, extra: { listModels, getTaskModel: async () => GPT_A, agentEffort: async () => "high" } });
+  const w = world({ running: DEFAULT_MAX_RUNNING_JOBS, extra: { listModels, getTaskModel: async () => GPT_A, agentEffort: async () => "high" } });
   const res = await startJob(chatInput({ agent: "agent-dev", model: GPT_A }), w.deps);
   assert.equal(res.queued, true);
   assert.equal(res.job.effort, "high");
@@ -1780,4 +1787,101 @@ test("an effort given for the task is still refused when it can't be checked", a
   assert.equal(res.ok, false);
   assert.match(res.error, /Couldn't check effort "low"/);
   noLaunch(w);
+});
+
+// ---- a box with its own limit (config.json `maxRunningJobs`) ----
+
+const CONFIG = statePath("config.json");
+/** The box's config.json says `value` (undefined: says nothing), until the test ends. */
+function boxLimit(t, value) {
+  mkdirSync(dirname(CONFIG), { recursive: true });
+  writeFileSync(CONFIG, JSON.stringify(value === undefined ? {} : { maxRunningJobs: value }));
+  t.after(() => rmSync(CONFIG, { force: true }));
+}
+/** The limit, and the lines logged while reading it. */
+function readLimit() {
+  const logged = [];
+  return [maxRunningJobs((line) => logged.push(line)), logged];
+}
+
+test("a box that sets nothing runs 10, the tracker 8 of them, and nothing is logged", (t) => {
+  assert.deepEqual(readLimit(), [10, []]);
+  boxLimit(t, undefined);
+  assert.deepEqual(readLimit(), [10, []]);
+  assert.equal(trackerMaxRunning(), 8);
+});
+
+test("an invalid maxRunningJobs leaves 10 and logs one line, once", (t) => {
+  for (const bad of [2, 0, -5, 4.5, "7", null, true, {}]) {
+    boxLimit(t, 12);
+    assert.deepEqual(readLimit(), [12, []]);
+    boxLimit(t, bad);
+    const [limit, logged] = readLimit();
+    assert.equal(limit, 10, String(bad));
+    assert.equal(logged.length, 1, String(bad));
+    assert.match(logged[0], /maxRunningJobs/);
+    assert.deepEqual(readLimit(), [10, []], "not again for the same value");
+  }
+});
+
+test("a change to the file applies at the next question; a half written file keeps the last value", (t) => {
+  boxLimit(t, 3);
+  assert.deepEqual([maxRunningJobs(), trackerMaxRunning()], [3, 1]);
+  boxLimit(t, 17);
+  assert.deepEqual([maxRunningJobs(), trackerMaxRunning()], [17, 15]);
+  writeFileSync(CONFIG, '{"maxRunningJ');
+  const [limit, logged] = readLimit();
+  assert.equal(limit, 17);
+  assert.equal(logged.length, 1);
+});
+
+test("the config the box serves and saves carries the file's limit, also after an edit under a running server", async (t) => {
+  boxLimit(t, 7);
+  assert.equal((await local.configGet()).maxRunningJobs, 7);
+  boxLimit(t, 4);
+  assert.equal((await local.configGet()).maxRunningJobs, 4);
+  writeFileSync(CONFIG, JSON.stringify({ maxRunningJobs: 6 }));
+  await local.configUpdate({ chatAutoAllow: true });
+  assert.equal(JSON.parse(readFileSync(CONFIG, "utf8")).maxRunningJobs, 6, "a save doesn't write an old copy over the edit");
+});
+
+test("the box's limit holds at launch: one that may queue waits, one that may not is refused", async (t) => {
+  boxLimit(t, 7);
+  const w = world({ running: 6 });
+  const last = await startJob(chatInput({ taskBrief: "last", prompt: "last", name: "last", title: "Last" }), w.deps);
+  assert.equal(last.queued, undefined, JSON.stringify(last));
+  const next = await startJob(chatInput(), w.deps);
+  assert.equal(next.queued, true, JSON.stringify(next));
+  const refused = await startJob(chatInput({ taskBrief: "no queue", prompt: "no queue", name: "no-queue", queueIfFull: undefined }), w.deps);
+  assert.deepEqual([refused.ok, refused.error], [false, CAP_ERROR]);
+  assert.doesNotMatch(CAP_ERROR, /\d/, "the refusal names no number that could be wrong for this box");
+});
+
+test("a lower limit set while more are running leaves them alone, and nothing new starts until there is room", async (t) => {
+  const w = world({ running: 10 });
+  const queued = (await startJob(chatInput(), w.deps)).job;
+  boxLimit(t, 4);
+  for (const j of w.jobs.slice(0, 6)) j.status = "done";
+  assert.equal(await startQueued(w.deps), 0, "4 still run");
+  assert.equal(w.job(queued.id).status, "queued");
+  assert.equal(w.jobs.filter((j) => j.status === "running").length, 4, "nothing was stopped");
+  w.jobs[6].status = "done";
+  assert.equal(await startQueued(w.deps), 1);
+  assert.equal(w.job(queued.id).status, "running");
+});
+
+test("the box's limit holds at resume and in the tracker's share", async (t) => {
+  boxLimit(t, 4);
+  const full = world({ running: 4 });
+  full.jobs.push(runningJob(300, { status: "paused", pausedAt: T0 }));
+  const refused = await resumeJob(full.jobs[4].id, full.deps);
+  assert.deepEqual([refused.ok, refused.error, refused.retriable], [false, CAP_ERROR, true]);
+
+  const lane = world({ tracker: 2 });
+  lane.jobs.push(pausedTracker(1));
+  const resumed = await resumeJob(lane.jobs[2].id, lane.deps);
+  assert.deepEqual([resumed.ok, resumed.error], [false, CAP_ERROR]);
+  const launched = await startJob(chatInput({ queueIfFull: undefined, parentSessionID: "ses_tracker", tracker: { itemId: "itm_9", labelId: "lbl_9", label: "needs review", round: 1, dispatchId: "dsp_99", project: "p" } }), lane.deps);
+  assert.deepEqual([launched.ok, launched.error], [false, CAP_ERROR]);
+  assert.equal((await startJob(chatInput(), lane.deps)).queued, undefined, "a chat's task has the other places");
 });
