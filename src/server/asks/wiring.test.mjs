@@ -309,13 +309,14 @@ test("a new wish written in a side chat gets its own line from there: open, then
 });
 
 /** A line opened from the main conversation, and a task launched while answering it. */
-async function launched(t) {
+async function launched(t, text = "Sell gift cards", parts = []) {
   const w = box(t);
-  w.says("Sell gift cards");
+  if (parts.length) w.answer = JSON.stringify({ parts });
+  const message = w.says(text);
   const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
   w.jobs.push({ id: "job_1", status: "running" });
   await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
-  return { w, ask };
+  return { w, ask, message };
 }
 
 test("the end of the main conversation's turn ties a task it launched to the line it was answering", async (t) => {
@@ -337,12 +338,8 @@ test("a task announced without a line is tied, and a merge reaches the record", 
 
 /** A message the reader files in part: one line opened, and a part of `kind` left over. A task is launched while it is answered. */
 async function leftOver(t, kind) {
-  const w = box(t);
-  w.answer = JSON.stringify({ parts: [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })] });
-  const message = w.says("Sell gift cards. How long do they last?");
-  const { results: [{ asks: [{ ask }] }] } = await w.call("ses_main", [{ op: "lines" }]);
-  w.jobs.push({ id: "job_1", status: "running" });
-  await w.engine.link({ kind: "run", ref: "job_1", fromSession: "ses_main", at: ++w.clock });
+  const parts = [part([1], "request", "Sell gift cards", { title: "Gift cards" }), part([2], kind, "How long they last", { owed: false })];
+  const { w, ask, message } = await launched(t, "Sell gift cards. How long do they last?", parts);
   const turnEnds = async (running) => {
     w.bus.publish({ kind: "stream", sub: "running", sessionId: "ses_main", payload: { running } });
     await flush();

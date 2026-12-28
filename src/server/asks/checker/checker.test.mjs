@@ -477,17 +477,25 @@ test("a rule about 5,000 characters into the project's instructions reaches the 
   assert.equal(w.closings(line)[0].words, WORDS);
 });
 
-test("a merge into another branch than the default closes nothing", async (t) => {
-  const w = checked(t);
-  await w.tick();
-  const line = w.line();
-  w.task(line, { commit: SHA });
-  w.answer = done(/pull request/);
-  await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base: "next", branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
-  await w.tick();
-  assert.equal(w.asked().length, 1);
-  assertAsked(w, line);
-});
+for (const [name, base, merged] of [
+  ["a merge into another branch than the default closes nothing", "next", / merged into another branch$/m],
+  ["a merge recorded without its base closes nothing, and isn't said to be in another branch", undefined, / merged$/m],
+]) {
+  test(name, async (t) => {
+    const w = checked(t);
+    await w.tick();
+    const line = w.line();
+    w.task(line, { commit: SHA });
+    w.answer = done(/pull request/);
+    await w.side.onMerged({ project: PROJECT, repo: "acme/shop", number: 7, sha: SHA, base, branch: "gift-cards", sessionID: "ses_main", at: Date.now() + 1 });
+    await w.tick();
+    assert.equal(w.asked().length, 1);
+    const said = w.asked()[0].instruction.split("\n").find((l) => l.includes("pull request acme/shop#7"));
+    assert.match(said, /\(branch "gift-cards"\)/);
+    assert.match(said, merged);
+    assertAsked(w, line);
+  });
+}
 
 for (const [name, set, clear] of [
   ["running", (w) => w.busy.push("ses_main"), (w) => w.busy.splice(0)],
@@ -530,4 +538,18 @@ test("a question that is over without an answer doesn't read as open at a past m
   assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at - 1 }), "lapsed");
   assert.equal(await stateAt({ state: "lapsed", answeredAt: null, lapsedAt: at + 1 }), "open");
   assert.equal(await stateAt({ state: "open", answeredAt: null }), "open");
+});
+
+test("at a past moment, a task that went on in a new session later still counts as running then", async (t) => {
+  const w = checked(t, { on: false });
+  const line = w.line();
+  const id = w.task(line);
+  w.jobs.find((j) => j.id === id).supersededBy = "job_next";
+  const { created_at: started, ended_at: ended } = w.handle.get("SELECT created_at,ended_at FROM item_run WHERE job_id=?", id);
+  w.handle.run("UPDATE ask_link SET at=? WHERE ref=?", started, id);
+  const { factsOf } = createFacts({ handle: w.handle, store: w.asks, runs: async () => w.jobs, card: async () => null, landed: async () => false, folderOf: async () => null });
+  const tasksAt = async (at) => (await factsOf(line, { at })).facts.tasks.map((x) => [x.status, x.superseded]);
+  assert.deepEqual(await tasksAt(ended - 0.5), [["running", false]]);
+  assert.deepEqual(await tasksAt(ended), []);
+  assert.deepEqual(await tasksAt(null), []);
 });
