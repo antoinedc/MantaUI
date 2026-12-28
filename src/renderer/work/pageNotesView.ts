@@ -25,7 +25,7 @@ export function askNumbers(spots: Spot[], notes: readonly PageNote[], retired: r
   const used = new Set(notes.map((n) => n.n));
   const out = new Map<string, number>();
   for (const s of spots) {
-    const own = notes.filter((n) => n.anchor.id === s.id).map((n) => n.n);
+    const own = notes.filter((n) => n.anchor?.id === s.id).map((n) => n.n);
     if (own.length) {
       out.set(s.id, Math.max(...own));
       continue;
@@ -46,7 +46,7 @@ export function askNumbers(spots: Spot[], notes: readonly PageNote[], retired: r
  */
 export function nextNumber(spots: Spot[], notes: readonly PageNote[], spotId?: string, retired: readonly number[] = []): number {
   const asks = askNumbers(spots, notes, retired);
-  if (spotId !== undefined && asks.has(spotId) && !notes.some((n) => n.anchor.id === spotId)) return asks.get(spotId)!;
+  if (spotId !== undefined && asks.has(spotId) && !notes.some((n) => n.anchor?.id === spotId)) return asks.get(spotId)!;
   return Math.max(spots.length, ...notes.map((n) => n.n), ...retired, ...asks.values()) + 1;
 }
 
@@ -65,12 +65,12 @@ export type Groups = {
 export function noteGroups({ notes, spots, shown, latest, placement, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; latest: number; placement: Record<string, Placement>; retired?: readonly number[] }): Groups {
   const groups: Groups = { yours: [], asks: [], notPlaced: [], earlier: [] };
   for (const note of notes) {
-    if (!laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
+    if (note.anchor && !laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
     else if (note.sent && note.sent.version < latest) groups.earlier.push(note);
     else groups.yours.push(note);
   }
   const nums = askNumbers(spots, notes, retired);
-  groups.asks = spots.filter((s) => !notes.some((n) => n.anchor.id === s.id)).map((s) => ({ ...s, n: nums.get(s.id)! }));
+  groups.asks = spots.filter((s) => !notes.some((n) => n.anchor?.id === s.id)).map((s) => ({ ...s, n: nums.get(s.id)! }));
   for (const list of [groups.yours, groups.notPlaced, groups.earlier]) list.sort((a, b) => a.n - b.n);
   return groups;
 }
@@ -80,12 +80,12 @@ export function marksFor({ notes, spots, shown, retired }: { notes: readonly Pag
   const nums = askNumbers(spots, notes, retired);
   const marks: FrameMark[] = [];
   for (const s of spots) {
-    if (notes.some((n) => n.anchor.id === s.id)) continue;
+    if (notes.some((n) => n.anchor?.id === s.id)) continue;
     const n = nums.get(s.id)!;
     marks.push({ key: askKey(s.id), n, state: "ask", fresh: true, label: `Asked for feedback ${n}: ${s.id}`, anchor: { id: s.id, path: "", ox: 0, oy: 0, quote: null } });
   }
   for (const note of notes) {
-    if (laterThan(note, shown)) continue;
+    if (!note.anchor || laterThan(note, shown)) continue;
     const state = noteState(note, shown);
     marks.push({
       key: noteKey(note.n),
@@ -119,17 +119,19 @@ export function notesBlock(notes: readonly PageNote[], o: { shown: number; spots
   ];
   for (const note of [...notes].sort((a, b) => a.n - b.n)) {
     const a = note.anchor;
-    const ask = a.id !== undefined ? o.spots.find((s) => s.id === a.id)?.ask : undefined;
+    const ask = a?.id !== undefined ? o.spots.find((s) => s.id === a.id)?.ask : undefined;
     lines.push("");
-    lines.push(`${note.n}. ${a.id !== undefined ? "Marked spot" : "Free pin"}${note.version !== o.shown ? ` (written on v${note.version})` : ""}`);
-    lines.push("   ```page-provided");
-    if (a.id !== undefined) lines.push(`   marked_id: ${pageValue(a.id)}`);
-    if (ask) lines.push(`   agent_question: ${pageValue(oneLine(ask))}`);
-    lines.push(`   tag: ${pageValue(a.tag)}`);
-    lines.push(`   path: ${pageValue(shortPath(a.path))}`);
-    if (a.text) lines.push(`   text: ${pageValue(a.text.slice(0, PIN_TEXT_MAX))}`);
-    lines.push(`   offset: x ${a.ox}, y ${a.oy}`);
-    lines.push("   ```");
+    lines.push(`${note.n}. ${!a ? "Whole page" : a.id !== undefined ? "Marked spot" : "Free pin"}${note.version !== o.shown ? ` (written on v${note.version})` : ""}`);
+    if (a) {
+      lines.push("   ```page-provided");
+      if (a.id !== undefined) lines.push(`   marked_id: ${pageValue(a.id)}`);
+      if (ask) lines.push(`   agent_question: ${pageValue(oneLine(ask))}`);
+      lines.push(`   tag: ${pageValue(a.tag)}`);
+      lines.push(`   path: ${pageValue(shortPath(a.path))}`);
+      if (a.text) lines.push(`   text: ${pageValue(a.text.slice(0, PIN_TEXT_MAX))}`);
+      lines.push(`   offset: x ${a.ox}, y ${a.oy}`);
+      lines.push("   ```");
+    }
     const words = note.text.trim();
     if (note.voices.length) {
       lines.push(`   Voice note, transcript: ${words ? `"${oneLine(words)}"` : "(none)"}`);

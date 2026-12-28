@@ -1,6 +1,7 @@
 // Which command the user's words ask for (spec 2026-12-27-voice-mode-v1.md §4): one request to Meta's small model, then pure checks in code
 // before anything runs. A choice is `{ kind: "command", name, args }`, `{ kind: "no_such_command", wanted }`, `{ kind: "unclear", question }`
 // or `{ kind: "not_for_manta" }`.
+import { NOTES_MAX } from "../../shared/voiceWire.mjs";
 import { labelOf, namesOf, projectByName } from "./names.mjs";
 import { TEXTS, textsFor, whichOf } from "./text.mjs";
 
@@ -180,7 +181,7 @@ const NEGATIONS = new Set([
 ]);
 const negations = (words) => words.filter((w) => NEGATIONS.has(w)).length;
 const SENDING = new Set(["send", "submit", "share", "envoie", "envoies", "envoyer", "envoyez", "envoi", "partage", "partager", "partagez", "soumets", "soumettre", "transmets", "transmettre"]);
-const ALL_WORDS = new Set(["all", "both", "every", "them", "tout", "tous", "toute", "toutes"]);
+const ALL_WORDS = new Set(["all", "both", "every", "everything", "them", "tout", "tous", "toute", "toutes"]);
 const ALL_PHRASES = /\b(?:the notes|les notes|les deux|envoie les|envoyer les|envoyez les)\b/;
 
 export const SEND_OR_NOT = TEXTS.en.sendOrNot;
@@ -228,10 +229,171 @@ function enoughHisWords(text, said) {
   return list.filter((w) => his.has(w)).length / list.length >= ENOUGH_HIS_WORDS;
 }
 
+// ---- which notes his words name (a send goes only when they, the open note or the note just left single it out) ------------------------
+
+const numbered = (words, from) => Object.fromEntries(words.split(" ").map((w, i) => [w, from + i]));
+const CARDINALS = {
+  ...numbered("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen", 2),
+  ...numbered("deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize", 2),
+};
+const ORDINALS = {
+  ...numbered("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth", 1),
+  ...numbered("premiere deuxieme troisieme quatrieme cinquieme sixieme septieme huitieme neuvieme dixieme onzieme douzieme treizieme quatorzieme quinzieme seizieme", 1),
+  premier: 1, seconde: 2, thirtieth: 30, vingtieme: 20, trentieme: 30,
+};
+const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, vingt: 20, trente: 30, quarante: 40, cinquante: 50 };
+const LAST = new Set(["last", "dernier", "derniere"]);
+const ONES = new Set(["one", "un", "une"]);
+// anything but a plain list of notes: an exception, a relative note, or several ordinals at once
+const NOT_PLAIN = new Set(["except", "but", "without", "sauf", "sans", "hormis", "next", "previous", "other", "others", "rest", "remaining", "suivant", "suivante", "precedent", "precedente", "autre", "autres", "reste", "premiers", "premieres", "derniers", "dernieres"]);
+const RANGE = new Set(["to", "through", "thru", "until", "a", "jusqu'a", "jusqu'au"]);
+const AND = new Set(["and", "et"]);
+// after these, "one" is a number; after these, it is a pronoun
+const ONE_IS_A_NUMBER_AFTER = new Set(["note", "notes", "number", "numero", "n", "la"]);
+const ONE_IS_A_PRONOUN_AFTER = new Set(["this", "that", "the"]);
+const COUNT_AFTER = new Set(["all", "the", "les", "tous", "toutes"]);
+const AROUND_A_BARE_ONE = new Set(["please", "number", "numero", "note", "yes", "yeah", "oui", "ok", "okay", "just", "juste", "la", "le", "s'", "il", "te", "plait"]);
+
+/** The words with each number as one token: `{ card }`, `{ ord }` (a place; "last" is -1), `{ one }` or `{ word }`. */
+function numberTokens(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const digits = w.match(/^(\d+)(st|nd|rd|th|er|re|e|eme|ieme)?$/);
+    if (digits) out.push(digits[2] ? { ord: Number(digits[1]) } : { card: Number(digits[1]) });
+    else if (w in TENS) {
+      const at = words[i + 1] === "et" ? i + 2 : i + 1;
+      const unit = ONES.has(words[at]) ? 1 : CARDINALS[words[at]];
+      if (unit < 10) out.push({ card: TENS[w] + unit });
+      else if (ORDINALS[words[at]] < 10) out.push({ ord: TENS[w] + ORDINALS[words[at]] });
+      else {
+        out.push({ card: TENS[w] });
+        continue;
+      }
+      i = at;
+    } else if (w === "dix" && CARDINALS[words[i + 1]] >= 7 && CARDINALS[words[i + 1]] <= 9) out.push({ card: 10 + CARDINALS[words[++i]] });
+    else if (w in CARDINALS) out.push({ card: CARDINALS[w] });
+    else if (w in ORDINALS) out.push({ ord: ORDINALS[w] });
+    else if (LAST.has(w)) out.push({ ord: -1 });
+    else if (w === "both") out.push({ count: 2 });
+    else if (ONES.has(w)) out.push({ one: true, word: w });
+    else out.push({ word: w });
+  }
+  return out;
+}
+
+const isNumber = (t) => t !== undefined && (t.card !== undefined || t.ord !== undefined || t.one === true);
+
+/**
+ * The notes one stretch of his words names: `named` (numbers, and places in the page's list), `counts` ("two notes", "les trois": how
+ * many, not which) and `plain` (false when they aren't a plain list). `answer`: these are his newest words, where a bare "one" is note one.
+ */
+function readNumbers(text, answer) {
+  const words = normalized(text);
+  const tokens = numberTokens(words);
+  const named = [];
+  const counts = [];
+  let plain = !words.some((w) => NOT_PLAIN.has(w)) && !/\d\s*[-–—/]\s*\d/.test(String(text));
+  const bare = answer && words.filter((w) => !AROUND_A_BARE_ONE.has(w)).join(" ");
+  tokens.forEach((t, i) => {
+    const [before, previous, next, after] = [tokens[i - 2], tokens[i - 1], tokens[i + 1], tokens[i + 2]];
+    if (isNumber(t) && RANGE.has(next?.word) && isNumber(after)) plain = false;
+    const listed = (AND.has(next?.word) && isNumber(after)) || (AND.has(previous?.word) && isNumber(before));
+    if (t.count) counts.push(t.count);
+    else if (t.card !== undefined) {
+      if (!listed && t.card > 1 && (next?.word === "notes" || COUNT_AFTER.has(previous?.word))) counts.push(t.card);
+      else named.push({ number: t.card });
+    } else if (t.ord !== undefined) {
+      if ((t.ord === 1 || t.ord === -1) && next?.card > 1) plain = false; // "the last two"
+      named.push({ place: t.ord });
+    } else if (t.one) {
+      const pronoun = ONE_IS_A_PRONOUN_AFTER.has(previous?.word) || previous?.ord !== undefined;
+      if (!pronoun && (ONE_IS_A_NUMBER_AFTER.has(previous?.word) || listed || (bare && ONES.has(bare)))) named.push({ number: 1 });
+    }
+  });
+  return { named, counts, plain };
+}
+
+// The words of a plain "send it". Anything else may describe a note by what it says ("the note about the title"), and then nothing is
+// taken to be the note he means.
+const PLAIN_SEND = new Set([
+  ...SENDING, ...YES_WORDS, ...NEGATIONS,
+  ..."a an one please can could would will you now yeah and then just for me my i have him her to hey alright right so um uh here there last".split(" "),
+  ..."un une celle ci celui c' cette ce l' s' stp svp tu peux pouvez pourrais veux voudrais je j' me moi lui leur donc alors maintenant d' accord daccord que qu' viens de ai ici euh bon hein".split(" "),
+  ..."parfait super voila et ma on ben en too aussi great perfect off over let's page".split(" "),
+  ..."allright toutdesuite estceque cestbon looksgood thatsgood wantto".split(" "), // phrases read as one word (`asPhrases`)
+]);
+// words that point to one particular note: plain only when that note, or every draft, is what goes
+const LEFT_WORDS = new Set("left wrote made added ajouter ecrire ecrite ajoutee faite laissee faire".split(" "));
+const OPEN_WORDS = new Set("open current ouverte actuelle".split(" "));
+// and, when what would go is every draft, the words that say all of them or how many
+const PLAIN_ALL = new Set([...ALL_WORDS, "of", "mes", "both", ...Object.keys(CARDINALS), ...Object.keys(TENS)]);
+// and, when he named a number, the words that say which
+const PLAIN_NUMBER = new Set(["only", "juste", "seulement", "number", "numero", "both", ...ONES, ...LAST, ...Object.keys(CARDINALS), ...Object.keys(ORDINALS), ...Object.keys(TENS)]);
+const DIGITS = /^\d+(?:st|nd|rd|th|er|re|e|eme|ieme)?$/;
+
+/** The words with the everyday phrases as one word each: the "all" of "all right" and the "tout" of "tout de suite" don't say all. */
+const asPhrases = (words) => words.join(" ")
+  .replace(/\b(?:all right|tout de suite|est ce que|c' est bon|looks good|that's good|want to)\b/g, (phrase) => phrase.replace(/[ ']/g, ""))
+  .split(" ");
+
+/** Whether every word is plain. `all`, `named`, `left`, `open`: what the words for all, a number, the note left or the open one may stand for. */
+const isPlainSend = (text, { all, named, left, open }) => asPhrases(normalized(text)).every((w) => PLAIN_SEND.has(w)
+  || (all && (PLAIN_ALL.has(w) || DIGITS.test(w)))
+  || (named && (PLAIN_NUMBER.has(w) || DIGITS.test(w)))
+  || (left && LEFT_WORDS.has(w))
+  || (open && OPEN_WORDS.has(w)));
+
+/** `which` of `send_notes`: "this", "all", the numbers of a plain list, or null for anything else. */
+export function parseWhich(which) {
+  const said = String(which).trim().toLowerCase();
+  if (said === "this" || said === "all") return said;
+  if (!/^\d+(?:(?:\s*,\s*|\s+(?:and|et)\s+|\s+)\d+)*$/.test(said)) return null;
+  return [...new Set(said.match(/\d+/g).map(Number))];
+}
+
+/** The note "this" means: the one just left when it still comes first (`leftNote`), else the open one, else the only draft. */
+export function thisNoteOf(screen, leftNote) {
+  const drafts = (screen.page?.notes ?? []).filter((n) => !n.sent);
+  return leftNote ?? screen.page?.current ?? (drafts.length === 1 ? drafts[0].n : null);
+}
+
+/**
+ * Whether what would be sent is what he said. `latest`: his newest words, read first; `words`: with those behind the question they answer,
+ * read when the newest name no note; `saidAll`: he said all of them.
+ */
+function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll, plainIn }) {
+  if (which === null) return false;
+  const newest = readNumbers(latest, true);
+  const said = newest.named.length || !newest.plain ? newest : readNumbers(words, false);
+  if (!said.plain) return false;
+  const notes = [...(screen.page?.notes ?? [])].sort((a, b) => a.n - b.n);
+  const drafts = notes.filter((n) => !n.sent).map((n) => n.n);
+  const current = thisNoteOf(screen, leftNote);
+  if (which === "this" && current === null) return !said.named.length && !said.counts.length && drafts.length === 0;
+  const going = which === "all" ? drafts : which === "this" ? [current] : which;
+  const same = (list) => list.length === going.length && list.every((n) => going.includes(n));
+  if (said.counts.some((count) => count !== going.length)) return false;
+  const all = same(drafts);
+  const named = said.named.length > 0;
+  const onlyDraft = drafts.length === 1 && same(drafts);
+  const plain = isPlainSend(plainIn, {
+    all, named,
+    left: all || named || onlyDraft || (leftNote !== null && same([leftNote])),
+    open: all || named || onlyDraft || same([screen.page?.current]),
+  });
+  if (!plain) return false;
+  if (!named) return which === "all" || same([current]) || (saidAll && all);
+  // the screen holds the newest notes only: with that many, a place counted from the first can't be told
+  if (notes.length >= NOTES_MAX && said.named.some((x) => x.place > 0)) return false;
+  const meant = said.named.map((x) => x.number ?? notes.at(x.place > 0 ? x.place - 1 : -1)?.n);
+  return same([...new Set(meant)]);
+}
+
 /**
  * The checks of section 4, on what the model chose. A failed one becomes `unclear`, and nothing runs.
  * `language`: the call's (chooses the sentences asked back). `words`: all the user's words of this request (with those of the question it answers); `latest`: the newest ones; `question`: the one
- * Manta just asked, which these words answer (to SEND_OR_NOT, anything but a clear yes is judged on `latest` alone); `shown`: the question shown in this call; `leftNote`: the note he left last in this call.
+ * Manta just asked, which these words answer (to SEND_OR_NOT, anything but a clear yes is judged on `latest` alone); `shown`: the question shown in this call; `leftNote`: the note he left last in this call, when it comes before the open one.
  * Besides the model's kinds: `declined` (he turned the open question down), `declined: true` on `not_for_manta` (the same, with nothing
  * to say) and `drop: true` on `unclear` (the earlier words are not carried on).
  */
@@ -269,13 +431,14 @@ export function checkChoice(choice, { words, latest = words, question = null, pr
   if (choice.name === "send_notes") {
     if (!said.some((w) => SENDING.has(w))) return unclear(t.sendNote);
     const drafts = (screen.page?.notes ?? []).filter((n) => !n.sent).length;
-    const which = String(args.which);
-    if (which === "all" && !said.some((w) => ALL_WORDS.has(w)) && !ALL_PHRASES.test(said.join(" "))) {
-      return unclear(t.allOrOne);
-    }
-    if (which === "this" && screen.page?.current == null && leftNote == null && drafts > 1) {
-      return unclear(t.whichNote(drafts));
-    }
+    const which = parseWhich(args.which);
+    const phrased = asPhrases(said);
+    const saidAll = phrased.some((w) => ALL_WORDS.has(w)) || ALL_PHRASES.test(phrased.join(" "));
+    if (which === "all" && !saidAll) return unclear(t.allOrOne);
+    const heard = alone ? latest : words;
+    // asked which note, his answer stands alone: the description that made Manta ask doesn't hold against "this one"
+    const plainIn = question === t.whichNote(drafts) ? latest : heard;
+    if (!sendsWhatHeSaid(which, { latest, words: heard, screen, leftNote, saidAll, plainIn })) return unclear(t.whichNote(drafts));
   }
 
   if (command.sends) {

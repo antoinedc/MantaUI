@@ -251,8 +251,8 @@ test("the four queries of the spec run on a made-up store", async () => {
   const params = { ":trial": "t1", ":start": TRIAL.startsAt, ":end": TRIAL.endsAt };
   const run = (q) => state.db.prepare(q.replace(/^--.*$/gm, "")).all(Object.fromEntries(Object.entries(params).filter(([k]) => q.includes(k)))).map((r) => ({ ...r }));
   assert.deepEqual(run(sql[0]), [
-    { unit: NOTES_UNIT, arm: "notes", usd: 2, tokens: 10, minutes: 1, rounds: 1, finished: 1 },
-    { unit: NONE_UNIT, arm: "none", usd: 4, tokens: 20, minutes: 2, rounds: 2, finished: 1 },
+    { unit: NOTES_UNIT, arm: "notes", usd: 2, tokens: 10, minutes: 1, rounds: 1, finished: 1, unpriced: 0 },
+    { unit: NONE_UNIT, arm: "none", usd: 4, tokens: 20, minutes: 2, rounds: 2, finished: 1, unpriced: 0 },
   ]);
   assert.deepEqual(run(sql[1]), [
     { arm: "none", units: 1, corrected: 1, classifiers: "m1" },

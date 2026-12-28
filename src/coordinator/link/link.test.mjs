@@ -90,6 +90,9 @@ test("through the server: the worker routes, the forge fetch, a tool call with t
   assert.deepEqual(stack.notes().filter((n) => n.type === "forge").map((n) => n.directory), [repo]);
 
   await m.send(); // the call is checked against what is stored
+  m.core.health({ jobId: "j1", attempt: 1, epoch: 1, health: { v: 1, at: 7 } });
+  await until(() => stack.notes().some((n) => n.type === "health"), 10_000);
+  assert.deepEqual(stack.notes().filter((n) => n.type === "health"), [{ type: "health", key: "j1:1", health: { v: 1, at: 7 } }]);
   const answer = await m.core.toolCall({ callId: "c1", convId: "conv-j1", method: "POST", path: "/api/progress", payload: { sessionID: "lie", label: "l" } });
   assert.deepEqual(answer, { status: 200, body: { ok: true } });
   assert.deepEqual(stack.notes().filter((n) => n.type === "api"), [{ type: "api", url: "/api/progress", body: { label: "l", sessionID: "ses_j1" }, elsewhere: [false, false, false] }]);

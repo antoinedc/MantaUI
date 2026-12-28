@@ -883,7 +883,7 @@ describe("pinned feedback in the page panel", () => {
       await fromFrame(pinMsg({ tag: "li", path: "html > body > li:nth-of-type(2)", text: "Connect your bank", quote: { exact: "Connect your bank", prefix: "", suffix: "" }, ox: 0.1, oy: 0.9 }));
       const attached = getPageNotes("lin_onboarding").find((n) => n.n === 7)!;
       expect(attached.anchor).toEqual(anchor({ tag: "li", path: "html > body > li:nth-of-type(2)", text: "Connect your bank", quote: { exact: "Connect your bank", prefix: "", suffix: "" }, ox: 0.1, oy: 0.9 }));
-      expect(attached.anchor.id).toBeUndefined();
+      expect(attached.anchor!.id).toBeUndefined();
       expect(attached).toMatchObject({ text: "About the old heading.", version: 4 });
       await press(sendBtn());
       const text = (api.calls.artifactsSendFeedback as Array<[{ text: string }]>)[0][0].text;

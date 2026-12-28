@@ -551,7 +551,8 @@ function forSpeech({ say, detail }) {
  *   (window.mjs), `hisWords()` (window.mjs `senderRule`), `trackerEvents(slug, {from, to})`, `sessionProject(sessionId)`, `internalSessions()`, `redactor()`,
  *   `writer(sessionId|null)`, `generate(a)`
  * `ahead(slug)`, on the function returned, starts reading a project's last days before its question is known.
- * @returns {((a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>) & { ahead: (slug: string) => void }}
+ * `scrub(texts)`, on it too: `withoutPrivate` over other texts that leave the box (a page's notes).
+ * @returns {((a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>) & { ahead: (slug: string) => void, scrub: (texts: string[]) => Promise<string[]|null> }}
  */
 export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS, warn = console.warn } = {}) {
   let early = null; // { slug, at, range, window }: the last window read ahead
@@ -673,5 +674,20 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     return { ...forSpeech(safe), found: true, stats };
   }
 
-  return Object.assign(lookup, { ahead });
+  /** `texts` without secrets, e-mail addresses, phone and account numbers; null when secrets can't be checked. */
+  async function scrub(texts) {
+    const redactor = await readers.redactor();
+    const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
+    const out = [];
+    for (const text of texts) {
+      // as for news: again once the markdown is off, which would join up a number only when it is spoken
+      const first = await withoutPrivate(redactor, oneLine(text));
+      const clean = first === null ? null : await withoutPrivate(redactor, oneLine(first.replace(/[*_`#]+/g, "")));
+      if (clean === null) return null;
+      out.push(clean);
+    }
+    return out;
+  }
+
+  return Object.assign(lookup, { ahead, scrub });
 }

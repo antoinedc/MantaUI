@@ -61,7 +61,7 @@ function rig(over = {}) {
       refusals: { remediesFor: async () => world.remedies },
       facts: {
         usableAccounts: async () => world.usable, limitResetsAt: async () => world.resetsAt, projectFolderExists: async () => world.projectFolder, folderExists: async () => world.folder,
-        hasAccounts: async () => world.accounts, sessionExists: async () => { if (world.unreadable) throw new Error("couldn't check its session"); return !world.sessionGone; }, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
+        hasAccounts: async () => world.accounts, conversationAtWork: async (sid) => { world.asked = sid; return world.atWork === undefined ? false : world.atWork; }, sessionExists: async () => { if (world.unreadable) throw new Error("couldn't check its session"); return !world.sessionGone; }, routineSchedule: async () => (world.gone ? null : { enabled: !world.paused, nextRunAt: world.paused ? null : world.nextRun }),
       },
     });
     return { ledger, engine };
@@ -1905,3 +1905,41 @@ test("why: an earlier try with no confirmed cause only says it failed", inUtc(()
   const [wait] = await r.engine.waits();
   assert.deepEqual(lines(await why(r, wait)).map((l) => l.replace(/ Manta checked.*$/, "")), ["Fri 15 Jan 07:00: It failed.", "Fri 15 Jan 07:58: Another try was made.", "Fri 15 Jan 07:59: It stalled."]);
 })));
+
+// The chat that started a task has its result and may be doing the work itself (29 questions in 3 days, 19 of them moot).
+const byChat = { parentSessionID: "ses_chat", completionDelivery: "delivered" };
+const quiet = (r) => [r.calls("resume").length, r.calls("tellLead").length, r.rows().filter((x) => x.state === "asking").length];
+
+test("while the chat that started a failed task is at work, nothing is repeated or asked, past the deadline too; then recovery goes on", () => world({ atWork: true }, async (r) => {
+  r.run("job_1", r.item(), { at: T0, endReason: "time-limit", job: byChat });
+  for (let h = 0; h < 10; h++) await r.pass(HOUR);
+  assert.deepEqual(quiet(r), [0, 0, 0]);
+  assert.equal(r.world.asked, "ses_chat");
+  r.world.atWork = false;
+  await r.pass(MIN);
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("when it can't be told whether that chat is at work, that pass does nothing", () => world({ atWork: null }, async (r) => {
+  r.run("job_1", r.item(), { at: T0, endReason: "time-limit", job: byChat });
+  await r.pass(HOUR);
+  assert.deepEqual(quiet(r), [0, 0, 0]);
+  r.world.atWork = false;
+  await r.pass(MIN);
+  assert.equal(r.calls("resume").length, 1);
+}));
+
+test("another task the chat started for the same item, still running, holds recovery too", () => world({}, async (r) => {
+  const item = r.item();
+  r.run("job_2", item, { status: "running", at: T0 - HOUR, job: byChat });
+  r.run("job_1", item, { at: T0, endReason: "time-limit", job: byChat });
+  await r.pass(HOUR);
+  assert.deepEqual(quiet(r), [0, 0, 0]);
+}));
+
+test("a result that hasn't reached the chat, or a task no chat started, is recovered as before", () => world({ atWork: true }, async (r) => {
+  r.run("job_1", r.item(), { at: T0, endReason: "time-limit", job: { ...byChat, completionDelivery: "pending" } });
+  r.run("job_2", r.item({ number: 2 }), { at: T0, endReason: "time-limit" });
+  await r.pass(HOUR);
+  assert.equal(r.calls("resume").length, 2);
+}));

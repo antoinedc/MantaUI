@@ -476,3 +476,14 @@ test("a change to the waiting messages of a session not yet listed reads its inb
   assert.deepEqual(calls, [SID]);
   assert.deepEqual(frames().at(-1).items.map((i) => i.id), ["msg_2"]);
 });
+
+test("what Manta passes to a side chat is never listed as the user's pending message, live or on a re-read", () => {
+  const item = (metadata) => ({ type: "user", id: "msg_1", delivery: "steer", payload: { text: "note", metadata } });
+  const live = (metadata) => inboxOpFromEvent(ev("session.inbox.enqueued", { inboxID: "msg_1", item: item(metadata) }));
+  assert.equal(inboxItemFromV2(item({ askManta: { ask: "ask_1" } })), null);
+  assert.equal(live({ askManta: { ask: "ask_1" } }), null);
+  // The user's own words, passed on from the main chat, stay listed.
+  const from = { askFrom: { sessionId: "ses_a", messageId: "msg_a" } };
+  assert.equal(inboxItemFromV2(item(from))?.text, "note");
+  assert.equal(live(from)?.op, "add");
+});
