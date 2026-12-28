@@ -71,6 +71,7 @@ import {
   listCommands,
   listChildSessions,
   listRawTimeline,
+  readFirstTurnEndSince,
   postSynthetic,
   moveSession,
   listAgents,
@@ -3801,6 +3802,17 @@ test("listRawTimeline { maxPages: 1 } reads only the newest page, still chronolo
   );
   assert.equal(calls.length, 1, "no second page was asked for");
   assert.equal(calls[0].query.order, "desc");
+});
+
+test("readFirstTurnEndSince takes the first turn end since a time, and says so when the page doesn't reach back that far", async () => {
+  const at = (id, type, created, extra = {}) => ({ id, type, time: { created }, ...extra });
+  const newestFirst = [at("i2", "idle", 40, { outcome: "succeeded" }), at("u2", "user", 30), at("i1", "idle", 20, { outcome: "interrupted" }), at("u1", "user", 5)];
+  await withV2({ "GET /api/session/ses_a/message": () => ({ data: newestFirst, cursor: { next: "n" } }) }, async () => {
+    assert.deepEqual(await readFirstTurnEndSince("ses_a", 10), { outcome: "interrupted" });
+    assert.deepEqual(await readFirstTurnEndSince("ses_a", 25), { outcome: "succeeded" });
+    assert.deepEqual(await readFirstTurnEndSince("ses_a", 50), { outcome: null });
+    assert.equal(await readFirstTurnEndSince("ses_a", 4), null);
+  });
 });
 
 test("postSynthetic POSTs the body verbatim (explicit id, queue, resume) and carries err.status (404 = the parent is gone)", async () => {

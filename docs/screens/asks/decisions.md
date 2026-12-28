@@ -31,6 +31,8 @@ It worked if they can find the third thing they asked for, its state and its res
    visit, once seen.
 6. Done follows how the project delivers: merged where merging into main is the delivery, live where the work must be live.
    Still wanting to try it doesn't keep a line open.
+7. "Done since you last looked" comes first: it is what the user should see on opening the conversation. Then Needs you, Didn't
+   finish, Running, Waiting and Done earlier. A folded title looks like the others (the user, 28 December).
 
 **What is internal**
 1. Work started because of the user's words is the ask. Work started for any other reason (review, research, check, fix round) is internal to the ask that needed it.

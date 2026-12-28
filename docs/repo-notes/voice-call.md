@@ -23,6 +23,10 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   writer is told his other projects' names: a source may speak of them, and their news is not this project's.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
+- **News** (`news.mjs`, spec §7): push.mjs offers each notification before sending it (`setNewsOffer`); `desk.offer` answers null with no
+  live call, so nothing waits. Otherwise a send can take up to 30 s: don't await `fireNotify` where the caller has a shorter time limit.
+  push.mjs alone takes waiting news back (its own question answered or withdrawn, never a newer notification), through an abort signal. A
+  restart waits for released sends (`drainAfterNews`, 3 s) before the drain.
 - Meta's small model: only the default `tool_choice` works. It sometimes writes its call as plain text; rules that say "call a tool; write no
   text" reduce that, and a reply with no call is "What should I do?".
 - Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake

@@ -1,0 +1,7 @@
+graph TD
+  click([You click]) --> ctl[The mockup's own control]
+  say([You say it]) --> pick[Box picks one listed option]
+  pick --> ctl
+  ctl --> chk[Named result showing?]
+  chk -->|yes| done([Done])
+  chk -->|no| fail([Not done, and why])
