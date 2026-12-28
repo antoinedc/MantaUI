@@ -48,6 +48,7 @@ Spec: `docs/superpowers/specs/2026-12-28-iphone-side-chats.md`, section 17.
 - **The question also shows in the main chat.** The spec's P3 draws it only in a line. Desktop lists it in both, so P3 should too.
 - **In a line the card has no "Say something else":** the text box under it does that.
 - **One proposal exists** (below); the spec says none.
+- **Agreed, with a limit to know:** a line that needs an action only the user can do (no question card) shows on the project page, not on Home or in the badge. The spec assumes desktop counts the same; it is not checked.
 - **On a step's screen** desktop's note ends after "to read only": "Write below" would be wrong, there is no text box.
 
 ## Reuse
@@ -75,6 +76,7 @@ Merging or splitting lines by hand (said in words, as on desktop), a list across
 
 ## Mockup shortcuts
 - "Say something else" on Home opens the line. The app keeps today's behaviour: it records in place.
+- The talk bar's mic isn't drawn; it stays.
 - Model picker, attachments, Artifacts, Sessions and Files are switched off. The main chat's own bar buttons (sessions, search, actions) aren't drawn; they stay.
 - An answer typed in a line settles the card at once here; in the app Manta reads it and then takes the card down.
 - The question sits at the end of the main chat; recording is a stand-in.
