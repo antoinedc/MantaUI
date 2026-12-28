@@ -254,8 +254,8 @@ This is the whole rule, so the user is never asked "did you mean a box in the de
 
 - Moving changes the **order**. The element is dropped between two siblings, or into another container of the same board;
   a line shows the place before the drop, and the layout reflows. A board moves among the boards the same way.
-- By pointer: a grip on the selected element's left edge. It is the only place where a drag moves the element; a drag
-  anywhere else still moves the boards. Near the edge of a container the place is beside it, not inside it.
+- By pointer: drag the selected element itself (mouse or pen), or the grip on its left edge. A drag anywhere else still
+  moves the boards. Near the edge of a container the place is beside it, not inside it.
 - Without dragging: "Move up" / "Move down" in the note box ("Move left" / "Move right" in a row), and the arrow keys on
   the grip. Each press walks one place, in and out of containers. The box says the place in words: "Now first in Body,
   before List."
@@ -458,7 +458,7 @@ Each step is useful alone.
 - [ ] Resize: handles on any selected element, each target ≥ 24 × 24 px (44 on touch); arrows; − / +; "layout decides" is
       said when measured ≠ asked by more than 1 px.
 - [ ] Move: by the grip and by the two buttons; a line shows the place; the same element is moved, never a copy; works
-      with and without `moveBefore`; a drag anywhere but the grip never moves an element.
+      with and without `moveBefore`; a drag moves only the selected element, from itself or its grip.
 - [ ] Draw: one mark per tool press; the note box says what the agent is told; a drawing never reaches the mockup's own
       controls and is never marked built.
 - [ ] Text and delete as in §7.5.
