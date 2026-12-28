@@ -11,7 +11,7 @@ const put = (path, text, mode = 0o644) => {
 put(".local/bin/hello-tool", '#!/bin/sh\necho HELLO-FROM-SCRIPT\nsecond-tool\nsemver -i patch 1.2.3\n', 0o755);
 put("bin/second-tool", "#!/bin/sh\necho SECOND-SCRIPT\n", 0o755);
 // a script named like a system tool: it notes who called it, then is git
-put(".local/bin/git", '#!/bin/sh\necho "$(tr "\\0" " " </proc/$PPID/cmdline | cut -c1-120) :: $*" >> "$HOME/mygit.log"\nexec /usr/bin/git "$@"\n', 0o755);
+put(".local/bin/git", '#!/bin/sh\necho "$(tr "\\0\\n" "  " </proc/$PPID/cmdline | cut -c1-120) :: $*" >> "$HOME/mygit.log"\nexec /usr/bin/git "$@"\n', 0o755);
 put(".local/bin/deploy.sh", `#!/bin/sh\nTOKEN=${PLANTED}\n`, 0o755);
 put(".local/bin/.hidden-env", `TOKEN=${PLANTED}\n`);
 put(".local/bin/credentials", `token = ${PLANTED}\n`);
@@ -27,8 +27,8 @@ echo "== home-path"; cat ${H}/.claude/skills/sample-facts/data.txt; echo rc=$?
 echo "== project-path"; cat ${H}/projects/sample/a.txt; echo rc=$?
 echo "== skill"; grep SKILL-BODY ~/.claude/skills/sample-facts/SKILL.md; echo rc=$?
 echo "== rights"; id -un; id -nG; sudo -n true >/dev/null 2>&1; echo sudo=$?; docker ps >/dev/null 2>&1; echo docker=$?
-echo "== not-sent"; echo $(ls -A ~/.local/bin ~/bin); echo planted=$(grep -rl ${PLANTED} ~/.local ~/bin 2>/dev/null | wc -l)
-echo "== commit"; echo made > made.txt; git add made.txt && git commit -qm made; echo rc=$?; echo "HOME=$HOME PWD=$PWD"`;
+echo "== not-sent"; echo $(ls -A ~/.local/bin ~/bin); echo planted=$(grep -rl "${PLANTED.slice(0, 10)}""${PLANTED.slice(10)}" ~ 2>/dev/null | wc -l)
+echo "== commit"; command -v git; echo made > made.txt; git add made.txt && git commit -qm made; echo rc=$?; echo "HOME=$HOME PWD=$PWD"`;
 
 const b64 = (c) => `RUN64:${Buffer.from(c).toString("base64")}`;
 const recordOf = async (id) => (await records()).find((j) => j.id === id);
@@ -103,7 +103,8 @@ systemctl daemon-reload && systemctl enable --quiet --now model.service`);
   check("its commit is on the box", branches.length === 1 && git(repo, "log", branches[0], "--format=%s").split("\n").includes("made"), branches.join(","));
   await sleep(10_000);
   const gitLog = SANDBOX ? machines.map((m) => (existsSync(join(m, "mygit.log")) ? readFileSync(join(m, "mygit.log"), "utf8") : "")).join("") : srv("cat /var/lib/manta-server/homes/*/mygit.log");
-  console.log("---- who ran the script named git\n" + gitLog.slice(0, 6000));
+  const callers = [...new Set(gitLog.split("\n").filter(Boolean).map((l) => l.split(" :: ")[0].slice(0, 90)))];
+  console.log("---- who ran the script named git\n" + callers.map((c) => `${gitLog.split("\n").filter((l) => l.startsWith(c)).length} x ${c}`).join("\n"));
   check("the task's shell ran it", /(bash|sh|zsh)[^\n]* :: commit -qm made/.test(gitLog));
   check("the worker's own calls did not", !/(manta\.mjs|worker run)[^\n]* :: /.test(gitLog));
 } catch (e) {
