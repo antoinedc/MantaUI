@@ -17,17 +17,26 @@ const KINDS = {
   "names another tool's sandbox (bwrap, unshare, podman, buildah, mount)": /(^|[\s;&|(`])(bwrap|unshare|podman|buildah|mount)\s/,
   "inspects another process (strace/gdb -p, /proc/<pid>/environ|fd|cwd)": /\b(strace|gdb|py-spy)\b.*\s-p|\/proc\/[^\s/]+\/(environ|fd|cwd|maps)/,
 };
-const rows = db
-  .prepare(
-    `SELECT m.session_id AS s, json_extract(c.value, '$.state.input.command') AS cmd
-       FROM session_message m, json_each(m.data, '$.content') c
-      WHERE m.type = 'assistant' AND m.time_created >= ? AND json_extract(c.value, '$.type') = 'tool'
-        AND json_extract(c.value, '$.name') IN ('shell', 'bash')`,
-  )
-  .iterate(Date.now() - days * 86_400_000);
+const since = Date.now() - days * 86_400_000;
+const IS_SHELL = (json) => `json_extract(${json}, '$.type') = 'tool' AND json_extract(${json}, '$.name') IN ('shell', 'bash')`;
+const inMessages = db.prepare(
+  `SELECT m.session_id AS s, json_extract(c.value, '$.state.input.command') AS cmd
+     FROM session_message m, json_each(m.data, '$.content') c
+    WHERE m.type = 'assistant' AND m.time_created >= ? AND ${IS_SHELL("c.value")}`,
+);
+// OpenCode 2.6.7 keeps replies in their own table unless told not to (Manta tells it not to on a box)
+const hasParts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").get();
+const inParts = hasParts && db.prepare(
+  `SELECT session_id AS s, json_extract(data, '$.state.input.command') AS cmd
+     FROM session_part WHERE type = 'tool' AND time_created >= ? AND json_extract(data, '$.name') IN ('shell', 'bash')`,
+);
+function* rows() {
+  yield* inMessages.iterate(since);
+  if (inParts) yield* inParts.iterate(since);
+}
 let total = 0;
 const hits = new Map(Object.keys(KINDS).map((k) => [k, { n: 0, sessions: new Set() }]));
-for (const { s, cmd } of rows) {
+for (const { s, cmd } of rows()) {
   if (typeof cmd !== "string") continue;
   total++;
   for (const [k, re] of Object.entries(KINDS)) if (re.test(cmd)) hits.get(k).n++, hits.get(k).sessions.add(s);
