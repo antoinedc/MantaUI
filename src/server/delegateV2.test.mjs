@@ -2,6 +2,7 @@
 // raw-outcome completion, the N7 result post, V2-native command adoption,
 // no-worktree retention, open-session. Every opencode / tmux read is an injected
 // fake over one in-memory "world"; no live anything.
+import { DEFAULT_MAX_RUNNING_JOBS } from "../shared/jobLimit.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
@@ -27,13 +28,12 @@ import {
   outcomeToTerminal,
   commandDisplayName,
   mintSessionId,
-  MAX_RUNNING_JOBS,
 } from "./delegate.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
 const CAP_ERROR =
-  "too many background jobs running (10). Do not retry — either wait for one to finish, or do this work yourself.";
+  "too many background jobs running. Do not retry — either wait for one to finish, or do this work yourself.";
 
 const httpErr = (status, message = `opencode ${status}`) => Object.assign(new Error(message), { status });
 const netErr = () => new Error("fetch failed");
@@ -250,14 +250,14 @@ test("startCommandJob: a plan-agent parent stays plan (explicit agent on create 
 });
 
 test("startCommandJob refuses at the cap — same message as startJob — before creating anything", async () => {
-  const running = Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => v2Job({ id: `cap0000${i}`, childSessionID: `ses_c${i}` }));
+  const running = Array.from({ length: DEFAULT_MAX_RUNNING_JOBS }, (_, i) => v2Job({ id: `cap0000${i}`, childSessionID: `ses_c${i}` }));
   const w = world({ jobs: running });
   const res = await startCommandJob(startInput(), w.deps);
   assert.deepEqual(res, { ok: false, error: CAP_ERROR });
   assert.equal(w.calls.create.length, 0);
   assert.equal(w.calls.window.length, 0);
   assert.equal(w.calls.run.length, 0);
-  assert.equal(w.jobs.length, MAX_RUNNING_JOBS, "no record was added");
+  assert.equal(w.jobs.length, DEFAULT_MAX_RUNNING_JOBS, "no record was added");
 });
 
 test("startCommandJob refuses a run from inside a background job's own session (no nesting)", async () => {

@@ -1,12 +1,13 @@
 // The list of asks behind side chats: `asks:list` and `asks:seen` (wire types src/shared/askTypes.ts). Made on every read from the ask record
 // and the box's own facts: no model call, no transcript.
 import { RequestError, refuse } from "../requests/errors.mjs";
-import { NOW_MAX, textProblem } from "./text.mjs";
+import { NOW_MAX, isWaiting, textProblem } from "./text.mjs";
 
 const LIST_MAX = 200;
 const FILED_MAX = 200;
 const OUTCOME_MAX = 200;
 const FOLDER_KEPT_MS = 5 * 60 * 1000;
+const GAVE_UP = "Manta couldn't get this going. Continue it or drop it?";
 const UNFINISHED = new Set(["failed", "stopped", "paused"]);
 
 /** `text` when it can be shown to the user as it is: short, plain, and naming none of `agents`. Else null. */
@@ -102,9 +103,12 @@ export function createAsksRead({
     else if (ask.state === "dropped" || (ask.state === "done" && ask.seen_at !== null)) state = "earlier";
     else if (ask.state === "done") state = "done";
     else if (running) state = "running";
+    else if (ask.needs_text) state = "needs";
+    else if (isWaiting(ask, now())) state = "waiting";
     // (what couldn't be read is never "didn't finish")
     else if (!queued && UNFINISHED.has(last?.status) && background === false && carried.get(last.id) === false) state = "stopped";
-    else state = "still";
+    else if (!queued && ask.gave_up) state = "needs";
+    else state = "waiting";
 
     const agents = [...new Set(mine.map((r) => r.job.agentName).filter(Boolean))];
     // The newest sub-line fit to show: the ask's own, or what one of its runs started with.
@@ -117,11 +121,13 @@ export function createAsksRead({
     if (question) line = plainText(question.text, agents) ?? "Waiting for your answer";
     else if (ask.state === "dropped") line = "Dropped";
     else if (ask.state === "done") line = plainText(ask.result, agents) ?? "Finished";
-    else if (sub) line = sub;
-    else if (running) line = "Working on it";
-    else if (queued) line = "Waiting to start";
-    else if (state === "stopped") line = "It didn't finish";
-    else line = ask.work_session || mine.length ? "Nothing is running" : "Nothing started yet";
+    else if (running) line = sub ?? "Working on it";
+    else if (ask.needs_text) line = plainText(ask.needs_text, agents) ?? "Waiting for you";
+    else if (isWaiting(ask, now())) line = plainText(ask.wait_text, agents) ?? "Waiting";
+    else if (state === "needs") line = GAVE_UP;
+    else if (state === "stopped") line = sub ?? "It didn't finish";
+    else if (queued) line = sub ?? "Waiting to start";
+    else line = "Manta is picking this up"; // nothing says why it doesn't move: the sweep asks (work.mjs)
 
     const messageId = work ? null : (ask.opened_message ?? family.flatMap((a) => store.messagesOf(a.id)).filter((m) => m.how === "opened").sort((x, y) => x.at - y.at)[0]?.message_id);
 
@@ -135,6 +141,7 @@ export function createAsksRead({
       ...(ask.link ? { link: ask.link } : {}),
       movedAt: Math.max(ask.updated_at, ...mine.map((r) => endedAt(r.job))),
       ...(question ? { question } : {}),
+      ...(state === "waiting" && isWaiting(ask, now()) && ask.wait_until ? { until: ask.wait_until } : {}),
       seen: ask.seen_at !== null,
       open: { sessionId: work ?? liveSession(ask.home_session), ...(messageId ? { messageId } : {}) },
       runs: mine.map((r) => ({ id: r.job.id, line: runLine(r.job, r.said, agents, carried.get(r.job.id) === true), state: r.job.status })),

@@ -420,6 +420,16 @@ describe("SecretsSettings (Settings → Secrets)", () => {
     expect(h!.docQuery('div[role="dialog"]')).toBeNull();
   });
 
+  it("Add dialog: Manta's own workspace is not a project to pick", async () => {
+    const agents: Project = { tmuxSession: "manta-agents", defaultCwd: "~", attached: false, windows: [] };
+    await mountSettings({}, () => {}, [agents, ...projects]);
+    click(buttonIn(h!.container, "+ Add secret"));
+    click(buttonIn(h!.docQuery('div[role="dialog"]')!, "A project"));
+    const select = h!.docQuery('select[aria-label="Project"]') as HTMLSelectElement;
+    expect(Array.from(select.options, (o) => o.value)).toEqual(["manta"]);
+    expect(select.value).toBe("manta");
+  });
+
   it("Add dialog shows the server error and stays open", async () => {
     await mountSettings({ secretsSet: () => Promise.resolve({ ok: false, error: "nope" }) });
     click(buttonIn(h!.container, "+ Add secret"));

@@ -145,6 +145,47 @@ test("the opening message of a run has the record's message id", async () => {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const round = (key) => ({ ...job, launch: { model: opts.model }, permission: [], place: { on: "machine", key } });
 
+const turns = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
+
+test("a machine that takes 100 s is waited for; after 135 s the launch goes to the box and the late run is abandoned", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let land;
+  const { remote, calls } = setup({ submit: () => new Promise((r) => (land = () => r({ ok: true, fresh: true }))) });
+  let answer;
+  void remote.launch(job, opts).then((a) => (answer = a));
+  await turns();
+  t.mock.timers.tick(100_000);
+  await turns();
+  assert.equal(answer, undefined);
+  land();
+  await turns();
+  assert.deepEqual(answer, { accepted: true, sessionId: "ses_1" });
+  assert.deepEqual(calls.filter(([n]) => n === "abandon"), []);
+
+  answer = undefined;
+  void remote.launch(job, opts).then((a) => (answer = a));
+  await turns();
+  t.mock.timers.tick(135_000);
+  await turns();
+  assert.deepEqual(answer, { accepted: false, why: "no machine in time" });
+  land();
+  await turns();
+  assert.deepEqual(calls.filter(([n]) => n === "abandon"), [["abandon", "j1:1"], ["abandon", "j1:1"]]);
+});
+
+test("a coordinator that doesn't say whether a project is ready is given up on after 45 s, not after a launch's whole wait", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { remote } = setup({ capacity: () => new Promise(() => {}) });
+  let error;
+  remote.room(job).catch((e) => (error = e.message));
+  await turns();
+  t.mock.timers.tick(45_000);
+  await turns();
+  assert.match(error, /did not answer in time/);
+});
+
 test("work that is late before the submission never submits", async () => {
   let release;
   const { remote, calls } = setup({}, { launchMs: 30, loginFor: () => new Promise((r) => (release = () => r({ token: "t" }))) });
@@ -726,11 +767,11 @@ for (const how of ["launch", "follow-up"]) {
     assert.deepEqual(await answeredAfter(t, 150_000, how), { accepted: false, submits: 1, abandoned: 1, counted: [["srv1", false]] });
   });
 
-  test(`a ${how} that does not go to a server keeps 45 s`, async (t) => {
-    assert.deepEqual(await answeredAfter(t, 45_000, how, { own: false }), { accepted: false, submits: 1, abandoned: 1 });
+  test(`a ${how} that does not go to a server has 135 s`, async (t) => {
+    assert.deepEqual(await answeredAfter(t, 135_000, how, { own: false }), { accepted: false, submits: 1, abandoned: 1 });
   });
 }
 
-test("a follow-up of a Freestyle task keeps 45 s also with a server listed", async (t) => {
-  assert.deepEqual(await answeredAfter(t, 45_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
+test("a follow-up of a Freestyle task has 135 s also with a server listed", async (t) => {
+  assert.deepEqual(await answeredAfter(t, 135_000, "follow-up", { freestyleHolds: true }), { accepted: false, submits: 1, abandoned: 1 });
 });

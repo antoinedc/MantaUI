@@ -348,6 +348,8 @@ test("registry.remove: takes one project out of the list and saves; the folder i
   assert.equal(await reg.remove("nope-0123456789"), null, "an unknown slug removes nothing");
   const removed = await reg.remove(a.slug);
   assert.equal(removed.slug, a.slug);
+  assert.deepEqual((await reg.removed()).map((p) => [p.slug, p.paths]), [[a.slug, removed.paths]]);
+  assert.ok(removed.paths.length > 0);
   assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
   assert.equal(await reg.get(a.slug), null);
   assert.equal(saved.at(-1), `Remove project ${a.slug}`);
@@ -449,7 +451,11 @@ test("resolve (staleMs): an answer that expired a moment ago is returned at once
   await new Promise((res) => setTimeout(res, 20));
   assert.ok(calls > callsAfterFirst, "and a renewal was started");
   release();
-  await new Promise((res) => setTimeout(res, 50));
+  // the renewal runs real git, so it has no fixed duration: wait until its answer is the one served
+  for (let i = 0; (await r.resolve(root)) === answered; i++) {
+    assert.ok(i < 1_000, "the renewal never finished");
+    await new Promise((res) => setTimeout(res, 10));
+  }
   const renewed = calls;
   t += 5_000; // far beyond the stale window: the caller waits for a real lookup
   gate = null;

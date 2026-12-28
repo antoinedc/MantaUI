@@ -107,6 +107,8 @@ import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { allBackFromMachine, branchForMachine, earlierConversation, FRESH_NOTE, leftOnlyThere, NO_SUMMARY, ON_MACHINE, onBox } from "../coordinator/runs/recovery.mjs";
 import { deriveWorktree } from "../shared/worktree.mjs";
 import { offBox, onMachine } from "../shared/jobPlace.mjs";
+import { takesBoxSlot } from "../shared/jobLimit.mjs";
+import { maxRunningJobs, trackerMaxRunning } from "./jobLimit.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, redactCommandSecrets, runningCommandsOf } from "../shared/jobEndFacts.mjs";
@@ -127,7 +129,7 @@ const STORE_PATH = statePath("delegate-jobs.json");
 
 // Single-writer serialization for the jobs store (BET-770 P2-1/2-2/2-3). Every
 // read-modify-write mutation of the jobs array runs inside `jobsLock`, shared by
-// ALL writers: startJob (+ the MAX_RUNNING_JOBS check), adoptSubagentJob,
+// ALL writers: startJob (+ the job limit check), adoptSubagentJob,
 // finishV2Job, stopJob, deleteJob, the activity poller, and the sweeper. Without
 // this, a stale activity-poller write could resurrect a terminal job to
 // `running`, a just-completed job could be flipped to "timed out", and two
@@ -164,16 +166,14 @@ export const withSessionLock = (sid, fn) => withSessionResources(sid, fn);
 
 // Max concurrently `running` jobs, counted box-wide. A launch a chat asks for (`queueIfFull`) that finds the box full is kept as a
 // `queued` record (no child, worktree or window; it holds no slot) and starts by itself when a slot frees; every other launch is
-// refused by the cap.
-export const MAX_RUNNING_JOBS = 10;
-// The tracker's tasks may hold at most this many slots, so the work a person asks for always has room (spec §C, "Fairness").
-export const TRACKER_MAX_RUNNING = MAX_RUNNING_JOBS - 2;
+// refused by the cap. The limit is the box's own (`jobLimit.mjs`), as is the tracker's share of it: the tracker's tasks leave two
+// places, so the work a person asks for always has room (spec §C, "Fairness").
 // A queued record that has waited this long ends `failed` and its chat is told once.
 export const QUEUE_MAX_WAIT_MS = 24 * 60 * 60_000;
 // Cap-refusal copy, spelled exactly for the UI/REST consumer and pinned by
 // delegate.test.mjs.
 export const CAP_ERROR =
-  "too many background jobs running (10). Do not retry — either wait for one to finish, or do this work yourself.";
+  "too many background jobs running. Do not retry — either wait for one to finish, or do this work yourself.";
 // A Manta-owned segment that runs past its `ceilingMs` (default 4 h, spec 2026-11-14 A3) → `failed`, endReason
 // "time-limit". A job that makes no progress for 15 minutes is ended as stalled (jobLiveness.judgeStall).
 const EXTEND_MAX_CEILING_MS = 12 * 60 * 60_000;
@@ -1061,7 +1061,8 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
+// (`noSlot` is sent: the app counts the box's places with it, `takesBoxSlot`.)
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, neverRules: _never, queued: _queued, requeue: _rq, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, askRef: _ar, askPending: _ap, askNote: _an, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -1810,20 +1811,20 @@ function launchRefusal(jobs, parentSessionID, input, at) {
   if (jobs.find((j) => j.childSessionID === parentSessionID && countsTowardCap(j))) {
     return { ok: false, error: "a background job cannot start another background job" };
   }
-  if (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) {
+  if (jobs.filter(countsTowardCap).length >= maxRunningJobs()) {
     return { ok: false, error: CAP_ERROR };
   }
-  // The tracker's own launch keeps a lane for the work a person asked for: it holds at most TRACKER_MAX_RUNNING slots, and it never takes
+  // The tracker's own launch keeps a lane for the work a person asked for: it holds at most `trackerMaxRunning()` slots, and it never takes
   // a slot that a queued chat task is waiting for. Both read as "no capacity", which the tracker already waits on.
   if (trackerRefOf(input) && trackerLaneFull(jobs, at)) return { ok: false, error: CAP_ERROR };
   return null;
 }
 
-// The tracker's lane: it holds at most TRACKER_MAX_RUNNING slots and never takes one a queued chat task waits for. A launch and a resume of the
+// The tracker's lane: it holds at most `trackerMaxRunning()` slots and never takes one a queued chat task waits for. A launch and a resume of the
 // tracker's task ask the same question.
-const trackerLaneFull = (jobs, at) => jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= TRACKER_MAX_RUNNING || jobs.some((j) => waitsForSlot(j, at));
+const trackerLaneFull = (jobs, at) => jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= trackerMaxRunning() || jobs.some((j) => waitsForSlot(j, at));
 // Every cap a tracker launch can be refused by (`launchRefusal`'s two), as one question: may the tracker start a task now?
-const trackerHasSlot = (jobs, at) => jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !trackerLaneFull(jobs, at);
+const trackerHasSlot = (jobs, at) => jobs.filter(countsTowardCap).length < maxRunningJobs() && !trackerLaneFull(jobs, at);
 
 // ---- the queue: a launch a chat asked for that found the box full (`queueIfFull`) is a `queued` record until a slot frees ----
 const isQueued = (j) => j?.status === "queued";
@@ -2391,7 +2392,7 @@ export async function adoptSubagentJob(
     }
   }
 
-  // We deliberately do NOT enforce MAX_RUNNING_JOBS and do NOT enforce the no-nesting rule:
+  // We deliberately do NOT enforce the box's job limit and do NOT enforce the no-nesting rule:
   // opencode has already started this session, so refusing to record it would only make it
   // invisible. No worktree is created and no prompt is sent — the session is adopted.
   const adopted = await adoptExistingSession(
@@ -3183,7 +3184,7 @@ async function queuePass(deps) {
   const { load = loadJobs, now = () => Date.now() } = deps;
   const held = new Set(); // refused by the gate in this pass: asked again at the next one
   let started = 0;
-  for (let round = 0; round < MAX_RUNNING_JOBS * 4; round++) {
+  for (let round = 0; round < maxRunningJobs() * 4; round++) {
     const jobs = (await load()) ?? [];
     const waiting = queuedInOrder(jobs).filter((j) => !startingQueued.has(j.id));
     if (waiting.length === 0) break;
@@ -3200,7 +3201,7 @@ async function queuePass(deps) {
       continue;
     }
     // with the box's slots taken only a machine can start something: a record it can take passes older ones, which only the box can run
-    const full = jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
+    const full = jobs.filter(countsTowardCap).length >= maxRunningJobs();
     if (full && !deps.remote) break;
     const next = full ? await nextForMachine(waiting, held, deps) : waiting.find((j) => !held.has(j.id) && !notesHeld(j, now()));
     if (!next) break;
@@ -3767,7 +3768,7 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
 //
 // `paused` is a distinct, non-terminal state. A paused job keeps its window,
 // worktree and branch; only its V2 child session is interrupted. Paused jobs
-// do NOT count against the global running cap (MAX_RUNNING_JOBS counts only
+// do NOT count against the global running cap (the box's job limit counts only
 // `running`), so parking a job frees a slot while keeping its work intact.
 //
 // pause → pauseJob flags the job; at its next completed-tool-part boundary
@@ -3979,7 +3980,7 @@ export async function resumeJob(id, deps = {}) {
     // paused and let the caller retry.
     const running = jobs.filter(countsTowardCap).length;
     // (a resumed tracker task is in the tracker's lane like a new one: at most 8 of them, and not into a slot a queued chat task waits for)
-    if (!offBox(job) && (running >= MAX_RUNNING_JOBS || (trackerRefOf(job) && trackerLaneFull(jobs, (deps.now ?? Date.now)())))) {
+    if (!offBox(job) && (running >= maxRunningJobs() || (trackerRefOf(job) && trackerLaneFull(jobs, (deps.now ?? Date.now)())))) {
       return { ok: false, error: CAP_ERROR, retriable: true };
     }
     return registerV2Resume(jobs, idx, job, preparedResume, deps);
@@ -4202,7 +4203,7 @@ const isTerminal = (j) => j?.status === "done" || j?.status === "failed" || j?.s
 
 /** The ONE accounting predicate: does this record use one of the box-wide job slots? A session Manta merely observes never does. */
 export function countsTowardCap(job) {
-  return job?.status === "running" && job?.origin !== "observed" && !offBox(job) && !job.noSlot;
+  return takesBoxSlot(job);
 }
 
 /** Who reports this job's result to its parent. Records from before the field existed: adopted subagents were always opencode's. */
@@ -7512,7 +7513,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const recheck = stub ? queuedRoundRefusal(jobs, stub) : continueRefusal(jobs, id, args, deps);
       if (!recheck.ok) return recheck;
       // a chat's round that finds the box full (or older queued work waiting) is kept as a queued round, like a new launch
-      const full = !offBox(recheck.job) && (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS || (!!trackerRefOf(input) && trackerLaneFull(jobs, now())));
+      const full = !offBox(recheck.job) && (jobs.filter(countsTowardCap).length >= maxRunningJobs() || (!!trackerRefOf(input) && trackerLaneFull(jobs, now())));
       if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
       const queueIt = !stub && input?.queueIfFull === true && !offBox(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
       if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };
@@ -7954,7 +7955,7 @@ export async function startCommandJob(input, deps = {}) {
     if (jobs.find((j) => j.childSessionID === parentSessionID && countsTowardCap(j))) {
       return { ok: false, error: "a background job cannot start another background job" };
     }
-    if (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return { ok: false, error: CAP_ERROR };
+    if (jobs.filter(countsTowardCap).length >= maxRunningJobs()) return { ok: false, error: CAP_ERROR };
     return null;
   };
   // Cheap early refusal (re-checked atomically below, before anything is created).
@@ -8415,7 +8416,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // (`machineOnly`: a queued record offered to a machine, or a tracker launch the box has no slot for: it takes none of them, see `takeLocalSlot`)
     let machineOnly = !!queuedStub && input.machineOnly === true;
     if (queuedStub) {
-      if (!machineOnly && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return { ok: false, error: CAP_ERROR, stillQueued: true };
+      if (!machineOnly && jobs.filter(countsTowardCap).length >= maxRunningJobs()) return { ok: false, error: CAP_ERROR, stillQueued: true };
     } else {
       if (input?.queueIfFull === true) {
         // the same chat asking for the same work again gets the record it already has, with its place in line
@@ -9089,7 +9090,7 @@ async function takeLocalSlot(id, deps) {
     if (at === -1) return {};
     const { noSlot: _noSlot, ...job } = jobs[at];
     const older = job.requeue && queuedInOrder(jobs).some((j) => waitsForSlot(j, now()) && j.queuedAt <= job.requeue.queuedAt);
-    if (jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !older && !(job.tracker && trackerLaneFull(jobs, now()))) {
+    if (jobs.filter(countsTowardCap).length < maxRunningJobs() && !older && !(job.tracker && trackerLaneFull(jobs, now()))) {
       jobs[at] = job;
       await save(jobs);
       return { job };
@@ -9372,7 +9373,7 @@ async function roundToBox(job, why, deps, { reconciled }) {
     if (at === -1) return null;
     const halted = live[at].stopRequested || live[at].pauseRequested;
     if (halted && fromMachine) return live[at];
-    if (!halted && live.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return null;
+    if (!halted && live.filter(countsTowardCap).length >= maxRunningJobs()) return null;
     live[at] = {
       ...live[at],
       place: undefined,

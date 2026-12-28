@@ -86,6 +86,13 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
     openLaunches(kind) { return open().prepare(OPEN_LAUNCHES_SQL).all(kind).map((r) => JSON.parse(r.data)); },
     jobsOfChild(sessionId) { return open().prepare(`SELECT data FROM request_delivery WHERE kind='job' AND ${JOB_SESSION}=? ORDER BY rowid`).all(sessionId).map((r) => JSON.parse(r.data)); },
     entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
+    /** The snapshots retention may act on: pinned by a ref, not pruned, their work ended at or before `cutoff`. The database picks them, so
+     * the thousands of records that aren't due are never parsed. A receipt with no ref (a directory) is never one. */
+    duePins(cutoff) {
+      return open().prepare(`SELECT s.id,s.data FROM request_delivery s JOIN request_delivery t ON t.kind='terminal' AND t.id=s.id
+        WHERE s.kind='snapshot' AND coalesce(json_extract(s.data,'$.ref'),'')<>'' AND coalesce(json_extract(s.data,'$.pruned'),0)=0
+        AND json_type(t.data,'$.at') IN ('integer','real') AND json_extract(t.data,'$.at')<=? ORDER BY s.rowid`).all(cutoff).map((r) => ({ id: r.id, data: JSON.parse(r.data) }));
+    },
     /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
      * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
     requestSettled(requestId) {

@@ -352,3 +352,16 @@ test("a message with neither a reading nor a filing holds the tie until it is fi
   w.store.decide("msg_unfiled", "", MAIN, "none");
   assert.equal((await w.ties.tieLoose(MAIN)).length, 1);
 });
+
+test("work from a reply to the box's pick-up of open lines is tied to nothing, even with one line's message steered in", async (t) => {
+  const w = box(t);
+  const cards = w.line("Gift cards");
+  w.post({ source: "manta", manta: { kind: "pick-up" } });
+  w.reply();
+  await w.launch("job_1");
+  w.user(cards.message);
+  w.reply();
+  await w.launch("job_2");
+  assert.deepEqual(await w.ties.tieLoose(MAIN), []);
+  assert.deepEqual([w.lineOf("run", "job_1"), w.lineOf("run", "job_2")], ["", ""]);
+});

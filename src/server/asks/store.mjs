@@ -22,8 +22,13 @@ export const ASK_SQL = Object.freeze({
   pendingReadings: "SELECT * FROM ask_reading WHERE state='pending' AND at>=? ORDER BY at",
   leftReadings: "SELECT * FROM ask_reading WHERE state IN ('failed','done') AND at>=?",
   tiedTo: "SELECT ask_id FROM ask_message WHERE message_id=? AND ask_id<>''",
-  update: "UPDATE ask SET title=?,state=?,now_text=?,now_at=?,result=?,link=?,reason=?,updated_at=?,ended_at=? WHERE id=?",
+  update: "UPDATE ask SET title=?,state=?,now_text=?,now_at=?,result=?,link=?,reason=?,updated_at=?,ended_at=?,needs_text=?,wait_text=?,wait_until=?,wait_at=? WHERE id=?",
+  clearFacts: "UPDATE ask SET needs_text=NULL,wait_text=NULL,wait_until=NULL,wait_at=NULL WHERE id=?",
+  resetPicks: "UPDATE ask SET picks=NULL,picked_at=NULL,gave_up=NULL WHERE id=?",
+  picked: "UPDATE ask SET picks=COALESCE(picks,0)+1,picked_at=? WHERE id=?",
+  gaveUp: "UPDATE ask SET gave_up=? WHERE id=?",
   event: "INSERT INTO ask_event(ask_id,kind,data,at) VALUES (?,?,?,?)",
+  reopened: "SELECT MAX(at) AS at FROM ask_event WHERE ask_id=? AND kind='state' AND json_extract(data,'$.to')='open'",
   decided: "SELECT how FROM ask_message WHERE message_id=?",
   decide: "INSERT OR IGNORE INTO ask_message(message_id,ask_id,session_id,how,at) VALUES (?,?,?,?,?)",
   undoNone: "DELETE FROM ask_message WHERE message_id=? AND ask_id='' AND how='none'",
@@ -66,7 +71,12 @@ export function createAskStore({ handle, now = Date.now }) {
     }
     return a;
   }
+  const resetPicks = (id) => run(ASK_SQL.resetPicks, id);
   return {
+    resetPicks,
+    /** One more try to get an unexplained line moving (work.mjs). Not a movement of the line. */
+    picked: (id) => run(ASK_SQL.picked, now(), id),
+    gaveUp: (id) => run(ASK_SQL.gaveUp, now(), id),
     tx: (fn) => handle.tx(fn),
     ask,
     mark,
@@ -128,17 +138,31 @@ export function createAskStore({ handle, now = Date.now }) {
       if (patch.now_text === null && !said && Object.keys(patch).length === 1) return before;
       // `now_at`: when the sub-line was last written, also when it says the same again.
       if (said || patch.now_text != null) next.now_at = at;
-      run(ASK_SQL.update, next.title, next.state, next.now_text, next.now_at, next.result, next.link, next.reason, at, next.ended_at, id);
+      // A new sub-line or a change of state outdates what the line waited for or needed.
+      const stated = !!(patch.needs_text || patch.wait_text);
+      if (!stated && (patch.now_text != null || next.state !== before.state)) Object.assign(next, { needs_text: null, wait_text: null, wait_until: null, wait_at: null });
+      run(ASK_SQL.update, next.title, next.state, next.now_text, next.now_at, next.result, next.link, next.reason, at, next.ended_at,
+        next.needs_text, next.wait_text, next.wait_until, next.wait_at, id);
+      // Tries start afresh with a stated reason, or when the line is taken up again. A bare sub-line doesn't, or a model could loop itself.
+      if (stated || (next.state === "open" && before.state !== "open")) resetPicks(id);
       // A line that reopens has not been seen finished.
       if (next.state === "open" && before.state !== "open" && before.seen_at !== null) mark(id, { seen_at: null });
       for (const kind of ["title", "state"]) if (next[kind] !== before[kind]) event(id, kind, { from: before[kind], to: next[kind] });
       if (said) event(id, "now", { to: next.now_text ?? "", ...(run_ ? { run: run_ } : {}) });
       return ask(id);
     },
+    /** When the ask was last opened or opened again. */
+    openedAt: (id) => get(ASK_SQL.reopened, id)?.at ?? 0,
     decisions: (messageId) => all(ASK_SQL.decided, messageId).map((r) => r.how),
     decide(messageId, askId, session, how) {
       if (askId) run(ASK_SQL.undoNone, messageId);
-      run(ASK_SQL.decide, messageId, askId, session, how, now());
+      const added = run(ASK_SQL.decide, messageId, askId, session, how, now()).changes === 1;
+      // The user wrote about an existing line: what it said it waited for or needed may no longer hold.
+      const line = added && askId && how !== "opened" ? survivor(askId) : null;
+      if (line) {
+        run(ASK_SQL.clearFacts, line.id);
+        resetPicks(line.id);
+      }
     },
     link: (kind, ref) => get(ASK_SQL.link, kind, ref) ?? null,
     /** The first write wins; a row that holds no ask takes one later (a repair, or an ask saved after it). */

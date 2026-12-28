@@ -2,7 +2,7 @@
 
 The root `AGENTS.md` used to hold 379 KB of area notes that every session loaded. It is now a short core plus these files. Text was moved, not rewritten
 (`scripts/audit/unhobbling/split-agents.mjs --check` proves every block of the old file is in exactly the files named below), except one correction:
-the running-jobs cap is ten (`MAX_RUNNING_JOBS`), not five.
+the running-jobs cap is ten by default, not five.
 
 - **Nested `AGENTS.md`** (`<dir>/AGENTS.md`): OpenCode loads one when the agent first reads a file under that directory (probed on the pinned 2.0.30:
   `scripts/opencode-v2/nested-agents.e2e.mjs`). Listed in the core.

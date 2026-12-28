@@ -20,7 +20,8 @@ import { backgroundCommandNames as defaultBackgroundCommandNames } from "./comma
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gzip } from "node:zlib";
+import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -60,13 +61,10 @@ import { listPages as servePageListStore } from "./servePage.mjs";
 import { listOutbox } from "./outbox.mjs";import { publicBaseUrl } from "./gatewayRegister.mjs";
 import { createArtifactsService } from "./artifacts.mjs";
 import {
-  listSecrets as secretsListStore,
-  setSecret as secretsSetStore,
   updateSecret as secretsUpdateStore,
   sessionInfoFor as secretsSessionInfoStore,
   deleteSecret as secretsDeleteStore,
 } from "./secrets.mjs";
-import { resolveWorkspace } from "./peers.mjs";
 import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
@@ -659,6 +657,8 @@ export function buildHandlers({
   pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
   projectOfSession = null,
+  // Which project's secrets a conversation gets (secretAccess.mjs): the secrets:list and secrets:set channels.
+  secretAccess = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
   failureContext = null,
@@ -962,19 +962,6 @@ export function buildHandlers({
       configGet: local.configGet,
       listProjects: tmux.listProjects,
     });
-  }
-
-  // Resolve a caller's manta project (tmux session) name from its opencode
-  // sessionID, for project-scoped secret resolution (mobile in-process path).
-  async function resolveProjectName(sessionID) {
-    if (!sessionID) return null;
-    try {
-      const projects = await tmux.listProjects();
-      const ws = resolveWorkspace(projects, sessionID, undefined);
-      return ws?.project?.tmuxSession ?? null;
-    } catch {
-      return null;
-    }
   }
 
   // BET-1333: the memoized `optimizer:summary` read model. BET-1343 hoisted the
@@ -3367,17 +3354,9 @@ export function buildHandlers({
     // a secret to an agent is the opencode-tool path (POST /api/secrets/provide),
     // never a UI action.
     // preload: ipcRenderer.invoke(IPC.secretsList, sessionId, all) → args = [sessionId?, all?]
-    "secrets:list": async (sessionId, all) => {
-      const project = all ? null : await resolveProjectName(sessionId);
-      return secretsListStore({ sessionID: sessionId || undefined, project, includeAll: !!all });
-    },
+    "secrets:list": (sessionId, all) => secretAccess.list({ sessionID: sessionId || undefined, all: !!all }),
     // preload: ipcRenderer.invoke(IPC.secretsSet, input) → args[0] = {key,value,scope,sessionID,project,hint}
-    "secrets:set": async (input) => {
-      const i = input ?? {};
-      let project = i.project || null;
-      if (i.scope === "project" && !project) project = await resolveProjectName(i.sessionID);
-      return secretsSetStore({ ...i, project }, { publish: (evt) => bus.publish(evt) });
-    },
+    "secrets:set": (input) => secretAccess.set(input),
     // preload: ipcRenderer.invoke(IPC.secretsUpdate, id, patch) → args = [id, {key?,value?,hint?}]
     "secrets:update": (id, patch) =>
       secretsUpdateStore(id, patch, { publish: (evt) => bus.publish(evt) }),
@@ -3592,15 +3571,18 @@ export function acceptsGzip(header) {
   return typeof header === "string" && /(^|[,\s])gzip\b/i.test(header);
 }
 
-export async function handleRpcRequest(handlers, channel, req, res) {
+// `compress` is a test seam.
+export async function handleRpcRequest(handlers, channel, req, res, { compress = gzip } = {}) {
   let body = "";
   let responded = false;
+  let recordLatency = () => {}; // set once the handler starts
 
   // A transcript is highly repetitive JSON and compresses ~8-10×. It was going
   // over the wire raw, which on a phone off Wi-Fi is most of the wait to open
   // a session. Only the /rpc path is compressed — never /events (SSE must not
   // be buffered) and never /pty.
-  function sendJson(status, payload) {
+  // Compression runs on zlib's own threads, at its fastest level: the main thread only serialises.
+  async function sendJson(status, payload) {
     if (responded) return;
     responded = true;
     const json = JSON.stringify(payload);
@@ -3612,11 +3594,14 @@ export async function handleRpcRequest(handlers, channel, req, res) {
     if (raw.length >= GZIP_MIN_BYTES && acceptsGzip(req.headers?.["accept-encoding"])) {
       let gz;
       try {
-        gz = gzipSync(raw);
-      } catch {
-        gz = null; // never fail a response over compression
+        gz = await promisify(compress)(raw, { level: 1 });
+      } catch (e) {
+        gz = null; // never fail a response over compression: it goes out plain
+        console.warn(`[rpc] ${channel}: couldn't compress the response: ${e?.message ?? e}`);
       }
+      if (res.destroyed) return; // the client left while it was being compressed
       if (gz) {
+        recordLatency();
         headers["content-encoding"] = "gzip";
         headers["vary"] = "accept-encoding";
         res.writeHead(status, headers);
@@ -3624,6 +3609,7 @@ export async function handleRpcRequest(handlers, channel, req, res) {
         return;
       }
     }
+    recordLatency();
     res.writeHead(status, headers);
     res.end(raw);
   }
@@ -3638,17 +3624,22 @@ export async function handleRpcRequest(handlers, channel, req, res) {
     // handler entry -> response, per channel (`[latency] rpc` line, latencyStats.mjs). Only a channel the server has a handler for is a name:
     // the rest is one "(unknown)" entry, so a client cannot mint names. Nothing of the body is recorded.
     const t0 = performance.now();
-    const recordLatency = () => latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
+    let recorded = false;
+    recordLatency = () => {
+      if (recorded) return;
+      recorded = true;
+      latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
+    };
     try {
       const { args = [] } = body ? JSON.parse(body) : {};
       const result = await dispatch(handlers, channel, args);
-      sendJson(200, { result: result ?? null });
+      await sendJson(200, { result: result ?? null });
     } catch (e) {
       if (channel.startsWith("requests:")) {
         if (e instanceof SyntaxError) {
-          sendJson(400, { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false });
+          await sendJson(400, { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false });
         } else if (e instanceof RequestError) {
-          sendJson(e.status, { v: 1, ok: false, code: e.code, error: e.message, retryable: e.status >= 500 });
+          await sendJson(e.status, { v: 1, ok: false, code: e.code, error: e.message, retryable: e.status >= 500 });
         } else {
           responded = true;
           respondSafe500(res, channel, "Couldn't load requests. Try again", e, { v: 1, ok: false, code: "tracking_unavailable", retryable: true });
@@ -3658,16 +3649,16 @@ export async function handleRpcRequest(handlers, channel, req, res) {
       // A handler may refuse with a specific HTTP status (WS02: read_only_job → 409).
       // The body's `error` is the human sentence, so an older client shows it as-is.
       if (typeof e?.rpcStatus === "number") {
-        sendJson(e.rpcStatus, { error: String(e.message), ...(e.code ? { code: e.code } : {}) });
+        await sendJson(e.rpcStatus, { error: String(e.message), ...(e.code ? { code: e.code } : {}) });
         return;
       }
       // Auto-handoff errors carry a stable code (§15: "the same {error, message} codes").
       const status = typeof e?.code === "string" ? HANDOFF_ERROR_STATUS[e.code] : undefined;
       if (e?.name === "HandoffError" && status) {
-        sendJson(status, { error: e.code, message: e.message, ...(e.handoff ? { handoff: e.handoff } : {}) });
+        await sendJson(status, { error: e.code, message: e.message, ...(e.handoff ? { handoff: e.handoff } : {}) });
         return;
       }
-      sendJson(500, { error: String(e?.message ?? e) });
+      await sendJson(500, { error: String(e?.message ?? e) });
     } finally {
       recordLatency();
     }

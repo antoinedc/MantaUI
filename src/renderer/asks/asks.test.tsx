@@ -98,12 +98,41 @@ const DONE = "ask_4e5f6a7b8c9d";
 const CALENDAR = "ask_1b2c3d4e5f6a";
 
 describe("the list", () => {
-  it("lists each state under its heading, Not moving included, and folds Done earlier", () => {
-    render(<AskList asks={EXAMPLE_ASKS_LIST.asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
-    expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Needs you", "Didn’t finish", "Running", "Not moving", "Done since you last looked"]);
+  const list = (asks = EXAMPLE_ASKS_LIST.asks) => render(<AskList asks={asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
+  const texts = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.textContent);
+
+  it("lists each state under its heading, with Waiting folded between Running and the done ones", () => {
+    list();
+    expect(texts(".asks-scroll h4, .asks-fold")).toEqual(["Needs you", "Didn’t finish", "Running", "Waiting · 1", "Done since you last looked", "Done earlier · 1"]);
+    expect(screen.queryByText("Reviews from past guests")).toBeNull();
+    expect(screen.queryByText("Shorter sign-up")).toBeNull();
+    const fold = screen.getByText("Waiting · 1");
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Reviews from past guests")).toBeTruthy();
+    // calm, not the warning colour
+    expect(document.querySelector('[data-state="waiting"] .wm-logo')!.getAttribute("data-state")).toBe("idle");
     expect(screen.queryByText("Shorter sign-up")).toBeNull();
     fireEvent.click(screen.getByText("Done earlier · 1"));
     expect(screen.getByText("Shorter sign-up")).toBeTruthy();
+  });
+
+  it("leaves Waiting out of the narrow bar's counts", () => {
+    list();
+    expect(texts(".asks-bar-btn span")).toEqual(["1 needs you", "1 didn’t finish", "1 running", "1 done"]);
+  });
+
+  it("lists a line that needs an action but has no question card under Needs you, with the action", () => {
+    list([{ ...line(CALENDAR), state: "needs", line: "Paste the text on your profile" }]);
+    expect(texts(".asks-scroll h4, .asks-sub")).toEqual(["Needs you", "Paste the text on your profile"]);
+  });
+
+  it("adds the date a line waits for, unless its sentence names one", () => {
+    const waits = (id: string, words: string) => ({ ...line(CALENDAR), id, state: "waiting" as const, line: words, until: new Date(2031, 0, 15, 12).getTime() });
+    list([waits("a", "The printer's delivery."), waits("b", "The printer, due 15 January")]);
+    fireEvent.click(document.querySelector(".asks-fold")!);
+    const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2031, 0, 15));
+    expect(texts(".asks-sub")).toEqual([`The printer's delivery · ${day}`, "The printer, due 15 January"]);
   });
 
   // criterion 16
@@ -130,6 +159,19 @@ describe("useAsks", () => {
   });
 
   // criterion 16
+  it("lists a line in a state it doesn't know (an older box's) under Waiting, with Waiting's words and mark", async () => {
+    list = { ...EXAMPLE_ASKS_LIST, asks: [{ ...line(CALENDAR), state: "notmoving" as never, line: "Nothing has moved" }] };
+    const { result } = hook();
+    await waitFor(() => expect(result.current.asks).toHaveLength(1));
+    expect(result.current.asks[0].state).toBe("waiting");
+    render(<AskList asks={result.current.asks} openId={null} onOpen={() => {}} onSeen={() => {}} />);
+    expect([...document.querySelectorAll(".asks-fold")].map((e) => e.textContent)).toEqual(["Waiting · 1"]);
+    fireEvent.click(document.querySelector(".asks-fold")!);
+    const mark = document.querySelector('[data-state="waiting"] .wm-logo')!;
+    expect([mark.getAttribute("data-state"), mark.getAttribute("aria-label")]).toEqual(["idle", "Waiting"]);
+    expect(screen.getByText("Nothing has moved")).toBeTruthy();
+  });
+
   it("keeps a line shown as done in place until the next visit, then moves it", async () => {
     const h = hook();
     await waitFor(() => expect(h.result.current.on).toBe(true));

@@ -3,7 +3,8 @@
 // A real temp folder stands in for ~/.manta/agents; opencode, tmux, the delegate, routines and the library are fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fsPromises, { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat } from "node:fs/promises";
+import fsPromises, { mkdtemp, mkdir, writeFile, readFile, readdir, rm, cp, symlink, lstat, utimes } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2279,6 +2280,14 @@ test("page reads: a silent folder listed first doesn't cost a quicker one behind
 
 /** `fs/promises` that records every file read. */
 const countingFs = (reads) => ({ ...fsPromises, readFile: (file, ...rest) => (reads.push(String(file)), fsPromises.readFile(file, ...rest)) });
+/** The engine's read of an agent.md / SKILL.md, recorded. These are parsed again only when they changed. */
+const countingReadText = (reads) => (file) => (reads.push(String(file)), readFileSync(file, "utf-8"));
+/** Marks every agent.md changed, so the next read of one reaches the disk again. */
+let touched = 0;
+const touchAgentFiles = async (root, slugs) => {
+  const at = new Date(Date.now() + ++touched * 1000);
+  for (const slug of slugs) await utimes(join(root, slug, "agent.md"), at, at);
+};
 
 test("profile: the research library is read once however many changes, entries and seats there are, and each agent file once", async () => {
   const libDir = await mkdtemp(join(tmpdir(), "agents-lib-"));
@@ -2287,7 +2296,7 @@ test("profile: the research library is read once however many changes, entries a
   const saved = (id, topic, scope = "global", checkedAt = T0) => ({ id, topic, scope, summary: "s", findings: [], shelfLifeDays: 30, shelfLifeWhy: "w", checkedAt, checkedBy: "dev" });
   await writeFile(join(libDir, "library.json"), JSON.stringify({ version: 1, entries: [saved("rl_a", "Alpha"), saved("rl_new", "Beta"), saved("rl_api", "Gamma", { project: API }), saved("rl_other", "Delta", { project: "elsewhere-cccccccccc" })] }));
   const library = createResearchLibrary({ root: libDir, fs, now: () => T0 });
-  const f = await fixture({ extra: { fs, library } });
+  const f = await fixture({ extra: { fs, library, readText: countingReadText(reads) } });
   try {
     await f.engine.init();
     await addAgents(f, [["scout", "Scout"]]);
@@ -2295,6 +2304,7 @@ test("profile: the research library is read once however many changes, entries a
     const change = (i, slug, basis) => ({ id: `ac_${slug}${i}`, sessionID: "s", slug, state: "applied", kind: "update", createdAt: T0 - i, decidedAt: T0 - i, basis });
     const basis = [{ id: "rl_a", topic: "Alpha" }, { id: "rl_replaced", topic: "beta" }, { id: "rl_api", topic: "Gamma" }, { id: "rl_other", topic: "Delta" }, { id: "rl_gone", topic: "Epsilon" }];
     await f.putChanges([...Array.from({ length: 30 }, (_, i) => change(i, "dev", basis)), change(0, "scout", [basis[0]])]);
+    await touchAgentFiles(f.root, ["dev", "scout", "manta", "architect"]);
     reads.length = 0;
     const profile = await f.engine.profile("dev");
     assert.equal(reads.filter((p) => p.endsWith("library.json")).length, 1);
@@ -2316,11 +2326,12 @@ test("profile: the research library is read once however many changes, entries a
 
 test("the tracker's seat check reads only the agent it asks about", async () => {
   const reads = [];
-  const f = await fixture({ extra: { fs: countingFs(reads) } });
+  const f = await fixture({ extra: { fs: countingFs(reads), readText: countingReadText(reads) } });
   try {
     await f.engine.init();
     await addAgents(f, [["scout", "Scout"], ["herald", "Herald"]]);
     await f.engine.seatAdd({ slug: "dev", project: SITE });
+    await touchAgentFiles(f.root, ["dev", "scout", "herald", "manta", "architect"]);
     reads.length = 0;
     assert.equal(await f.engine.trackerHost.hasSeat(SITE, "dev"), true);
     assert.deepEqual(reads.filter((p) => p.endsWith("agent.md")), [join(f.root, "dev", "agent.md")]);

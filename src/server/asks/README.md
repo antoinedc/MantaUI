@@ -52,17 +52,27 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 
 - `reader/` reads each message of the main conversation and opens or joins lines. A slash command is read as typed. A message written inside
   a line is not read: it is recorded as `inside` for that line.
-- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation: unfiled messages, lines nothing
-  started on, and lines without a conversation that look finished or out of date, 8 at most, the least recently named first, then the longest idle;
-  a working conversation: its own line when it looks so. Such a line has no paused task, and neither a change nor a message of the user's
-  for two hours; the main conversation's note names none of a project while one of its messages is still being read; a line updated after
-  being named stays out for 24 hours; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the main
-  conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
+- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation only: unfiled messages and lines
+  nothing started on; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the
+  main conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
+  Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an
+  hour ahead) and `{op:"needs", ask, what}` (the one action only the user can take). Same callers as `now`. Each replaces the other, and
+  both are cleared when the line ends or reopens, gets a sub-line, or the user writes about it (added or written inside).
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
-- `read.mjs`: the list's data. A line whose working conversation has a background command or subagent running is `running`. A failed,
-  stopped or paused newest run makes it `stopped` only until the conversation that got the result has completed a turn after it
-  (`../conversationWork.mjs`). The chat supervisor also watches the working conversations of open lines.
+- Picking up a line that stands still (`work.mjs`). `pickUp([{line, reason}])` asks each line's conversation to get it moving: its own, or
+  ONE message per main conversation with all its lines, at most one every two hours, only while it is idle and no message of the project is
+  being read. That message is posted as a task's result is: no app shows it, and what its reply launches is tied to no line (`ties.mjs`).
+  It leaves out a line with work, a question card or a prompt on its way, counts each try in the transaction that queues it, and
+  hands a line whose conversation is gone to the user. The sweep is its safety net: an open line with no `needs` and no wait still due, after
+  two hours without movement, then two hours later; 15 minutes after the second try it shows under Needs you ("Manta couldn't get this
+  going"). A wait without `until` is looked at after 7 days. Tries start again only when the user writes about the line, a run is tied to it
+  or `start` opens its conversation, or `wait`/`needs` is said; never for a sub-line.
+- `read.mjs`: the list's data. State, first that applies: open question card (`needs`); ended (`done`/`earlier`); running; `needs`; a wait
+  still due (`waiting`); last run didn't finish (`stopped`); tries used up (`needs`); else `waiting`. A working conversation with a
+  background command or subagent running is running, and is not picked up. A failed, stopped or paused newest run is "didn't finish" only
+  until the conversation that got the result has completed a turn after it (`../conversationWork.mjs`). The chat supervisor also watches the
+  working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none

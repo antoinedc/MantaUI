@@ -11,6 +11,7 @@ import { createAskNotes } from "./notes.mjs";
 import { createAsksRead } from "./read.mjs";
 import { createModelFor, createReader } from "./reader/queue.mjs";
 import { createAskStore } from "./store.mjs";
+import { isExplained } from "./text.mjs";
 import { createTies } from "./ties.mjs";
 import { createAskWork } from "./work.mjs";
 
@@ -48,6 +49,7 @@ export function createSideChats({
     listInbox: (sid) => oc.listInbox(sid), readSession: (sid) => oc.readSession(sid), createSession: (args) => oc.createSession(args),
     send: (args) => handoff.admitPrompt(args), postSynthetic: (sid, body) => handoff.admitSynthetic(sid, body),
     isRunning: async (sid) => (await oc.getSessionStatus(sid)) !== "idle",
+    inBackground: (sid) => conversationWork.background(sid),
     runs, repointSessions: (args) => delegate.repointSessions(args), card, publish, warn,
     inProject: async (sid, project) => (await facts(sid)).project === project,
     projectFolder: async (project) => (await agents.registeredFoldersOf(project))[0] ?? null,
@@ -143,10 +145,11 @@ export function createSideChats({
       const a = await openLineOf(sid);
       return a ? { kind: "side", project: a.project_slug } : null;
     },
-    /** The unfinished line of this working conversation: `{title, asking}` (`asking`: a question of it waits for the user), or null. */
+    /** The unfinished line of this working conversation, or null. `asking`: it waits for the user, or says why nothing moves. */
     async openLine(sid) {
       const a = await openLineOf(sid);
       if (!a) return null;
+      if (isExplained(a, Date.now())) return { title: a.title, asking: true };
       for (const l of work.family(a.id).flatMap((id) => createAskStore({ handle }).linksOfAsk(id))) {
         if (l.kind === "card" && (await card(l.ref))?.state === "open") return { title: a.title, asking: true };
       }
