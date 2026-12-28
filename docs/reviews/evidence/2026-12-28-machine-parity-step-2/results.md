@@ -20,6 +20,24 @@ own checks for the "Machine:" line, which is on another branch.
 Seen: the task engine (OpenCode) on the server also runs the personal `git` for its own bookkeeping (41 times in one task): it has the task's PATH.
 `result-B-first-run.txt`: the first scenario named the instruction file in its command, which a task is refused, as on the box.
 
+## C. Rented sandbox, image and account faked (`result-C.txt`): all that the fake can show PASSES
+
+The same scenario with the worker on the test machine as a sandbox's. The setup runs no `provision.sh`, so:
+
+| Check | Result |
+|---|---|
+| Instruction, script and second script, skill, Not sent note, no token, commit, `git` script not used by the worker | PASS |
+| npm command | FAIL as expected: it is installed by the image, which is faked. Proven in D |
+| Full home and project paths | Passed, but proves nothing: the fake sandbox shares the box's disk. Proven in D |
+| `sudo`, Docker | Not testable (the fake worker runs as root). Proven in D |
+
+## E. Spec checks
+
+- **Check 8: PASS** (in B and C). A credential file, a hidden file and a script holding a token in `~/.local/bin`: none arrived (the machine's listing), the
+  result names `deploy.sh` and `credentials`, not the token. The hidden file is never read, so it is not named.
+- **Check 9: PASS** (`whole-tail-9.mjs.txt`, `result-check9.txt`, faked sandbox). Worker from `012b065a63`: its task and its follow-up are done, the second on
+  the first's checkout. It gets no commands and no Claude skills, and the result doesn't say so.
+
 ## D. Real sandbox image (`d-image.mjs`, `result-D.txt`): PASS after one fix
 
 Built by the product's own image code and `provision.sh` on the real account; a machine started from the snapshot; checks run inside the worker's
