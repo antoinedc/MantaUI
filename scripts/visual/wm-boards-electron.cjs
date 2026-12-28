@@ -86,6 +86,21 @@ app.whenReady().then(async () => {
   const consoled = [];
   wc.on("console-message", (_e, level, message) => consoled.push(`${level}: ${message}`));
   wc.on("render-process-gone", (_e, d) => { check("the renderer is alive", false, JSON.stringify(d)); app.exit(1); });
+  // the canvas under a parent that centres its content: the canvas has no width of its own once its row is out of the flow
+  const centring = {
+    "body as a centred flex column": ["body{display:flex;flex-direction:column;align-items:center}", "", ""],
+    "main as a centred flex column": ["main{display:flex;flex-direction:column;align-items:center}", "<main>", "</main>"],
+    "body as a grid with place-items: center": ["body{display:grid;place-items:center}", "", ""],
+    "a flex row with justify-content: center": [".mid{display:flex;justify-content:center}", '<div class="mid">', "</div>"],
+  };
+  const CENTRED = (i) => ID(20 + i);
+  for (const [i, [css, before, after]] of Object.values(centring).entries()) {
+    await store.write(CENTRED(i), pageHtml(4).replace("</style>", `${css}</style>`).replace("<div data-manta-canvas>", `${before}<div data-manta-canvas>`).replace('<p id="after">', `${after}<p id="after">`));
+  }
+  // a focusable button and list outside the boards
+  await store.write(ID(30), pageHtml(4).replace('<p id="after">', '<button id="out" onclick="window.__clicks.out=(window.__clicks.out||0)+1">Outside</button> <ul id="list" role="listbox" tabindex="0"><li role="option">one</li><li role="option">two</li></ul><p id="after">'));
+  // nothing long under the boards: the page's scrollbar comes and goes with the canvas's height
+  await store.write(ID(31), pageHtml(4).replace('<div class="tail"></div>', '<div id="pad"></div>'));
   await win.loadURL(`${BASE}/`);
   wc.debugger.attach("1.3");
   const cdp = (m, p) => wc.debugger.sendCommand(m, p);
@@ -362,6 +377,80 @@ app.whenReady().then(async () => {
   await inF("window.scrollTo(0, 0)");
   await sleep(500);
   await fitted(4);
+
+  // ---- a parent that centres its content ----
+  await resize(1440, 900);
+  for (const [i, label] of Object.keys(centring).entries()) {
+    await js(`open_(${JSON.stringify(CENTRED(i))})`);
+    await sleep(400);
+    await tools();
+    await sleep(400);
+    const got = await inF(`(() => { const c = document.querySelector("[data-manta-canvas]"), p = c.parentElement, s = getComputedStyle(p); return { w: c.getBoundingClientRect().width, avail: p.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) }; })()`);
+    check(`${label}: the canvas keeps the available width`, Math.abs(got.w - got.avail) < 1, JSON.stringify(got));
+    if (Math.abs(got.w - got.avail) < 1) await fitted(4);
+    await shot(`centred-${i}`);
+  }
+
+  // ---- full size with the foot covered: a board's name keeps the board above it ----
+  await open(4);
+  await tools({ foot: 188 });
+  await tools({ foot: 188, do: { seq: 1, kind: "full" } });
+  await sleep(500);
+  for (const i of [0, 3]) {
+    const list = await names();
+    await click(list[i].x + 5, list[i].y + 12);
+    const b = await rect(boardSel(i));
+    check(`full size, 188 px covered: ${NAMES[i]}'s name zooms to it above the covered part`, b.b <= size[1] - 188 && b.y >= 0, `board ${Math.round(b.y)}..${Math.round(b.b)}, covered from ${size[1] - 188}`);
+    await key("!", 8);
+  }
+
+  // ---- a focused control outside the boards keeps its keys ----
+  await js(`open_(${JSON.stringify(ID(30))})`);
+  await sleep(400);
+  await tools();
+  await sleep(400);
+  await inF("window.scrollTo(0, 0)");
+  const where = await rect(`${boardSel(1)} .txt`);
+  await click(where.x + 5, where.y + 5);
+  await inF(`document.querySelector("#out").focus({ preventScroll: true })`);
+  await move(where.x + 5, where.y + 5);
+  await key(" ");
+  check("a focused button outside the boards: Space presses it, pointer over the boards", (await clicks()).out === 1, JSON.stringify(await clicks()));
+  await inF(`document.querySelector("#list").focus({ preventScroll: true })`);
+  const still = await transform();
+  for (const k of ["ArrowRight", "ArrowDown", "+"]) await key(k);
+  check("a focused list outside the boards: arrows and + leave the boards alone", (await transform()) === still, `${still} -> ${await transform()}`);
+
+  // ---- no endless refitting when the page's scrollbar comes and goes ----
+  for (let h = 624; h <= 636; h += 2) {
+    await resize(1300, h);
+    await js(`open_(${JSON.stringify(ID(31))})`);
+    await sleep(300);
+    await tools();
+    await sleep(400);
+    // end the page just past the window: the scrollbar is there, and narrowing the canvas by it can take it away again
+    await inF(`(() => { const d = document.documentElement; document.querySelector("#pad").style.height = Math.max(0, innerHeight + 2 - document.body.getBoundingClientRect().height) + "px"; })()`);
+    await sleep(500);
+    const seen = await inF(`new Promise((ok) => { const c = document.querySelector("[data-manta-canvas]"); const heights = []; const o = new MutationObserver(() => heights.push(c.style.height)); o.observe(c, { attributes: true, attributeFilter: ["style"] }); setTimeout(() => { o.disconnect(); ok({ writes: heights.length, heights: [...new Set(heights)] }); }, 800); })`);
+    check(`1300x${h}: the canvas settles`, seen.writes === 0, JSON.stringify(seen));
+  }
+
+  // ---- the page's own style attributes come back exactly ----
+  await resize(1440, 900);
+  await open(4);
+  const styles = () => inF(`[document.documentElement, document.body, document.querySelector("[data-manta-canvas]"), document.querySelector(".row")].map((e) => e.getAttribute("style"))`);
+  const html = await styles();
+  await tools({ do: { seq: 1, kind: "full" } });
+  await sleep(400);
+  await tools({ do: { seq: 2, kind: "unfull" } });
+  await sleep(400);
+  const back = await styles();
+  check("full size and back: <html>'s and <body>'s style attributes are as before", back[0] === html[0] && back[1] === html[1], JSON.stringify({ html, back }));
+  await open(4); // (again, unread: reading a style attribute before the script takes it away would hide an empty one left behind)
+  await resize(390, 844);
+  await sleep(400);
+  const narrowed = await styles();
+  check("narrowed: <html>, <body>, the canvas and the row have no style attribute", narrowed.every((v) => v === null), JSON.stringify(narrowed));
 
   // ---- pages that get no canvas ----
   for (const [n, label] of [[1, "a page without boards"], [3, "boards without a canvas mark"]]) {

@@ -75,8 +75,9 @@ export function canvasFrame(window, document, parent) {
       }
       // the same declarations as before the first write: give back the author's own text of them
       if (it.el.style.cssText === it.css) {
-        if (it.attr === null) it.el.removeAttribute("style");
-        else it.el.setAttribute("style", it.attr);
+        // (the browser brings the attribute up to date only when it is read: removing it unread leaves style="")
+        if (it.attr === null && it.el.getAttribute("style") !== null) it.el.removeAttribute("style");
+        else if (it.attr !== null) it.el.setAttribute("style", it.attr);
       }
     }
     return {
@@ -191,6 +192,8 @@ export function canvasFrame(window, document, parent) {
   // ---- the layout: where the boards sit and how large they are shown
   function viewWidth() { return cv.clientWidth; }
   function viewHeight() { return cv.clientHeight; }
+  /** In Full size the foot of the canvas is covered (the app's message box). */
+  function shownHeight() { return full ? Math.min(viewHeight(), window.innerHeight - foot) : viewHeight(); }
   /** The height the canvas may take: what is left of the window under its top, or the window when it starts far down the page. */
   function room() {
     var h = window.innerHeight - foot;
@@ -252,6 +255,9 @@ export function canvasFrame(window, document, parent) {
     base.undo();
     mode = next;
     if (next === "narrow") return;
+    // the page's scrollbar keeps its room: otherwise a height that brings it narrows the boards, which takes it away again, without end
+    base.style(document.documentElement, "scrollbar-gutter", "stable");
+    var wide = cv.getBoundingClientRect().width;
     if (window.getComputedStyle(cv).position === "static") base.style(cv, "position", "relative");
     base.style(cv, "overflow", "clip");
     base.style(cv, "touch-action", "pan-y");
@@ -261,6 +267,8 @@ export function canvasFrame(window, document, parent) {
     base.style(plane, "margin", "0px");
     base.style(plane, "box-sizing", "border-box");
     base.style(plane, "transform-origin", "0 0");
+    // a parent that centres its content sizes the canvas by the row, which no longer counts: give it the room there is instead
+    if (cv.getBoundingClientRect().width < wide - 1) base.style(cv, "width", "-webkit-fill-available");
   }
   function layout() {
     if (!cv) return;
@@ -408,13 +416,13 @@ export function canvasFrame(window, document, parent) {
     return { x: (r.left - o.left) / z.s, y: (r.top - o.top) / z.s, w: r.width / z.s, h: r.height / z.s };
   }
   function centreOn(b, s) {
-    z = { s: s, x: viewWidth() / 2 - (b.x + b.w / 2) * s, y: viewHeight() / 2 - (b.y + b.h / 2) * s };
+    z = { s: s, x: viewWidth() / 2 - (b.x + b.w / 2) * s, y: shownHeight() / 2 - (b.y + b.h / 2) * s };
     moved = true;
     apply();
   }
   function zoomTo(board) {
     var b = inPlane(board);
-    var s = clampZoom(Math.min((viewWidth() - 48) / b.w, (viewHeight() - 76) / b.h, 2));
+    var s = clampZoom(Math.min((viewWidth() - 48) / b.w, (shownHeight() - 76) / b.h, 2));
     centreOn(b, s);
   }
   function refit() {
@@ -443,6 +451,7 @@ export function canvasFrame(window, document, parent) {
     var css = { position: "fixed", inset: "0px", width: "100%", height: "100%", "max-width": "none", "max-height": "none", "min-height": "0px", margin: "0px", padding: "0px", border: "0px", "touch-action": "none", "background-color": color, color: ink };
     for (var k in css) led.style(cv, k, css[k]);
     led.style(document.documentElement, "overflow", "hidden"); // no scrollbar beside a canvas that fills the window
+    led.style(document.documentElement, "scrollbar-gutter", "auto");
     led.attr(cv, "popover", "manual");
     cv.showPopover();
     moved = false;
@@ -600,6 +609,8 @@ export function canvasFrame(window, document, parent) {
     var el = element(e);
     // a name or the zoom figure has the focus: Enter and Space are its own
     if (typing(el) || !engaged()) return;
+    // a focused control elsewhere on the page keeps its keys, wherever the pointer rests
+    if (el && !cv.contains(el) && !el.contains(cv) && !ours(e)) return;
     var on = ours(e) || control(el);
     if (e.code === "Space") {
       if (on && tabbed) return;

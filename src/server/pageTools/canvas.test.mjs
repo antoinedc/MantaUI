@@ -266,6 +266,7 @@ test("full size puts the canvas over the window with the rest inert, the plain w
   const f = await boot(page(4));
   await f.tools();
   const markup = f.document.documentElement.querySelector("body").outerHTML;
+  const root = f.document.documentElement.getAttribute("style"); // (the fitted page keeps the scrollbar's room there)
   await f.tools({ do: { seq: 1, kind: "full" } });
   const canvas = f.$("[data-manta-canvas]");
   assert.equal(canvas.getAttribute("popover"), "manual");
@@ -279,8 +280,10 @@ test("full size puts the canvas over the window with the rest inert, the plain w
   assert.equal(canvas.getAttribute("popover"), "manual", "Esc does not leave");
   await f.tools({ do: { seq: 2, kind: "unfull" } });
   assert.equal(f.document.body.outerHTML, markup);
-  assert.equal(f.document.documentElement.getAttribute("style"), null);
+  assert.equal(f.document.documentElement.getAttribute("style"), root);
   assert.equal(f.said().at(-1).full, false);
+  await f.resize(390);
+  assert.equal(f.document.documentElement.getAttribute("style"), null);
 });
 
 const mark = { key: "note:1", n: 1, state: "ask", fresh: true, label: "Note 1", anchor: { id: "p1", path: "", ox: 0.5, oy: 0.5, quote: null } };
