@@ -31,6 +31,7 @@ import { createGit, runPath } from "./git.mjs";
 import { createApi, createLink } from "./link.mjs";
 import { createLoopback } from "./loopback.mjs";
 import { createFolderGit } from "./folderGit.mjs";
+import { createHealthReader } from "./health.mjs";
 import { installPack } from "./pack.mjs";
 
 const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
@@ -331,7 +332,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
       clearTimer: (key) => clearTimeout(timers.get(key)),
       log: say,
     });
-    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine });
+    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine, ...(colocated ? {} : { readMachine: createHealthReader({ shared: cred.kind === "byo", home, now }) }) });
     await core.recover({ engine: survived ? "alive" : "lost" });
     subscribe();
     ready();

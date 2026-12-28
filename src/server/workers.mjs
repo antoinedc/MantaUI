@@ -291,6 +291,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
       engine: () => ({
         remoteResult: (...a) => engine().remoteResult(...a),
         remoteProgress: (...a) => engine().remoteProgress(...a),
+        remoteHealth: (...a) => engine().remoteHealth(...a),
         remoteWaiting: (...a) => engine().remoteWaiting(...a),
         remoteUsage: usage,
       }),
