@@ -13,7 +13,7 @@ import { resetExpandedPanels } from "./expandPanel";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 import { FULL_ANSWER_MS } from "./pageTools";
-import { boxMocks, installPageShims, dialog, frame, opener, presser, rowOf, type, URLS, type N } from "./pagePanelTestKit";
+import { boxMocks, installPageShims, dialog, frame, opener, presser, rowOf, URLS, type N } from "./pagePanelTestKit";
 
 beforeAll(() => installPageShims());
 
