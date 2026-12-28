@@ -166,17 +166,72 @@ describe("Card migration — ask-card call sites (BET-531 two-adopter rule)", ()
     expect(inputs[1].checked).toBe(true); // the recommended option is still the chosen one
   });
 
-  it("the chat's QuestionCard keeps the chosen option when you type, and sends both", () => {
+  describe("a typed answer to a single choice is sent alone", () => {
+    const single = { question: "Which?", header: "Pick", multiple: false, options: [{ label: "A (Recommended)", description: "" }, { label: "B", description: "" }] };
     const sent: string[][][] = [];
-    const request = { ...question, questions: [{ ...question.questions[0], multiple: false, options: [{ label: "A (Recommended)", description: "" }] }] };
-    h = mount(<QuestionCard request={request} onReply={(a) => sent.push(a)} onReject={() => {}} />);
-    const input = h.container.querySelector<HTMLInputElement>('input[type="text"]')!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, "mine");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+    const show = (...questions: QuestionRequest["questions"]) => {
+      sent.length = 0;
+      h = mount(<QuestionCard request={{ ...question, questions }} onReply={(a) => sent.push(a)} onReject={() => {}} />);
+    };
+    const boxes = () => [...h!.container.querySelectorAll<HTMLInputElement>('input[type="text"]')];
+    const options = () => [...h!.container.querySelectorAll<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')];
+    const type = (text: string, box = 0) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(boxes()[box], text);
+        boxes()[box].dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const pick = (i: number) => act(() => options()[i].click());
+    const submit = () => act(() => [...h!.container.querySelectorAll("button")].find((b) => /^Submit/.test(b.textContent!))!.click());
+
+    it("drops the preselected recommended option, and shows it unchosen", () => {
+      show(single);
+      type("mine");
+      expect(options().map((o) => o.checked)).toEqual([false, false]);
+      submit();
+      expect(sent).toEqual([[["mine"]]]);
     });
-    act(() => [...h!.container.querySelectorAll("button")].find((b) => /^Submit/.test(b.textContent!))!.click());
-    expect(sent).toEqual([[["A (Recommended)", "mine"]]]);
+
+    it("drops an option chosen before typing", () => {
+      show(single);
+      pick(1);
+      type("mine");
+      submit();
+      expect(sent).toEqual([[["mine"]]]);
+    });
+
+    it("sends only an option picked after typing, and dims the text that stays behind", () => {
+      show(single);
+      type("mine");
+      expect(boxes()[0].className).toContain("text-text ");
+      pick(1);
+      expect(boxes()[0].value).toBe("mine");
+      expect(boxes()[0].className).not.toContain("text-text ");
+      submit();
+      expect(sent).toEqual([[["B"]]]);
+    });
+
+    it("keeps the chosen option when only spaces are typed", () => {
+      show(single);
+      type("   ");
+      submit();
+      expect(sent).toEqual([[["A (Recommended)"]]]);
+    });
+
+    it("applies to each question of a card on its own", () => {
+      show(single, single);
+      type("mine", 1);
+      submit();
+      expect(sent).toEqual([[["A (Recommended)"], ["mine"]]]);
+    });
+
+    it("still sends both the ticked options and the text for a multiple choice", () => {
+      show({ ...single, multiple: true });
+      pick(1);
+      type("mine");
+      expect(boxes()[0].className).toContain("text-text ");
+      submit();
+      expect(sent).toEqual([[["B", "mine"]]]);
+    });
   });
 
   it("QuestionCard survives a malformed payload (missing options) without throwing", () => {
@@ -222,6 +277,19 @@ describe("Card migration — ask-card call sites (BET-531 two-adopter rule)", ()
       h.rerender(<QuestionCard request={ask()} answerInline busy="submit" onReply={() => {}} onReject={() => {}} />);
       expect(primary().textContent).toContain("Sending…");
       expect(primary().disabled).toBe(true);
+    });
+
+    it("typing clears the chosen option and is sent alone here too", () => {
+      const sent: string[][][] = [];
+      h = mount(<QuestionCard request={ask()} answerInline onReply={(a) => sent.push(a)} onReject={() => {}} />);
+      const input = h.container.querySelector<HTMLInputElement>('input[type="text"]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, "mine");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect([...h.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')].map((r) => r.checked)).toEqual([false, false]);
+      act(() => primary().click());
+      expect(sent).toEqual([[["mine"]]]);
     });
 
     it("custom: false hides the typed answer; the options carry a radiogroup named by the title", () => {

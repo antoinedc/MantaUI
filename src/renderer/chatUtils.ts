@@ -644,8 +644,9 @@ export function formatHiddenTodosSummary(
  * Custom text is always honored (the card now shows the free-text box for
  * every question, regardless of opencode's `custom` flag). When the user typed
  * something it is appended AFTER any selected option labels for that question,
- * so a picked option + a typed clarification both reach the model. A blank
+ * so ticked options + a typed clarification both reach the model. A blank
  * custom field contributes nothing; selection-only and typed-only both work.
+ * A single choice sends one or the other: the card passes "" or an empty set.
  *
  * Pure: no component state, fully unit-testable.
  *
