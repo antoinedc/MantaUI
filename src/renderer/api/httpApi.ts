@@ -434,6 +434,7 @@ type Kind =
   | "agentFleet"
   | "work.changed"
   | "artifacts.changed"
+  | "page.changes"
   | "asks.changed"
   | "needs.context";
 
@@ -475,6 +476,7 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   agentFleet: new Set(),
   "work.changed": new Set(),
   "artifacts.changed": new Set(),
+  "page.changes": new Set(),
   "asks.changed": new Set(),
   "needs.context": new Set(),
 };
@@ -1301,6 +1303,8 @@ export const httpApi: Api = {
   serversAddCommand: () => rpc(IPC.serversAddCommand),
   serversRemove: (id) => rpc(IPC.serversRemove, { id }),
   serversSetLimit: (key, value) => rpc(IPC.serversSetLimit, { key, value }),
+  serversTime: () => rpc(IPC.serversTime),
+  serversTimeSteps: (id) => rpc(IPC.serversTimeSteps, { id }),
   onServersChanged: (cb) => on("servers.changed", () => cb()),
 
 
@@ -1460,6 +1464,11 @@ export const httpApi: Api = {
   artifactsSharePage: (input) => rpc("artifacts:share-page", input),
   artifactsFeedbackTarget: (input) => rpc("artifacts:feedback-target", input),
   artifactsSendFeedback: (input) => rpc("artifacts:send-feedback", input),
+  artifactsPageChanges: (input) => rpc("artifacts:page-changes", input),
+  artifactsPageChangesWrite: (input) => rpc("artifacts:page-changes-write", input),
+  artifactsPageChangesSent: (input) => rpc("artifacts:page-changes-sent", input),
+  artifactsPageChangesChecked: (input) => rpc("artifacts:page-changes-checked", input),
+  onPageChanges: (cb) => on("page.changes", cb),
   onWorkChanged: (cb) => on("work.changed", cb),
   onArtifactsChanged: (cb) => on("artifacts.changed", cb),
   onNeedsContext: (cb) => on("needs.context", cb),

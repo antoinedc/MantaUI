@@ -6670,6 +6670,7 @@ async function settleNeverCreated(job, deps) {
     }
     if (typeof deps.createChildSession !== "function") return;
     try {
+      await deps.notesTrial?.roundStarted(live);
       await createChildOf({ ...childSessionInput(live), signal: AbortSignal.timeout(READ_LIMIT_MS) }, folderWantedBy(live), deps); // a hung create must not stall the pass
     } catch (e) {
       if (isDefiniteRefusal(e)) await releaseLaunch(live, `The task's session was refused when it was asked for again (${String(e?.message ?? e)})`, deps);
@@ -7727,6 +7728,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
 async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}) {
   const { now = () => Date.now() } = deps;
   const undo = { createdWindow: null, worktreeRestored: false };
+  await deps.notesTrial?.roundStarted(job);
   try {
     // 1. the worktree a finished run's cleanup removed
     if (job.worktree && !(await pathExistsVia(deps, job.worktree))) {
@@ -8133,6 +8135,7 @@ async function launchRegistered(job, { owner, parentSessionID, parentDirectory, 
 
   // (b) the child session
   let child;
+  await deps.notesTrial?.roundStarted(job);
   try {
     child = await createChildOf({
       directory: parentDirectory,
@@ -9026,6 +9029,7 @@ async function placeTask(job, deps, local = {}) {
     console.warn(`[delegate] ${job.id} runs on the box: ${e.message}`);
     return startOnBox(job, deps, local);
   }
+  await deps.notesTrial?.roundStarted(asked);
   const res = await deps.remote.launch(asked, {
     model: job.launch.model,
     agent: job.agent,
@@ -9288,6 +9292,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
       job = (await patchJob(job.id, { requestTracking: undefined, inputHash: undefined }, deps)) ?? job;
     }
   }
+  await deps.notesTrial?.roundStarted(job);
   const res = deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
     const here = await roundToBox(job, res.why, deps, { reconciled });
@@ -9654,6 +9659,8 @@ async function remoteUsage(key, row, deps) {
     { onlyIf: (j) => !j.place?.usageRows?.includes(row.id) },
   );
   deps.jobViews?.notify(job.id);
+  // (a machine's usage can arrive after its round ended)
+  if (deps.notesTrial) await deps.notesTrial.roundEnded(((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id));
 }
 
 const WAITING_ROUND = "A message came after your last round ended: read it and act on it.";
@@ -9698,6 +9705,7 @@ async function launchDelegate(job, deps, { reconciled = false, mayWait = false }
   // (b) the child session — created under the parent, which places it at the parent's location.
   // A create that got no answer is sent once more at once: the same id makes one session however often it is asked for.
   let created = null;
+  await deps.notesTrial?.roundStarted(job); // before the session can ask for its notes
   for (let attempt = 1; created === null; attempt++) {
     try {
       created = (await createChildOf(childSessionInput(job), folderWantedBy(job), deps)) ?? {};

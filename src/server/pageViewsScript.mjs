@@ -1,0 +1,180 @@
+// The part of the in-page script that knows a page's declared controls (spec docs/superpowers/specs/2026-12-28-visual-mockups.md §4, §6): which screen is showing, and pressing one
+// of the page's own controls with a check that the result can actually be SEEN. Added with the pin script (`pinScript.mjs`), to the same frame, and reused by whatever else presses a
+// control later. One self-contained function (it is stringified into the page): it touches nothing but its two arguments.
+//
+// `views` is the app's copy of what the box read at delivery: `[{ name, values: [[value, result]] }]` ("" = no result named). Only a declared choice is ever read or pressed, only
+// on a `select`, a button or a radio the page itself marked with that name; an action (no `data-manta-value`), an unmarked control and a link are never pressed.
+
+/* eslint-disable */
+export function viewsKit(window, document) {
+  var WAIT = 600;
+  var STEP = 50;
+  var busy = false;
+
+  /** Can a person see it: in the document and not hidden by `display`, `visibility` or `opacity` (its own or an ancestor's). */
+  function showing(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.checkVisibility) return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true });
+    var first = window.getComputedStyle(el);
+    if (first.visibility === "hidden" || first.visibility === "collapse") return false;
+    for (var n = el; n && n.nodeType === 1; n = n.parentNode) {
+      var s = window.getComputedStyle(n);
+      if (s.display === "none" || s.opacity === "0") return false;
+    }
+    return true;
+  }
+  function resultShowing(name) {
+    var all = document.querySelectorAll('[data-result~="' + name + '"]');
+    for (var i = 0; i < all.length; i++) if (showing(all[i])) return true;
+    return false;
+  }
+  function byName(list, name) {
+    for (var i = 0; i < list.length; i++) if (list[i].name === name) return list[i];
+    return null;
+  }
+  function resultOf(choice, value) {
+    for (var i = 0; i < choice.values.length; i++) if (choice.values[i][0] === value) return choice.values[i][1];
+    return null;
+  }
+  /** `result` is showing and no other result of this choice is. */
+  function alone(choice, result) {
+    if (!resultShowing(result)) return false;
+    for (var i = 0; i < choice.values.length; i++) {
+      var other = choice.values[i][1];
+      if (other && other !== result && resultShowing(other)) return false;
+    }
+    return true;
+  }
+
+  function members(name) {
+    return document.querySelectorAll('[data-manta-control="' + name + '"]');
+  }
+  function isRadio(el) { return el.localName === "input" && el.type === "radio"; }
+  function pressable(el) {
+    if (el.localName === "button" || isRadio(el) || (el.localName === "input" && el.type === "button")) return true;
+    var role = el.getAttribute("role");
+    return el.localName !== "a" && el.localName !== "input" && (role === "button" || role === "radio" || role === "tab");
+  }
+  /** What the control itself holds (only ever its claim): a select's value, or the option button or radio marked as chosen. */
+  function held(name) {
+    var all = members(name);
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (el.localName === "select") return el.value;
+      var value = el.getAttribute("data-manta-value");
+      if (value === null) continue;
+      var current = el.getAttribute("aria-current");
+      if ((isRadio(el) && el.checked) || el.getAttribute("aria-pressed") === "true" || el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true" || (current && current !== "false")) return value;
+    }
+    return null;
+  }
+  /** The value of a choice that is on screen, or null when it can't be told. A value that names a result is told by what is SHOWING, never by what the control reads. */
+  function current(choice) {
+    var seen = [];
+    for (var i = 0; i < choice.values.length; i++) if (choice.values[i][1] && resultShowing(choice.values[i][1])) seen.push(choice.values[i][0]);
+    if (seen.length === 1) return seen[0];
+    var value = held(choice.name);
+    if (value === null || resultOf(choice, value) === null) return null;
+    if (seen.length) return seen.indexOf(value) >= 0 ? value : null;
+    return resultOf(choice, value) ? null : value;
+  }
+  /** The screen now: `{ choice: value }` for every declared choice that can be told. */
+  function screen(views) {
+    var out = {};
+    for (var i = 0; i < views.length; i++) {
+      var value = current(views[i]);
+      if (value !== null) out[views[i].name] = value;
+    }
+    return out;
+  }
+  function controlFor(name, value) {
+    var all = members(name);
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (el.disabled) continue;
+      if (el.localName === "select") {
+        for (var j = 0; j < el.options.length; j++) if (el.options[j].value === value && !el.options[j].disabled) return el;
+      } else if (pressable(el) && el.getAttribute("data-manta-value") === value) return el;
+    }
+    return null;
+  }
+  function insideControl(node, name) {
+    for (var n = node; n; n = n.parentNode) if (n.nodeType === 1 && (n.getAttribute("data-manta-control") === name || n.hasAttribute("data-manta-pins"))) return true;
+    return false;
+  }
+
+  /**
+   * Press one value of a declared choice through the page's own control, then say what a person can see, within 600 ms:
+   * "done", "changed" (no result named; something changed outside the control), "not-done", "already", "selected" (no result named, already chosen) or "nothing" (no such control).
+   */
+  function press(choice, value, say) {
+    var result = resultOf(choice, value);
+    if (result === null) return say("nothing");
+    if (result && alone(choice, result)) return say("already");
+    if (!result && held(choice.name) === value) return say("selected");
+    var el = controlFor(choice.name, value);
+    if (!el) return say("nothing");
+    var changed = false;
+    function note(records) {
+      for (var i = 0; i < records.length; i++) if (!insideControl(records[i].target, choice.name)) changed = true;
+    }
+    var watcher = !result && window.MutationObserver ? new window.MutationObserver(note) : null;
+    if (watcher) watcher.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    busy = true;
+    try {
+      if (el.localName === "select") {
+        el.value = value;
+        el.dispatchEvent(new window.Event("input", { bubbles: true }));
+        el.dispatchEvent(new window.Event("change", { bubbles: true }));
+      } else el.click();
+    } finally {
+      busy = false;
+    }
+    var waited = 0;
+    (function check() {
+      if (watcher) note(watcher.takeRecords());
+      var ok = result ? alone(choice, result) : changed;
+      if (!ok && waited < WAIT) {
+        waited += STEP;
+        return window.setTimeout(check, STEP);
+      }
+      if (watcher) watcher.disconnect();
+      say(ok ? (result ? "done" : "changed") : "not-done");
+    })();
+  }
+
+  /** Put a note's screen back, one choice after another; `done` gets the names of the choices that could not be set. Synchronous when nothing needs pressing. Once `stale()` says
+   *  something else was opened, nothing more is pressed. */
+  function restore(wanted, views, done, stale) {
+    var names = Object.keys(wanted);
+    var failed = [];
+    var at = 0;
+    (function next() {
+      if (stale()) return;
+      if (at >= names.length) {
+        // a later press may have undone an earlier one
+        for (var i = 0; i < names.length; i++) {
+          var choice = byName(views, names[i]);
+          if (failed.indexOf(names[i]) >= 0 || !choice) continue;
+          var result = resultOf(choice, wanted[names[i]]);
+          var value = held(names[i]);
+          if (result ? !alone(choice, result) : value !== null && value !== wanted[names[i]]) failed.push(names[i]);
+        }
+        return done(failed);
+      }
+      var name = names[at++];
+      var c = byName(views, name);
+      if (!c) {
+        failed.push(name);
+        return next();
+      }
+      press(c, wanted[name], function (verdict) {
+        if (verdict === "not-done" || verdict === "nothing") failed.push(name);
+        next();
+      });
+    })();
+  }
+
+  return { screen: screen, press: press, restore: restore, pressing: function () { return busy; } };
+}
+/* eslint-enable */

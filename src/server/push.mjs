@@ -540,6 +540,7 @@ export function cancelAllDeferredMobile() {
 }
 /** Drop the parked delivery of one tag (that question was answered). */
 export function cancelDeferredMobileForTag(tag) {
+  for (const entry of _offered) if (entry.tag === tag) takeBackNews(entry);
   _deferredMobile.delete(tag);
 }
 
@@ -585,8 +586,104 @@ export function startDeferredMobilePoller({ intervalMs = 30_000 } = {}) {
   return { stop: () => clearInterval(timer) };
 }
 
+// ---------------------------------------------------------------------------
+// News in a voice call (spec 2026-12-27-voice-mode-v1.md §7): a notification about to go out is offered to the call first, and isn't sent when
+// it was fully heard there. Each one is said or sent by itself: only its own question being answered or withdrawn takes a waiting one back.
+// ---------------------------------------------------------------------------
+
+export const NEWS_SHUTDOWN_MS = 3000;
+
+let _newsOffer = null; // (payload, { signal, project, madeUpTitle }) → null with no live call, else Promise<heard>
+const _offered = new Set(); // { tag, abort, sessionId, ids: Set still open, any, withdrawn }
+const _waitingSends = new Set(); // sends that wait for the call, until they have gone out
+
+/** Inject the voice call's `offer`. */
+export function setNewsOffer(fn) {
+  _newsOffer = typeof fn === "function" ? fn : null;
+}
+
+function takeBackNews(entry) {
+  _offered.delete(entry);
+  entry.withdrawn = true;
+  entry.abort.abort();
+}
+
+/** That ask is answered or gone. A ping of several goes only when all of them are. */
+function withdrawNews(id, sessionId = null) {
+  for (const entry of _offered) {
+    if (!entry.ids.has(id) || (sessionId && entry.sessionId && entry.sessionId !== sessionId)) continue;
+    entry.ids.delete(id);
+    if (entry.any || entry.ids.size === 0) takeBackNews(entry);
+  }
+}
+
+/** Offers the notification to a live call. Null: there is none, or it can't wait for speech (it is still said). */
+function offerNews(payload, { madeUpTitle = false } = {}) {
+  const abort = new AbortController();
+  let told;
+  try {
+    told = _newsOffer?.(payload, { signal: abort.signal, project: () => resolveProject(payload.sessionId), madeUpTitle });
+  } catch (e) {
+    console.warn("[push] couldn't offer a notification to the call:", e?.message ?? e);
+  }
+  if (!told) return null;
+  // a box ping of several decisions: how many of them are no chat's (`cards`), and so can all be told apart and can wait
+  const group = payload.tag.startsWith("decision-") && payload.title !== decisionTitle(payload.projectName, 1);
+  const cards = payload.cards ?? [];
+  const allCards = group && payload.title === decisionTitle(payload.projectName, cards.length);
+  const ids = group ? (allCards ? cards : []) : [payload.card, ...cards, payload.requestId].filter(Boolean);
+  const entry = { tag: payload.tag, abort, sessionId: payload.sessionId ?? null, ids: new Set(ids), any: !group, withdrawn: false };
+  _offered.add(entry);
+  const done = Promise.resolve(told)
+    .catch((e) => {
+      console.warn("[push] the call couldn't say a notification:", e?.message ?? e);
+      return false;
+    })
+    .then((heard) => {
+      _offered.delete(entry);
+      return { heard, withdrawn: entry.withdrawn };
+    });
+  const atOnce = payload.urgent || payload.source === "frozen" || (group && !allCards);
+  return atOnce ? null : done;
+}
+
+/** Sends a notification, after a live call has had its chance to say it. */
+function dispatchNotification(payload, about) {
+  const offered = offerNews(payload, about);
+  if (!offered) return routeAndSend(payload);
+  const send = offered.then(({ heard, withdrawn }) => {
+    // (unreached to the box's pings, so that one that only looked answered can ping again)
+    if (withdrawn) return { unreached: true, withdrawn: true };
+    if (!heard) return routeAndSend(payload);
+    console.log(`[push] not-sent reason=heard-in-call kind=${payload.kind} sid=${payload.sessionId}`);
+    countSent();
+    return { unreached: false };
+  });
+  _waitingSends.add(send);
+  const gone = () => _waitingSends.delete(send);
+  send.then(gone, gone);
+  return send;
+}
+
+/**
+ * At shutdown, after the call has ended: what it released goes out before `drain` closes the connections, for at most `maxMs`. Nothing
+ * waiting: `drain` runs at once.
+ */
+export async function drainAfterNews(drain, { maxMs = NEWS_SHUTDOWN_MS } = {}) {
+  if (_waitingSends.size) {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, maxMs)));
+    await Promise.race([Promise.allSettled([..._waitingSends]), late]);
+    clearTimeout(timer);
+  }
+  return drain();
+}
+
 /** Fire routed legs: sink if desktop, sendPush now if mobileNow, else park it. */
-async function dispatchNotification(payload, now = Date.now()) {
+async function routeAndSend(payload, now = Date.now()) {
+  // A re-notify for the same tag supersedes any parked delivery.
+  _deferredMobile.delete(payload.tag);
+
   const route = routeNotification(
     payload,
     {
@@ -596,9 +693,6 @@ async function dispatchNotification(payload, now = Date.now()) {
     },
     now,
   );
-
-  // A re-notify for the same tag supersedes any parked delivery.
-  if (_deferredMobile.has(payload.tag)) _deferredMobile.delete(payload.tag);
 
   console.log(
     `[push] route kind=${payload.kind} sid=${payload.sessionId} ` +
@@ -632,14 +726,16 @@ async function dispatchNotification(payload, now = Date.now()) {
 
   // `unreached`: the phone was due now and couldn't be reached, and no desktop has it either. Such a notification isn't counted as gone out.
   const unreached = phoneFailed && !desktopGot;
-  if (!unreached) {
-    try {
-      _onSent?.();
-    } catch (e) {
-      console.warn("[push] couldn't count the notification:", e?.message ?? e);
-    }
-  }
+  if (!unreached) countSent();
   return { unreached };
+}
+
+function countSent() {
+  try {
+    _onSent?.();
+  } catch (e) {
+    console.warn("[push] couldn't count the notification:", e?.message ?? e);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -684,7 +780,10 @@ const _pings = createPings({
 /** A decision no chat can judge (a frozen turn, a question with no chat open). Idempotent per `id`. See `createPings`. */
 export const pingDecision = (decision) => _pings.decision(decision);
 /** That decision is answered, dismissed or settled: it will not ping. */
-export const pingWithdraw = (id) => _pings.withdraw(id);
+export const pingWithdraw = (id) => {
+  _pings.withdraw(id);
+  withdrawNews(id);
+};
 /** These are open again: a withdrawn one may ping. */
 export const pingReopen = (ids) => _pings.reopen(ids);
 /** A chat judges that one now: the box no longer holds it. */
@@ -725,7 +824,7 @@ export async function fireNotify({ message, title, urgent, sessionID, tag, routi
     ...(typeof routineRunId === "string" && routineRunId ? { routineRunId } : {}),
     ...(source ? { source } : {}),
   };
-  const { unreached } = await dispatchNotification(payload);
+  const { unreached } = await dispatchNotification(payload, { madeUpTitle: !title });
   return { ok: true, ...(unreached ? { unreached } : {}) };
 }
 
@@ -735,14 +834,14 @@ export async function fireNotify({ message, title, urgent, sessionID, tag, routi
  */
 export async function fireCard({ entry, message, title, urgent, project = null, projectName = null, source }) {
   const name = projectName || "Manta";
-  const { unreached } = await dispatchNotification({
+  const { unreached, withdrawn } = await dispatchNotification({
     kind: "decision", title: title || decisionTitle(name, 1), body: message, urgent: !!urgent,
     sessionId: entry.sessionId ?? null, tag: `question-${entry.id}`, card: entry.id, project, projectName: name,
     target: { kind: "decision", key: entry.cardKey ?? null },
     ...(entry.extras ?? {}),
     ...(source ? { source } : {}),
   });
-  return { ok: true, ...(unreached ? { unreached } : {}) };
+  return { ok: true, ...(unreached ? { unreached } : {}), ...(withdrawn ? { withdrawn } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,7 +1137,10 @@ export async function firePush(evt) {
       type === "permission.rejected"
     ) {
       const askId = typeof props.requestID === "string" ? props.requestID : typeof props.id === "string" ? props.id : null;
-      if (askId) _pings.withdraw(askId, sid);
+      if (askId) {
+        _pings.withdraw(askId, sid);
+        withdrawNews(askId, sid);
+      }
       if (sid) cancelDeferredPingsForSession(sid);
       _onAnswered?.();
       return;
@@ -1089,6 +1191,9 @@ export async function firePush(evt) {
 // Test hook.
 export function _resetPushState() {
   cancelAllDeferredMobile();
+  _newsOffer = null;
+  _offered.clear();
+  _waitingSends.clear();
   _desktopSink = null;
   _onSent = null;
   _sessionProjectsReader = null;
