@@ -37,3 +37,7 @@ eac10a0bca1e28d70150705df2d6ef466ca1b0e7:src/server/agentsCheckup.test.mjs:githu
 
 # Fake box id/token constants in the v3 U15 app-contract test fixture builder (branch v3/u15-app-contract, scanned because CI checks out all refs), audited 2026-12-14.
 b166587d75d20c523fc9f931cfc46d5658df3d28:tests/app-contract/fixture/build.mjs:generic-api-key:23
+
+# Made-up curl credentials in the machine line's redaction test (branch machine-facts-three-fixes, scanned because CI checks out all refs), audited 2026-12-28.
+d6051d8ada2ceb1a3a6e0b46c17bcb49ffe909c9:src/server/delegateRemote.test.mjs:curl-auth-header:2527
+d6051d8ada2ceb1a3a6e0b46c17bcb49ffe909c9:src/server/delegateRemote.test.mjs:curl-auth-user:2527
