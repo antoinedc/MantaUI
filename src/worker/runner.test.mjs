@@ -128,7 +128,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls;
+let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls, secretsDown;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -142,9 +142,10 @@ beforeEach(async () => {
   restarts = 0;
   said = [];
   secretCalls = [];
+  secretsDown = false;
   // when each was asked, against what the run had done by then
   const note = (what) => secretCalls.push([what, engine.sessions.size, stack.results.size]);
-  const secrets = { bring: async () => note("bring"), clear: async () => (note("clear"), async () => note("restore")) };
+  const secrets = { bring: async () => { note("bring"); if (secretsDown) throw new Error("this task's secrets could not be fetched (HTTP 502)"); }, clear: async () => note("clear") };
   const startEngine = async () => {
     restarts++;
     engine.started?.();
@@ -177,6 +178,15 @@ describe("secret files", () => {
     engine.reply(SID("keys"), "all done");
     await stack.result("keys", 10_000);
     expect(secretCalls.at(-1)).toEqual(["clear", 1, 0]);
+  });
+
+  it("that can't be fetched fail the round: the engine never starts on it without them", async () => {
+    secretsDown = true;
+    stack.submit("nokeys", "do it");
+    const r = await stack.result("nokeys", 10_000);
+    assert.equal(r.outcome, "failed");
+    assert.match(r.endReason, /secrets could not be fetched/);
+    assert.equal(engine.prompts.length, 0);
   });
 
   it("are gone when the task is stopped", async () => {

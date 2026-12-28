@@ -31,14 +31,12 @@ test("the files are written where the box would have them, readable by the task 
   assert.equal((await stat(root)).mode & 0o777, 0o700);
 });
 
-test("clearing removes every file and can put them back; the folder itself stays", async (t) => {
+test("clearing removes every file; the folder itself stays", async (t) => {
   const { files, root } = await setup(t, two);
-  await (await files.clear())(); // nothing there yet
+  await files.clear(); // nothing there yet
   await files.bring(RUN);
-  const restore = await files.clear();
+  await files.clear();
   assert.deepEqual(await readdir(root), []);
-  await restore();
-  assert.equal(await readFile(join(root, "sessions/ses_1/.project/TOKEN"), "utf8"), "two");
 });
 
 test("a server out of reach is tried again; a refusal is final; errors carry no name or value", async (t) => {

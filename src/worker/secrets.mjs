@@ -3,9 +3,9 @@
 // log line or error holds a name or a value.
 //
 //   bring(run, { name, signal })  without `name`: the shared ones, at a round's start; with one: the secret a task asked for
-//   clear() → restore()           every file goes; `restore` puts them back when the round turned out not to be over
-import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+//   clear()                       every file goes: when a round ends, and before the next one is prepared
+import { chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { SECRETS_DIRNAME } from "../shared/paths.mjs";
 import { HTTP } from "../shared/workerProtocol/index.mjs";
 import { runPath } from "./git.mjs";
@@ -61,25 +61,16 @@ export function createSecretFiles({ api, home, retryForMs = RETRY_FOR_MS, pauseM
     return files.length;
   }
 
+  /** Every file goes. What is in the folder, not the folder itself: it is a mount. */
   async function clear() {
-    let entries;
+    let names;
     try {
-      entries = await readdir(root, { recursive: true, withFileTypes: true });
+      names = await readdir(root);
     } catch (e) {
-      if (e.code === "ENOENT") return async () => {};
+      if (e.code === "ENOENT") return;
       throw e;
     }
-    const held = [];
-    for (const e of entries) {
-      if (!e.isFile()) continue;
-      const file = join(e.parentPath, e.name);
-      held.push({ path: relative(root, file), value: await readFile(file, "utf8") });
-    }
-    // what is in the folder, not the folder itself: it is a mount
-    for (const name of await readdir(root)) await rm(join(root, name), { recursive: true, force: true });
-    return async () => {
-      for (const f of held) await write(f.path, f.value);
-    };
+    for (const name of names) await rm(join(root, name), { recursive: true, force: true });
   }
 
   return { bring, clear };

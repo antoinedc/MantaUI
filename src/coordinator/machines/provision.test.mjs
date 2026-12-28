@@ -74,4 +74,8 @@ test("a root step that fails, also inside a pipe, fails the build before the pro
 
 test("the worker service reads the environment file and starts without it", () => {
   assert.match(script("manta-worker.service"), /^EnvironmentFile=-\/etc\/manta-worker\.env$/m);
+  // a task's secret files: in memory, kept over a restart of the worker
+  for (const line of ["RuntimeDirectory=manta-secrets-%N", "RuntimeDirectoryMode=0700", "RuntimeDirectoryPreserve=restart", "BindPaths=/run/manta-secrets-%N:/home/manta-worker/.manta-secrets"]) {
+    assert.ok(script("manta-worker.service").includes(`\n${line}\n`), line);
+  }
 });

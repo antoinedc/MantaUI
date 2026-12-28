@@ -181,20 +181,7 @@ export function createRunner({
     });
   const emit = (type, body) => skipBad(core.emit(type, body), type);
   /** false only when the core refused the outcome because a message came in. */
-  /** A round that ends or stops leaves no secret file on the machine, and they are gone before its result is sent. */
-  const report = async (key, name, args) => {
-    let restore;
-    if (secrets && ["outcome", "aborted", "paused"].includes(name)) {
-      try {
-        restore = await secrets.clear();
-      } catch (e) {
-        log(`task ${key}: its secret files could not be removed: ${clean(e)}`);
-      }
-    }
-    const taken = await skipBad(core.job(key, name, args), `task ${key}: ${name}`);
-    if (taken === false) await restore?.(); // a message came in: the task goes on
-    return taken;
-  };
+  const report = (key, name, args) => skipBad(core.job(key, name, args), `task ${key}: ${name}`);
 
   /** The promise, or a rejection after `ms`. */
   const within = (promise, ms) => {
@@ -766,6 +753,12 @@ export function createRunner({
         if (signal?.aborted) return;
         t.stopOwed = false;
         save(t);
+      }
+      // every round that ran ends here: no secret file stays on the machine, and they are gone before its result is sent
+      try {
+        await secrets?.clear();
+      } catch (e) {
+        log(`task ${t.key}: its secret files could not be removed: ${clean(e)}`);
       }
       if (t.engineLost || jobOf(t.key)?.pending?.endCode === "engine-lost") {
         try {
