@@ -541,7 +541,7 @@ async function slowServer(t, { plain = false } = {}) {
   return w;
 }
 
-test("a server whose make takes longer than Freestyle's 30 s gets the task, once", async (t) => {
+test("a server whose make takes longer than Freestyle's 90 s gets the task, once", async (t) => {
   const w = await slowServer(t);
   assert.equal(await w.answer(w.submit("job:1"), "make", 119_000), undefined);
   assert.deepEqual([w.count("make"), w.count("start"), w.workspaces.size], [1, 1, 1]);
@@ -556,11 +556,11 @@ test("a make that takes longer than the server's 2 minutes fails once, and its w
   assert.deepEqual([w.count("make"), w.count("start"), w.workspaces.size], [1, 0, 0]);
 });
 
-test("without a server's own limit a make is given up after 30 s", async (t) => {
+test("without a server's own limit a make is given up after 90 s", async (t) => {
   const w = await slowServer(t, { plain: true });
   const run = w.submit("job:1");
-  await w.answer(run, "make", 30_000);
-  assert.equal(run.error, "no machine within 30 s (making it)");
+  await w.answer(run, "make", 90_000);
+  assert.equal(run.error, "no machine within 90 s (making it)");
 });
 
 test("a follow-up that wakes its workspace has 2 minutes too", async (t) => {
