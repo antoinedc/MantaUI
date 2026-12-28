@@ -71,6 +71,8 @@ enum LineAnswer: Equatable, Sendable {
 
     /// A door waits no longer than this before going where it goes without side chats.
     static let limit: Duration = .seconds(5)
+    /// A conversation with a window can open without the answer: an ordinary session must not wait on a slow box.
+    static let windowLimit: Duration = .seconds(1)
 
     static func of(_ lookup: AskLookup, limit: Duration = LineAnswer.limit,
                    find: @escaping @Sendable (AskLookup) async throws -> AskPlace?) async -> LineAnswer {

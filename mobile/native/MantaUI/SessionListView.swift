@@ -512,7 +512,7 @@ struct SessionListView: View {
             return
         }
         if let sessionId = target.sessionId, !sessionId.isEmpty, !onScreenThread.contains(sessionId) {
-            let door = await lineDoor(.session(sessionId))
+            let door = await lineDoor(.session(sessionId), limit: LineAnswer.windowLimit)
             guard routes.isCurrent(ticket) else { return }
             if await openDoor(door, ticket: ticket, onTop: false) { return }
             guard routes.isCurrent(ticket) else { return }
@@ -593,9 +593,9 @@ struct SessionListView: View {
 
     // MARK: - Side chats
 
-    private func lineDoor(_ lookup: AskLookup) async -> LineDoor {
+    private func lineDoor(_ lookup: AskLookup, limit: Duration = LineAnswer.limit) async -> LineDoor {
         let api = AsksAPI.live()
-        return LineDoor.of(await LineAnswer.of(lookup, find: { try await api.find($0) }))
+        return LineDoor.of(await LineAnswer.of(lookup, limit: limit, find: { try await api.find($0) }))
     }
 
     /// false: there is no side chat to open, or it couldn't be opened: the door goes where it did before.
@@ -656,7 +656,7 @@ struct SessionListView: View {
         }
         let ticket = routes.begin()
         Task {
-            let door = await lineDoor(.session(sessionId))
+            let door = await lineDoor(.session(sessionId), limit: LineAnswer.windowLimit)
             guard routes.isCurrent(ticket) else { return }
             if await openDoor(door, ticket: ticket, onTop: true) { return }
             guard routes.isCurrent(ticket) else { return }
