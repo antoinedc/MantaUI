@@ -84,6 +84,7 @@ describe("the states", () => {
   it("shows the figures, with nothing to press but the rows", async () => {
     await open(TWO());
     expect(text()).toContain("Other: unsorted commands 11%.");
+    expect(text()).toContain("These are estimates. A command that does several things counts once");
     expect([...h!.container.querySelectorAll("button, input, select, a")].map((e) => e.textContent)).toEqual(["atlas", "harbor"]);
     expect([...h!.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
   });
@@ -123,6 +124,9 @@ describe("the states", () => {
     const tasks = [task("a"), task("b", { provider: "other" })];
     await open(report([project("p1", "atlas", tasks)], { providers: ["acme", "other"] }));
     expect([...h!.container.querySelectorAll("h5 small")].map((e) => e.textContent!.trim())).toEqual(["Acme Cloud", "other"]);
+    h!.unmount();
+    await open(report([project("p1", "atlas", tasks)]));
+    expect(h!.container.querySelectorAll("h5 small")).toHaveLength(0);
   });
 
   it("opens the only project from the start, and only then", async () => {
@@ -135,8 +139,11 @@ describe("the states", () => {
 
   it("says what runs, for how long by the box's clock, or that something does", async () => {
     const running = task("a", { running: true, now: { kind: "tests", since: NOW - 4 * 60_000 } });
-    await open(report([project("p1", "atlas", [running, task("b", { running: true })])]));
+    const first = report([project("p1", "atlas", [running, task("b", { running: true })])]);
+    const { box, pass } = await open(first);
     vi.setSystemTime(NOW + 10 * HOUR); // (this computer's clock is wrong: it doesn't show)
+    box.answer = { ...first };
+    await pass(30_000);
     expect(text()).toContain("2 running");
     expect([...h!.container.querySelectorAll("h5 .wm-time-run")].map((e) => e.textContent)).toEqual(["Tests, running for 4m", "Running now"]);
   });

@@ -305,29 +305,25 @@ test("the reads a person waits on are wired to the user lane", () => {
 // (`store: "only"`: the sandbox time report's reads; they never touch OpenCode's database, and run in the worker on a read-only handle)
 test("a store-only read runs in the worker, without OpenCode's database, on a read-only handle", async () => {
   const store = statePath("coordinator.sqlite");
-  const prev = process.env.MANTA_OPENCODE_DB;
-  process.env.MANTA_OPENCODE_DB = join(tmpdir(), "no-such-opencode.db");
-  _resetDbHandle();
-  _setOffloadMode("worker");
   const posted = [];
-  try {
-    assert.equal(await runDbTask("sandboxTimeSteps", { id: "j", now: 1 }, { store: "only" }), null, "no store file: nothing");
-    createSqliteStore(store).close();
-    _setWorkerFactory(() => {
-      const worker = new Worker(new URL("./dbWorker.mjs", import.meta.url));
-      const post = worker.postMessage.bind(worker);
-      worker.postMessage = (m) => (posted.push(m), post(m));
-      return worker;
-    });
-    assert.deepEqual(await runDbTask("sandboxTime", { file: null, now: 1 }, { store: "only" }), { reading: false, older: false, tasks: [] });
-    assert.deepEqual(posted.map((m) => [m.path, m.storeOnly, m.storePath]), [[null, true, store]]);
-    await assert.rejects(runDbTask("allRows", { sql: "DELETE FROM main.conv", params: [] }, { store: "only" }), /readonly/);
-  } finally {
-    await closeDbWorkers();
-    _setWorkerFactory(null);
-    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${store}${suffix}`, { force: true });
-    if (prev === undefined) delete process.env.MANTA_OPENCODE_DB;
-    else process.env.MANTA_OPENCODE_DB = prev;
-    _resetDbHandle();
-  }
+  // (OpenCode's database is there and readable: the read still leaves it alone)
+  await withDb(async () => {
+    try {
+      assert.equal(await runDbTask("sandboxTimeSteps", { id: "j", now: 1 }, { store: "only" }), null, "no store file: nothing");
+      createSqliteStore(store).close();
+      _setWorkerFactory(() => {
+        const worker = new Worker(new URL("./dbWorker.mjs", import.meta.url));
+        const post = worker.postMessage.bind(worker);
+        worker.postMessage = (m) => (posted.push(m), post(m));
+        return worker;
+      });
+      assert.deepEqual(await runDbTask("sandboxTime", { file: null, now: 1 }, { store: "only" }), { reading: false, older: false, tasks: [] });
+      assert.deepEqual(posted.map((m) => [m.path, m.storeOnly, m.storePath]), [[null, true, store]]);
+      await assert.rejects(runDbTask("allRows", { sql: "DELETE FROM main.conv", params: [] }, { store: "only" }), /readonly/);
+    } finally {
+      await closeDbWorkers();
+      _setWorkerFactory(null);
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${store}${suffix}`, { force: true });
+    }
+  });
 });

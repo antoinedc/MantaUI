@@ -54,7 +54,8 @@ test("a background command of a running task counts to now", () => {
 });
 
 test("read as of an earlier moment, later records don't count and an unfinished one ends there", () => {
-  const got = run([model(0, 10), shell("npm test", 10, 500), model(600, 700)], { until: 100 * S });
+  // (the last one is still open, and started after that moment)
+  const got = run([model(0, 10), shell("npm test", 10, 500), model(600, 700), shell("npm run build", 800, null)], { until: 100 * S, now: 100 * S, live: true });
   assert.deepEqual(brief(got.slices), [[0, 10, "model"], [10, 100, "tests"]]);
 });
 
@@ -77,6 +78,10 @@ test("in a long task the limit is 2% of the counted time", () => {
 test("the same kind again after less than 60 s of folded time is one row with its runs", () => {
   const records = [shell("npm test", 0, 100), model(100, 159), shell("npm test", 159, 260), model(260, 320), shell("npm test", 320, 400)];
   assert.deepEqual(steps(records).map((s) => [s.kind, s.from, s.to, s.runs]), [["tests", 0, 260, 2], ["model", 260, 320, 1], ["tests", 320, 400, 1]]);
+});
+
+test("the same kind straight after is the same row too", () => {
+  assert.deepEqual(steps([shell("npm test", 0, 100), shell("npm test", 100, 200)]).map((s) => [s.kind, s.from, s.to, s.runs]), [["tests", 0, 200, 2]]);
 });
 
 test("a folded row under 30 s is left out, and a pause is a row of its own", () => {
