@@ -30,7 +30,7 @@ Cause (CONFIRMED, code and call log): only `project_status` takes a question abo
 - The newest conversations are read directly because the index lags: its newest entry was 13 min old on the loaded box.
 - Every hit is kept only if `sessionMap` gives this project's slug (folders can be shared). Internal sessions are excluded. Text parts only, never tool output.
 - Never call `agents:open-project-chat` (it can create a chat), `work:looked` or `createMessageReader` (reads whole conversations).
-- Gathering stops at 4 s with what it has. Prompt data at most 24,000 characters, newest first among equal matches.
+- Gathering stops at 7 s with what it has, and ends as soon as every source is read. Prompt data at most 24,000 characters, newest first among equal matches.
 - Each source is redacted (`createSecretScanner().redact`, then `maskIdentifiers`) **before** the model. Scanner unavailable: no answer.
 - Writer: `summaryModel.resolveCheapWriter(newest conversation)` and `oc.generateTextStrict` (hidden, no tools). Sources sit in a data block, `<` escaped, each with an id, a date in the box's time zone and who spoke.
 - Reply: JSON `{ found, say, detail, sources }`, in the call's language. The newest source wins a contradiction.
@@ -73,7 +73,7 @@ He mixes languages; replies follow his setting. Not changed.
 |---|---|---|
 | Choice | 0.9-3.0 s | call log, 14 turns |
 | Index search | 0.2-1.4 s | 3 read-only queries, box load about 20 |
-| Status reads | median 0.3-1.7 s, worst 14 s | server latency log, 2 h; hence the 4 s stop |
+| Status reads | median 0.3-1.7 s, worst 14 s | server latency log, 2 h; hence a bounded stop |
 | Short hidden model call | 1.4-2.3 s | server latency log, 8 samples |
 | Writing the answer | 3-6 s | **estimate, not measured** |
 

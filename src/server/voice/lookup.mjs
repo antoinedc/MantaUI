@@ -5,7 +5,7 @@ import { maskIdentifiers } from "../projectTimeline.mjs";
 import { unsupportedFacts } from "../work/contextFacts.mjs";
 import { textsFor } from "./text.mjs";
 
-export const GATHER_MS = 4000;
+export const GATHER_MS = 7000;
 const PROMPT_MAX_CHARS = 24_000;
 const SOURCE_MAX_CHARS = 3000;
 const DAY_MS = 24 * 60 * 60_000;
@@ -243,11 +243,30 @@ const YEAR = "(?:19|20)\\d\\d";
 
 // a number right after a word that names an account, however short
 const ACCOUNT = /(\b(?:accounts?|acct|a\/c|iban|rib|comptes?)(?:\s+(?:number|no\.?|num[eé]ro|n[°º]))?(?:\s+(?:is|est))?\s*[:#]?\s*)((?:[A-Z]{2})?\d(?:[ .\u00a0\u202f-]?\d){3,})/gi;
-// left as they are: ISO dates, dd/mm/yyyy, a written range of days ("December 12–14, 2026") and task numbers
+// "PRs 2448, 2450 and 2451": two or more short numbers right after a word that names tasks or pull requests. A phone number could be
+// written close to that, so all have the same length, none starts with 0, and no further digits may follow the list.
+const NAMES_A_NUMBER = "(?:PRs?|pull[ -]requests?|issues?|tasks?|tickets?|tâches?)";
+const LIST_GAP = "(?:,? (?:and|et) |, )";
+const NUMBER_LIST = `(?<=\\b${NAMES_A_NUMBER} )(?:${[2, 3, 4, 5]
+  .map((n) => `[1-9]\\d{${n - 1}}(?:${LIST_GAP}[1-9]\\d{${n - 1}})+`)
+  .join("|")})(?!\\)?(?:\\s|[.,/()]|${DASH}){0,3}\\+?\\(?\\d)`;
+// left as they are: ISO dates, dd/mm/yyyy, a written range of days ("December 12–14, 2026"), task numbers and such a list
 const KEPT = new RegExp(
-  `(\\d{4}-\\d{2}-\\d{2}|(?<!\\d)(?:0?[1-9]|[12]\\d|3[01])([/.-])(?:0?[1-9]|[12]\\d|3[01])\\2${YEAR}(?!\\d)|(?<=${MONTH} )\\d{1,2} ?${DASH} ?\\d{1,2}, ${YEAR}(?!\\d)|#\\d+)`,
+  `(\\d{4}-\\d{2}-\\d{2}|(?<!\\d)(?:0?[1-9]|[12]\\d|3[01])([/.-])(?:0?[1-9]|[12]\\d|3[01])\\2${YEAR}(?!\\d)|(?<=${MONTH} )\\d{1,2} ?${DASH} ?\\d{1,2}, ${YEAR}(?!\\d)|#\\d+|${NUMBER_LIST})`,
   "gi",
 );
+// "compte" is also the verb ("le projet compte 1200 utilisateurs"). It is one only when all of this holds; else it is the account.
+const COUNT = new RegExp(`^(?:\\d{4,7}|\\d{1,3}(?:${SPACE}\\d{3})+)$`);
+const SUBJECT_BEFORE = new RegExp(`(\\p{L}+)${SPACE}+$`, "u");
+const NOT_A_SUBJECT = new Set("le la les un une du au de ce cet mon ton son notre votre leur quel chaque numéro nouveau ancien autre même premier second deuxième seul".split(" "));
+const COUNTED = new RegExp(
+  `^${SPACE}+(?:utilisateurs|clients|abonnés|membres|inscrits|visiteurs|personnes|tâches|tickets|projets|fichiers|lignes|pages|messages|conversations|commandes|factures|tests|entrées)(?!\\p{L})`,
+  "u",
+);
+const isCount = (text, at, lead, number, match) => {
+  const subject = text.slice(0, at).match(SUBJECT_BEFORE)?.[1];
+  return new RegExp(`^compte${SPACE}+$`).test(lead) && COUNT.test(number) && !!subject && !NOT_A_SUBJECT.has(subject.toLowerCase()) && COUNTED.test(text.slice(at + match.length));
+};
 // digit groups however they are spaced or punctuated
 const RUN = new RegExp(`\\+?\\(?\\d+\\)?(?:(?:\\s|[.,/()]|${DASH}){0,3}\\d+\\)?)*`, "g");
 // a year, or an amount in thousands: "12,000,000", "10 000 000", "12.500.000" (spaces and dots only when it ends in 000)
@@ -262,11 +281,12 @@ const ROUND_RANGE = new RegExp(`^[1-9]\\d{0,3}00 ?${DASH} ?[1-9]\\d{0,3}00$`); /
 
 /**
  * Phone and account numbers are removed: any run of 8 or more digits, however written, unless it is plainly years or amounts, and any
- * number that follows the word "account". A number that could be either is removed.
+ * number that follows the word "account" (not the French verb "compte"). A list of task or pull request numbers is not one run. A
+ * number that could be either is removed.
  */
 export function withoutNumbers(text) {
   return String(text)
-    .replace(ACCOUNT, "$1…")
+    .replace(ACCOUNT, (match, lead, number, at, all) => (isCount(all, at, lead, number, match) ? match : `${lead}…`))
     .split(KEPT)
     // split() gives [text, kept, the date's separator, text, …]
     .map((part, i) => {
