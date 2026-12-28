@@ -26,8 +26,8 @@ export const popoverOpen = (el: HTMLElement | null): boolean => {
 
 const NOTE_W = 300;
 
-/** "Marked spot · headline" or "Free pin · near “Skip for now”". */
-export const spotTitle = (anchor: { id?: string; text: string }): string => (anchor.id !== undefined ? `Marked spot · ${anchor.id}` : anchor.text ? `Free pin · near “${anchor.text.length > 36 ? `${anchor.text.slice(0, 36)}…` : anchor.text}”` : "Free pin");
+/** "Marked spot · headline", "Free pin · near “Skip for now”" or "Whole page". */
+export const spotTitle = (anchor: { id?: string; text: string } | null): string => (!anchor ? "Whole page" : anchor.id !== undefined ? `Marked spot · ${anchor.id}` : anchor.text ? `Free pin · near “${anchor.text.length > 36 ? `${anchor.text.slice(0, 36)}…` : anchor.text}”` : "Free pin");
 
 /** The number on a marker, in its state's colour: hollow for a spot that waits, a check once resolved. A screen reader hears "Note 3" or "Spot 2", not a bare digit. */
 function Badge({ n, tone }: { n: number; tone: "ask" | "draft" | "sent" | "resolved" | "unplaced" }) {
@@ -134,6 +134,12 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
   const said = count > 0 ? `Notes, ${count} note${count === 1 ? "" : "s"}` : asked > 0 ? `Notes, ${asked} question${asked === 1 ? "" : "s"} from the agent` : "Notes";
   const Icon = kind === "done" ? Check : kind === "add" ? MessageSquarePlus : MessageSquare;
 
+  const attachFromList = (n: number) => {
+    close();
+    onAttach(n);
+    trigger.current?.focus();
+  };
+
   const item = (note: PageNote, tone: "draft" | "sent" | "resolved", sub: string) => (
     <li key={note.n} className="wm-pn-row">
       <button type="button" className="wm-pn-i" onClick={() => onJumpNote(note.n)}>
@@ -145,6 +151,11 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
         </span>
       </button>
       <RemoveNote note={note} onRemove={() => removeRow(note.n)} />
+      {!note.anchor && !note.sent && (
+        <button type="button" className="wm-pn-link wm-pn-at" onClick={() => attachFromList(note.n)}>
+          Attach to a spot
+        </button>
+      )}
     </li>
   );
 
@@ -251,15 +262,7 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
                       </span>
                       {n.text.trim() && <span className="wm-pn-tx">{n.text.trim()}</span>}
                       <VoiceChip voices={n.voices} />
-                      <button
-                        type="button"
-                        className="wm-pn-link"
-                        onClick={() => {
-                          close();
-                          onAttach(n.n);
-                          trigger.current?.focus();
-                        }}
-                      >
+                      <button type="button" className="wm-pn-link" onClick={() => attachFromList(n.n)}>
                         Attach to a spot
                       </button>
                     </span>
@@ -291,13 +294,15 @@ export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd
  * The note at a spot: the agent's question for a marked spot, a box for the words, a microphone (a stored voice note: its transcript lands in the box and its audio goes with the note), and Add note. Mounted per
  * spot (the panel keys it), opened as a popover over the page at the spot; Esc or a click outside drops what was not added. A note that was already sent is shown, not changed.
  */
-export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSave, onClose, onDismiss, onRemove }: {
+export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, unsaved, onSave, onClose, onDismiss, onRemove }: {
   edit: Edit;
   number: number;
   ask: string | undefined;
   asker: string;
   sessionId: string;
   frameRef: RefObject<PageFrameHandle>;
+  /** Set while the box holds words or a recording that are not added yet. */
+  unsaved: MutableRefObject<boolean>;
   onSave: (text: string, voices: NoteVoice[]) => void;
   /** The person closed it (×). */
   onClose: () => void;
@@ -348,6 +353,13 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
     el.addEventListener("toggle", onToggle);
     return () => el.removeEventListener("toggle", onToggle);
   }, [onDismiss]);
+
+  useEffect(() => {
+    unsaved.current = !readOnly && (text.trim() !== (edit.note?.text.trim() ?? "") || voices.length !== (edit.note?.voices.length ?? 0) || taking || transcribing);
+    return () => {
+      unsaved.current = false;
+    };
+  });
 
   const add = () => {
     if (!text.trim() && voices.length === 0) {

@@ -84,6 +84,7 @@ export function createRunner({
   fetchAttachment = notGiven("fetchAttachment"), // ({ jobId, attempt, sha256 }) → a local path
   sendLog = notGiven("sendLog"), // ({ jobId, attempt, file })
   startEngine = () => engine.start(), // the daemon's: it also saves how to find the engine and subscribes its events again
+  secrets = null, // the task's secret files (secrets.mjs); none for a folder of the box itself, whose files are there
   now = Date.now,
   log = (message) => console.log(`[runner] ${message}`),
   tickMs = 5000,
@@ -666,6 +667,7 @@ export function createRunner({
     async prepare(t, signal) {
       try {
         const { jobId, attempt } = t;
+        await secrets?.clear(); // none of an earlier round's while the project is prepared
         const { path, baseSha } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
         Object.assign(t, { path, baseSha });
         save(t);
@@ -682,6 +684,7 @@ export function createRunner({
     async launch(t, signal) {
       const s = t.params.session;
       try {
+        await secrets?.bring({ jobId: t.jobId, attempt: t.attempt }, { signal });
         await engine.createSession({ id: s.id, directory: t.path, model: s.model, agent: s.agent, ruleset: s.ruleset, title: s.title }, { signal });
         keepConv(t.convId, { sessionId: s.id, key: t.key });
         // the first message has no parts of its own: every file it brings is one
@@ -751,6 +754,12 @@ export function createRunner({
         if (signal?.aborted) return;
         t.stopOwed = false;
         save(t);
+      }
+      // every round that ran ends here: no secret file stays on the machine, and they are gone before its result is sent
+      try {
+        await secrets?.clear();
+      } catch (e) {
+        log(`task ${t.key}: its secret files could not be removed: ${clean(e)}`);
       }
       if (t.engineLost || jobOf(t.key)?.pending?.endCode === "engine-lost") {
         try {

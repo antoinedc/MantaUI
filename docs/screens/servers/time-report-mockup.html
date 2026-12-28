@@ -1,0 +1,379 @@
+<!doctype html>
+<!-- MOCKUP: Settings → Servers, a new report under Sandboxes: "Where sandbox time goes". Note beside it: time-report.md.
+     The servers and the provider's panel are as built (freestyle-mockup.html). Colours, type and rows are copied from there: no new tokens.
+     MOCK BEHAVIOUR: nothing talks to a box; the clock stands still at the moment the data was read. What is real and what isn't: time-report.md.
+     The bar at the top, the violet "New" mark and the notes under the window are not part of the design.
+     URL params: ?state=<id>&theme=light|dark&w=1280|1000|800|390&notes=0 -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where sandbox time goes</title>
+<style>
+:root{
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --note:#7C3AED;--note-bg:#F3EDFF;
+}
+[data-theme="light"]{color-scheme:light;
+  --canvas:#F3F6FA;--sunk:#EBF0F6;--card:#FFFFFF;--panel:#EBF0F6;--hover:#F0F4F9;
+  --border-subtle:#E2E8F0;--border:#CFD8E3;--border-strong:#76849A;--line2:#CFD8E3;
+  --tx1:#141B26;--tx2:#475366;--tx3:#5F6D80;
+  --accent:#1764D8;--accent-solid:#1764D8;--on-accent:#FFFFFF;--accent-bg:#E8F1FE;
+  --ok:#127A52;--ok-bg:#E7F6EF;--wait:#8A5800;--wait-bg:#FBF2DF;--danger:#C0352B;--danger-bg:#FCECEA;
+  --fill-hover:rgba(20,27,38,.06);--fill-active:rgba(20,27,38,.09);
+  --shadow-sm:0 1px 2px rgb(16 40 80 / .05);--shadow-lg:0 20px 56px rgb(16 40 80 / .14)}
+[data-theme="dark"]{color-scheme:dark;--note:#C4A7FF;--note-bg:#2A2140;
+  --canvas:#0D1118;--sunk:#111620;--card:#151A23;--panel:#111620;--hover:#1B212C;
+  --border-subtle:#252C38;--border:#323B49;--border-strong:#627086;--line2:#323B49;
+  --tx1:#E7ECF3;--tx2:#AAB4C3;--tx3:#8590A1;
+  --accent:#5AA2FF;--accent-solid:#5AA2FF;--on-accent:#0D1118;--accent-bg:#14243F;
+  --ok:#4FCB91;--ok-bg:#132A20;--wait:#E5B85C;--wait-bg:#2B2414;--danger:#F17D72;--danger-bg:#2E1715;
+  --fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);--shadow-lg:0 20px 56px rgb(0 0 0 / .6)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--tx1);font:14px/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+p,h1,h2,h3,ul{margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[tabindex="-1"]:focus{outline:none}
+[hidden]{display:none!important}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ---- mockup bar and notes: not part of the design ---- */
+.demo{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:8px 16px;background:var(--card);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx2)}
+.demo label{display:flex;gap:6px;align-items:center}
+.demo select,.demo button{height:28px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);font-size:12px}
+.demo button:hover{background:var(--hover)}
+.demo #about{flex-basis:100%;color:var(--tx3)}
+.demo .play{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.stage{padding:24px 16px 48px}
+.frame{width:var(--w,1280px);max-width:100%;margin:0 auto;container:win/inline-size}
+.new{display:inline-block;padding:0 6px;border-radius:4px;background:var(--note-bg);color:var(--note);font:600 11px/18px var(--font-sans);text-decoration:none;white-space:nowrap;vertical-align:middle}
+.no-notes .new,.no-notes .notes{display:none}
+.notes{max-width:900px;margin:24px auto 0;font-size:13px;color:var(--tx2)}
+.notes h2{font-size:14px;color:var(--tx1);margin-bottom:8px}
+.notes ol{margin:0;padding-left:0;list-style:none;display:grid;gap:8px}
+.notes li{scroll-margin-top:120px}
+.notes li:target{outline:2px solid var(--note);outline-offset:4px;border-radius:4px}
+
+/* ---- the Settings window (settingsWm.css) ---- */
+.win{min-height:640px;display:grid;grid-template-columns:224px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-lg);font-variant-numeric:tabular-nums}
+.rail{background:var(--sunk);border-right:1px solid var(--border-subtle);padding:36px 10px 12px;overflow-y:auto}
+.rail h2{font-size:15px;font-weight:650;padding:0 8px 8px}
+.rail div{font-size:11.5px;font-weight:500;letter-spacing:.05em;color:var(--tx3);padding:12px 10px 4px}
+.rail button{display:block;width:100%;min-height:32px;padding:0 12px;border:0;border-radius:8px;background:none;text-align:left;font-size:13.5px;color:var(--tx2)}
+.rail button:not(:disabled):hover{background:var(--hover);color:var(--tx1)}
+.rail button:disabled{opacity:.55;cursor:default}
+.rail button[aria-current=page]{background:var(--card);color:var(--tx1);font-weight:550;box-shadow:0 0 0 1px var(--border-subtle),0 1px 2px rgb(16 40 80 / .06)}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{height:52px;margin-top:20px;flex:none;display:flex;align-items:center;padding:0 32px;border-bottom:1px solid var(--border-subtle)}
+.top input{width:100%;max-width:384px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);font-size:13px}
+.scroll{flex:1;padding:32px 32px 72px}
+.page{max-width:760px;margin-inline:auto}
+h1{font-size:22px;font-weight:620;line-height:1.2;letter-spacing:-.018em;margin-bottom:8px}
+.lead{max-width:68ch;color:var(--tx2)}
+.card{display:grid;gap:1px;background:var(--border-subtle);border:1px solid var(--border-subtle);border-radius:12px;overflow:hidden;box-shadow:var(--shadow-sm);list-style:none;padding:0}
+.card>*{background:var(--card);padding:12px 18px;min-width:0}
+.row{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.lab{flex:1 1 0;min-width:0}
+.name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:13.5px;font-weight:550}
+.name b{font-weight:550;overflow-wrap:anywhere}
+.name small{font-size:12.5px;font-weight:400;color:var(--tx3)}
+.read{display:flex;flex-wrap:wrap;gap:0 18px;margin-top:4px;font-size:12.5px;color:var(--tx3)}
+.why{margin-top:4px;max-width:62ch;font-size:12.5px;color:var(--tx2)}
+
+/* Button.tsx */
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:1px solid var(--border);border-radius:8px;background:var(--canvas);font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap}
+.btn:not(:disabled):hover{background:var(--hover);border-color:var(--border-strong)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent-solid);border-color:var(--accent-solid);color:var(--on-accent)}
+.btn.primary:not(:disabled):hover{background:var(--accent-solid);filter:brightness(1.1)}
+.ibtn{width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:6px;background:none;color:var(--tx3)}
+.ibtn:hover{background:var(--fill-hover);color:var(--tx1)}
+
+/* StatePill (settingsParts.tsx), with the one added tone "run" */
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:99px;font-size:12.5px;font-weight:550;line-height:1.4;background:var(--sunk);color:var(--tx2);white-space:nowrap}
+.pill i,.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.pill[data-tone=ok]{background:var(--ok-bg);color:var(--ok)}
+.pill[data-tone=warn]{background:var(--wait-bg);color:var(--wait)}
+.pill[data-tone=danger]{background:var(--danger-bg);color:var(--danger)}
+.pill[data-tone=run]{background:var(--accent-bg);color:var(--accent)}
+.dot{color:var(--accent);display:inline-block}
+@keyframes pulse{50%{opacity:.5}}
+@media (prefers-reduced-motion:no-preference){.pill[data-tone=run] i,.dot,.sk{animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}}
+
+.intro{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 24px;margin-bottom:16px}
+.intro .lead{flex:1 1 320px;font-size:13.5px}
+#add{margin-left:auto}#add:empty{display:none}
+.said{margin:-4px 0 12px;font-size:13px;color:var(--note)}
+.said:empty{display:none}
+
+.sk{display:block;height:10px;border-radius:4px;background:var(--fill-active)}
+.callout{margin-top:20px;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:var(--accent-bg);padding:12px 16px;color:var(--tx2)}
+.callout.bad{border-color:var(--danger);background:var(--danger-bg);display:flex;align-items:center;gap:12px;color:var(--tx1)}
+.callout.bad p{flex:1}
+
+
+/* ---- added for a provider: a panel of its own, always open. Figures at its right, then days and unsaved work side by side ---- */
+.card{container:card/inline-size}
+.group-h{font-size:13px;font-weight:600;line-height:1.3;color:var(--tx2);margin:24px 0 10px}
+.panels{display:grid;gap:12px;list-style:none;padding:0}
+.figs{display:flex;gap:4px 20px;flex:none}
+.figs span{display:block;font-size:12.5px;line-height:1.4;color:var(--tx3);white-space:nowrap;text-align:right;min-width:74px}
+.figs b{display:block;font-size:15px;font-weight:600;line-height:1.4;color:var(--tx1)}
+.figs .none{min-width:0;padding-top:2px}
+.why{max-width:none}
+.body{display:grid;gap:12px 32px;align-items:start;margin-top:8px}
+@container card (min-width:601px){.body.two{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+.keep{padding-top:4px;border-top:1px solid var(--border-subtle);font-size:12.5px;line-height:1.4;color:var(--tx3)}
+table{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.4}
+th,td{padding:4px 0 4px 14px;text-align:right;font-weight:400;vertical-align:baseline}
+th:first-child,td:first-child{padding-left:0;text-align:left}
+thead th{color:var(--tx3)}
+tbody tr{border-top:1px solid var(--border-subtle)}
+.left thead th:first-child{color:var(--wait)}.days{white-space:nowrap}.left small{display:inline-block;max-width:100%}.left tbody th{overflow-wrap:anywhere}.left td{white-space:nowrap}
+.left small{font-size:12.5px;color:var(--tx3)}
+.foot{font-size:12.5px;color:var(--tx3)}
+.body+.foot,.why+.foot{margin-top:8px}
+.later{margin:0 0 16px;padding:8px 12px;border-radius:8px;background:var(--note-bg);color:var(--note);font-size:13px}
+@container card (max-width:600px){
+  .panel .row{flex-direction:column;gap:6px}
+  .figs{align-self:stretch;justify-content:flex-start}
+  .figs span{text-align:left}
+}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+code{font:12.5px/1.4 var(--font-mono);overflow-wrap:anywhere}
+@container win (max-width:700px){.win{grid-template-columns:minmax(0,1fr)}.rail,.top{display:none}.scroll{padding:24px 16px 40px}}
+@media (max-width:700px){.stage{padding:12px 8px 40px}}
+
+/* ==== NEW: "Where sandbox time goes" (.wm-time* in the app). Reuses wm-group-h, wm-card, the usage table's type and lines, wm-meter-bar ==== */
+.wm-time{container:time/inline-size}
+.t-sum{font-size:13.5px;color:var(--tx2)}.t-sum b{font-size:15px;font-weight:600;color:var(--tx1)}
+.t-all{margin-top:8px}
+.t-all th,.t-all td{padding-block:5px;vertical-align:middle}
+.t-all tbody tr:first-child{border-top:0}
+.t-all th{width:132px;font-size:13.5px;color:var(--tx1)}
+.t-all td:nth-child(3),.t-all td:nth-child(4){width:56px;white-space:nowrap}
+.t-all td:nth-child(3){font-weight:550}
+.t-all td:nth-child(4){color:var(--tx3)}
+.t-all td:nth-child(2){padding-left:0}
+.bar{display:block;height:6px;border-radius:3px;background:var(--line2);overflow:hidden}
+.bar>i{display:block;height:100%;min-width:2px;background:var(--accent)}
+.t-other{margin-top:6px}
+.t-h{font-size:12.5px;font-weight:400;line-height:1.4;color:var(--tx3)}
+.t-list{list-style:none;padding:0}
+.t-list>li{border-top:1px solid var(--border-subtle)}
+.t-cols,.t-row{display:grid;align-items:baseline;gap:0 8px;font-size:12.5px;line-height:1.4}
+.t-projects>.t-cols,.t-projects>.t-list>li>.t-row{grid-template-columns:minmax(0,1fr) 60px repeat(5,54px)}
+.t-tasks>.t-cols,.t-tasks>.t-list>li>.t-row{grid-template-columns:minmax(0,1fr) 92px 60px 92px}
+.t-cols{padding-bottom:4px;color:var(--tx3)}
+.t-cols>:not(:first-child),.t-row>:not(:first-child){text-align:right;white-space:nowrap}
+.t-row{position:relative;padding:5px 0;color:var(--tx2)}
+.t-row:hover{background:var(--hover);box-shadow:-8px 0 var(--hover),8px 0 var(--hover)}
+.t-row h4,.t-row h5{margin:0;font:inherit;min-width:0}
+.t-row b{font-weight:600;color:var(--tx1)}
+.t-open{display:flex;gap:6px;align-items:baseline;width:100%;min-height:24px;padding:0;border:0;background:none;text-align:left;color:var(--tx1);font-size:13.5px;line-height:1.4}
+.t-open::after{content:"";position:absolute;inset:0}
+.t-open:focus-visible{outline:0}.t-open:focus-visible::after{outline:2px solid var(--accent);outline-offset:1px;border-radius:4px}
+.t-open svg{color:var(--tx3);align-self:flex-start;margin-top:3.5px}
+.t-open[aria-expanded=true] svg{transform:rotate(90deg)}
+.t-open>span{min-width:0;overflow-wrap:anywhere}
+.t-open small{font-size:12.5px;color:var(--tx3);white-space:nowrap}
+.t-run{display:flex;align-items:center;gap:6px;padding-left:18px;font-size:12.5px;color:var(--accent);line-height:1.4}
+.t-list .lbl{display:none}
+.t-in{padding:4px 0 14px 18px}
+.t-in>.foot{margin-bottom:10px}
+.t-split{font-size:12.5px;color:var(--tx2);margin-bottom:6px}
+.t-steps{table-layout:fixed}
+.t-steps col:nth-child(1){width:62px}.t-steps col:nth-child(3){width:38%}.t-steps col:nth-child(4){width:64px}
+.t-steps th,.t-steps td{text-align:left}
+.t-steps td:first-child{color:var(--tx3);white-space:nowrap}
+.t-steps th:nth-child(2){color:var(--tx1);overflow-wrap:anywhere}
+.t-steps thead th:nth-child(2){color:var(--tx3)}
+.t-steps :is(th,td):nth-child(2){padding-left:0}
+.t-steps :is(th,td):last-child{text-align:right;white-space:nowrap}
+.t-steps small{display:block;font-size:12.5px;color:var(--tx3)}
+.t-steps .now{display:inline-flex;align-items:center;gap:6px;color:var(--accent);white-space:nowrap}
+.t-steps .quiet :is(th,td){color:var(--tx3)}
+.trk{display:block;position:relative;height:6px;border-radius:3px;background:var(--fill-active)}
+.trk>i{position:absolute;inset-block:0;min-width:3px;border-radius:2px;background:var(--accent)}
+.t-steps td:nth-child(3){vertical-align:middle}
+.limits{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:8px}
+.limits label{flex:0 1 180px;font-size:12.5px;color:var(--tx2)}
+.limits input{display:block;width:100%;margin-top:4px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);font-size:13px;line-height:1.4;opacity:.7}
+@container time (max-width:600px){
+  .t-projects>.t-cols,.t-projects>.t-list>li>.t-row{grid-template-columns:minmax(0,1fr) 46px repeat(5,42px);column-gap:4px}
+  .t-tasks>.t-cols{display:none}.t-tasks>.t-list>li:first-child{border-top:0}
+  .t-tasks>.t-list>li>.t-row{display:flex;flex-wrap:wrap;gap:2px 12px;padding:8px 0 8px 18px}
+  .t-tasks>.t-list>li>.t-row>:first-child{flex:1 1 100%;margin-left:-18px}
+  .t-tasks .lbl{display:inline;color:var(--tx3)}
+  .t-in{padding-left:0}
+  .t-in>.foot{padding-left:18px}
+  .t-tasks{padding-left:12px}
+  .t-all th{width:112px}.t-all td{padding-left:10px}.t-all td:nth-child(3),.t-all td:nth-child(4){width:46px}
+  .t-steps col:nth-child(3){width:26%}.t-steps col:nth-child(1){width:58px}.t-steps col:nth-child(4){width:64px}
+}
+@container time (max-width:420px){
+  .t-projects>.t-cols{display:block}.t-projects>.t-cols>span{display:none}
+  .t-projects>.t-list>li>.t-row{display:flex;flex-wrap:wrap;gap:2px 12px;padding:8px 0 8px 18px}
+  .t-projects>.t-list>li>.t-row>:first-child{flex:1 1 100%;margin-left:-18px}
+  .t-projects>.t-list>li>.t-row .lbl{display:inline;color:var(--tx3)}
+}
+@media (pointer:coarse){.t-open{min-height:32px;align-items:center}.t-open svg{align-self:center;margin-top:0}}
+</style>
+</head>
+<body>
+<div class="demo" role="region" aria-label="Mockup controls, not part of the design">
+  <label>State <select id="d-state"></select></label>
+  <label>Theme <select id="d-theme"><option>light</option><option>dark</option></select></label>
+  <label>Width <select id="d-w"><option>1280</option><option>1000</option><option>800</option><option>390</option></select></label>
+  <label><input type="checkbox" id="d-notes" checked> Notes</label>
+  <button type="button" id="d-jump">Jump to the report</button>
+  <span id="about"></span>
+</div>
+<div class="stage"><div class="frame">
+  <div class="win">
+    <nav class="rail" aria-label="Settings sections"><h2>Settings</h2><span id="rail"></span></nav>
+    <div class="main">
+      <div class="top"><input disabled placeholder="Find a setting…" aria-label="Search settings" title="Not part of this mockup"></div>
+      <main class="scroll"><div class="page" id="page">
+        <h1>Servers</h1>
+        <div class="intro"><p class="lead">Handed-off tasks that use a Claude model can run on any of these. Chats, routines and other models stay on your box.</p><span id="add"><button class="btn primary" disabled title="Works as today; not part of this mockup">Add server</button></span></div>
+        <div id="list"></div>
+        <section id="sandboxes" aria-labelledby="sandboxes-h"></section>
+        <section id="time" aria-labelledby="time-h" tabindex="-1"></section>
+      </div></main>
+    </div>
+  </div>
+</div>
+<section class="notes"><h2>What is new here</h2><ol>
+  <li><span class="new">New</span> <b>Where sandbox time goes</b>. Asked for. One report for all projects and all sandbox providers. Open a project to see its latest tasks, open a task to see what ran. Everything above it is as it is today.</li>
+  <li><b>Real:</b> the totals, the shares per project, and the times of every task shown. <b>Not real:</b> task names outside mantaui, the two limits, and everything in the states marked “Example”.</li>
+</ol></section>
+</div>
+<script>
+const $=(id)=>document.getElementById(id), esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const D={"now":1798476274,"p":{"mantaui":[{"t":"Mockups T1: the box keeps notes and changes made on a page","s":1798475019,"e":1798475676,"run":null,"cc":{"m":355,"g":50,"f":4,"n":3,"o":6,"t":206,"c":30},"st":[[1798475019,656,"x",1,{"g":50,"t":206,"c":30}]],"a":654},{"t":"Voice mode: notes on a page by voice (brief D)","s":1798474075,"e":1798475550,"run":null,"cc":{"m":425,"o":38,"n":7,"t":854,"g":125,"i":22,"b":1},"st":[[1798474075,442,"x",1,{"t":77}],[1798474517,179,"t",2],[1798474704,60,"g",1],[1798474764,176,"x",1,{"g":62,"o":37,"i":22}],[1798474941,600,"t",1]],"a":1472},{"t":"Technical plan and Dev briefs: mockup canvas, toolbar and…","s":1798474032,"e":1798474946,"run":null,"cc":{"m":777,"f":19,"n":6,"o":80,"i":20,"g":10},"st":[[1798474032,914,"x",1,{"o":80,"i":20}]],"a":912},{"t":"Mockups step 1a: declared controls read at delivery…","s":1798473973,"e":1798475228,"run":null,"cc":{"m":232,"g":3,"n":4,"o":166,"f":9,"c":56,"t":765,"i":15},"st":[[1798473973,166,"x",1,{"t":41}],[1798474140,66,"o",1],[1798474207,417,"x",1,{"o":95,"t":124,"c":56}],[1798474625,600,"t",1]],"a":1250},{"t":"Voice mode: news spoken during a call (brief F)","s":1798473780,"e":1798475076,"run":null,"cc":{"m":376,"g":291,"n":2,"o":5,"t":619},"st":[[1798473780,379,"x",1,{}],[1798474159,289,"g",1],[1798474474,600,"t",1]],"a":1293},{"t":"Review: chip hover border matches status icon colour","s":1798458259,"e":1798458737,"run":null,"cc":{"m":186,"f":6,"n":2,"o":58,"t":178,"g":44},"st":[[1798458259,292,"x",1,{"o":58,"t":29,"g":43}],[1798458551,94,"t",1],[1798458646,90,"x",1,{"t":54}]],"a":474},{"t":"Fix round: find ended lines, fold Manta's lead-in","s":1798453548,"e":1798460747,"run":null,"cc":{"m":178,"g":1,"n":2,"o":6,"t":5907,"f":29},"st":[[1798453548,302,"x",1,{"t":172}],[1798453851,3169,"t",1],[1798457020,34,"x",1,{}],[1798457054,1072,"q",1],[1798458127,111,"x",1,{"t":73}],[1798458238,2490,"t",1]],"a":6123},{"t":"Chip hover border matches its status icon colour","s":1798453003,"e":1798458200,"run":null,"cc":{"m":236,"o":90,"n":6,"t":4736,"b":113,"f":13},"st":[[1798453003,314,"x",1,{"t":158}],[1798453318,112,"b",1],[1798453430,133,"x",1,{"o":83}],[1798453564,4609,"t",6]],"a":5194},{"t":"Fix round 1: refused-command message and removed voice…","s":1798451854,"e":1798457550,"run":null,"cc":{"m":499,"o":18,"n":12,"t":3448,"f":48,"g":5,"c":191},"st":[[1798451854,645,"x",1,{"t":229}],[1798452500,91,"c",1],[1798452594,3147,"t",2],[1798455741,104,"x",1,{"t":40}],[1798455846,1473,"q",1],[1798457319,105,"x",1,{"t":42}],[1798457424,99,"c",1]],"a":4221},{"t":"Side chats: tie main-chat work and merges to their line…","s":1798446709,"e":1798460780,"run":null,"cc":{"m":424,"g":6,"o":5,"n":5,"t":12180,"f":80,"c":66,"b":34},"st":[[1798446709,356,"x",1,{"t":70,"c":66}],[1798447065,2466,"t",1],[1798449532,168,"x",1,{"b":34,"t":89}],[1798449700,444,"q",1],[1798450145,165,"x",1,{"t":52}],[1798450310,6887,"t",3],[1798457224,822,"q",1],[1798458046,139,"x",1,{"t":47}],[1798458186,2573,"t",1]],"a":12800}],"atlas":[{"t":"Fix time zones in weekly reports","s":1798475579,"e":1798476274,"run":[1798475601,"t"],"cc":{"m":16,"t":677},"st":[[1798475601,672,"t",1]],"a":693},{"t":"Review: import of large files","s":1798475534,"e":1798476274,"run":[1798476035,"t"],"cc":{"m":130,"o":276,"n":2,"g":2,"i":52,"b":33,"t":240},"st":[[1798475534,228,"x",1,{"i":52,"b":33}],[1798475763,256,"o",1],[1798476035,238,"t",1]],"a":735},{"t":"Fix the menu on small screens","s":1798474765,"e":1798476274,"run":[1798476047,"o"],"cc":{"m":204,"o":1149,"f":7,"n":1,"t":144,"g":1},"st":[[1798474765,115,"x",1,{}],[1798474880,143,"t",1],[1798475024,56,"x",1,{}],[1798475081,966,"o",2],[1798476047,226,"o",1]],"a":1506},{"t":"Review: new sign-in page","s":1798473103,"e":1798476274,"run":[1798475839,"t"],"cc":{"m":85,"n":2,"f":45,"t":2984,"b":50},"st":[[1798473103,104,"x",1,{"b":50}],[1798473208,2630,"t",7],[1798475839,435,"t",1]],"a":3166},{"t":"Remove the old address form","s":1798471029,"e":1798476274,"run":[1798476242,"m"],"cc":{"m":661,"o":2,"n":10,"g":2,"f":13,"t":1987,"b":19,"c":66},"st":[[1798471029,121,"x",1,{}],[1798471150,66,"t",1],[1798471217,197,"x",1,{"t":37,"c":21}],[1798471415,67,"t",1],[1798471482,99,"x",1,{"t":47}],[1798471582,169,"t",1],[1798471751,105,"x",1,{"c":25}],[1798471857,260,"t",1],[1798472117,66,"x",1,{"t":22}],[1798472184,144,"t",1],[1798472328,206,"x",1,{"t":77}],[1798472535,2480,"q",1],[1798475015,35,"x",1,{}],[1798475051,1191,"t",6],[1798476242,32,"x",1,{}]],"a":2760},{"t":"Move settings into one page","s":1798469521,"e":1798476274,"run":[1798476192,"t"],"cc":{"m":1027,"g":1,"n":15,"f":38,"o":25,"b":422,"c":44,"t":3328},"st":[[1798469521,1051,"x",1,{"b":23,"c":41,"t":404}],[1798470572,277,"b",1],[1798470849,332,"x",1,{"b":121,"t":167}],[1798471182,1376,"t",1],[1798472559,129,"x",1,{"t":109}],[1798472689,165,"t",1],[1798472882,1075,"q",1],[1798473958,404,"x",1,{"t":130}],[1798474363,652,"t",3],[1798475015,124,"x",1,{"t":98}],[1798475140,773,"q",1],[1798475914,278,"x",1,{"t":233}],[1798476192,82,"t",1]],"a":4900},{"t":"Fix the date shown twice on the order page","s":1798469411,"e":1798476274,"run":[1798475915,"t"],"cc":{"m":491,"f":10,"n":7,"g":2,"o":11,"t":6335,"i":2},"st":[[1798469411,352,"x",1,{"t":41}],[1798469764,4847,"t",16],[1798474611,135,"x",1,{"t":101}],[1798474746,1168,"t",3],[1798475915,358,"t",1]],"a":6858},{"t":"Speed up the nightly import","s":1798473040,"e":1798475845,"run":null,"cc":{"m":327,"g":3,"f":10,"n":3,"o":3,"t":874,"b":15},"st":[[1798473040,297,"x",1,{"t":83}],[1798473338,346,"t",3],[1798473684,71,"x",1,{"t":37}],[1798473755,1566,"q",1],[1798475321,73,"x",1,{}],[1798475395,438,"t",2]],"a":1235},{"t":"Retry failed payments once a day","s":1798469342,"e":1798472651,"run":null,"cc":{"m":413,"f":7,"n":11,"g":2,"o":18,"t":1053,"c":98,"w":1703},"st":[[1798469342,77,"x",1,{}],[1798469420,86,"t",1],[1798469506,303,"x",1,{"c":33}],[1798469810,258,"t",1],[1798470068,96,"x",1,{"t":43}],[1798470165,674,"t",3],[1798470839,75,"x",1,{"c":56}],[1798470915,1708,"w",3]],"a":3305},{"t":"Show who changed a record last","s":1798455303,"e":1798475342,"run":null,"cc":{"m":571,"g":4726,"n":9,"o":7,"t":4268,"c":123,"b":19,"f":7},"st":[[1798455303,956,"x",1,{"t":593}],[1798456259,601,"t",1],[1798456860,156,"x",1,{"t":141}],[1798457017,1285,"t",3],[1798458303,474,"x",1,{"t":318,"c":98}],[1798458777,3557,"g",1],[1798462335,249,"x",1,{"t":213}],[1798462585,4548,"q",1],[1798467133,485,"x",1,{"t":419}],[1798467619,227,"t",1],[1798467847,148,"x",1,{"t":135}],[1798467996,5755,"q",1],[1798473751,126,"x",1,{"t":64}],[1798473878,1158,"g",1],[1798475044,249,"t",1],[1798475293,48,"x",1,{"t":26}]],"a":9730}],"harbor":[{"t":"Write the plan for shared folders","s":1798463647,"e":1798469071,"run":null,"cc":{"m":817,"g":46,"n":13,"o":471,"t":2400,"f":25,"b":332,"i":29,"c":117},"st":[[1798463647,507,"x",1,{"t":125}],[1798464154,111,"b",1],[1798464266,835,"x",1,{"o":463,"g":38,"i":29,"t":33}],[1798465101,127,"t",1],[1798465238,117,"c",1],[1798465371,1785,"t",1],[1798467156,86,"x",1,{"b":78}],[1798467243,142,"b",1],[1798467386,31,"x",1,{}],[1798467417,1167,"q",1],[1798468585,299,"x",1,{"t":156}],[1798468885,170,"t",1]],"a":4250},{"t":"Send one email instead of three","s":1798456477,"e":1798460153,"run":null,"cc":{"m":297,"g":3,"f":19,"n":1,"t":996,"c":10},"st":[[1798456477,219,"x",1,{"t":54}],[1798456696,162,"t",1],[1798456859,48,"x",1,{}],[1798456907,2348,"q",1],[1798459256,103,"x",1,{}],[1798459359,767,"t",2]],"a":1326},{"t":"Fix a count that is off by one","s":1798451930,"e":1798456387,"run":null,"cc":{"m":537,"n":8,"o":31,"t":2373,"f":15,"g":414,"c":644,"b":430},"st":[[1798451930,500,"x",1,{"t":132}],[1798452431,141,"t",1],[1798452572,260,"x",1,{"t":113}],[1798452833,136,"g",1],[1798452977,146,"t",1],[1798453130,109,"c",1],[1798453239,127,"x",1,{"c":117}],[1798453366,423,"c",3],[1798453803,1838,"t",1],[1798455644,272,"g",1],[1798455919,430,"b",1],[1798456349,37,"x",1,{}]],"a":4452},{"t":"Check links before sending","s":1798450832,"e":1798457204,"run":null,"cc":{"m":770,"g":255,"n":12,"o":575,"f":32,"t":4331,"c":271},"st":[[1798450832,392,"x",1,{}],[1798451224,136,"c",1],[1798451360,289,"x",1,{"c":86,"t":39}],[1798451650,126,"t",1],[1798451777,180,"x",1,{"t":91}],[1798451957,243,"g",1],[1798452201,192,"x",1,{"t":94,"c":48}],[1798452393,506,"t",1],[1798452900,99,"x",1,{"t":53}],[1798453000,2985,"t",1],[1798455985,84,"x",1,{"t":68}],[1798456069,345,"t",1],[1798456423,299,"o",1],[1798456728,122,"q",1],[1798456854,265,"o",1],[1798457119,84,"x",1,{"f":31}]],"a":6246},{"t":"Review: search results in the right order","s":1798450457,"e":1798450769,"run":null,"cc":{"m":248,"o":1,"n":1,"f":59},"st":[[1798450457,311,"x",1,{"f":59}]],"a":309},{"t":"Dark mode for the settings page","s":1798397015,"e":1798399139,"run":null,"cc":{"m":214,"t":1749,"g":3,"n":2,"f":27,"o":6,"c":119},"st":[[1798397015,407,"x",1,{"t":198}],[1798397422,86,"c",1],[1798397508,41,"x",1,{"c":32}],[1798397550,1555,"t",3],[1798399106,33,"x",1,{}]],"a":2120},{"t":"Fix time zones in weekly reports","s":1798381976,"e":1798384709,"run":null,"cc":{"m":586,"g":431,"n":5,"f":19,"o":9,"t":1422,"c":256},"st":[[1798381976,268,"x",1,{"t":32}],[1798382245,142,"t",1],[1798382387,397,"x",1,{"t":45,"c":58}],[1798382785,396,"g",1],[1798383194,72,"t",1],[1798383278,159,"c",1],[1798383438,67,"x",1,{"c":38}],[1798383505,1142,"t",2],[1798384648,60,"x",1,{"g":23}]],"a":2728},{"t":"Review: import of large files","s":1798375269,"e":1798376513,"run":null,"cc":{"m":502,"g":79,"f":1,"n":3,"o":407,"t":205,"c":44},"st":[[1798375269,663,"x",1,{"o":45,"t":92,"c":44}],[1798375932,113,"t",1],[1798376058,362,"o",1],[1798376425,75,"g",1]],"a":1241},{"t":"Fix the menu on small screens","s":1798370534,"e":1798382896,"run":null,"cc":{"m":966,"g":272,"f":15,"n":17,"t":9410,"o":52,"c":1123,"i":20,"b":483},"st":[[1798370534,579,"x",1,{"c":52}],[1798371113,247,"c",1],[1798371361,436,"x",1,{"c":81,"o":29,"t":112}],[1798371797,267,"g",1],[1798372064,217,"x",1,{"t":124,"i":20}],[1798372282,2908,"t",1],[1798375190,550,"x",1,{"t":221,"c":253}],[1798375741,375,"c",1],[1798376124,327,"b",1],[1798376452,182,"x",1,{"b":156}],[1798376634,2899,"t",1],[1798379534,457,"x",1,{"t":253,"c":112}],[1798379991,2871,"t",1],[1798382863,32,"x",1,{}]],"a":12358},{"t":"Review: new sign-in page","s":1798370214,"e":1798372708,"run":null,"cc":{"m":370,"o":4,"n":3,"t":1840,"c":274},"st":[[1798370214,360,"x",1,{"t":41}],[1798370575,73,"t",1],[1798370675,274,"c",1],[1798370970,1675,"t",3],[1798372645,62,"x",1,{"t":44}]],"a":2491}],"maple":[{"t":"Review: two people edit the same page","s":1798454810,"e":1798455093,"run":null,"cc":{"m":105,"g":1,"f":55,"n":3,"o":116},"st":[[1798454816,92,"o",1],[1798454909,184,"x",1,{"o":24,"f":54}]],"a":280},{"t":"Print layout for the yearly report","s":1798397579,"e":1798400432,"run":null,"cc":{"m":182,"g":605,"f":7,"n":3,"o":1346,"c":28,"t":677},"st":[[1798397579,198,"x",1,{"c":28,"t":50}],[1798397777,171,"t",1],[1798397960,590,"g",1],[1798398551,77,"x",1,{"t":33}],[1798398628,1344,"o",1],[1798399978,422,"t",1],[1798400401,31,"x",1,{}]],"a":2848},{"t":"Export invoices as one file per month","s":1798304990,"e":1798305110,"run":null,"cc":{"m":5,"n":114},"st":[[1798304990,119,"x",1,{}]],"a":119},{"t":"Review: password reset by email","s":1798293230,"e":1798293330,"run":null,"cc":{"m":62,"g":4,"f":2,"t":28},"st":[[1798293230,100,"x",1,{"t":28}]],"a":96},{"t":"Update the image library","s":1798293081,"e":1798293196,"run":null,"cc":{"m":90,"g":12,"n":1,"o":8,"f":3},"st":[[1798293081,115,"x",1,{}]],"a":114},{"t":"Empty message on the report page","s":1798290452,"e":1798290750,"run":null,"cc":{"m":221,"f":9,"n":61,"o":4},"st":[[1798290452,297,"x",1,{}]],"a":295},{"t":"Write the plan for shared folders","s":1798290203,"e":1798290967,"run":null,"cc":{"m":579,"f":116,"n":4,"o":53,"g":3,"i":6},"st":[[1798290203,763,"x",1,{"f":116,"o":53}]],"a":761},{"t":"Send one email instead of three","s":1798278954,"e":1798279329,"run":null,"cc":{"m":142,"o":141,"n":1,"t":32,"f":49,"g":6},"st":[[1798278968,80,"o",1],[1798279049,279,"x",1,{"o":60,"t":32,"f":49}]],"a":371},{"t":"Fix a count that is off by one","s":1798272146,"e":1798274673,"run":null,"cc":{"m":376,"g":5,"f":6,"n":3,"o":83,"t":154,"c":20},"st":[[1798272146,449,"x",1,{"o":82,"t":86}],[1798272595,1876,"q",1],[1798274472,201,"x",1,{"t":67,"c":20}]],"a":647},{"t":"Check links before sending","s":1798269875,"e":1798270189,"run":null,"cc":{"m":228,"o":63,"n":1,"f":7,"t":11,"g":1},"st":[[1798269875,313,"x",1,{"o":63}]],"a":311}],"orchid":[{"t":"Speed up the nightly import","s":1798451517,"e":1798453011,"run":null,"cc":{"m":129,"n":1,"o":2,"f":5,"t":1306,"c":48},"st":[[1798451517,231,"x",1,{"t":79,"c":48}],[1798451748,1236,"t",3]],"a":1491},{"t":"Retry failed payments once a day","s":1798448564,"e":1798451457,"run":null,"cc":{"m":240,"n":3,"o":5,"t":2642},"st":[[1798448564,226,"x",1,{"t":63}],[1798448790,2493,"t",6],[1798451284,172,"x",1,{"t":120}]],"a":2890},{"t":"Show who changed a record last","s":1798447032,"e":1798447450,"run":null,"cc":{"m":107,"n":19,"t":290},"st":[[1798447032,103,"x",1,{"t":27}],[1798447135,225,"t",2],[1798447360,89,"x",1,{"t":49}]],"a":416},{"t":"Keep the filter after a reload","s":1798447019,"e":1798449269,"run":null,"cc":{"m":134,"n":38,"f":12,"t":2063},"st":[[1798447019,206,"x",1,{"t":63}],[1798447225,2005,"t",5],[1798449231,38,"x",1,{}]],"a":2247},{"t":"Undo for deleted notes","s":1798446207,"e":1798446964,"run":null,"cc":{"m":182,"n":2,"t":571},"st":[[1798446207,175,"x",1,{"t":42}],[1798446382,527,"t",3],[1798446910,54,"x",1,{"t":31}]],"a":755},{"t":"Faster first load of the dashboard","s":1798445741,"e":1798446148,"run":null,"cc":{"m":212,"o":2,"n":2,"t":187,"g":1},"st":[[1798445741,253,"x",1,{"t":61}],[1798445994,125,"t",1]],"a":404},{"t":"Review: two people edit the same page","s":1798360560,"e":1798361666,"run":null,"cc":{"m":410,"o":15,"n":3,"t":507,"c":54,"g":115},"st":[[1798360560,360,"x",1,{"c":54}],[1798360920,302,"t",2],[1798361222,144,"x",1,{"t":66}],[1798361366,115,"g",1],[1798361492,127,"t",1],[1798361619,46,"x",1,{}]],"a":1104},{"t":"Print layout for the yearly report","s":1798360111,"e":1798362233,"run":null,"cc":{"m":352,"o":5,"n":2,"f":87,"t":127,"g":5},"st":[[1798360111,346,"x",1,{"f":70}],[1798360457,1541,"q",1],[1798361998,235,"x",1,{"t":120}]],"a":578},{"t":"Export invoices as one file per month","s":1798207957,"e":1798210267,"run":null,"cc":{"m":729,"o":3,"n":11,"g":2,"t":1125,"f":6},"st":[[1798207957,89,"x",1,{}],[1798208047,76,"t",1],[1798208124,531,"x",1,{"t":197}],[1798208655,245,"t",1],[1798208901,266,"x",1,{"t":102}],[1798209168,78,"t",1],[1798209273,430,"q",1],[1798209704,176,"x",1,{"t":69}],[1798209880,377,"t",3]],"a":1876},{"t":"Review: password reset by email","s":1798200915,"e":1798205160,"run":null,"cc":{"m":973,"o":406,"n":8,"t":1382,"f":11,"g":516},"st":[[1798200915,736,"x",1,{"t":113}],[1798201652,600,"t",1],[1798202252,149,"x",1,{"o":77}],[1798202402,75,"t",1],[1798202500,310,"o",1],[1798202830,318,"g",1],[1798203149,35,"x",1,{}],[1798203185,159,"t",2],[1798203352,191,"g",1],[1798203567,341,"q",1],[1798203908,51,"x",1,{}],[1798203960,195,"t",2],[1798204164,605,"q",1],[1798204769,129,"x",1,{}],[1798204898,250,"t",2]],"a":3296}],"quartz":[{"t":"Review: import of large files","s":1798168831,"e":1798170066,"run":null,"cc":{"m":134,"g":226,"f":6,"n":1,"o":138,"t":726},"st":[[1798168831,54,"x",1,{}],[1798168886,67,"t",1],[1798168954,64,"x",1,{"o":24}],[1798169018,113,"o",1],[1798169139,238,"g",2],[1798169389,600,"t",1],[1798169989,76,"x",1,{"t":45}]],"a":1231},{"t":"Fix the menu on small screens","s":1798168128,"e":1798168694,"run":null,"cc":{"m":138,"g":36,"n":1,"o":3,"t":386},"st":[[1798168128,76,"x",1,{}],[1798168205,120,"t",1],[1798168325,115,"x",1,{"t":81}],[1798168441,235,"t",2]],"a":564},{"t":"Review: new sign-in page","s":1798166264,"e":1798167333,"run":null,"cc":{"m":155,"f":5,"t":161,"o":744},"st":[[1798166264,122,"x",1,{"t":36}],[1798166386,776,"o",3],[1798167180,124,"t",1]],"a":1065},{"t":"Remove the old address form","s":1798164968,"e":1798166126,"run":null,"cc":{"m":245,"n":2,"o":663,"i":20,"t":227},"st":[[1798164968,87,"x",1,{}],[1798165055,75,"o",1],[1798165131,61,"x",1,{}],[1798165192,536,"o",3],[1798165728,398,"x",1,{"t":227,"o":54}]],"a":1157},{"t":"Move settings into one page","s":1798163409,"e":1798166165,"run":null,"cc":{"m":452,"f":9,"n":2,"o":1994,"g":154,"i":11,"w":130},"st":[[1798163409,81,"x",1,{}],[1798163491,135,"g",1],[1798163626,154,"x",1,{}],[1798163781,100,"w",1],[1798163881,43,"x",1,{"w":30}],[1798163925,230,"o",2],[1798164155,114,"x",1,{"o":28}],[1798164269,250,"o",1],[1798164519,98,"x",1,{"o":32}],[1798164618,1113,"o",3],[1798165731,75,"x",1,{"o":49}],[1798165807,314,"o",2],[1798166121,43,"x",1,{}]],"a":2752},{"t":"Fix the date shown twice on the order page","s":1798162499,"e":1798164609,"run":null,"cc":{"m":162,"f":7,"n":1,"o":1245,"g":143,"t":408,"i":142},"st":[[1798162499,103,"x",1,{"t":28}],[1798162602,927,"o",2],[1798163552,92,"t",1],[1798163644,330,"o",1],[1798163985,250,"t",1],[1798164245,141,"g",1],[1798164395,142,"i",1],[1798164538,71,"x",1,{"t":36}]],"a":2108},{"t":"Speed up the nightly import","s":1798161675,"e":1798163173,"run":null,"cc":{"m":211,"f":6,"n":3,"g":32,"o":569,"t":154,"w":519},"st":[[1798161675,45,"x",1,{}],[1798161721,520,"o",2],[1798162241,55,"x",1,{"o":26}],[1798162297,110,"t",1],[1798162407,121,"x",1,{"o":34,"w":20}],[1798162529,434,"w",2],[1798162963,209,"x",1,{"w":75,"t":44,"g":29}]],"a":1494},{"t":"Retry failed payments once a day","s":1798161092,"e":1798163026,"run":null,"cc":{"m":29,"f":7,"t":16,"o":1880},"st":[[1798161092,37,"x",1,{}],[1798161130,1885,"o",2]],"a":1932},{"t":"Show who changed a record last","s":1798160877,"e":1798161392,"run":null,"cc":{"m":136,"f":14,"n":1,"o":198,"t":149,"c":3,"g":9},"st":[[1798160877,89,"x",1,{}],[1798160967,198,"o",1],[1798161188,143,"t",1],[1798161332,59,"x",1,{}]],"a":510},{"t":"Keep the filter after a reload","s":1798158862,"e":1798160947,"run":null,"cc":{"m":110,"g":7,"f":54,"t":20,"i":832,"o":441,"w":617},"st":[[1798158862,39,"x",1,{}],[1798158902,379,"o",2],[1798159281,183,"x",1,{"o":67,"f":52}],[1798159465,616,"w",1],[1798160090,832,"i",1]],"a":2081}]}};
+
+/* ---------- words and numbers ---------- */
+const GROUP=[['t','Tests'],['m','Model'],['g','Git'],['b','Builds'],['x','Other']]; // the five shown everywhere, in this order
+const STEP={t:'Tests',g:'Git',b:'Build',c:'Type checks and lint',i:'Installing packages',w:'Waiting for something to finish',o:'Unsorted commands',f:'Reading and editing files',m:'Model working',x:'Model working'};
+const PART={t:'tests',g:'git',b:'build',c:'type checks',i:'installs',w:'waiting',o:'unsorted commands',f:'files'};
+const hrs=(h)=>h>=10||!h?Math.round(h).toLocaleString('en-US')+' h':h.toFixed(1)+' h'; // as agentHours() today
+const dur=(s)=>{const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+'h'+(m?m+'m':''):m?m+'m':Math.round(s)+'s'}; // as formatTimerDuration() today
+const pct=(p)=>p>0&&p<1?'<1%':Math.round(p)+'%';
+const two=(n)=>String(n).padStart(2,'0'), at=(s)=>{const d=new Date((s+3600)*1000);return two(d.getUTCHours())+':'+two(d.getUTCMinutes())}; // box time, UTC+1
+const day=(s)=>{const d=new Date((s+3600)*1000).getUTCDate(),n=new Date((D.now+3600)*1000).getUTCDate();return d===n?at(s):d+' Dec, '+at(s)};
+/* a task's seconds per kind → its five shares */
+const shares=(cc,a)=>{const s=(k)=>100*(cc[k]||0)/a,r={t:s('t'),m:s('m'),g:s('g'),b:s('b')};r.x=Math.max(0,100-r.t-r.m-r.g-r.b);return r};
+const top1=(sh)=>GROUP.reduce((a,g)=>sh[g[0]]>sh[a[0]]?g:a);
+
+/* ---------- data: [name, hours, shares, what "Other" is, tasks] ---------- */
+const PROJECTS=[
+  ['mantaui',168,{t:64,m:15,g:4,b:.5,x:17},'unsorted commands 11%, waiting 2%, files 1%, type checks 1%'],
+  ['atlas',147.3,{t:64,m:15,g:4,b:2,x:15},'unsorted commands 11%, waiting 2%, type checks 2%'],
+  ['harbor',49.5,{t:61,m:21,g:5,b:1,x:12},'type checks 5%, unsorted commands 4%, files 2%'],
+  ['maple',22.3,{t:34,m:24,g:24,b:.5,x:18},'unsorted commands 9%, waiting 5%, files 3%, between steps 1%'],
+  ['orchid',16.7,{t:62,m:18,g:3,b:.5,x:17},'unsorted commands 7%, waiting 7%, files 1%, installs 1%'],
+  ['quartz',6.4,{t:20,m:18,g:3,b:.5,x:59},'unsorted commands 44%, waiting 6%, installs 5%, files 3%'],
+].map((p)=>[...p,D.p[p[0]]]);
+const REAL={hours:410.3,tasks:992,since:'24 Dec',sh:{t:[61.4,252],m:[16.2,66.3],g:[5,20.6],b:[1,4.3],x:[16.4,67.4]},other:'unsorted commands 11%, waiting 2%, type checks and lint 2%, reading and editing files 1%, installs and pauses between steps under 1% each',projects:PROJECTS};
+const from=(rows,tasks,since)=>{const h=rows.reduce((n,p)=>n+p[1],0),sh={};for(const [k] of GROUP){const v=rows.reduce((n,p)=>n+p[1]*p[2][k]/100,0);sh[k]=[100*v/h,v]}return{hours:h,tasks,since,sh,other:'unsorted commands 9%, waiting 3%, type checks and lint 2%, reading and editing files 1%',projects:rows}};
+const rename=(L)=>L.map((x,i)=>({...x,run:null,t:D.p.orchid[i%D.p.orchid.length].t}));
+const ex=(n,h,t,m,g,b,src)=>[n,h,{t,m,g,b,x:100-t-m-g-b},'unsorted commands, waiting and type checks',rename(D.p[src])];
+const ONE=from([ex('web-shop',12.6,38,31,6,9,'orchid')],31,'19 Dec');
+const MANY=from([...PROJECTS,ex('billing-api',5.8,22,34,5,24,'harbor'),ex('customer-portal-redesign-2027-with-a-long-name',4.9,41,30,4,11,'orchid'),ex('data-jobs',4.1,12,28,3,2,'quartz'),ex('docs',3.2,1,71,9,6,'maple'),ex('ios-app',2.6,18,22,3,48,'harbor'),ex('landing',1.9,8,52,6,21,'maple'),ex('mail-worker',1.4,55,29,4,3,'orchid'),ex('shop-admin',.9,47,35,5,6,'orchid'),ex('status-page',.4,20,61,7,4,'maple')],1064,'24 Dec');
+const LONGEST=D.p.mantaui.reduce((a,x,i,L)=>x.a>L[a].a?i:a,0), BUSIEST=D.p.atlas.reduce((a,x,i,L)=>x.run&&x.st.length<=12&&x.st.length>L[a].st.length?i:a,0);
+const PROVIDER={name:'Freestyle',running:12,max:16,limit:60,days:[['Today',11.82,78.6],['27 Dec',11.94,74.1]],each:'2 cores, 4 GB memory, about $0.13 an hour'};
+const CLOUD={name:'Example Cloud',running:3,max:10,limit:20,days:[['Today',3.4,16.2],['27 Dec',5.1,24.3]],each:'4 cores, 8 GB memory, about $0.21 an hour'};
+const NEW={...PROVIDER,running:0,max:5,limit:5,days:[]};
+
+const STATES={
+  real:['All projects','Real data, read on 28 Dec at '+at(D.now)+'. Open a project, then a task.',()=>({p:[PROVIDER],r:REAL})],
+  task:['One finished task','Real data. The longest of this project’s latest tasks.',()=>({p:[PROVIDER],r:REAL,open:['mantaui','mantaui/'+LONGEST]})],
+  running:['Tasks still running','Real times; the task names are examples.',()=>({p:[PROVIDER],r:REAL,open:['atlas','atlas/'+BUSIEST]})],
+  empty:['No sandbox task yet','A key is saved, nothing has run.',()=>({p:[NEW],r:'empty'})],
+  one:['One project','Example project and figures. The only project is open from the start.',()=>({p:[{...PROVIDER,running:0,days:PROVIDER.days.map(([d,c,h])=>[d,c/20,h/20])}],r:ONE,open:['web-shop']})],
+  many:['Many projects','Example: nine invented projects under the real ones.',()=>({p:[PROVIDER],r:MANY})],
+  providers:['Two providers','Example: “Example Cloud” is invented. The report covers both; each task then names its provider.',()=>({p:[CLOUD,PROVIDER],r:REAL,open:['harbor'],names:['Freestyle','Example Cloud']})],
+  loading:['Loading','',()=>({p:null,r:'loading'})],
+  error:['Couldn’t be read','The rest of the page stays. The page reads again every 30 seconds, as it does today.',()=>({p:[PROVIDER],r:'error'})],
+  older:['Older box','The app is newer than the box.',()=>({p:[PROVIDER],r:'older'})],
+};
+
+/* ---------- drawing ---------- */
+const CHEV='<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>', DOT='<i class="dot" aria-hidden="true"></i>';
+let view, open=new Set();
+const opener=(key,name,after='')=>`<button type="button" class="t-open" data-key="${esc(key)}" aria-expanded="${open.has(key)}"${open.has(key)?` aria-controls="in-${esc(key)}"`:''}>${CHEV}<span>${esc(name)}${after}</span></button>`;
+const bar=(p)=>`<span class="bar" aria-hidden="true"><i style="width:${Math.max(p,0)}%"></i></span>`;
+
+function steps(x,title){
+  const end=x.e, span=end-x.s;
+  const rows=x.st.map(([s,d,k,n,parts],i)=>{
+    const now=x.run&&i===x.st.length-1;
+    if(k==='q')return `<tr class="quiet"><td>${at(s)}</td><th scope="row">Nothing recorded, not counted</th><td></td><td>${dur(d)}</td></tr>`;
+    const inside=parts&&Object.entries(parts).sort((a,b)=>b[1]-a[1]).map(([p,v])=>`${PART[p]} ${dur(v)}`).join(', ');
+    return `<tr><td>${at(s)}</td><th scope="row">${STEP[k]}${n>1?`<small>${n} runs</small>`:''}${inside?`<small>with short commands: ${inside}</small>`:''}${now?` <span class="now">${DOT}Running now</span>`:''}</th><td><span class="trk" aria-hidden="true"><i style="left:min(${100*(s-x.s)/span}%,100% - 3px);width:${100*d/span}%"></i></span></td><td>${dur(d)}</td></tr>`}).join('');
+  const sh=shares(x.cc,x.a);
+  return `<p class="t-split">${GROUP.filter(([k])=>sh[k]>0).sort((a,b)=>sh[b[0]]-sh[a[0]]).map(([k,l])=>`${l} ${pct(sh[k])}`).join(' · ')}</p>
+  <table class="t-steps"><caption class="vh">${esc(title)}: what ran, in order</caption><colgroup><col><col><col><col></colgroup><thead><tr><th scope="col">Started</th><th scope="col">Step</th><th><span class="vh">When, within the task</span></th><th scope="col">Time</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+function task(p,x,i){
+  const key=p+'/'+i, [k,l]=top1(shares(x.cc,x.a)), run=x.run, prov=view.names?` <small>${view.names[i%4===2?1:0]}</small>`:'';
+  return `<li><div class="t-row"><h5>${opener(key,x.t,prov)}${run?`<span class="t-run">${DOT}${STEP[run[1]]}, running for ${dur(D.now-run[0])}</span>`:''}</h5>
+  <span><span class="lbl">Started </span>${day(x.s)}</span><span>${dur(x.a)}</span><span>${l} ${pct(shares(x.cc,x.a)[k])}</span></div>${open.has(key)?`<div class="t-in" id="in-${esc(key)}">${steps(x,x.t)}</div>`:''}</li>`;
+}
+function project([name,h,sh,other,tasks]){
+  const n=tasks.filter((x)=>x.run).length, big=top1(sh)[0];
+  return `<li><div class="t-row"><h4>${opener(name,name)}${n?`<span class="t-run">${DOT}${n} running</span>`:''}</h4><span><span class="lbl">Time </span>${hrs(h)}</span>${GROUP.map(([k,l])=>`<span><span class="lbl">${l} </span>${k===big?`<b>${pct(sh[k])}</b>`:pct(sh[k])}</span>`).join('')}</div>
+  ${open.has(name)?`<div class="t-in" id="in-${esc(name)}"><p class="foot">Other: ${other}.</p><div class="t-tasks"><div class="t-cols" aria-hidden="true"><span>Latest tasks</span><span>Started</span><span>Time</span><span>Mostly</span></div><ul class="t-list" aria-label="${esc(name)}: latest tasks">${tasks.map((x,i)=>task(name,x,i)).join('')}</ul></div></div>`:''}</li>`;
+}
+function report(r){
+  const one=(t)=>`<ul class="card"><li><p class="foot">${t}</p></li></ul>`;
+  if(r==='loading')return '<ul class="card" aria-busy="true" aria-label="Loading where sandbox time goes"><li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:min(300px,100%);margin-bottom:5px"></span></li></ul>';
+  if(r==='empty')return one('No task has run in a sandbox yet. Once one has, you see here how much of its time went to tests, builds and the model.');
+  if(r==='error')return one('Your box couldn’t read this just now. It tries again by itself.');
+  if(r==='older')return '<p class="foot" role="note">Update your box to see where sandbox time goes</p>';
+  const rows=GROUP.filter(([k])=>k!=='x').sort((a,b)=>r.sh[b[0]][0]-r.sh[a[0]][0]).concat([['x','Other']]);
+  return `<ul class="card wm-time"><li>
+    <p class="t-sum"><b>About ${hrs(r.hours)}</b> of work in ${r.tasks.toLocaleString('en-US')} tasks since ${r.since}</p>
+    <table class="t-all"><caption class="vh">All projects: share of the time and hours</caption><thead class="vh"><tr><th scope="col">Part</th><td></td><th scope="col">Share</th><th scope="col">Hours</th></tr></thead><tbody>${rows.map(([k,l])=>`<tr><th scope="row">${k==='m'?'Model working':l}</th><td>${bar(r.sh[k][0])}</td><td>${pct(r.sh[k][0])}</td><td>${hrs(r.sh[k][1])}</td></tr>`).join('')}</tbody></table>
+    <p class="foot t-other">Other: ${r.other}.</p></li>
+  <li><div class="t-projects"><div class="t-cols" aria-hidden="true"><h3 class="t-h">Project</h3><span>Time</span>${GROUP.map(([,l])=>`<span>${l}</span>`).join('')}</div><ul class="t-list" aria-label="By project">${r.projects.map(project).join('')}</ul></div></li>
+  <li><p class="foot">These are estimates. A command that does several things counts once, as tests if it ran any, so tests read a bit high and builds a bit low. When the model works while a command runs, that counts as model. Pauses over 2 minutes are left out, so this counts a little less than agent hours do.</p></li></ul>`;
+}
+const usd=(n)=>'$'+n.toFixed(2);
+function provider(f){
+  const c=f.days.reduce((n,d)=>n+d[1],0),h=f.days.reduce((n,d)=>n+d[2],0),used=f.days.length>0;
+  return `<li class="card panel"><div><div class="row"><div class="lab"><div class="name"><b>${f.name}</b><span class="pill" data-tone="ok"><i aria-hidden="true"></i>Ready</span></div><div class="read"><span>${f.running} of ${f.max} running</span>${used?'':`<span>$0.00 of $${f.limit} today</span>`}</div></div>
+  <div class="figs">${used?`<span><b>${usd(c)}</b> since 27 Dec</span> <span><b>${hrs(h)}</b> agent hours</span> <span><b>${h>=1?usd(c/h):'—'}</b> per agent hour</span>`:'<span class="none">Nothing has run here yet</span>'}</div></div>
+  <div class="limits">${[['Dollars a day',f.limit],['Machines at once',f.max]].map(([l,v])=>`<label>${l}<input type="number" value="${v}" disabled title="Works as today; not part of this mockup"></label>`).join('')}</div>
+  ${used?`<div class="body"><table class="days"><caption class="vh">${f.name}: usage by day</caption><thead><tr><th scope="col">Day</th><th scope="col">Cost</th><th scope="col">Hours</th><th scope="col">Per hour</th></tr></thead><tbody>${f.days.map(([d,c,h],n)=>`<tr><th scope="row">${d}${n?'':` (limit $${f.limit})`}</th><td>${usd(c)}</td><td>${hrs(h)}</td><td>${h>=1?usd(c/h):'—'}</td></tr>`).join('')}</tbody></table></div>`:''}
+  <p class="foot">Each sandbox: ${f.each}. Costs are from list prices, not an invoice.</p></div></li>`;
+}
+let id='real';
+const drawReport=()=>{$('time').innerHTML='<h2 class="group-h" id="time-h">Where sandbox time goes <span class="new">New</span></h2>'+report(view.r)};
+function draw(){
+  const bones='<ul class="card" aria-busy="true"><li><span class="sk" style="width:140px;margin:5px 0 12px"></span><span class="sk" style="width:min(300px,100%);margin-bottom:5px"></span></li></ul>';
+  $('list').innerHTML=view.p?'<ul class="card" aria-label="Servers"><li class="row"><div class="lab"><div class="name"><b>my-box</b><small>This box</small><span class="pill" data-tone="ok"><i aria-hidden="true"></i>Ready</span></div><div class="read"><span>2 of 10 tasks running</span><span>Processor 34% used</span><span>Memory 52% used</span><span>90 GB disk free</span></div></div></li></ul>':bones;
+  $('sandboxes').innerHTML='<h2 class="group-h" id="sandboxes-h">Sandboxes</h2>'+(view.p?`<ul class="panels">${view.p.map(provider).join('')}</ul>`:bones);
+  $('about').textContent=STATES[id][1]; drawReport();
+}
+/* open or close one row; the focus stays on it */
+$('time').addEventListener('click',(e)=>{const b=e.target.closest('.t-open');if(!b)return;const k=b.dataset.key;open.has(k)?open.delete(k):open.add(k);drawReport();[...document.querySelectorAll('.t-open')].find((x)=>x.dataset.key===k).focus({preventScroll:true})});
+
+/* ---------- mockup bar ---------- */
+$('rail').innerHTML=[['General'],['SETUP',1],['Box'],['Servers'],['Accounts'],['Models'],['Background work'],['AGENT',1],['Sessions'],['Knowledge'],['Research sources'],['Files'],['Extensions'],['Secrets'],['Voice']].map(([t,g])=>g?`<div aria-hidden="true">${t}</div>`:t==='Servers'?`<button aria-current="page" disabled style="opacity:1" title="You are here">${t}</button>`:`<button disabled title="Not part of this mockup">${t}</button>`).join('');
+const q=new URLSearchParams(location.search);
+const jump=()=>{const t=$('time');scrollTo({top:t.getBoundingClientRect().top+scrollY-document.querySelector('.demo').offsetHeight-4});t.focus({preventScroll:true})}; $('d-jump').onclick=jump;
+$('d-state').innerHTML=Object.entries(STATES).map(([k,[l]])=>`<option value="${k}">${l}</option>`).join('');
+const load=(s)=>{id=STATES[s]?s:'real';view=STATES[id][2]();open=new Set(view.open);$('d-state').value=id;draw()}; $('d-state').onchange=(e)=>load(e.target.value);
+const theme=(t)=>{document.documentElement.dataset.theme=t;$('d-theme').value=t}; $('d-theme').onchange=(e)=>theme(e.target.value);
+const width=(w)=>{document.documentElement.style.setProperty('--w',w+'px');$('d-w').value=w}; $('d-w').onchange=(e)=>width(e.target.value);
+const notes=(on)=>{document.body.classList.toggle('no-notes',!on);$('d-notes').checked=on}; $('d-notes').onchange=(e)=>notes(e.target.checked);
+theme(q.get('theme')??(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')); width(['1000','800','390'].includes(q.get('w'))?q.get('w'):'1280'); notes(q.get('notes')!=='0'); load(q.get('state')??'real');
+</script>
+</body>
+</html>

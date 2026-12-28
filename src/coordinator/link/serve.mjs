@@ -62,6 +62,11 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
   const fetchForge = (directory) => ask("forge-fetch", { directory }, FORGE_WAIT_MS);
   /** A command for one of the user's own servers (`ownPlugin.mjs`): the server's process holds the way to it. → the verb's answer */
   const serverCommand = async (body) => (await ask("server", body, body.timeoutMs + 5000)).answer;
+  /**
+   * The secret files a run's machine gets, from the server at this moment and kept nowhere here: without a `name` the shared
+   * ones, with one that secret. → [{ path, value }] (`name`, not `key`: `emit` reads `key` as a run's)
+   */
+  const runSecrets = async (body) => (await ask("secrets", body, SESSION_WAIT_MS)).files;
   /** Is this a session of the box's own engine? → boolean */
   const boxSession = async (sessionId) => (await ask("session-check", { sessionId }, SESSION_WAIT_MS)).box;
 
@@ -251,5 +256,5 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
     if (!gatewayOf().handleUpgrade(req, socket, head)) socket.destroy();
   });
 
-  return { server, emit, usage, result, fetchForge, boxSession, serverCommand };
+  return { server, emit, usage, result, fetchForge, boxSession, serverCommand, runSecrets };
 }

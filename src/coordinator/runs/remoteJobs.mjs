@@ -6,7 +6,7 @@ import { recipeOf } from "./settings.mjs";
 import { ACQUIRE_MS } from "../machines/machines.mjs";
 
 /** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
-const MACHINE_HOME = "/home/manta-worker";
+export const MACHINE_HOME = "/home/manta-worker";
 /** How long the coordinator has to say something: is a project ready, is there room, which servers. */
 const FACTS_MS = 45_000;
 /** A whole launch: preparing the task (6-17 s on a loaded box, Dec 2026) and then its machine's own wait (`ACQUIRE_MS`, machines.mjs). */

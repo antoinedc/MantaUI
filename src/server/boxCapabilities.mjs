@@ -81,6 +81,9 @@ export const BOX_CAPABILITIES = Object.freeze([
   // `handoff-queue-1` (docs/superpowers/specs/2026-12-28-queue-messages-during-handoff.md): a message sent during a handoff is kept
   // on the box and listed as waiting, so an app never pauses its composer.
   "handoff-queue-1",
+  // `page-changes-1` (docs/superpowers/specs/2026-12-28-visual-mockups-technical.md P1.4): the box keeps a person's notes and changes on a page:
+  // `artifacts:page-changes` / `-write` / `-sent` / `-checked`, and the `page.changes` event.
+  "page-changes-1",
 ]);
 
 export const CAPABILITY_ID_PATTERN = /^[a-z0-9-]+-\d+$/;

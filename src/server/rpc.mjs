@@ -5,6 +5,7 @@ import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { clientSentVoiceCall, CONFIRM_REQUIRED, unconfirmedSpoken } from "./tracker/settle.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { createPageChanges } from "./work/pageChanges.mjs";
 import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
 import { buildFailedActionHandlers } from "./work/failedActions.mjs";
@@ -3009,7 +3010,7 @@ export function buildHandlers({
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
-    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, projectNames: artifactProjectNames, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
+    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, projectNames: artifactProjectNames, changes: artifactBook && requests?.store ? createPageChanges({ handle: requests.store.trackerHandle(), book: artifactBook, publish }) : null, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
     ...buildContextHandlers(contextText, { failures: failureContext }),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
@@ -3042,6 +3043,8 @@ export function buildHandlers({
     "servers:addCommand": () => (servers ? servers.addCommand() : NO_SERVERS),
     "servers:remove": (input) => (servers ? servers.remove(input) : NO_SERVERS),
     "servers:setLimit": (input) => (servers ? servers.setLimit(input) : NO_SERVERS),
+    "servers:time": () => (servers ? servers.time() : NO_SERVERS),
+    "servers:timeSteps": (input) => (servers ? servers.timeSteps(input) : NO_SERVERS),
     "research:sources-list": () => researchCall("list", (r) => r.list()),
     "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
     "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),

@@ -410,7 +410,7 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
 }
 
 /** Does this ruleset give the shell as a whole? Its last rule for every command decides; with none, the agent's own rules do. */
-function hasShell(base) {
+export function hasShell(base) {
   const whole = base.findLast((r) => ["bash", "shell", "*"].includes(r.permission) && ["*", "**"].includes(r.pattern));
   return !whole || whole.action === "allow";
 }

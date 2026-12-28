@@ -27,6 +27,12 @@ export const createTools = (call = serverCall) => ({
       "Their notes reach you as ONE message (a new round, or a steer while you run) that lists each note with its spot id and your question (or 'free pin'), the element, their words (or the transcript of a voice note with its audio link),",
       "under the page's title, version and artifact id. Keep the same ids on the same elements when you deliver a new version (the same title): that is how their notes find their spot again;",
       "a note whose id and text are gone shows as 'not placed'. Deliver the next version with the same title.",
+      "When a page has a switcher (states, themes, widths), declare its controls: put `data-manta-control=\"<name>\"` on the <select>, or on each option button with `data-manta-value` (a single action button takes no value);",
+      "put `data-manta-shows=\"<result>\"` on each <option> or button and `data-result=\"<result>\"` on the element that is then visible (names: a-z, 0-9, -).",
+      "Only for options a script fills, controls a script draws, or a prerequisite, add `<script type=\"application/json\" id=\"manta-views\">{\"v\":1,\"choices\":{\"state\":{\"label\":\"State\",\"values\":{\"full\":{\"label\":\"Limit reached\",\"shows\":\"s-full\"}}}},\"actions\":{\"retry\":{\"when\":{\"state\":\"error\"},\"shows\":\"s-ok\"}}}</script>`. The answer lists what was read.",
+      "Diagrams: when what you explain has a fork, a loop, or three or more parts that talk to each other, draw one in the page without being asked (never for a simple answer). Write Mermaid text, one connected flow each, and draw it while authoring with",
+      "`npx -y mermaid@13.0.0 render flow.mmd --format svg > wide.svg`: a wide drawing (`graph LR`, viewBox at most about 1200 wide) and a phone one (`graph TD`, at most 420; split per flow if wider). Paste the SVG inline, show the wide one only where it is drawn at 85% or more of its size and the phone one below that,",
+      "set the tool's `--mermaid-*` variables on the wrapper from the page's own colours (light and dark), keep its font, give each <svg> an `aria-label` describing it, check it has no <script>, foreignObject, address or `id` attribute, and put no `data-feedback` on a diagram's boxes.",
       "Inside a routine run, a page you deliver is shown inside that run's report (after its summary, sized to its content), with 'numbers as of <time>' in",
       "its header taken from when you delivered it: collect the numbers first, bake them into the page (inline SVG / CSS, no fetch), deliver it, then call",
       "routine_report as usual (the report's text stays complete without the page). It is not a second item in Ready.",
@@ -57,7 +63,8 @@ export const createTools = (call = serverCall) => ({
         callID: context.callID,
       });
       const unsaid = result.noChanges ? ' The person sees no "what changed" for this version: pass `changes` next time.' : "";
-      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.`;
+      const controls = result.controls ? `\n${result.controls}` : "";
+      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.${controls}`;
     },
   },
 } satisfies Record<string, ToolDef>);

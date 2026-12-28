@@ -33,6 +33,7 @@ import { createApi, createLink } from "./link.mjs";
 import { createLoopback } from "./loopback.mjs";
 import { createFolderGit } from "./folderGit.mjs";
 import { installPack } from "./pack.mjs";
+import { createSecretFiles } from "./secrets.mjs";
 
 const LOOPBACK_PORT = 8787; // the add-ons' default; fixed, because an engine that outlives the daemon keeps its address
 const ENROL_POLL_MS = 200;
@@ -216,6 +217,8 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const { fetchAttachment, sendLog } = createAttachments({ api, dir: file("attachments") });
 
     const toolFiles = createToolFiles({ api, folder: repo });
+    // (beside the server the files are the server's own)
+    const secrets = colocated ? null : createSecretFiles({ api, home });
     /** The run that works in a conversation now (a subagent's: its root's), or null: the box refuses an ended round. */
     const runOf = (convId) => {
       const root = convId.split("/")[0];
@@ -227,6 +230,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
     const toolServer = () => createLoopback({
       token,
       prepareFile: (convId, pathname, payload) => toolFiles.prepare(runOf(convId), pathname, payload),
+      ...(secrets ? { secretFile: (convId, name) => secrets.bring(runOf(convId), { name }) } : {}),
       core: { toolCall: (call) => core.toolCall(call) },
       ready: isReady,
       ulid,
@@ -348,7 +352,7 @@ export function startWorker({ dir, createEngine, createAttached, createRunner, e
       clearTimer: (key) => clearTimeout(timers.get(key)),
       log: say,
     });
-    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine });
+    runner = createRunner({ core, engine, git, dir, now, fetchAttachment, sendLog, startEngine, secrets });
     await core.recover({ engine: survived ? "alive" : "lost" });
     subscribe();
     ready();

@@ -83,6 +83,7 @@ import {
 } from "./jobProgressView.mjs";
 import { createJobViews } from "./jobViews.mjs";
 import {
+  hasShell,
   jobRules,
   policyKey,
   normalizePolicy,
@@ -547,9 +548,9 @@ const resultLineAsk = (inGit) =>
 // Where a task works, the one sentence that differs between the box and a machine (whose folder and branch the box doesn't know).
 const MACHINE_WHERE =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
-  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
-  "Run tests directly here, not through fs-run: this machine has no key for it.\n";
-// (the earlier wording is stored in running jobs' prompts, and `boxAgain` still replaces it)
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n";
+// (the earlier wordings are stored in running jobs' prompts, and `boxAgain` still replaces them: the longer one first)
+const MACHINE_WHERE_NEXT = `${MACHINE_WHERE}Run tests directly here, not through fs-run: this machine has no key for it.\n`;
 const MACHINE_WHERE_WAS =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
   "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
@@ -908,6 +909,9 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
 export function withResearchToolAllows(rules) {
   return withToolAllows(rules, SPECIALIST_TASK_TOOLS);
 }
+
+/** A handed-off task with a shell gets these by default; secretAccess.mjs cuts what they reach to shared and its own project's. */
+export const SECRET_TOOLS = Object.freeze(["secrets_list", "secrets_provide"]);
 
 /** The tools a job that works in its own worktree uses to publish and fetch through Manta (agent-isolation spec FR-015 / FR-016); the job prompt tells it to use them. */
 export const GIT_PUBLISH_TOOLS = Object.freeze(["git_publish", "git_fetch"]);
@@ -4214,6 +4218,9 @@ export function countsTowardCap(job) {
 /** Who reports this job's result to its parent. Records from before the field existed: adopted subagents were always opencode's. */
 export { onMachine, offBox };
 
+/** The key of the run a task has on a machine, or is asking one for right now; null without one. */
+export const machineRunKey = (job) => job.place?.key ?? (job.launchState === "placing" ? placed(job).place.key : null);
+
 export function completionOwnerOf(job) {
   return job?.completionOwner ?? (job?.origin === "subagent" ? "opencode" : "manta");
 }
@@ -6607,6 +6614,7 @@ async function settleNeverCreated(job, deps) {
     }
     if (typeof deps.createChildSession !== "function") return;
     try {
+      await deps.notesTrial?.roundStarted(live);
       await createChildOf({ ...childSessionInput(live), signal: AbortSignal.timeout(READ_LIMIT_MS) }, folderWantedBy(live), deps); // a hung create must not stall the pass
     } catch (e) {
       if (isDefiniteRefusal(e)) await releaseLaunch(live, `The task's session was refused when it was asked for again (${String(e?.message ?? e)})`, deps);
@@ -7664,6 +7672,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
 async function runBoxRound(job, sessionDirectory, deps, { mayWait = false } = {}) {
   const { now = () => Date.now() } = deps;
   const undo = { createdWindow: null, worktreeRestored: false };
+  await deps.notesTrial?.roundStarted(job);
   try {
     // 1. the worktree a finished run's cleanup removed
     if (job.worktree && !(await pathExistsVia(deps, job.worktree))) {
@@ -8070,6 +8079,7 @@ async function launchRegistered(job, { owner, parentSessionID, parentDirectory, 
 
   // (b) the child session
   let child;
+  await deps.notesTrial?.roundStarted(job);
   try {
     child = await createChildOf({
       directory: parentDirectory,
@@ -8542,7 +8552,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // every specialist's task may research (also under a grant list edited on the approval card)
     const withResearch = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
     // a job in its own worktree publishes and fetches through Manta (also under a grant list edited on the approval card)
-    const basePermission = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
+    const withGit = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
+    // (not a task started with explicit tool grants: those keep what they were granted. `input.secretTools`: a relaunch of a task that had them)
+    const secretTools = specialist && !architect && !readOnly && input?.isolation === "worktree" && (!input?.permission || input?.secretTools === true) && !!withGit && hasShell(withGit);
+    const basePermission = secretTools ? withToolAllows(withGit, SECRET_TOOLS) : withGit;
     // A specialist's autonomy denies are appended ONCE, last, after the base selection (caller ruleset → approval-resolved
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
@@ -8620,6 +8633,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
+      ...(secretTools ? { secretTools: true } : {}),
       ...(limits.rules.length > 0 ? { neverRules: limits.rules } : {}),
       ...(specialist
         ? {
@@ -8965,6 +8979,7 @@ async function placeTask(job, deps, local = {}) {
     console.warn(`[delegate] ${job.id} runs on the box: ${e.message}`);
     return startOnBox(job, deps, local);
   }
+  await deps.notesTrial?.roundStarted(asked);
   const res = await deps.remote.launch(asked, {
     model: job.launch.model,
     agent: job.agent,
@@ -9060,7 +9075,7 @@ async function startOnBox(job, deps, { input } = {}) {
       branchedFrom: wt.branchedFrom ?? undefined,
       ...(wt.startedBare ? { startedBare: true } : {}),
       executionDirectory,
-      launch: { ...j.launch, text: j.launch.text.replace(MACHINE_WHERE_WAS, where).replace(MACHINE_WHERE, where) },
+      launch: { ...j.launch, text: j.launch.text.replace(MACHINE_WHERE_WAS, where).replace(MACHINE_WHERE_NEXT, where).replace(MACHINE_WHERE, where) },
       launchState: "creating",
     }),
     deps,
@@ -9227,6 +9242,7 @@ async function startRemoteRound(job, deps, { reconciled = false } = {}) {
       job = (await patchJob(job.id, { requestTracking: undefined, inputHash: undefined }, deps)) ?? job;
     }
   }
+  await deps.notesTrial?.roundStarted(job);
   const res = deps.remote ? await deps.remote.nextRound(job, { text: job.launch.text }) : { accepted: false, why: NOT_CONNECTED };
   if (!res.accepted) {
     const here = await roundToBox(job, res.why, deps, { reconciled });
@@ -9592,6 +9608,8 @@ async function remoteUsage(key, row, deps) {
     { onlyIf: (j) => !j.place?.usageRows?.includes(row.id) },
   );
   deps.jobViews?.notify(job.id);
+  // (a machine's usage can arrive after its round ended)
+  if (deps.notesTrial) await deps.notesTrial.roundEnded(((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id));
 }
 
 const WAITING_ROUND = "A message came after your last round ended: read it and act on it.";
@@ -9636,6 +9654,7 @@ async function launchDelegate(job, deps, { reconciled = false, mayWait = false }
   // (b) the child session — created under the parent, which places it at the parent's location.
   // A create that got no answer is sent once more at once: the same id makes one session however often it is asked for.
   let created = null;
+  await deps.notesTrial?.roundStarted(job); // before the session can ask for its notes
   for (let attempt = 1; created === null; attempt++) {
     try {
       created = (await createChildOf(childSessionInput(job), folderWantedBy(job), deps)) ?? {};

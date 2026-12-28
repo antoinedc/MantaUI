@@ -22,8 +22,9 @@ const BACKOFF = [250, 1000, 2000, 5000, 15000, 30000];
  * `handlers`: result(key, result), usage(row) — taken when they resolve, sent again until then — and, live only: run, progress, conv,
  * question, waiting; and connected({ reconnect }) each time the event stream opens. `fetchForge(directory)` → { repo, branch }: the server's own fetch of the forge.
  * `boxSession(sessionId)` → is it a session of this box's own engine (rejects when it can't say).
+ * `runSecrets({ runKey, sessionId, projectId, name })` → the secret files that run's machine gets (rejects when it may not).
  */
-export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
+export function startCoordinator({ config, handlers = {}, fetchForge, boxSession, serverCommand, runSecrets, scanner = createSecretScanner(), log = (l, m) => console[l === "info" ? "log" : l](`[coordinator] ${m}`) }) {
   const toolToken = randomBytes(32).toString("base64url"); // for the allowlisted routes of the server's API, nothing else
   let child = null;
   let link = null; // { port, secret }
@@ -75,8 +76,8 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   async function take(event) {
     after = event.seq;
     const { type, id } = event;
-    if (type === "forge-fetch" || type === "session-check" || type === "server") {
-      const asked = { "forge-fetch": () => fetchForge(event.directory), "session-check": async () => ({ box: await boxSession(event.sessionId) }), server: async () => ({ answer: await serverCommand(event) }) };
+    if (type === "forge-fetch" || type === "session-check" || type === "server" || type === "secrets") {
+      const asked = { "forge-fetch": () => fetchForge(event.directory), "session-check": async () => ({ box: await boxSession(event.sessionId) }), server: async () => ({ answer: await serverCommand(event) }), secrets: async () => ({ files: await runSecrets(event) }) };
       const answer = await Promise.resolve()
         .then(asked[type])
         .then((r) => ({ id, ok: true, ...r }), (e) => ({ id, ok: false, error: String(e?.message ?? e).slice(0, 300) }));

@@ -29,6 +29,8 @@ import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
 import { createHandedActions } from "./work/handedActions.mjs";
 import { parseSetup } from "./tracker/setup.mjs";
+import { createNotesTrial } from "./knowledge/notesTrial.mjs";
+import { memState } from "./knowledge/testHelpers.mjs";
 import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 
 /** The tracker's share of a box that sets no limit. */
@@ -41,8 +43,8 @@ const HEAD = "b".repeat(40);
 const MACHINE_ONLY = [
   "You are working in an isolated git checkout in your current folder, on a branch of its own.",
   "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.",
-  "Run tests directly here, not through fs-run: this machine has no key for it.",
 ];
+const FS_RUN_LINE = "Run tests directly here, not through fs-run: this machine has no key for it.\n";
 
 /** The coordinator's side: one run per key, however often it is asked for. */
 function fakeRemote() {
@@ -555,22 +557,28 @@ test("the opening text differs between box and machine only in where the task wo
   assert.equal(boxOnly[2], "All of it is deleted when the task ends; commit what must stay.");
 });
 
-test("a task started with the earlier machine wording moves to the box without any of it", async () => {
-  const w = world();
-  const job = await start(w);
-  const earlier =
-    'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
-    "and if it still doesn't fit, say so in your report.\n" +
-    "Add new commits; don't amend or rebase commits already made. " +
-    "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
-  const record = w.job(job.id);
-  record.launch.text = record.launch.text.replace(`${MACHINE_ONLY.join("\n")}\n`, `${MACHINE_ONLY.join("\n")}\n${earlier}`);
-  assert.ok(record.launch.text.includes("run fewer things at once"));
-  await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
-  const sent = w.calls.send[0].text;
-  assert.ok(sent.includes("isolated git worktree at /wt/fix-the-bug"));
-  for (const gone of [...MACHINE_ONLY, "run fewer things", "amend or rebase", "private file"]) assert.ok(!sent.includes(gone), gone);
-});
+const MEMORY_LINES =
+  'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
+  "and if it still doesn't fit, say so in your report.\n" +
+  "Add new commits; don't amend or rebase commits already made. " +
+  "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
+for (const [wording, earlier] of [
+  ["the first", FS_RUN_LINE + MEMORY_LINES],
+  ["the next", FS_RUN_LINE],
+  ["today's", ""],
+]) {
+  test(`a task started with ${wording} machine wording moves to the box without any of it`, async () => {
+    const w = world();
+    const job = await start(w);
+    const record = w.job(job.id);
+    record.launch.text = record.launch.text.replace(`${MACHINE_ONLY.join("\n")}\n`, `${MACHINE_ONLY.join("\n")}\n${earlier}`);
+    assert.ok(record.launch.text.includes(earlier));
+    await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
+    const sent = w.calls.send[0].text;
+    assert.ok(sent.includes("isolated git worktree at /wt/fix-the-bug"));
+    for (const gone of [...MACHINE_ONLY, "fs-run", "run fewer things", "amend or rebase", "private file"]) assert.ok(!sent.includes(gone), gone);
+  });
+}
 
 test("prepare-failed on a first attempt runs once on the box, on the same record", async () => {
   const w = world();
@@ -2511,4 +2519,30 @@ test("a follow-up the lead keeps on the box does not move to a machine, and stay
   const round = await w.engine.continueJob(first.id, { prompt: "also the lexer", sessionID: PARENT, onBox: true });
   assert.equal(round.ok, true, JSON.stringify(round));
   assert.deepEqual([w.job(round.job.id).onBox, w.job(round.job.id).place, w.remote.calls.length - before], [true, undefined, 0]);
+});
+
+test("notes test: a sandbox round's row exists before the machine is asked, and late usage lands on it", async () => {
+  const w = world();
+  const state = await memState();
+  const file = join(await mkdtemp(join(tmpdir(), "notes-trial-")), "notes-trial.json");
+  await writeFile(file, JSON.stringify({ id: "t1", startsAt: T0 - 1000, endsAt: T0 + 86_400_000 }));
+  w.deps.notesTrial = createNotesTrial({ db: () => state.db, now: () => T0, file });
+  w.deps.afterJobEnded = (ended) => w.deps.notesTrial.roundEnded(ended);
+  w.engine = w.newEngine();
+  const row = () => ({ ...state.db.prepare("SELECT session_id, place, usd, tokens, ended_at FROM notes_trial").get() });
+  const launch = w.remote.launch;
+  let atLaunch;
+  w.remote.launch = async (job, opts) => {
+    atLaunch = row();
+    return launch(job, opts);
+  };
+  const job = await start(w);
+  assert.equal(atLaunch.session_id, job.childSessionID);
+  assert.equal(atLaunch.place, "sandbox");
+
+  await w.engine.remoteResult(job.id, 1, result());
+  await w.engine.remoteUsage(job.place.key, { id: "u1", usd: 0.5, tokens: { input: 10, output: 5 } });
+  assert.ok(row().ended_at);
+  assert.equal(row().usd, 0.5);
+  assert.equal(row().tokens, 15);
 });
