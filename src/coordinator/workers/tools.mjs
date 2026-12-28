@@ -74,6 +74,7 @@ const REFUSALS = [
 ];
 const BOX = "That controls the box, which a task on its own machine can't do.";
 const NOT_ITS_TOOL = "This task has no tool for that.";
+const NO_SECRET_FILES = "This task's machine runs an older version of Manta that can't receive secret files, so no secret can be given to it there.";
 /** Do the run's rules (the machine's form, last match wins) let it call `tool`? */
 const allows = (run, tool) => (run.params.session?.ruleset ?? []).findLast((r) => [tool, "*"].includes(r.action) && ["*", "**"].includes(r.resource))?.effect === "allow";
 
@@ -119,6 +120,8 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
     const route = routeOf(pathname, method);
     if (!route) return refuseRoute(pathname);
     if (route.tool && !allows(run, route.tool)) return refusal(NOT_ITS_TOOL);
+    // the answer would name a file only a worker that knows `secrets` brings to its machine (knows.mjs)
+    if (route.tool === "secrets_provide" && !store.getWorker(run.workerId)?.knows?.includes("secrets")) return refusal(NO_SECRET_FILES);
 
     const sent = method !== "POST" ? Object.fromEntries(new URLSearchParams(query)) : payload;
     if (!sent || typeof sent !== "object" || Array.isArray(sent)) return refusal("That call has no usable arguments.", 400);

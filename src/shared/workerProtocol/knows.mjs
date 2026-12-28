@@ -1,6 +1,6 @@
 // What a worker can be sent beyond the first protocol. An older worker refuses unknown file paths, so it says in `hello` which
 // of `commands`, `paths` and `secrets` it knows, and is sent only those.
-export const KNOWS = Object.freeze(["commands", "paths"]);
+export const KNOWS = Object.freeze(["commands", "paths", "secrets"]);
 
 /** Home folders a pack file may only lie under for a worker that knows the word. */
 export const PACK_NEEDS = Object.freeze({ ".local/bin/": "commands", "bin/": "commands", ".claude/skills/": "paths", ".manta-uploads/": "paths" });

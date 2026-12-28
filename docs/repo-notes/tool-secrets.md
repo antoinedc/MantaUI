@@ -48,7 +48,8 @@ peers/notify. Key facts:
   server at that moment (`machineFiles`), stored nowhere, logged as a count. The worker (`src/worker/secrets.mjs`) writes them
   at the same paths under its own home, in a folder in memory (`manta-worker.service`): the shared ones before the first
   turn, a project's before `secret_provide` answers; all deleted before the round's result is sent. A secrets call from a
-  machine writes no file on the box.
+  machine writes no file on the box. A worker too old to receive the files (no `secrets` in its
+  `hello`, `knows.mjs`) has `secret_provide` refused with that reason (`tools.mjs`): it is never handed a path.
 - **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module

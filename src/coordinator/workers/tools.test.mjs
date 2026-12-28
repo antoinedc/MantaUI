@@ -3,9 +3,10 @@ import test from "node:test";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
 import { createToolHost } from "./tools.mjs";
 
-function setup({ status = "running", respond, limits, ruleset } = {}) {
+function setup({ status = "running", respond, limits, ruleset, knows = ["secrets"] } = {}) {
   const store = createSqliteStore(":memory:");
   store.tx(() => {
+    store.putWorker({ id: "w1", knows });
     store.putRun({ key: "j1:1", run: { status, holders: { 1: "w1" }, epoch: 1 }, params: { projectId: "proj-1", workdir: { localPath: "/box/proj" }, session: { ruleset } }, convId: "c1", workerId: "w1" });
     store.putRun({ key: "j2:1", run: { status: "running", holders: { 1: "w2" }, epoch: 1 }, params: { projectId: "proj-2", workdir: {} }, convId: "c2", workerId: "w2" });
     store.putConv({ id: "c1", runKey: "j1:1", conv: { workerId: "w1", open: { sessionId: "ses_own", projectId: "proj-1", workdir: {} } } });
@@ -157,6 +158,16 @@ test("a task whose rules allow them lists and asks for secrets, only as itself",
   await call("GET", "/api/secrets?all=1&sessionID=ses_lead", undefined);
   await call("POST", "/api/secrets/provide", { key: "TOKEN", sessionID: "ses_lead", directory: "/", project: "proj-2" });
   assert.deepEqual(forwarded.map((f) => f.payload ?? f.path), ["/api/secrets?sessionID=ses_own", { key: "TOKEN", sessionID: "ses_own" }]);
+});
+
+test("a worker too old to receive secret files is given no path to one, and is told why", async () => {
+  for (const knows of [undefined, ["commands", "paths"]]) {
+    const { call, forwarded } = setup({ ruleset: [rule("secrets_provide")], knows: knows ?? [] });
+    const res = await call("POST", "/api/secrets/provide", { key: "TOKEN" });
+    assert.equal(res.status, 403);
+    assert.match(res.body.error, /older version of Manta that can't receive secret files/);
+    assert.equal(forwarded.length, 0);
+  }
 });
 
 test("a later deny takes the secret tools away", async () => {
