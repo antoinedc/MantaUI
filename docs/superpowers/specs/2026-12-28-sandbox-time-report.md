@@ -196,7 +196,7 @@ node scripts/sandbox-time-check.mjs --until 1798475580000
 ```
 **Once at the end,** on a Freestyle VM, in the background, never on this box:
 ```
-~/.local/bin/fs-run.sh mantaui "$PWD" 'npm ci && npm run typecheck && npm test && npm run build:mobile'
+~/.local/bin/fs-run.sh mantaui "$PWD" 'npm run typecheck && npm test && npm run build' dev-manta-base
 ```
 Compare the page with the mockup in a browser at the three widths, light and dark, and at every state of section 6; keep the screenshots out of the
 repository when they show real project names.
