@@ -42,11 +42,12 @@
 // BOUNDS. Per run: a time limit; git runs as child processes, so the server's main thread is never held. What a run
 // does not finish is done by the next one. ONE LOG LINE per run. No setting, no UI.
 
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseWorktrees, worktreeRootFromEnv, WORKTREE_REMOVE_TIMEOUT_MS } from "./local.mjs";
 import { headIsReferenced } from "./gitState.mjs";
+import { statePath } from "../shared/paths.mjs";
 import { canonicalPath, parseWorktreeLocks, readTaskMark } from "./worktreeLock.mjs";
 import { rootJobOf } from "./delegate.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
@@ -351,8 +352,56 @@ export async function sweepStaleWorktrees({
       firstError ??= `${job.worktree}: ${e?.message ?? e}`;
     }
   }
-  if (loadJobsStrict) await sweepOrphans();
+  if (loadJobsStrict) {
+    await sweepRequestCheckouts();
+    await sweepOrphans();
+  }
   return finish();
+
+  /** Temporary checkouts of tasks that are over (delegate.mjs `evidenceDirectory`). An unreadable store removes nothing. */
+  async function sweepRequestCheckouts() {
+    let names;
+    try {
+      names = await readdir(statePath("request-checkouts"));
+    } catch (e) {
+      if (!isGone(e)) firstError ??= `could not list the request checkouts (${e?.message ?? e})`;
+      return;
+    }
+    for (const name of names) {
+      if (now() > deadline) return void skip("budget");
+      const directory = statePath("request-checkouts", name);
+      try {
+        await engine.withRequestCheckout(name, async () => {
+          const records = (await loadJobsStrict()) ?? [];
+          // (a later round of the task uses the same folder; a queued, paused or placing record is not over either)
+          if (records.some((j) => (j.id === name || j.rootJobId === name) && !isTerminal(j))) return skip("active");
+          if (!(await f.lstat(directory)).isDirectory()) return skip("not-a-folder");
+          const real = await f.realpath(directory);
+          if (area.some((a) => isAtOrInside(a, real))) return skip("active-area");
+          const inCheckout = (args) => git(["-C", real, ...args]);
+          let list;
+          try {
+            list = parseWorktrees((await inCheckout(["worktree", "list", "--porcelain"])).stdout ?? "");
+          } catch {
+            return skip("not-a-worktree");
+          }
+          if (list.slice(1).every((w) => w.path !== real)) return skip("not-a-worktree");
+          if (!(await headIsReferenced(inCheckout))) return skip("unreferenced-commits");
+          if (String((await inCheckout(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"])).stdout ?? "").trim()) return skip("dirty");
+          const h = await held();
+          if (!h?.supported) return skip("no-proc");
+          for (const p of h.paths) if (isAtOrInside(p, real)) return skip("in-use");
+          // (no --force: git itself refuses a locked checkout or one changed since)
+          await git(["-C", list[0].path, "worktree", "remove", real], { timeoutMs: WORKTREE_GC_REMOVE_TIMEOUT_MS });
+          res.removed++;
+        });
+      } catch (e) {
+        if (isGone(e)) continue;
+        skip("error");
+        firstError ??= `${directory}: ${e?.message ?? e}`;
+      }
+    }
+  }
 
   /** Marked worktrees no record names any more. An unreadable store removes nothing. */
   async function sweepOrphans() {
