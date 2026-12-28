@@ -14,7 +14,7 @@ Reviewed at `4c5397fe`. Choice: **keep the design, read less and pick better**. 
 | 3 Not understood | Four paths give the same sentence (no call, bad input, unknown name, question too long) and the log doesn't say which. 1 of 45 logged turns | CAN'T BE TOLD; may be chance |
 | 4 Count | The writer's own count is not in the cited text | SUSPECTED (the reply is not logged) |
 
-Replay, no model: with two guessed sets of search words, today's rules used 27,000-29,000 prompt characters, about half or more of the source text from unrelated tracker tasks. The rules below gave 12,000 characters of sources and held the reply, the follow-up and the last check in date order, for both sets.
+Replay, no model: with two guessed sets of search words, today's rules used 27,000-29,000 prompt characters, 58-73% of the source text from tracker tasks, none of them the right one. The rules below gave 12,000 characters of sources and held the reply, the follow-up and the last check in date order, for both sets.
 
 Same mistake elsewhere: `knowledge/search.mjs` also searches all row kinds, but shows the rows themselves: right as it is. Nothing wrong was saved.
 
