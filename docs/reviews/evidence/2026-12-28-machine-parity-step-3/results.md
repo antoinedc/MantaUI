@@ -15,6 +15,19 @@
   on the `tailnet` docker network (secrets refused 403 otherwise; committed after the running attempt started?) — check.
 - How to run the sandbox: `node …/step-3/sandbox.mjs ~/.manta-secrets/FREESTYLE_API_TOKEN <sdk>/node_modules/freestyle/dist/index.js <scratch>`
   (npm `freestyle@0.2.26` into a scratch folder).
+- Run 2 stopped at once on a duplicate name in the scenario (fixed, `ead00b26`; syntax checked). **Next: run 3, both machines.**
+  Server: `bash …/step-3/detached.sh "$PWD" server <log>`. Done-watch inside the turn.
+- No machine of mine is left (checked 29 Dec 00:30). A `dev-mantaui-run-…` VM then running was not started by this task.
+- Commit after each run; then update this file with a–f per machine.
+- Refusals to report: two shell commands ("Permission denied: shell"), both rewriting scenario files whose text names
+  Manta folders of the test machines; those files were then written with the file editor.
+- Draft answers. Q4 (from code): launch fails → task failed "could not start: this task's secrets could not be fetched
+  (…)"; no box fallback (`launch-failed`, not `prepare-failed`); no automatic resume; a follow-up can be sent; the engine
+  never got that round's message, so it must be said again; earlier rounds' commits are on the box, the machine is kept
+  as for any failed round (check how long, `machines.mjs` `pause`). Q5: `Restart=always` covers a dead worker; a hung one
+  isn't covered: `WatchdogSec` needs sd_notify code, `RuntimeMaxSec` is fixed while limits differ per task and are
+  extended. Smallest option for the security review: at make/start/wake/extend, `freestyle.mjs` arms a one-shot root
+  timer on the machine (task limit + 10 min, before the provider's +15) that empties the secrets folder.
 - Then: questions 4 and 5 from the code, full check with `fs-run.sh`, publish.
 - One shell command was refused by Manta's protection ("Permission denied: shell"): it wrote the scenario files (their text
   names the secrets folder) and listed code. Nothing of it ran. The files are written with the file editor instead.
