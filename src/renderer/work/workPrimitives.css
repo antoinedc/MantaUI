@@ -14,24 +14,24 @@
 /* ---- chips: the border takes the status colour -------------------------------------------------------------------------------------------------------------
    One rule for every chip. `--c` is the status colour: a chip holding a mark gets it from the very declaration that colours the mark (so the two can't drift);
    a chip with a status but no mark says it in `data-tone`; with neither it is the accent. It shows on hover and keyboard focus only; to have it at rest too,
-   add `.tone-chip` to the border-color selector below. A chip that is on or disabled doesn't take the class: its own border already says so.
-   `.tone-chip-host` is a button whose visible shape is its child: the edge is drawn inside that child, so nothing moves. */
-.tone-chip, .tone-chip-host { --c: initial; }
-.tone-chip[data-tone="ok"], .tone-chip-host[data-tone="ok"] { --c: var(--ok); }
-.tone-chip[data-tone="warn"], .tone-chip-host[data-tone="warn"] { --c: var(--warn); }
-.tone-chip[data-tone="danger"], .tone-chip-host[data-tone="danger"] { --c: var(--danger); }
-.tone-chip[data-tone="wait"], .tone-chip-host[data-tone="wait"] { --c: var(--wait, var(--warn)); }
-.tone-chip[data-tone="quiet"], .tone-chip-host[data-tone="quiet"] { --c: var(--tx2); }
-.wm-logo[data-state="run"], .tone-chip:has(.wm-logo[data-state="run"]) { --c: var(--accent); }
-.wm-logo[data-state="ok"], .tone-chip:has(.wm-logo[data-state="ok"]) { --c: var(--ok); }
-.wm-logo[data-state="you"], .tone-chip:has(.wm-logo[data-state="you"]) { --c: var(--accent); }
-.wm-logo[data-state="wait"], .tone-chip:has(.wm-logo[data-state="wait"]) { --c: var(--wait, var(--warn)); }
-.wm-logo[data-state="bad"], .tone-chip:has(.wm-logo[data-state="bad"]) { --c: var(--danger); }
-.wm-logo[data-state="queued"], .tone-chip:has(.wm-logo[data-state="queued"]) { --c: var(--line2, var(--border)); }
-.wm-logo[data-state="idle"], .tone-chip:has(.wm-logo[data-state="idle"]) { --c: var(--tx3); }
+   add `.wm-tone-chip` to the border-color selector below. A chip that is on or disabled doesn't take the class: its own border already says so.
+   `.wm-tone-chip-host` is a button whose visible shape is its child: the edge is drawn inside that child, so nothing moves. */
+.wm-tone-chip, .wm-tone-chip-host { --c: initial; }
+.wm-tone-chip[data-tone="ok"], .wm-tone-chip-host[data-tone="ok"] { --c: var(--ok); }
+.wm-tone-chip[data-tone="warn"], .wm-tone-chip-host[data-tone="warn"] { --c: var(--warn); }
+.wm-tone-chip[data-tone="danger"], .wm-tone-chip-host[data-tone="danger"] { --c: var(--danger); }
+.wm-tone-chip[data-tone="wait"], .wm-tone-chip-host[data-tone="wait"] { --c: var(--wait, var(--warn)); }
+.wm-tone-chip[data-tone="quiet"], .wm-tone-chip-host[data-tone="quiet"] { --c: var(--tx2); }
+.wm-logo[data-state="run"], .wm-tone-chip:has(.wm-logo[data-state="run"]) { --c: var(--accent); }
+.wm-logo[data-state="ok"], .wm-tone-chip:has(.wm-logo[data-state="ok"]) { --c: var(--ok); }
+.wm-logo[data-state="you"], .wm-tone-chip:has(.wm-logo[data-state="you"]) { --c: var(--accent); }
+.wm-logo[data-state="wait"], .wm-tone-chip:has(.wm-logo[data-state="wait"]) { --c: var(--wait, var(--warn)); }
+.wm-logo[data-state="bad"], .wm-tone-chip:has(.wm-logo[data-state="bad"]) { --c: var(--danger); }
+.wm-logo[data-state="queued"], .wm-tone-chip:has(.wm-logo[data-state="queued"]) { --c: var(--line2, var(--border)); }
+.wm-logo[data-state="idle"], .wm-tone-chip:has(.wm-logo[data-state="idle"]) { --c: var(--tx3); }
 .wm-logo[data-state="idle"] { opacity: 0.45; }
-.tone-chip:is(:hover, :focus-visible, :has(:focus-visible)) { border-color: var(--c, var(--accent)); }
-.tone-chip-host:is(:hover, :focus-visible) > * { border-color: var(--c, var(--accent)); outline: 1px solid var(--c, var(--accent)); outline-offset: -1px; }
+.wm-tone-chip:hover, .wm-tone-chip:focus-visible, .wm-tone-chip:has(:focus-visible) { border-color: var(--c, var(--accent)); }
+.wm-tone-chip-host:hover > *, .wm-tone-chip-host:focus-visible > * { border-color: var(--c, var(--accent)); outline: 1px solid var(--c, var(--accent)); outline-offset: -1px; }
 
 /* Breathing: opacity 1 → .45 and scale 1 → .92, 2.6 s. Reduced motion is "no animation at all", so it is only declared where motion is allowed: the mark then
    stays at full opacity. */

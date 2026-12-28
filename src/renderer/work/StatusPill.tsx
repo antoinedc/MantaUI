@@ -52,7 +52,7 @@ export function StatusPill({ status, name }: { status: StatusBlock; name: string
       <button
         ref={button}
         type="button"
-        className="wm-pillbtn tone-chip-host"
+        className="wm-pillbtn wm-tone-chip-host"
         data-tone={CHIP_TONE[tone]}
         aria-label="How this status is decided"
         aria-expanded={native ? undefined : open}

@@ -325,7 +325,7 @@ describe("Overview", () => {
     it("names the state, and pressing it shows the rule: five rows, the matched one marked", async () => {
       await open();
       const pill = q(".wm-pillbtn")!;
-      expect(pill.classList.contains("tone-chip-host")).toBe(true);
+      expect(pill.classList.contains("wm-tone-chip-host")).toBe(true);
       expect(pill.hasAttribute("data-tone")).toBe(false); // "needs you" is the accent
       expect(pill.getAttribute("aria-label")).toBe("How this status is decided");
       expect(pill.textContent).toBe("2 decisions need you");

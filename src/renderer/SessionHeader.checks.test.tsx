@@ -113,7 +113,7 @@ describe("SessionHeader checks popover (BET-926)", () => {
   it("the chip borders itself in its own tone on hover and focus", () => {
     h = mountWithChecks();
     const chip = h.container.querySelector("button.manta-checks-chip")!;
-    expect(chip.classList.contains("tone-chip")).toBe(true);
+    expect(chip.classList.contains("wm-tone-chip")).toBe(true);
     expect(chip.getAttribute("data-tone")).toBe("danger");
   });
 

@@ -29,19 +29,19 @@ afterEach(() => {
   h?.unmount();
   h = null;
 });
-const chips = () => [...h!.container.querySelectorAll(".tone-chip")];
+const chips = () => [...h!.container.querySelectorAll(".wm-tone-chip")];
 
 describe("the chip border rule", () => {
   it("draws the status colour on hover and keyboard focus, and the accent when there is no status", () => {
-    const hover = RULES.filter((r) => /\.tone-chip:is\(/.test(r.selector));
+    const hover = RULES.filter((r) => /\.wm-tone-chip:hover/.test(r.selector));
     expect(hover).toHaveLength(1);
-    expect(hover[0].selector).toBe(".tone-chip:is(:hover, :focus-visible, :has(:focus-visible))");
+    expect(hover[0].selector).toBe(".wm-tone-chip:hover, .wm-tone-chip:focus-visible, .wm-tone-chip:has(:focus-visible)");
     expect(hover[0].body).toMatch(/border-color:\s*var\(--c, var\(--accent\)\)/);
   });
 
   it("draws a borderless chip's edge inside its own box, so nothing moves", () => {
-    const host = RULES.find((r) => r.selector.startsWith(".tone-chip-host:is("))!;
-    expect(host.selector).toBe(".tone-chip-host:is(:hover, :focus-visible) > *");
+    const host = RULES.find((r) => r.selector.startsWith(".wm-tone-chip-host:hover"))!;
+    expect(host.selector).toBe(".wm-tone-chip-host:hover > *, .wm-tone-chip-host:focus-visible > *");
     expect(host.body).toMatch(/outline:\s*1px solid var\(--c, var\(--accent\)\)/);
     expect(host.body).toMatch(/outline-offset:\s*-1px/);
     expect(host.body).not.toMatch(/(^|;)\s*(border|border-width|padding|margin):/);
@@ -58,7 +58,7 @@ describe("the chip border rule", () => {
   };
   it.each(Object.entries(EXPECTED) as Array<[LogoState, string]>)("a chip with a %s mark takes the mark's colour", (state, colour) => {
     h = mount(
-      <button type="button" className="tone-chip">
+      <button type="button" className="wm-tone-chip">
         <StatusLogo state={state} />
       </button>,
     );
@@ -73,12 +73,12 @@ describe("the chip border rule", () => {
     ["danger", "var(--danger)"],
     ["quiet", "var(--tx2)"],
   ])("a chip with a %s status and no mark takes that colour", (tone, colour) => {
-    h = mount(<span className="tone-chip" data-tone={tone} />);
+    h = mount(<span className="wm-tone-chip" data-tone={tone} />);
     expect(toneOf(chips()[0])).toBe(colour);
   });
 
   it("a chip with no status inherits no colour from around it", () => {
-    h = mount(<span className="tone-chip">x</span>);
+    h = mount(<span className="wm-tone-chip">x</span>);
     expect(toneOf(chips()[0])).toBe("initial");
   });
 });

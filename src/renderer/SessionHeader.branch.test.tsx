@@ -100,7 +100,7 @@ describe("SessionHeader branch popover (BET-867)", () => {
   it("the branch chip has no status, so its edge takes the accent", async () => {
     h = mountSessionHeader({ branch: "feat/forge-seam", forgeConnected: true, pr: null, view: READY_VIEW });
     const chip = h.container.querySelector("button.manta-branch-chip")!;
-    expect(chip.classList.contains("tone-chip-host")).toBe(true);
+    expect(chip.classList.contains("wm-tone-chip-host")).toBe(true);
     expect(chip.hasAttribute("data-tone")).toBe(false);
   });
 

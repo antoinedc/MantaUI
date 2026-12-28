@@ -305,7 +305,7 @@ export function AttachmentStrip({
         return (
           <span
             key={a.id}
-            className={`tone-chip rounded-sm border px-2 py-px flex items-center gap-1 bg-bg-elev ${color}`}
+            className={`wm-tone-chip rounded-sm border px-2 py-px flex items-center gap-1 bg-bg-elev ${color}`}
             data-tone={a.status === "error" ? "danger" : undefined}
             title={a.status === "error" ? a.errorMsg : a.remotePath}
           >

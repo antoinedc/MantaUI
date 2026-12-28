@@ -17,7 +17,7 @@ import { Chip, SplitChip, ChipGroup } from "./Chip";
 const CHIP_SHELL =
   "inline-flex items-center h-[29px] rounded-md border whitespace-nowrap text-meta font-normal leading-none transition-colors";
 const CHIP_REST = "border-border bg-bg-soft text-text-muted";
-const CHIP_HOVER = "tone-chip hover:bg-fill-hover hover:text-text";
+const CHIP_HOVER = "wm-tone-chip hover:bg-fill-hover hover:text-text";
 const CHIP_ON = "border-accent bg-accent-bg text-accent-tx";
 const CHIP_PAD = "gap-[6px] px-[11px]";
 
@@ -165,7 +165,7 @@ describe("SplitChip", () => {
 
   it("renders the split shell (rest chrome, no padding) around two segments", () => {
     const shell = mountSplit();
-    expect(shell.className).toBe(`${CHIP_SHELL} p-0 overflow-hidden ${CHIP_REST} tone-chip`);
+    expect(shell.className).toBe(`${CHIP_SHELL} p-0 overflow-hidden ${CHIP_REST} wm-tone-chip`);
     const [l, r] = buttons();
     expect(l.className).toBe(`inline-flex items-center ${CHIP_PAD} h-full hover:bg-fill-hover hover:text-text`);
     expect(r.className).toBe(`inline-flex items-center ${CHIP_PAD} h-full border-l border-border hover:bg-fill-hover`);

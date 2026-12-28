@@ -754,7 +754,7 @@ function ContextPill({
           // The button is the interactive host (click + hover fill); the pill
           // chrome itself lives on the Pill below. `rounded-full` keeps the
           // resting-transparent hover fill capsule-shaped.
-          "manta-ctx-pill tone-chip-host text-meta rounded-full p-0 border-0 bg-transparent transition-colors " +
+          "manta-ctx-pill wm-tone-chip-host text-meta rounded-full p-0 border-0 bg-transparent transition-colors " +
           (stale ? "" : "hover:bg-fill-hover")
         }
         data-tone={stale ? "warn" : undefined}
@@ -1268,7 +1268,7 @@ function BranchChip({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={label}
-        className="manta-branch-chip tone-chip-host rounded-full p-0 border-0 bg-transparent transition-colors hover:bg-fill-hover"
+        className="manta-branch-chip wm-tone-chip-host rounded-full p-0 border-0 bg-transparent transition-colors hover:bg-fill-hover"
         style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
       >
         <Tag
@@ -1537,7 +1537,7 @@ function ChecksChip({
         aria-expanded={open}
         aria-label={label}
         data-tone={descriptor.tone}
-        className={`manta-checks-chip tone-chip inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-mono text-[11px] font-medium leading-none ${CHECK_TONE_CLASS[descriptor.tone]}`}
+        className={`manta-checks-chip wm-tone-chip inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-mono text-[11px] font-medium leading-none ${CHECK_TONE_CLASS[descriptor.tone]}`}
       >
         {hasForgeMark(forgeKind) && (
           <>
