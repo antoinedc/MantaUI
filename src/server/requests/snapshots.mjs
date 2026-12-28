@@ -151,7 +151,7 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
    */
   async function prune({ settled, maxAgeMs = NO_PRUNE_MS }) {
     const pruned = [];
-    for (const { id, data } of journal.entries("snapshot")) {
+    for (const { id, data } of journal.duePins(now() - maxAgeMs)) {
       if (!data.ref || data.pruned) continue;
       const endedAt = journal.get("terminal", id)?.at;
       if (!Number.isFinite(endedAt) || now() - endedAt < maxAgeMs) continue;
