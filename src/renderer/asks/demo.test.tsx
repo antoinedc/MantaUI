@@ -17,14 +17,13 @@ const draw = (sessionId: string, over: Parameters<typeof transcriptProps>[2]) =>
 };
 
 describe("the demo's asks", () => {
-  it("has, in the main conversation, two Following on one message, one Added to, a quiet line and a finish sentence", async () => {
+  it("has, in the main conversation, two Following on one message, one Added to and a finish sentence", async () => {
     const list = await demoAsksApi.asksList({ project: "envie" });
     if (!list.enabled) throw new Error("off");
     const h = draw(demoActiveSessionId, { asks: { lines: list.asks, filed: list.filed, finishes: list.finishes, open: () => {} } });
     const refs = [...h.container.querySelectorAll(".asks-ref")].map((e) => e.textContent!);
     expect(refs.filter((r) => r.startsWith("Following"))).toHaveLength(3);
     expect(refs.filter((r) => r.startsWith("Added to"))).toHaveLength(1);
-    expect(h.container.querySelectorAll(".asks-quiet")).toHaveLength(1);
     expect(h.container.textContent).toContain("The new prices went to every owner.");
     h.unmount();
   });

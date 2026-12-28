@@ -129,13 +129,6 @@ describe("useAsks", () => {
     await waitFor(() => expect(h.result.current.finishes).toEqual(EXAMPLE_ASKS_LIST.finishes));
   });
 
-  it("passes the quiet notes on for the main conversation", async () => {
-    const note = { ask: "ask_1b2c3d4e5f6a", title: "Slow calendar on phones", count: 2, messageId: "msg_n", sessionId: "ses_main", at: 1 };
-    list = { ...EXAMPLE_ASKS_LIST, notes: [note] };
-    const h = hook();
-    await waitFor(() => expect(h.result.current.main?.notes).toEqual([note]));
-  });
-
   // criterion 16
   it("keeps a line shown as done in place until the next visit, then moves it", async () => {
     const h = hook();

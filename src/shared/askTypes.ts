@@ -1,5 +1,5 @@
 // The list of asks behind side chats (docs/superpowers/specs/2026-12-27-asks-part-2-build.md): what `asks:list` and `asks:seen` answer, the
-// `asks.changed` event, and the metadata of the main conversation's quiet line. The box builds these (src/server/asks/read.mjs).
+// `asks.changed` event, and the metadata of Manta's and the box's own messages about lines. The box builds these (src/server/asks/read.mjs).
 import type { DelegateJobStatus } from "./types.js";
 
 /**
@@ -65,18 +65,6 @@ export interface AskFinish {
   at: number;
 }
 
-/** A quiet note that the user wrote in a line, for the main conversation (the last 7 days): listed before its message is loaded. */
-export interface AskNote {
-  ask: string;
-  title: string;
-  /** How many messages in a row it stands for. */
-  count: number;
-  /** As on a finish. */
-  messageId: string;
-  sessionId: string;
-  at: number;
-}
-
 export type AsksList =
   | { enabled: false }
   | {
@@ -88,23 +76,11 @@ export type AsksList =
       /** For the last 200 messages that opened or joined a line, oldest first. One message can have several. */
       filed: AskFiled[];
       finishes: AskFinish[];
-      /** An older box sends none. */
-      notes?: AskNote[];
     };
 
 /** The `asks.changed` event's payload: read the project's list again. */
 export interface AsksChangedHint {
   project: string;
-}
-
-/** The metadata of a note posted in the main conversation, drawn as one quiet line: "<title> · You added a message". */
-export interface AskNoteMetadata {
-  askNote: {
-    ask: string;
-    title: string;
-    /** How many messages in a row this line stands for. */
-    count: number;
-  };
 }
 
 /** Invented data in the shape of an `asks:list` answer, one line per state: the desktop's fake data. */
@@ -142,7 +118,6 @@ export const EXAMPLE_ASKS_LIST: Extract<AsksList, { enabled: true }> = {
   finishes: [
     { ask: "ask_4e5f6a7b8c9d", title: "New-price email to owners", text: "The new prices went to every owner.", messageId: "msg_prices_done", sessionId: "ses_main", at: 1798280000000 },
   ],
-  notes: [],
   untied: 1,
   filed: [
     { messageId: "msg_prices", ask: "ask_4e5f6a7b8c9d", how: "opened" },
