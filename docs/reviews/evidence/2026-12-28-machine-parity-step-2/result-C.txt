@@ -1,0 +1,96 @@
+
+> manta-ui@1.6.1 postinstall
+> node scripts/postinstall.mjs
+
+
+added 978 packages, and audited 979 packages in 32s
+
+267 packages are looking for funding
+  run `npm fund` for details
+
+38 vulnerabilities (16 moderate, 19 high, 3 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+[fs-prepare] node v26.15.0 npm v11.21.3
+kernel 6.1.102, 7941 MiB, 4 CPU
+PASS  sandbox: a task runs on the box until the project is copied, then on the server  (first task on the box)
+PASS  the task runs on the machine  (a89da3d2:1)
+---- the task's shell
+"== script
+/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin/hello-tool
+HELLO-FROM-SCRIPT
+SECOND-SCRIPT
+/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin/hello-tool: 4: semver: not found
+rc=127
+== npm
+/usr/bin/bash: line 2: semver: command not found
+rc=127
+== home-path
+HOME-PATH-FILE
+rc=0
+== project-path
+a
+rc=0
+== skill
+SKILL-BODY: the sample project's colour is teal.
+rc=0
+== rights
+root
+root
+sudo=0
+docker=0
+== not-sent
+/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin: git hello-tool /tmp/manta-box-I3OPTd/machine-vm-5/home/bin: second-tool
+planted=0
+== commit
+/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin/git
+rc=0
+HOME=/tmp/manta-box-I3OPTd/machine-vm-5/home PWD=/tmp/manta-box-I3OPTd/machine-vm-5/home/project
+"
+---- the result message
+{"id":"msg_893d1cc65148475586ca0414defc9f48","metadata":{"source":"subagent","childID":"ses_70f2b4b3fe194180bee45b47a920c5fa","agent":"agent-dev","state":"completed","manta":{"jobId":"a89da3d2","name":"TAG-parity","model":"anthropic/claude-haiku-4-5"}},"time":{"created":1798494086306},"text":"[background job \"tag-parity-run64-zwnobyaipt0gc2n\" ended]\nIts own line: DONE TAG-parity\nBranch: tag-parity-run64-zwnobyaipt0gc2n-a89da3d2 (1 files changed)\nNot sent to the machine: `credentials` (not a script or a program for the machine), `deploy.sh` (it looks like it holds a secret).\nThe task did not include its \"Actions from your list\" section.\n\nDONE TAG-parity","description":"TAG-parity","type":"synthetic"}
+PASS  done  (done )
+PASS  the instruction arrived at the model
+PASS  the extra skill is offered to the model
+FAIL  the script the instruction names runs, with the second script and the npm command in it  (/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin/hello-tool
+HELLO-FROM-SCRIPT
+SECOND-SCRIPT
+/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin/hello-tool: 4: semver: not found
+rc=127)
+FAIL  the npm command runs  (/usr/bin/bash: line 2: semver: command not found
+rc=127)
+PASS  a file opens by its full home path  (HOME-PATH-FILE
+rc=0)
+PASS  a file opens by its full project path  (a
+rc=0)
+PASS  the skill is read  (SKILL-BODY: the sample project's colour is teal.
+rc=0)
+PASS  no planted secret on the machine  (/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin: git hello-tool /tmp/manta-box-I3OPTd/machine-vm-5/home/bin: second-tool
+planted=0)
+PASS  the result names what was not sent
+PASS  the result holds no token
+PASS  the task commits  (/tmp/manta-box-I3OPTd/machine-vm-5/home/.local/bin/git
+rc=0
+HOME=/tmp/manta-box-I3OPTd/machine-vm-5/home PWD=/tmp/manta-box-I3OPTd/machine-vm-5/home/project
+")
+PASS  its commit is on the box  (tag-parity-run64-zwnobyaipt0gc2n-a89da3d2)
+---- who ran the script named git
+39 x /root/.cache/manta/opencode-v2/2.6.7/opencode serve --service --print-logs --hostname 127.
+2 x /usr/bin/bash -c echo "== script"; command -v hello-tool; hello-tool; echo rc=$? echo "== 
+PASS  the task's shell ran it
+PASS  the worker's own calls did not
+[51s] 2 FAILED
+---- box server log (tail)
+[workers] run 03154a0c:1 is not on a machine: no snapshot of the project is ready
+[delegate] 03154a0c runs on the box: no snapshot of the project is ready
+[delegate] activity poll failed for a89da3d2: opencode listMessages 404: {"_tag":"SessionNotFoundError","sessionID":"ses_70f2b4b3fe194180bee45b47a920c5fa","message":"Session not found: ses_70f2b4b3fe194180bee45b47a920c5fa"}
+---- records
+"?"
+ended with 1; kernel: 
+JOB-ENDED

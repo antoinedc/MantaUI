@@ -9,6 +9,7 @@ echo '127.0.0.1 gateway.mantaui.com' >> /etc/hosts
 ip link add mbox type dummy && ip addr add 100.64.0.1/32 dev mbox && ip link set mbox up
 git config --global --add safe.directory '*'
 python3 - <<'E'
+import os
 s = open("/work/docs/reviews/evidence/own-servers-2026-12-26/pr3.mjs").read().split('say("== with no server");')[0]
 def rep(a, b):
     global s
@@ -22,7 +23,7 @@ rep('const home = join(dir, "home");', 'const home = "/home/maria";')
 rep('const repo = join(dir, "project");', 'const repo = join(home, "projects", "sample");\nmkdirSync(repo, { recursive: true });')
 rep(".slice(0, 600) : null", ".slice(0, 6000) : null, instruction: raw.includes(\"SAMPLE-INSTRUCTION-MARK\"), skill: raw.includes(\"SAMPLE-SKILL-MARK\")")
 rep("until(() => ready, 60)", "until(() => ready, 240)")
-open("/work/whole.mjs", "w").write(s + open("/work/docs/reviews/evidence/2026-12-28-machine-parity-step-2/whole-tail.mjs.txt").read())
+open("/work/whole.mjs", "w").write(s + open("/work/docs/reviews/evidence/2026-12-28-machine-parity-step-2/whole-tail%s.mjs.txt" % ("-9" if os.path.isdir("/work/.old-worker") else "")).read())
 E
 if [ "$KIND" = server ]; then
   mkdir -p /root/img && printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv sudo git tar xz-utils util-linux procps curl ca-certificates libatomic1\nSTOPSIGNAL SIGRTMIN+3\nCMD ["/sbin/init"]\n' > /root/img/Dockerfile
