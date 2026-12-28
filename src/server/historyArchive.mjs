@@ -227,6 +227,8 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
       const running = inflight.get(sid);
       if (running) return running;
       const members = await returnSet(sid);
+      // another return may have started AND finished during that read, leaving nothing in `inflight`: `members` is then out of date
+      if (!ids.has(sid)) return;
       // checked and claimed with no await between: two requests can't both start
       const other = members.map((m) => inflight.get(m.id)).find(Boolean) ?? inflight.get(sid);
       if (other) {
@@ -279,6 +281,8 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     if (!ids.has(t.sid) && !(deleting && parents.has(t.sid))) return forward(url, init);
     if (deleting) return erase(t, url, init, forward);
     const state = await read("archiveState", { id: t.sid });
+    // "live" can mean another change's import is not yet compared: a message sent now would make that comparison fail
+    if (change && inflight.has(t.sid)) await inflight.get(t.sid).catch(() => {});
     if (state.live || !state.archived) return forward(url, init);
     const served = await answer(t);
     if (served) return served;

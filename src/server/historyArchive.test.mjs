@@ -147,6 +147,88 @@ test("two changes at once import each conversation once", () =>
     assert.equal(oc.imports(), 2);
   }));
 
+// The two orderings of "two changes at once" a loaded machine can produce, forced: the history reads are held back by hand.
+const gate = () => {
+  let open;
+  const opened = new Promise((r) => (open = r));
+  return { open, opened };
+};
+/** `run` for createHistoryArchive: `hold(task, nth, read)` decides when the nth read of a task runs and is answered. */
+const heldRun = (hold) => {
+  const seen = new Map();
+  return (task, args, opts) => {
+    seen.set(task, (seen.get(task) ?? 0) + 1);
+    return hold(task, seen.get(task), () => runDbTask(task, args, opts));
+  };
+};
+
+test("a change whose read of the tree is answered after another change brought it back is still sent", () => {
+  const looked = gate(); // both changes have seen the conversation as archived
+  const firstSent = gate();
+  return world(
+    async ({ oc, ask }) => {
+      const first = ask("POST", "/api/session/ses_other/prompt", { text: "a" }).finally(firstSent.open);
+      const second = ask("POST", "/api/session/ses_other/compact");
+      assert.deepEqual((await Promise.all([first, second])).map((r) => r.status), [200, 200]);
+      assert.equal(oc.imports(), 1);
+      assert.equal(oc.calls.at(-1), "POST /api/session/ses_other/compact");
+    },
+    {
+      deps: {
+        run: heldRun(async (task, nth, read) => {
+          const out = await read();
+          if (task === "archiveState") {
+            if (nth === 2) looked.open();
+            await looked.opened;
+          }
+          if (task === "archiveTree" && nth === 2) await firstSent.opened;
+          return out;
+        }),
+      },
+    },
+  );
+});
+
+test("a change that finds the conversation live while it is still being brought back waits for the return", () => {
+  const imported = gate();
+  const secondLooked = gate();
+  return world(
+    async ({ fx, oc, history }) => {
+      let seq = 10;
+      // as OpenCode: a prompt adds a message, so one sent too early makes the returned copy differ from the archived one
+      const forward = async (url, init) => {
+        const res = await oc.forward(url, init);
+        if (url.endsWith("/import")) imported.open();
+        if (url.endsWith("/prompt")) {
+          const db = new DatabaseSync(fx.dbPath);
+          db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 'ses_other', 'user', ?, 99, 99, '{}')").run(`msg_${JSON.parse(init.body).text}`, ++seq);
+          db.close();
+        }
+        return res;
+      };
+      const send = (text) => history.request(`${BASE}/api/session/ses_other/prompt`, { method: "POST", body: JSON.stringify({ text }) }, forward);
+      assert.deepEqual((await Promise.all([send("a"), send("b")])).map((r) => r.status), [200, 200]);
+    },
+    {
+      deps: {
+        run: heldRun(async (task, nth, read) => {
+          if (task === "archiveState" && nth === 2) {
+            await imported.opened;
+            const out = await read();
+            secondLooked.open();
+            return out;
+          }
+          if (task === "archiveCompare") {
+            await secondLooked.opened;
+            await new Promise((r) => setImmediate(r)); // whatever the second change does with its answer happens first
+          }
+          return read();
+        }),
+      },
+    },
+  );
+});
+
 test("every other method, and any other read, counts as a change", () =>
   world(async ({ oc, ask }) => {
     await ask("PATCH", "/api/session/ses_other", { title: "x" });
