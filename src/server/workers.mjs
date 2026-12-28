@@ -271,7 +271,7 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
         ...(withMachines
           ? {
               plugin: testOverrides.plugin ?? (withOwn ? OWN_PLUGIN : PLUGIN),
-              machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...(withOwn ? { own: { servers: own.map(({ id, address }) => ({ id, address })), listed: listedIds() } } : {}), ...testOverrides.machines },
+              machines: { url, box: boxId(), home: homedir(), stateFile: statePath("coordinator-machines.json"), ...keys, releaseRoot, settings: limits(s), ...(withOwn ? { own: { servers: own.map(({ id, address }) => ({ id, address })), listed: listedIds() } } : {}), ...testOverrides.machines },
             }
           : {}),
         ...testOverrides.config,

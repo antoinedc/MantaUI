@@ -62,7 +62,8 @@ export async function run(config) {
       onResult: async (r) => {
         // the machines pause first: a kept machine's note goes with the result
         const note = forFolder(store.getRun(r.key)?.params) ? null : (await plugin.result?.(r))?.note;
-        await link.result(note ? { ...r, note } : r);
+        const notSent = store.getRun(r.key)?.notSent;
+        await link.result({ ...r, ...(note ? { note } : {}), ...(notSent ? { notSent } : {}) });
         const convId = store.getRun(r.key)?.convId;
         const ids = convId ? core.waitingMessages(convId) : [];
         if (ids.length && !forFolder(store.getRun(r.key)?.params)) link.emit("waiting", { key: r.key, convId, messageIds: ids });

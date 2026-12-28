@@ -10,7 +10,7 @@ User=manta-worker
 WorkingDirectory=/home/manta-worker
 ExecStart=/usr/local/bin/node /opt/manta/src/cli/manta.mjs worker run
 Environment=HOME=/home/manta-worker
-Environment=PATH=/home/manta-worker/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/home/manta-worker/.local/bin:/home/manta-worker/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=MANTA_OPENCODE_BIN=/opt/opencode/opencode
 Environment=MANTA_WORKER_CLONE=/home/manta-worker/project

@@ -8300,6 +8300,8 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...(plainBrief ? { plainBrief } : {}),
     // the task was given attached files, which only this box has
     ...(input?.boxFiles ? { boxFiles: true } : {}),
+    // exactly these go to a machine with the task
+    ...(input?.attachedFiles?.length ? { attachedFiles: input.attachedFiles } : {}),
     ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
@@ -9514,7 +9516,7 @@ async function remoteResult(jobId, attempt, result, deps) {
   if (end.blocked) await patchJob(job.id, (j) => ({ jobProgress: { ...withLivenessDefaults(j).jobProgress, modelState: "blocked" } }), deps);
   if (end.status === "done") await runEndingGate(job, deps);
   const git = result.git;
-  const note = offBox(job) ? keptNote(result) : undefined;
+  const note = offBox(job) ? [keptNote(result), result.notSent].filter(Boolean).join("\n") || undefined : undefined;
   const left = offBox(job) ? leftOnlyThere(result) : undefined;
   // (part of this record never reached the box: no whole-record read may call its repeat safe. A run cancelled before its start did nothing)
   const incomplete = offBox(job) && result.complete === false && result.endCode !== "cancelled-before-start";

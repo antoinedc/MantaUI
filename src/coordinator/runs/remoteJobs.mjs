@@ -33,11 +33,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
 /** `job.place.key` names the run: the task's first job id and the attempt. */
 const runOf = (key) => ({ jobId: key.slice(0, key.lastIndexOf(":")), attempt: Number(key.slice(key.lastIndexOf(":") + 1)) });
 
-/** The box's ruleset in the engine's own form, its home folder rewritten, the subagent tool denied (last match wins). */
-export function machineRules(permission, home) {
-  const moved = (p) => (p === home || p.startsWith(`${home}/`) ? MACHINE_HOME + p.slice(home.length) : p);
+/** A home path as both names a machine knows it by: its own home, and the box's, which leads there. */
+function spellings(pattern, home) {
+  const rest = pattern === home || pattern.startsWith(`${home}/`) ? pattern.slice(home.length) : /^(~|\$HOME)(?=\/|$)/.test(pattern) ? pattern.replace(/^(~|\$HOME)/, "") : null;
+  if (rest === null) return [pattern];
+  return [...new Set([...(pattern.startsWith(home) ? [] : [pattern]), MACHINE_HOME + rest, home + rest])];
+}
+
+/**
+ * The box's ruleset in the engine's own form, every rule about its home in both spellings, the task's checkout open under the
+ * project's path too, the subagent tool denied (last match wins).
+ */
+export function machineRules(permission, home, project) {
   return [
-    ...(permission ?? []).map((r) => ({ action: permissionKeyToV2(String(r.permission)), resource: r.pattern === "**" ? "*" : moved(String(r.pattern)), effect: r.action })),
+    ...(permission ?? []).flatMap((r) => (r.pattern === "**" ? ["*"] : spellings(String(r.pattern), home)).map((resource) => ({ action: permissionKeyToV2(String(r.permission)), resource, effect: r.action }))),
+    ...(project ? [project, `${project}/*`].map((resource) => ({ action: "external_directory", resource, effect: "allow" })) : []),
     { action: "subagent", resource: "*", effect: "deny" },
   ];
 }
@@ -332,7 +342,7 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
         id: job.childSessionID,
         agent,
         model: `${model.providerID}/${model.modelID}${model.variant ? `#${model.variant}` : ""}`,
-        ruleset: machineRules(permission, home),
+        ruleset: machineRules(permission, home, directory),
         prompt: { messageId, text },
         ...(job.title ? { title: job.title } : {}),
         ...(job.parentSessionID ? { parentId: job.parentSessionID } : {}),
@@ -342,7 +352,8 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
     };
     const login = await currentLogin(job, model);
     const sources = await packFor(job, slug);
-    const packSources = sources?.definition ? { ...sources, definition: { name: agent, text: machineDefinition(sources.definition, home) } } : sources;
+    const defined = sources?.definition ? { ...sources, definition: { name: agent, text: machineDefinition(sources.definition, home) } } : sources;
+    const packSources = defined && { ...defined, commands: true, attached: job.attachedFiles ?? [] };
     if (late()) return { accepted: false, why: "no machine in time" };
     track(job.place.key, job, model, login.token);
     let res;

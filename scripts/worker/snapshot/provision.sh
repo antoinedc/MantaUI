@@ -56,6 +56,11 @@ recipe_env=()
 as_user() { runuser -u "$U" -- env HOME="$H" PATH="/usr/local/bin:/usr/bin:/bin" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 ELECTRON_SKIP_BINARY_DOWNLOAD=1 "$@"; }
 chmod 755 "$IN"
 chmod 644 "$IN/project.bundle" "$IN/setup.sh"
+# the user's own commands: their programs, and what npm installs
+if [ -f "$IN/commands.sh" ]; then
+  chmod -R a+rX "$IN/commands.sh" "$IN/commands"
+  as_user env "${recipe_env[@]}" bash "$IN/commands.sh" "$IN/commands"
+fi
 chmod 711 /root
 as_user git config --global user.name "Manta worker"
 as_user git config --global user.email worker@manta.invalid
@@ -69,6 +74,30 @@ as_user git -C "$H/project" reset -q --hard
 # so that a task doesn't install again
 as_user node /opt/manta/scripts/worker/snapshot/record-setup.mjs /opt/manta "$H/project" "$IN/setup.sh"
 chmod 700 /root
+
+# the box's home and project folder, by the same names; and what its user may do (Docker, sudo), this one-task machine's user may too
+if [ -f "$IN/box.json" ]; then
+  box() { node -e 'const v = require(process.argv[1])[process.argv[2]]; process.stdout.write(v === true ? "1" : v || "")' "$IN/box.json" "$1"; }
+  # a path that is already there is never replaced
+  lead() { if [ -n "$1" ] && [ ! -e "$1" ] && [ ! -L "$1" ]; then "${@:3}" mkdir -p "$(dirname "$1")" && "${@:3}" ln -s "$2" "$1"; fi; }
+  lead "$(box home)" "$H"
+  project=$(box project)
+  case "$project" in
+    "$(box home)"/*) lead "$H/${project#"$(box home)"/}" "$H/project" runuser -u "$U" -- ;;
+    *) lead "$project" "$H/project" ;;
+  esac
+  if [ "$(box docker)" = 1 ]; then
+    groupadd -f docker
+    usermod -aG docker "$U"
+  fi
+  if [ "$(box sudo)" = 1 ]; then
+    command -v sudo >/dev/null || (apt-get update -q && apt-get install -yq sudo)
+    echo "$U ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/manta-worker
+    chmod 440 /etc/sudoers.d/manta-worker
+    mkdir -p /etc/systemd/system/manta-worker.service.d
+    printf '%s\n' '[Service]' 'NoNewPrivileges=false' >/etc/systemd/system/manta-worker.service.d/sudo.conf
+  fi
+fi
 
 install -m 644 "$IN/manta-worker.service" /etc/systemd/system/manta-worker.service
 systemctl daemon-reload

@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
 import { buildPack } from "../workers/packs.mjs";
+import { notSentNote } from "../workers/commands.mjs";
 import { routeOf } from "../workers/tools.mjs";
 import { LINK_HEADER, readJson } from "./common.mjs";
 
@@ -118,11 +119,14 @@ export function startCoordinator({ config, handlers = {}, fetchForge, boxSession
   async function submit({ jobId, attempt, params, login, packSources, server }) {
     const blobs = {};
     let pack;
+    let notSent;
     if (packSources) {
       const collect = { tx: (fn) => fn(), putBlob: (sha, data) => (blobs[sha] = data.toString("base64")) };
-      ({ pack } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
+      let skipped;
+      ({ pack, skipped } = await buildPack({ ...packSources, store: collect, scanner, checked, log }));
+      notSent = notSentNote(skipped);
     }
-    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(server ? { server } : {}) });
+    return call("POST", "/runs", { jobId, attempt, params: pack ? { ...params, pack } : params, blobs, login, ...(notSent ? { notSent } : {}), ...(server ? { server } : {}) });
   }
 
   /** `/worker/v1…` from outside, passed through unread; the caller's address is added for the rate limits. */

@@ -12,10 +12,12 @@ import { promisify } from "node:util";
 import { OPENCODE_V2_VERSION } from "../../../scripts/opencode-v2/version.mjs";
 import { gitRun } from "../../server/gitExec.mjs";
 import { defaultBranchOf } from "../../server/jobBase.mjs";
+import { createSecretScanner, defaultSecretValues } from "../../server/knowledge/secretScan.mjs";
 import { ulid as newUlid } from "../../shared/workerProtocol/ids.mjs";
 import { recipeOf } from "../runs/settings.mjs";
 import { assertAffordable } from "./machines.mjs";
 import { book } from "./spend.mjs";
+import { commandScript, surveyCommands } from "../workers/commands.mjs";
 import { addCost, ledgerOf } from "./usage.mjs";
 
 const ASSETS = new URL("../../../scripts/worker/snapshot/", import.meta.url);
@@ -31,6 +33,18 @@ const RELEASE_PATHS = ["src", "bin", "scripts", "docs/opencode-tools", "docs/ope
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 
+/** What the box's own user may do that a sandbox's user is then given too: Docker, and `sudo` without a password. */
+export async function boxRights(run = promisify(execFile)) {
+  const may = (command, args, read) => run(command, args, { timeout: 10_000 }).then(read, () => false);
+  return { docker: await may("id", ["-nG"], ({ stdout }) => stdout.split(/\s+/).includes("docker")), sudo: await may("sudo", ["-n", "true"], () => true) };
+}
+
+/** The user's commands that go into an image. Throws when the secrets can't be read: nothing leaves this box unchecked. */
+export function boxCommands(home, secretValues = defaultSecretValues) {
+  const cache = new Map();
+  return () => surveyCommands({ home, values: secretValues(), cache });
+}
+
 /** Which release `root` is: the commit it was packed from. */
 export async function releaseId(root, git = gitRun) {
   const file = join(root, "RELEASE.json");
@@ -43,7 +57,7 @@ export async function packRelease(root, file) {
   await promisify(execFile)("tar", ["-czf", file, "-C", root, ...RELEASE_PATHS.filter((p) => existsSync(join(root, p)))], { timeout: 300000 });
 }
 
-export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {} }) {
+export function createImages({ provider, state, releaseRoot, settings, git = gitRun, now = Date.now, ulid = newUlid, log = () => {}, refused = () => {}, commands = async () => null, rights = async () => ({}) }) {
   const building = new Map(); // projectId → promise
   const fullAt = new Map(); // projectId → when its build found the account full
   const again = new Map(); // projectId → { copy, done }: its failed install being tried again, while `copy` still serves launches
@@ -69,17 +83,25 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
     if (!fullRef.startsWith("refs/")) throw new Error(`${ref} is not a branch of ${repoDir}`);
     const root = releaseRoot();
     const assets = ["provision.sh", "manta-worker.service"].map((n) => readFileSync(new URL(n, ASSETS)));
-    const key = hash(JSON.stringify({ release: await releaseId(root, git), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
-    return { recipe, size, fullRef, root, assets, key, repoDir };
+    const found = await commands();
+    const personal = found && (found.npm.length || found.programs.length) ? { npm: found.npm, programs: found.programs } : null;
+    // a user's own server never gets the box user's rights: they would open every other task on it
+    const may = provider.setupOnly ? {} : await rights();
+    const home = settings().home;
+    const key = hash(JSON.stringify({ commands: personal && { npm: personal.npm, programs: personal.programs.map((p) => [p.folder, p.name, p.sha256]) }, docker: may.docker || undefined, sudo: may.sudo || undefined, home, repoDir, release: await releaseId(root, git), node: process.versions.node, opencode: OPENCODE_V2_VERSION, setup: recipe.setup, system: recipe.system || undefined, ...size, assets: assets.map(hash), locks: await out(repoDir, "ls-tree", fullRef, "--", ...LOCK_FILES) }));
+    return { recipe, size, fullRef, root, assets, key, repoDir, personal, may, home };
   }
 
-  async function files({ recipe, root, assets }) {
+  async function files({ recipe, root, assets, personal, may, home, repoDir }) {
     // a user's own server has Manta's release already: the project's install is all it is sent
-    if (provider.setupOnly) return { "setup.sh": Buffer.from(recipe.setup) };
+    const own = personal ? { "commands.sh": Buffer.from(commandScript(personal)) } : {};
+    // where the box's paths are, so the machine has them too
+    const paths = home ? { "box.json": Buffer.from(JSON.stringify({ home, project: repoDir, ...may })) } : {};
+    if (provider.setupOnly) return { "setup.sh": Buffer.from(recipe.setup), ...own, ...paths };
     const dir = await mkdtemp(join(tmpdir(), "manta-snapshot-"));
     try {
       await packRelease(root, join(dir, "release.tgz"));
-      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
+      return { "provision.sh": assets[0], "manta-worker.service": assets[1], "setup.sh": Buffer.from(recipe.setup), ...own, ...paths, ...(recipe.system ? { "system.sh": Buffer.from(recipe.system) } : {}), "release.tgz": await readFile(join(dir, "release.tgz")) };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -98,7 +120,7 @@ export function createImages({ provider, state, releaseRoot, settings, git = git
         rec.vmId = vmId;
         state.save();
       };
-      const imageId = await provider.buildImage({ name: rec.slug, image: rec.snapshotSlug, size, limitMs: BUILD_SECONDS * 1000, project: { id: projectId, repoDir: p.repoDir, ref: p.fullRef }, files: upload, made });
+      const imageId = await provider.buildImage({ name: rec.slug, image: rec.snapshotSlug, size, limitMs: BUILD_SECONDS * 1000, project: { id: projectId, repoDir: p.repoDir, ref: p.fullRef }, files: upload, programs: p.personal?.programs ?? [], made });
       const entry = (state.data.snapshots[projectId] ??= { current: null, old: [] });
       if (entry.current) entry.old.push(entry.current);
       entry.current = { id: imageId, slug: rec.snapshotSlug, key: p.key, ...size, at: now() };

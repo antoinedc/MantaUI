@@ -116,7 +116,7 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
   };
 
   async function submit(req, res) {
-    const { jobId, attempt, params, blobs = {}, login, server } = await readJson(req, MAX_SUBMIT_BYTES);
+    const { jobId, attempt, params, blobs = {}, login, server, notSent } = await readJson(req, MAX_SUBMIT_BYTES);
     const here = forFolder(params);
     const refused = here ? null : pluginOf().admit?.({ jobId, attempt, params, server });
     if (refused) return send(res, 200, { ok: false, ...refused });
@@ -125,6 +125,8 @@ export function createLinkServer({ secret, store, core: coreOf, gateway: gateway
         for (const [sha, data] of Object.entries(blobs)) store.putBlob(sha, Buffer.from(data, "base64"));
       });
       const key = coreOf().submit({ jobId, attempt, params });
+      // told with the result
+      if (notSent) store.tx(() => store.putRun({ ...store.getRun(key), notSent }));
       if (here) offerToFolderWorker(key);
       const more = here ? {} : await pluginOf().submitted?.(key, login);
       send(res, 200, { ok: true, key, ...more });

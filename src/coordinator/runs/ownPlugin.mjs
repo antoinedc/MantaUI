@@ -86,7 +86,7 @@ export function createPlugin(args) {
     const call = (argv, stdin, options = {}) => events.serverCommand({ serverId: id, argv, stdin, ...options });
     const provider = createOwnServerProvider({ call, box: base.box, log });
     const settings = { projects: {}, maxMachines: Infinity, dailyUsd: Infinity };
-    const machines = { url: address, box: base.box, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings, acquireMs: own.acquireMs ?? ACQUIRE_MS };
+    const machines = { url: address, box: base.box, home: base.home, releaseRoot: base.releaseRoot, stateFile: join(dirname(base.stateFile), `coordinator-machines-own-${id}.json`), settings, acquireMs: own.acquireMs ?? ACQUIRE_MS };
     set = { id, address, machines, provider, settings, plugin: create({ ...args, provider, config: { ...config, machines } }) };
     sets.set(id, set);
     return set;

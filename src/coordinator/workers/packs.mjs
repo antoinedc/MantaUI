@@ -3,12 +3,14 @@
 // were scanned are the bytes kept and served.
 import { createHash } from "node:crypto";
 import { readFile, readdir, realpath, stat } from "node:fs/promises";
-import { join, sep } from "node:path";
-import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
+import { join, relative, sep } from "node:path";
+import { UPLOAD_DIRNAME } from "../../shared/paths.mjs";
+import { createSecretScanner, defaultSecretValues } from "../../server/knowledge/secretScan.mjs";
+import { HOLDS_SECRET, surveyCommands } from "./commands.mjs";
 
 export const PACK_LIMITS = Object.freeze({ fileBytes: 1048576, totalBytes: 16 * 1048576, files: 500, depth: 8 });
 /** Everything a pack may hold lies under one of these, relative to the home folder (the daemon refuses anything else). */
-export const PACK_ROOTS = Object.freeze([".config/opencode", ".agents", ".manta/agents"]);
+export const PACK_ROOTS = Object.freeze([".config/opencode", ".agents", ".manta/agents", ".claude/skills"]);
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 
 /** What one agent's task takes along. `seat`: the file name of the project's brief in the agent's `seats/`. */
@@ -22,6 +24,7 @@ export function packSources({ agent, seat }) {
     ".config/opencode/AGENTS.md",
     ".config/opencode/skills",
     ".agents/skills",
+    ".claude/skills",
   ];
 }
 
@@ -30,10 +33,12 @@ export function packSources({ agent, seat }) {
  * others, but never left out: without it no task of the agent can run, so this throws.
  * `checked`: a Map the caller keeps between packs. A file that hasn't changed since is not read and scanned again (each launch needs a
  * pack, and hundreds of files take seconds of the server's one thread); it is emptied when the secrets do change.
+ * `commands`: the user's own commands go too (`commands.mjs`): the scripts here; what npm installed and programs are the image's, but
+ * what of them is left out is told here. `attached`: the files attached to the task, by their path on this box.
  * → { pack: [{ path, sha256, bytes }], skipped: [{ path, reason }] }. The files are stored in `store` under their hash.
  * Throws when the secret scanner can't run: nothing leaves this box unchecked.
  */
-export async function buildPack({ home, agent, seat, definition, store, scanner = createSecretScanner(), limits = PACK_LIMITS, checked = new Map(), log = () => {} }) {
+export async function buildPack({ home, agent, seat, definition, store, scanner = createSecretScanner(), limits = PACK_LIMITS, checked = new Map(), log = () => {}, commands = false, attached = [], secretValues = defaultSecretValues }) {
   const scan = scanner.snapshot();
   if (checked.valuesId !== scan.valuesId) checked.clear();
   checked.valuesId = scan.valuesId;
@@ -83,12 +88,31 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
     if (why) skip(path, why);
   }
 
+  /** A file of the uploads folder, named by the job's record. It may be larger than an instruction file; the pack's total holds. */
+  async function takeAttached(file) {
+    const path = relative(home, file);
+    let data;
+    try {
+      const real = await realpath(file);
+      const uploads = await realpath(join(home, UPLOAD_DIRNAME));
+      if (!path.startsWith(`${UPLOAD_DIRNAME}/`) || !real.startsWith(uploads + sep)) return skip(path, "attached from outside the uploads folder");
+      if (full((await stat(real)).size)) return skip(path, FULL);
+      data = await readFile(real);
+    } catch (e) {
+      return skip(path, e.code === "ENOENT" ? "it is no longer there" : "unreadable");
+    }
+    // a binary file is searched for the stored secrets only
+    if (data.includes(0) && secretValues().some((v) => data.includes(v))) return skip(path, HOLDS_SECRET);
+    const why = keep(path, data.includes(0) ? { data, sha256: createHash("sha256").update(data).digest("hex") } : await check(data, Infinity));
+    if (why) skip(path, why);
+  }
+
   /** → { data, sha256 }, or { why } when it may not leave this box. */
-  async function check(data) {
-    if (data.length > limits.fileBytes) return { why: "too large" };
+  async function check(data, maxBytes = limits.fileBytes) {
+    if (data.length > maxBytes) return { why: "too large" };
     const verdict = await scan.scan(data.toString("utf8"));
     if (verdict.unavailable) throw new Error("pack: the secret scanner can't run, so no file is sent to a machine");
-    return verdict.clean ? { data, sha256: createHash("sha256").update(data).digest("hex") } : { why: "it looks like it holds a secret" };
+    return verdict.clean ? { data, sha256: createHash("sha256").update(data).digest("hex") } : { why: HOLDS_SECRET };
   }
 
   /** Kept, or the reason it isn't. */
@@ -107,6 +131,16 @@ export async function buildPack({ home, agent, seat, definition, store, scanner 
     if (why) throw new Error(`pack: the definition of "${definition.name}" is not sent (${why})`);
   }
   for (const source of sources) await take(source, 0);
+  if (commands) {
+    if (!checked.programs) checked.programs = new Map();
+    const found = await surveyCommands({ home, values: secretValues(), cache: checked.programs });
+    for (const { path, reason } of found.left) skip(path, reason);
+    for (const { path, real } of found.scripts) {
+      const why = keep(path, await check(await readFile(real)));
+      if (why) skip(path, why);
+    }
+  }
+  for (const file of attached) await takeAttached(file);
   const left = skipped.filter((s) => s.reason === FULL).length;
   if (left) log("warn", `pack: ${left} files are left out (${FULL})`);
   store.tx(() => {

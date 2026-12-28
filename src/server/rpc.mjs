@@ -3055,7 +3055,8 @@ export function buildHandlers({
         const directory = input?.directory || (await sessionDirectoryOrUndefined(input?.sessionId)) || "";
         const { files, ...task } = input ?? {};
         if (files?.length) {
-          task.text = await keepNamedFiles(task.text, files, task.sessionId);
+          task.attachedFiles = [];
+          task.text = await keepNamedFiles(task.text, files, task.sessionId, task.attachedFiles);
           task.boxFiles = true;
         }
         return a.dispatch({ ...task, directory });
