@@ -1,0 +1,365 @@
+// What a question about a project is answered from since the second owner review (docs/reviews/2026-12-28-owner-review-voice-answers-2.md):
+// the last 48 hours whole, older things by passages. Fakes and a synthetic database only, made-up names.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runDbTask, _setOffloadMode } from "../dbOffload.mjs";
+import { createFixtureDb, sqliteAvailable, withFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
+import { createSecretScanner } from "../knowledge/secretScan.mjs";
+import { unsupportedFacts } from "../work/contextFacts.mjs";
+import { createLookup } from "./lookup.mjs";
+import { fakeCall, fakeClock } from "./testKit.mjs";
+import { projectWindowOf } from "./window.mjs";
+
+const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+const NOW = at(12, 9, 10);
+const HOUR = 3_600_000;
+const hasSqlite = await sqliteAvailable();
+const NOT_FOUND = "I didn't find that in Harbor's conversations, tasks or tracker.";
+const FAILED = "I couldn't look that up.";
+
+const record = (id, when, text, who = "an agent") => ({ id, at: when, who, text });
+const hit = (id, when, text) => ({ sessionID: "ses_a", messageID: id, partID: `prt_${id}`, role: "assistant", at: when, text, snippet: "" });
+const dataOf = (prompt) => JSON.parse(prompt.match(/^<data>(.*)<\/data>$/m)[1]);
+
+/** Readers over nothing; `records` is the window, `over` replaces readers, `reply(sources, prompt)` is the writer. */
+function rig({ records = [], events = [], over = {}, reply } = {}) {
+  const clock = fakeClock();
+  const prompts = [];
+  const models = [];
+  const warnings = [];
+  const readers = {
+    workProject: async () => ({ now: [], next: [] }),
+    needsYou: async () => ({}),
+    trackerItems: async () => ({ items: [] }),
+    readItem: async () => ({}),
+    taskResult: async () => null,
+    summary: async () => null,
+    searchConversations: async () => ({ hits: [], status: "ok" }),
+    projectWindow: async () => ({ newest: "ses_a", complete: true, records }),
+    trackerEvents: async () => events,
+    sessionProject: () => "harbor",
+    internalSessions: async () => new Set(),
+    redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
+    writer: async () => ({ providerID: "p", modelID: "m" }),
+    generate: async ({ instruction, model }) => {
+      prompts.push(instruction);
+      models.push(model);
+      const answer = reply ? await reply(dataOf(instruction).sources, instruction, model) : { found: false, happened: "", sources: [] };
+      return typeof answer === "string" ? answer : JSON.stringify(answer);
+    },
+    ...over,
+  };
+  const lookup = createLookup(readers, { clock: Object.assign(clock, { now: () => NOW }), warn: (w) => warnings.push(w) });
+  const ask = (question, lookFor, more = {}) => lookup({ slug: "harbor", name: "Harbor", names: ["Harbor"], question, words: question, lookFor, ...more });
+  const sources = () => dataOf(prompts.at(-1)).sources;
+  return { lookup, ask, prompts, sources, models, warnings, readers };
+}
+const inOrder = (texts, wanted) => {
+  const where = wanted.map((w) => texts.findIndex((t) => t.includes(w)));
+  assert.ok(where.every((n) => n >= 0), `missing: ${wanted.filter((_, i) => where[i] < 0)}`);
+  assert.deepEqual(where, [...where].sort((a, b) => a - b), "in date order");
+};
+const event = (seq, when, number, title, kind, data) => ({ itemId: `itm_${number}`, seq, at: when, number, title, kind, data });
+
+// 1
+test("what was done overnight: the night's closed work and the morning report are in the prompt, with the current time", async () => {
+  const r = rig({
+    events: [
+      event(1, at(12, 2, 7), 236, "Faster answers", "state-set", { state: "done", reason: "merged" }),
+      event(2, at(12, 3, 30), 240, "Invoice export", "state-set", { state: "done", reason: "put live" }),
+    ],
+    records: [record("m1", at(12, 8, 16), "The speed fix is live.")],
+  });
+  await r.ask("What was done overnight?", "overnight done shipped");
+  inOrder(r.sources().map((s) => s.text), ["Faster answers", "Invoice export", "The speed fix is live."]);
+  assert.match(r.prompts[0], /It is now Saturday 2026-12-12 09:10/);
+});
+
+// 2
+test("a report holding no search word is there, after forty older ones holding all of them", async () => {
+  const old = Array.from({ length: 40 }, (_, i) => record(`o${i}`, at(11, 1) + i * 60_000, `The speed fix isn't live yet, check ${i}.`));
+  const r = rig({ records: [...old, record("m", at(12, 8, 16), "It went out: Harbor now answers quickly.")] });
+  await r.ask("Is the speed fix still not live?", "speed fix isn't live yet");
+  const texts = r.sources().map((s) => s.text);
+  assert.equal(texts.at(-1), "It went out: Harbor now answers quickly.");
+  assert.equal(texts.length, 41);
+});
+
+// 3
+test("a 200-character closing reason ending in the time it went live is whole", async () => {
+  const reason = `${"Checked on the box and merged. ".repeat(10)}`.slice(0, 200 - " Live 08:12".length) + " Live 08:12";
+  assert.equal(reason.length, 200);
+  const r = rig({ events: [event(1, at(12, 8, 12), 236, "A rather long title about the speed of spoken answers in Harbor", "state-set", { state: "done", reason })] });
+  await r.ask("What did task 236 end with?", "task closed live");
+  assert.ok(r.sources()[0].text.includes(reason), r.sources()[0].text);
+});
+
+const NORA = [
+  record("n1", at(11, 14, 56), "Nora replied, three of four settled."),
+  record("n2", at(11, 15, 10), "Follow-up sent to Nora about the last transfer."),
+  record("n3", at(11, 21, 25), "No reply from Nora as of 21:25."),
+];
+
+// 4
+test("Nora's reply, the follow-up and the check are there in order inside the window", async () => {
+  const r = rig({ records: NORA });
+  await r.ask("Has Nora replied?", "Nora reply transfers");
+  inOrder(r.sources().map((s) => s.text), NORA.map((n) => n.text));
+});
+
+test("and still when 250 newer turns push them out of it, older ones by their passages", async () => {
+  const newer = Array.from({ length: 250 }, (_, i) => record(`w${i}`, at(11, 22) + i * 2 * 60_000, `Turn ${i} on the export. ${"Nothing else to say. ".repeat(30)}`));
+  const r = rig({ records: [...NORA, ...newer] });
+  await r.ask("Has Nora replied?", "Nora reply transfers");
+  const sources = r.sources();
+  inOrder(sources.map((s) => s.text), [...NORA.map((n) => n.text), "Turn 249 on the export."]);
+  assert.ok(!sources.some((s) => s.text.startsWith("Turn 0 ")), "the window is full before the oldest of the newer turns");
+  const window = sources.filter((s) => s.text.startsWith("Turn "));
+  assert.ok(window.reduce((n, s) => n + s.text.length, 0) > 60_000 - 1000, "the window is filled");
+  assert.ok(sources.reduce((n, s) => n + s.text.length, 0) <= 72_000, "60,000 of window and 12,000 of passages");
+});
+
+// 5
+test("after a wrong answer, his words and that answer reach the writer, and it isn't said twice", async () => {
+  const WRONG = "The speed fix isn't live yet.";
+  const prompts = [];
+  const r = rig({
+    records: [record("m1", at(12, 8, 16), "The speed fix is live.")],
+    reply: (sources, instruction) => (prompts.push(instruction), { found: true, happened: WRONG, sources: [sources[0].id] }),
+  });
+  const ask = (question, look_for, extra = {}) => ({ kind: "command", name: "ask_project", args: { question, look_for, project: "Harbor", ...extra } });
+  const c = fakeCall({
+    projects: [{ slug: "harbor", name: "Harbor" }],
+    lookup: r.lookup,
+    choices: { "Is the speed fix live?": ask("Is the speed fix live?", "speed fix live"), "no, look at the 8:16 message": ask("again", "message 8:16", { again: true }) },
+  });
+  c.call.text(JSON.stringify({ t: "hello", v: 1, screen: { view: "home", project: null, page: null } }));
+  await c.clock.flush();
+  for (const [i, words] of ["Is the speed fix live?", "no, look at the 8:16 message"].entries()) {
+    c.call.text(JSON.stringify({ t: "text", id: `u${i}`, text: words }));
+    await c.clock.advance(100);
+  }
+  const second = prompts[1];
+  assert.match(second, /^HIS QUESTION: Is the speed fix live\?$/m);
+  assert.match(second, /^HIS WORDS: no, look at the 8:16 message$/m);
+  assert.deepEqual(dataOf(second).earlier, { question: "Is the speed fix live?", answer: WRONG, heSaidItWasNotWhatHeAsked: true });
+  assert.deepEqual(c.calls.service.filter((s) => s.startsWith("say:")).map((s) => s.slice(4)), [WRONG, FAILED]);
+});
+
+test("a follow-up on the same project carries the last question and answer and both sets of search words; another project's doesn't", async () => {
+  const searched = [];
+  const r = rig({
+    records: [record("m1", at(12, 8, 16), "Nora replied.")],
+    over: { searchConversations: async (slug, query) => (searched.push(query), { hits: [], status: "ok" }) },
+    reply: (sources) => ({ found: true, happened: "Nora replied.", sources: [sources[0].id] }),
+  });
+  const ask = (question, look_for, project) => ({ kind: "command", name: "ask_project", args: { question, look_for, project } });
+  const c = fakeCall({
+    projects: [{ slug: "harbor", name: "Harbor" }, { slug: "lantern", name: "Lantern" }],
+    lookup: r.lookup,
+    choices: {
+      a: ask("Has Nora replied?", "Nora replied", "Harbor"),
+      b: ask("And the invoices?", "invoices", "Harbor"),
+      c: ask("And the refunds?", "refunds", "Lantern"),
+    },
+  });
+  c.call.text(JSON.stringify({ t: "hello", v: 1, screen: { view: "home", project: null, page: null } }));
+  await c.clock.flush();
+  for (const [i, words] of ["a", "b", "c"].entries()) {
+    c.call.text(JSON.stringify({ t: "text", id: `u${i}`, text: words }));
+    await c.clock.advance(100);
+  }
+  assert.deepEqual(dataOf(r.prompts[1]).earlier, { question: "Has Nora replied?", answer: "Nora replied.", heSaidItWasNotWhatHeAsked: false });
+  assert.equal(searched[1], "invoices nora replied");
+  assert.equal(dataOf(r.prompts[2]).earlier, undefined);
+  assert.equal(searched[2], "refunds");
+});
+
+test("the earlier answer is not a source for the facts check", async () => {
+  const r = rig({
+    records: [record("m1", at(12, 8, 16), "Nora replied.")],
+    reply: (sources) => ({ found: true, happened: "She paid 450.", sources: [sources[0].id] }),
+  });
+  const out = await r.ask("And now?", "Nora", { previous: { question: "What did she pay?", answer: "She paid 450." } });
+  assert.equal(out.say, FAILED);
+  assert.equal(out.stats.failed, "facts");
+});
+
+// 6
+for (const [name, reply, failed, say] of [
+  ["a draft with an unsupported number", { found: true, happened: "She paid 450.", sources: ["s1"] }, "facts", FAILED],
+  ["a draft citing nothing real", { found: true, happened: "Yes.", sources: ["s9"] }, "sources", FAILED],
+  ["an empty draft", { found: true, happened: "", sources: ["s1"] }, "empty", FAILED],
+  ["an unreadable draft", "Nora replied, I think.", "json", FAILED],
+  ["a true nothing found", { found: false, happened: "", sources: [] }, null, NOT_FOUND],
+]) {
+  test(`${name} gives "${say}"`, async () => {
+    const out = await rig({ records: [record("m1", at(12, 8, 16), "Nora replied.")], reply: () => reply }).ask("Has Nora replied?", "Nora replied");
+    assert.equal(out.say, say);
+    assert.equal(out.found, false);
+    assert.equal(out.stats.failed, failed);
+  });
+}
+
+// 7
+test("a comma before one or two digits is a decimal point", () => {
+  assert.deepEqual(unsupportedFacts("La réponse prend 4,2 s.", "Answers now take 4.2 s."), []);
+  assert.deepEqual(unsupportedFacts("La réponse prend 4,3 s.", "Answers now take 4.2 s."), ["4,3"]);
+  assert.deepEqual(unsupportedFacts("12,000 rows", "12000 rows"), [], "a thousands comma is still one");
+});
+
+// 8
+test("a secret across the start or end cut of a long record never reaches the prompt", async () => {
+  const STORED = "zorblat quuxen flimmery wobbet drindle";
+  const scanner = createSecretScanner({ secretValues: () => [STORED] });
+  const fill = (n) => "ok ".repeat(n).slice(0, n);
+  const texts = [
+    `Head. ${fill(2580)} ${STORED} ${fill(3000)} tail one.`,
+    `Tail. ${fill(3000)} ${STORED} ${fill(1370)}`,
+  ];
+  const r = rig({ records: texts.map((t, i) => record(`m${i}`, at(12, 8, i), t)), over: { redactor: () => scanner.snapshot() } });
+  await r.ask("Is it done?", "done");
+  const sources = r.sources();
+  assert.equal(sources.length, 2);
+  for (const s of sources) {
+    assert.ok(s.text.length <= 4000, `${s.text.length}`);
+    assert.match(s.text, /\n…\n/);
+    for (const word of STORED.split(" ")) assert.ok(!r.prompts[0].includes(word), `a part of the stored value: ${word}`);
+  }
+  assert.match(sources[0].text, /^Head\./);
+  assert.match(sources[0].text, /tail one\.$/);
+});
+
+test("only what is sent is checked for secrets", async () => {
+  const checked = [];
+  const r = rig({
+    records: Array.from({ length: 250 }, (_, i) => record(`m${i}`, at(11, 10) + i * 60_000, `Turn ${i}. ${"word ".repeat(200)}`)),
+    over: { redactor: () => ({ redact: async (text) => (checked.push(text), { text, unavailable: false }) }) },
+  });
+  await r.ask("Anything?", "nothing");
+  assert.ok(checked.length <= r.sources().length + 2, `${checked.length} checked for ${r.sources().length} sent`);
+});
+
+test("older hits and overflowed records are there, newer hits the window doesn't hold are not, and nothing twice", async () => {
+  const r = rig({
+    records: [record("m1", at(12, 8, 16), "The speed fix is live.")],
+    over: {
+      searchConversations: async () => ({
+        status: "ok",
+        hits: [
+          hit("old", NOW - 72 * HOUR, "The speed fix was started."),
+          hit("m1", at(12, 8, 16), "The speed fix is live."),
+          hit("mid", at(12, 7), "Speed fix: an intermediate message of a turn."),
+        ],
+      }),
+    },
+  });
+  await r.ask("Is the speed fix live?", "speed fix live");
+  assert.deepEqual(r.sources().map((s) => s.text), ["The speed fix was started.", "The speed fix is live."]);
+});
+
+test("a window read that runs out of time is used as far as it got, and said as not read", async () => {
+  const r = rig({ over: { projectWindow: async () => ({ newest: "ses_a", complete: false, records: [record("m1", at(12, 8), "Nora replied.")] }) } });
+  const out = await r.ask("Has Nora replied?", "Nora replied");
+  assert.equal(r.sources()[0].text, "Nora replied.");
+  assert.deepEqual(out.stats.unread, ["window"]);
+});
+
+// ---- the window reader, over a database like OpenCode's
+
+const assistant = (id, sessionId, when, parts) => ({ id, sessionId, timeCreated: when, v2: { type: "assistant", data: { content: parts } } });
+const text = (t) => ({ type: "text", text: t });
+const tool = () => ({ type: "tool", name: "shell", state: { status: "completed", content: [text("tool output here")] } });
+const user = (id, sessionId, when, t) => ({ id, sessionId, timeCreated: when, v2: { type: "user", data: { text: t } } });
+const idle = (id, sessionId, when) => ({ id, sessionId, timeCreated: when, v2: { type: "idle", data: {} } });
+
+/** The window reader over `messages`, run inline against a fixture database. */
+async function withWindow({ sessions, messages }, deps, run) {
+  const fixture = await createFixtureDb({ sessions, messages });
+  _setOffloadMode("inline");
+  try {
+    await withFixtureDb(fixture, async () => {
+      const read = projectWindowOf({
+        sessionsFor: () => sessions.map((s) => s.id),
+        internalSessions: async () => new Set(["ses_hidden"]),
+        runDbTask,
+        originRecords: (ids) => new Map(ids.map((id) => [id, { origin: "user" }])),
+        coverageStart: () => at(1, 0),
+        commandOf: () => null,
+        deliveredPreamble: () => null,
+        warn: () => {},
+        ...deps,
+      });
+      await run(read);
+    });
+  } finally {
+    _setOffloadMode("worker");
+    fixture.close();
+  }
+}
+const session = (id, more = {}) => ({ id, directory: "/h", timeUpdated: at(12, 9), ...more });
+const range = { from: NOW - 48 * HOUR, to: NOW };
+
+// 10
+test("the window takes each ended turn's last text, looking at no more than four of its rows", { skip: !hasSqlite }, async () => {
+  const messages = [
+    assistant("a1", "ses_a", at(12, 1), [text("first words")]),
+    assistant("a2", "ses_a", at(12, 1, 1), [text("end of turn one")]),
+    assistant("a3", "ses_a", at(12, 1, 2), [tool()]),
+    idle("i1", "ses_a", at(12, 1, 3)),
+    assistant("b1", "ses_a", at(12, 2), [text("said before five tool rows")]),
+    ...[1, 2, 3, 4, 5].map((i) => assistant(`b${i + 1}`, "ses_a", at(12, 2, i), [tool()])),
+    idle("i2", "ses_a", at(12, 2, 10)),
+    assistant("c1", "ses_a", at(12, 3), [text("running turn, first")]),
+    assistant("c2", "ses_a", at(12, 3, 1), [tool()]),
+    assistant("c3", "ses_a", at(12, 3, 2), [text("running turn, second")]),
+  ];
+  await withWindow({ sessions: [session("ses_a")], messages }, {}, async (read) => {
+    const out = await read("harbor", range);
+    assert.deepEqual(out.records.map((r) => r.text).sort(), ["end of turn one", "running turn, first", "running turn, second"]);
+    assert.equal(out.complete, true);
+  });
+});
+
+test("the window leaves out other conversations, internal ones, sub-conversations and what is older than it", { skip: !hasSqlite }, async () => {
+  const sessions = [session("ses_a"), session("ses_hidden"), session("ses_child", { parentId: "ses_a" }), session("ses_old", { timeUpdated: at(1, 8) })];
+  const messages = sessions.flatMap(({ id }) => [assistant(`m_${id}`, id, at(12, 8), [text(`words of ${id}`)]), idle(`i_${id}`, id, at(12, 8, 1))]);
+  messages.push(assistant("z1", "ses_a", at(1, 8), [text("long ago")]), idle("z2", "ses_a", at(1, 8, 1)));
+  await withWindow({ sessions, messages }, {}, async (read) => {
+    const out = await read("harbor", range);
+    assert.deepEqual(out.records.map((r) => r.text), ["words of ses_a"]);
+    assert.equal(out.newest, "ses_a");
+  });
+});
+
+test("of the user rows only what he wrote or answered is kept, his words without the box's notes", { skip: !hasSqlite }, async () => {
+  const preamble = "## Goal\nCarry on with the export.";
+  const messages = [
+    user("u_typed", "ses_a", at(12, 1), "Deploy it tonight"),
+    user("u_result", "ses_a", at(12, 2), "Background job finished: all green"),
+    user("u_scheduled", "ses_a", at(12, 3), "Run the nightly check"),
+    user("u_unrecorded", "ses_a", at(12, 4), "A note the box wrote"),
+    user("u_command", "ses_a", at(12, 5), "The expanded template of a command"),
+    user("u_mixed", "ses_a", at(12, 6), `${preamble}\n\n---\n\nAnd merge it`),
+    user("u_files", "ses_a", at(12, 7), "See this\n\n<manta-attached-files>\nFiles attached to this message. They are saved on this computer and not included here: open them with your tools when you need them.\n- /tmp/a.pdf (application/pdf, 3 KB)\n</manta-attached-files>"),
+  ];
+  const origins = { u_typed: "user", u_result: "job", u_scheduled: "schedule", u_mixed: "user", u_files: "user" };
+  await withWindow({ sessions: [session("ses_a")], messages }, {
+    originRecords: (ids) => new Map(ids.filter((id) => origins[id]).map((id) => [id, { origin: origins[id] }])),
+    commandOf: (id) => (id === "u_command" ? { name: "ship", arguments: "the export" } : null),
+    deliveredPreamble: () => ({ text: preamble, disposition: "armed" }),
+  }, async (read) => {
+    const out = await read("harbor", range);
+    assert.deepEqual(out.records.map((r) => r.text).sort(), ["/ship the export", "And merge it", "Deploy it tonight", "See this"]);
+    assert.ok(out.records.every((r) => r.who === "the user"));
+  });
+});
+
+test("when the record of who wrote what can't be read, no user row is kept and the window says it is not whole", { skip: !hasSqlite }, async () => {
+  const messages = [user("u1", "ses_a", at(12, 1), "Deploy it"), assistant("a1", "ses_a", at(12, 2), [text("Deployed.")]), idle("i1", "ses_a", at(12, 2, 1))];
+  await withWindow({ sessions: [session("ses_a")], messages }, { coverageStart: () => { throw new Error("boom"); } }, async (read) => {
+    const out = await read("harbor", range);
+    assert.deepEqual(out.records.map((r) => r.text), ["Deployed."]);
+    assert.equal(out.complete, false);
+  });
+});

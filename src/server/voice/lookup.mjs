@@ -6,7 +6,12 @@ import { kindOfFact, unsupportedFacts } from "../work/contextFacts.mjs";
 import { textsFor } from "./text.mjs";
 
 export const GATHER_MS = 7000;
-const PROMPT_MAX_CHARS = 12_000;
+const WINDOW_MS = 48 * 60 * 60_000;
+const WINDOW_MAX_CHARS = 60_000; // the window's records, whole
+const RECORD_MAX_CHARS = 4000; // a longer one keeps its start and its end: a report's outcome is at either
+const RECORD_HEAD_CHARS = 2600;
+const RECORD_TAIL_CHARS = 1390;
+const PROMPT_MAX_CHARS = 12_000; // passages of everything else
 const SOURCE_MAX_CHARS = 1500;
 const PARAGRAPH_MAX_CHARS = 700;
 const SAME_SOURCE_CHARS = 400;
@@ -14,12 +19,10 @@ const RESULT_MAX = 300;
 const SAY_MAX = 300;
 const NOTE_KINDS = new Set(["commented", "suggested", "handler-report", "label-removed"]);
 const DAY_MS = 24 * 60 * 60_000;
-const ACTIVITY_MAX = 50;
 const QUESTIONS_MAX = 10;
 const TRACKER_TITLES_MAX = 100;
 const TRACKER_OPENED = 5;
-const RECENT_CONVERSATIONS = 4;
-const LOOK_FOR_MAX = 12;
+const LOOK_FOR_MAX = 16; // an objection brings two sets of search words
 const DETAIL_MAX = 200;
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) };
@@ -154,22 +157,21 @@ function ranked(list, { terms, names }, textOf, timeOf) {
     .map(({ e }) => e);
 }
 
-/**
- * Each reader of section 2's table, as `(add) → Promise`: what it has read is added as it arrives. `recent`: this project's own
- * conversations, newest activity first.
- */
-function sourceReaders(readers, { slug, terms, names, redactor }) {
+/** What one tracker event says. */
+function eventText({ number, title, kind, data = {} }) {
+  const said =
+    kind === "state-set" ? line(data.state, data.reason)
+    : kind === "held" ? data.text
+    : kind === "answered" ? line(data.question, data.answer ?? data.choice ?? data.text ?? data.why, data.dismissed && "dismissed")
+    : kind === "created" ? data.why
+    : data.note ?? data.text;
+  return line(`Task #${number}`, title, kind, said);
+}
+
+/** Each reader of the sources, as `(add) → Promise`: what it has read is added as it arrives. `seen.newest`: the project's newest conversation. */
+function sourceReaders(readers, { slug, terms, names, redactor, range }) {
   const ofProject = async (sid) => (await readers.sessionProject(sid)) === slug;
-  const recent = (async () => {
-    const hidden = await readers.internalSessions();
-    const mine = [];
-    for (const sid of await readers.recentSessions(slug)) {
-      if (mine.length >= RECENT_CONVERSATIONS) break;
-      if (!hidden.has(sid) && (await ofProject(sid))) mine.push(sid);
-    }
-    return mine;
-  })();
-  recent.catch(() => {}); // reported by the `newest` source, which awaits it
+  const seen = { newest: null };
 
   const sources = {
     async work(add) {
@@ -179,12 +181,6 @@ function sourceReaders(readers, { slug, terms, names, redactor }) {
       }
       for (const [i, r] of (view?.next ?? []).entries()) {
         add({ key: `next:${i}`, kind: "work", live: true, who: "the box", text: line("Next", r.kind, r.title, r.name, r.queuedFor && `waits for a ${r.queuedFor}`) });
-      }
-    },
-    async activity(add) {
-      const { rows = [] } = (await readers.workActivity(slug)) ?? {};
-      for (const [i, r] of rows.slice(0, ACTIVITY_MAX).entries()) {
-        add({ key: `activity:${i}`, kind: "activity", at: r.at, who: "the box", text: line(r.kind, r.number && `#${r.number}`, r.title, r.status, r.text) });
       }
     },
     async questions(add) {
@@ -224,7 +220,7 @@ function sourceReaders(readers, { slug, terms, names, redactor }) {
         add({ ...source, text: taskLine(item, await resultPart(result, redactor)) });
         for (const [i, e] of (read?.item?.events ?? []).entries()) {
           const note = NOTE_KINDS.has(e.kind) && (e.data?.note ?? e.data?.text);
-          if (note) add({ key: `note:${item.id}:${i}`, kind: "tracker", at: e.at ?? null, who: "the tracker", head: `Task #${item.number}: `, text: String(note) });
+          if (note) add({ key: `note:${item.id}:${i}`, kind: "tracker", at: e.at ?? null, who: "the tracker", head: `Task #${item.number}: `, text: String(note), event: e.seq != null && `${item.id}:${e.seq}` });
         }
       }));
     },
@@ -240,17 +236,22 @@ function sourceReaders(readers, { slug, terms, names, redactor }) {
         // folders can be shared: a hit counts only when its conversation is this project's
         if (hidden.has(h.sessionID) || !(await ofProject(h.sessionID))) continue;
         const source = messageSource("conversation", { id: h.messageID, role: h.role, at: h.at, parts: [{ type: "text", text: h.text }] });
-        if (source) add({ ...source, key: `found:${h.partID}` });
+        if (source) add({ ...source, key: `found:${h.partID}`, message: h.messageID });
       }
     },
-    // the index lags behind: the newest conversations are read directly
-    async newest(add) {
-      await Promise.all((await recent).map(async (sid) => {
-        for (const m of await readers.messages(sid)) add(messageSource("recent", { id: m.info.id, role: m.info.role, at: m.info.time?.created, parts: m.parts }));
-      }));
+    async window(add) {
+      const read = await readers.projectWindow(slug, range);
+      seen.newest = read.newest;
+      for (const r of read.records) add({ key: `message:${r.id}`, kind: "recent", window: true, at: r.at, who: r.who, text: r.text });
+      if (!read.complete) throw Object.assign(new Error("not all of the last days was read"), { code: "incomplete" });
+    },
+    async events(add) {
+      for (const e of await readers.trackerEvents(slug, range)) {
+        add({ key: `event:${e.itemId}:${e.seq}`, kind: "tracker", window: true, at: e.at, who: "the tracker", text: eventText(e) });
+      }
     },
   };
-  return { recent, sources };
+  return { seen, sources };
 }
 
 /** Reads every source at once and stops at `ms` with what it has. `unread`: the sources that failed or weren't finished. */
@@ -289,40 +290,91 @@ async function gather(sources, { ms, clock, signal, warn }) {
   return { found: [...found.values()], unread: [...new Set([...failed, ...pending])], readerMs };
 }
 
+/** A record in at most 4,000 characters: its start and its end, cut between words (half a number would be a wrong one). */
+function startAndEnd(text) {
+  if (text.length <= RECORD_MAX_CHARS) return text;
+  const head = text.slice(0, RECORD_HEAD_CHARS).replace(/\s\S{0,40}$/, "");
+  const tail = text.slice(-RECORD_TAIL_CHARS).replace(/^\S{0,40}\s/, "");
+  return `${head}\n…\n${tail}`;
+}
+
 /**
- * The sources as the writer gets them. One for those that begin alike, each with secrets removed and paths, addresses and e-mail
- * addresses masked over the WHOLE record, then cut to its passages. Kept: the best of `ranked`, up to the prompt's budget; a record with
- * no passage (its beginning) only fills what is left. Sent oldest first. Null when secrets can't be checked.
+ * The window: the last days' records, whole, newest first until 60,000 characters are full. `older`: those that didn't fit. Secrets are
+ * removed from each whole record before it is cut, and only records that are taken are checked. Null when secrets can't be checked.
  */
-async function prepare(found, { terms, names, redactor, now }) {
-  const time = (s) => (s.live ? now : s.at ?? 0);
+async function windowOf(records, redactor) {
+  const kept = [];
+  const older = [];
+  const taken = new Set();
+  let used = 0;
+  for (const s of [...records].sort((a, b) => b.at - a.at)) {
+    if (taken.has(s.text)) continue;
+    if (!older.length) {
+      const clean = await checked(redactor, s.text);
+      if (clean === null) return null;
+      const text = startAndEnd(clean);
+      if (used + text.length <= WINDOW_MAX_CHARS) {
+        used += text.length;
+        taken.add(s.text);
+        kept.push({ ...s, text, raw: s.text });
+        continue;
+      }
+    }
+    older.push(s);
+  }
+  return { kept, older };
+}
+
+/**
+ * The passages of everything that isn't in the window. One for those that begin alike; the best of `ranked` first, up to 12,000
+ * characters; a record with no passage (its beginning) only fills what is left. Secrets are removed from each whole record taken, before
+ * it is cut. Null when secrets can't be checked.
+ */
+async function passagesFrom(found, { terms, names, redactor, time, not }) {
   const single = new Map(); // how it begins → the newest source beginning so
   for (const s of [...found].sort((a, b) => time(a) - time(b))) single.set(`${s.head ?? ""}${s.text.slice(0, SAME_SOURCE_CHARS)}`, s);
-  const clean = [];
-  for (const s of single.values()) {
-    const text = await checked(redactor, s.text);
-    if (text === null) return null;
-    clean.push({ ...s, text });
-  }
-  const question = { terms, names, byName: clean.some((s) => namesHeld(s.text, names) > 0) };
-  const cut = clean.map((s) => ({ ...s, text: `${s.head ?? ""}${passagesOf(s.text, question) ?? s.text}`.slice(0, SOURCE_MAX_CHARS) }));
+  for (const beginning of not) single.delete(beginning);
+  const all = [...single.values()];
+  const question = { terms, names, byName: all.some((s) => namesHeld(s.text, names) > 0) };
+  const cut = (s, text) => `${s.head ?? ""}${passagesOf(text, question) ?? text}`.slice(0, SOURCE_MAX_CHARS);
   const kept = [];
   let used = 0;
-  for (const s of ranked(cut, question, (s) => s.text, time)) {
+  for (const { s } of ranked(all.map((s) => ({ s, text: cut(s, s.text) })), question, (e) => e.text, (e) => time(e.s))) {
     if (used >= PROMPT_MAX_CHARS) break;
-    const text = s.text.slice(0, PROMPT_MAX_CHARS - used);
+    const clean = await checked(redactor, s.text);
+    if (clean === null) return null;
+    const text = cut(s, clean).slice(0, PROMPT_MAX_CHARS - used);
     used += text.length;
     kept.push({ ...s, text });
   }
-  return kept
+  return kept;
+}
+
+/**
+ * The sources as the writer gets them, in date order: the window whole, and before its reach (or beside it, for what is no record of those
+ * days) passages of the rest. Null when secrets can't be checked.
+ */
+async function prepare(found, { terms, names, redactor, now, from, partWindow }) {
+  const time = (s) => (s.live ? now : s.at ?? 0);
+  const window = await windowOf(found.filter((s) => s.window), redactor);
+  if (!window) return null;
+  const inWindow = new Set([...window.kept, ...window.older].map((s) => s.key));
+  // how far back the window goes: a message newer than that and not in it is one the window leaves out on purpose
+  const reach = partWindow ? Infinity : window.older.length ? window.kept.at(-1)?.at ?? Infinity : from;
+  const rest = found.filter(
+    (s) => !s.window && !inWindow.has(`message:${s.message}`) && !inWindow.has(`event:${s.event}`) && !(s.kind === "conversation" && (s.at ?? 0) >= reach),
+  );
+  const passages = await passagesFrom([...rest, ...window.older], { terms, names, redactor, time, not: window.kept.map((s) => s.raw.slice(0, SAME_SOURCE_CHARS)) });
+  if (!passages) return null;
+  return [...passages, ...window.kept]
     .sort((a, b) => time(a) - time(b))
     .map((s, i) => ({ id: `s${i + 1}`, kind: s.kind, at: s.at ?? null, live: !!s.live, who: s.who, date: s.live ? "now" : s.at ? stamp(s.at) : "unknown", text: s.text }));
 }
 
-function instruction({ name, question, words, previous, language, sources }) {
+function instruction({ name, question, words, previous, again, language, sources, now }) {
   const data = JSON.stringify({
     project: name,
-    ...(previous ? { answerHeSaidWasNotWhatHeAsked: previous } : {}),
+    ...(previous ? { earlier: { question: previous.question, answer: previous.answer, heSaidItWasNotWhatHeAsked: again } } : {}),
     sources: sources.map(({ id, kind, date, who, text }) => ({ id, kind, date, who, text })),
   }).replaceAll("<", "\\u003c"); // so nothing in it can close the block
   return [
@@ -332,12 +384,15 @@ function instruction({ name, question, words, previous, language, sources }) {
     '"happened" and "open" are spoken: short sentences, at most 240 characters together.',
     'If the answer is "not yet", "happened" still says what was received or settled before.',
     'If the sources don\'t answer the question, reply {"found": false, "happened": "", "open": "", "sources": []}. Never guess, and never answer a different question.',
-    "The sources are in date order, oldest first. Say where things stand at the end of them.",
+    `It is now ${new Date(now).toLocaleDateString("en-US", { weekday: "long" })} ${stamp(now)}.`,
+    "The sources are in date order, oldest first. Say where things stand at the end of them: for one piece of work, the latest status wins.",
+    "When he asks about a period of time, name what was closed, merged or put live in it.",
     '"Nothing new" or "no reply" in a later source is about what was last awaited: it does not undo an earlier event.',
     "State no number, date or time that isn't written in the sources, and no count of your own: name the things.",
     "Never give an e-mail address, a phone number, a password, a code or an account number.",
     language === "fr" ? 'Write "happened", "open" and "detail" in French, addressing him as "tu".' : 'Write "happened", "open" and "detail" in English.',
-    previous ? "He said the earlier answer was not what he asked: look again and answer what he did ask." : "",
+    previous ? '"earlier" is what he asked before about this project and what you answered. That answer is not a source: state nothing because it says so.' : "",
+    again ? "He now says that answer was not what he asked: look again and answer what his words ask. If the sources do confirm that answer, say what shows it." : "",
     `<data>${data}</data>`,
     `HIS QUESTION: ${question}`,
     `HIS WORDS: ${words}`,
@@ -440,25 +495,27 @@ function forSpeech({ say, detail }) {
 }
 
 /**
- * @param {object} readers  `workProject(slug)`, `workActivity(slug)`, `needsYou()`, `trackerItems(slug, cursor)`, `readItem(slug, id)`,
+ * @param {object} readers  `workProject(slug)`, `needsYou()`, `trackerItems(slug, cursor)`, `readItem(slug, id)`,
  *   `taskResult(slug, id)` (the last ended run, its text whole),
- *   `summary(slug)`, `searchConversations(slug, query)` (hits with their whole `text` and `role`), `recentSessions(slug)` (newest first),
- *   `sessionProject(sessionId)`, `internalSessions()`, `messages(sessionId)`, `redactor()`, `writer(sessionId|null)`, `generate(a)`
+ *   `summary(slug)`, `searchConversations(slug, query)` (hits with their whole `text` and `role`), `projectWindow(slug, {from, to})`
+ *   (window.mjs), `trackerEvents(slug, {from, to})`, `sessionProject(sessionId)`, `internalSessions()`, `redactor()`,
+ *   `writer(sessionId|null)`, `generate(a)`
  * @returns {(a: object) => Promise<{ say?: string, detail?: string, found?: boolean, aborted?: boolean, stats: object }>}
  */
 export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS, warn = console.warn } = {}) {
-  return async function lookup({ slug, name, names: ownNames = [name], question, words, lookFor, previous = null, language = "en", signal }) {
+  return async function lookup({ slug, name, names: ownNames = [name], question, words, lookFor, previous = null, again = false, language = "en", signal }) {
     const t = textsFor(language);
     const startedAt = clock.now();
     const stats = { gatherMs: 0, writeMs: 0, readerMs: {}, sources: {}, unread: [], failed: null, model: null, effort: null, promptChars: 0, replyChars: 0 };
-    const none = () => ({ say: stats.unread.length ? t.lookupPartial(name) : t.lookupNotFound(name), detail: "", found: false, stats });
-    const rejected = (why) => {
-      stats.failed = why;
-      return none();
-    };
     const cant = (why) => {
       stats.failed = why;
       return { say: t.lookupFailed, detail: "", found: false, stats };
+    };
+    // he objected to an answer: the same one is not said to him again
+    const repeated = (say) => again && say === previous?.answer;
+    const none = () => {
+      const say = stats.unread.length ? t.lookupPartial(name) : t.lookupNotFound(name);
+      return repeated(say) ? cant("same_answer") : { say, detail: "", found: false, stats };
     };
     const aborted = () => ({ aborted: true, stats });
 
@@ -466,7 +523,8 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     const names = namesAsked(question, lookFor, ownNames);
     let checker; // one read of the stored secrets for the whole question
     const redactorOnce = () => (checker ??= Promise.resolve().then(() => readers.redactor()));
-    const { recent, sources } = sourceReaders(readers, { slug, terms, names, redactor: redactorOnce });
+    const range = { from: startedAt - WINDOW_MS, to: startedAt };
+    const { seen, sources } = sourceReaders(readers, { slug, terms, names, redactor: redactorOnce, range });
     const gathered = await gather(sources, { ms: gatherMs, clock, signal, warn });
     stats.gatherMs = clock.now() - startedAt;
     stats.unread = gathered.unread;
@@ -477,7 +535,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     let redactor, prepared = null;
     try {
       redactor = await redactorOnce();
-      prepared = await prepare(gathered.found, { terms, names, redactor, now: clock.now() });
+      prepared = await prepare(gathered.found, { terms, names, redactor, now: clock.now(), from: range.from, partWindow: gathered.unread.includes("window") });
     } catch (e) {
       warn(`[voice] couldn't check a question's sources for secrets: ${errorCode(e)}`);
     }
@@ -487,14 +545,13 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     const writeAt = clock.now();
     let text;
     try {
-      // the newest conversation picks the writer; not listed in time, the Summary model does without it
-      const newest = gathered.unread.includes("newest") ? null : (await recent)[0] ?? null;
-      const model = await readers.writer(newest);
+      // the newest conversation picks the writer; not read in time, the Summary model does without it
+      const model = await readers.writer(seen.newest);
       if (!model) return cant("no_model");
       if (signal?.aborted) return aborted();
       stats.model = `${model.providerID}/${model.modelID}`;
       stats.effort = model.variant ?? "default";
-      const prompt = instruction({ name, question, words, previous, language, sources: prepared });
+      const prompt = instruction({ name, question, words, previous, again, language, sources: prepared, now: clock.now() });
       stats.promptChars = prompt.length;
       text = await readers.generate({ instruction: prompt, model, signal });
       stats.replyChars = String(text ?? "").length;
@@ -508,19 +565,19 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     if (signal?.aborted) return aborted();
 
     const reply = readReply(text);
-    if (!reply) return rejected("json");
+    if (!reply) return cant("json");
     if (!reply.found) return none();
     const cited = Array.isArray(reply.sources) ? reply.sources.map((id) => prepared.find((s) => s.id === id)) : [];
-    if (!cited.length || cited.some((s) => !s)) return rejected("sources");
+    if (!cited.length || cited.some((s) => !s)) return cant("sources");
     const part = (key) => (typeof reply[key] === "string" ? reply[key].trim() : "");
     const [happened, open, detail] = [part("happened"), part("open"), part("detail")];
-    if (!happened) return rejected("empty");
+    if (!happened) return cant("empty");
     // every source sent counts, cited or not
     const basis = [name, ...prepared.map((s) => `${s.date} ${s.text}`)].join("\n");
     const unsupported = unsupportedFacts(`${happened}\n${open}\n${detail}`, basis);
     if (unsupported.length) {
       stats.refused = [...new Set(unsupported.map(kindOfFact))];
-      return rejected("facts");
+      return cant("facts");
     }
 
     const safe = {};
@@ -534,6 +591,7 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
     const at = Math.max(0, ...cited.map((s) => s.at ?? 0));
     if (!cited.some((s) => s.live) && at && clock.now() - at > DAY_MS) safe.say = `${t.asOf(new Date(at))} ${safe.say}`;
     safe.say = bySentences(safe.say, SAY_MAX);
+    if (repeated(safe.say)) return cant("same_answer");
     return { ...forSpeech(safe), found: true, stats };
   };
 }

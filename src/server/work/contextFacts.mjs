@@ -23,7 +23,8 @@ const TIME = /(?<!\d|\d:)(\d{1,2})(?::(\d{2})(?::(\d{2}))?|\s?h\s?(\d{2}))(?!\d|
 const NUMBER = /\d+(?:[.,]\d+)*/g;
 const DIGITS = /\d+/g;
 
-const normNumber = (s) => s.replace(/,/g, "").replace(/^0+(?=\d)/, "");
+// a comma before one or two digits is a decimal point ("4,2 s"); any other groups thousands
+const normNumber = (s) => s.replace(/,(\d{1,2})(?!\d)/g, ".$1").replace(/,/g, "").replace(/^0+(?=\d)/, "");
 /** A TIME match on the 24-hour clock. */
 function normTime([, h, m, s, hm, half]) {
   const hour = half ? (Number(h) % 12) + (half.toLowerCase() === "p" ? 12 : 0) : Number(h);

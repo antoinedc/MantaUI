@@ -12,8 +12,12 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   (wired in `index.mjs`), never `rpc` or a sender; one tool-less model call writes the answer and code checks it (cited sources, numbers,
   secrets, age). `forSpeech` there is the one place that decides what is spoken (it goes to Meta). Excerpts and the answer never enter
   later choices: history holds "(answered about X)". `names.mjs` gives projects their other names.
-  Sources are passages (matching paragraphs), each tracker note its own source; the writer returns `happened` and `open`; the facts
-  check reads every source sent. The writer is asked for `low` effort when its model lists it (`lowEffortWriter`).
+  Recent things are not chosen by words: the last 48 hours go whole, up to 60,000 characters (`window.mjs`: each ended turn's last text,
+  the running turn's, what he wrote or answered, the tracker's events), and only what is older or isn't a record of those days goes by
+  passages (matching paragraphs, 12,000 characters). Secrets are removed from each whole record before any cut. The call's last question
+  and answer on the same project go along; that answer is not a source, and an objection never gets the same one again. The writer returns
+  `happened` and `open`; a draft the check refuses is "I couldn't look that up". The writer is asked for `low` effort when its model
+  lists it (`lowEffortWriter`).
 - Meta's small model: only the default `tool_choice` works. It sometimes writes its call as plain text; rules that say "call a tool; write no
   text" reduce that, and a reply with no call is "What should I do?".
 - Paid scripts, key by `META_API_KEY_FILE` only: `scripts/voice/probe.mjs` (held replies and timings), `drive.mjs` (a call against a fake

@@ -6,20 +6,23 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { runDbTask, _setOffloadMode } from "../dbOffload.mjs";
+import { _setOffloadMode } from "../dbOffload.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
 import { createSecretScanner } from "../knowledge/secretScan.mjs";
 import { createTranscriptSearchIndex } from "../knowledge/transcriptSearchIndex.mjs";
 import { toEngineHits } from "../transcriptIndex.mjs";
 import { createLookup } from "./lookup.mjs";
 import { fakeClock } from "./testKit.mjs";
-import { newestSessionsOf } from "./wiring.mjs";
 
 const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 const NOW = at(12, 9);
 const hasSqlite = await sqliteAvailable();
 
-const conversation = (text, when, i) => ({ sessionID: "ses_a", messageID: `msg_${i}`, partID: `prt_${i}`, role: "assistant", at: when, text, snippet: "" });
+// what the index finds is older than the 48 hours of the window: a week before what is said here
+const WEEK = 7 * 24 * 60 * 60_000;
+const conversation = (text, when, i) => ({ sessionID: "ses_a", messageID: `msg_${i}`, partID: `prt_${i}`, role: "assistant", at: when - WEEK, text, snippet: "" });
+/** The window reader answering with these `[at, text]` pairs. */
+const windowOf = (said) => async () => ({ newest: "ses_a", complete: true, records: said.map(([when, text], i) => ({ id: `w${i}`, at: when, who: "an agent", text })) });
 /** 100 tasks full of the words a question is searched with, changed after everything that happened. */
 const NOISE = Array.from({ length: 100 }, (_, i) => ({
   id: `itm_${i}`, number: i, state: "open", createdAt: at(1, 8), updatedAt: at(11, 8) + i,
@@ -34,17 +37,16 @@ function rig({ said = [], over = {}, reply } = {}) {
   const sourcesOf = (prompt) => JSON.parse(prompt.match(/^<data>(.*)<\/data>$/m)[1]).sources;
   const lookup = createLookup({
     workProject: async () => ({ now: [], next: [] }),
-    workActivity: async () => ({ rows: [] }),
     needsYou: async () => ({}),
     trackerItems: async () => ({ items: NOISE }),
     readItem: async (_slug, id) => ({ item: { ...NOISE.find((i) => i.id === id), events: [] } }),
     summary: async () => null,
     taskResult: async () => null,
     searchConversations: async () => ({ hits: said.map((s, i) => conversation(s[1], s[0], i)), status: "ok" }),
-    recentSessions: async () => [],
     sessionProject: (sid) => (sid.startsWith("ses_a") ? "harbor" : "lantern"),
     internalSessions: async () => new Set(),
-    messages: async () => [],
+    projectWindow: windowOf([]),
+    trackerEvents: async () => [],
     redactor: () => ({ redact: async (text) => ({ text, unavailable: false }) }),
     writer: async () => ({ providerID: "p", modelID: "m" }),
     generate: async ({ instruction }) => {
@@ -185,40 +187,6 @@ test("the detail shown is at most 200 characters, cut between words; the lengths
   assert.equal(out.stats.replyChars, JSON.stringify(written).length);
 });
 
-test("after a restart the newest chats come from the database: child tasks, internal and other projects' take no place", { skip: !hasSqlite }, async () => {
-  const session = (id, timeUpdated, more = {}) => ({ id, timeUpdated, ...more });
-  const sessions = [
-    session("ses_a_chat", 100), session("ses_a_old", 50), session("ses_a_two", 60), session("ses_a_three", 70), session("ses_a_four", 80),
-    ...[1, 2, 3, 4].map((i) => session(`ses_a_task${i}`, 900 + i, { parentId: "ses_a_chat" })),
-    session("ses_a_hidden", 999), session("ses_b_chat", 998),
-  ];
-  const fixture = await createFixtureDb({ sessions });
-  _setOffloadMode("inline");
-  try {
-    await withFixtureDb(fixture, async () => {
-      const newest = newestSessionsOf({
-        sessionsFor: (slug) => (slug === "harbor" ? sessions.map((s) => s.id).filter((id) => id.startsWith("ses_a")) : []),
-        internalSessions: async () => new Set(["ses_a_hidden"]),
-        runDbTask,
-      });
-      assert.deepEqual(await newest("harbor"), ["ses_a_chat", "ses_a_four", "ses_a_three", "ses_a_two"]);
-      const r = rig({
-        over: {
-          trackerItems: async () => ({ items: [] }),
-          recentSessions: newest,
-          messages: async (sid) => [{ info: { id: `m-${sid}`, role: "user", time: { created: at(11, 9) } }, parts: [{ type: "text", text: `words of ${sid}` }] }],
-        },
-      });
-      await r.ask("Has Nora replied?", "Nora replied");
-      assert.match(r.prompts[0], /words of ses_a_chat/);
-      assert.doesNotMatch(r.prompts[0], /words of ses_a_(task|hidden|old)/);
-    });
-  } finally {
-    _setOffloadMode("worker");
-    fixture.close();
-  }
-});
-
 const finished = (text) => async () => ({ status: "done", at: at(11, 14, 56), text });
 
 test("an open task whose last run ended says so, with the date and the result", async () => {
@@ -250,7 +218,7 @@ test("through the index: a key and a stored value that cross character 1,500 rea
   const fixture = await createFixtureDb({
     sessions: [{ id: "ses_a", directory: "/h" }],
     messages: texts.map((_, i) => ({ id: `m${i}`, sessionId: "ses_a", data: { role: "assistant" } })),
-    parts: texts.map((text, i) => ({ id: `p${i}`, messageId: `m${i}`, sessionId: "ses_a", timeCreated: at(11, 9 + i), data: { type: "text", text } })),
+    parts: texts.map((text, i) => ({ id: `p${i}`, messageId: `m${i}`, sessionId: "ses_a", timeCreated: at(8, 9 + i), data: { type: "text", text } })),
   });
   const path = join(tmpdir(), `voice-index-${process.pid}.sqlite`);
   const index = createTranscriptSearchIndex({ path, provenanceFilter: async () => [] });
@@ -282,8 +250,7 @@ test("secrets are removed before the cut in the newest chats, a task's reason, i
     over: {
       ...real,
       searchConversations: async () => ({ hits: [], status: "ok" }),
-      recentSessions: async () => ["ses_a"],
-      messages: async () => [{ info: { id: "m1", role: "user", time: { created: at(11, 9) } }, parts: [{ type: "text", text: `${startingAt("Nora key:", 1000)}${KEY}` }] }],
+      projectWindow: windowOf([[at(11, 9), `${startingAt("Nora key:", 1000)}${KEY}`]]),
       trackerItems: async () => ({ items: [task, { ...task, id: "itm_n", number: 8, why: "short" }] }),
       readItem: async (_slug, id) => ({ item: { events: id === "itm_n" ? [{ kind: "commented", at: at(2, 8), data: { text: `${startingAt("key", 1200)}${KEY}` } }] : [] } }),
       taskResult: async (_slug, id) => (id === "itm_n" ? { status: "done", at: at(3, 8), text: `${startingAt("Set it.", 280)}${STORED} done` } : null),
@@ -350,7 +317,7 @@ test("a secret that crosses a paragraph break is removed before the split", asyn
   assert.doesNotMatch(r.prompts[0], /zorblat|flimmery/);
 });
 
-const written = (reply) => rig({ said: [[at(12, 8), "Lunch at 9:25 PM on 3 December."], [at(12, 8, 30), "Nora replied."]], over: none, reply: (s) => ({ found: true, sources: [s.find((x) => x.text === "Nora replied.").id], ...reply }) });
+const written = (reply) => rig({ over: { ...none, projectWindow: windowOf([[at(12, 8), "Lunch at 9:25 PM on 3 December."], [at(12, 8, 30), "Nora replied."]]) }, reply: (s) => ({ found: true, sources: [s.find((x) => x.text === "Nora replied.").id], ...reply }) });
 
 test("what happened and what is open are both said, in that order", async () => {
   const out = await written({ happened: "Nora replied.", open: "The last one is awaited." }).ask("Has Nora replied?", "Nora lunch");

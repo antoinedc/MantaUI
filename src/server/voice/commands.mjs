@@ -169,27 +169,31 @@ export const COMMANDS = [
     async run(ctx, args) {
       const { talk } = ctx;
       // "that's not what I asked": the box, not the model, says which question that was
-      const last = args.again === true ? talk.last : null;
-      if (args.again === true && !last) return { say: ctx.t.whatToLookUp, plain: true };
-      const p = last && args.project === undefined ? { slug: last.slug, name: nameOf(ctx, last.slug) } : projectOf(ctx, args.project);
+      const again = args.again === true;
+      const last = talk.last;
+      if (again && !last) return { say: ctx.t.whatToLookUp, plain: true };
+      const p = again && args.project === undefined ? { slug: last.slug, name: nameOf(ctx, last.slug) } : projectOf(ctx, args.project);
       if (p.ask) return { say: p.ask, plain: true, ask: true };
+      const same = last?.slug === p.slug ? last : null;
       const asked = {
         slug: p.slug,
         name: p.name,
         names: namesOf(ctx.projects.find((one) => one.slug === p.slug) ?? p),
-        question: last?.question ?? args.question,
-        words: last?.words ?? ctx.words,
-        lookFor: last?.lookFor || args.look_for,
-        previous: last?.answer ?? null,
+        question: again ? last.question : args.question,
+        words: ctx.words, // as he said them: an objection says what to look at
+        lookFor: [...new Set(`${args.look_for} ${same?.lookFor ?? ""}`.split(/\s+/).filter(Boolean))].join(" "),
+        previous: same?.answer ? { question: same.question, answer: same.answer } : null,
+        again,
       };
-      const kept = { slug: p.slug, question: asked.question, words: asked.words, lookFor: asked.lookFor, answer: asked.previous };
+      const kept = { slug: p.slug, question: asked.question, lookFor: again ? last.lookFor || args.look_for : args.look_for, answer: same?.answer ?? null };
       talk.last = kept;
       talk.project = p.slug;
       const startedAt = ctx.clock.now();
       const result = await lookUp(ctx, asked);
       logLookup(ctx, result, ctx.clock.now() - startedAt);
       if (result.aborted) return result.slow ? { say: ctx.t.lookupSlow, plain: true } : {};
-      kept.answer = result.say;
+      // a failed second look leaves him with the answer he heard before
+      if (result.found || !again) kept.answer = result.say;
       const say = result.found && args.project === undefined ? ctx.t.aboutProject(p.name, result.say) : result.say;
       return { say, detail: result.detail, plain: true, remember: result.found ? `(answered about ${p.name})` : null };
     },
@@ -206,7 +210,7 @@ export const COMMANDS = [
       if (p.ask) return { say: p.ask, plain: true, ask: true };
       const summary = await ctx.summaryOf(p.slug);
       // so "that's not what I asked" looks his question up
-      if (ctx.talk) ctx.talk.last = { slug: p.slug, question: ctx.words, words: ctx.words, lookFor: "", answer: summary };
+      if (ctx.talk) ctx.talk.last = { slug: p.slug, question: ctx.words, lookFor: "", answer: summary };
       if (!summary) return { say: ctx.t.noSummary(p.name) };
       if (!ctx.translate) return { say: summary };
       // stored in English: it is said in French or not at all

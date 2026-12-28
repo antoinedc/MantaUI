@@ -447,14 +447,51 @@ function sessionsInDirectories(db, { dirs = [], topLevelOnly = false } = {}) {
 }
 
 /**
- * The most recently updated top-level sessions among `ids`, without those in `exclude`: one primary-key read per id.
- * @returns {{ ids: string[] }}
+ * The window a question asked by voice is answered from (voice/window.mjs), over the top-level sessions among `ids`, without those in
+ * `exclude`: in each turn that ended between `from` and `to`, the last text among its last four assistant rows; the texts of the turn still
+ * running; the user rows. It starts from the turn-end rows: assistant rows hold megabytes of tool output, so they are never all read.
+ * `newest`: the most recently updated of those sessions, however old. `complete`: false when `budgetMs` ran out.
+ * @returns {{ newest: string|null, complete: boolean, sessions: {id: string, records: {id: string, at: number, role: string, text: string}[]}[] }}
  */
-function newestSessions(db, { ids = [], exclude = [], limit = 4 }) {
-  const rows = db
-    .prepare("SELECT id FROM session_v2 WHERE id IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?)) AND parent_id IS NULL ORDER BY time_updated DESC, id DESC LIMIT ?")
-    .all(JSON.stringify(ids), JSON.stringify(exclude), Math.max(1, intOr(limit, 4)));
-  return { ids: rows.map((r) => r.id) };
+function projectWindow(db, { ids = [], exclude = [], from = 0, to = Number.MAX_SAFE_INTEGER, budgetMs = 4000 }) {
+  const deadlineAt = Date.now() + intOr(budgetMs, 4000);
+  const sessions = db
+    .prepare("SELECT id, time_updated FROM session_v2 WHERE id IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?)) AND parent_id IS NULL ORDER BY time_updated DESC, id DESC")
+    .all(JSON.stringify(ids), JSON.stringify(exclude));
+  const ends = db.prepare("SELECT seq FROM session_message WHERE session_id = ? AND type = 'idle' AND time_created BETWEEN ? AND ? ORDER BY seq");
+  const users = db.prepare("SELECT id, time_created AS at, json_extract(data, '$.text') AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created BETWEEN ? AND ? ORDER BY seq");
+  const ofTurn = db.prepare("SELECT id, time_created AS at, data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 4");
+  const running = db.prepare("SELECT id, time_created AS at, data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND time_created BETWEEN ? AND ? ORDER BY seq DESC LIMIT 20");
+  const textOf = (row) => {
+    try {
+      return (JSON.parse(row.data).content ?? []).filter((p) => p.type === "text" && !p.synthetic).map((p) => p.text).join("\n").trim();
+    } catch {
+      return ""; // one unreadable row is not the whole window
+    }
+  };
+  const out = [];
+  const result = (complete) => ({ newest: sessions[0]?.id ?? null, complete, sessions: out });
+  for (const { id, time_updated: updated } of sessions) {
+    if (updated < from) break;
+    if (Date.now() >= deadlineAt) return result(false);
+    const records = [];
+    out.push({ id, records });
+    const add = (row, role, text) => text && records.push({ id: String(row.id), at: row.at, role, text });
+    for (const u of users.all(id, from, to)) add(u, "user", typeof u.text === "string" ? u.text : "");
+    let last = -1;
+    for (const end of ends.all(id, from, to)) {
+      if (Date.now() >= deadlineAt) return result(false);
+      for (const row of ofTurn.iterate(id, last, end.seq)) {
+        const text = textOf(row);
+        if (!text) continue;
+        if (row.at >= from) add(row, "assistant", text);
+        break;
+      }
+      last = end.seq;
+    }
+    for (const row of running.all(id, last, from, to)) add(row, "assistant", textOf(row));
+  }
+  return result(true);
 }
 
 /**
@@ -815,4 +852,4 @@ function forkUsesKeptFiles(db, { sessionId }) {
   return forks.some((f) => f.fork_session_id === sessionId || !!names.get(f.id, `/kept/${sessionId}/`));
 }
 
-export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, newestSessions, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };
+export const TASKS = { forkUsesKeptFiles, sessionLastLines, ledgerStore, historySessions, messagesAround, allRows, sessionPaused, sessionsInRange, windowedRows, endpointStats, ledgerSummary, sessionSearch, ledgerSessions, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, projectWindow, topicSessionFacts, topicUnitMessages, topicHistory, ...ARCHIVE_TASKS };

@@ -8,6 +8,8 @@
 //
 // The file: [{ "slug": "harbor", "name": "Harbor", "names": ["Harbor"], "question": "Has Nora replied?", "lookFor": "Nora replied",
 //              "words": "has Nora replied", "language": "en" }]   (`names`, `words`, `language` optional)
+// A follow-up also gives the call's last question and answer, and `"again": true` when it objects to that answer:
+//              { …, "words": "no, look at the 8:16 message", "previous": { "question": "Is it live?", "answer": "Not yet." }, "again": true }
 //
 // Run it on the box, as the box's user, with manta-server and OpenCode running: status and open questions are read over the server's own
 // /rpc, the rest from the box's stores (the tracker from a temporary copy that is deleted at the end).
@@ -22,6 +24,11 @@ import { runDbTask } from "../../src/server/dbOffload.mjs";
 import { internalSessionIds } from "../../src/server/internalSessions.mjs";
 import { createSecretScanner } from "../../src/server/knowledge/secretScan.mjs";
 import { createSessionMap } from "../../src/server/knowledge/sessionMap.mjs";
+import { createOriginStore } from "../../src/server/commandOrigins.mjs";
+import { createHandoffFiles, createHandoffStore } from "../../src/server/handoff/store.mjs";
+import { summariesOf } from "../../src/server/handoff/engine.mjs";
+import { readJsonSync } from "../../src/server/jsonStore.mjs";
+import { createPromptOrigins } from "../../src/server/promptOrigins.mjs";
 import { configGet } from "../../src/server/local.mjs";
 import * as oc from "../../src/server/opencode.mjs";
 import { createSummaryStore, WRITER_VERSION } from "../../src/server/projectSummaries.mjs";
@@ -29,7 +36,8 @@ import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createTrackerEngine } from "../../src/server/tracker/engine.mjs";
 import { createTranscriptIndex } from "../../src/server/transcriptIndex.mjs";
 import { createLookup } from "../../src/server/voice/lookup.mjs";
-import { lowEffortWriter, newestSessionsOf } from "../../src/server/voice/wiring.mjs";
+import { projectWindowOf } from "../../src/server/voice/window.mjs";
+import { lowEffortWriter } from "../../src/server/voice/wiring.mjs";
 import { createWorkFeed } from "../../src/server/work/feed.mjs";
 import { statePath } from "../../src/shared/paths.mjs";
 import { readStoredSummaryModel } from "../../src/server/summaryModel.mjs";
@@ -66,12 +74,18 @@ const scratch = mkdtempSync(join(tmpdir(), "manta-answer-eval-"));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
 
-// the live stores are opened read-only; the tracker engine writes at start, so it gets a copy
-const copy = join(scratch, "requests.sqlite");
-const live = new DatabaseSync(statePath("requests", "state.sqlite"), { readOnly: true });
-live.prepare("VACUUM INTO ?").run(copy);
-live.close();
-const requestStore = createRequestStore({ path: copy });
+// the live stores are opened read-only; the tracker engine and the record of who sent each prompt write at start, so they get copies
+function copyOf(folder) {
+  const copy = join(scratch, `${folder}.sqlite`);
+  const live = new DatabaseSync(statePath(folder, "state.sqlite"), { readOnly: true });
+  live.prepare("VACUUM INTO ?").run(copy);
+  live.close();
+  return copy;
+}
+const requestStore = createRequestStore({ path: copyOf("requests") });
+const promptOrigins = createPromptOrigins({ path: copyOf("knowledge") });
+const commandOrigins = createOriginStore({ load: () => readJsonSync(statePath("command-origins.json"), {}) });
+const handoffs = createHandoffStore({ files: createHandoffFiles({ file: statePath("handoffs.json"), dir: statePath("handoff-records") }) }).load()?.records ?? {};
 const tracker = createTrackerEngine({ requestStore, autoKick: false });
 const feed = createWorkFeed({ handle: requestStore.trackerHandle(), versionOf: () => 0 });
 const sessionMap = createSessionMap({ state: { db: new DatabaseSync(statePath("knowledge", "state.sqlite"), { readOnly: true }) } });
@@ -83,7 +97,6 @@ const you = (slug) => ({ kind: "you", id: "user", project: slug });
 
 const lookup = createLookup({
   workProject: (slug) => rpc("work:project", { project: slug }),
-  workActivity: (slug) => rpc("work:activity", { project: slug, limit: 50 }),
   needsYou: () => rpc("agents:needs-you"),
   trackerItems: (slug, cursor) => tracker.read(you(slug), { project: slug, state: ["open", "active", "done", "dropped"], cursor }),
   readItem: (slug, id) => tracker.read(you(slug), { project: slug, item: id }),
@@ -93,10 +106,18 @@ const lookup = createLookup({
     return entry?.writerVersion === WRITER_VERSION ? entry : null;
   },
   searchConversations: (slug, query) => transcripts.searchTranscripts({ query, directories: sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50, withText: true }),
-  recentSessions: newestSessionsOf({ sessionsFor: (slug) => sessionMap.sessionsFor(slug), internalSessions: internalSessionIds, runDbTask }),
+  projectWindow: projectWindowOf({
+    sessionsFor: (slug) => sessionMap.sessionsFor(slug),
+    internalSessions: internalSessionIds,
+    runDbTask,
+    originRecords: (ids) => promptOrigins.getRecords(ids),
+    coverageStart: () => promptOrigins.userSessions().since,
+    commandOf: (id) => commandOrigins.get(id),
+    deliveredPreamble: (sid) => summariesOf(handoffs, sid).asSuccessor,
+  }),
+  trackerEvents: (slug, range) => tracker.eventsBetween(you(slug), { project: slug, ...range }),
   sessionProject: (sid) => sessionMap.get(sid)?.slug ?? null,
   internalSessions: internalSessionIds,
-  messages: (sid) => oc.listMessages(sid, { limit: 20, slim: true }),
   redactor: () => scanner.snapshot(),
   writer: values.effort === "low" ? lowEffortWriter({ writer: summaryWriter, listModels: () => oc.listModels({}, { strict: true }) }) : summaryWriter,
   generate: (a) => oc.generateTextStrict(a),
@@ -106,7 +127,7 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 for (const [i, q] of questions.entries()) {
   for (let run = 1; run <= runs; run++) {
     const started = Date.now();
-    const out = await lookup({ slug: q.slug, name: q.name, names: q.names ?? [q.name], question: q.question, words: q.words ?? q.question, lookFor: q.lookFor, language: q.language ?? "en" });
+    const out = await lookup({ slug: q.slug, name: q.name, names: q.names ?? [q.name], question: q.question, words: q.words ?? q.question, lookFor: q.lookFor, previous: q.previous ?? null, again: q.again === true, language: q.language ?? "en" });
     const { stats } = out;
     console.log(`\n#${i + 1}.${run} ${q.question}\n  ${out.say}`);
     if (out.detail) console.log(`  detail: ${out.detail}`);
