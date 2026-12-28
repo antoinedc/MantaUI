@@ -1197,7 +1197,7 @@ async function fileInputs(sessionId, attachments, { model, signal } = {}) {
  *
  * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, spoken?: { noteId: string, recordedAt: number, said?: string }, cardAnswer?: boolean, metadata?: object, signal?: AbortSignal }} opts
  */
 export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, spoken, cardAnswer, metadata, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
