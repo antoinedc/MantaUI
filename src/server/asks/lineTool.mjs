@@ -7,6 +7,7 @@ import { splitAttachedFiles } from "../../shared/attachedFiles.mjs";
 import { replyInputs } from "../chatCommandRules.mjs";
 import { canonical, verifyRequestCall } from "../requests/delivery.mjs";
 import { RequestError, refuse, requireObject, requireString } from "../requests/errors.mjs";
+import { ENDED_SHOWN_MS } from "./engine.mjs";
 import { createAskStore } from "./store.mjs";
 import { messageText } from "./reader/packet.mjs";
 import { NOW_MAX, TITLE_MAX, lineNoteText, textProblem } from "./text.mjs";
@@ -253,13 +254,18 @@ export function createLineTool({ handle, work, reader = null, questions, answerR
           ...(state === "done" ? { opened: opened.map(line), joined: joined.map(line), unfiled } : {}),
         };
       }),
-      asks: caller.projects.flatMap((p) => store.openAsks(p, LIST_MAX)).map((a) => ({
+      // A side chat also gets the lines that just ended: the finish notes that carry their ids go to the main conversation only.
+      asks: caller.projects.flatMap((p) => [
+        ...store.openAsks(p, LIST_MAX),
+        ...(caller.role === "work" ? store.endedAsks(p, now() - ENDED_SHOWN_MS).slice(0, LIST_MAX) : []),
+      ]).map((a) => ({
         ask: a.id,
         project: a.project_slug,
         title: a.title,
+        ...(a.state === "open" ? {} : { state: a.state }),
         ...(a.now_text ? { now: a.now_text } : {}),
         conversation: !!a.work_session,
-        ...(a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
+        ...(a.state !== "open" || a.work_session || store.linksOfAsk(a.id).some((l) => l.kind === "run") ? {} : { nothingStarted: true }),
         ...(a.id === caller.mine ? { thisOne: true } : {}),
       })),
     });

@@ -1153,7 +1153,7 @@ function TranscriptBody({
                     ? voiceNoteByMessageId.get(m.info.id) ?? null
                     : null;
                 const block = bgPlan.blocks.get(m.info.id);
-                const row = insideLine && m.info.role === "user" && m.info.askManta ? (
+                const row = m.info.role === "user" && m.info.askManta ? (
                   <PassedOn messageId={m.info.id} text={concatUserMessageText(m)} />
                 ) : asks && m.info.askNote ? (
                   <QuietLine messageId={m.info.id} note={m.info.askNote} line={askById.get(m.info.askNote.ask)} onOpen={asks.open} />

@@ -383,6 +383,25 @@ test("a side chat takes an ended line up again, and the message follows a handof
   assert.equal(w.got("ses_main2").at(-1), "sell blue ones too");
 });
 
+test("a side chat finds a line that ended recently with lines, and passes the message on to it", async (t) => {
+  const w = box(t);
+  const a = await w.started("Slow calendar");
+  const b = w.line("Gift cards");
+  await w.call([{ op: "finish", ask: b.ask, result: "On sale." }]);
+  w.answered();
+  const message = w.says("the gift cards show a wrong price", a.sid);
+  const found = (await w.one({ op: "lines" }, a.sid)).asks.find((x) => x.title === "Gift cards");
+  assert.equal(found.state, "done");
+  assert.equal((await w.one({ op: "add", ask: found.ask, messages: [message] }, a.sid)).state, "open");
+  assert.equal(w.got("ses_main").at(-1), "the gift cards show a wrong price");
+  // the main conversation's answer lists open lines, as before
+  await w.call([{ op: "finish", ask: found.ask, result: "Fixed." }]);
+  assert.deepEqual((await w.one({ op: "lines" })).asks.map((x) => x.title), ["Slow calendar"]);
+  // and an old one is no longer listed
+  w.clock += 8 * 24 * 60 * 60 * 1000;
+  assert.deepEqual((await w.one({ op: "lines" }, a.sid)).asks.map((x) => x.title), ["Slow calendar"]);
+});
+
 test("a side chat passes on only what the user wrote in it, to lines of its own project", async (t) => {
   const w = box(t, { lines: [PROJECT, "orchard"] });
   const a = await w.started("Slow calendar");
