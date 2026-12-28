@@ -507,19 +507,25 @@ function mapAskDone(m, { sessionID }) {
 export function mapTimeline(items, { sessionID, directory } = {}) {
   const out = [];
   let lastUser = null;
+  let startsTurn = false;
   for (const m of Array.isArray(items) ? items : []) {
     if (!m || typeof m !== "object" || typeof m.id !== "string") continue;
     if (m.type === "user") {
       lastUser = m.id;
       out.push(mapUser(m, { sessionID }));
     } else if (m.type === "assistant") {
-      out.push(mapAssistant(m, { sessionID, parentID: lastUser, directory }));
+      const reply = mapAssistant(m, { sessionID, parentID: lastUser, directory });
+      if (startsTurn) reply.info.turnStart = true;
+      startsTurn = false;
+      out.push(reply);
     } else if (m.type === "synthetic" && m.metadata?.source === "subagent") {
       const mapped = mapBackgroundResult(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "synthetic" && m.metadata?.source === "manta") {
       const mapped = mapTopicOutcome(m, { sessionID }) ?? mapAskDone(m, { sessionID });
       if (mapped) out.push(mapped);
+      // the box's pick-up of open lines is not drawn: the reply it starts is still not part of the turn before it
+      if (m.metadata.manta?.kind === "pick-up") startsTurn = true;
     } else if (m.type === "compaction" && m.status === "completed") {
       out.push({
         info: clean({
