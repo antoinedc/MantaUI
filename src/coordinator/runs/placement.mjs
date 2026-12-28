@@ -17,20 +17,69 @@ const under = (path, root) => path === root || path.startsWith(root + sep);
 // The one exception: briefs tell a task to keep out of the secrets folder, and such a sentence asks nothing of this box. It must be
 // plainly that: "do not / never / no" + opening, reading, listing… + (other names) + the folder itself, with nothing in the sentence that
 // could turn it round and only more names (or `not even …`) after the folder. Anything else counts as a use.
-const LOOK = String.raw`(?:open|read|list|search|access|touch|look(?:ing)?\s+(?:in|into|inside|at))(?:ing)?`;
-const SHOW = String.raw`(?:print|copy|cat|inspect|view|show)(?:ing)?`;
-const NEXT = String.raw`(?:\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+)`;
-/** Other things in the same list: names in backticks, paths and file names, and the words around them. */
-const LISTED = String.raw`(?:\x60[^\x60\s]*\x60|[^\s,\x60]*[./_][^\s,\x60]*|,|(?:or|and|nor|any|anything|other|the|a|in|inside|under|of|files?|folders?|credentials?|secrets?)(?![\w-]))`;
-const FORBIDDEN = new RegExp(
-  String.raw`\b(?:do not|don['’]t|never|must not|no)\b\**\s+(?:(?:${LOOK}|${SHOW})${NEXT})*${LOOK}(?:${NEXT}(?:${LOOK}|${SHOW}))*(?![\w-])(?:\s*${LISTED})*[\s\x60"'*(]*$`,
-  "i",
-);
-/** What may follow: more names, then perhaps `, not even …` with no instruction slipped into it. */
-const INSTRUCTION = String.raw`(?:,|\bthen\b|\band\b)\s*(?:then\s+|just\s+)?(?:open|read|use|source|cat|load|take|get|fetch|pass|export|copy|run)\b`;
-const ONLY_NAMES = new RegExp(String.raw`^(?:[\s\x60"'*)]|${LISTED})*(?:,\s*not even\b(?!.*${INSTRUCTION}).*)?$`, "i");
+// Read word by word, each word looked at once: a pattern over the whole sentence took seconds on an ordinary one with a few paths.
+const LOOK = /^(?:open|read|list|search|access|touch)(?:ing)?$/i;
+const SHOW = /^(?:print|copy|cat|inspect|view|show)(?:ing)?$/i;
+const JOINER = /^(?:or|and|nor)$/i;
+const NAMING = /^(?:or|and|nor|any|anything|other|the|a|in|inside|under|of|files?|folders?|credentials?|secrets?)$/i;
+const INSTRUCTION = /^(?:open|read|use|source|cat|load|take|get|fetch|pass|export|copy|run)\b/i;
+/** The same, right after a `;`. */
+const NEXT_INSTRUCTION = /[\s*\x60"'(]*(?:(?:then|just|but)\s+)?(?:open|read|use|source|cat|load|take|get|fetch|pass|export|copy|run)\b/iy;
 const TURNS = /\b(?:unless|except|but|than|besides|apart|instead|only|directly|yourself|by hand|by reference|until|without|before|after|when|if)\b/i;
 const SENTENCE_END = /\n|[.!?;:](?=\s|$)/g;
+
+/** A sentence's words; a comma is a word of its own. */
+const wordsOf = (text) => text.match(/,|[^\s,]+/g) ?? [];
+/** `word` without the marks at either end that are in `marks`. */
+function bare(word, marks) {
+  let from = 0;
+  let to = word.length;
+  while (from < to && marks.includes(word[from])) from++;
+  while (to > from && marks.includes(word[to - 1])) to--;
+  return word.slice(from, to);
+}
+/** May stand in a list of things not to open: a comma, a name in backticks, a path or file name, or a word around them. */
+const isName = (word) =>
+  word === "," || (word.includes("\x60") ? word.length > 1 && word.indexOf("\x60", 1) === word.length - 1 && word[0] === "\x60" : /[./_]/.test(word) || NAMING.test(word));
+
+/** Do `words` (up to the folder) end in "do not open, read or list" + other names? */
+function forbids(words) {
+  const word = (i) => bare(words[i] ?? "", "*()-_");
+  let i = words.length - 1;
+  while (i >= 0 && isName(words[i])) i--;
+  let looks = false;
+  for (;;) {
+    // one verb ending at `i`, also "look into" and "looking at" ("in" and "inside" were passed over as names)
+    if (/^(?:into|at)$/i.test(word(i)) && /^look(?:ing)?$/i.test(word(i - 1))) i--;
+    const verb = word(i);
+    const look = LOOK.test(verb) || (/^look(?:ing)?$/i.test(verb) && /^(?:in|inside|into|at)$/i.test(word(i + 1)));
+    if (!look && !SHOW.test(verb)) return false;
+    looks ||= look;
+    let before = i - 1;
+    if (JOINER.test(word(before))) before--;
+    if (words[before] === ",") before--;
+    const another = before < i - 1 && (LOOK.test(word(before)) || SHOW.test(word(before)) || /^(?:in|into|inside|at|look|looking)$/i.test(word(before)));
+    i = another ? before : i - 1;
+    if (!another) break;
+  }
+  const no = word(i).toLowerCase();
+  return looks && (no === "never" || no === "no" || no === "don't" || no === "don’t" || (no === "not" && /^(?:do|must)$/i.test(word(i - 1))));
+}
+
+/** Is what follows the folder only more names, then perhaps `, not even …` with no instruction slipped into it? */
+function onlyNames(words) {
+  const word = (i) => bare(words[i] ?? "", "*()\"'\x60");
+  let i = 0;
+  while (i < words.length && (isName(words[i]) || word(i) === "" || isName(bare(words[i], "*()\"'")))) i++;
+  if (i === words.length) return true;
+  if (words[i - 1] !== "," || !/^not$/i.test(word(i)) || !/^even\b/i.test(word(i + 1))) return false;
+  for (let k = i + 2; k < words.length; k++) {
+    if (words[k] !== "," && !/^(?:then|and)$/i.test(word(k))) continue;
+    const next = /^(?:then|just)$/i.test(word(k + 1)) ? k + 2 : k + 1;
+    if (INSTRUCTION.test(word(next))) return false;
+  }
+  return true;
+}
 
 /** Is the path found at `at` in `text` in a sentence that only forbids it? */
 function onlyForbidden(text, at, length) {
@@ -43,7 +92,13 @@ function onlyForbidden(text, at, length) {
       break;
     }
   }
-  return FORBIDDEN.test(text.slice(start, at)) && ONLY_NAMES.test(text.slice(at + length, end)) && !TURNS.test(text.slice(start, end));
+  if (TURNS.test(text.slice(start, end))) return false;
+  NEXT_INSTRUCTION.lastIndex = end + 1;
+  if (text[end] === ";" && NEXT_INSTRUCTION.test(text)) return false;
+  // (quotes and brackets that open the folder's own name are no word)
+  const words = wordsOf(text.slice(start, at));
+  while (words.length && bare(words.at(-1), "\x60\"'*(") === "") words.pop();
+  return forbids(words) && onlyNames(wordsOf(text.slice(at + length, end)));
 }
 
 /** Where `path` really is, or null when there is nothing. A place that can't be looked into counts as there. */
