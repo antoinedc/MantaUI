@@ -1369,6 +1369,12 @@ export function createTaskQuestions({
     return open.filter((q) => q.parentSessionID === sessionID || (asked.get(q.sessionID) ?? q.sessionID) === sessionID).sort((a, b) => a.askedAt - b.askedAt);
   }
 
+  /** The conversations a question of which still waits for the user or for its answer to arrive. Throws when the store is unreadable. */
+  async function owedSessions() {
+    const list = await readStore({ strict: true });
+    return list.filter(isLive).flatMap((q) => [q.sessionID, q.parentSessionID]).filter(Boolean);
+  }
+
   /**
    * What became of one question, in any state (`agents:question-get`): `closed` says why it takes no answer any more. Read strictly and writes
    * nothing: a store that can't be read throws, so it never looks like "no such question".
@@ -1727,5 +1733,6 @@ export function createTaskQuestions({
     pendingSteer,
     markContinuePending,
     hasContinuePending,
+    owedSessions,
   };
 }
