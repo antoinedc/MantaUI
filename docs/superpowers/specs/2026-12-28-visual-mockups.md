@@ -1,4 +1,4 @@
-# Visual mockups: boards, resize and voice (converged proposal)
+# Visual mockups: boards, editing tools and voice (converged proposal)
 
 28 Dec 2026. Status: **proposal, nothing built.** Every new control here is unapproved until the user says yes (§13).
 The page the user reads: `docs/screens/visual-mockups/proposal.html` (one file, no network, works in the locked frame).
@@ -6,13 +6,20 @@ The page the user reads: `docs/screens/visual-mockups/proposal.html` (one file, 
 Two models (Astra 6.3 and Fable 5.2) each wrote a proposal without seeing the other's, then criticised both. This is the one
 converged answer. Where they differed is in §14.
 
+**The user's answers to the first version (28 Dec 2026):** boards on a surface: yes. Diagrams without being asked: yes. The
+order of the steps: "order doesn't matter". Resize: "a more complete resizing toolset, including moving things around,
+drawing, etc...". So §7 and step 3 are now **editing tools**, and the earlier "left out" list (drawing tools, moving by
+hand, editing text) is overruled. The user then said "just update the mockup for now": the build of step 1 is stopped and
+nothing is being built from this document. What is still open is in §13.
+
 ## 1. The problem
 
 - **Who:** the person reviewing a mockup an agent made, at a desk or by voice.
-- **Need:** compare several designs at once, change a size by hand instead of describing it, and say which screen to show.
+- **Need:** compare several designs at once, change a size, a place or a text by hand instead of describing it, point at
+  something by drawing on it, and say which screen to show.
 - **In the way:** a mockup is one page with a hand-made switcher. Nothing tells the app what that switcher can do, so a note
-  forgets the screen it was written on, voice can't press anything, and a size change has to be put into words.
-- **We'd know it worked when:** a note reopens its own screen; a resize comes back built and measured; "show me the limit"
+  forgets the screen it was written on, voice can't press anything, and every change has to be put into words.
+- **We'd know it worked when:** a note reopens its own screen; an edit made by hand comes back built and checked; "show me the limit"
   ends with that screen showing, or with an honest "not done".
 
 The user's words this answers: "a full on Figma Canva", select, resize, click, comment; "the mockup should maybe declare that
@@ -23,15 +30,15 @@ it can take this action... the underlying work to be more declarative".
 | Concept | Exists? (where) | Today | In this design |
 |---|---|---|---|
 | Page artifact, versions, lineage | Yes (`src/server/work/artifactBook.mjs`, `pageStore.mjs`) | Stored HTML, served in a frame with `sandbox="allow-scripts"` and the page policy (`src/server/widgets.mjs`, `WIDGET_CSP`) | Unchanged. Boards and diagrams are the same kind of page |
-| Head button "Add a note" / "Notes 3" / "Done" | Yes (`src/renderer/work/PageNotes.tsx`) | One button whose words say what it does | Unchanged. Resize lives inside it |
-| Notes pinned on an element, numbered markers | Yes (`src/server/pinScript.mjs`, markers in a closed shadow root in the page) | Anchor = marked id, else path, else text quote | Changed: a note also stores its screen (step 1) and may carry a resize (step 3) |
+| Head button "Add a note" / "Notes 3" / "Done" | Yes (`src/renderer/work/PageNotes.tsx`) | One button whose words say what it does | Unchanged. The editing tools live inside it (open decision c, §13) |
+| Notes pinned on an element, numbered markers | Yes (`src/server/pinScript.mjs`, markers in a closed shadow root in the page) | Anchor = marked id, else path, else text quote | Changed: a note also stores its screen (step 1) and may carry up to four changes to its element, or be a drawing (step 3) |
 | Marked spots `data-feedback` / `data-feedback-ask` | Yes (`feedbackSpots` in `pageStore.mjs`, read at `deliver`) | Every marked spot is listed under "Asked for feedback" and numbered, with or without a question | Changed (small): a spot with no question becomes an anchor only (§8) |
-| Notes list groups "Your notes", "Not placed", "Earlier notes" | Yes (`pageNotesView.ts`) | A sent note counts as resolved as soon as a newer version exists | Changed in step 3 for resize notes only: resolved needs a matching measurement |
+| Notes list groups "Your notes", "Not placed", "Earlier notes" | Yes (`pageNotesView.ts`) | A sent note counts as resolved as soon as a newer version exists | Changed in step 3 for notes that carry a change: resolved needs a matching check (§7.7) |
 | Where drafts live | `pageNotesStore.ts`: "in memory for the session" | Lost when the app restarts | **New** in step 3: kept on the box |
 | "Send 3 notes", "It will come back as v4 of this page." | Yes (`PageComposer.tsx`) | One message to the agent, page text fenced as `page-provided` data | Unchanged; more data lines in the fence |
 | What a mockup's switcher can do | **No.** Not found in `src/server`, `src/renderer`, `docs/opencode-plugins-v2/manta/tools/deliver.ts` | The switcher is plain HTML the app knows nothing about | **New:** the declaration (§3) |
 | Boards, pan, zoom, Fit | **No** | A page scrolls | **New** (§5) |
-| Resize handles | **No** | — | **New** (§7) |
+| Editing tools: resize, move, draw, change text, delete, undo and redo | **No.** Today a note is words pinned on an element | — | **New** (§7) |
 | Diagram recipe | **No** | Agents draw diagrams by hand or not at all | **New** guidance, no control (§8) |
 | Voice command on a page | Partly (`src/server/voice/commands.mjs`: `open_page`, `go_back`) | Voice can open the newest page, not use it | **New** command and a second, separate choice (§9) |
 | Notes on a page on iPhone | **No.** `mobile/native/MantaUI/PageViewerScreen.swift` is "Done, title, version menu, and the page"; no note, pin or feedback code in it | Pages open and switch versions | Unchanged by these four steps (§11). An earlier draft of this proposal assumed notes existed there: wrong |
@@ -207,37 +214,135 @@ The example page runs this exact check on itself: "Paused" is declared and wired
 add one text line of context to a note ("made with State = Sandbox limit reached"). A guess is never replayed and never
 offered to voice.
 
-## 7. Resize
+## 7. Editing tools
 
-Inside the existing "Add a note". No new mode, no new button in the head.
+Inside the existing "Add a note" (open decision c). No second mode and no new button in the head.
 
-- Select **any element**: three handles (width, height, corner), drawn in the page like today's markers. Arrow keys move a
-  focused handle 8 px. The note box also has − / + for width and height, so nothing requires dragging.
-- The size **applies at once** and is measured. Where the layout gives a different size, the note says so in place: "The
-  layout decides the width here: you asked for 306 px and it gives 290 px. The note still asks for your size."
-- It is **yours, not built yet**: dashed outline and that label on the element and in the list. "Undo resize" restores the
-  exact original; "Remove this note" removes both.
-- Kept **on the box** per page and version: it survives closing the panel and restarting the app, and shows on another
-  device. The preview is applied only on the version it was made on.
-- **Send asks the agent to build it in.** The note adds data lines: from → to, the size measured in preview, the parent's
-  width, the viewport width, the screen.
-- The **next version is measured clean**, without replaying the preview, on the note's own screen (declared choices only):
-  - within 4 px on each changed axis → resolved: "Built in v4: measured 206 px wide";
-  - otherwise it **stays open**: "you asked for 306 px wide, v4 measures 290 px", plus the agent's reason if it gave one;
-  - element not found → "Not placed", open.
-- No editing of text in place: it was not asked for.
+Pressing "Add a note" shows one toolbar: **Select · Pen · Arrow · Box | Undo · Redo**, in words. Select is on, and behaves
+as "Add a note" does today: a click picks an element and never reaches the mockup. "Done" or Esc leaves, and the mockup
+takes clicks again. Voice waits while the tools are on.
+
+### 7.1 What is in, and what is not
+
+| Tool | Asked or proposed | One line |
+|---|---|---|
+| Resize | Asked | Three handles on the selected element, or − / + |
+| Move | Asked ("moving things around") | A new place in the order, by a grip or two buttons (§7.3) |
+| Draw: Pen, Arrow, Box | Asked ("drawing") | A mark on top that means "look here" (§7.4) |
+| Change text | **Proposed** (decision a) | One field in the note box, for an element that is only text |
+| Delete this element | **Proposed** (decision a) | Hidden in the preview; "Put it back" restores it |
+| Undo, Redo | **Proposed** (decision a) | One step per gesture; Ctrl/⌘ Z, Ctrl/⌘ Shift Z |
+| Select what it sits in | **Proposed** (decision a) | The way to pick a container that has no free area to click |
+
+Left out, each with its reason: placing things freely (a web page's layout decides positions; a free position holds at one
+width only); duplicate, and adding new boxes or text to the design (draw where and say what: the agent builds it); colours
+and spacing (free values leave the product's palette); selecting several at once and alignment guides (select what they sit
+in; the layout aligns); a text tool for drawings (every mark carries the note's words); resizing a drawing (draw it again).
+
+### 7.2 Two kinds of mark
+
+- **A change to the design** (size, place, text, delete) acts on the real element. It shows at once, with a dashed outline
+  and "yours · not built yet". The agent is asked to build exactly that, and the next version is checked.
+- **A drawing** sits on top of a board in one marker colour the design never uses. It always means "look here". It is never
+  built as drawn; the note's words say what to do. The note box shows what the agent will be told ("arrow from Start
+  button to Meter"), so nobody has to guess how a drawing is read. Its answer cannot be checked for the user and is never
+  marked built.
+
+This is the whole rule, so the user is never asked "did you mean a box in the design or a box around something?".
+
+### 7.3 Move
+
+- Moving changes the **order**. The element is dropped between two siblings, or into another container of the same board;
+  a line shows the place before the drop, and the layout reflows. A board moves among the boards the same way.
+- By pointer: a grip on the selected element's left edge. It is the only place where a drag moves the element; a drag
+  anywhere else still moves the boards. Near the edge of a container the place is beside it, not inside it.
+- Without dragging: "Move up" / "Move down" in the note box ("Move left" / "Move right" in a row), and the arrow keys on
+  the grip. Each press walks one place, in and out of containers. The box says the place in words: "Now first in Body,
+  before List."
+- Back at its delivered place, the move is dropped from the note.
+- Honest cases: "The layout decides the place here: it did not move on screen" when the order changed and the picture did
+  not; "The layout gives it no width here, so it can't be seen" when the new container squeezes it to nothing.
+- Under the hood the same element is moved (never a copy), with `moveBefore` where the browser has it and `insertBefore`
+  otherwise (the app's window is Chromium 126, which lacks `moveBefore`; both paths pass the checks in §18).
+
+### 7.4 Draw
+
+- A draw tool makes **one mark**, then Select comes back by itself. On a phone that is also what lets the page scroll again.
+- Pen follows the pointer; Arrow goes from one point to another; Box is dragged around something. A click without a drag
+  draws nothing and says so.
+- The box works out what the mark is about from the elements under it: "from A to B", "around A, B and 2 more", "over A".
+- A drawing can be dragged to another place on its board and removed. It stays with its board and its screen.
+- A drawing needs a pointer. By keyboard, a note on the element says the same thing.
+
+### 7.5 Text and delete
+
+- Text: one field, shown for an element whose content is only text. Empty is refused ("Text can't be empty… use Delete this
+  element"). Elements with several parts say why there is no field.
+- Delete hides the element in the preview and nothing else. Notes on elements inside it stay, and say so after Send.
+
+### 7.6 One note per element, and undo
+
+- Each element has at most one note: words, plus up to four changes (size, place, text, deleted). Each drawing is its own
+  note. All of them are numbered and go in the one Send.
+- Previews are **derived from the notes** on top of the version as delivered. Undo puts the notes back as they were and
+  derives the page again, so undoing everything gives back the delivered page exactly (markup and positions; tested).
+- One undo step per gesture (a drag, a press, a run of typing). Up to 100 steps, for as long as the page is open; the
+  history ends at Send.
+- Kept **on the box** per page and version, as in the first version of this proposal: drafts and their previews survive a
+  restart and show on another device. A preview is applied only on the version it was made on.
+- While the tools are on, every element takes keyboard focus so Tab and Enter can select it; "Done" removes that again.
+
+### 7.7 Send, and what is checked on the next version
+
+Send asks the agent to build the changes. Each note adds data lines inside the existing `page-provided` fence: the change,
+from → to, what was measured in the preview, the container and neighbours for a move, the screen.
+
+The **next version is checked clean**, without replaying any preview, on the note's own screen (declared choices only):
+
+| Change | Resolved when | Otherwise |
+|---|---|---|
+| Size | Each changed axis within 4 px: "Size built in v4: measured 62 px tall" | Stays open: "you asked for 274 px wide, v4 measures 290 px wide", plus the agent's reason |
+| Place | Same container, and the same neighbours among the elements both versions have: "Moved in v4: found first in Body, before List" | Stays open with both places in words |
+| Text | The element reads the same words | Stays open with both texts |
+| Delete | The element is no longer found | Stays open: "you asked to delete Start button, and it is still in v4" |
+| Any change, element gone | — | "Not placed": nothing could be checked |
+| Drawing | Never | "Not checked: a drawing is a pointer, so only you can judge the answer", with the agent's reply |
+| Words only | Never by the box | "Not checked: a note in words is yours to judge" |
+
+A note with several changes is resolved only when every one of them is. The summary line counts four things and never
+adds them up as success: "6 built as asked, 3 not met, 2 not placed, 3 not checked".
+
+### 7.8 Named operations (for voice later)
+
+`resize(element, width?, height?)`, `move(element, container, before | end)`, `set-text(element, text)`,
+`delete(element)`, `mark(kind, board, from?, to?, words)`, `note(element, words)`, `undo`, `redo`. The pointer, the buttons
+and the keyboard already go through these; a later voice step would call the same ones. Voice editing is **not** in the
+four steps.
+
+### 7.9 Desktop, phone, keyboard
+
+- Desktop: everything above.
+- Phone and narrow windows: select, resize (44 px handles and − / +), the two Move buttons, text, delete, undo and redo,
+  and one drawn mark at a time. No grip: a finger drag there scrolls the page. The toolbar stays at the top while the page
+  scrolls. The note box takes about half the screen (not yet tried on a real phone).
+- Keyboard: Tab reaches every element, Enter selects it, arrow keys on a handle resize or move, Esc steps out one level at
+  a time (draw tool → Select → note box → the tools), and focus goes back to where it was.
 
 ### States (the note box)
 
-| State | When | What the user sees | Primary action |
+| State | When | What the user sees | Action |
 |---|---|---|---|
-| Empty | Element just selected | "Type a note", current width and height | Add note (off until there are words or a size) |
-| Resized | A handle or − / + used | "290 → 206 px", "yours, not built yet", Undo resize | Add note |
-| Layout decides | Measured ≠ asked | The sentence above, in the warning colour and in words | Add note (keeps the asked size) |
-| Nothing to add | Add note with no words and no size | "Write a note, or resize the element, first." | — |
-| Left open | Esc, Done or another element picked | A note with words or a size is kept; an empty one is dropped | — |
-| Sent | After Send | Read-only; "It will come back as v4 of this page." | — |
-| Save failed (box unreachable) | Draft can't be stored | Words and size stay on screen; "Not saved on the box yet. Trying again." | Retry |
+| Empty | Element just selected | "Type a note", its size, its place in words, its text if it has one | Close (an empty note is dropped) |
+| Changed | Any tool used | "290 → 206 px", the new place, "yours, not built yet"; a Reset beside each change | Close |
+| Layout decides | Measured ≠ asked, or moved without moving on screen | The sentence, in the warning colour and in words | Close (the note keeps what was asked) |
+| Squeezed away | A move leaves it with no width or height | "The layout gives it no width here… Give it a width with +, or move it again." | + or Move |
+| Can't be moved | The whole screen of a board | Move buttons off, with "Select the board to move it." | Select what it sits in |
+| No single text | Element with several parts, or none | The reason, in place of the field | — |
+| Deleted | Delete pressed | The element is gone from the preview; the button reads "Put it back" | Put it back |
+| Drawing | A mark just made, or selected | "The agent is told: …"; "Say what should change here" | Close, Remove note |
+| Left open | Esc, Done or another element picked | A note with words or a change is kept; an empty one is dropped | — |
+| Sent | After Send | Read-only; the tools are off on the new version | — |
+| Save failed (box unreachable) | Draft can't be stored | Everything stays on screen; "Not saved on the box yet. Trying again." | Retry |
 
 ## 8. Diagrams
 
@@ -314,7 +419,7 @@ Checked against `src/server/voice`: it fits the existing shape.
 - Checked in `mobile/native/MantaUI/PageViewerScreen.swift`: the page viewer has Done, the title, the version menu and the
   page. There is **no note on a page of any kind** (no pin, no whole-page composer).
 - Step 2: boards stack there with no work, because stacking is the page's own layout.
-- Notes, resize and voice on a page need notes built for iPhone first. That is its own project, **not in these four steps**.
+- Notes, the editing tools and voice on a page need notes built for iPhone first. That is its own project, **not in these four steps**.
 - Not checked: whether the box's in-page script is part of what the iPhone app loads.
 
 ## 12. Order, and what "done" means for each step
@@ -346,15 +451,24 @@ Each step is useful alone.
 - [ ] Markers stay on their elements at every zoom.
 - [ ] Without the script the page is still readable (boards in a wrapping row).
 
-### Step 3: resize
+### Step 3: editing tools
 
-- [ ] Handles on any selected element, in the page, each target ≥ 24 × 24 px (44 on touch); arrows; − / +.
-- [ ] Applies at once; "layout decides" is said when measured ≠ asked by more than 1 px.
-- [ ] Draft and preview survive an app restart and show on a second device; Undo restores the original exactly.
-- [ ] The preview never appears on a newer version.
-- [ ] A new version is measured clean on the note's screen: within 4 px resolves; otherwise open with asked and measured;
-      missing element is "Not placed" and open.
-- [ ] A draft that can't be saved keeps the user's words and size on screen and says so.
+- [ ] The toolbar appears with "Add a note" and goes with "Done"; with Select on, a page behaves exactly as "Add a note"
+      does today (the existing pin tests pass unchanged).
+- [ ] Resize: handles on any selected element, each target ≥ 24 × 24 px (44 on touch); arrows; − / +; "layout decides" is
+      said when measured ≠ asked by more than 1 px.
+- [ ] Move: by the grip and by the two buttons; a line shows the place; the same element is moved, never a copy; works
+      with and without `moveBefore`; a drag anywhere but the grip never moves an element.
+- [ ] Draw: one mark per tool press; the note box says what the agent is told; a drawing never reaches the mockup's own
+      controls and is never marked built.
+- [ ] Text and delete as in §7.5.
+- [ ] Undo of every step returns the delivered page exactly: same markup, same positions. Redo returns the edited one.
+- [ ] After any mix of edits, "Done" leaves a mockup whose own controls still work.
+- [ ] Drafts and previews survive an app restart and show on a second device; a preview never appears on a newer version.
+- [ ] A new version is checked clean on the note's screen, per the table in §7.7; a note with one unmet change stays open.
+- [ ] A draft that can't be saved keeps everything on screen and says so.
+- [ ] Phone: a swipe scrolls the page except while a draw tool is on; the toolbar stays in reach.
+- [ ] Keyboard: every element can be selected, resized, moved, retyped and deleted without a pointer.
 
 ### Step 4: voice
 
@@ -369,14 +483,17 @@ Each step is useful alone.
 
 | New concept | Asked for, or proposal | Value | What it takes | Decision |
 |---|---|---|---|---|
-| Boards with move, zoom, Fit; a board's name zooms to it | Asked ("full on Figma Canva") | Compare designs, see a whole flow | In-page script, three head buttons | **a** |
-| Resize handles and − / + inside Add a note; "yours, not built yet"; Undo resize | Asked ("resize") | Change a size by hand | In-page script, note data, measurement | **b** |
-| Notes kept on the box | Proposal, needed by b | Drafts survive a restart | New store on the box | part of **b** |
-| Per-note outcome on the next version (built / still open with why) | Proposal, needed by b | "Done" is never claimed for a size that was not met | Measurement; optional one-line answer per note from the agent at `deliver` | part of **b** |
+| Boards with move, zoom, Fit; a board's name zooms to it | Asked ("full on Figma Canva") | Compare designs, see a whole flow | In-page script, three head buttons | **Answered: yes** |
+| Resize, move and draw (pen, arrow, box) inside Add a note; "yours, not built yet" | Asked ("a more complete resizing toolset, including moving things around, drawing") | Change a size or a place by hand; point instead of describing | In-page script (about 30 kB in the example), note data, checks | Asked; how it works is open in **b** and **c** |
+| Change text, Delete this element, Undo and Redo, Select what it sits in | Proposal | Fewer changes to put into words; safe trying | Same script | **a** (`decide-resize`) |
+| Moving means a new place in the order, never a free position | Proposal | The request is exact and can be checked | — | **b** (`decide-move`) |
+| The tools live inside Add a note, not behind a separate Edit button | Proposal | One mode; words and edits in one Send | — | **c** (`decide-mode`) |
+| Notes kept on the box | Proposal, needed by the tools | Drafts survive a restart | New store on the box | part of step 3 |
+| Per-note outcome on the next version (built / still open with why / not checked) | Proposal, needed by the tools | "Done" is never claimed for a change that was not met, or for a drawing | Checks in §7.7; optional one-line answer per note from the agent at `deliver` | part of step 3 |
 | A note's screen ("on “Sandbox limit reached”") | Proposal | A note is read where it was written | Step 1 | none: no new control |
-| Diagram drawn unasked | Proposal | Systems and workflows are easier to follow | Guidance only | **c** |
-| Voice on the open mockup | Asked ("ready for voice") | Hands-free review | Step 4 | in **d** (order) |
-| The order of the steps | — | — | — | **d** |
+| Diagram drawn unasked | Proposal | Systems and workflows are easier to follow | Guidance only | **Answered: yes** |
+| Voice on the open mockup | Asked ("ready for voice") | Hands-free review | Step 4 | — |
+| The order of the steps | — | — | — | **Answered: "order doesn't matter"** |
 
 ## 14. Where the two models disagreed
 
@@ -401,10 +518,22 @@ Each step is useful alone.
 | ajv | 8.20.0 | MIT | already in `package.json` | Validate the `manta-views` block |
 | parse5 | 8.1.1 (7 Nov 2026) | MIT | 1 dependency (`entities`), 387 kB unpacked; 0 advisories | Option for reading the stored HTML at delivery |
 | (none) | — | — | about 60 lines in the example | Pan and zoom |
+| perfect-freehand | 1.2.3 (1 Feb 2026) | MIT | 6.0 M downloads in the week of 21–27 Dec; 5,915 stars; 4.5 kB minified, 2.0 kB gzipped; no dependency | The pen stroke's outline. Inlined in the in-page script with its notice |
+| (none) | — | — | the example's notes and tools together: 452 lines, 30 kB minified, 10.8 kB gzipped (today's `pinScript.mjs` is 17 kB) | Resize, move, the insertion line, arrow, box, undo |
+| *Not used:* moveable | 0.53.0 (3 Dec 2023) | MIT | 0.11 M; 10,760 stars; last push 3 Jun 2024; 249 kB minified, 81 kB gzipped | Exact under zoom in the frame test, but unreleased for three years and fifteen times the note script |
+| *Not used:* interactjs | 1.10.29 (22 Nov 2026) | MIT | 1.0 M; 12,948 stars; 100 kB, 30 kB gzipped | Gestures only, reports screen pixels: the zoom maths and everything else would still be ours |
+| *Not used:* sortablejs | 1.15.7 | MIT | 5.3 M; 37 kB, 12.9 kB gzipped | Reorders the real element during the drag, and its drag copy ignores the zoom |
+| *Not used:* konva, fabric | 10.14.0, 7.4.0 | MIT | 196 kB and 299 kB | A canvas layer: the mockup would stop being a real page |
+| *Not used:* @excalidraw/excalidraw | 0.18.1 | MIT | 31 dependencies | A whole editor with its own file format |
+| *Option, not used:* @zumer/snapdom, html-to-image | 3.11.1, 2.3.59 | MIT | 366 kB and 321 kB | A picture of a drawing for the agent. Both worked in the locked frame; the written description stays the contract |
 | *Not used:* @panzoom/panzoom | 4.6.2 (2 Apr 2026) | MIT | 2,486 stars, last push 2 Nov 2026 | Not needed for boards on a plane |
 | *Not used:* beautiful-mermaid | 1.1.3 (26 Feb 2026) | MIT, depends on elkjs (EPL-2.0 OR GPL-3.0-or-later) | 11,322 stars, last push 6 May 2026 | Replaced by official Mermaid |
 | *Not used:* @mermaid-js/mermaid-cli | 12.2.0 | MIT | needs puppeteer ^25 (a browser) | The `mermaid` package's own command needs none |
 | *Not used:* tldraw | 5.7.0 | needs a licence key in production | — | Paid, and a second file format |
+
+Library test (Chrome 148, a frame with `sandbox="allow-scripts"` and the page policy, boards scaled to 80%): sortablejs,
+interactjs, moveable, perfect-freehand, snapdom and html-to-image all ran with no network request and no console message.
+Konva, fabric, roughjs (4.6.6, 27 kB) and selecto (1.26.3, 64 kB) were sized only, not run.
 
 ## 16. What the recent mockups say (two counts, two methods)
 
@@ -425,29 +554,45 @@ them rather than replacing them; and guessing is not good enough for voice or re
 
 ## 17. Left out
 
-Drawing tools, layers, free rearranging of boards, text editing in place, a second file format, voice on old mockups,
-anything on iPhone beyond stacked boards, drawing diagrams on the box, and changing the stored page from a resize (most
-mockups draw their screens by script, so the box cannot find the element in the file).
+Layers, placing things freely, a second file format, voice on old mockups, voice editing, anything on iPhone beyond stacked
+boards, drawing diagrams on the box, and changing the stored page from an edit (most mockups draw their screens by script,
+so the box cannot find the element in the file; the agent builds the change). The editing tools left out are in §7.1.
 
 ## 18. Checks made on the example page
 
-Chrome 148 through Playwright, files opened directly and inside a frame with `sandbox="allow-scripts"` served with the page
-policy; light and dark; 1440 px, 1024 px touch, 780 px, 759 px, 390 px touch.
+Chrome 148 through Playwright; the scripts are in `docs/screens/visual-mockups/src/checks/` (148 checks, all passing on the
+committed page). Run as a plain file and inside a frame with `sandbox="allow-scripts"` served with the page policy; light
+and dark; 1440 px, 780 px and 390 px touch.
 
-- No console message, no request beyond the page itself, no horizontal overflow, no target under 24 × 24 px (a board's name keeps 24 px when zoomed out to 30%); lowest text
-  contrast 4.63:1.
-- A control wired to nothing: "Not done" by click and by voice. A control with no named result: "Changed, not confirmed".
-- "Don't show the error": nothing pressed, also when the error is showing.
-- A missed resize (a row) stays open with asked and measured; a removed element is "Not placed"; a met one is "Built in v4".
-  The next version carries no preview.
-- Reopening a note sets the screen through the declared choice; the "Start a sandbox" count is not replayed.
-- Phone: no transform, a swipe over the boards scrolls the page (500 → 905 px), a sideways swipe does nothing. Tablet: an
-  up/down swipe over the surface scrolls the page; a sideways one moves the boards.
-- Under the product's real note script (`src/server/pinScript.mjs`): the box reads exactly the four decision spots; all
-  four are placed by id; while the real "Add a note" is on, a click on the mockup's control changes nothing.
+- No console message, no request beyond the page itself, no horizontal overflow, no target under 24 × 24 px (a board's name
+  keeps 24 px when zoomed out); lowest text contrast 4.79:1 in every state, light and dark (the number on a "not checked"
+  note measured 3.79:1 and was fixed).
+- Every tool, by pointer: resize by handle, buttons and keys; move by the grip (the line shows, the same element lands),
+  by the buttons in and out of containers, and a board among boards; Esc cancels a drag; a drag on an element's body moves
+  the boards, never the element; text, with empty refused; delete and put back; pen, arrow, box, and a drawing dragged.
+- **Undo of every step gives back the delivered page exactly** (markup and every element's position), at each width, in
+  the locked frame, and with `moveBefore` removed. Redo gives the edited page again. After "Done" the markup is byte for
+  byte the delivered one once everything is undone.
+- **The mockup still works after editing:** the moved, resized Start button still starts a sandbox; a changed title keeps
+  the user's words through the mockup's own redraw; switching screens is still confirmed; drawings stay with their screen.
+- **Nothing claims a success it did not check:** on the next version each note's sentence was compared with what the page
+  really holds (sizes, order, text, presence). A missed size, a refused move and a refused delete stay open with both
+  values; an element that is gone is "Not placed"; drawings and notes in words are "Not checked"; the next version carries
+  no preview and no drawing.
+- Phone: a finger resizes by a 44 px handle, moves with the buttons, draws one mark while the page stays still, then
+  scrolls again; a finger on a drawing moves the drawing; Undo stays in reach.
+- Keyboard and reduced motion: every element reached by Tab and selected by Enter; Esc steps out and focus returns; Ctrl/⌘ Z
+  in a text field edits the field, elsewhere it undoes a step; no animation runs under reduced motion.
+- Still true from the first version: a control wired to nothing ends in "Not done"; "Don't show the error" presses nothing;
+  reopening a note sets the screen through the declared choice and never replays "Start a sandbox".
+- Under the product's real note script (`src/server/pinScript.mjs`) and reader (`feedbackSpots`): the box reads exactly the
+  three open decisions, all three are placed by id, and while the real "Add a note" is on a click on the mockup's control
+  changes nothing.
 
-**Not checked:** the app's own window (Chromium 126), a real iPhone or iPad, a screen reader, the time the second voice
-choice adds, and Mermaid 13 output in Safari.
+**Not checked:** the app's own window (Chromium 126; only the missing `moveBefore` was imitated), a real iPhone or iPad
+(touch was driven through Chrome), Safari and Firefox, a screen reader, a stylus, how the note box feels at half a phone
+screen, the time the second voice choice adds, and Mermaid 13 output in Safari. The agent in the example is simulated, so
+whether a real agent builds a move or a text change as asked is untested.
 
 ## 19. Sources
 
@@ -466,8 +611,15 @@ choice adds, and Mermaid 13 output in Safari.
 - Research library, "AI design canvases (Claude Design, Figma, Canva) and ways a web page declares its actions" (0 days
   old): Claude Design artboards, drag and resize, pinned comments; WebMCP is a draft; tldraw's licence; download and star
   counts; the Mermaid and beautiful-mermaid tests.
-- Package data (deps.dev, 28 Dec 2026): mermaid 13.0.0, parse5 8.1.1.
-- Modern web guidance: `drag` (handles as buttons, pointer capture, keyboard, a no-drag alternative), `accessibility`.
+- Package data (deps.dev, 28 Dec 2026): mermaid 13.0.0, parse5 8.1.1, perfect-freehand 1.2.3, moveable 0.53.0, interactjs
+  1.10.29, sortablejs 1.15.7, konva 10.14.0, fabric 7.4.0, @excalidraw/excalidraw 0.18.1, @zumer/snapdom 3.11.1,
+  html-to-image 2.3.59. Sizes are this box's own esbuild bundles (minified, then gzip).
+- Research library, "In-page editing libraries (resize, move, reorder, freehand, element screenshot) in a sandboxed frame"
+  (0 days old, marked thin) and "Reordering items on touch screens…" (1 day old: WCAG 2.5.7, a drag needs a way without
+  dragging).
+- Modern web guidance: `drag` (handles as buttons, pointer capture, keyboard, a no-drag alternative), `accessibility`,
+  `drag-and-drop` (a drop marker instead of live reordering, a keyboard way), `move-dom-element-without-losing-state`
+  (`moveBefore` with a fallback), `ime-safe-enter-submit`.
   `2d-panning` is gated as a volatile feature and was not used; pan is plain pointer events with `touch-action: pan-y`.
 
 ### Mermaid text of the diagram on the page
@@ -480,8 +632,8 @@ graph LR
   ctl --> chk[Named result showing?]
   chk -->|yes| done([Done])
   chk -->|no| fail([Not done, and why])
-  note([You add a note or resize]) --> agent[Agent builds the next version]
-  agent --> meas[Measured: as asked?]
+  note([You add a note or edit]) --> agent[Agent builds the next version]
+  agent --> meas[Checked: as asked?]
   meas -->|yes| closed([Note closed])
   meas -->|no| open([Note stays open, with why])
 ```

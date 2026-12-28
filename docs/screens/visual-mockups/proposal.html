@@ -139,7 +139,7 @@ h2 { font-size: 18px; font-weight: 600; line-height: 1.3; }
 /* notes: markers, the selected element and its handles are drawn in the page, like today's markers */
 .mark { position: absolute; display: grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border: 2px solid var(--card); border-radius: 12px; background: var(--accent); color: var(--on-accent); font: 600 12px/1 var(--sans); cursor: pointer; }
 .mark.inkm { background: light-dark(#B4136F, #FF7AC3); }
-.mark.sent { background: var(--border-strong); } .mark.built { background: var(--ok); } .mark.open { background: var(--warn); }
+.mark.sent { background: light-dark(#5B6779, #8E9BB0); } .mark.built { background: var(--ok); } .mark.open { background: var(--warn); }
 .mine { position: absolute; border: 1.5px dashed var(--accent); border-radius: 4px; pointer-events: none !important; }
 .mine span { position: absolute; left: 16px; top: -11px; font: 600 10px/1 var(--sans); padding: 3px 5px; border-radius: 3px; background: var(--accent); color: var(--on-accent); white-space: nowrap; }
 .selbox { position: absolute; border: 2px solid var(--accent); border-radius: 4px; pointer-events: none !important; }
@@ -513,7 +513,7 @@ code { font-family: var(--mono); font-size: .88em; background: var(--fill); padd
       <li>Ordinary controls already cover most switching in recent mockups. Two counts on the same nine files: 132 enabled options, 130 of them changing the page visibly (each started from another option); and a run in sequence, 135 options: 107 changed, 21 were already selected, 7 failed because an earlier choice had removed the control.</li>
       <li>The diagram was drawn with Mermaid 13.0.0 (MIT, released 16 Dec 2026) when this page was written: one wide drawing and two narrow ones for a phone, about 21 kB together, with no script. Its boxes carry no note ids in this file: today each id would be listed as a question to you.</li>
       <li>Moving and zooming the boards is about 60 lines written for this example, with no library. In the product it would live in the viewer or the box’s own script, never in each mockup.</li>
-      <li>The pen uses perfect-freehand 1.2.3 (MIT, 5 kB, inlined here). Resize, move, the line that shows where a move lands, and undo are written for this example with no library: the free ones tried (Moveable, interact.js, SortableJS) each weigh two to fifteen times today’s whole in-page note script, and Moveable has had no release since December 2023. All were run inside a locked frame like this one.</li>
+      <li>The pen uses perfect-freehand 1.2.3 (MIT, 5 kB, inlined here). Resize, move, the line that shows where a move lands, and undo are written for this example with no library. Every tool together, notes included, is about 30 kB here (today’s in-page note script is 17 kB). The free libraries tried each do one of these jobs and weigh more than that alone: SortableJS 37 kB, interact.js 100 kB, Moveable 249 kB with no release since December 2023. All were run inside a locked frame like this one.</li>
       <li>Not checked: the app’s own window, a real iPhone, and how long the second voice choice takes.</li>
     </ul>
   </details>

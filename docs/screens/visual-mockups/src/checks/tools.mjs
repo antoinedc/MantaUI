@@ -24,7 +24,8 @@ await p.click('#m-prev'); ok('Move up: back home drops the move', !(await p.isVi
 await p.click('#m-prev'); await p.click('#m-prev')
 ok('Move up twice: into the title row', /in Title row/.test(await p.textContent('#c-place')) && /Move left/.test(await p.textContent('#m-prev')), await p.textContent('#c-place') + ' | ' + await p.textContent('#m-prev'))
 // ---- move by dragging the grip: Start button above the list
-await p.click(E('a', 'capacity-ready', 'Start button')); await p.waitForTimeout(300)   // the boards slide up to clear the note box
+// close the note box first: Playwright scrolls the page to reach a target the box covers, and the drag below needs the list in view
+await p.keyboard.press('Escape'); await p.evaluate(() => document.querySelector('#viewer').scrollIntoView()); await p.click(E('a', 'capacity-ready', 'Start button')); await p.waitForTimeout(300)
 let [gx, gy] = await centre(p, '#grip'); const [, ly, lr] = await centre(p, E('a', 'capacity-ready', 'List'))
 await p.mouse.move(gx, gy); await p.mouse.down(); for (let i = 1; i <= 12; i++) await p.mouse.move(gx + 60, gy + (lr.y + 3 - gy) * i / 12)
 const dropShown = await p.isVisible('#drop'); await p.screenshot({ path: 'm-drag.png' }); await p.mouse.up(); await p.waitForTimeout(300)
