@@ -680,6 +680,7 @@ All ids live in `src/server/boxCapabilities.mjs` `BOX_CAPABILITIES`; format
 | `handoff-thread-1` | handoff | `thread:get`, `threadId` on every window, `view.handoff`, `opencode:search-messages` `thread:true`, `sessions:close` `wholeThread:true` | B1 | accessor; unknown channel |
 | `handoff-run-1` | handoff | `handoff:create` `start: true` hands off by itself; `handoff.state` waiting / running, `paused` | B2 | a suggestion, no pause |
 | `handoff-queue-1` | handoff | a message sent during a handoff waits on the box: `opencode:prompt` answers `held`, listed in `inbox` | queue A | the composer pauses, as before |
+| `page-changes-1` | visual mockups | `artifacts:page-changes` / `-write` / `-sent` / `-checked` and `page.changes`: the box keeps notes and changes on a page | T1 | notes stay in the app’s memory |
 | `needs-context-1` | work modes | S1 (W5b): `needs:context`, `contextKey` on Needs-you entries | UI P0 | accessor; unknown channel |
 | `question-act-1` | iPhone app | B2: `act` on questions and tracker holds, `via` / `confirmed` on the answer calls | A1 | part hidden; a voice answer needs a tap |
 | `question-push-1` | iPhone app | B2: answers, `answerRef`, `confirm`, `badge`, `timeSensitive` on the decision alert | A1 | part hidden |

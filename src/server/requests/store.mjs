@@ -170,7 +170,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       const askColumns = new Set(d.prepare("PRAGMA table_info(ask)").all().map((c) => c.name));
       for (const [name, type] of [["work_session", "TEXT"], ["opening", "TEXT"], ["merged_into", "TEXT"], ["seen_at", "INTEGER"], ["opened_message", "TEXT"],
         // what an open line waits for or needs from the user, and the tries to get an unexplained one moving
-        ["needs_text", "TEXT"], ["wait_text", "TEXT"], ["wait_until", "INTEGER"], ["wait_at", "INTEGER"], ["picks", "INTEGER"], ["picked_at", "INTEGER"], ["gave_up", "INTEGER"]]) {
+        ["needs_text", "TEXT"], ["wait_text", "TEXT"], ["wait_until", "INTEGER"], ["wait_at", "INTEGER"], ["picks", "INTEGER"], ["picked_at", "INTEGER"], ["gave_up", "INTEGER"],
+        ["wait_ref", "TEXT"]]) {
         if (!askColumns.has(name)) d.exec(`ALTER TABLE ask ADD COLUMN ${name} ${type}`);
       }
       d.exec(`CREATE INDEX IF NOT EXISTS ask_recent ON ask(project_slug,updated_at);

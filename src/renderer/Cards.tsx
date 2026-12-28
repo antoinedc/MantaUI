@@ -284,6 +284,8 @@ export function PermissionCard({
 // "(Recommended)" suffix, badge as a pill and preselect only for
 // single-select. Multiple questions → numbered sections + "N of M answered"
 // + one Submit. One dismissal affordance: the trailing Dismiss text action.
+// In a single choice a typed answer replaces the option: typing clears it, and an
+// option picked afterwards is sent instead (the text stays, dimmed).
 //
 // Needs you's tracker questions use the same card with `answerInline` (off by default, so task and chat questions are untouched):
 // Submit stays enabled and an empty press says what is missing (native-style validation, the field focused), `custom: false` hides the
@@ -325,7 +327,6 @@ export function QuestionCard({
    * Needs you's card for a task's question with several parts or a multiple choice: no card chrome of its own, and several questions start folded behind the first one.
    * While folded the primary shows them all instead of submitting: an answer the person hasn't seen (a preselected recommended one) is never sent.
    * Unfolding moves focus to the second question, so a second Enter doesn't press the Submit that took that button's place.
-   * Typing in a single choice clears its chosen option: the typed answer is sent alone.
    */
   bare?: boolean;
   request: QuestionRequest;
@@ -404,6 +405,9 @@ export function QuestionCard({
   const [missing, setMissing] = useState(false);
   const showMissing = answerInline && missing && !canSubmit;
 
+  // What will be sent of the typed text. Typing clears a single choice, so an option still chosen there was picked after the typing: the later answer is the one sent.
+  const typed = customValues.map((v, i) => (!parsedQuestions[i]?.info.multiple && selected[i].size > 0 ? "" : v));
+
   function handleSubmit() {
     // a press is taken once: while its call is out (`busy`) another changes nothing
     if (busy != null) return;
@@ -417,8 +421,6 @@ export function QuestionCard({
       (parsedQuestions[0]?.options.length ? groupRef.current?.querySelector("input") : fieldRef.current)?.focus();
       return;
     }
-    // typing clears a single choice (bare form), so an option still chosen there was picked after the typing: the later answer is the one sent
-    const typed = customValues.map((v, i) => (bare && !parsedQuestions[i].info.multiple && selected[i].size > 0 ? "" : v));
     onReply(buildQuestionAnswers(selected, typed), {
       selected: Array.from(selected[0] ?? []),
       typed: (typed[0] ?? "").trim(),
@@ -431,7 +433,7 @@ export function QuestionCard({
   const isMulti = totalQuestions > 1;
   const singleInfo = totalQuestions === 1 ? parsedQuestions[0]?.info : undefined;
   const recommended = parsedQuestions[0]?.options.find((o) => o.recommended);
-  const goWithOn = answerInline && !!recommended && selected[0]?.size === 1 && selected[0].has(recommended.origLabel) && !(customValues[0] ?? "").trim();
+  const goWithOn = answerInline && !!recommended && selected[0]?.size === 1 && selected[0].has(recommended.origLabel) && !(typed[0] ?? "").trim();
   const primaryLabel = folded ? `Show all ${totalQuestions} questions` : busy === "submit" ? "Sending…" : goWithOn ? `Go with “${recommended!.displayLabel}”` : failed ? "Submit again" : "Submit";
 
   // One option row — the spec's full-width `.opt` button. Selected/hover →
@@ -491,12 +493,18 @@ export function QuestionCard({
   // The `.ask-free` free-text box — a bordered container with a leading Send
   // icon and a transparent input. Enter submits when the request is answerable.
   function renderFreeText(qIdx: number, hasOptions: boolean) {
-    const setValue = (v: string) =>
+    const setValue = (v: string) => {
       setCustomValues((prev) => {
         const next = [...prev];
         next[qIdx] = v;
         return next;
       });
+      if (!parsedQuestions[qIdx].info.multiple && v.trim()) {
+        setSelected((prev) => prev.map((s, i) => (i === qIdx ? new Set<string>() : s)));
+      }
+    };
+    // text an option picked afterwards has replaced stays in the box, dimmed
+    const textColor = (customValues[qIdx] ?? "").trim() && !typed[qIdx] ? "text-text-faint" : "text-text";
     if (answerInline) {
       // The IME's confirming Enter must not send: `isComposing`, and keyCode 229 for the Safari ordering bug (guide ime-safe-enter-submit).
       const onKeyDown = (e: KeyboardEvent) => {
@@ -514,7 +522,7 @@ export function QuestionCard({
         "aria-label": hasOptions ? "Or type your own answer" : "Your answer",
         "aria-invalid": showMissing && !hasOptions ? true : false,
         "aria-describedby": showMissing && !hasOptions ? errorId : undefined,
-        className: "flex-1 min-w-0 bg-transparent border-0 outline-none text-meta text-text placeholder:text-text-faint",
+        className: `flex-1 min-w-0 bg-transparent border-0 outline-none text-meta ${textColor} placeholder:text-text-faint`,
       };
       return (
         <>
@@ -557,20 +565,14 @@ export function QuestionCard({
           type="text"
           placeholder="Or type your own answer…"
           value={customValues[qIdx]}
-          onChange={(e) => {
-            const v = e.target.value;
-            setValue(v);
-            if (bare && !parsedQuestions[qIdx].info.multiple && v.trim()) {
-              setSelected((prev) => prev.map((s, i) => (i === qIdx ? new Set<string>() : s)));
-            }
-          }}
+          onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && canSubmit) {
               e.preventDefault();
               handleSubmit();
             }
           }}
-          className="flex-1 min-w-0 bg-transparent border-0 outline-none text-meta text-text placeholder:text-text-faint"
+          className={`flex-1 min-w-0 bg-transparent border-0 outline-none text-meta ${textColor} placeholder:text-text-faint`}
         />
       </div>
     );
