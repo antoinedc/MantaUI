@@ -181,7 +181,7 @@ const NEGATIONS = new Set([
 ]);
 const negations = (words) => words.filter((w) => NEGATIONS.has(w)).length;
 const SENDING = new Set(["send", "submit", "share", "envoie", "envoies", "envoyer", "envoyez", "envoi", "partage", "partager", "partagez", "soumets", "soumettre", "transmets", "transmettre"]);
-const ALL_WORDS = new Set(["all", "both", "every", "them", "tout", "tous", "toute", "toutes"]);
+const ALL_WORDS = new Set(["all", "both", "every", "everything", "them", "tout", "tous", "toute", "toutes"]);
 const ALL_PHRASES = /\b(?:the notes|les notes|les deux|envoie les|envoyer les|envoyez les)\b/;
 
 export const SEND_OR_NOT = TEXTS.en.sendOrNot;
@@ -321,7 +321,9 @@ const PLAIN_SEND = new Set([
   ..."a an one please can could would will you now yeah and then just for me my i have open current left wrote made added him her to hey alright right so um uh here there last".split(" "),
   ..."un une celle ci celui c' cette ce l' s' stp svp tu peux pouvez pourrais veux voudrais je j' me moi lui leur donc alors maintenant d' accord daccord que qu' viens de ai ajouter ecrire ecrite ajoutee faite ouverte actuelle ici euh bon hein".split(" "),
 ]);
-const isPlainSend = (text) => normalized(text).every((w) => PLAIN_SEND.has(w));
+// and, when what would go is every draft, the words that say all of them or how many
+const PLAIN_ALL = new Set([...ALL_WORDS, "of", "mes", "both", ...Object.keys(CARDINALS), ...Object.keys(TENS)]);
+const isPlainSend = (text, all) => normalized(text).every((w) => PLAIN_SEND.has(w) || (all && (PLAIN_ALL.has(w) || /^\d+$/.test(w))));
 
 /** `which` of `send_notes`: "this", "all", the numbers of a plain list, or null for anything else. */
 export function parseWhich(which) {
@@ -353,7 +355,7 @@ function sendsWhatHeSaid(which, { latest, words, screen, leftNote, saidAll, plai
   const going = which === "all" ? drafts : which === "this" ? [current] : which;
   const same = (list) => list.length === going.length && list.every((n) => going.includes(n));
   if (said.counts.some((count) => count !== going.length)) return false;
-  if (!said.named.length) return which === "all" || (isPlainSend(plainIn) && same([current])) || (saidAll && same(drafts));
+  if (!said.named.length) return (which === "all" || same([current]) || (saidAll && same(drafts))) && isPlainSend(plainIn, same(drafts));
   // the screen holds the newest notes only: with that many, a place counted from the first can't be told
   if (notes.length >= NOTES_MAX && said.named.some((x) => x.place > 0)) return false;
   const named = said.named.map((x) => x.number ?? notes.at(x.place > 0 ? x.place - 1 : -1)?.n);

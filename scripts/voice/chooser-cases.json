@@ -756,6 +756,14 @@
    }
   },
   {
+   "id": "p20",
+   "screen": "page",
+   "words": "Send all the notes about the title.",
+   "expect": {
+    "kind": "unclear"
+   }
+  },
+  {
    "id": "p16",
    "words": "Send notes one and three.",
    "expect": {

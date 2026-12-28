@@ -353,3 +353,30 @@ test("a note and news remove the same private text", async () => {
   assert.equal(c.spoken().at(-1), news.spoken().at(-1));
   assert.doesNotMatch(c.spoken().at(-1), /cedar\.example|\d{2} ?\d{2}|40817810|hunter2/);
 });
+
+test("'all the notes' described by what they say is asked about, and nothing is sent", async () => {
+  const rows = [
+    ["send all the notes about the title", "all", "en"],
+    ["send everything about the colours", "all", "en"],
+    ["send all the notes about the title", "1, 2, 3", "en"],
+    ["envoie toutes les notes sur le titre", "all", "fr"],
+    ["envoie tout ce qui parle du bouton", "all", "fr"],
+  ];
+  for (const [words, which, language] of rows) {
+    const asked = language === "fr" ? "Quelle note ? Tu en as trois." : "Which note? You have three.";
+    assert.deepEqual(await sends(words, which, { current: 1, language }), { sent: null, said: asked }, `${words} → ${which}`);
+  }
+});
+
+test("plain ways of saying 'send all' send every draft without a question", async () => {
+  const rows = [
+    "send all", "send all my notes", "send them all", "send everything", "send all of them", "send all three", "send both", "send all 3",
+    "envoie tout", "envoie toutes les notes", "envoie-les toutes", "envoie les trois", "envoie toutes mes notes",
+  ];
+  for (const words of rows) {
+    const notes = words === "send both" ? [note(1), note(2)] : undefined;
+    assert.deepEqual((await sends(words, "all", { current: 1, notes })).sent, "all", words);
+  }
+  // "all" said, but the model singled one note out: still asked
+  assert.equal((await sends("send all", "this", { current: 1 })).sent, null);
+});
