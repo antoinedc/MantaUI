@@ -154,6 +154,13 @@ struct AsksChangedHint: Decodable, Equatable, Sendable {
 enum AskLookup: Equatable, Sendable {
     case session(String)
     case question(String)
+
+    /// Alerts and Home name a question's card `question:<id>`; `asks:find` takes the bare id. nil: not a question's card.
+    static func of(decisionKey key: String) -> AskLookup? {
+        let prefix = "question:"
+        guard key.hasPrefix(prefix), key.count > prefix.count else { return nil }
+        return .question(String(key.dropFirst(prefix.count)))
+    }
 }
 
 /// What `asks:find` answers: which line, in which project.

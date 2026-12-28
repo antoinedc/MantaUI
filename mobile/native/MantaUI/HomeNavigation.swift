@@ -10,6 +10,8 @@ enum HomeRoute: Hashable, Sendable {
     case project(slug: String, name: String)
     /// The project's session list; `folder` is its own conversation's.
     case sessions(slug: String, name: String, tmuxSession: String, folder: String)
+    /// One side chat of a project, by its ask id: that id outlives a handoff of its conversation.
+    case line(project: String, ask: String)
     /// nil: every project.
     case artifacts(slug: String?)
     /// One folder of a project's files; `root` nil: the box is asked, `folder` nil: the root.

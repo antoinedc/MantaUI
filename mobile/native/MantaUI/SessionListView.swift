@@ -339,6 +339,8 @@ struct SessionListView: View {
                     Task { await store.refresh() }
                 }
                 .onDisappear { sessionsShown = false }
+        case .line(let project, let ask):
+            LineScreen(project: project, ask: ask, eventStore: eventStore, path: $path, actions: homeActions)
         case .artifacts(let slug):
             ArtifactsScreen(slug: slug, eventStore: eventStore)
                 .safeAreaInset(edge: .bottom) {

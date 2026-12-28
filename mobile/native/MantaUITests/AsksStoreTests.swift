@@ -305,4 +305,10 @@ final class AsksStoreTests: XCTestCase {
         let bare = #"{"project":"harbor","ask":"ask_a"}"#
         XCTAssertNil(try JSONDecoder().decode(AskPlace.self, from: Data(bare.utf8)).title)
     }
+
+    func testADecisionKeyIsLookedUpByItsBareQuestionId() {
+        XCTAssertEqual(AskLookup.of(decisionKey: "question:sq_1"), .question("sq_1"))
+        XCTAssertNil(AskLookup.of(decisionKey: "merge:pr_1"))
+        XCTAssertNil(AskLookup.of(decisionKey: "question:"))
+    }
 }
