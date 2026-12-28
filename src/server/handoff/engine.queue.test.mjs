@@ -304,3 +304,18 @@ test("resuming a paused box does not drain a queue whose handoff is still being 
   assert.deepEqual(w.acceptedIds("ses_p"), []);
   await finish();
 });
+
+test("a refused message follows the conversation through a later handoff", async () => {
+  const { w, finish } = await writingWorld();
+  await send(w, "msg_a");
+  w.failures.send.push(null, { status: 400 });
+  await finish();
+  const succ = records(w)[0].successorId;
+  w.generateText = FULL_BODY;
+  await w.engine.create({ sessionId: succ, trigger: "button", start: true });
+  await settle(40);
+  const next = w.engine.successorOf(succ);
+  assert.ok(next, "handed off again");
+  assert.deepEqual(ids(w, next), ["msg_a"]);
+  assert.deepEqual(ids(w, succ), []);
+});

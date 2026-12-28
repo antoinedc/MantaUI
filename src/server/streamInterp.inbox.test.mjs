@@ -23,7 +23,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function make({ listInbox, epoch = "epoch-1" } = {}) {
+function make({ listInbox, epoch = "epoch-1", heldItems } = {}) {
   const events = [];
   const calls = [];
   let clock = 1_000_000;
@@ -32,6 +32,7 @@ function make({ listInbox, epoch = "epoch-1" } = {}) {
     publish: (e) => events.push(e),
     now: () => clock,
     epoch,
+    ...(heldItems ? { heldItems } : {}),
     listInbox: listInbox
       ? (sid) => {
           calls.push(sid);
@@ -451,4 +452,32 @@ test("emitCommandExecuted publishes the commandExecuted frame (K6)", () => {
   const { interp, events } = make();
   interp.emitCommandExecuted(SID, { messageID: "msg_c", name: "review", arguments: "HEAD~1" });
   assert.deepEqual(events, [{ kind: "stream", sub: "commandExecuted", sessionId: SID, payload: { messageID: "msg_c", name: "review", arguments: "HEAD~1" } }]);
+});
+
+// ---- messages waiting for a handoff (held on the box) -------------------------------
+
+const waiting = (id, delivery = "steer") => ({ id, text: id, delivery, createdAt: 200, attachmentCount: 0 });
+
+test("waiting messages are listed after OpenCode's own, one row per id, with a higher rev on every change", async () => {
+  let held = [];
+  const { interp, frames } = make({ listInbox: async () => [rawItem("msg_1")], heldItems: () => held });
+  await interp.getInbox(SID);
+  held = [waiting("msg_1"), waiting("msg_2", "queue")];
+  interp.heldChanged(SID);
+  held = [waiting("msg_2", "steer")];
+  interp.heldChanged(SID);
+  const [, a, b] = frames();
+  assert.deepEqual(a.items.map((i) => i.id), ["msg_1", "msg_2"]);
+  assert.equal(a.items[0].createdAt, 100, "OpenCode's row wins");
+  assert.equal(b.items[1].delivery, "steer");
+  assert.ok(b.rev > a.rev && a.rev > frames()[0].rev);
+  assert.deepEqual((await interp.getInbox(SID)).items.map((i) => i.id), ["msg_1", "msg_2"]);
+});
+
+test("a change to the waiting messages of a session not yet listed reads its inbox first", async () => {
+  const { interp, frames, calls } = make({ listInbox: async () => [], heldItems: () => [waiting("msg_2")] });
+  interp.heldChanged(SID);
+  await tick();
+  assert.deepEqual(calls, [SID]);
+  assert.deepEqual(frames().at(-1).items.map((i) => i.id), ["msg_2"]);
 });
