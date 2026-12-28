@@ -100,6 +100,8 @@ describe("a voice call in App", () => {
     await act(async () => void (await runWindowCommand("open_project", { project: "envie" })));
     await settle();
     await press(q('nav[aria-label="Project view"] button:nth-of-type(2)')!);
+    // (the opened conversation focuses its message box a frame later; a browser ignores that once the call hides the box, jsdom doesn't)
+    await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
     await press(talk());
     await act(async () => f.answer());
     await settle();

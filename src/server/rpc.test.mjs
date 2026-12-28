@@ -3040,10 +3040,11 @@ test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats 
 
 test("servers:* go to the servers' calls, and say so when the box has none", async () => {
   const asked = [];
-  const servers = { list: async () => "list", addCommand: async () => "command", remove: async (input) => (asked.push(input), "removed") };
+  const servers = { list: async () => "list", addCommand: async () => "command", remove: async (input) => (asked.push(input), "removed"), time: async () => "time", timeSteps: async (input) => (asked.push(input), "steps") };
   const handlers = buildHandlers({ ...makeDeps([]), servers });
   assert.deepEqual([await handlers["servers:list"](), await handlers["servers:addCommand"](), await handlers["servers:remove"]({ id: "s1" })], ["list", "command", "removed"]);
-  assert.deepEqual(asked, [{ id: "s1" }]);
+  assert.deepEqual([await handlers["servers:time"](), await handlers["servers:timeSteps"]({ id: "j1" })], ["time", "steps"]);
+  assert.deepEqual(asked, [{ id: "s1" }, { id: "j1" }]);
   const none = buildHandlers(makeDeps([]));
   assert.equal((await none["servers:list"]()).ok, false);
 });
@@ -3081,33 +3082,30 @@ test("a /rpc response goes out once, as plain JSON, when compression fails", asy
   }
 });
 
-test("a client that disconnects while its response is compressed gets nothing written", async () => {
-  const big = { text: "repetitive payload ".repeat(400) };
-  const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
+/** Answers a large body, with `during` happening while it is being compressed. */
+async function sendBigWhile(req, res, during) {
   const compress = (raw, options, done) => {
-    res.destroyed = true; // the socket closed meanwhile
+    during();
     setImmediate(() => gzip(raw, options, done));
   };
-  handleRpcRequest({ "x:big": () => big }, "x:big", req, res, { compress });
+  handleRpcRequest({ "x:big": () => ({ text: "repetitive payload ".repeat(400) }) }, "x:big", req, res, { compress });
   req._fire("data", JSON.stringify({ args: [] }));
   await req._fire("end");
+}
+
+test("a client that disconnects while its response is compressed gets nothing written", async () => {
+  const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
+  await sendBigWhile(req, res, () => { res.destroyed = true; }); // the socket closed meanwhile
   assert.equal(res.status, null);
   assert.equal(res.body, null);
 });
 
 test("a request error during compression doesn't send a second response", async () => {
-  const big = { text: "repetitive payload ".repeat(400) };
   const { req, res } = fakeExchange({ acceptEncoding: "gzip" });
   let writes = 0;
   const writeHead = res.writeHead;
   res.writeHead = function (...args) { writes++; writeHead.apply(this, args); };
-  const compress = (raw, options, done) => {
-    req._fire("error", new Error("aborted"));
-    setImmediate(() => gzip(raw, options, done));
-  };
-  handleRpcRequest({ "x:big": () => big }, "x:big", req, res, { compress });
-  req._fire("data", JSON.stringify({ args: [] }));
-  await req._fire("end");
+  await sendBigWhile(req, res, () => req._fire("error", new Error("aborted")));
   assert.equal(writes, 1);
   assert.equal(res.status, 200);
 });

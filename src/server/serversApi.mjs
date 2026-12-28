@@ -1,5 +1,6 @@
-// The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove`, `servers:setLimit` and the
-// `servers.changed` hint. Types: `src/shared/servers.ts`.
+// The app's calls about the user's own servers (#486): `servers:list`, `servers:addCommand`, `servers:remove`, `servers:setLimit`, the
+// sandbox time report's `servers:time` and `servers:timeSteps` (sandboxTime/api.mjs) and the `servers.changed` hint. Types:
+// `src/shared/servers.ts`.
 import { statfs as fsStatfs } from "node:fs/promises";
 import nodeOs, { homedir } from "node:os";
 import { isPrivateServerUrl } from "../shared/transport.mjs";
@@ -74,8 +75,9 @@ export async function readBox({ runningTasks, places, limits, platform = process
 /**
  * `views()`: `workers.servers()`. `box()`: `readBox`. `address()`: where a server would reach this box, "" without one. `publish()`: sends
  * `servers.changed`. `setFreestyleLimit(key, value)`: `workers.setFreestyleLimit`. `setTaskLimit(value)`: `local.setTaskLimit`.
+ * `sandboxTime`: `createSandboxTime()`.
  */
-export function createServersApi({ ownServers, views, box, sandboxes, setFreestyleLimit, setTaskLimit, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
+export function createServersApi({ ownServers, views, box, sandboxes, setFreestyleLimit, setTaskLimit, sandboxTime, address, publish, platform = process.platform, log = (line) => console.warn(`[servers] ${line}`) }) {
   let told;
   let checking = false;
   let again = false;
@@ -149,6 +151,8 @@ export function createServersApi({ ownServers, views, box, sandboxes, setFreesty
         return failed("setLimit", "Manta could not save this limit. Try again.")(e);
       }
     },
+    time: () => sandboxTime.time(),
+    timeSteps: (input) => sandboxTime.timeSteps(input),
     /** Something of a server may have changed: `servers.changed` goes out if the list did. Never throws. */
     async changed() {
       if (checking) return void (again = true);

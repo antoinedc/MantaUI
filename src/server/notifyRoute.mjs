@@ -91,6 +91,11 @@ export function createNotify({ conversationKind, projectOfSession, reachOf = asy
       if (key) ledger.forgetCard(key);
       throw e;
     }
+    // answered while it waited to be said in a voice call: nothing was sent
+    if (out?.withdrawn) {
+      if (key) ledger.forgetCard(key);
+      return refuse("answered", REPLIES.answered, sid, key);
+    }
     if (out?.unreached) {
       if (key) ledger.forgetCard(key);
       return refuse("unreachable", REPLIES.unreachable, sid, key);

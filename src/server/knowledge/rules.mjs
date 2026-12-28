@@ -122,10 +122,22 @@ const DDL2 = `
   CREATE INDEX IF NOT EXISTS curator_contrib_path ON curator_contrib(path);
 `;
 
+// Once: the released version dropped a stopped project's rows before its page was rewritten, so a pending or given-up page looked
+// clean to the off-box check (offBox.mjs). Put a row back for each. A pending list that isn't valid JSON must not stop the start.
+const DDL3 = `
+  INSERT OR REPLACE INTO curator_contrib (path, ref, slug, at)
+    SELECT json_extract(p.value, '$.path'), 'stopped:' || s.value, s.value, 0
+    FROM kv, json_each(CASE WHEN json_valid(kv.value) THEN kv.value ELSE '[]' END) p, json_each(p.value, '$.slugs') s
+    WHERE kv.key = 'downgrade.pendingRewrites';
+  INSERT OR REPLACE INTO curator_contrib (path, ref, slug, at)
+    SELECT substr(summary, 19), 'stopped:', '', 0 FROM changes WHERE kind = 'skipped' AND summary LIKE 'Gave up rewriting %';
+`;
+
 /** deps: store, state, now. */
 export function createRulesStore({ store, state, now = Date.now } = {}) {
   state.migrate("curator-rules-1", DDL);
   state.migrate("curator-rules-2", DDL2);
+  state.migrate("curator-rules-3", DDL3);
   const db = state.db;
   const path = (slug) => `projects/${slug}/rules.md`;
 

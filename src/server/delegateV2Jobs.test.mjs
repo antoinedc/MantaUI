@@ -367,9 +367,21 @@ test("C1 startJob: a non-repository job (no worktree) is NOT moved", async () =>
   assert.doesNotMatch(w.calls.send[0].text, /isolated git worktree/);
 });
 
+/** Fill every running place of `engine`: → the tasks' ids, and `launch(i, extra)` for the next one. */
+async function fillBox(engine) {
+  const launch = async (i, extra = {}) => {
+    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true, ...extra }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res;
+  };
+  const ids = [];
+  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  return { launch, ids };
+}
+
 // ---- agent jobs (agents phase 1): `agent`, `isolation`, `agentName`, `request` ----
 
-const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "question", "question_withdraw"];
+const READ_ONLY_KEYS = ["read", "glob", "grep", "list", "webfetch", "websearch", "todowrite", "progress_report", "external_directory", "research_fetch", "research_read", "research_search", "research_library_find", "research_library_save", "knowledge_search", "knowledge_read", "question", "question_withdraw"];
 
 test("agent job, isolation none: no worktree, no move, the agent reaches create AND send, a read-only ruleset, no commit advice", async () => {
   const w = world();
@@ -461,6 +473,17 @@ test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the fol
   assert.ok(bare.some((r) => r.permission === "external_directory" && r.pattern === "/h/.local/share/opencode/tool-output/*"));
   const withDir = buildReadOnlyAgentRuleset({ home: "/h", agentDir: "/h/.manta/agents/a/" });
   assert.deepEqual(withDir.at(-1), { permission: "external_directory", pattern: "/h/.manta/agents/a/**", action: "allow" });
+});
+
+test("an agent task may search and read shared knowledge, never write a note: read-only and worktree tasks alike", async () => {
+  for (const isolation of ["none", "worktree"]) {
+    const w = world();
+    await start(w, { agent: "agent-scout", isolation, agentDir: "/home/x/.manta/agents/scout" });
+    const rules = w.calls.create[0].permission;
+    assert.deepEqual(rules[0], { permission: "*", pattern: "**", action: "deny" }, isolation);
+    for (const t of ["knowledge_search", "knowledge_read"]) assert.equal(rules.findLast((r) => r.permission === t)?.action, "allow", `${isolation}: ${t}`);
+    assert.ok(!rules.some((r) => r.permission === "knowledge_note" && r.action === "allow"), `${isolation}: knowledge_note`);
+  }
 });
 
 /** A refused launch made no session, move, window or message and left no job record. */
@@ -1674,13 +1697,7 @@ test("on the real store: queue start, pause at the next step, stop and continue 
   delete w.deps.save;
   const engine = createDelegateEngine(w.deps);
   const record = async (id) => (await loadJobs()).find((j) => j.id === id);
-  const launch = async (i) => {
-    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true }));
-    assert.equal(res.ok, true, JSON.stringify(res));
-    return res;
-  };
-  const ids = [];
-  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const { launch, ids } = await fillBox(engine);
   const queued = await launch(DEFAULT_MAX_RUNNING_JOBS);
   assert.equal(queued.queued, true);
 
@@ -2806,7 +2823,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 7 + 2);
+  assert.equal(withResearch.length, caller.length + 9 + 2);
   for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
@@ -7743,13 +7760,7 @@ test("routine run that waited in the queue: its chat's window was closed meanwhi
   w.windows.push({ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO });
   const engine = createDelegateEngine(w.deps);
   const record = async (id) => (await loadJobs()).find((j) => j.id === id);
-  const launch = async (i, extra = {}) => {
-    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true, ...extra }));
-    assert.equal(res.ok, true, JSON.stringify(res));
-    return res;
-  };
-  const ids = [];
-  for (let i = 0; i < DEFAULT_MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const { launch, ids } = await fillBox(engine);
   const queued = await launch(DEFAULT_MAX_RUNNING_JOBS, { routine: ROUTINE });
   assert.equal(queued.queued, true);
   w.windows.splice(w.windows.findIndex((x) => x.opencodeSessionId === PARENT), 1);

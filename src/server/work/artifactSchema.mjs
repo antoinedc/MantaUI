@@ -34,6 +34,11 @@ CREATE INDEX IF NOT EXISTS artifact_version ON artifact(version_key, created_at)
 CREATE INDEX IF NOT EXISTS artifact_item ON artifact(item_id);
 CREATE INDEX IF NOT EXISTS item_link_ref ON item_link(kind, ref);
 CREATE INDEX IF NOT EXISTS dispatch_session ON dispatch(session_id);
+CREATE TABLE IF NOT EXISTS page_change (
+  lineage TEXT NOT NULL, id TEXT NOT NULL, n INTEGER NOT NULL, state TEXT NOT NULL, rev INTEGER NOT NULL,
+  body TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (lineage, id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS page_change_head (
+  lineage TEXT PRIMARY KEY, rev INTEGER NOT NULL, sent_n INTEGER NOT NULL DEFAULT 0, sent_line TEXT, updated_at INTEGER NOT NULL);
 `;
 
 /** Create the artifact tables and indexes on an open `DatabaseSync` (the tracker tables must already exist, which the store guarantees). */
