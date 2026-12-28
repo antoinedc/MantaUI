@@ -156,7 +156,7 @@ npm registry, npm download counts and GitHub, read 28 December 2026.
 
 ## 10. Risks
 - Figures are estimates; the page says so. A background server left running counts while its task runs and drops out when the task ends.
-- At 30 days the first reading may take about a minute of skeleton (six times today's 5 to 9 s), once per box or rule change.
+- At 30 days the first reading may take 4 to 5 minutes of skeleton when the store isn't in memory (42 to 45 s today; about 8 s when it is), once per box or rule change.
 - The task store itself is never trimmed (1.36 GB after five days). Not part of this work.
 
 ---

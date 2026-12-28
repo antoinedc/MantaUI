@@ -405,11 +405,13 @@ function Opened({ task, title, at, steps }: { task: TimeTask; title: string; at:
                     {s.runs > 1 && <small>{s.runs} runs</small>}
                     {s.inside && <small>{insideText(s.inside)}</small>}
                     {s.now && (
-                      <span className="now">
+                      <>
                         {" "}
-                        <PulseDot />
-                        Running now
-                      </span>
+                        <span className="now">
+                          <PulseDot />
+                          Running now
+                        </span>
+                      </>
                     )}
                   </th>
                   <td>
