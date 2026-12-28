@@ -4,11 +4,12 @@ import { makeLive } from "./liveKit.mjs";
 import { askStores } from "../fixtures/askStores.mjs";
 import { createThreadResolver } from "../handoff/thread.mjs";
 import { createAskStore } from "../asks/store.mjs";
-import { askOfSession } from "../asks/work.mjs";
+import { noteCleared, sideChatOf } from "../asks/work.mjs";
+import { buildHandlers } from "../rpc.mjs";
 
 /**
  * A project whose main chat is `ses_main`, with one line opened from it. The line's conversation is `ses_side`.
- * `lineOf` is the box's own: the ask record read through the conversation's handoff chain.
+ * `lineOf` and the note a clear makes are the box's own: the ask record read through the conversation's handoff chain.
  */
 async function world(t, spec, fn) {
   const { store: requests } = askStores(t, "side-main-");
@@ -30,15 +31,28 @@ async function world(t, spec, fn) {
   const world = makeLive({
     thread: false,
     successors,
-    projects: { ses_main: "envie", ses_main2: "envie", ses_side: "envie", ses_side2: "envie", ses_other_chat: "envie" },
-    lineOf: (sid) => askOfSession(asks, thread, sid),
+    projects: { ses_main: "envie", ses_main2: "envie", ses_side: "envie", ses_side2: "envie", ses_other_chat: "envie", ses_cleared: "envie", ses_cleared_again: "envie", ses_handed: "envie" },
+    lineOf: (sid) => sideChatOf(asks, thread, sid),
     projectOfMain: async (sid) => (sid.startsWith("ses_main") ? "envie" : sid === "ses_manta" ? null : "envie"),
     ...spec,
   });
   const send = (sessionId, messageId) => world.engine.beforeSend({ sessionId, messageId, origin: "user" });
   const main = () => world.engine.liveChatOf("envie");
+  /** `/clear` in a window showing `sid`, through the box's own handler: the new chat `succ` has no link to the old one. */
+  const clear = (sid, succ) =>
+    buildHandlers({
+      tmux: {
+        listProjects: async () => [{ tmuxSession: "envie", windows: [{ index: 2, opencodeSessionId: sid }] }],
+        restampSessionId: async () => {},
+      },
+      oc: { createSession: async () => ({ id: succ }) },
+      local: { configGet: async () => ({ projects: [{ tmuxSession: "envie", defaultCwd: "/home/dev/projects/envie" }] }) },
+      syncState: { refreshNow: async () => {}, snapshot: () => ({ projects: [] }) },
+      topics: { live: world.engine },
+      noteCleared: (from, to) => noteCleared(asks, thread, from, to),
+    })["opencode:clear-session"]({ sessionName: "envie", windowIndex: 2, cwd: "", title: "" });
   try {
-    await fn({ ...world, world, asks, handOff, line, send, main });
+    await fn({ ...world, world, asks, handOff, line, send, main, clear });
   } finally {
     world.close();
   }
@@ -155,5 +169,51 @@ test("with no real main chat to go back to, the repair leaves the row and says s
     assert.equal(w.engine.liveChatOf("envie"), null);
     assert.equal(w.engine.projectChatOf("ses_side"), null);
     assert.deepEqual(w.engine.roleFacts().threads, []);
+  });
+});
+
+test("clearing a side chat makes another side chat: writing there never moves the main chat, also after a second clear, a handoff and a restart", async (t) => {
+  await world(t, {}, async ({ world: w, line, send, clear, handOff }) => {
+    const main = () => w.engine.liveChatOf("envie");
+    await send("ses_main", "m1");
+    line("ses_side", "ses_main");
+    await clear("ses_side", "ses_cleared");
+    await send("ses_cleared", "m2");
+    assert.equal(main(), "ses_main");
+    await clear("ses_cleared", "ses_cleared_again");
+    await send("ses_cleared_again", "m3");
+    assert.equal(main(), "ses_main");
+    handOff("ses_cleared_again", "ses_handed");
+    w.engine.onConversationReplaced("ses_cleared_again", "ses_handed");
+    w.restart();
+    await send("ses_handed", "m4");
+    assert.equal(main(), "ses_main");
+    assert.equal(w.engine.projectChatOf("ses_handed"), null);
+  });
+});
+
+test("clearing the side chat a box is stuck on never makes the new chat the main chat; the repair still goes back", async (t) => {
+  await world(t, {}, async ({ world: w, live, line, clear }) => {
+    line("ses_side", "ses_main");
+    pointAt(live, "ses_side");
+    await clear("ses_side", "ses_cleared");
+    assert.equal(w.engine.liveChatOf("envie"), null);
+    assert.equal(w.engine.projectChatOf("ses_cleared"), null);
+    w.restart();
+    assert.equal(w.engine.liveChatOf("envie"), null);
+    await w.engine.repairMainChats();
+    assert.equal(w.engine.liveChatOf("envie"), "ses_main");
+  });
+});
+
+test("clearing the main chat is still followed, and the new chat is an ordinary one", async (t) => {
+  await world(t, {}, async ({ world: w, line, send, clear }) => {
+    await send("ses_main", "m1");
+    line("ses_side", "ses_main");
+    await clear("ses_main", "ses_main2");
+    assert.equal(w.engine.liveChatOf("envie"), "ses_main2");
+    await send("ses_main2", "m2");
+    w.restart();
+    assert.equal(w.engine.liveChatOf("envie"), "ses_main2");
   });
 });

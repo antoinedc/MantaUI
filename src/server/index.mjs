@@ -2056,7 +2056,7 @@ const sessionStatus = createSessionStatus({
   loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFactsNow() : null), // phase 3a; null = not built yet
   isSideChat: (sid) => {
     try {
-      return !!sideChatsRef?.work.askOfSession(sid);
+      return !!sideChatsRef?.work.sideChatOf(sid);
     } catch (e) {
       console.warn("[asks] couldn't tell whether this is a side chat, so it isn't shown as a workspace's conversation:", e?.message ?? e);
       return true;
@@ -3226,7 +3226,7 @@ const agentsEngine = createAgentsEngine({
   checkupSummaries,
   asksOffered: (sid) => asks.offeredTo(sid), // the ask record is built further down; a lead brief is asked long after boot
   askLineRole: async (sid) => (sideChatsRef ? sideChatsRef.lineTool.roleOf(sid) : null),
-  isAskWorkSession: (sid) => !!sideChatsRef?.work.askOfSession(sid),
+  isAskWorkSession: (sid) => !!sideChatsRef?.work.sideChatOf(sid),
   topicsLead: {
     projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null),
     liveChatOf: async (slug) => (topicsLeadRef.current ? topicsLeadRef.current.liveChatOf(slug) : undefined), // routines and Conversation: the project's chat; undefined = not built yet
@@ -3618,7 +3618,7 @@ const topicsEngine = createTopicsEngine({
       check: topicContainers,
     }),
   // a side chat (a line's working conversation) is never a project's chat
-  lineOf: (sid) => sideChats.work.askOfSession(sid),
+  lineOf: (sid) => sideChats.work.sideChatOf(sid),
   projectOfMain: async (sid) => {
     const read = await oc.readSession(sid);
     if (read.state !== "found") return read.state === "missing" ? null : undefined;
@@ -4236,6 +4236,7 @@ rpcHandlers = buildHandlers({
   agentReads,
   topics: topicsEngine,
   asksRead: sideChats.asksRead,
+  noteCleared: sideChats.work.noteCleared,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,

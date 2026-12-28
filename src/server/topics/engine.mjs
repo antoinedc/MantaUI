@@ -43,7 +43,7 @@ export class TopicsError extends Error {
  * @param {() => { running: Set<string>, asks: Map<string, string> }} [d.liveFacts]   running sessions; pending asks (session → "question" | "permission")
  * @param {(sessionId: string) => Promise<{ slug: string }|null>} [d.projectOfSession]   a led chat of a registered project (the first-send and project-chat rule); `undefined` = the box doesn't list the chat yet
  * @param {() => Promise<unknown>|unknown} [d.onMainChanged]   a project chat moved to another chat: the session list reads it again
- * @param {(sessionId: string) => { home_session: string }|null} [d.lineOf]   the line whose working conversation (a side chat) this is, through handoffs, ended lines included; throws when that can't be told
+ * @param {(sessionId: string) => { home_session: string }|null} [d.lineOf]   the line whose side chat this is (its working conversation through handoffs, or a chat made by clearing it), ended lines included; throws when that can't be told
  * @param {(sessionId: string) => Promise<string|null|undefined>} [d.projectOfMain]   the project of an existing conversation a project chat can go back to; null = none or gone, undefined = couldn't be read
  * @param {(slug: string) => string|null} [d.projectName]
  * @param {(sessionId: string) => string|null} [d.sessionTitle]
