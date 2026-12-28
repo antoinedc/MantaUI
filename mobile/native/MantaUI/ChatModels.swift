@@ -815,8 +815,10 @@ enum ChatTranscriptMapper {
 /// Per-question answer assembly + submit gating, ported from the desktop's
 /// pure `buildQuestionAnswers` / `canSubmitQuestion` (src/renderer/chatUtils.ts).
 /// `selected` maps a question's position to the set of its selected option
-/// indices — the free text is ALWAYS available and, when non-empty, is appended
-/// to every question's answer (matching the desktop).
+/// indices — the free text is ALWAYS available and, when non-empty, is shared by
+/// every question: appended to a multiple choice, and the whole answer of a
+/// single choice with no option picked. A single choice sends one or the other
+/// (matching the desktop).
 enum ChatQuestionAnswers {
     static func answers(questions: [QuestionInfo], selected: [Int: Set<Int>], customText: String) -> [[String]] {
         let typed = customText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -824,9 +826,25 @@ enum ChatQuestionAnswers {
             var picked = q.options.enumerated().compactMap { i, o in
                 selected[index, default: []].contains(i) ? o.label : nil
             }
-            if !typed.isEmpty { picked.append(typed) }
+            if !typed.isEmpty && (q.multiple == true || picked.isEmpty) { picked.append(typed) }
             return picked
         }
+    }
+
+    /// The selection once the free text changes: typing clears every single
+    /// choice (the box is shared), so an option picked afterwards is the later
+    /// answer. Multiple choices keep their ticks.
+    static func selectionAfterTyping(questions: [QuestionInfo], selected: [Int: Set<Int>], customText: String) -> [Int: Set<Int>] {
+        guard !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return selected }
+        return selected.filter { index, _ in
+            questions.indices.contains(index) && questions[index].multiple == true
+        }
+    }
+
+    /// Whether any question's answer carries the free text (false once every
+    /// single choice had an option picked after the typing).
+    static func sendsCustomText(questions: [QuestionInfo], selected: [Int: Set<Int>]) -> Bool {
+        questions.indices.contains { questions[$0].multiple == true || selected[$0, default: []].isEmpty }
     }
 
     /// Submit is enabled only when every question has a selection OR the shared
