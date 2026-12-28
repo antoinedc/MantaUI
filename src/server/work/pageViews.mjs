@@ -107,7 +107,7 @@ export function readPageViews(html) {
     if (attrsOf(blocks[0]).get("type")?.toLowerCase() !== "application/json") return plain('the manta-views block needs type="application/json"');
     if (Buffer.byteLength(raw, "utf8") > VIEWS_BLOCK_MAX_BYTES) return plain(`the manta-views block is larger than ${VIEWS_BLOCK_MAX_BYTES / 1024} KiB`);
     try { block = JSON.parse(raw); }
-    catch (e) { return plain(`the manta-views block is not JSON (${clean(e.message).slice(0, 120)})`); }
+    catch { return plain("the manta-views block is not JSON"); } // the parser's message repeats the page's text
     if (!validateBlock(block)) {
       const err = validateBlock.errors[0];
       const extra = err.params?.additionalProperty !== undefined ? ` ${quoted(err.params.additionalProperty)}` : "";
