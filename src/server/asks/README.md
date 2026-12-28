@@ -88,8 +88,8 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 - `notes.mjs`: what the user writes in a line's conversation is noted in the main one (`askNote`, no turn). The note is for its agent only:
   clients are given no message and no list of notes for it, since a row there read as the message being in the main conversation too. It
   goes through `work.mjs`'s outbox; messages in a row about one ask replace the still-waiting note with one that holds them all.
-- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). OFF: `CHECKER_ON = false` in `checker/index.mjs`,
-  and while it is false there is no model call and no write.
+- `checker/`: lines sort themselves (spec `2026-12-28-lines-sort-themselves` §2.3 to §2.8). ON: `CHECKER_ON` in `checker/index.mjs`;
+  while it is false there is no model call and no write.
   - Events only name candidate lines (`checker.note`, `noteSession`: a turn's end, a task's status, a card, a merge). The asks poller runs
     `checker.tick` after the sweep, so there is no other timer: a line is looked at 60 s after its last event, while its leading conversation
     is idle with nothing queued. Every 2 hours (and at boot) every open line is compared, and older untied records are tied.
