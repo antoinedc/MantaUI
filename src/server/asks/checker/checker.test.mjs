@@ -158,6 +158,25 @@ for (const [name, what] of [["an earlier round the merged version contains", "ea
   });
 }
 
+/** One part per entry, each named by all the facts matching it. */
+const parts = (...what) => ({ instruction }) => answer("done", {
+  asked: what.map((x) => ({ part: "gift cards", facts: ids(instruction, x) })),
+  rule: { done_when: "merged", words: WORDS }, result: "Gift cards are on sale.",
+});
+
+test("a report named beside the merge doesn't stop the closing, and isn't kept as its proof", async (t) => {
+  const { w, line } = await merged(t, parts(/it reported|merged into/));
+  await w.tick();
+  assert.equal(w.row(line).state, "done");
+  assert.ok(w.closings(line)[0].facts.every((f) => !/it reported/.test(f) || /default branch/.test(f)));
+});
+
+test("a part that only a report covers keeps the line open", async (t) => {
+  const { w, line } = await merged(t, parts(/merged into/, /^task .*it reported/));
+  await w.tick();
+  assertAsked(w, line);
+});
+
 test("a mockup with nothing merged beside it keeps the line open", async (t) => {
   const w = checked(t);
   const line = w.line();

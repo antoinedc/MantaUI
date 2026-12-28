@@ -74,10 +74,10 @@ Packet with the prompt, at most about 5,500 tokens: the user's messages of the l
 ### 2.7 What the box does with the answer
 **Done, by the box itself, only if all of these hold in code:**
 1. every `asked` part names at least one fact, and every id exists;
-2. each named fact is of a closing kind: a merge or landed commit, a closed item (as of when it was closed, not its latest note), a delivered file. A task's report, a reply or a `now` text never counts;
+2. each part names at least one fact of a closing kind (another fact beside it is ignored): a merge or landed commit, a closed item (as of when it was closed, not its latest note), a delivered file. A task's report, a reply or a `now` text never counts;
 3. for code, `rule.done_when` is `merged` and `rule.words` (three words or more) appears word for word in the project rules. `live` or `unclear` never closes by itself: no deploy is recorded;
 4. all the user's words were read: none left out to fit the packet and no message unreadable;
-5. no task commit of the line is left outside the default branch, and no user message is newer than the newest named fact. A merge record counts only when its base is the repository's default branch (it now keeps the base; records without one don't count). A commit isn't left outside when a merged version of the line contains it (an earlier round), or when other work of the line is merged and it only wrote documents (`docs/`, `.md`: a mockup, a review);
+5. no task commit of the line is left outside the default branch, and no user message is newer than the newest closing fact named. A merge record counts only when its base is the repository's default branch (it now keeps the base; records without one don't count). A commit isn't left outside when a merged version of the line contains it (an earlier round), or when other work of the line is merged and it only wrote documents (`docs/`, `.md`: a mockup, a review);
 6. the hash is unchanged inside the writing transaction.
 
 It then writes through the existing finish, with `result` checked by `textProblem` and an `ask_event` `closed` `{by: "box", facts, words, version}` (`words`: the rule words the model quoted). As with any finish, a line with its own conversation shows the sentence in the main chat; a line led by the main conversation posts nothing. If any condition fails, the leading conversation is asked: "this looks finished: finish it or say what is left". Writing in a done line reopens it, as today.
