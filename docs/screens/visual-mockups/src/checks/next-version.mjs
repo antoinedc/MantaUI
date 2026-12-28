@@ -50,7 +50,7 @@ ok('board move built', /Moved in v4: found first in the boards/.test(find(/^12 B
 ok('container deleted', /Deleted in v4: List is no longer found/.test(find(/List · board B/)) && !v4.listB)
 ok('row inside the deleted list: not placed, with why', /Not placed: Row docs-build is not in v4.*inside something you asked me to delete/.test(find(/Row docs-build/)))
 ok('v4 carries none of your previews or drawings', v4.previews === 0)
-ok('the summary counts what was checked, not what was sent', /5 built as asked, 3 not met, 2 not placed, 4 not checked|\d+ built as asked, \d+ not met, \d+ not placed, \d+ not checked/.test(await st(p)), await st(p))
+ok('the summary counts what was checked, not what was sent', /6 built as asked, 3 not met, 2 not placed, 3 not checked/.test(await st(p)), await st(p))
 await p.screenshot({ path: 'v-after.png' })
 await p.click('[data-note="3"]'); await p.waitForTimeout(250); ok('an answer opens at its element, with the outcome', await p.isVisible('#bubble') && /Still open/.test(await p.textContent('#bubble')), (await p.textContent('#bubble')).slice(0, 120)); await p.keyboard.press('Escape')
 await p.click('#chg'); await p.click('[data-note="9"]'); await p.waitForTimeout(250); ok('a drawing’s answer says it was not checked', /Not checked/.test(await st(p)), (await st(p)).slice(0, 100))

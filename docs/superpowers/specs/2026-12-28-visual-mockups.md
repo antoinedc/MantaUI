@@ -12,6 +12,16 @@ drawing, etc...". So §7 and step 3 are now **editing tools**, and the earlier "
 hand, editing text) is overruled. The user then said "just update the mockup for now": the build of step 1 is stopped and
 nothing is being built from this document. What is still open is in §13.
 
+**The user's answers to the second version (28 Dec 2026):** "can we have a toolbar in the canvas like figma to switch between
+the different modes… double clicking to go further… I don't really like controls next to the box, this should feel familiar
+to someone using figma", then "research how other tools do it, it should stay basic, moving elements around, changing text,
+resizing but intuitive… open source libraries too". §5, §7, step 3, §13, §15, §18 and §19 were rewritten for that; the rest
+is unchanged. The three earlier open decisions are gone (the user's answer settled where the tools live; text, delete and
+undo are in the example to be judged there); two new ones replace them.
+
+Wording: the product says "note" ("Add a note", "Notes 3"). The toolbar's tool is called **Comment**, as in Figma, with C as
+its key; the list is called "changes". If the toolbar is approved, "note" in the head goes away with open decision b.
+
 ## 1. The problem
 
 - **Who:** the person reviewing a mockup an agent made, at a desk or by voice.
@@ -30,7 +40,7 @@ it can take this action... the underlying work to be more declarative".
 | Concept | Exists? (where) | Today | In this design |
 |---|---|---|---|
 | Page artifact, versions, lineage | Yes (`src/server/work/artifactBook.mjs`, `pageStore.mjs`) | Stored HTML, served in a frame with `sandbox="allow-scripts"` and the page policy (`src/server/widgets.mjs`, `WIDGET_CSP`) | Unchanged. Boards and diagrams are the same kind of page |
-| Head button "Add a note" / "Notes 3" / "Done" | Yes (`src/renderer/work/PageNotes.tsx`) | One button whose words say what it does | Unchanged. The editing tools live inside it (open decision c, §13) |
+| Head button "Add a note" / "Notes 3" / "Done" | Yes (`src/renderer/work/PageNotes.tsx`) | One button whose words say what it does | On a mockup the toolbar in the canvas replaces it (§7.1). Other pages: open decision b (§13) |
 | Notes pinned on an element, numbered markers | Yes (`src/server/pinScript.mjs`, markers in a closed shadow root in the page) | Anchor = marked id, else path, else text quote | Changed: a note also stores its screen (step 1) and may carry up to four changes to its element, or be a drawing (step 3) |
 | Marked spots `data-feedback` / `data-feedback-ask` | Yes (`feedbackSpots` in `pageStore.mjs`, read at `deliver`) | Every marked spot is listed under "Asked for feedback" and numbered, with or without a question | Changed (small): a spot with no question becomes an anchor only (§8) |
 | Notes list groups "Your notes", "Not placed", "Earlier notes" | Yes (`pageNotesView.ts`) | A sent note counts as resolved as soon as a newer version exists | Changed in step 3 for notes that carry a change: resolved needs a matching check (§7.7) |
@@ -158,7 +168,7 @@ After a press the box's in-page script decides, within 600 ms:
 | **Changed, not confirmed** | No result named; something changed outside the control itself | "“Compact” was pressed and the page changed. This mockup does not name what should appear." |
 | **Not done** | Result named but not showing; or no result named and nothing changed | "“Paused” was pressed, but the mockup did not show it." |
 | **Already there** | The named result is already showing | "“Usual case” is already showing." |
-| **Nothing pressed** | Prerequisite not met, request unclear, page changed since, or Add a note is on | The reason, or one short question |
+| **Nothing pressed** | Prerequisite not met, request unclear, page changed since, or a text or comment is being typed | The reason, or one short question |
 
 - "Showing" = a person can see it: not hidden by `display`, `visibility` or `opacity`, and inside the visible part of the
   boards surface. When the boards were moved away, the script fits them back first and checks again; if it still can't be
@@ -175,13 +185,18 @@ The example page runs this exact check on itself: "Paused" is declared and wired
 
 - A page may lay several **named boards** of live HTML side by side: each board is a top-level element with
   `data-manta-board="<name>"`, laid out by the page's own CSS. Two to about twelve.
-- Opened **fitted** (all boards visible). Drag moves the view; buttons, Ctrl/⌘ + wheel and trackpad pinch zoom; a board's
-  name zooms to it (a 24 px target at every zoom); Fit returns. Keyboard: arrows, +, −, 0.
-- A click inside a board uses the board. A drag starts moving after 4 px, so it never clicks.
+- Opened **fitted** (all boards visible). The Hand tool (H), or Space held, drags the view; Ctrl/⌘ + wheel and trackpad
+  pinch zoom at the pointer; a board's name zooms to it (a 24 px target at every zoom); the zoom figure in the corner, or
+  Shift + 1, fits everything again. Keyboard, with nothing selected: arrows move the view, + and − zoom.
+- With the Use tool a click inside a board uses the board. A drag starts moving after 4 px, so it never clicks.
+- **Full size** (a button in the head): the canvas fills the window and a plain wheel moves the view, as in a design tool.
+  In the page, a plain wheel is left to the page. This is how the wheel conflict is settled: the page keeps its scroll, and
+  the canvas gets the wheel only when it is the whole window. Esc still steps out of a selection there; the same button
+  leaves.
 - **Phone (< 760 px): the boards stack in order and the page scrolls as usual.** No transform at all.
 - Wide touch screens: a finger moving up or down scrolls the page; sideways moves the boards.
-- A plain wheel always scrolls the page.
-- Pan and zoom come from the box's in-page script plus three buttons in the page head (− / + / Fit), never from the author.
+- In the page a plain wheel always scrolls the page (see Full size above).
+- Pan and zoom come from the box's in-page script plus the zoom figure and the Full size button, never from the author.
   Technical reason: pointer and wheel events over a frame never reach the app, so the gestures must be handled inside the
   page; the script only sets a transform on the boards' container.
 - Without the script (shared public copy, older box, iPhone today) the same page is simply its boards in a wrapping row.
@@ -192,10 +207,11 @@ The example page runs this exact check on itself: "Paused" is declared and wired
 | State | When | What the user sees | Primary action |
 |---|---|---|---|
 | Ideal | Page with boards opens | All boards fitted, names above them | Use a board |
-| One board | Only one board marked | A plain page; no zoom buttons | — |
-| Zoomed | After zoom or a board's name | Part of the surface; Fit is the way back | Fit |
-| Narrow | < 760 px | Boards stacked, no zoom buttons | Scroll |
-| Adding a note | "Done" showing | Crosshair; clicks pick elements; drag still moves the view | Click an element |
+| One board | Only one board marked | A plain page; no zoom figure, no Hand tool | — |
+| Zoomed | After zoom or a board's name | Part of the surface; the zoom figure is the way back | Shift + 1 |
+| Full size | The head button | The canvas fills the window; the page behind cannot be reached; the wheel moves the view | The same button |
+| Narrow | < 760 px | Boards stacked; no zoom, no Hand, no Full size | Scroll |
+| A tool is on | Any tool but Use | Clicks go to the tool and never reach the mockup; Space + drag still moves the view | — |
 | No script | Public copy, old box | Boards in a wrapping row | Scroll |
 
 ## 6. Notes that remember their screen
@@ -216,88 +232,108 @@ offered to voice.
 
 ## 7. Editing tools
 
-Inside the existing "Add a note" (open decision c). No second mode and no new button in the head.
+**Changed on 28 Dec 2026 after the user's second round** ("a toolbar in the canvas like figma… double clicking to go
+further… I don't really like controls next to the box… it should stay basic, moving elements around, changing text,
+resizing but intuitive"). The note box, the grip, the − / + buttons and the strip of tools above the boards are gone. What
+follows replaces the earlier §7.
 
-Pressing "Add a note" shows one toolbar: **Select · Pen · Arrow · Box | Undo · Redo**, in words. Select is on, and behaves
-as "Add a note" does today: a click picks an element and never reaches the mockup. "Done" or Esc leaves, and the mockup
-takes clicks again. Voice waits while the tools are on.
+The rule for every choice below: do what Figma does, so nothing has to be learned; depart only where a real web page
+forces it, and say so (§7.10).
 
-### 7.1 What is in, and what is not
+### 7.1 The toolbar
 
-| Tool | Asked or proposed | One line |
-|---|---|---|
-| Resize | Asked | Three handles on the selected element, or − / + |
-| Move | Asked ("moving things around") | A new place in the order, by a grip or two buttons (§7.3) |
-| Draw: Pen, Arrow, Box | Asked ("drawing") | A mark on top that means "look here" (§7.4) |
-| Change text | **Proposed** (decision a) | One field in the note box, for an element that is only text |
-| Delete this element | **Proposed** (decision a) | Hidden in the preview; "Put it back" restores it |
-| Undo, Redo | **Proposed** (decision a) | One step per gesture; Ctrl/⌘ Z, Ctrl/⌘ Shift Z |
-| Select what it sits in | **Proposed** (decision a) | The way to pick a container that has no free area to click |
+One floating toolbar inside the canvas, bottom centre: icons, a name and a letter on hover or focus, one tool on at a time.
 
-Left out, each with its reason: placing things freely (a web page's layout decides positions; a free position holds at one
-width only); duplicate, and adding new boxes or text to the design (draw where and say what: the agent builds it); colours
-and spacing (free values leave the product's palette); selecting several at once and alignment guides (select what they sit
-in; the layout aligns); a text tool for drawings (every mark carries the note's words); resizing a drawing (draw it again).
+| Tool | Key | A click does | Asked or proposed |
+|---|---|---|---|
+| Use | — | Reaches the mockup, as today. On when a mockup opens (open decision a) | **Proposed**: needed once clicks can mean "select" |
+| Move | V | Selects; a drag moves; handles resize; double-click goes in | Asked |
+| Hand | H, or hold Space | Drags the view | Asked ("like figma") |
+| Text | T | Edits the text under the pointer at once | Asked ("changing text"); the one-click tool is a proposal taken from Lovable |
+| Comment | C | Pins a small bubble at the element; with something selected, C comments on it | Exists today as "Add a note" |
+| Draw | P | Pen; Arrow and Box sit in a small bar above the toolbar while Draw is on | Asked earlier ("drawing"); kept as one quiet entry |
 
-### 7.2 Two kinds of mark
+- The toolbar replaces "Add a note" and "Done" as the way in and out on a mockup: no second way to do the same thing.
+  Whether other pages get it too is open decision b.
+- Letters work only while the canvas or the toolbar has focus, never while typing (WCAG 2.1.4).
+- While any tool but Use is on, a transparent layer takes every click, so nothing reaches the mockup. The mockup's own
+  switcher above the canvas and voice stay usable.
+- Head of the viewer: Undo and Redo (shown once there is something to undo), "N changes" (opens the list; each row can be
+  removed), one **Send**, Full size. Nothing else. No hint lines anywhere.
+- Left out, each with its reason: placing things freely (a web page's layout decides positions; a free position holds at
+  one width only); duplicate, and adding new boxes or text (draw where and say what: the agent builds it); colours and
+  spacing (free values leave the product's palette); selecting several at once, alignment guides, rotation, a properties
+  panel; a Delete button (the Delete key does it).
 
-- **A change to the design** (size, place, text, delete) acts on the real element. It shows at once, with a dashed outline
-  and "yours · not built yet". The agent is asked to build exactly that, and the next version is checked.
-- **A drawing** sits on top of a board in one marker colour the design never uses. It always means "look here". It is never
-  built as drawn; the note's words say what to do. The note box shows what the agent will be told ("arrow from Start
-  button to Meter"), so nobody has to guess how a drawing is read. Its answer cannot be checked for the user and is never
-  marked built.
+### 7.2 Select, and go deeper
 
-This is the whole rule, so the user is never asked "did you mean a box in the design or a box around something?".
+- Hover outlines what a click would select. A click selects the **outermost** part of a board under the pointer.
+- **Double-click goes one level in**; again goes further; on a text it starts typing. Once inside, a click picks among the
+  parts at that level. Ctrl/⌘ + click selects the deepest part directly.
+- **Esc goes out one level at a time**, then deselects, then (on another tool) returns to Move.
+- Keyboard: Enter goes in (with nothing selected: the first board), Shift + Enter selects the parent, Tab and Shift + Tab
+  walk the parts at the same level.
+- A part that only wraps a whole board is passed over, so the first click lands on something useful.
+- A click on a board's name selects the board; a click on empty canvas deselects.
+- The selection shows as a thin outline with the part's name above it and its **size in a small label under it**.
 
 ### 7.3 Move
 
-- Moving changes the **order**. The element is dropped between two siblings, or into another container of the same board;
-  a line shows the place before the drop, and the layout reflows. A board moves among the boards the same way.
-- By pointer: drag the selected element itself (mouse or pen), or the grip on its left edge. A drag anywhere else still
-  moves the boards. Near the edge of a container the place is beside it, not inside it.
-- Without dragging: "Move up" / "Move down" in the note box ("Move left" / "Move right" in a row), and the arrow keys on
-  the grip. Each press walks one place, in and out of containers. The box says the place in words: "Now first in Body,
-  before List."
-- Back at its delivered place, the move is dropped from the note.
-- Honest cases: "The layout decides the place here: it did not move on screen" when the order changed and the picture did
-  not; "The layout gives it no width here, so it can't be seen" when the new container squeezes it to nothing.
+- **Drag the selected element itself.** A line shows the place and the container it will land in is outlined; nothing in
+  the page changes until release. Esc cancels. The dragged element follows the pointer, see-through.
+- Moving changes the **order**: between two siblings, or into another container of the same board. The layout reflows. A
+  board moves among the boards the same way (boards do not float freely: one rule for everything).
+- Near the edge of a container the place is beside it, not inside it. Where several edges lie on each other, each further
+  step out needs the pointer twice as close (8, 4, 2 px). A part never lands inside another part of its own kind: a row
+  dropped on a row goes beside it.
+- Without dragging: the arrow keys move the selection one place, walking in and out of containers. A sentence says where
+  it landed ("Start button is now in List, after More line").
+- Back at its delivered place, the move is dropped from the change.
+- Honest cases: "The layout decides the place here, so nothing moved on screen" and "The layout gives it no width there,
+  so it can't be seen: resize it, or move it again."
 - Under the hood the same element is moved (never a copy), with `moveBefore` where the browser has it and `insertBefore`
   otherwise (the app's window is Chromium 126, which lacks `moveBefore`; both paths pass the checks in §18).
 
-### 7.4 Draw
+### 7.4 Resize
 
-- A draw tool makes **one mark**, then Select comes back by itself. On a phone that is also what lets the page scroll again.
-- Pen follows the pointer; Arrow goes from one point to another; Box is dragged around something. A click without a drag
-  draws nothing and says so.
-- The box works out what the mark is about from the elements under it: "from A to B", "around A, B and 2 more", "over A".
-- A drawing can be dragged to another place on its board and removed. It stays with its board and its screen.
-- A drawing needs a pointer. By keyboard, a note on the element says the same thing.
+- Four corner handles and four edges on the selection, 8 px squares with 24 px targets (44 px by finger). An edge is
+  grabbed from just outside the element, so a thin element can still be dragged by its middle.
+- The label under the selection shows the size the layout really gives. When that is not what was asked, it says both, in
+  the warning colour: "290 × 36 · asked 28 tall".
+- Handles change width and height only; the element keeps its place in the layout.
+- Without dragging: Ctrl/⌘ + arrows, 1 px; with Shift, 10 px.
 
-### 7.5 Text and delete
+### 7.5 Text, comment, delete, draw
 
-- Text: one field, shown for an element whose content is only text. Empty is refused ("Text can't be empty… use Delete this
-  element"). Elements with several parts say why there is no field.
-- Delete hides the element in the preview and nothing else. Notes on elements inside it stay, and say so after Send.
+- **Text is edited in place**, on the element itself: double-click or Enter on a selected text, or one click with the Text
+  tool. Enter or Esc keeps it; an empty text is not kept. An element made of several pieces of text says so ("go one level
+  in, or leave a comment"). Ctrl/⌘ Z while typing undoes typing.
+- **Comment**: a small bubble at the element, with one field, Done and Remove. Enter closes it; left empty, nothing is
+  kept. A numbered pin stays. After Send the same bubble shows the outcome.
+- **Delete** or Backspace hides the selected element in the preview and nothing else. Undo brings it back.
+- **Draw** makes one mark, then Move comes back by itself. Pen follows the pointer; Arrow goes from one point to another;
+  Box is dragged around something. The mark's bubble asks for words. A drawing always means "look here" and is never built
+  as drawn; what the agent is told ("arrow from Count to Meter") is worked out from the elements under it. A drawing can be
+  dragged and removed. It needs a pointer; by keyboard, a comment says the same thing.
 
-### 7.6 One note per element, and undo
+### 7.6 One change per element, and undo
 
-- Each element has at most one note: words, plus up to four changes (size, place, text, deleted). Each drawing is its own
-  note. All of them are numbered and go in the one Send.
-- Previews are **derived from the notes** on top of the version as delivered. Undo puts the notes back as they were and
-  derives the page again, so undoing everything gives back the delivered page exactly (markup and positions; tested).
-- One undo step per gesture (a drag, a press, a run of typing). Up to 100 steps, for as long as the page is open; the
-  history ends at Send.
-- Kept **on the box** per page and version, as in the first version of this proposal: drafts and their previews survive a
-  restart and show on another device. A preview is applied only on the version it was made on.
-- While the tools are on, every element takes keyboard focus so Tab and Enter can select it; "Done" removes that again.
+- Each element has at most one change: words, plus up to four edits (size, place, text, deleted). Each drawing is its own.
+  All are numbered and go in the one Send.
+- Previews are **derived from the changes** on top of the version as delivered. Undo puts the changes back as they were
+  and derives the page again, so undoing everything gives back the delivered page exactly (markup, attributes and
+  positions; tested, and the test found and removed two leftovers: an empty `class` after a drag and one from the test
+  tool itself).
+- One undo step per gesture (a drag, a key press, a run of typing). Up to 100 steps; the history ends at Send.
+- Kept **on the box** per page and version, as before: drafts and previews survive a restart and show on another device.
+  A preview is applied only on the version it was made on.
 
 ### 7.7 Send, and what is checked on the next version
 
-Send asks the agent to build the changes. Each note adds data lines inside the existing `page-provided` fence: the change,
+Send asks the agent to build the changes. Each adds data lines inside the existing `page-provided` fence: the change,
 from → to, what was measured in the preview, the container and neighbours for a move, the screen.
 
-The **next version is checked clean**, without replaying any preview, on the note's own screen (declared choices only):
+The **next version is checked clean**, without replaying any preview, on the change's own screen (declared choices only):
 
 | Change | Resolved when | Otherwise |
 |---|---|---|
@@ -309,40 +345,63 @@ The **next version is checked clean**, without replaying any preview, on the not
 | Drawing | Never | "Not checked: a drawing is a pointer, so only you can judge the answer", with the agent's reply |
 | Words only | Never by the box | "Not checked: a note in words is yours to judge" |
 
-A note with several changes is resolved only when every one of them is. The summary line counts four things and never
-adds them up as success: "6 built as asked, 3 not met, 2 not placed, 3 not checked".
+A change with several edits is resolved only when every one of them is. The summary counts four things and never adds
+them up as success: "6 built as asked, 3 not met, 2 not placed, 3 not checked". On the new version the count reads
+"v4 · 14 answers" and the list opens by itself.
 
 ### 7.8 Named operations (for voice later)
 
 `resize(element, width?, height?)`, `move(element, container, before | end)`, `set-text(element, text)`,
-`delete(element)`, `mark(kind, board, from?, to?, words)`, `note(element, words)`, `undo`, `redo`. The pointer, the buttons
-and the keyboard already go through these; a later voice step would call the same ones. Voice editing is **not** in the
-four steps.
+`delete(element)`, `mark(kind, board, from?, to?, words)`, `note(element, words)`, `undo`, `redo`. The pointer and the
+keyboard already go through these; a later voice step would call the same ones. Voice editing is **not** in the four steps.
 
-### 7.9 Desktop, phone, keyboard
+### 7.9 Phone (< 760 px)
 
-- Desktop: everything above.
-- Phone and narrow windows: select, resize (44 px handles and − / +), the two Move buttons, text, delete, undo and redo,
-  and one drawn mark at a time. No grip: a finger drag there scrolls the page. The toolbar stays at the top while the page
-  scrolls. The note box takes about half the screen (not yet tried on a real phone).
-- Keyboard: Tab reaches every element, Enter selects it, arrow keys on a handle resize or move, Esc steps out one level at
-  a time (draw tool → Select → note box → the tools), and focus goes back to where it was.
+The simplest version that works by finger: **Use, Move, Text, Comment**, each a 44 px target, in a toolbar that stays in
+sight while the boards scroll.
 
-### States (the note box)
+- A tap selects; a tap on what is selected goes one level in; a tap on a selected text edits it. (A double tap is not
+  used: by finger each tap is one step.)
+- A drag that starts on the selected element moves it; any other swipe scrolls the page. Corner handles resize.
+- Left out on a phone: Draw, Hand, zoom and Full size (the boards stack and the page scrolls), and every shortcut.
+- Not tried on a real phone.
+
+### 7.10 Where this departs from Figma, and why
+
+| Figma | Here | Why |
+|---|---|---|
+| Esc clears the selection | Esc goes out one level, then clears | Asked for in the brief; Shift + Enter also selects the parent, as in Figma |
+| Frames sit anywhere on the canvas | Boards reorder | One rule for moving; a mockup's boards are laid out by its own CSS |
+| Outside auto layout, a drag places freely | A move is always a place in the layout | A real page has no free positions that survive another width |
+| Every click selects | A Use tool lets clicks reach the mockup | The mockup is a working page, not a drawing |
+| Handles also move the opposite edge freely | Handles change width and height only | The layout places the element |
+| Arrow keys nudge 1 px; in auto layout they reorder | Arrows reorder, and walk in and out of containers | Every move needs a way without dragging (WCAG 2.5.7, 2.1.1) |
+| Tab always cycles layers | Tab cycles only while something is selected | Otherwise Tab must leave the canvas for keyboard users |
+| The pen stays on | Draw makes one mark, then Move returns | A mark here is a pointer, not a drawing session |
+| Hover names appear in the layers panel | The name sits on the selection | There is no layers panel |
+
+Not confirmed on a Figma page read, and used anyway as the common convention: H for the hand, P for drawing. Figma has no
+keyboard resize that fits a page; Ctrl/⌘ + arrows is this proposal's own.
+
+### States
 
 | State | When | What the user sees | Action |
 |---|---|---|---|
-| Empty | Element just selected | "Type a note", its size, its place in words, its text if it has one | Close (an empty note is dropped) |
-| Changed | Any tool used | "290 → 206 px", the new place, "yours, not built yet"; a Reset beside each change | Close |
-| Layout decides | Measured ≠ asked, or moved without moving on screen | The sentence, in the warning colour and in words | Close (the note keeps what was asked) |
-| Squeezed away | A move leaves it with no width or height | "The layout gives it no width here… Give it a width with +, or move it again." | + or Move |
-| Can't be moved | The whole screen of a board | Move buttons off, with "Select the board to move it." | Select what it sits in |
-| No single text | Element with several parts, or none | The reason, in place of the field | — |
-| Deleted | Delete pressed | The element is gone from the preview; the button reads "Put it back" | Put it back |
-| Drawing | A mark just made, or selected | "The agent is told: …"; "Say what should change here" | Close, Remove note |
-| Left open | Esc, Done or another element picked | A note with words or a change is kept; an empty one is dropped | — |
-| Sent | After Send | Read-only; the tools are off on the new version | — |
-| Save failed (box unreachable) | Draft can't be stored | Everything stays on screen; "Not saved on the box yet. Trying again." | Retry |
+| Nothing changed | A mockup just opened | The toolbar with Use on; no Undo, no count, no Send | Pick a tool |
+| Hover | Move on, pointer over a part | A thin outline on what a click would select | Click |
+| Selected | After a click | Outline, name above, size below, eight handles | Drag, resize, double-click, Delete |
+| Inside | After a double-click or Enter | The selection one level in; clicks pick at that level | Esc goes out |
+| Typing | Double-click or Enter on a text, or the Text tool | The text itself is editable; the handles are gone | Enter or Esc keeps it |
+| Dragging | A drag on the selection | The element follows, see-through; a line and an outlined container show the place | Release, or Esc |
+| Layout decides | Measured ≠ asked | "290 × 36 · asked 28 tall" in the warning colour | — (the change keeps what was asked) |
+| Moved without moving | The order changed and the picture did not | A sentence saying so | Undo, or leave it |
+| Several pieces of text | Text asked on a part with more than one piece | "…is more than one piece of text. Go one level in, or leave a comment." | Go in |
+| Comment open | Comment tool, or C | A bubble at the pin | Done, Remove, Esc |
+| Changes waiting | One change or more | Undo, Redo, "N changes", Send | Send |
+| List open | "N changes" pressed | Each change in words, numbered as on the page, each with a remove button | Press one to go to it |
+| Sending | Send pressed | "Sending…" in place of the count | — |
+| Next version | It arrived | "v4 · N answers"; the list opens with each outcome; editing tools are off with the reason | Start over (example only) |
+| Save failed (box unreachable) | A draft can't be stored | Everything stays on screen; "Not saved on the box yet. Trying again." | Retry |
 
 ## 8. Diagrams
 
@@ -395,7 +454,9 @@ Checked against `src/server/voice`: it fits the existing shape.
 - Natural phrasing is accepted ("show me what happens at the limit"). A negation around an action is unclear, never the
   action (the chooser's existing rule): "Don't show the error" presses nothing.
 - **Bound to the open page:** the request carries the artifact id, the version and the page's state counter. It is refused
-  when the page changed since, when another page is open, or while Add a note is on.
+  when the page changed since, when another page is open, or while a text or a comment is being typed. (Second round: a
+  tool being on no longer stops voice. A tool only changes what a click on the canvas does; the mockup's switcher and voice
+  stay usable. The example shows this; the rule for typing is this document's and is not in the example.)
 - The press and the verdict are §4. The spoken sentence uses the stored label.
 - A page with no stored controls: "This mockup doesn't say what it can show." Old mockups are never guessed.
 - **Added delay: one more model round trip. Not measured.** The first choice's time limit today is 4 s (`CHOOSE_MS`).
@@ -451,24 +512,27 @@ Each step is useful alone.
 - [ ] Markers stay on their elements at every zoom.
 - [ ] Without the script the page is still readable (boards in a wrapping row).
 
-### Step 3: editing tools
+### Step 3: the toolbar
 
-- [ ] The toolbar appears with "Add a note" and goes with "Done"; with Select on, a page behaves exactly as "Add a note"
-      does today (the existing pin tests pass unchanged).
-- [ ] Resize: handles on any selected element, each target ≥ 24 × 24 px (44 on touch); arrows; − / +; "layout decides" is
-      said when measured ≠ asked by more than 1 px.
-- [ ] Move: by the grip and by the two buttons; a line shows the place; the same element is moved, never a copy; works
-      with and without `moveBefore`; a drag moves only the selected element, from itself or its grip.
-- [ ] Draw: one mark per tool press; the note box says what the agent is told; a drawing never reaches the mockup's own
-      controls and is never marked built.
-- [ ] Text and delete as in §7.5.
-- [ ] Undo of every step returns the delivered page exactly: same markup, same positions. Redo returns the edited one.
-- [ ] After any mix of edits, "Done" leaves a mockup whose own controls still work.
+- [ ] One toolbar inside the canvas; exactly one tool on; letters only with focus on the canvas or the toolbar.
+- [ ] Use: every click reaches the mockup. Any other tool: no click reaches it.
+- [ ] Select: click the outer part, double-click or Enter in, Esc or Shift + Enter out, Tab across, Ctrl/⌘ + click deepest;
+      hover outlines what a click would select.
+- [ ] Move: drag the selection; a line and an outlined container show the place; the same element is moved, never a copy;
+      works with and without `moveBefore`; arrow keys do the same without dragging.
+- [ ] Resize: eight handles, each target ≥ 24 × 24 px (44 by finger); Ctrl/⌘ + arrows; the label says so when measured ≠
+      asked by 1 px or more.
+- [ ] Text in place, comment, delete and draw as in §7.5; a drawing never reaches the mockup's controls and is never
+      marked built.
+- [ ] Undo of every step returns the delivered page exactly: same markup, same attributes, same positions. Redo returns
+      the edited one.
+- [ ] After any mix of edits, Use leaves a mockup whose own controls still work.
 - [ ] Drafts and previews survive an app restart and show on a second device; a preview never appears on a newer version.
-- [ ] A new version is checked clean on the note's screen, per the table in §7.7; a note with one unmet change stays open.
+- [ ] A new version is checked clean on the change's screen, per the table in §7.7; a change with one unmet edit stays open.
 - [ ] A draft that can't be saved keeps everything on screen and says so.
-- [ ] Phone: a swipe scrolls the page except while a draw tool is on; the toolbar stays in reach.
-- [ ] Keyboard: every element can be selected, resized, moved, retyped and deleted without a pointer.
+- [ ] Phone: the four tools by finger; a swipe scrolls the page unless it starts on the selection; the toolbar stays in sight.
+- [ ] Keyboard: everything but drawing without a pointer.
+- [ ] On a page that is not a mockup, today's "Add a note" behaves as today until open decision b is answered.
 
 ### Step 4: voice
 
@@ -476,7 +540,7 @@ Each step is useful alone.
 - [ ] The second choice can return only a stored id, "none" or "unclear"; anything else is treated as unclear.
 - [ ] "Don't show…" presses nothing.
 - [ ] A control wired to nothing ends in "not done". A control with no named result ends in the weaker sentence.
-- [ ] A request made before the page changed is refused, as is one during Add a note.
+- [ ] A request made before the page changed is refused, as is one while a text or a comment is being typed.
 - [ ] The added delay is measured and written down before release.
 
 ## 13. New concepts (each needs the user's yes)
@@ -484,10 +548,13 @@ Each step is useful alone.
 | New concept | Asked for, or proposal | Value | What it takes | Decision |
 |---|---|---|---|---|
 | Boards with move, zoom, Fit; a board's name zooms to it | Asked ("full on Figma Canva") | Compare designs, see a whole flow | In-page script, three head buttons | **Answered: yes** |
-| Resize, move and draw (pen, arrow, box) inside Add a note; "yours, not built yet" | Asked ("a more complete resizing toolset, including moving things around, drawing") | Change a size or a place by hand; point instead of describing | In-page script (about 30 kB in the example), note data, checks | Asked; how it works is open in **b** and **c** |
-| Change text, Delete this element, Undo and Redo, Select what it sits in | Proposal | Fewer changes to put into words; safe trying | Same script | **a** (`decide-resize`) |
-| Moving means a new place in the order, never a free position | Proposal | The request is exact and can be checked | — | **b** (`decide-move`) |
-| The tools live inside Add a note, not behind a separate Edit button | Proposal | One mode; words and edits in one Send | — | **c** (`decide-mode`) |
+| A toolbar inside the canvas with Move, Hand, Text, Comment, Draw; select and go deeper; drag to move; handles to resize; text edited in place | Asked ("a toolbar in the canvas like figma", "double clicking to go further", "moving elements around, changing text, resizing") | Change a size, a place or a text by hand, the way a design tool does | In-page script (44 kB in the example, 16 kB compressed), change data, checks | **Asked** |
+| A Use tool (clicks reach the mockup) and which tool is on at opening | Proposal, needed once a click can mean "select" | The mockup keeps working | — | **a** (`decide-first-tool`) |
+| The toolbar replaces "Add a note" / "Done" on mockups; on other pages too? | Proposal | One way to leave a note | The same script on every page | **b** (`decide-plain-pages`) |
+| Full size view | Proposal | Settles wheel = scroll the page or move the canvas | A top-layer element in the page | none: say no and the wheel stays with the page |
+| "N changes" with a list, in place of the Notes panel | Proposal | The canvas stays clear | — | none: follows from the toolbar |
+| Delete key, Undo and Redo | Proposal | Safe trying; fewer changes to put into words | Same script | none asked; say no and they go |
+| Moving means a new place in the order, never a free position; boards too | Proposal, kept from the first round | The request is exact and can be checked | — | none: shown in the example |
 | Notes kept on the box | Proposal, needed by the tools | Drafts survive a restart | New store on the box | part of step 3 |
 | Per-note outcome on the next version (built / still open with why / not checked) | Proposal, needed by the tools | "Done" is never claimed for a change that was not met, or for a drawing | Checks in §7.7; optional one-line answer per note from the agent at `deliver` | part of step 3 |
 | A note's screen ("on “Sandbox limit reached”") | Proposal | A note is read where it was written | Step 1 | none: no new control |
@@ -508,7 +575,7 @@ Each step is useful alone.
 | Diagrams | Official Mermaid at author time; Dagre for interactive flows | beautiful-mermaid, drawn by the box at delivery | Official Mermaid 13 at author time, two orientations | The official tool draws without a browser now; one stack; the other (MIT itself) has had no push since May and depends on elkjs (EPL-2.0 or GPL-3.0) |
 | Voice matching | Exact label words, matched in the window; the box sees no labels | Labels to the general chooser as data | A second, separate choice over stored labels only | Natural phrasing without giving page text to the part that can message projects |
 | Head button name | "Add a note" (correct) | "Comment" (from an out-of-date README) | "Add a note" / "Notes 3" / "Done" | It is what `PageNotes.tsx` renders |
-| Text editing in place | Not included | Included | Left out | Not asked for |
+| Text editing in place | Not included | Included | **In** since the second round | The user asked for "changing text" |
 
 ## 15. Libraries
 
@@ -517,16 +584,21 @@ Each step is useful alone.
 | mermaid | 13.0.0 (16 Dec 2026, a new major 12 days old) | MIT | 30.3 M downloads in the week of 21–27 Dec; 91,670 stars; installs 38 packages, 39 MB, every one MIT, none a browser (own install) | Author time only, pinned. Not shipped |
 | ajv | 8.20.0 | MIT | already in `package.json` | Validate the `manta-views` block |
 | parse5 | 8.1.1 (7 Nov 2026) | MIT | 1 dependency (`entities`), 387 kB unpacked; 0 advisories | Option for reading the stored HTML at delivery |
-| (none) | — | — | about 60 lines in the example | Pan and zoom |
+| (none) | — | — | about 60 lines in the example | Pan and zoom (see @panzoom/panzoom below for why) |
 | perfect-freehand | 1.2.3 (1 Feb 2026) | MIT | 6.0 M downloads in the week of 21–27 Dec; 5,915 stars; 4.5 kB minified, 2.0 kB gzipped; no dependency | The pen stroke's outline. Inlined in the in-page script with its notice |
-| (none) | — | — | the example's notes and tools together: 452 lines, 30 kB minified, 10.8 kB gzipped (today's `pinScript.mjs` is 17 kB) | Resize, move, the insertion line, arrow, box, undo |
+| (none) | — | — | the whole example script (mockup, toolbar, tools, canvas, simulated agent and voice): 798 lines, 44 kB minified, 16 kB gzipped (today's `pinScript.mjs` is 17 kB) | Select and go deeper, move, resize, text in place, comment, arrow, box, undo |
 | *Not used:* moveable | 0.53.0 (3 Dec 2023) | MIT | 0.11 M; 10,760 stars; last push 3 Jun 2024; 249 kB minified, 81 kB gzipped | Exact under zoom in the frame test, but unreleased for three years and fifteen times the note script |
 | *Not used:* interactjs | 1.10.29 (22 Nov 2026) | MIT | 1.0 M; 12,948 stars; 100 kB, 30 kB gzipped | Gestures only, reports screen pixels: the zoom maths and everything else would still be ours |
 | *Not used:* sortablejs | 1.15.7 | MIT | 5.3 M; 37 kB, 12.9 kB gzipped | Reorders the real element during the drag, and its drag copy ignores the zoom |
 | *Not used:* konva, fabric | 10.14.0, 7.4.0 | MIT | 196 kB and 299 kB | A canvas layer: the mockup would stop being a real page |
 | *Not used:* @excalidraw/excalidraw | 0.18.1 | MIT | 31 dependencies | A whole editor with its own file format |
 | *Option, not used:* @zumer/snapdom, html-to-image | 3.11.1, 2.3.59 | MIT | 366 kB and 321 kB | A picture of a drawing for the agent. Both worked in the locked frame; the written description stays the contract |
-| *Not used:* @panzoom/panzoom | 4.6.2 (2 Apr 2026) | MIT | 2,486 stars, last push 2 Nov 2026 | Not needed for boards on a plane |
+| *Tried, not used:* @panzoom/panzoom | 4.6.2 (2 Apr 2026) | MIT | 2,486 stars, last push 2 Nov 2026; 9.7 kB minified, 3.8 kB gzipped | Works on HTML it did not create, in the locked page, no network. Wheel zoom kept the point under the pointer exactly and a 60 × 30 px drag moved the plane 60 × 30 px. **Reasons it is not used:** its pinch adds zoom per pixel instead of following the fingers (100 → 200 px apart gave 1.375×, not 2×); it writes `user-select: none` and `touch-action: none` on the plane and its parent, which typing in place and a page that scrolls by finger both need undone; and it would replace 60 lines that work |
+| *Tried, not used:* @dnd-kit/dom | 0.5.4 (12 Dec 2026) | MIT | 18,130 stars, last push 21 Dec 2026; 110 kB minified, 36 kB gzipped | Ran in the locked frame at 80% scale. **Reasons:** it reorders the real elements during the drag and adds a copy of the dragged one, so the delivered page is not intact mid-gesture and exact undo is no longer ours to guarantee; it sorts items of one list and does not work out a place in an arbitrary container; 36 kB against 16 kB for everything |
+| *Tried, not used:* @atlaskit/pragmatic-drag-and-drop | 4.0.2 (20 Dec 2026) | Apache-2.0 | 12,811 stars, last push 26 Dec 2026; 22 kB minified, 7 kB gzipped | Ran in the locked frame. **Reasons:** it rides the browser's own drag and drop, which gave no drag from a simulated finger; it reports which element is under the pointer, so the place in the container, the line and the edge rules would still be ours |
+| *Not used:* grapesjs | 0.23.9 (3 Nov 2026) | BSD-3-Clause | 26,552 stars | A whole editor that edits its own component model, not a page the agent wrote |
+| *Not used:* @craftjs/core, @puckeditor/core | 0.2.12 (Feb 2025), — | MIT | Puck: 13,913 stars | React editors for components registered with them |
+| *Not a library:* Onlook | — | Apache-2.0 | — | A desktop app on live code where the agent makes each edit; read for its conventions only |
 | *Not used:* beautiful-mermaid | 1.1.3 (26 Feb 2026) | MIT, depends on elkjs (EPL-2.0 OR GPL-3.0-or-later) | 11,322 stars, last push 6 May 2026 | Replaced by official Mermaid |
 | *Not used:* @mermaid-js/mermaid-cli | 12.2.0 | MIT | needs puppeteer ^25 (a browser) | The `mermaid` package's own command needs none |
 | *Not used:* tldraw | 5.7.0 | needs a licence key in production | — | Paid, and a second file format |
@@ -534,6 +606,11 @@ Each step is useful alone.
 Library test (Chrome 148, a frame with `sandbox="allow-scripts"` and the page policy, boards scaled to 80%): sortablejs,
 interactjs, moveable, perfect-freehand, snapdom and html-to-image all ran with no network request and no console message.
 Konva, fabric, roughjs (4.6.6, 27 kB) and selecto (1.26.3, 64 kB) were sized only, not run.
+
+Second round (28 Dec 2026, same Chrome, same policy): @dnd-kit/dom, @atlaskit/pragmatic-drag-and-drop and @panzoom/panzoom
+were each run in a harness page under the policy (boards at 80%, or panned and zoomed), not swapped into the example. The
+starting assumption was that a kept-up library beats our own code; each part that stayed ours has its reason in the table.
+GrapesJS, Craft.js and Puck were read, not run: they do not take a page they did not build.
 
 ## 16. What the recent mockups say (two counts, two methods)
 
@@ -557,42 +634,51 @@ them rather than replacing them; and guessing is not good enough for voice or re
 Layers, placing things freely, a second file format, voice on old mockups, voice editing, anything on iPhone beyond stacked
 boards, drawing diagrams on the box, and changing the stored page from an edit (most mockups draw their screens by script,
 so the box cannot find the element in the file; the agent builds the change). The editing tools left out are in §7.1.
+On a phone: Draw, Hand, zoom and Full size (§7.9).
 
 ## 18. Checks made on the example page
 
-Chrome 148 through Playwright; the scripts are in `docs/screens/visual-mockups/src/checks/` (148 checks, all passing on the
-committed page). Run as a plain file and inside a frame with `sandbox="allow-scripts"` served with the page policy; light
-and dark; 1440 px, 780 px and 390 px touch.
+Chrome 148 through Playwright; the scripts are in `docs/screens/visual-mockups/src/checks/` (**238 checks, all passing on
+the committed page**; they were rewritten for the toolbar, and every one acts as a person would: mouse, keys or finger).
+Every script loads the page under the page policy (`sandbox allow-scripts`, no network); `locked-frame.mjs` also runs it
+inside a real `<iframe sandbox="allow-scripts">`. Light and dark; 1440, 1280, 780 and 390 px touch.
 
-- No console message, no request beyond the page itself, no horizontal overflow, no target under 24 × 24 px (a board's name
-  keeps 24 px when zoomed out); lowest text contrast 4.79:1 in every state, light and dark (the number on a "not checked"
-  note measured 3.79:1 and was fixed).
-- Every tool, by pointer: resize by handle, buttons and keys; move by the grip (the line shows, the same element lands),
-  by the buttons in and out of containers, and a board among boards; Esc cancels a drag; a drag on an element's body moves
-  the boards, never the element; text, with empty refused; delete and put back; pen, arrow, box, and a drawing dragged.
-- **Undo of every step gives back the delivered page exactly** (markup and every element's position), at each width, in
-  the locked frame, and with `moveBefore` removed. Redo gives the edited page again. After "Done" the markup is byte for
-  byte the delivered one once everything is undone.
-- **The mockup still works after editing:** the moved, resized Start button still starts a sandbox; a changed title keeps
-  the user's words through the mockup's own redraw; switching screens is still confirmed; drawings stay with their screen.
-- **Nothing claims a success it did not check:** on the next version each note's sentence was compared with what the page
-  really holds (sizes, order, text, presence). A missed size, a refused move and a refused delete stay open with both
-  values; an element that is gone is "Not placed"; drawings and notes in words are "Not checked"; the next version carries
-  no preview and no drawing.
-- Phone: a finger resizes by a 44 px handle, moves with the buttons, draws one mark while the page stays still, then
-  scrolls again; a finger on a drawing moves the drawing; Undo stays in reach.
-- Keyboard and reduced motion: every element reached by Tab and selected by Enter; Esc steps out and focus returns; Ctrl/⌘ Z
-  in a text field edits the field, elsewhere it undoes a step; no animation runs under reduced motion.
-- Still true from the first version: a control wired to nothing ends in "Not done"; "Don't show the error" presses nothing;
-  reopening a note sets the screen through the declared choice and never replays "Start a sandbox".
+| Script | Checks | What it walks |
+|---|---|---|
+| `tools.mjs` | 65 | A Figma user by mouse: toolbar, hover, select, three levels in, text in place, Esc out, drag to move, edge and corner resize, layout-decides label, Delete, comment, pen / arrow / box, Space-pan, Ctrl-wheel zoom at the pointer, H, Shift + 1, Full size, the list, undo to the exact original, redo |
+| `next-version.mjs` | 30 | Fourteen changes of every kind, one Send, then each answer compared with what v4 really holds |
+| `keyboard.mjs` | 34 | No pointer at all: toolbar as one Tab stop, Enter / Shift + Enter / Tab, arrows move, Ctrl + arrows resize, text, C, Delete, the list, undo; reduced motion |
+| `phone.mjs` | 52 | 390 px touch, light and dark: four 44 px tools, tap to select and go in, tap to type, finger drag to move, 44 px handles, swipe still scrolls, comment bubble clear of the toolbar, undo to the exact original, v4 |
+| `locked-frame.mjs` | 51 | One of each edit inside a real locked frame, at 780 px, in dark, and with `moveBefore` removed |
+| `contrast.mjs` | 1 | Lowest text contrast in five states, light and dark |
+| `product-notes.mjs` | 5 | The page under the product's real note script and reader |
+
+- No console message, no request beyond the page itself, no sideways overflow, no target under 24 × 24 px; lowest text
+  contrast **4.79:1** (light) and 5.4:1 (dark) in every state.
+- **Undo of every step gives back the delivered page exactly**: every element with its attributes, and every named part's
+  position, at each width, by mouse, keys and finger, in the locked frame and with `moveBefore` removed. The test first
+  proves the page really differs before undoing. It caught two leftovers in this round: an empty `class=""` on a dragged
+  row (fixed: the drag marks the element with an attribute, which leaves nothing behind) and a style written by the test
+  tool's own screenshot (the test's fault, fixed there). Attribute order is not compared: the mockup's own switcher
+  re-adds `hidden`, which only changes the order attributes are written in.
+- **The mockup still works after editing:** with changes in place, Use lets the moved, resized Start button start a sandbox.
+- **Nothing claims a success it did not check:** on the next version each answer was compared with what the page really
+  holds (sizes, order, text, presence). A missed size, a refused move and a refused delete stay open with both values; an
+  element that is gone is "Not placed"; drawings and words are "Not checked"; v4 carries no preview and no drawing.
+- A place is where the line showed: a row dropped on a row lands beside it, never inside; a part dropped at a container's
+  edge lands beside the container; the container it will land in is outlined while dragging.
+- Still true from the first version: a control wired to nothing ends in "Not done"; "Don't show the error" presses nothing.
 - Under the product's real note script (`src/server/pinScript.mjs`) and reader (`feedbackSpots`): the box reads exactly the
-  three open decisions, all three are placed by id, and while the real "Add a note" is on a click on the mockup's control
-  changes nothing.
+  two open decisions, both are placed by id, and while the real "Add a note" is on a click on the mockup's control changes
+  nothing.
+- Looked at, not only measured: screenshots of each state in light and dark, desktop and phone, against Figma's look (thin
+  accent outline, small square handles, size label under the selection, floating toolbar bottom centre).
 
 **Not checked:** the app's own window (Chromium 126; only the missing `moveBefore` was imitated), a real iPhone or iPad
-(touch was driven through Chrome), Safari and Firefox, a screen reader, a stylus, how the note box feels at half a phone
-screen, the time the second voice choice adds, and Mermaid 13 output in Safari. The agent in the example is simulated, so
-whether a real agent builds a move or a text change as asked is untested.
+(touch was driven through Chrome), pinch on a touch screen, Safari and Firefox, a screen reader, a stylus, typing in place
+on a `<button>` outside Chrome, the time the second voice choice adds, and Mermaid 13 output in Safari. The agent in the
+example is simulated, so whether a real agent builds a move or a text change as asked is untested. Whether the tool is
+intuitive is for a person to say: no test with users was run.
 
 ## 19. Sources
 
@@ -617,6 +703,28 @@ whether a real agent builds a move or a text change as asked is untested.
 - Research library, "In-page editing libraries (resize, move, reorder, freehand, element screenshot) in a sandboxed frame"
   (0 days old, marked thin) and "Reordering items on touch screens…" (1 day old: WCAG 2.5.7, a drag needs a way without
   dragging).
+- How other tools select, go deeper, move, resize and edit text (all read 28 Dec 2026; research library entries "Figma
+  Design canvas conventions…" and "Visual editors on live HTML and simple canvases…", 0 days old):
+  - Figma help pages: Move is the default tool and V; Space gives the hand; T text; C comment; a click selects the parent,
+    double-click or Enter goes in, Shift + Enter the parent, Tab the siblings, Ctrl/⌘ + click the deepest; a blue line shows
+    the drop place in auto layout and arrow keys reorder there; the size sits in a blue label under the selection;
+    Ctrl/⌘ + wheel and pinch zoom, Shift + 1 fits. Not confirmed on a page read: H, P, a keyboard resize.
+  - Lovable, v0, Onlook: pages fetched. Cursor: its blog post "browser visual editor" only (the docs address returned a
+    page for another product and is not relied on). Webflow, Framer, Canva, Builder.io: search excerpts of their help
+    pages, not the pages themselves.
+  - What they agree on, and is used here: an outline on hover; one click selects; text is edited in place; a move is a drag
+    to a place marked by a line; Esc steps out; edits wait, with undo, behind one Send or Apply.
+  - Where they split: editors of live pages (Webflow, v0) select the element under the pointer and go **up**; canvases
+    (Figma, Canva, Framer) select the outer thing and go **in**. The user asked for the Figma way, so it is the one here,
+    with Ctrl/⌘ + click and the Text tool as the two shortcuts to "the thing under the pointer". Resize handles on a live
+    page are rare (v0 and Claude Design have them; the others use a panel). Lovable's toolbar sits bottom centre in the
+    preview and its letter shortcuts are off by default.
+- Package data for the second round (deps.dev and GitHub, 28 Dec 2026): @dnd-kit/dom 0.5.4, @atlaskit/pragmatic-drag-and-drop
+  4.0.2, @panzoom/panzoom 4.6.2, grapesjs 0.23.9, @craftjs/core 0.2.12, @puckeditor/core. Sizes are this box's own esbuild
+  bundles.
+- Modern web guidance, second round: `toolbar` (one Tab stop, arrow keys inside, `aria-pressed`), `tooltip`, `dialog`
+  (the Full size view is a `popover="manual"` dialog with the page behind made inert, because a modal's Esc would close it
+  and Esc must step out of the selection), `ime-safe-enter-submit` (Enter ends typing only outside composition).
 - Modern web guidance: `drag` (handles as buttons, pointer capture, keyboard, a no-drag alternative), `accessibility`,
   `drag-and-drop` (a drop marker instead of live reordering, a keyboard way), `move-dom-element-without-losing-state`
   (`moveBefore` with a fallback), `ime-safe-enter-submit`.
