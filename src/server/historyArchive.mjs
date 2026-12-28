@@ -2,9 +2,9 @@
 // `setHistoryArchive`: every request to OpenCode passes `request`, next to the remote-machine check.
 //
 // A conversation ONLY the archive holds: the reads listed in `answer` come from the archive, in OpenCode's shape; a DELETE removes the
-// archived copy; anything else brings its whole tree (and handoff chain) back through OpenCode's import, then is forwarded. A
-// conversation in both files is the live one. Which ids the archive holds is kept in memory: a request for a live conversation costs no
-// disk read.
+// archived copy, and everything that would bring the conversation back waits until it has finished; anything else brings its whole tree
+// (and handoff chain) back through OpenCode's import, then is forwarded. A conversation in both files is the live one. Which ids the
+// archive holds is kept in memory: a request for a live conversation costs no disk read.
 
 import { resolveDbPath } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
@@ -13,6 +13,7 @@ import { runArchiveWrite } from "./historyArchiveWorker.mjs";
 
 export const RETURN_FAILED_MESSAGE = "This conversation is in the archive and couldn't be brought back. Nothing was changed or sent. Try again.";
 export const UNREADABLE_MESSAGE = "The archive of older conversations can't be read right now. Try again.";
+export const DELETE_FAILED_MESSAGE = "This conversation couldn't be deleted. Try again.";
 
 /** An error an rpc answers as `503 {error: message}` (class 1: a fixed sentence; the cause goes to the log only). */
 export class HistoryArchiveError extends Error {
@@ -72,7 +73,9 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
   let loading = null;
   let loaded = false;
   const returning = new Map(); // id → until when its import's `session.created` is swallowed
-  const inflight = new Map(); // id → the return that is bringing it back
+  const inflight = new Map(); // id → the return that is bringing it back, or the delete that is removing it
+  const deletes = new WeakSet(); // which of those are deletes; they never reject
+  let released = 0; // returns and deletes finished so far: a tree read across one of them is out of date
 
   const read = (task, args) => run(task, args, { lane: "user" });
 
@@ -225,20 +228,29 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
   async function bringTreeBack(sid, url, forward) {
     for (;;) {
       const running = inflight.get(sid);
-      if (running) return running;
+      if (running && !deletes.has(running)) return running;
+      if (running) {
+        await running;
+        if (!ids.has(sid)) return;
+        continue;
+      }
+      const seen = released;
       const members = await returnSet(sid);
       // another return may have started AND finished during that read, leaving nothing in `inflight`: `members` is then out of date
       if (!ids.has(sid)) return;
-      // checked and claimed with no await between: two requests can't both start
-      const other = members.map((m) => inflight.get(m.id)).find(Boolean) ?? inflight.get(sid);
+      // checked and claimed with no await between: two requests can't both start. A parent that is live is not a member, but its
+      // delete takes the children with it
+      const other = members.flatMap((m) => [m.id, m.parentID]).map((id) => inflight.get(id)).find(Boolean) ?? inflight.get(sid);
       if (other) {
         await other;
         if (!ids.has(sid)) return;
         continue;
       }
+      if (released !== seen) continue;
       const work = bringBack(members, url, forward).finally(() => {
         for (const m of members) inflight.delete(m.id);
         inflight.delete(sid);
+        released++;
       });
       for (const m of members) inflight.set(m.id, work);
       inflight.set(sid, work);
@@ -248,13 +260,51 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
 
   // ---- delete ----
 
+  /**
+   * A delete is under way from here, before its first read, until it has finished or failed. The caller has seen nothing under way
+   * for `t.sid`, with no await since.
+   */
   async function erase(t, url, init, forward) {
-    const tree = await read("archiveTree", { ids: [t.sid], down: true });
-    const gone = tree.filter((m) => m.archived);
+    let finish;
+    const work = new Promise((resolve) => (finish = resolve));
+    deletes.add(work);
+    inflight.set(t.sid, work);
+    try {
+      return await eraseClaimed(t, url, init, forward, work);
+    } finally {
+      for (const [id, holder] of inflight) if (holder === work) inflight.delete(id);
+      released++;
+      finish();
+    }
+  }
+
+  /** Everything below `sid`, claimed for `work` once nothing else holds any of it. */
+  async function claimBelow(sid, work) {
+    for (;;) {
+      const seen = released;
+      const tree = await read("archiveTree", { ids: [sid], down: true });
+      const other = tree.map((m) => inflight.get(m.id)).find((holder) => holder && holder !== work);
+      if (other) await other.catch(() => {}); // a return that failed changed nothing
+      else if (released === seen) {
+        for (const m of tree) inflight.set(m.id, work);
+        return tree;
+      }
+    }
+  }
+
+  async function eraseClaimed(t, url, init, forward, work) {
+    let gone, live;
+    try {
+      const tree = await claimBelow(t.sid, work);
+      gone = tree.filter((m) => m.archived);
+      live = tree.some((m) => m.id === t.sid && m.live) || (!ids.has(t.sid) && !tree.some((m) => m.id === t.sid && m.archived));
+      // the copy goes first: what OpenCode then announces as deleted is no longer the archive's
+      if (gone.length) await remove(gone.map((m) => m.id));
+    } catch (e) {
+      log.warn(`[history-archive] couldn't delete ${t.sid}: ${e?.message ?? e}`);
+      throw new HistoryArchiveError(DELETE_FAILED_MESSAGE);
+    }
     if (gone.length === 0) return forward(url, init);
-    const live = tree.some((m) => m.id === t.sid && m.live) || (!ids.has(t.sid) && !tree.some((m) => m.id === t.sid && m.archived));
-    // the copy goes first: what OpenCode then announces as deleted is no longer the archive's
-    await remove(gone.map((m) => m.id));
     // OpenCode announces what it deletes itself; the rest is announced here, once
     for (const m of gone.filter((x) => !x.live)) onDeleted(m.id);
     return live ? forward(url, init) : new Response(null, { status: 204 });
@@ -273,10 +323,11 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
       await res.body?.cancel();
       throw new HistoryArchiveError(UNREADABLE_MESSAGE);
     }
-    if (ids.size === 0) return forward(url, init);
+    if (ids.size === 0 && !inflight.has(t.sid)) return forward(url, init);
     if (t.kind === "list") return list(t, url, init, forward);
     const change = t.method !== "GET";
-    if (change && inflight.has(t.sid)) await inflight.get(t.sid).catch(() => {});
+    // checked again after each wait: what waited first may have started something else
+    while (change && inflight.has(t.sid)) await inflight.get(t.sid).catch(() => {});
     const deleting = t.method === "DELETE" && t.rest === "" && !t.experimental;
     if (!ids.has(t.sid) && !(deleting && parents.has(t.sid))) return forward(url, init);
     if (deleting) return erase(t, url, init, forward);
@@ -303,7 +354,8 @@ export function createHistoryArchive({ dbPath = resolveDbPath, run = runDbTask, 
     request(url, init, forward) {
       const t = parse(url, init);
       // nothing of the archive's: no await, no read
-      if (!t || (loaded && (ids.size === 0 || (t.kind === "session" && !ids.has(t.sid) && !parents.has(t.sid) && !inflight.has(t.sid))))) return forward(url, init);
+      const none = () => (t.kind === "list" ? ids.size === 0 : !ids.has(t.sid) && !parents.has(t.sid) && !inflight.has(t.sid));
+      if (!t || (loaded && none())) return forward(url, init);
       return handle(t, url, init, forward);
     },
 
