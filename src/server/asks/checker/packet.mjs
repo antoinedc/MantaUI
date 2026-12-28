@@ -12,6 +12,7 @@ export const FACTS_MAX = 8;
 export const RULES_MAX = 8192;
 const OTHERS_MAX = 40;
 const LIVE = new Set(["queued", "running", "paused"]);
+const INTO = { true: " into the default branch", false: " into another branch", null: "" };
 const RUN_SQL = "SELECT job_id,title,status,result_text,code_version,directory,created_at,ended_at FROM item_run WHERE job_id=?";
 const ITEM_SQL = "SELECT title,state_category,updated_at FROM item WHERE id=?";
 const ITEM_STATE_SQL = "SELECT data,at FROM item_event WHERE item_id=? AND kind='state-set' AND at<=? ORDER BY seq DESC LIMIT 1";
@@ -31,11 +32,11 @@ export const lineFamily = (store, id) => [id, ...store.mergedInto(id).flatMap((a
  * @param {() => number} [deps.now]
  */
 export function createFacts({ handle, store, runs, card, landed, folderOf, deliveryOf = () => null, now = Date.now }) {
-  /** Has this merge gone into the default branch of its repository? */
-  async function intoDefault(wanted, directory) {
-    const { base, project } = JSON.parse(wanted ?? "{}");
+  /** Has this merge gone into the default branch of its repository? Null: the record doesn't say, or the repository can't. */
+  async function intoDefault({ base, project }, directory) {
     const where = directory ?? (await folderOf(project));
-    return !!base && !!where && (await landed.defaultBranch?.(where)) === base;
+    const name = base && where ? await landed.defaultBranch?.(where) : null;
+    return name ? name === base : null;
   }
 
   /** Is what the line waits for over? A reference that ended, or the date (without one, the 7 days of `isWaiting`). */
@@ -84,7 +85,8 @@ export function createFacts({ handle, store, runs, card, landed, folderOf, deliv
     for (const l of links.filter((x) => x.kind === "merge")) {
       const sha = l.ref.slice(l.ref.lastIndexOf("@") + 1);
       const directory = tasks.find((t) => t.commit === sha)?.directory;
-      merges.push({ ref: l.ref, sha, into: await intoDefault(l.wanted, directory), at: l.at });
+      const wanted = JSON.parse(l.wanted ?? "{}");
+      merges.push({ ref: l.ref, sha, branch: wanted.branch ?? null, into: await intoDefault(wanted, directory), at: l.at });
     }
 
     const committed = tasks.filter((t) => t.commit);
@@ -143,7 +145,7 @@ export function namedFacts(facts) {
   const all = [
     ...facts.tasks.map((t) => ({ kind: "task", at: t.at, text: `task "${t.title}": ${t.status}${t.result ? `; it reported: ${t.result}` : ""}` })),
     ...facts.tasks.filter((t) => t.landed).map((t) => ({ kind: "landed", closing: true, code: true, at: t.at, text: `the change of "${t.title}" is in the default branch${t.result ? `: ${t.result}` : ""}` })),
-    ...facts.merges.map((m) => ({ kind: "merge", closing: m.into, code: true, at: m.at, text: `pull request ${m.ref.split("@")[0]} merged${m.into ? " into the default branch" : " into another branch"}` })),
+    ...facts.merges.map((m) => ({ kind: "merge", closing: !!m.into, code: true, at: m.at, text: `pull request ${m.ref.split("@")[0]}${m.branch ? ` (branch "${m.branch}")` : ""} merged${INTO[String(m.into)]}` })),
     ...facts.items.map((i) => ({ kind: "item", closing: i.state === "done", at: i.at, text: `work item "${i.title}": ${i.state}` })),
     ...facts.deliveries.map((d) => ({ kind: "delivery", closing: true, at: d.at, text: `file delivered to the user${d.name ? `: ${d.name}` : ""}` })),
     ...facts.cards.map((c) => ({ kind: "card", at: c.at, text: `question to the user "${c.question}": ${c.state}` })),

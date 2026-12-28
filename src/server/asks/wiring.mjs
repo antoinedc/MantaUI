@@ -104,7 +104,7 @@ export function createSideChats({
     runningSessions, finishes: (project) => work.finishes(project),
   });
 
-  const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish });
+  const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish, askOfSession: work.askOfSession });
   const tieLoose = (sid) => ties.tieLoose(sid).catch((e) => warn(`[asks] couldn't tie what ${sid} made to a line:`, e?.message ?? e));
   const factsStore = createAskStore({ handle });
   const { factsOf } = createFacts({
