@@ -87,23 +87,6 @@ export function viewsKit(window, document) {
     }
     return out;
   }
-  /** How the screen now differs from `wanted`: "named" (a result the note was made on is not showing), "other" (only a choice that names no result), or "". */
-  function differs(wanted, views) {
-    var out = "";
-    for (var name in wanted) {
-      var choice = byName(views, name);
-      var result = choice ? resultOf(choice, wanted[name]) : null;
-      if (result === null) continue;
-      if (result) {
-        if (!alone(choice, result)) return "named";
-      } else {
-        var now = current(choice);
-        if (now !== null && now !== wanted[name]) out = "other";
-      }
-    }
-    return out;
-  }
-
   function controlFor(name, value) {
     var all = members(name);
     for (var i = 0; i < all.length; i++) {
@@ -160,12 +143,14 @@ export function viewsKit(window, document) {
     })();
   }
 
-  /** Put a note's screen back, one choice after another; `done` gets the names of the choices that could not be set. Synchronous when nothing needs pressing. */
-  function restore(wanted, views, done) {
+  /** Put a note's screen back, one choice after another; `done` gets the names of the choices that could not be set. Synchronous when nothing needs pressing. Once `stale()` says
+   *  something else was opened, nothing more is pressed. */
+  function restore(wanted, views, done, stale) {
     var names = Object.keys(wanted);
     var failed = [];
     var at = 0;
     (function next() {
+      if (stale()) return;
       if (at >= names.length) {
         // a later press may have undone an earlier one
         for (var i = 0; i < names.length; i++) {
@@ -190,6 +175,6 @@ export function viewsKit(window, document) {
     })();
   }
 
-  return { showing: showing, screen: screen, differs: differs, press: press, restore: restore, pressing: function () { return busy; } };
+  return { screen: screen, press: press, restore: restore, pressing: function () { return busy; } };
 }
 /* eslint-enable */

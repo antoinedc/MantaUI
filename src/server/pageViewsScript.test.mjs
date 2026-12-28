@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
+import { viewsKit } from "./pageViewsScript.mjs";
 import { PIN_SCRIPT } from "./pinScript.mjs";
 
 const SOURCE = PIN_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
@@ -10,7 +11,7 @@ const SOURCE = PIN_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
 const PAGE = `<!doctype html><html><head><style>.off{display:none}.faded{opacity:0}</style></head><body>
 <select id="state" data-manta-control="state"><option value="ok">Usual</option><option value="full">Full</option><option value="dead">Dead</option><option value="faded">Faded</option></select>
 <button data-manta-control="density" data-manta-value="roomy" aria-pressed="true">Roomy</button><button data-manta-control="density" data-manta-value="compact" aria-pressed="false">Compact</button>
-<button data-manta-control="density" data-manta-value="dud" aria-pressed="false">Dud</button>
+<button data-manta-control="density" data-manta-value="dud" aria-pressed="false">Dud</button><button data-manta-control="density" data-manta-value="self" aria-pressed="false" onclick="this.setAttribute('aria-pressed','true')">Self</button>
 <button id="start" data-manta-control="start">Start a sandbox</button><span id="count">0</span><input id="loose" type="checkbox">
 <section data-result="s-ok"><p>Usual screen</p></section>
 <section data-result="s-full" class="off"><p id="limit">Sandbox limit reached here</p></section>
@@ -30,7 +31,7 @@ const PAGE = `<!doctype html><html><head><style>.off{display:none}.faded{opacity
 
 const VIEWS = [
   { name: "state", values: [["ok", "s-ok"], ["full", "s-full"], ["dead", "s-dead"], ["faded", "s-faded"]] },
-  { name: "density", values: [["roomy", ""], ["compact", ""], ["dud", ""]] },
+  { name: "density", values: [["roomy", ""], ["compact", ""], ["dud", ""], ["self", ""]] },
 ];
 
 function boot() {
@@ -86,13 +87,15 @@ test("a note's screen is restored while a note is being added too: the script's 
   assert.equal(f.window.document.body.dataset.density, "compact");
 });
 
-test("on another screen a note is 'away', not 'not placed'; back on its screen it is found", () => {
+test("opening another note while a screen is still being reopened leaves the first one alone: it presses nothing more", async () => {
   const f = boot();
-  f.send({ mode: false, show: true, views: VIEWS, marks: [mark({ state: "full" })] });
-  assert.equal(f.placed()[0].how, "away");
-  f.choose("full");
-  f.send({ mode: false, show: true, views: VIEWS, marks: [mark({ state: "full" })] });
-  assert.equal(f.placed()[0].how, "path");
+  const marks = [mark({ state: "dead", density: "compact" }), mark({ density: "roomy" }, { key: "note:2", n: 2 })];
+  f.send({ mode: false, show: true, views: VIEWS, marks, reveal: { key: "note:1", seq: 1 } });
+  f.send({ mode: false, show: true, views: VIEWS, marks, reveal: { key: "note:2", seq: 2 } });
+  // longer than the check of the control wired to nothing, after which the first note would have gone on to its next choice
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(f.window.document.body.dataset.density, undefined);
+  assert.deepEqual(f.told.filter((m) => m.spot).map((m) => m.spot.key), ["note:2"]);
 });
 
 test("a pin says the screen it was made on, derived from what is showing and not from what the dropdown reads", () => {
@@ -107,4 +110,25 @@ test("without declared controls a pin says no screen", () => {
   const f = boot();
   f.send({ mode: false, show: true, marks: [mark(null, { state: "ask" })], reveal: { key: "note:1", seq: 1 } });
   assert.equal("screen" in f.told.filter((m) => m.pin).at(-1).pin, false);
+});
+
+test("a press says only what a person can see: done, already, not done, changed but unconfirmed, already selected, or nothing to press", async () => {
+  const f = boot();
+  const kit = viewsKit(f.window, f.window.document);
+  const press = (name, value) => new Promise((r) => kit.press(VIEWS.find((c) => c.name === name), value, r));
+  assert.equal(await press("state", "ok"), "already");
+  assert.equal(await press("state", "full"), "done");
+  assert.equal(await press("state", "dead"), "not-done", "a control wired to nothing");
+  assert.equal(await press("state", "faded"), "not-done", "the named result is there but can't be seen");
+  assert.equal(await press("density", "roomy"), "selected");
+  assert.equal(await press("density", "dud"), "not-done");
+  assert.equal(await press("density", "self"), "not-done", "only the control itself changed");
+  assert.equal(await press("density", "compact"), "changed");
+  assert.equal(await press("density", "not-listed"), "nothing");
+});
+
+test("a screen nobody can see is not reported on the control's word", () => {
+  const f = boot();
+  for (const s of f.window.document.querySelectorAll("section")) s.classList.add("off");
+  assert.deepEqual(viewsKit(f.window, f.window.document).screen(VIEWS), { density: "roomy" });
 });

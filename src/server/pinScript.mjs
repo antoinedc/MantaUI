@@ -5,15 +5,15 @@
 //   - `{ mantaPins: { mode, show, marks, reveal } }` from the app (accepted only from `parent`) turns adding a note (`mode`) on or off, says whether the person's notes are open (`show`: the markers are drawn, the page
 //     works as usual) and which spots to draw. The script resolves each mark in THIS document (the agent's
 //     marked id, else, on the version the pin was made on, its path, else its text quote) and draws numbered markers (buttons, in a closed shadow root, so they are in the tab order and the page's CSS can't reach them)
-//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", "away" = on another screen, or "none" = not placed).
+//     and a dashed outline round each marked spot. It answers `{ placed: { results: [{ key, how, x, y }] } }`: where each mark was found (`how`: "id", "path", "quote", or "none" = not placed).
 //   - while the markers are drawn, the person's Esc is `{ esc: true }` and does not reach the page: the app goes back one step (note, then adding or the list). With no notes open Esc is the page's.
 //   - in Comment mode a click does not reach the page: its own handlers and its links never run (`click`, `mousedown`, `pointerdown`, … are stopped in the capture phase of `window`, before any listener the page
 //     added later; Enter and Space on a focused control too). A real click (`isTrusted`) is reported as `{ pin: { x, y, rect, anchor } }`: where, and the element under it: its marked id, its tag, a short CSS path, the
 //     first 120 characters of its text, a text quote (exact, prefix, suffix: at most 32 characters each) and the offset of the click inside the element.
 //   - in Comment mode the pointer over the page is a crosshair.
 //   - a marker pressed (or Enter on it) is `{ spot: { key, x, y } }`. `reveal` scrolls a mark into view and says the same.
-//   - on a page that declares its controls (`views` in the app's message, `pageViewsScript.mjs`) a pin also says the `screen` it was made on; a mark that carries a `screen` is "away" (not
-//     drawn) while another is showing, and opening it first sets that screen through the page's own controls; `spot.failed` names the choices that could not be set.
+//   - on a page that declares its controls (`views` in the app's message, `pageViewsScript.mjs`) a pin also says the `screen` it was made on; opening a mark that carries a `screen` first sets
+//     that screen through the page's own controls; `spot.failed` names the choices that could not be set.
 // Every message has this fixed shape, and the app accepts them only from this frame's own window (`work/pageView.ts`). The script lives in the page's own realm, so a page can fake a pin position: that only
 // misleads its own feedback, it reaches nothing of Manta.
 //
@@ -222,12 +222,6 @@ export function pinFrame(window, document, parent, kit) {
     for (var i = 0; i < marks.length; i++) {
       var m = marks[i];
       var hit = resolve(m);
-      var away = m.screen ? kit.differs(m.screen, views) : "";
-      // on another screen: not lost, and not to be drawn on whatever stands in its place now
-      if (away === "named" || (away === "other" && !(hit.el && kit.showing(hit.el)))) {
-        results.push({ key: m.key, how: "away" });
-        continue;
-      }
       if (!hit.el) {
         results.push({ key: m.key, how: "none" });
         continue;
@@ -235,8 +229,6 @@ export function pinFrame(window, document, parent, kit) {
       var at = placeOf(m, hit);
       results.push({ key: m.key, how: hit.how, x: round(at.x + 12), y: round(at.y + 12) });
       if (!show) continue;
-      // a marked spot, or a note with a screen, that can't be seen is not drawn
-      if ((m.anchor.id || m.screen) && !kit.showing(hit.el)) continue;
       if (m.anchor.id || m.state === "ask") {
         var box = document.createElement("div");
         box.className = "box";
@@ -284,7 +276,6 @@ export function pinFrame(window, document, parent, kit) {
   function openMark(m) {
     var turn = ++opening;
     function at(failed) {
-      if (turn !== opening) return;
       var hit = resolve(m);
       if (hit.el && hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
       if (failed) sayPlaced();
@@ -296,7 +287,7 @@ export function pinFrame(window, document, parent, kit) {
       if (failed && failed.length) out.failed = failed;
       say({ spot: out });
     }
-    if (m.screen) kit.restore(m.screen, views, at);
+    if (m.screen) kit.restore(m.screen, views, at, function () { return turn !== opening; });
     else at(null);
   }
 

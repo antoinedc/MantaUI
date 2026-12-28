@@ -88,8 +88,8 @@ export function readPageViews(html) {
 
   const choices = new Map();
   const actions = new Map();
-  const dropped = [];
-  const drop = (why) => { if (!dropped.includes(why)) dropped.push(why); };
+  const dropped = new Set();
+  const drop = (why) => dropped.add(why);
   const plain = (why) => ({ views: null, report: `Controls read from this page: none. The page was delivered as a plain page.\nNot read: ${why}` });
 
   const all = elements(parse(text));
@@ -209,11 +209,11 @@ export function readPageViews(html) {
     const needs = Object.entries(a.when ?? {}).map(([k, v]) => `${k} = ${clean(v).slice(0, 40)}`).join(", ");
     lines.push(`- ${a.name} (action)${source(a.name)}: ${needs ? `needs ${needs}; ` : ""}${a.shows ? `result ${a.shows}` : "no result named"}`);
   }
-  const more = dropped.length > DROPPED_MAX ? `; and ${dropped.length - DROPPED_MAX} more` : "";
+  const more = dropped.size > DROPPED_MAX ? `; and ${dropped.size - DROPPED_MAX} more` : "";
   const report = [
     lines.length ? "Controls read from this page:" : "Controls read from this page: none. The page was delivered as a plain page.",
     ...lines,
-    `Not read: ${dropped.length ? dropped.slice(0, DROPPED_MAX).join("; ") + more : "none"}`,
+    `Not read: ${dropped.size ? [...dropped].slice(0, DROPPED_MAX).join("; ") + more : "none"}`,
   ].join("\n");
   return { views: views.choices.length || views.actions.length ? views : null, report };
 }
