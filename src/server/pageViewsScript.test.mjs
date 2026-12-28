@@ -272,6 +272,7 @@ test("a screen switched by a radio and CSS alone is followed: the markers are dr
   const f = bootAway(html);
   // jsdom doesn't restyle on :checked; stand in for the CSS, which changes no attribute and so tells no MutationObserver
   f.$("r2-out").checkVisibility = () => !f.$("r2").checked;
+  await new Promise((r) => setTimeout(r, 120)); // the page's load event redraws too
   f.send({ mode: false, show: true, views: [{ name: "state", values: [["ok", ""], ["full", ""]] }], marks: [at("note", "#r2-out", { state: "ok" })] });
   assert.deepEqual(f.buttons(), ["note"]);
   f.$("r2").click();
