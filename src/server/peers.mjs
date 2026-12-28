@@ -54,6 +54,13 @@ export function resolveWorkspace(projects, sessionID, directory) {
   return null;
 }
 
+// The caller's own window: only a session-id match identifies it. A caller with
+// no window of its own (side chat, voice line, subagent) matched by directory
+// only tells us the workspace — that window is somebody else.
+function ownWindow(loc) {
+  return loc.matchedBy === "session" ? loc.self : null;
+}
+
 // All sibling windows in the same project except the caller's own window.
 export function selectPeers(project, self) {
   const wins = project?.windows || [];
@@ -146,7 +153,7 @@ export function describeChatActivity(summary) {
 // it came from. The receiving model treats this as an ordinary user turn, so
 // the framing must make the cross-session origin explicit and tell it how to
 // reply (the peers_message tool, targeting the sender's window name).
-export function formatPeerMessage({ fromName, fromWorkspace, text }) {
+export function formatPeerMessage({ fromName, fromWorkspace, text, canReply = true }) {
   const from = fromName || "unknown";
   const ws = fromWorkspace ? ` in workspace "${fromWorkspace}"` : "";
   return [
@@ -155,8 +162,10 @@ export function formatPeerMessage({ fromName, fromWorkspace, text }) {
     String(text ?? "").trim(),
     "",
     `(This was sent by another agent working alongside you in the same ` +
-      `workspace — not by your user. To reply, use the peers_message tool ` +
-      `with target "${from}".)`,
+      `workspace — not by your user. ` +
+      (canReply
+        ? `To reply, use the peers_message tool with target "${from}".)`
+        : `That conversation has no window, so peers_message can't reach it: don't reply with it.)`),
   ].join("\n");
 }
 
@@ -270,7 +279,8 @@ export async function listPeers({ sessionID, directory }, deps = {}) {
       error: "Could not locate your session in any tmux workspace.",
     };
   }
-  const peerWins = selectPeers(loc.project, loc.self);
+  const self = ownWindow(loc);
+  const peerWins = selectPeers(loc.project, self);
   // ONE read of V2's running set per call, only when a chat peer needs it.
   const active = peerWins.some((w) => w.opencodeSessionId) ? await readActiveSet(deps) : undefined;
 
@@ -303,7 +313,7 @@ export async function listPeers({ sessionID, directory }, deps = {}) {
   return {
     ok: true,
     workspace: loc.project.tmuxSession,
-    self: loc.self.name,
+    self: self?.name ?? null,
     matchedBy: loc.matchedBy,
     peers,
   };
@@ -316,7 +326,7 @@ export async function inspectPeer({ sessionID, directory, target }, deps = {}) {
   if (!loc) {
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
-  const peerWins = selectPeers(loc.project, loc.self);
+  const peerWins = selectPeers(loc.project, ownWindow(loc));
   if (!target) {
     return { ok: false, error: "target is required (window name, index, or session id)" };
   }
@@ -372,8 +382,10 @@ export async function inspectPeer({ sessionID, directory, target }, deps = {}) {
 // peer's in-flight model turn (BET-375). This module stays ignorant of busy
 // state — the single injected delivery function handles it.
 //
-// deps.listProjects / deps.sendPrompt are injectable for tests; they default
-// to the live tmux + opencode implementations.
+// A caller with no window signs with its conversation's title (deps.readSession).
+//
+// deps.listProjects / deps.sendPrompt / deps.readSession are injectable for
+// tests; they default to the live tmux + opencode implementations.
 export async function sendPeerMessage({ sessionID, directory, target, message }, deps = {}) {
   const listProjects = deps.listProjects || tmux.listProjects;
   const sendPrompt = deps.sendPrompt || oc.sendPrompt;
@@ -388,7 +400,8 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
   if (!loc) {
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
-  const peerWins = selectPeers(loc.project, loc.self);
+  const self = ownWindow(loc);
+  const peerWins = selectPeers(loc.project, self);
   const { w, refusal } = findPeerWindow(peerWins, target);
   if (!w) return refusal;
   if (!w.opencodeSessionId) {
@@ -397,20 +410,29 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
       error: `Peer "${w.name}" is a terminal (claude-TUI) session — only chat-mode peers can receive a message.`,
     };
   }
+  let fromName = self?.name;
+  if (!self) {
+    const own = await (deps.readSession || oc.readSession)(sessionID);
+    if (own.state !== "found") {
+      return { ok: false, error: "Couldn't read your conversation's title to sign the message, so nothing was sent — try again." };
+    }
+    fromName = own.session.title || "untitled conversation";
+  }
   const text = formatPeerMessage({
-    fromName: loc.self.name,
+    fromName,
     fromWorkspace: loc.project.tmuxSession,
     text: String(message),
+    canReply: !!self,
   });
   // Recorded as a peer's message (promptOrigins), with the sender's session as its source reference.
-  const senderSession = sessionID || loc.self?.opencodeSessionId;
+  const senderSession = sessionID || self?.opencodeSessionId;
   // `mayRefuse`: the sending agent still has its message, so a chat a handoff is switching answers with a failure.
   const sent = await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", mayRefuse: true, ...(senderSession ? { sourceRef: senderSession } : {}) });
   if (sent?.refused) return { ok: false, status: 409, error: "A handoff is starting — try again in a moment." };
   return {
     ok: true,
     workspace: loc.project.tmuxSession,
-    from: loc.self.name,
+    from: fromName,
     to: w.name,
     targetSessionId: w.opencodeSessionId,
   };

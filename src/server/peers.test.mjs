@@ -346,3 +346,57 @@ test("sendPeerMessage errors when caller's workspace can't be resolved", async (
   assert.equal(r.ok, false);
   assert.match(r.error, /Could not locate your session/);
 });
+
+// ---------------------------------------------------------------------------
+// A caller with no window of its own (side chat, voice line): the folder match
+// gives the workspace only, never an identity.
+// ---------------------------------------------------------------------------
+
+const ONE_FOLDER = async () => [
+  {
+    tmuxSession: "ws",
+    windows: [
+      { index: 0, name: "first", opencodeSessionId: "ses_first", paneCurrentPath: "/nonexistent/repo" },
+      { index: 1, name: "second", opencodeSessionId: "ses_second", paneCurrentPath: "/nonexistent/repo" },
+    ],
+  },
+];
+const sideChat = { sessionID: "ses_side", directory: "/nonexistent/repo" };
+const titled = async () => ({ state: "found", session: { id: "ses_side", title: "Voice line" } });
+
+test("a window-less caller sees and can inspect the first chat in its folder", async () => {
+  _setOcTransport(async () => new Response("unreachable", { status: 599 }));
+  try {
+    const deps = { listProjects: ONE_FOLDER, listActiveSessionIds: async () => [] };
+    const list = await listPeers(sideChat, deps);
+    assert.equal(list.workspace, "ws");
+    assert.equal(list.self, null);
+    assert.deepEqual(list.peers.map((p) => p.name), ["first", "second"]);
+    const one = await inspectPeer({ ...sideChat, target: "first" }, deps);
+    assert.equal(one.ok, true);
+    assert.equal(one.peer.name, "first");
+  } finally {
+    _setOcTransport(null);
+  }
+});
+
+test("a window-less caller messages the first chat, signed with its own title and offering no reply target", async () => {
+  const { sent, deps } = harness({ listProjects: ONE_FOLDER, readSession: titled });
+  const r = await sendPeerMessage({ ...sideChat, target: "first", message: "hi" }, deps);
+  assert.equal(r.ok, true);
+  assert.equal(r.from, "Voice line");
+  assert.equal(r.to, "first");
+  assert.equal(sent[0].sessionId, "ses_first");
+  assert.equal(sent[0].sourceRef, "ses_side");
+  assert.ok(sent[0].text.startsWith('[Message from peer agent session "Voice line" in workspace "ws"]'));
+  assert.ok(sent[0].text.includes("peers_message can't reach it"));
+  assert.ok(!sent[0].text.includes("with target"));
+});
+
+test("a window-less caller whose title can't be read sends nothing and is told why", async () => {
+  const { sent, deps } = harness({ listProjects: ONE_FOLDER, readSession: async () => ({ state: "unknown" }) });
+  const r = await sendPeerMessage({ ...sideChat, target: "first", message: "hi" }, deps);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /title.*try again/);
+  assert.equal(sent.length, 0);
+});
