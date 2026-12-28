@@ -109,6 +109,12 @@ A path that already exists is never replaced: with a box that runs as `root`, `~
 
 **Attached files** are sent by hash to the path the brief names. Exactly those listed in the job's record; never a path found in text.
 
+**As built (step 2).**
+- An own server still gets one file when a project is prepared. With commands to install, that file is a tar of the project bundle, the install script and the programs. A server says in `list` that it knows `commands`; one that doesn't is sent the bundle alone.
+- Attached files are sent only from the uploads folder; another listed file is named in the note. Until step 4, `boxFiles` still keeps such a task on the box.
+- A package marked `private` is not installed from the registry: what has its name there is someone else's.
+- On an own server the box's home is bound only when it is directly under `/home`.
+
 **Docker and `sudo`.** A sandbox holds one task and is deleted. If the box's user has the docker group or passwordless `sudo`, the worker's user gets the same when the image is built. Never on an own server.
 
 | Option | Verdict |
