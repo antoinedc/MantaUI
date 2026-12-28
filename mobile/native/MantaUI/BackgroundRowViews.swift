@@ -123,8 +123,9 @@ extension Array where Element == TranscriptBlock {
 // MARK: - The disclosure
 
 /// The chevron-first disclosure the rows share. The state is the shared expansion store's (never the cell's).
-private struct BackgroundDisclosureStyle: DisclosureGroupStyle {
+struct BackgroundDisclosureStyle: DisclosureGroupStyle {
     let tokens: Tokens
+    var headerMinHeight: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
@@ -140,7 +141,7 @@ private struct BackgroundDisclosureStyle: DisclosureGroupStyle {
                         .accessibilityHidden(true)
                     configuration.label
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: headerMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -152,9 +153,10 @@ private struct BackgroundDisclosureStyle: DisclosureGroupStyle {
     }
 }
 
-private struct BackgroundDisclosure<Label: View, Content: View>: View {
+struct BackgroundDisclosure<Label: View, Content: View>: View {
     let key: String
     let tokens: Tokens
+    var headerMinHeight: CGFloat? = nil
     @ViewBuilder let label: () -> Label
     @ViewBuilder let content: () -> Content
 
@@ -162,7 +164,7 @@ private struct BackgroundDisclosure<Label: View, Content: View>: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: isExpanded, content: content, label: label)
-            .disclosureGroupStyle(BackgroundDisclosureStyle(tokens: tokens))
+            .disclosureGroupStyle(BackgroundDisclosureStyle(tokens: tokens, headerMinHeight: headerMinHeight))
     }
 
     private var isExpanded: Binding<Bool> {

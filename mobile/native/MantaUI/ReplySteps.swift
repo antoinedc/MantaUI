@@ -83,7 +83,7 @@ extension ReplySteps {
         return ReplyTurns.collapse(folded, running: running) { block -> TurnBlockRole<ToolRun> in
             switch block {
             case .activity(let run): return .run(run)
-            case .user, .command, .background, .sessionDeleted, .queuedPrompt: return .boundary
+            case .user, .command, .passedOn, .background, .sessionDeleted, .queuedPrompt: return .boundary
             case .handoffRow(let row): return row.text == nil ? .content : .boundary
             case .file(let attachment):
                 if case .userFiles = attachment.kind { return .boundary }
