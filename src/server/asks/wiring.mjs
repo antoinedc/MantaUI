@@ -29,9 +29,11 @@ import { createAskWork } from "./work.mjs";
  * @param {() => Iterable<string>} deps.runningSessions
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(listener: (event: object) => void) => void} deps.subscribe  the bus publish goes to
+ * @param {ReturnType<import("../conversationWork.mjs").createConversationWork>} deps.conversationWork
  */
 export function createSideChats({
   handle, asks, oc, handoff, delegate, agents, promptOrigins, correlator, card, answerRecommended, runningSessions, publish, subscribe, readJsonBody, respondJson,
+  conversationWork,
   warn = console.warn,
 }) {
   const { lineEnabled, lineProjects } = asks;
@@ -85,12 +87,25 @@ export function createSideChats({
     store: createAskStore({ handle }), lineEnabled, publish, runs, card,
     liveSession: (sid) => handoff.resolveAdmissionTarget(sid).target, readSession: (sid) => oc.readSession(sid),
     runningSessions, finishes: (project) => work.finishes(project),
+    inBackground: (sid) => conversationWork.background(sid), completedSince: (sid, at) => conversationWork.completedSince(sid, at),
   });
 
   const ties = createTies({ store: createAskStore({ handle }), lineProjects, timeline: (sid, o) => oc.listRawTimeline(sid, o), publish });
   const tieLoose = (sid) => ties.tieLoose(sid).catch((e) => warn(`[asks] couldn't tie what ${sid} made to a line:`, e?.message ?? e));
-  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose });
-  subscribe((evt) => void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e)));
+  let commanding = null; // the conversation whose command the event being read starts or ends
+  const listChanged = createListChanges({ store: createAskStore({ handle }), askOfSession: work.askOfSession, lineProjects, lineEnabled, publish, tieLoose, commandOf: () => commanding });
+  subscribe((evt) => {
+    commanding = conversationWork.observe(evt); // (before the list is told, so its next read is a fresh one)
+    void listChanged(evt).catch((e) => warn("[asks] couldn't tell whether the list changed:", e?.message ?? e));
+    commanding = null;
+  });
+
+  /** The open line whose working conversation `sid` is now, or null. */
+  const openLineOf = async (sid) => {
+    const a = work.askOfSession(sid);
+    if (!a || a.state !== "open" || !a.work_session || !(await lineEnabled(a.project_slug))) return null;
+    return thread(a.work_session).liveSessionId === sid ? a : null;
+  };
 
   return {
     work,
@@ -122,6 +137,20 @@ export function createSideChats({
     /** `toolSet`'s answer with both asks groups this conversation gets. */
     async toolScope(result, sessionID) {
       return withAsksScope(await withAsksScope(result, sessionID, asks.offeredTo), sessionID, lineTool.offeredTo, TOOL_SCOPE.askLine);
+    },
+    /** For the chat supervisor: a working conversation of an open line, supervised like a chat Manta leads. */
+    async supervisedChat(sid) {
+      const a = await openLineOf(sid);
+      return a ? { kind: "side", project: a.project_slug } : null;
+    },
+    /** The unfinished line of this working conversation: `{title, asking}` (`asking`: a question of it waits for the user), or null. */
+    async openLine(sid) {
+      const a = await openLineOf(sid);
+      if (!a) return null;
+      for (const l of work.family(a.id).flatMap((id) => createAskStore({ handle }).linksOfAsk(id))) {
+        if (l.kind === "card" && (await card(l.ref))?.state === "open") return { title: a.title, asking: true };
+      }
+      return { title: a.title, asking: false };
     },
     /** Where working conversations are now, for the watcher of commands killed by a restart. Unreadable: the others are still watched. */
     async workSessions() {

@@ -60,7 +60,9 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
   conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
 - `work.mjs`: the working conversations. One has no window: where no workspace holds its folder, its launches use the main conversation's. It works in the main conversation's folder; where that
   conversation isn't in the ask's project (Manta's own chat), in the project's registered folder, and with none it is refused.
-- `read.mjs`: the list's data.
+- `read.mjs`: the list's data. A line whose working conversation has a background command or subagent running is `running`. A failed,
+  stopped or paused newest run makes it `stopped` only until the conversation that got the result has completed a turn after it
+  (`../conversationWork.mjs`). The chat supervisor also watches the working conversations of open lines.
 - `ties.mjs`: what a main conversation makes names no line. `tieLoose(session)` fills the rows that hold none, when an untied task is
   announced and at each turn end, from the user messages that reply answers (`message`) and the task results that started it (`result`),
   counted together. A missing tie is better than a wrong one, so there is none unless exactly one line is certain: none for two lines; none

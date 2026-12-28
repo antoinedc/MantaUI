@@ -75,6 +75,45 @@ function rig({ file = null, clock: sharedClock = null, chat = { kind: "project",
   return { sup, clock, state, delivered, lines, notified, aborted, turn, toLead, toManta, supLines };
 }
 
+describe("a side chat of an open line", () => {
+  const SIDE = { kind: "side", project: "envie" };
+  const line = { lines: ["Gift cards"] };
+
+  test("a failed turn with nothing else in flight is woken, told to check what already took effect when it was cut mid-step", async () => {
+    const r = rig({ chat: SIDE, pending: line });
+    await r.turn(LEAD, { error: NO_ROUTE, steps: 1 });
+    await r.clock.advance(1 * MIN);
+    assert.equal(r.toLead().length, 1);
+    assert.match(r.toLead()[0].text, /the unfinished line of this side chat \(Gift cards\)/);
+    assert.match(r.toLead()[0].text, /check whether anything it sends, publishes or deploys already took effect/);
+  });
+
+  test("never after the user's Stop", async () => {
+    const r = rig({ chat: SIDE, pending: line });
+    await r.sup.noteUserStop(LEAD);
+    await r.turn(LEAD, { error: NO_ROUTE });
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+  });
+
+  test("never while a question of the line waits for the user, a turn cut mid-step included", async () => {
+    const r = rig({ chat: SIDE, pending: { asking: true } });
+    await r.turn(LEAD, { error: NO_ROUTE, steps: 1 });
+    await r.clock.advance(HOUR);
+    assert.equal(r.delivered.length, 0);
+  });
+
+  test("three wakes, then one report", async () => {
+    const r = rig({ chat: SIDE, pending: line });
+    for (let i = 0; i < 5; i++) {
+      await r.turn(LEAD, { error: NO_ROUTE });
+      await r.clock.advance(31 * MIN);
+    }
+    assert.equal(r.toLead().length, 3);
+    assert.equal(r.toManta().length, 1);
+  });
+});
+
 describe("the end classifier (the night's real errors)", () => {
   const cls = (error, extra = {}) => classifyEnd({ outcome: "failed", error, ...extra }).class;
   test("no-route, a hang-up and a 503 are transient", () => {

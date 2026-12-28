@@ -10,6 +10,7 @@ import { createAsksEngine, createSessionFacts } from "./engine.mjs";
 import { createAsksRoute } from "./routes.mjs";
 import { part } from "./reader/examples.fixture.mjs";
 import { createAskStore } from "./store.mjs";
+import { createConversationWork } from "../conversationWork.mjs";
 import { createSideChats } from "./wiring.mjs";
 
 const PROJECT = "acme-shop";
@@ -19,7 +20,7 @@ const oneLine = JSON.stringify({ parts: [part([1], "request", "Sell gift cards",
 
 function box(t, { lines = [PROJECT], trial = [] } = {}) {
   const { store, origins } = askStores(t, "asks-wired-");
-  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], commands: new Map(), answer: oneLine };
+  const w = { clock: Date.now(), sessions: {}, events: [], generated: [], classified: [], warnings: [], cards: {}, jobs: [], folders: [DIR], running: [], commands: new Map(), answer: oneLine, shells: [] };
   const session = (id) => (w.sessions[id] ??= { id, records: [], calls: [], inbox: [], time: { updated: w.clock } });
   const thread = (sid) => createThreadResolver({ records: {}, links: {} })(sid);
   const classifySession = async (sid) => {
@@ -65,7 +66,11 @@ function box(t, { lines = [PROJECT], trial = [] } = {}) {
     listMessages: oc.listMessages, timeline: oc.listRawTimeline, userStarted: () => true, commandOf: correlator.originOf, thread,
     runs: async () => w.jobs, card, publish,
   });
+  const conversationWork = createConversationWork({
+    listRunningShells: async () => w.shells, readSession: oc.readSession, readLastTurnEnd: async () => null, chainOf: (sid) => [sid], subagentRunning: () => false,
+  });
   w.side = createSideChats({
+    conversationWork,
     handle: store.trackerHandle(), asks: w.engine, oc, handoff, delegate: { loadRecordsStrict: async () => w.jobs, repointSessions: async () => 0 },
     agents: { classifySession, projectScope, registeredFoldersOf: async () => w.folders }, promptOrigins: origins, correlator, card, runningSessions: () => w.running, publish, subscribe: (fn) => w.bus.subscribe(fn),
     readJsonBody: async () => ({}), respondJson: () => {}, warn: (...a) => w.warnings.push(a.join(" ")),
@@ -419,4 +424,31 @@ test("a part the reader left unfiled holds the tie until it is closed", async (t
 test("a remark left over doesn't delay the tie", async (t) => {
   const { w, ask } = await leftOver(t, "remark");
   assert.equal(w.asks.link("run", "job_1").ask_id, ask);
+});
+
+test("a side chat of an open line is supervised, and its list is read again when a command of its starts or ends", async (t) => {
+  const w = box(t);
+  w.says("Sell gift cards");
+  await flush();
+  const [line] = w.asks.openAsks(PROJECT, -1);
+  await w.call("ses_main", [{ op: "start", ask: line.id, brief: "Sell gift cards." }]);
+  const sid = w.asks.ask(line.id).work_session;
+  assert.deepEqual(await w.side.supervisedChat(sid), { kind: "side", project: PROJECT });
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: false });
+  assert.equal(await w.side.supervisedChat("ses_main"), null);
+
+  const changed = () => w.events.filter((e) => e.kind === "asks.changed").length;
+  const before = changed();
+  w.bus.publish({ kind: "opencode", payload: { type: "shell.created", location: { directory: DIR }, data: { info: { id: "sh_1", metadata: { sessionID: sid } } } } });
+  await flush();
+  assert.equal(changed(), before + 1);
+  w.bus.publish({ kind: "opencode", payload: { type: "shell.exited", location: { directory: DIR }, data: { id: "sh_1" } } });
+  await flush();
+  assert.equal(changed(), before + 2);
+
+  w.asks.putLink({ kind: "card", ref: "tq_1", askId: line.id, fromSession: sid, how: "named", at: w.clock });
+  w.cards.tq_1 = { state: "open" };
+  assert.deepEqual(await w.side.openLine(sid), { title: "Gift cards", asking: true });
+  w.asks.update(line.id, { state: "done", result: "Sold." });
+  assert.equal(await w.side.supervisedChat(sid), null);
 });

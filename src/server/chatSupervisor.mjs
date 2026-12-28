@@ -1,11 +1,11 @@
 // chatSupervisor.mjs — level 1 of the chat supervision tree (unattended-work spec step 5 / §4.C:
 // docs/superpowers/specs/2026-12-17-unattended-work-reliability.md). Deterministic server code, no model call anywhere in it.
 //
-// It watches every chat Manta leads (a project's lead chat, the user's own Manta conversation) and acts only when BOTH hold:
+// It watches every chat Manta leads (a project's lead chat, the user's own Manta conversation) and every side chat of an open line, and acts only when BOTH hold:
 //   1. the chat's last turn ended abnormally: it failed, it was interrupted by something that is not the user (a restart, a crash, an eviction, a
 //      foreign resume), or it was stuck (no activity and no tool running for 30 minutes: a long tool run is never cut);
 //   2. the chat still has work in flight: jobs it launched running or queued, results or answers delivered and not processed, a turn cut mid-step,
-//      scheduled check-ins, or tracker items on a step it owns.
+//      scheduled check-ins, tracker items on a step it owns, or (a side chat) a line that is still open.
 // A chat that was handed off is not the box's to revive: once it has a successor it is neither woken nor reported, and while its handoff is in
 // flight it is left alone (the handoff interrupts it on purpose); a handoff that fails puts it back under supervision.
 // A chat with no work in flight is left alone, whatever its last turn did. The user's own Stop is recorded before it is relayed and is never
@@ -31,6 +31,7 @@
 //
 // Pure + dependency-injected. Tests: chatSupervisor.test.mjs.
 
+import { BEFORE_RUNNING_AGAIN } from "../shared/jobEndFacts.mjs";
 import { latency } from "./latencyStats.mjs";
 import { runAsOcSource, DEFAULT_POLLER_CAP } from "./ocSource.mjs";
 
@@ -116,6 +117,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
  * @returns {{ text: string, log: string }|null}
  */
 export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = false } = {}) {
+  if (w?.asking) return null; // a question of the chat is the user's to answer
   const f = [];
   const l = [];
   const add = (n, text, key) => {
@@ -133,6 +135,8 @@ export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = 
   add(posts, plural(posts, "tracker post"), "posts");
   add(running.length, `${plural(running.length, "task")} still running${listOf(running)}`, "running");
   add(queued.length, `${plural(queued.length, "task")} queued${listOf(queued)}`, "queued");
+  const lines = w?.lines ?? [];
+  add(lines.length, `the unfinished line of this side chat${listOf(lines)}`, "lines");
   add(w?.schedules ?? 0, plural(w?.schedules ?? 0, "scheduled check-in"), "schedules");
   add(w?.items ?? 0, `${plural(w?.items ?? 0, "tracker item")} on a step for you`, "items");
   if (cut) {
@@ -143,8 +147,8 @@ export function describePending(w, { posts = 0, answers: answersSeen = 0, cut = 
 }
 
 /** The wake: today's "Keep going" plus what stopped and what is pending. */
-export const wakeText = ({ cause, pending, atLimit = false }) =>
-  `Keep going. The last turn stopped (${cause})${atLimit ? "; the limit has been reset" : ""}. Waiting for you: ${pending.text}.`;
+export const wakeText = ({ cause, pending, atLimit = false, cut = false }) =>
+  `Keep going. The last turn stopped (${cause})${atLimit ? "; the limit has been reset" : ""}. Waiting for you: ${pending.text}.${cut ? ` ${BEFORE_RUNNING_AGAIN}` : ""}`;
 
 const isAbort = (error) => error?.name === "MessageAbortedError";
 
@@ -568,7 +572,7 @@ export function createChatSupervisor({
     const end = c.end;
     log(`[supervise] wake session=${c.sid} class=${end.class} attempt=${inc.wakes}/${end.maxWakes} pending=${pending.log}`);
     try {
-      await deliver({ sessionId: c.sid, text: wakeText({ cause: end.cause, pending, atLimit: end.class === "limit" }) });
+      await deliver({ sessionId: c.sid, text: wakeText({ cause: end.cause, pending, atLimit: end.class === "limit", cut: end.cut === true }) });
     } catch (e) {
       warn(`[supervise] the wake of ${c.sid} could not be sent:`, e?.message ?? e); // it counted; the next sweep tries the next attempt
     }

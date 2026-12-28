@@ -10,9 +10,10 @@
  * @param {(project: string) => Promise<boolean>} deps.lineEnabled
  * @param {(event: {kind: string, payload: object}) => void} deps.publish
  * @param {(sessionID: string) => Promise<unknown>} deps.tieLoose
+ * @param {(event: object) => string|null} [deps.commandOf]  the conversation whose background command this event starts or ends
  * @returns {(event: object) => Promise<void>}
  */
-export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose }) {
+export function createListChanges({ store, askOfSession, lineProjects, lineEnabled, publish, tieLoose, commandOf = () => null }) {
   const last = new Map(); // what each conversation, task and card was last: these are said again and again
 
   const askOfLink = (kind, ref) => {
@@ -22,6 +23,8 @@ export function createListChanges({ store, askOfSession, lineProjects, lineEnabl
 
   function factOf(evt) {
     const p = evt?.payload;
+    const commanding = commandOf(evt);
+    if (commanding) return { key: `shell:${p.data.info?.id ?? p.data.id}`, value: p.type, ask: () => askOfSession(commanding) };
     if (evt?.kind === "stream" && (evt.sub === "running" || evt.sub === "turnComplete") && evt.sessionId) {
       const running = p?.running === true;
       return { key: `turn:${evt.sessionId}`, value: running, ask: () => askOfSession(evt.sessionId), loose: () => (running ? null : evt.sessionId) };

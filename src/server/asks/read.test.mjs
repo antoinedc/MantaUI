@@ -10,7 +10,7 @@ const DIR = "/home/sam/acme-shop";
 
 function box(t, { on = true } = {}) {
   const { store } = askStores(t, "asks-read-");
-  const w = { clock: 1000, jobs: [], cards: {}, moved: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [] };
+  const w = { clock: 1000, jobs: [], cards: {}, moved: {}, folders: {}, busy: [], runsBroken: false, sessionReads: [], background: {}, turnEnded: {} };
   w.asks = createAskStore({ handle: store.trackerHandle(), now: () => ++w.clock });
   w.read = createAsksRead({
     store: w.asks,
@@ -27,6 +27,8 @@ function box(t, { on = true } = {}) {
       return w.folders[sid] === null ? { state: "missing" } : { state: "found", session: { directory: w.folders[sid] ?? DIR } };
     },
     runningSessions: () => w.busy,
+    inBackground: async (sid) => (sid in w.background ? w.background[sid] : false),
+    completedSince: async (sid, at) => (w.turnEnded[sid] === null ? null : (w.turnEnded[sid] ?? 0) > at),
   });
   /** An ask opened from the main conversation; `work`: it has its own working conversation. */
   w.ask = (title, { work = null, message = null, now = null } = {}) => {
@@ -265,4 +267,44 @@ test("the answer carries the finish sentences it is given, unchanged, and none w
   });
   assert.deepEqual((await read.list(PROJECT)).finishes, finishes);
   assert.deepEqual(asked, [PROJECT]);
+});
+
+test("a failed task the chat took over: running while its command runs, then an ordinary line, the run marked as picked up", async (t) => {
+  const w = box(t);
+  const id = w.ask("Import of bookings", { work: "ses_work", now: "Running the last checks" });
+  w.run(id, { status: "failed", said: "Checking the import" });
+  Object.assign(w.jobs.at(-1), { parentSessionID: "ses_work", completionDelivery: "delivered" });
+  // not handled yet: no turn has ended since the result reached the chat
+  let line = await w.line(id);
+  assert.deepEqual([line.state, line.runs[0].line], ["stopped", "Checking the import: didn't finish"]);
+  // the chat finished a turn and waits for a command it started in the background
+  w.turnEnded.ses_work = w.jobs.at(-1).finishedAt + 1;
+  w.background.ses_work = true;
+  line = await w.line(id);
+  assert.deepEqual([line.state, line.line], ["running", "Checking the import"]);
+  // the command ended
+  w.background.ses_work = false;
+  line = await w.line(id);
+  assert.deepEqual([line.state, line.runs[0].line], ["still", "Checking the import: didn't finish, the chat carried on"]);
+});
+
+test("a result that hasn't reached the chat yet leaves the line stopped, whatever turns ended", async (t) => {
+  const w = box(t);
+  const id = w.ask("Import of bookings", { work: "ses_work" });
+  w.run(id, { status: "failed" });
+  Object.assign(w.jobs.at(-1), { parentSessionID: "ses_work", completionDelivery: "pending" });
+  w.turnEnded.ses_work = w.jobs.at(-1).finishedAt + 1;
+  assert.equal((await w.line(id)).state, "stopped");
+});
+
+test("what couldn't be read about the chat never says it didn't finish", async (t) => {
+  const w = box(t);
+  const id = w.ask("Import of bookings", { work: "ses_work" });
+  w.run(id, { status: "failed" });
+  Object.assign(w.jobs.at(-1), { parentSessionID: "ses_work", completionDelivery: "delivered" });
+  w.background.ses_work = null;
+  assert.equal((await w.line(id)).state, "still");
+  w.background.ses_work = false;
+  w.turnEnded.ses_work = null;
+  assert.equal((await w.line(id)).state, "still");
 });

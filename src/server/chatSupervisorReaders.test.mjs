@@ -102,3 +102,14 @@ test("the supervisor leaves the sessions of tasks and routine runs alone", async
   assert.deepEqual(await supervised("ses_lead"), { kind: "project", project: "envie" });
   assert.deepEqual(await supervised("ses_adopted"), { kind: "project", project: "envie" });
 });
+
+test("an open side-chat line is work in flight; one with an open question says so", async () => {
+  let open = { title: "Gift cards", asking: false };
+  const pendingWork = createPendingWork({ loadJobs: async () => [], listSchedules: async () => [], chainOf: () => [], completionOwnerOf: () => "manta", titleOf: (j) => j.title, openLine: async () => open });
+  const read = () => pendingWork("ses_side", { kind: "side", project: "envie", since: 0 });
+  assert.deepEqual((await read()).lines, ["Gift cards"]);
+  open = { title: "Gift cards", asking: true };
+  assert.equal((await read()).asking, true);
+  open = null;
+  assert.equal((await read()).lines, undefined);
+});
