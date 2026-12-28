@@ -73,7 +73,7 @@ export function createFacts({ handle, store, runs, card, landed, folderOf, deliv
     for (const l of links.filter((x) => x.kind === "run")) {
       const row = handle.get(RUN_SQL, l.ref);
       const job = jobs.get(l.ref);
-      const over = !at || (row?.ended_at ?? Infinity) <= at;
+      const over = !at || (!row && !job) || (row?.ended_at ?? Infinity) <= at;
       const superseded = over && !!job?.supersededBy;
       if (superseded && !row?.code_version) continue;
       tasks.push({

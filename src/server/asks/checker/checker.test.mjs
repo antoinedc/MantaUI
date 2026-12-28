@@ -598,3 +598,11 @@ test("at a past moment, a task that went on in a new session later still counts 
   assert.deepEqual(await tasksAt(ended), []);
   assert.deepEqual(await tasksAt(null), []);
 });
+
+test("at a past moment, a task whose record is gone is unknown, as it is today, not running for ever", async (t) => {
+  const w = checked(t, { on: false });
+  const line = w.line();
+  w.tie("run", "job_gone", line);
+  const { factsOf } = createFacts({ handle: w.handle, store: w.asks, runs: async () => w.jobs, card: async () => null, landed: async () => false, folderOf: async () => null });
+  for (const at of [w.clock, null]) assert.deepEqual((await factsOf(line, { at })).facts.tasks.map((x) => x.status), ["unknown"]);
+});
