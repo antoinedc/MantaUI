@@ -128,7 +128,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts, said;
+let root, repos, git, stack, engine, logs, fetched, restarts, said, machine;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -141,6 +141,8 @@ beforeEach(async () => {
   fetched = [];
   restarts = 0;
   said = [];
+  machine = { kills: 0, memoryBytes: 10 };
+  const readMachine = async () => ({ size: { cpus: 2, memoryBytes: 100, diskBytes: 100 }, shared: false, now: { memoryBytes: machine.memoryBytes, cpuPercent: 5, diskBytes: 1 }, kills: machine.kills });
   const startEngine = async () => {
     restarts++;
     engine.started?.();
@@ -150,7 +152,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, readMachine, sendLog, fetchAttachment, startEngine, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -165,6 +167,49 @@ async function running(id, opts) {
   return engine.sessions.get(SID(id));
 }
 const settleTime = () => new Promise((r) => setTimeout(r, 400));
+
+describe("the machine's health", () => {
+  const sleepShort = () => new Promise((r) => setTimeout(r, 1300));
+  const shell = (kind, callId) => engine.emit({ kind, callId, sessionId: SID("health"), input: { command: "npm test" } });
+
+  it("goes at the first reading, then at once after a memory kill, with the command that was running; the result carries the last", async () => {
+    await running("health");
+    await stack.until(() => stack.healths.length === 1, 10_000, "the first reading");
+    machine.memoryBytes = 90;
+    await sleepShort();
+    expect(stack.healths).toHaveLength(1); // a high reading is not news: the next one is due in a minute
+    shell("toolStarted", "call_1");
+    machine.kills = 1;
+    shell("toolEnded", "call_1");
+    await stack.until(() => stack.healths.length === 2, 10_000, "the kill");
+    expect(stack.healths[1].health.kills).toEqual({ count: 1, calls: [{ callIds: ["call_1"], at: expect.any(Number) }] });
+    stack.advance(61_000);
+    await stack.until(() => stack.healths.length === 3, 10_000, "the minute");
+    machine.memoryBytes = 20;
+    engine.reply(SID("health"), "done");
+    const r = await stack.result("health", 10_000);
+    expect(r.machine).toMatchObject({ v: 1, now: { memoryBytes: 20 }, peak: { memoryBytes: 90 }, kills: { count: 1 } });
+  });
+
+  it("keeps its peaks and the kill counter's start over a daemon restart, and a follow-up starts new ones", async () => {
+    machine.kills = 4;
+    machine.memoryBytes = 70;
+    await running("health");
+    await stack.until(() => stack.healths.length === 1, 10_000, "the first reading");
+    stack.killDaemon();
+    machine.memoryBytes = 30;
+    machine.kills = 5;
+    await stack.startDaemon();
+    engine.reply(SID("health"), "done");
+    const first = await stack.result("health", 10_000);
+    expect(first.machine).toMatchObject({ peak: { memoryBytes: 70 }, kills: { count: 1 } });
+    stack.submit("health", "again", { attempt: 2 });
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the second round");
+    engine.reply(SID("health"), "done again");
+    const second = await stack.until(() => stack.results.get("health")?.attempt === 2 && stack.results.get("health"), 10_000, "the second result");
+    expect(second.machine).toMatchObject({ peak: { memoryBytes: 30 }, kills: { count: 0 } });
+  });
+});
 
 describe("the end of a turn", () => {
   it("ends the task with the last message, and reports reasoning tokens on their own", async () => {
