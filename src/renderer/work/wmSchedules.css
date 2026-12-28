@@ -56,7 +56,7 @@
 .wm-small { font-size: 13px; }
 .wm-muted { color: var(--tx3); }
 .wm-bad { color: var(--danger); }
-.wm-schedule .wm-srow .wm-logo { margin-right: 8px; vertical-align: -1px; }
+.wm-schedule :is(.wm-srow, .wm-run-row) .wm-logo { margin-right: 8px; vertical-align: -1px; }
 .wm-run-when b { font-weight: 550; }
 
 /* the Active switch: a native checkbox as a switch. The `switch` attribute is not in Chromium 126, so it is drawn with `appearance: none` over `role="switch"` (the mockup's own recipe); the

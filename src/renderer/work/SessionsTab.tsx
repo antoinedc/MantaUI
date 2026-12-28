@@ -46,11 +46,11 @@ function Row({ logo, logoLabel, title, tag, sub, onOpen, name, menu }: { logo?: 
     </>
   );
   return onOpen ? (
-    <button type="button" className="wm-srow" data-testid="wm-session-row" data-name={name} onClick={onOpen} {...menu}>
+    <button type="button" className="wm-ses-row" data-testid="wm-session-row" data-name={name} onClick={onOpen} {...menu}>
       {body}
     </button>
   ) : (
-    <div className="wm-srow wm-srow-still" data-testid="wm-session-row" data-name={name} tabIndex={menu ? 0 : undefined} {...menu}>
+    <div className="wm-ses-row wm-ses-still" data-testid="wm-session-row" data-name={name} tabIndex={menu ? 0 : undefined} {...menu}>
       {body}
     </div>
   );
@@ -176,7 +176,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
                     ))}
                     {agentRows.finished.length > 0 && (
                       <details className="wm-fold">
-                        <summary className="wm-srow wm-fold-sum">
+                        <summary className="wm-ses-row wm-fold-sum">
                           <span />
                           <span className="wm-muted">{finishedLabel(agentRows.finished.length, agentRows.sinceLabel)}</span>
                           <span />
