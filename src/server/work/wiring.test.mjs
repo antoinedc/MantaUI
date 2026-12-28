@@ -114,13 +114,14 @@ for (const [merge, leaves] of [["auto", true], ["ask", false]]) {
 
 // A loaded box (several seconds per opencode read): the box's real limits on a mocked clock. Nothing here injects a limit.
 const loaded = (ms) => () => new Promise((resolve) => setTimeout(resolve, ms));
-/** Advance the mocked clock until `promise` settles; returns it and the mocked time it took. */
+const realTimeout = setTimeout; // taken before any test mocks it
+/** Advance the mocked clock until `promise` settles; returns it and the mocked time it took. Each step leaves real time for the disk. */
 async function onClock(t, promise) {
   let done = false, elapsed = 0;
   const settled = promise.finally(() => { done = true; });
   settled.catch(() => {});
   while (!done && elapsed < 120_000) {
-    await new Promise(setImmediate);
+    await new Promise((resolve) => realTimeout(resolve, 5));
     if (done) break;
     t.mock.timers.tick(250);
     elapsed += 250;
