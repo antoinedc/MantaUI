@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { computeTurns, truncationOf, annotateView, annotateSingle, isBackgroundResultMessage } from "./transcriptView.mjs";
 import { describeTruncation } from "../shared/streamInterpretation.mjs";
+import { mapTimeline } from "../shared/opencodeV2.mjs";
 
 // ---- fixtures (ported from chatUtils.test.ts `computeTurnInfo` + the iOS TranscriptParityTests) ----
 const user = (id) => ({ info: { role: "user", id }, parts: [] });
@@ -368,4 +369,15 @@ test("annotateView puts the snippets on `view.widgets` of the message that made 
   assert.equal(m.view.widgets[0].id, WID);
   assert.ok("runs" in m.view, "its other view fields are still there");
   assert.equal(other.view?.widgets, undefined);
+});
+
+test("a reply to the box's pick-up of open lines, which no screen shows, is a turn of its own", () => {
+  const reply = (id, created, completed) => ({ id, type: "assistant", time: { created, completed }, content: [], finish: "stop" });
+  const m = mapTimeline([
+    { id: "u1", type: "user", text: "hello", time: { created: 0 } },
+    reply("a1", 1000, 3000),
+    { id: "s1", type: "synthetic", text: "From Manta.", metadata: { source: "manta", manta: { kind: "pick-up" } }, time: { created: 7_200_000 } },
+    reply("a2", 7_200_100, 7_204_100),
+  ], { sessionID: "ses_1" });
+  assert.deepEqual([...computeTurns(m)].map(([id, t]) => [id, t.durationMs]), [["a1", 2000], ["a2", 4000]]);
 });

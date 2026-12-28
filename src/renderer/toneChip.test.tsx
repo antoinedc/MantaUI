@@ -85,10 +85,10 @@ describe("the chip border rule", () => {
 
 describe("chips that follow the rule", () => {
   it("the Following chip", () => {
-    const line = { id: "a", title: "Simple work", state: "still", dropped: false } as AskLine;
+    const line = { id: "a", title: "Simple work", state: "waiting", dropped: false } as AskLine;
     h = mount(<LineLink line={line} prefix="Following" onOpen={() => {}} />);
     expect(chips()).toHaveLength(1);
-    expect(toneOf(chips()[0])).toBe("var(--wait, var(--warn))");
+    expect(toneOf(chips()[0])).toBe("var(--tx3)"); // Waiting's mark is the calm grey one
   });
 
   it("a resting Chip and SplitChip", () => {
