@@ -1903,10 +1903,10 @@ export async function deleteSessionRaw(sessionId) {
 // the box" picker any more — the user can see and change which model reads their
 // conversation (src/server/summaryModel.mjs).
 
-/** @param {any} model @returns {{ providerID: string, id: string }|null} */
+/** @param {any} model @returns {{ providerID: string, id: string, variant?: string }|null} */
 function generateModelRef(model) {
   const id = model?.id ?? model?.modelID;
-  return model?.providerID && id ? { providerID: model.providerID, id } : null;
+  return model?.providerID && id ? { providerID: model.providerID, id, ...(model.variant ? { variant: model.variant } : {}) } : null;
 }
 
 /**
@@ -1914,7 +1914,7 @@ function generateModelRef(model) {
  * `err.status` on a refusal) so the caller can tell "the model returned nothing"
  * from "couldn't ask" and say why. 60 s unless the caller's signal is sooner.
  *
- * @param {{ instruction?: string, model?: { providerID: string, id?: string, modelID?: string }|null, signal?: AbortSignal }} [a]
+ * @param {{ instruction?: string, model?: { providerID: string, id?: string, modelID?: string, variant?: string }|null, signal?: AbortSignal }} [a]
  * @returns {Promise<string>}
  */
 export async function generateTextStrict({ instruction, model, signal } = {}) {
@@ -1946,7 +1946,7 @@ const SESSION_SIGNED_PROVIDERS = new Set(["anthropic", "openai"]);
  * it. Marked internal (no job / window adopts it) and recorded as an internal session like every other helper session. THROWS like
  * generateTextStrict (`err.status` on a refusal); the hidden session is deleted either way.
  *
- * @param {{ instruction: string, ref: { providerID: string, id: string }, signal: AbortSignal }} a
+ * @param {{ instruction: string, ref: { providerID: string, id: string, variant?: string }, signal: AbortSignal }} a
  */
 async function generateInHiddenSession({ instruction, ref, signal }) {
   const finishCreation = beginInternalSession();
@@ -1958,7 +1958,7 @@ async function generateInHiddenSession({ instruction, ref, signal }) {
         title: "manta-oneshot",
         metadata: withInternalMarker(),
         permissions: [...DENY_ALL_TOOLS],
-        model: { providerID: ref.providerID, modelID: ref.id },
+        model: { providerID: ref.providerID, modelID: ref.id, variant: ref.variant },
         signal,
       });
       sid = created?.id ?? null;

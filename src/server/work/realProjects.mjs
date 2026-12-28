@@ -6,15 +6,17 @@
 //     lives in such a window, so a lead conversation is covered), or
 //   - tracker items still open or active, or
 //   - runs live now or ended within the last REAL_WINDOW_DAYS days.
-// And it is NOT real, whatever else is true, when its folder no longer exists, or when its folder is a linked git worktree of another repository (it is
+// And it is NOT real, whatever else is true, when every folder recorded for it is inside the system's temporary folder (`temporary`: the status reads never list it,
+// even while something waits in it; a mixed project is classified on its other folders), when its folder no longer exists, or when its folder is a linked git worktree of another repository (it is
 // folded into that repository's project: `foldedInto`, when the registry knows it). A hidden project keeps showing while anything waits on the person in it (a decision, an unread Ready artifact, a failure nobody picked up)
-// (the status reads keep it then), and everything about it stays readable through `work:project`, `work:activity` and `work:item`.
+// (the status reads keep it then; never a temporary one), and everything about it stays readable through `work:project`, `work:activity` and `work:item`.
 //
 // Load rule: the one statement (`SQL`) is one indexed seek per project (a covering item_project range, the partial item_run_live, item_run_ended); the folders
 // are a stat and a read of a `.git` file of at most 2 KB each; the tmux listing is the box's own cached one. The answer is kept for 30 s, or until the set of
 // projects with a workspace changes (`openKey`), and read by one caller at a time. This file is not one of the status reads' own (those never touch a file), which is why it is its own module.
-import { readFile, stat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, resolve, sep } from "node:path";
 
 export const REAL_WINDOW_DAYS = 14;
 export const KEEP_MS = 30_000;
@@ -55,6 +57,27 @@ export async function inspectFolder(path, { stat: statFn = stat, readFile: read 
   }
 }
 
+/** Is `path` the folder `dir` or inside it, by whole path parts (`/tmpfoo` is not inside `/tmp`)? */
+const within = (path, dir) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
+
+/**
+ * The system's temporary folders, each as written and with links resolved (so either spelling of a project's folder matches). A root that holds the home folder is
+ * left out: it would hide every project.
+ */
+export async function temporaryRootsOf({ tmp = tmpdir(), home = homedir(), realpath: real = realpath } = {}) {
+  const both = async (path) => {
+    try {
+      return [resolve(path), await real(path)];
+    } catch (e) {
+      if (e?.code === "ENOENT") return [resolve(path)]; // not there: nothing to follow
+      throw e;
+    }
+  };
+  const homes = await both(home);
+  const roots = (await Promise.all([tmp, "/tmp"].map(both))).filter((forms) => !forms.some((root) => homes.some((h) => within(h, root))));
+  return [...new Set(roots.flat())];
+}
+
 /** One project's folder from its recorded folders: missing when none is left; a worktree when every one that is left is; else a folder (a project with no folder recorded is the box's own). */
 export function folderOf(states) {
   if (states.length === 0) return { state: "folder" };
@@ -88,6 +111,7 @@ export function classify({ projects, folders, evidence, workspaces }) {
   return projects.map((p) => {
     const base = { slug: p.slug, name: p.name };
     const folder = folders.get(p.slug) ?? { state: "folder" };
+    if (folder.state === "temporary") return { ...base, real: false, why: "temporary" };
     if (folder.state === "missing") return { ...base, real: false, why: "folder-missing" };
     if (folder.state === "worktree") return { ...base, real: false, why: "worktree", foldedInto: bySlugOfRoot(folder.root) };
     const e = evidence.get(p.slug) ?? {};
@@ -105,9 +129,10 @@ export function classify({ projects, folders, evidence, workspaces }) {
  * @param {() => Promise<string[]>} deps.workspaceFolders the folders of the person's own tmux windows (and each workspace's folder), as the box lists them
  * @param {(folder: string) => Promise<string|null>} deps.slugOfFolder the registered project a folder belongs to (a read: nothing is registered)
  * @param {(path: string) => Promise<{state: string, root?: string}>} [deps.inspect]
+ * @param {() => Promise<string[]>} [deps.temporaryRoots] the temporary folders: a project with no folder outside them is never real
  * @returns {(() => Promise<Array<{ slug: string, name: string, real: boolean, why: string, foldedInto?: string|null }>>) & { openKey: () => Promise<string> }}
  */
-export function createRealProjects({ list, handle, workspaceFolders, slugOfFolder, inspect = inspectFolder, now = Date.now, keepMs = KEEP_MS, windowDays = REAL_WINDOW_DAYS, warn = console.warn }) {
+export function createRealProjects({ list, handle, workspaceFolders, slugOfFolder, inspect = inspectFolder, now = Date.now, keepMs = KEEP_MS, windowDays = REAL_WINDOW_DAYS, temporaryRoots = temporaryRootsOf, warn = console.warn }) {
   let kept = null; // { at, value, open }
   let inflight = null; // { open, promise }
   let open = ""; // the last `openKey` answer
@@ -129,7 +154,12 @@ export function createRealProjects({ list, handle, workspaceFolders, slugOfFolde
     const projects = await list();
     const slugs = projects.map((p) => p.slug);
     const folders = new Map();
-    await Promise.all(projects.map(async (p) => folders.set(p.slug, folderOf(await Promise.all((p.paths ?? []).map((path) => inspect(path)))))));
+    const roots = await temporaryRoots();
+    await Promise.all(projects.map(async (p) => {
+      const paths = p.paths ?? [];
+      const lasting = paths.filter((path) => !roots.some((root) => within(resolve(path), root)));
+      folders.set(p.slug, paths.length && !lasting.length ? { state: "temporary" } : folderOf(await Promise.all(lasting.map((path) => inspect(path)))));
+    }));
     const evidence = new Map(handle.all(SQL.evidence, now() - windowDays * DAY_MS, JSON.stringify(slugs)).map((r) => [r.project_slug, { items: r.items === 1, runs: r.runs === 1 }]));
     let workspaces = new Set();
     let known = true;
