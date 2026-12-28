@@ -1,0 +1,3 @@
+V=$1; cd /tmp/opencode/vm; export LD_LIBRARY_PATH=$PWD/qemu/usr/lib/x86_64-linux-gnu
+export QEMU_MODULE_DIR=$PWD/qemu/usr/lib/x86_64-linux-gnu/qemu
+timeout ${2:-500} qemu/usr/bin/qemu-system-x86_64 -L qemu/usr/share/qemu -L qemu/usr/share/seabios -L qemu/usr/lib/ipxe/qemu -accel tcg,thread=multi -cpu max -smp 2 -m 1700 -nographic -no-reboot -kernel $V/boot/vmlinuz-* -initrd $V.img -append "console=ttyS0 quiet panic=-1 rdinit=/init MODE=$3" -virtfs local,path=/,mount_tag=hostroot,security_model=none,readonly=on,multidevs=remap -virtfs local,path=$PWD/share,mount_tag=share,security_model=none,readonly=on -netdev user,id=n -device virtio-net-pci,netdev=n,romfile= 2>&1 

@@ -1,0 +1,123 @@
+//go:build linux
+
+// REVIEW EVIDENCE, NOT PRODUCT CODE. Per-command READ lock: reading a file's content is refused below the hidden paths, everything
+// else (listing, writing, creating, deleting, moving, network) is left alone. Landlock has no "all but": siblings are granted.
+// usage: readlock <hidden>[:<hidden>...] <allowed-inside>[:...] -- cmd args...   (a hidden path ending in * is a name prefix)
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/landlock-lsm/go-landlock/landlock"
+	ll "github.com/landlock-lsm/go-landlock/landlock/syscall"
+)
+
+var top = strings.Fields("bin boot data dev etc home lib lib32 lib64 media mnt opt proc root run sbin snap srv sys tmp usr var volumes workspace")
+
+func real(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Join(real(filepath.Dir(p)), filepath.Base(p))
+}
+
+func main() {
+	t0 := time.Now()
+	hidden, prefixes, parents := map[string]bool{}, []string{}, map[string]bool{"/": true}
+	for _, h := range strings.Split(os.Args[1], ":") {
+		p := h
+		if strings.HasSuffix(h, "*") {
+			p = filepath.Join(real(filepath.Dir(h)), strings.TrimSuffix(filepath.Base(h), "*"))
+			prefixes = append(prefixes, p)
+		} else {
+			p = real(h)
+			hidden[p] = true
+		}
+		for d := filepath.Dir(p); d != "/"; d = filepath.Dir(d) {
+			parents[d] = true
+		}
+	}
+	isHidden := func(p string) bool {
+		if hidden[p] {
+			return true
+		}
+		for _, x := range prefixes {
+			if strings.HasPrefix(p, x) {
+				return true
+			}
+		}
+		return false
+	}
+	var dirs, files []string
+	var walk func(string)
+	walk = func(d string) {
+		ents, err := os.ReadDir(d)
+		if err != nil && d == "/" { // a box that doesn't let its user list "/"
+			for _, n := range top {
+				if st, err := os.Lstat("/" + n); err == nil && st.IsDir() {
+					if parents["/"+n] {
+						walk("/" + n)
+					} else {
+						dirs = append(dirs, "/"+n)
+					}
+				}
+			}
+			return
+		}
+		for _, e := range ents {
+			p := filepath.Join(d, e.Name())
+			switch {
+			case e.Type()&os.ModeSymlink != 0 || isHidden(p):
+			case parents[p]:
+				walk(p)
+			case e.IsDir():
+				dirs = append(dirs, p)
+			case e.Type().IsRegular():
+				files = append(files, p)
+			}
+		}
+	}
+	walk("/")
+	for _, a := range strings.Split(os.Args[2], ":") {
+		if st, err := os.Stat(a); err == nil && st.IsDir() {
+			dirs = append(dirs, a)
+		} else if err == nil {
+			files = append(files, a)
+		}
+	}
+	const readFile, refer = landlock.AccessFSSet(ll.AccessFSReadFile), landlock.AccessFSSet(ll.AccessFSRefer)
+	abi, err := ll.LandlockGetABIVersion()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "no landlock:", err)
+		os.Exit(125)
+	}
+	handled := readFile
+	rules := []landlock.Rule{landlock.PathAccess(readFile, dirs...).IgnoreIfMissing(), landlock.PathAccess(readFile, files...).IgnoreIfMissing()}
+	if abi >= 2 {
+		handled |= refer
+		rules = append(rules, landlock.PathAccess(refer, "/"))
+	}
+	if err := landlock.MustConfig(handled).RestrictPaths(rules...); err != nil {
+		fmt.Fprintln(os.Stderr, "Couldn't protect your secrets for this command:", err)
+		os.Exit(125)
+	}
+	if os.Getenv("V") != "" {
+		fmt.Fprintf(os.Stderr, "abi=%d rules=%d setup=%.1fms\n", abi, len(dirs)+len(files), float64(time.Since(t0).Microseconds())/1000)
+	}
+	bin := os.Args[4]
+	if !strings.Contains(bin, "/") {
+		for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+			if st, err := os.Stat(filepath.Join(d, bin)); err == nil && !st.IsDir() {
+				bin = filepath.Join(d, bin)
+				break
+			}
+		}
+	}
+	fmt.Fprintln(os.Stderr, syscall.Exec(bin, os.Args[4:], os.Environ()))
+	os.Exit(126)
+}
