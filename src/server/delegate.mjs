@@ -548,9 +548,9 @@ const resultLineAsk = (inGit) =>
 // Where a task works, the one sentence that differs between the box and a machine (whose folder and branch the box doesn't know).
 const MACHINE_WHERE =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
-  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
-  "Run tests directly here, not through fs-run: this machine has no key for it.\n";
-// (the earlier wording is stored in running jobs' prompts, and `boxAgain` still replaces it)
+  "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n";
+// (the earlier wordings are stored in running jobs' prompts, and `boxAgain` still replaces them: the longer one first)
+const MACHINE_WHERE_NEXT = `${MACHINE_WHERE}Run tests directly here, not through fs-run: this machine has no key for it.\n`;
 const MACHINE_WHERE_WAS =
   "You are working in an isolated git checkout in your current folder, on a branch of its own.\n" +
   "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.\n" +
@@ -9069,7 +9069,7 @@ async function startOnBox(job, deps, { input } = {}) {
       branchedFrom: wt.branchedFrom ?? undefined,
       ...(wt.startedBare ? { startedBare: true } : {}),
       executionDirectory,
-      launch: { ...j.launch, text: j.launch.text.replace(MACHINE_WHERE_WAS, where).replace(MACHINE_WHERE, where) },
+      launch: { ...j.launch, text: j.launch.text.replace(MACHINE_WHERE_WAS, where).replace(MACHINE_WHERE_NEXT, where).replace(MACHINE_WHERE, where) },
       launchState: "creating",
     }),
     deps,

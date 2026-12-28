@@ -41,8 +41,8 @@ const HEAD = "b".repeat(40);
 const MACHINE_ONLY = [
   "You are working in an isolated git checkout in your current folder, on a branch of its own.",
   "Stay on that branch: only its commits are sent back. To continue another branch, get it with `git_fetch` (its `branch`) and merge it into yours.",
-  "Run tests directly here, not through fs-run: this machine has no key for it.",
 ];
+const FS_RUN_LINE = "Run tests directly here, not through fs-run: this machine has no key for it.\n";
 
 /** The coordinator's side: one run per key, however often it is asked for. */
 function fakeRemote() {
@@ -546,22 +546,28 @@ test("the opening text differs between box and machine only in where the task wo
   assert.equal(boxOnly[2], "All of it is deleted when the task ends; commit what must stay.");
 });
 
-test("a task started with the earlier machine wording moves to the box without any of it", async () => {
-  const w = world();
-  const job = await start(w);
-  const earlier =
-    'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
-    "and if it still doesn't fit, say so in your report.\n" +
-    "Add new commits; don't amend or rebase commits already made. " +
-    "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
-  const record = w.job(job.id);
-  record.launch.text = record.launch.text.replace(`${MACHINE_ONLY.join("\n")}\n`, `${MACHINE_ONLY.join("\n")}\n${earlier}`);
-  assert.ok(record.launch.text.includes("run fewer things at once"));
-  await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
-  const sent = w.calls.send[0].text;
-  assert.ok(sent.includes("isolated git worktree at /wt/fix-the-bug"));
-  for (const gone of [...MACHINE_ONLY, "run fewer things", "amend or rebase", "private file"]) assert.ok(!sent.includes(gone), gone);
-});
+const MEMORY_LINES =
+  'A command that ends with "Killed" or exit code 137 probably ran out of this machine\'s memory: run fewer things at once, ' +
+  "and if it still doesn't fit, say so in your report.\n" +
+  "Add new commits; don't amend or rebase commits already made. " +
+  "If a commit holds a secret or private file, don't publish the branch; say so in your result.\n";
+for (const [wording, earlier] of [
+  ["the first", FS_RUN_LINE + MEMORY_LINES],
+  ["the next", FS_RUN_LINE],
+  ["today's", ""],
+]) {
+  test(`a task started with ${wording} machine wording moves to the box without any of it`, async () => {
+    const w = world();
+    const job = await start(w);
+    const record = w.job(job.id);
+    record.launch.text = record.launch.text.replace(`${MACHINE_ONLY.join("\n")}\n`, `${MACHINE_ONLY.join("\n")}\n${earlier}`);
+    assert.ok(record.launch.text.includes(earlier));
+    await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
+    const sent = w.calls.send[0].text;
+    assert.ok(sent.includes("isolated git worktree at /wt/fix-the-bug"));
+    for (const gone of [...MACHINE_ONLY, "fs-run", "run fewer things", "amend or rebase", "private file"]) assert.ok(!sent.includes(gone), gone);
+  });
+}
 
 test("prepare-failed on a first attempt runs once on the box, on the same record", async () => {
   const w = world();

@@ -3,10 +3,10 @@ import test from "node:test";
 import { createSqliteStore } from "../store/sqliteStore.mjs";
 import { createToolHost } from "./tools.mjs";
 
-function setup({ status = "running", respond, limits } = {}) {
+function setup({ status = "running", respond, limits, ruleset } = {}) {
   const store = createSqliteStore(":memory:");
   store.tx(() => {
-    store.putRun({ key: "j1:1", run: { status, holders: { 1: "w1" }, epoch: 1 }, params: { projectId: "proj-1", workdir: { localPath: "/box/proj" } }, convId: "c1", workerId: "w1" });
+    store.putRun({ key: "j1:1", run: { status, holders: { 1: "w1" }, epoch: 1 }, params: { projectId: "proj-1", workdir: { localPath: "/box/proj" }, session: { ruleset } }, convId: "c1", workerId: "w1" });
     store.putRun({ key: "j2:1", run: { status: "running", holders: { 1: "w2" }, epoch: 1 }, params: { projectId: "proj-2", workdir: {} }, convId: "c2", workerId: "w2" });
     store.putConv({ id: "c1", runKey: "j1:1", conv: { workerId: "w1", open: { sessionId: "ses_own", projectId: "proj-1", workdir: {} } } });
   });
@@ -38,8 +38,10 @@ test("who is asking is written from the run, whatever the machine sends", async 
 test("everything not listed is refused with a plain sentence and never reaches the server", async () => {
   const { call, forwarded } = setup();
   for (const [method, path, sentence] of [
-    ["GET", "/api/secrets?sessionID=x", /Secrets stay on the box.*runs on the box/],
-    ["POST", "/api/secrets/provide", /Secrets stay on the box/],
+    ["GET", "/api/secrets?sessionID=x", /This task has no tool for that/], // a run whose rules don't allow it
+    ["POST", "/api/secrets/provide", /This task has no tool for that/],
+    ["POST", "/api/secrets", /controls the box/], // saving one is the user's
+    ["DELETE", "/api/secrets", /controls the box/],
     ["POST", "/api/delegate", /other tasks/],
     ["POST", "/api/delegate/abc/stop", /other tasks/],
     ["POST", "/api/routines", /routines/],
@@ -138,4 +140,33 @@ test("after an attempt's last tool call, the answer is a sentence", async () => 
     if (status === 429) assert.match(r.body.error, /used all 2/);
   }
   assert.equal(forwarded.length, 2);
+});
+
+const rule = (action, effect = "allow", resource = "*") => ({ action, resource, effect });
+
+test("a task whose rules allow them lists and asks for secrets, only as itself", async () => {
+  const { call, forwarded } = setup({ ruleset: [rule("*", "deny"), rule("secrets_list"), rule("secrets_provide")] });
+  await call("GET", "/api/secrets?all=1&sessionID=ses_lead", undefined);
+  await call("POST", "/api/secrets/provide", { key: "TOKEN", sessionID: "ses_lead", directory: "/", project: "proj-2" });
+  assert.deepEqual(forwarded.map((f) => f.payload ?? f.path), ["/api/secrets?sessionID=ses_own", { key: "TOKEN", sessionID: "ses_own" }]);
+});
+
+test("a later deny takes the secret tools away", async () => {
+  const { call, forwarded } = setup({ ruleset: [rule("secrets_provide"), rule("*", "deny")] });
+  assert.equal((await call("POST", "/api/secrets/provide", { key: "TOKEN" })).status, 403);
+  assert.equal(forwarded.length, 0);
+});
+
+test("the check before a shell command is not refused for the task's number of calls, and is still rate limited", async () => {
+  const { call, store } = setup({ limits: { perSecond: 1, burst: 3, atOnce: 8, timeoutMs: 1000, perAttempt: 1 } });
+  store.tx(() => {
+    store.putCall({ callId: "a", convId: "c1", at: 1, what: "POST /api/progress" });
+    store.putCall({ callId: "b", convId: "c1", at: 1, what: "POST /api/progress" });
+    for (let i = 0; i < 5; i++) store.putCall({ callId: `check-${i}`, convId: "c1", at: 1, what: "POST /api/agent/command-check" });
+  });
+  assert.equal(store.quota("j1:1").calls, 2);
+  assert.equal((await call("POST", "/api/progress", {})).status, 429);
+  const statuses = [];
+  for (let i = 0; i < 4; i++) statuses.push((await call("POST", "/api/agent/command-check", { tool: "shell", command: "ls" })).status);
+  assert.deepEqual(statuses, [200, 200, 200, 429]);
 });
