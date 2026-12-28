@@ -14,7 +14,7 @@ import { installMockApi, mount, resetStore, type Harness, type MockApi } from ".
 import { Home } from "./Home";
 import { LOADER_DELAY_MS } from "./DelayedLoader";
 import { FLEET_REFETCH_DEBOUNCE_MS } from "../agents/agentsView";
-import { art, facts, homeData, needsData, question, STRIP } from "./homeFixtures";
+import { art, facts, homeData, needsData, question, STRIP, wait } from "./homeFixtures";
 
 const needsRead = (data: NeedsYou | null): AgentsRead<NeedsYou> => ({ data, error: null, refreshError: null, updatedAt: 1, unsupported: false, loading: false, reload: vi.fn(() => Promise.resolve()) });
 
@@ -63,6 +63,14 @@ describe("Home", () => {
     expect(qa('[data-testid="wm-decision"]')).toHaveLength(1);
     expect(qa('[data-testid="wm-artifact"]')).toHaveLength(1);
     expect(qa('[data-testid="wm-project-card"]').map((c) => c.getAttribute("data-slug"))).toEqual(["envie", "leasebot", "cantina"]);
+  });
+
+  it("draws what waits and what is ready for a project Home doesn't list (a temporary folder's)", async () => {
+    const unlisted = question({ project: "scratch" });
+    await open({ artifactsReady: () => Promise.resolve({ rows: [art({ project: "scratch" })], counts: { byProject: { scratch: 1 }, total: 1 } }) }, needsData({ questions: [unlisted], itemWaits: [wait({ project: "scratch" })] }));
+    expect(qa('[data-testid="wm-project-card"]').map((c) => c.getAttribute("data-slug"))).not.toContain("scratch");
+    expect(qa('[data-testid="wm-decision"]')).toHaveLength(2);
+    expect(qa('[data-testid="wm-artifact"]')).toHaveLength(1);
   });
 
   describe("the order of the cards (most important first, taken once per visit)", () => {
