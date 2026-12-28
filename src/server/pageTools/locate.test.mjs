@@ -89,6 +89,7 @@ test("next: the same words in the same surroundings, renamed classes or not; two
   const find = old(`<button class="go">Start a sandbox</button>`);
   assert.equal(find(NEXT(`<button class="primary">Start a sandbox</button>`)).how, "quote");
   assert.equal(find(NEXT(`<button>Start a sandbox</button><button>Start a sandbox</button>`)).how, "none");
+  assert.equal(find(NEXT(`<button>Start a sandbox</button><button>Start a sandbox</button>`), { gone: true }).how, "none");
   assert.equal(find(NEXT(`<button>Launch</button>`)).how, "none");
   assert.equal(find(NEXT(`<button>Start sandbox</button>`), { text: { from: "Start a sandbox", to: "Start sandbox" } }).how, "quote");
 });

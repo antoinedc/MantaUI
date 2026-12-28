@@ -41,6 +41,7 @@ test("a drag lands between the parts of the container under it, along its direct
     return s && [id(s.p), id(s.b), s.ax];
   };
   assert.deepEqual(at(20, 95, "#x"), ["ul", "r2", "y"], "a button over a row goes into the list");
+  assert.deepEqual(at(20, 65, "#r2"), ["ul", "r1", "y"], "over a part of a row, a row still lands beside it");
   assert.deepEqual(at(20, 115, "#r1"), ["ul", null, "y"], "a row never lands in a row");
   assert.deepEqual(at(20, 225, "#y"), ["bar", "x", "x"]);
   assert.deepEqual(at(20, 52, "#x"), ["a", "ul", "y"], "within 8 px of the list's edge the place is beside it");

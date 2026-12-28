@@ -107,6 +107,16 @@ test("what the page changed under a preview is the new base", async () => {
   assert.equal(p.getAttribute("style"), "color: blue;");
 });
 
+test("words the page wrote into the very text node under a preview are not overwritten by taking it back", () => {
+  const f = boot(PAGE);
+  const p = f.$(".count");
+  f.layer.apply([change(f.locate.describe(p), { text: { from: "8 of 16 running", to: "Eight running" } })]);
+  f.layer.pause();
+  p.firstChild.data = "12 of 16 running";
+  f.layer.clear();
+  assert.equal(p.textContent, "12 of 16 running");
+});
+
 test("a redraw of the place an element was moved from, or to, leaves no second copy and loses none", async () => {
   const f = boot(PAGE);
   const alpha = f.$("#one li");
