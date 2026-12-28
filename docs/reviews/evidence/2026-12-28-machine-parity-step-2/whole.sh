@@ -15,6 +15,7 @@ def rep(a, b):
     assert a in s, a
     s = s.replace(a, b)
 rep("/RUN: ([^\"\\\\\\\\]+)/.exec(all)?.[1]", "(/RUN64:([A-Za-z0-9+/=]+)/.test(all) ? Buffer.from(/RUN64:([A-Za-z0-9+/=]+)/.exec(all)[1], \"base64\").toString() : null)")
+rep("const command = names.length && !result ? asked : null;", 'const command = names.length && !result ? asked?.replaceAll("__SCRIPT__", /RUN-SCRIPT: ([a-z-]+)/.exec(raw)?.[1] ?? "no-instruction") : null;')
 rep("ownServer: true", 'ownServer: process.env.KIND !== "sandbox"')
 rep("const PORT = 8787;", 'const SANDBOX = process.env.KIND === "sandbox";\nconst PORT = SANDBOX ? 18787 : 8787; // 8787 is the worker\'s own on this machine')
 rep('const home = join(dir, "home");', 'const home = "/home/maria";')

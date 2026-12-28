@@ -20,7 +20,8 @@ put(".claude/skills/sample-facts/SKILL.md", "---\nname: sample-facts\ndescriptio
 put(".claude/skills/sample-facts/data.txt", "HOME-PATH-FILE\n");
 put(".config/opencode/AGENTS.md", "SAMPLE-INSTRUCTION-MARK: before finishing, run the script named here. RUN-SCRIPT: hello-tool\n");
 
-const TASK = `echo "== script"; S=$(grep -o 'RUN-SCRIPT: [a-z-]*' ~/.config/opencode/AGENTS.md | cut -d' ' -f2); command -v $S; $S; echo rc=$?
+// (__SCRIPT__ is filled in by the model from the instructions it was given: a command naming the instruction file is denied, as on the box)
+const TASK = `echo "== script"; command -v __SCRIPT__; __SCRIPT__; echo rc=$?
 echo "== npm"; command -v semver; semver -i minor 1.4.0; echo rc=$?
 echo "== home-path"; cat ${H}/.claude/skills/sample-facts/data.txt; echo rc=$?
 echo "== project-path"; cat ${H}/projects/sample/a.txt; echo rc=$?
