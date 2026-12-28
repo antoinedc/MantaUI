@@ -52,7 +52,6 @@ function mainTranscript(sessionId: string): OpencodeMessage[] {
     msg(sessionId, "msg_two_r", "assistant", "Both are under way.", AT - 890_000),
     msg(sessionId, "msg_more", "user", "The calendar is worst on older phones, try those", AT - 700_000),
     msg(sessionId, "msg_more_r", "assistant", "I’ve passed it on.", AT - 690_000),
-    withInfo(msg(sessionId, "msg_note", "assistant", CALENDAR.title, AT - 200_000), { background: true, askNote: { ask: CALENDAR.id, title: CALENDAR.title, count: 1 } }),
   ];
 }
 

@@ -203,6 +203,8 @@ describe("the problems", () => {
     expect(chips.map((c) => c.querySelector(".wm-ichip-st")!.textContent)).toEqual(["New", "New", "New", "Still open", "Resolved"]);
     expect(chips[0].querySelector(".wm-ichip-tt")!.textContent).toBe("A build check knocks out the live preview on ronda's own starter site");
     expect(chips[0].getAttribute("title")).toContain("3 of 4 build checks");
+    // hover border: the accent for new, else the colour of the status word
+    expect(chips.map((c) => `${c.classList.contains("wm-tone-chip")} ${c.getAttribute("data-tone")}`)).toEqual(["true null", "true null", "true null", "true wait", "true ok"]);
   });
 
   it("only show: a chip is not a button and not a link", async () => {
