@@ -606,3 +606,356 @@
   line-height: 1.4;
   color: var(--tx3);
 }
+
+/* ---- Servers: "Where sandbox time goes" (settings/SandboxTime.tsx), as docs/screens/servers/time-report-mockup.html --------------------------------------- */
+:root .wm-set .wm-card.wm-time {
+  container: wm-time / inline-size;
+}
+:root .wm-time-sum {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--tx2);
+}
+:root .wm-time-sum b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--tx1);
+}
+:root .wm-time-foot {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--tx3);
+}
+:root .wm-time-other {
+  margin-top: 6px;
+}
+:root .wm-time-all,
+:root .wm-time-steps {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+:root .wm-time-all {
+  margin-top: 8px;
+}
+:root .wm-time-all :is(th, td) {
+  padding: 5px 0 5px 14px;
+  font-weight: 400;
+  text-align: right;
+  vertical-align: middle;
+}
+:root .wm-time-all tbody tr + tr {
+  border-top: 1px solid var(--border-subtle);
+}
+:root .wm-time-all th {
+  width: 132px;
+  padding-left: 0;
+  font-size: 13.5px;
+  text-align: left;
+  color: var(--tx1);
+}
+:root .wm-time-all td:nth-child(2) {
+  padding-left: 0;
+}
+:root .wm-time-all td:nth-child(3),
+:root .wm-time-all td:nth-child(4) {
+  width: 56px;
+  white-space: nowrap;
+}
+:root .wm-time-all td:nth-child(3) {
+  font-weight: 550;
+}
+:root .wm-time-all td:nth-child(4) {
+  color: var(--tx3);
+}
+:root .wm-set .wm-time-all .wm-meter-bar > i {
+  min-width: 2px;
+}
+:root .wm-time-h {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--tx3);
+}
+:root .wm-time-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+:root .wm-time-list > li {
+  border-top: 1px solid var(--border-subtle);
+}
+:root .wm-time-cols,
+:root .wm-time-row {
+  display: grid;
+  align-items: baseline;
+  gap: 0 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+:root .wm-time-projects > .wm-time-cols,
+:root .wm-time-projects > .wm-time-list > li > .wm-time-row {
+  grid-template-columns: minmax(0, 1fr) 60px repeat(5, 54px);
+}
+:root .wm-time-tasks > .wm-time-cols,
+:root .wm-time-tasks > .wm-time-list > li > .wm-time-row {
+  grid-template-columns: minmax(0, 1fr) 92px 60px 92px;
+}
+:root .wm-time-cols {
+  padding-bottom: 4px;
+  color: var(--tx3);
+}
+:root .wm-time-cols > :not(:first-child),
+:root .wm-time-row > :not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+:root .wm-time-row {
+  position: relative;
+  padding: 5px 0;
+  color: var(--tx2);
+}
+:root .wm-time-row:hover {
+  background: var(--hover);
+  box-shadow: -8px 0 var(--hover), 8px 0 var(--hover);
+}
+:root .wm-time-row :is(h4, h5) {
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+:root .wm-time-row b {
+  font-weight: 600;
+  color: var(--tx1);
+}
+/* the whole row is the button's target */
+:root .wm-time-open {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--tx1);
+  cursor: pointer;
+}
+:root .wm-time-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+:root .wm-time-open:focus-visible {
+  outline: 0;
+}
+:root .wm-time-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+:root .wm-time-open svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 3.5px;
+  color: var(--tx3);
+}
+:root .wm-time-open[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+:root .wm-time-open > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root .wm-time-open small {
+  font-size: 12.5px;
+  color: var(--tx3);
+  white-space: nowrap;
+}
+:root .wm-time-run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--accent);
+}
+:root .wm-time-lbl {
+  display: none;
+}
+:root .wm-time-in {
+  padding: 4px 0 14px 18px;
+}
+:root .wm-time-in > .wm-time-foot {
+  margin-bottom: 10px;
+}
+:root .wm-time-split {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--tx2);
+}
+:root .wm-time-steps {
+  table-layout: fixed;
+}
+:root .wm-time-steps col:nth-child(1) {
+  width: 62px;
+}
+:root .wm-time-steps col:nth-child(3) {
+  width: 38%;
+}
+:root .wm-time-steps col:nth-child(4) {
+  width: 64px;
+}
+:root .wm-time-steps :is(th, td) {
+  padding: 4px 0 4px 14px;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: baseline;
+}
+:root .wm-time-steps :is(th, td):first-child,
+:root .wm-time-steps :is(th, td):nth-child(2) {
+  padding-left: 0;
+}
+:root .wm-time-steps thead th {
+  color: var(--tx3);
+}
+:root .wm-time-steps tbody tr {
+  border-top: 1px solid var(--border-subtle);
+}
+:root .wm-time-steps td:first-child {
+  color: var(--tx3);
+}
+:root .wm-time-steps th:nth-child(2) {
+  overflow-wrap: anywhere;
+  color: var(--tx1);
+}
+:root .wm-time-steps thead th:nth-child(2) {
+  color: var(--tx3);
+}
+:root .wm-time-steps :is(th, td):last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+:root .wm-time-steps small {
+  display: block;
+  font-size: 12.5px;
+  color: var(--tx3);
+}
+:root .wm-time-steps .now {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--accent);
+}
+:root .wm-time-steps .quiet :is(th, td) {
+  color: var(--tx3);
+}
+:root .wm-time-steps td:nth-child(3) {
+  vertical-align: middle;
+}
+:root .wm-time-trk {
+  display: block;
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--fill-active);
+}
+:root .wm-time-trk > i {
+  position: absolute;
+  inset-block: 0;
+  min-width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+@container wm-time (max-width: 600px) {
+  :root .wm-time-projects > .wm-time-cols,
+  :root .wm-time-projects > .wm-time-list > li > .wm-time-row {
+    grid-template-columns: minmax(0, 1fr) 46px repeat(5, 42px);
+    column-gap: 4px;
+  }
+  :root .wm-time-tasks > .wm-time-cols {
+    display: none;
+  }
+  :root .wm-time-tasks > .wm-time-list > li:first-child {
+    border-top: 0;
+  }
+  :root .wm-time-tasks > .wm-time-list > li > .wm-time-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding: 8px 0 8px 18px;
+  }
+  :root .wm-time-tasks > .wm-time-list > li > .wm-time-row > :first-child {
+    flex: 1 1 100%;
+    margin-left: -18px;
+  }
+  :root .wm-time-tasks .wm-time-lbl {
+    display: inline;
+    color: var(--tx3);
+  }
+  :root .wm-time-in {
+    padding-left: 0;
+  }
+  :root .wm-time-in > .wm-time-foot {
+    padding-left: 18px;
+  }
+  :root .wm-time-tasks {
+    padding-left: 12px;
+  }
+  :root .wm-time-all th {
+    width: 112px;
+  }
+  :root .wm-time-all td {
+    padding-left: 10px;
+  }
+  :root .wm-time-all td:nth-child(3),
+  :root .wm-time-all td:nth-child(4) {
+    width: 46px;
+  }
+  :root .wm-time-steps col:nth-child(1) {
+    width: 58px;
+  }
+  :root .wm-time-steps col:nth-child(3) {
+    width: 26%;
+  }
+}
+@container wm-time (max-width: 420px) {
+  :root .wm-time-projects > .wm-time-cols {
+    display: block;
+  }
+  :root .wm-time-projects > .wm-time-cols > span {
+    display: none;
+  }
+  :root .wm-time-projects > .wm-time-list > li > .wm-time-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding: 8px 0 8px 18px;
+  }
+  :root .wm-time-projects > .wm-time-list > li > .wm-time-row > :first-child {
+    flex: 1 1 100%;
+    margin-left: -18px;
+  }
+  :root .wm-time-projects > .wm-time-list > li > .wm-time-row .wm-time-lbl {
+    display: inline;
+    color: var(--tx3);
+  }
+}
+@media (pointer: coarse) {
+  :root .wm-time-open {
+    min-height: 32px;
+    align-items: center;
+  }
+  :root .wm-time-open svg {
+    align-self: center;
+    margin-top: 0;
+  }
+}
