@@ -128,7 +128,7 @@ function fakeEngine(now) {
   return e;
 }
 
-let root, repos, git, stack, engine, logs, fetched, restarts, said;
+let root, repos, git, stack, engine, logs, fetched, restarts, said, secretCalls;
 const SID = (id) => `ses_${id.padEnd(26, "0")}`;
 const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
 
@@ -141,6 +141,10 @@ beforeEach(async () => {
   fetched = [];
   restarts = 0;
   said = [];
+  secretCalls = [];
+  // when each was asked, against what the run had done by then
+  const note = (what) => secretCalls.push([what, engine.sessions.size, stack.results.size]);
+  const secrets = { bring: async () => note("bring"), clear: async () => (note("clear"), async () => note("restore")) };
   const startEngine = async () => {
     restarts++;
     engine.started?.();
@@ -150,7 +154,7 @@ beforeEach(async () => {
     fetched.push(a);
     return join(root, `attached ${a.sha256}`);
   };
-  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, log: (m) => said.push(m) } });
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine, secrets, log: (m) => said.push(m) } });
   await stack.startDaemon();
 });
 afterEach(async () => {
@@ -165,6 +169,23 @@ async function running(id, opts) {
   return engine.sessions.get(SID(id));
 }
 const settleTime = () => new Promise((r) => setTimeout(r, 400));
+
+describe("secret files", () => {
+  it("are cleared first, brought before the engine starts on the task, and gone before the result is sent", async () => {
+    await running("keys");
+    expect(secretCalls).toEqual([["clear", 0, 0], ["bring", 0, 0]]);
+    engine.reply(SID("keys"), "all done");
+    await stack.result("keys", 10_000);
+    expect(secretCalls.at(-1)).toEqual(["clear", 1, 0]);
+  });
+
+  it("are gone when the task is stopped", async () => {
+    await running("stopped");
+    stack.coordinator.command("stopped:1", "stop");
+    await stack.result("stopped", 10_000);
+    expect(secretCalls.at(-1)[0]).toBe("clear");
+  });
+});
 
 describe("the end of a turn", () => {
   it("ends the task with the last message, and reports reasoning tokens on their own", async () => {

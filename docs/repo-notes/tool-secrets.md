@@ -37,6 +37,18 @@ peers/notify. Key facts:
   in a project's chat finds only that project's project secrets.
   Entries filed under `manta-agents` (it takes no new ones) go only to work of no project: a project's chat or task is
   told to have the secret saved again, the stored entry stays, and the server removes their written files at start.
+- **Handed-off tasks** (a specialist's background task in its own worktree, with a shell, not the Architect, not read-only,
+  no explicit tool grants; record field `secretTools`, set in `delegate.mjs`) have `secret_list`/`secret_provide` and are judged
+  by their record, not by the workspace they run in: shared entries, their conversation's own, and their project's
+  (`taskProject`, `agents.mjs`) that are certainly its own. No certain project = shared only. A project secret is written to
+  `sessions/<child session>/.project/<key>`, so the command rules below need no new allow. Copies go on delete/change/share
+  and, once the task stops running, at server start and hourly (`sweepTaskCopies`).
+- **On a machine** (sandbox or own server) the same tools and limits. Values travel only on
+  `GET /worker/v1/runs/:job/:attempt/secrets[?key=]` (`gateway.mjs`): the run's own machine, an encrypted link, asked of the
+  server at that moment (`machineFiles`), stored nowhere, logged as a count. The worker (`src/worker/secrets.mjs`) writes them
+  at the same paths under its own home, in a folder in memory (`manta-worker.service`): the shared ones before the first
+  turn, a project's before `secret_provide` answers; all deleted before the round's result is sent. A secrets call from a
+  machine writes no file on the box.
 - **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
   symlinked — same `@opencode-ai/plugin` gotcha) to
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
