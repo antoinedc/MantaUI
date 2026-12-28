@@ -25,6 +25,7 @@ test("a sandbox reads the machine: memory less what is available, the processor'
   at = 5000;
   assert.equal((await read()).now.cpuPercent, 75);
   at = 5100;
+  stat = "cpu  500 0 100 900 0 0 0 0 0 0\n";
   assert.equal((await read()).now.cpuPercent, null, "two readings close together say nothing");
 });
 
