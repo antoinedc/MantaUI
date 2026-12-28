@@ -64,3 +64,35 @@ test("reported differences and the setting turned off are not failures", () => {
   ]);
   assert.equal(verdict(r), "PASS");
 });
+
+const decideSum = (unrepaired = 0) => `${sum()} repaired=0 unrepaired=${unrepaired} chats=54`;
+const decideEnough = ["[windows] start decide chats=54 diffs=0", "[windows] start decide chats=54 diffs=0", decideSum()];
+
+test("decide: a lost window that a repair fixed passes, and the repairs are printed", () => {
+  const r = gate([
+    ...decideEnough,
+    "[windows] diff mode=decide origin=tmux-restart op=none kind=extra chat=1 n=2",
+    "[windows] repaired n=1",
+    "[windows] repaired n=1",
+    "[windows] diff mode=decide origin=manta op=kill-window kind=active chat=1 n=1",
+  ]);
+  assert.equal(verdict(r), "PASS", r.stdout);
+  assert.match(r.stdout, /restarts=2\nrepaired=2\n/);
+});
+
+test("decide: any other difference on a chat window, a loss left unrepaired, a failed save or an error is FAIL", () => {
+  for (const lines of [
+    ["[windows] diff mode=decide origin=outside op=none kind=name chat=1 n=1"],
+    ["[windows] diff mode=decide origin=failed-command op=none kind=chat chat=1 n=1"],
+    ["[windows] diff mode=decide origin=tmux-restart op=none kind=extra chat=1 n=2", "[windows] repaired n=1"],
+    // a repair that came before the loss does not cover it
+    ["[windows] repaired n=1", "[windows] diff mode=decide origin=failed-command op=none kind=extra chat=1 n=1"],
+    ["[windows] unrepaired reason=folder n=1"],
+    [decideSum(1)],
+    ["[windows] save-failed code=ENOSPC"],
+    ["[windows] off reason=error"],
+  ]) {
+    const r = gate([...decideEnough, ...lines]);
+    assert.equal(verdict(r), "FAIL", lines.join("\n"));
+  }
+});

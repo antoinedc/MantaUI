@@ -581,10 +581,11 @@ if (!FAILURE_RECOVERY) recoveryBuilt(null);
 const mayStartRecovery = async (jobId, actor) => (await recoveryLater)?.mayStart(jobId, actor) ?? true;
 // The topics engine (consolidated work, phase 3a) is built far below too; the role facts and the handoff hook reach it through this.
 const topicsEngineRef = { current: null };
-// Remove tmux, step 1 (windowsStore.mjs): off unless box config `windowsStore` is "shadow"; on, the box keeps its own
-// window list beside tmux and logs where they differ. Read at boot and once a minute.
+// Remove tmux (windowsStore.mjs): box config `windowsStore`, read at boot and once a minute. "shadow": the box keeps its own
+// window list beside tmux and logs where they differ. "decide": chats come from that list. Anything else: off.
 const windowsTrial = createWindowsTrial({ configGet: () => local.configGet(), setShadow: tmux.setWindowsShadow });
-void windowsTrial.tick();
+// awaited: the first listing after a restart already follows the setting
+await windowsTrial.tick();
 setInterval(() => void windowsTrial.tick(), 60_000).unref();
 const syncState = createSyncState({
   listProjects: async () => {
