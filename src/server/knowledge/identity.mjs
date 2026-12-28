@@ -334,7 +334,7 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
       const p = d.projects[slug];
       if (!p) return null;
       delete d.projects[slug];
-      d.removed[slug] = { canonicalId: p.canonicalId, aliases: [...p.aliases], at: now() };
+      d.removed[slug] = { canonicalId: p.canonicalId, aliases: [...p.aliases], paths: [...p.paths], at: now() };
       try {
         await persist(`Remove project ${slug}`);
       } catch (e) {
@@ -347,6 +347,15 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
     /** The slugs of the removed projects (the tracker stops sorting and launching for them). */
     async removedSlugs() {
       return Object.keys((await ensure()).removed);
+    },
+    /** The removed projects with the folders they had (none for one removed before they were kept): a name they could mean stays theirs. */
+    async removed() {
+      return Object.entries((await ensure()).removed).map(([slug, p]) => ({
+        slug,
+        canonicalId: p.canonicalId,
+        aliases: [...p.aliases],
+        paths: Array.isArray(p.paths) ? p.paths.filter((a) => typeof a === "string") : [],
+      }));
     },
     async findById(id) {
       const p = byId(await ensure(), id);
