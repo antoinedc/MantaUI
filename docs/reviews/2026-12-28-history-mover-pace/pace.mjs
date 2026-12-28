@@ -202,7 +202,12 @@ sample();
 setInterval(sample, 1000);
 const pr = [], pm = [];
 const probe = async (arr, f) => { for (;;) { const t = performance.now(), at = Date.now(); try { await f(); } catch {} arr.push([at, performance.now() - t]); await sleep(25); } };
-const probeOc = () => void probe(pr, () => oc("GET", "/api/session/active")), probeManta = () => void probe(pm, async () => (await fetch(`${MS}/api/version`)).text());
+// what OpenCode's main thread waits for in the kernel while an answer is over 200 ms late (none: it is computing)
+let askedAt = 0;
+const stuck = [];
+setInterval(() => { if (!askedAt || performance.now() - askedAt < 200) return; try { const p = `/proc/${ocp.pid}`, state = readFileSync(`${p}/stat`, "utf8").split(") ")[1][0]; stuck.push([Date.now(), `${state} ${readFileSync(`${p}/stack`, "utf8").trim().split("\n").slice(0, 9).map((l) => l.replace(/^\[<0>\] /, "").split("+")[0]).join(" < ")}`]); } catch {} }, 50);
+const whyStuck = (from, to = Date.now()) => { const n = {}; for (const [t, w] of stuck) if (t >= from && t < to) n[w] = (n[w] ?? 0) + 1; return Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([w, c]) => [`${(c * 0.05).toFixed(1)} s`, w]); };
+const probeOc = () => void probe(pr, async () => { askedAt = performance.now(); try { await oc("GET", "/api/session/active"); } finally { askedAt = 0; } }), probeManta = () => void probe(pm, async () => (await fetch(`${MS}/api/version`)).text());
 const st = (v) => ({ count: v.length, p50: q(v, 0.5), p95: q(v, 0.95), p99: q(v, 0.99), max: q(v, 1) });
 const waits = async (name, from, to = Date.now()) => {
   const w = (a) => a.filter((x) => x[0] >= from && x[0] < to), a = w(pr), D = dels().filter((d) => d.at >= from - 60000 && d.at < to);
@@ -211,6 +216,7 @@ const waits = async (name, from, to = Date.now()) => {
   say(`waits: ${name}`, { min: +((to - from) / 6e4).toFixed(1), opencode: { ...st(a.map((x) => x[1])), over250ms: slow.length, over1s: slow.filter((x) => x[1] > 1000).length, over250msDuringADelete: hit.length }, manta: st(w(pm).map((x) => x[1])), chatStep: st(gaps) });
   const other = slow.filter((x) => !hit.includes(x)).sort((x, y) => y[1] - x[1]).slice(0, 5).map(([t, ms]) => [clock(t), Math.round(ms)]);
   if (other.length) say("  longest waits outside a delete", other);
+  say("  OpenCode was stuck in", whyStuck(from, to));
 };
 const deletes = (name, D) => {
   const by = [[0, 100], [100, 500], [500, 1001], [1001, 1e9]];
@@ -230,9 +236,12 @@ const passes = (from) => {
 setInterval(() => { const D = dels(); say("so far", { conversations: moved.conv, deletes: D.length, slowestMs: q(D.map((d) => d.ms), 1), archiveMB: Math.round(size(ARCH) / 1e6), historyWalMB: Math.round(size(`${DB}-wal`) / 1e6), freeGB: +(free() / 1e9).toFixed(1) }); }, 120000);
 const waitFor = async (f, min) => { const end = Date.now() + min * 6e4; while (Date.now() < end) { if (await f()) return true; await sleep(500); } return false; };
 
+// CONTROL=1: the same box with nothing allowed to move. NOINDEX=1: the search index is not built (a file that isn't Manta's sits in its place, which it leaves alone)
+const CONTROL = process.env.CONTROL === "1";
+if (process.env.NOINDEX === "1") { mkdirSync(`${HOME}/.manta/knowledge`, { recursive: true }); const d = new DatabaseSync(INDEX); d.exec("create table other(x)"); d.close(); }
 if (MODE === "pace") {
-  const pick = old.filter((t) => t.big <= 1000 && Math.random() < (SMALL ? 1 : 0.13));
-  allow([...pick, ...old.filter((t) => t.big > 1000)]);
+  const pick = CONTROL ? [] : old.filter((t) => t.big <= 1000 && Math.random() < (SMALL ? 1 : 0.13));
+  allow(CONTROL ? [] : [...pick, ...old.filter((t) => t.big > 1000)]);
   say("sample that may move", count(pick));
   cold();
   await server(14);
