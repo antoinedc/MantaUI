@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -487,45 +487,26 @@ test("the daily limit counts the asking project's machine: too large for what is
   assert.equal(calls.some(([n]) => n === "submit"), false, "nothing is prepared for it");
 });
 
-/** The box these briefs talk about: path → where it really is. */
-const onBox = new Map(["/home/me", "/tmp", "/repo", "/home/me/.secrets/token", "/tmp/dump.sql", "/sibling", "/home/me/.local/bin/tool", "/home/me/.manta/agents/dev/agent.md"].map((p) => [p, p]));
-onBox.set("/home/me/linked-repo", "/repo");
-const realpath = (p) => onBox.get(p) ?? null;
-const briefs = [
-  ["an existing secret file", "use ~/.secrets/token", "box"],
-  ["a file under /tmp", "load /tmp/dump.sql", "box"],
-  ["a sibling folder", "copy from /sibling", "box"],
-  ["the project folder", "fix /repo/src and /repo", "machine"],
-  ["the project through a link", "fix /home/me/linked-repo", "machine"],
-  ["a tool of ~/.local/bin", "run ~/.local/bin/tool", "machine"],
-  ["a path that doesn't exist", "write /home/me/new-file", "machine"],
-  ["a URL", "read https://example.com/sibling", "machine"],
-  ["a packed agent file", "follow ~/.manta/agents/dev/agent.md", "machine"],
-];
-const ONLY_ON_BOX = "the brief names a file that is only on the box";
-
-test("room says no exactly when launch refuses a brief for naming a box-only path, and then nothing is submitted", async () => {
-  for (const [name, prompt, on] of briefs) {
-    const { remote, calls } = setup({}, { realpath });
-    const task = { ...job, prompt };
-    assert.equal(await remote.room(task), on === "box" ? "no" : "yes", name);
-    const answer = await remote.launch(task, opts);
-    assert.deepEqual([answer.accepted, answer.why], on === "box" ? [false, ONLY_ON_BOX] : [true, undefined], name);
-    assert.equal(calls.filter(([n]) => n === "submit").length, on === "box" ? 0 : 1, name);
+test("the same task goes to a machine whatever its text says", async (t) => {
+  // real files of this computer: a placement that looked at the text would find them
+  const dir = await mkdtemp(join(tmpdir(), "remote-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const [dump, script, secret, kept] = await Promise.all(
+    ["dump.sql", "deploy.sh", "token", "my clip.mp4"].map(async (name) => (await writeFile(join(dir, name), "x"), join(dir, name))),
+  );
+  for (const [name, over] of [
+    ["an empty brief", { prompt: "" }],
+    ["a brief naming box paths", { prompt: `copy ${dump} and fix it` }],
+    ["a brief naming a personal script", { prompt: `run ${script}` }],
+    ["a brief naming a secret", { prompt: `use the key in ${secret}` }],
+    ["an attached file", { prompt: `look @${kept}`, attachedFiles: [kept] }],
+  ]) {
+    const { remote, calls } = setup();
+    const task = { ...job, ...over };
+    assert.equal(await remote.room(task), "yes", name);
+    assert.deepEqual(await remote.launch(task, { ...opts, prompt: over.prompt }), { accepted: true, sessionId: "ses_1" }, name);
+    assert.equal(calls.filter(([n]) => n === "submit").length, 1, name);
   }
-});
-
-test("only the plain brief is looked at, not what Manta put around it", async () => {
-  const added = "\n\n---\nYour brief for this project:\nThe token is in ~/.secrets/token";
-  for (const [plainBrief, on] of [["fix the parser", "machine"], ["read /sibling", "box"]]) {
-    const { remote } = setup({}, { realpath });
-    const task = { ...job, plainBrief, prompt: plainBrief + added };
-    assert.equal(await remote.room(task), on === "box" ? "no" : "yes");
-    assert.equal((await remote.launch(task, { ...opts, prompt: `${plainBrief}${added}` })).accepted, on === "machine");
-  }
-  // nor the composed text of the launch itself
-  const { remote } = setup({}, { realpath });
-  assert.equal((await remote.launch({ ...job, prompt: "fix the parser" }, { ...opts, prompt: "work in /sibling" })).accepted, true);
 });
 
 test("a round that came back to a machine has a conversation of its own", async () => {
@@ -606,16 +587,6 @@ test("a first round whose uploads all failed: the follow-up still gets its commi
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  }
-});
-
-test("a task given attached files stays on the box, whatever the brief's path looks like", async () => {
-  for (const name of ["clip.mp4", "my holiday clip.mp4"]) {
-    const { remote, calls } = setup();
-    const withFiles = { ...job, boxFiles: true, plainBrief: `@dev look @/home/me/.manta-uploads/p/kept/1/${name}` };
-    assert.equal(await remote.room(withFiles), "no", name);
-    assert.deepEqual(await remote.launch(withFiles, opts), { accepted: false, why: "the brief names a file that is only on the box" }, name);
-    assert.equal(calls.some(([n]) => n === "submit"), false, name);
   }
 });
 

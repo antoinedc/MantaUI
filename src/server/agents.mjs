@@ -2798,9 +2798,7 @@ export function createAgentsEngine({
       name: requestTitle(text, slug),
       agentName: agent.meta.name,
       request: text,
-      plainBrief: text,
-      // files attached to the request are only on this box: the task is not placed on a machine
-      ...(input.boxFiles ? { boxFiles: true, attachedFiles: input.attachedFiles } : {}),
+      ...(input.attachedFiles?.length ? { attachedFiles: input.attachedFiles } : {}),
       // the capability stamp (§4.2): only an Architect launched here carries one; a user's mention is never a build hand-off
       ...(architect ? { architect: { mode: "unknown" } } : {}),
       ...seatStamp(seated),
