@@ -10,10 +10,12 @@ function ListFold({ label, children }: { label: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="asks-fold" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <ChevronRight size={14} aria-hidden />
-        {label}
-      </button>
+      <h4>
+        <button type="button" className="asks-fold" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {label}
+          <ChevronRight size={12} aria-hidden />
+        </button>
+      </h4>
       {open && children}
     </>
   );

@@ -775,8 +775,10 @@ const handoffEngine = createProductionHandoff({
   openAsks: (sid) => asksForHandoff(sid), // (a function declared further down)
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
+  loadContextLimits: () => refreshModelContextLimits(),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   onReplaced: (sid) => streamInterp.retireAttention(sid),
+  isSideChat: (sid) => !!sideChatsRef?.work.askOfSession(sid), // (side chats are built further down)
   onHeldChanged: (sid) => streamInterp.heldChanged(sid),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation
