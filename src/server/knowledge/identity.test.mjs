@@ -449,7 +449,11 @@ test("resolve (staleMs): an answer that expired a moment ago is returned at once
   await new Promise((res) => setTimeout(res, 20));
   assert.ok(calls > callsAfterFirst, "and a renewal was started");
   release();
-  await new Promise((res) => setTimeout(res, 50));
+  // the renewal runs real git, so it has no fixed duration: wait until its answer is the one served
+  for (let i = 0; (await r.resolve(root)) === answered; i++) {
+    assert.ok(i < 1_000, "the renewal never finished");
+    await new Promise((res) => setTimeout(res, 10));
+  }
   const renewed = calls;
   t += 5_000; // far beyond the stale window: the caller waits for a real lookup
   gate = null;
