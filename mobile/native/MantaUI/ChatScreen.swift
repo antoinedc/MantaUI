@@ -1616,6 +1616,7 @@ private struct ChatScreenContent: View {
                 PendingMessagesCard(
                     items: store.inboxItems,
                     running: store.running,
+                    handingOff: store.handingOff,
                     busyIDs: store.inboxBusyIDs,
                     tokens: tokens,
                     onSendNow: { store.setInboxDelivery(id: $0, to: .steer) },

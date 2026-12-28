@@ -19,6 +19,8 @@ import SwiftUI
 struct PendingMessagesCard: View {
     let items: [InboxItem]
     let running: Bool
+    /// A handoff is under way on a box that holds the messages until it ends.
+    var handingOff = false
     /// Messages with an action in flight — their buttons are disabled.
     let busyIDs: Set<String>
     let tokens: Tokens
@@ -72,7 +74,7 @@ struct PendingMessagesCard: View {
                     .padding(.vertical, Metrics.spacing.sp2)
                     .accessibilityIdentifier("pending-card-gate-note")
             }
-            if PendingCardLogic.showsStoppedFooter(items: items, running: running) {
+            if PendingCardLogic.showsStoppedFooter(items: items, running: running, handingOff: handingOff) {
                 Rectangle().fill(tokens.borderSubtle).frame(height: Metrics.spacing.spPx)
                 Text(PendingCardLogic.stoppedFooter)
                     .font(.manta(size: Metrics.type.twoXS))

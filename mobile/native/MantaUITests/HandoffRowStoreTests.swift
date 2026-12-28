@@ -104,6 +104,28 @@ final class HandoffRowStoreTests: XCTestCase {
         XCTAssertTrue(gone)
     }
 
+    func testABoxThatQueuesNeverPausesDuringAHandoff() async {
+        ThreadRowStub.row = row("running", paused: true)
+        let store = makeStore(["handoff-thread-1", "handoff-run-1", "handoff-queue-1"])
+        store.refreshThread()
+        let running = await eventually { store.handoffRow?.state == .running }
+        XCTAssertTrue(running)
+        XCTAssertTrue(store.handingOff)
+        XCTAssertFalse(store.handoffPaused)
+        XCTAssertFalse(store.refusedWhilePaused())
+        XCTAssertTrue(hasRow(store))
+    }
+
+    func testAnOlderBoxStillPausesDuringAHandoff() async {
+        ThreadRowStub.row = row("running", paused: true)
+        let store = makeStore(["handoff-thread-1", "handoff-run-1"])
+        store.refreshThread()
+        let paused = await eventually { store.handoffPaused }
+        XCTAssertTrue(paused)
+        XCTAssertFalse(store.handingOff)
+        XCTAssertTrue(store.refusedWhilePaused())
+    }
+
     func testAHandoffEventReadsTheRowAgain() async {
         let store = makeStore(["handoff-thread-1", "handoff-run-1"])
         let first = await eventually { ThreadRowStub.reads >= 1 }
