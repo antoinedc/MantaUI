@@ -199,6 +199,20 @@ export function ensureNoNewPrivileges(text) {
   return lines.join("\n");
 }
 
+/**
+ * Make sure the unit says `OOMPolicy=continue` in [Service]: when the kernel kills one command for
+ * lack of memory, OpenCode and the other tasks go on. A line already there (`OOMPolicy=` with any
+ * value) stays as it is; text without a [Service] section is returned unchanged.
+ * Mirrors ensure_oom_policy_text in scripts/lib/release.sh.
+ */
+export function ensureOomPolicy(text) {
+  const out = String(text ?? "");
+  if (/^OOMPolicy=/m.test(out) || !/^\[Service\]$/m.test(out)) return out;
+  const lines = out.split("\n");
+  lines.splice(lines.findIndex((l) => l === "[Service]") + 1, 0, "OOMPolicy=continue");
+  return lines.join("\n");
+}
+
 // -------------------------------------------------------------------- the rest
 
 /** Which supervisor runs opencode on this box. */
@@ -252,14 +266,16 @@ export function createOpencodeService({
   async function configureSystemd(variant, { db }) {
     const password = variant === "v2" ? await readPassword() : null;
     const current = await read(unitPath);
-    // NoNewPrivileges rides on configure() because this is the code that runs from the NEW payload
+    // NoNewPrivileges and OOMPolicy ride on configure() because this is the code that runs from the NEW payload
     // on the first update (the box's old self-update.sh knows nothing about it), and `changed`
     // below is what makes prepare report that opencode must be restarted.
-    const patched = ensureNoNewPrivileges(
-      patchUnitText(current, {
-        bin: opencodeBinPath(variant, home),
-        env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
-      }),
+    const patched = ensureOomPolicy(
+      ensureNoNewPrivileges(
+        patchUnitText(current, {
+          bin: opencodeBinPath(variant, home),
+          env: { ...serviceEnvFor(variant, { password, db }), OPENCODE_DISABLE_AUTOUPDATE: variant === "v2" ? "true" : null },
+        }),
+      ),
     );
     const changed = patched !== current;
     if (changed) {

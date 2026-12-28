@@ -1313,8 +1313,27 @@ ensure_no_new_privs_text() {
   return 0
 }
 
+# ensure_oom_policy_text — echo unit text with `OOMPolicy=continue` in
+# [Service], so one command killed for lack of memory does not stop the whole
+# unit and every running task. Same rules as ensure_no_new_privs_text: a line
+# matching `^OOMPolicy=` already there, or no [Service] section -> unchanged.
+ensure_oom_policy_text() {
+  local text="$1"
+  if grep -q '^OOMPolicy=' <<<"$text"; then
+    printf '%s' "$text"
+    return 0
+  fi
+  if ! grep -q '^\[Service\]' <<<"$text"; then
+    printf '%s' "$text"
+    return 0
+  fi
+  printf '%s' "$text" | sed '/^\[Service\]$/a OOMPolicy=continue'
+  return 0
+}
+
 # ensure_opencode_no_new_privileges — patch the INSTALLED opencode systemd unit
 # in place (+ daemon-reload) so the NEXT restart runs with NoNewPrivileges=yes.
+# It adds OOMPolicy=continue in the same write.
 # Call it BEFORE restarting opencode, like ensure_opencode_cli_version, and for
 # the same reason: self-update.sh never re-renders units, so a template change
 # alone would reach fresh installs only.
@@ -1331,6 +1350,7 @@ ensure_opencode_no_new_privileges() {
     return 0
   fi
   patched="$(ensure_no_new_privs_text "$current")" || return 0
+  patched="$(ensure_oom_policy_text "$patched")" || return 0
   if [ "$patched" = "$current" ]; then
     return 0
   fi
@@ -1342,7 +1362,7 @@ ensure_opencode_no_new_privileges() {
     warn "ensure_opencode_no_new_privileges: daemon-reload failed for $unit"
     return 0
   fi
-  log "opencode unit patched with NoNewPrivileges=yes ($unit)"
+  log "opencode unit patched: NoNewPrivileges=yes and OOMPolicy=continue where unset ($unit)"
   return 0
 }
 

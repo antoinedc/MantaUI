@@ -1168,7 +1168,7 @@ test("ensure_opencode_no_new_privileges: patches an installed unit and daemon-re
 test("ensure_opencode_no_new_privileges: an already-patched unit is not rewritten and not reloaded", () => {
   const dir = mkdtempSync(join(tmpdir(), "manta-nnp-"));
   const unitPath = join(dir, "opencode-serve.service");
-  const text = `[Service]\nNoNewPrivileges=yes\nRestart=on-failure\n`;
+  const text = `[Service]\nNoNewPrivileges=yes\nOOMPolicy=continue\nRestart=on-failure\n`;
   writeFileSync(unitPath, text);
   try {
     const r = runEnsureOpencodeNoNewPrivileges(unitPath);
@@ -1188,6 +1188,68 @@ test("NoNewPrivileges wiring: the shipped opencode template has it, and self-upd
   const call = script.indexOf("ensure_opencode_no_new_privileges\n");
   assert.ok(call > 0, "self-update.sh must call ensure_opencode_no_new_privileges");
   assert.ok(call < script.indexOf("systemctl --user restart opencode-serve"), "the patch must land before the restart");
+});
+
+// --- OOMPolicy=continue on the opencode unit -----------------------------------
+//
+// systemd's usual default (stop) takes the whole opencode-serve unit down when
+// the kernel kills ONE process in it for lack of memory, cutting off every task.
+
+/** Source release.sh and echo ensure_oom_policy_text "$UNIT_TEXT". */
+function oomPolicyText(text) {
+  return execFileSync(
+    "bash",
+    ["-c", `log(){ :;}; ok(){ :;}; warn(){ :;}; die(){ echo "$*" >&2; exit 1; }\n. '${RELEASE_LIB}'\nensure_oom_policy_text "$UNIT_TEXT"`],
+    { env: { ...process.env, UNIT_TEXT: text }, encoding: "utf-8" },
+  );
+}
+
+test("ensure_oom_policy_text: a unit without it gains ONE OOMPolicy=continue right after [Service]", () => {
+  assert.equal(
+    oomPolicyText(OC_SERVICE_TEXT),
+    `[Unit]\nDescription=opencode server\n[Service]\nOOMPolicy=continue\nType=simple\nRestart=on-failure\n[Install]\nWantedBy=default.target\n`,
+  );
+});
+
+test("ensure_oom_policy_text: applying twice equals applying once (idempotent)", () => {
+  const once = oomPolicyText(OC_SERVICE_TEXT);
+  assert.equal(oomPolicyText(once), once);
+});
+
+test("ensure_oom_policy_text: an OOMPolicy= line already there stays as it is", () => {
+  const text = `[Service]\nOOMPolicy=stop\nRestart=on-failure\n`;
+  assert.equal(oomPolicyText(text), text);
+});
+
+test("ensure_oom_policy_text: a unit with no [Service] section is left unchanged", () => {
+  const text = `[Unit]\nDescription=no service section\n`;
+  assert.equal(oomPolicyText(text), text);
+});
+
+test("ensure_opencode_no_new_privileges: a unit that already has NoNewPrivileges still gains OOMPolicy=continue, and a second run is a no-op", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-oom-"));
+  const unitPath = join(dir, "opencode-serve.service");
+  writeFileSync(unitPath, `[Service]\nNoNewPrivileges=no\nRestart=on-failure\n`);
+  try {
+    const r = runEnsureOpencodeNoNewPrivileges(unitPath);
+    assert.equal(r.status, 0);
+    const text = readFileSync(unitPath, "utf8");
+    assert.match(text, /^OOMPolicy=continue$/m);
+    assert.match(text, /^NoNewPrivileges=no$/m);
+    assert.equal(r.reloaded, true);
+    const again = runEnsureOpencodeNoNewPrivileges(unitPath);
+    assert.equal(again.status, 0);
+    assert.equal(again.reloaded, false);
+    assert.equal(readFileSync(unitPath, "utf8"), text);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("OOMPolicy wiring: the shipped opencode template has it, as the patcher would produce", () => {
+  const tpl = readFileSync(join(__dirname, "../systemd/opencode-serve.service"), "utf8");
+  assert.match(tpl, /^OOMPolicy=continue$/m);
+  assert.equal(oomPolicyText(tpl), tpl);
 });
 
 test("drift guard: the shipped opencode template carries the placeholder, and install.sh substitutes it", () => {
