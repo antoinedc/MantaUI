@@ -99,6 +99,7 @@ notes, so part of the benefit reaches both groups and the measured effect is a l
 **The two deciding numbers, fixed now**
 
 1. **Cost per piece of work**: list-price dollars over all its rounds, compared as a ratio of geometric means. It covers tokens at their real weight.
+   A unit with a round that used tokens but was recorded at $0 (`unpriced`: OpenAI work) is left out of this number, and the report gives how many per group.
 2. **Corrected work**: share of units with at least one user message labelled `correction`, in the task itself or as the user's first message in
    the asking chat within 24 hours of its result. The existing weekly classifier labels them without knowing the group. Both groups are judged in
    the same weeks by the same model, so a model change can't favour one; the report splits by classifier to show it.
@@ -125,15 +126,15 @@ about 5 days, so about 3,100 in two weeks. How many units that makes is unknown 
 
 **Two weeks is enough to find a large effect on cost, and too short for a small one or for a modest change in corrections.** At 134 corrections in
 the last full week, only halving them or so would show. A 5% saving would need about 12,000 units, roughly two months or more. Assignment lasts
-14 days; the report runs 3 days later so late corrections count.
+14 days; the report comes 3 to 10 days later, once the corrections pass has covered the test.
 
 **Final queries** (read-only; the interval is computed from `n`, mean and variance of the logs: difference ± 1.96 × √(v₁/n₁ + v₂/n₂), then exp):
 
 ```sql
 -- ~/.manta/knowledge/state.sqlite, opened with mode=ro. :trial, :start, :end from the routine.
--- 1. cost, tokens, time, rounds, one row per unit (take logs of usd > 0 per arm in the script)
+-- 1. cost, tokens, time, rounds, one row per unit (take logs of usd > 0 per arm in the script, units with unpriced=1 left out)
 SELECT unit, arm, SUM(usd) usd, SUM(tokens) tokens, SUM(ended_at-started_at)/60000.0 minutes, COUNT(*) rounds,
-       MIN(ended_at IS NOT NULL) finished
+       MIN(ended_at IS NOT NULL) finished, MAX(COALESCE(tokens,0)>0 AND COALESCE(usd,0)=0) unpriced
 FROM notes_trial WHERE trial=:trial AND started_at BETWEEN :start AND :end GROUP BY unit, arm;
 -- 2. corrected units
 WITH hit AS (
@@ -151,15 +152,16 @@ WHERE t.trial=:trial GROUP BY 1,2;
 SELECT unit FROM notes_trial WHERE trial=:trial GROUP BY unit HAVING COUNT(DISTINCT arm)>1;
 ```
 
-**End-of-test routine** (one-off, 17 days after the start; the lead creates it when the test starts):
+**End-of-test routine** (daily from 17 days after the start, until it has reported; the lead creates it when the test starts):
 
 > Report the shared-knowledge test `<TRIAL ID>` on this box. It ran from `<START>` to `<END>` (epoch ms `<START MS>`, `<END MS>`), shipped in
 > `<PR>`, commit `<SHA>`. Half of the pieces of work got no reference notes, search or read. Read-only: open `~/.manta/knowledge/state.sqlite`
 > with mode=ro, never write, never scan opencode-v2.db. Run the four queries under "Final queries" in
 > `docs/superpowers/specs/2026-12-28-shared-knowledge-share-sandboxes-test.md` and apply its verdict rule exactly; don't change thresholds after seeing
 > data. First check: query 4 is empty; both groups are within 5 points of half; at least 1,000 finished units; at least 80% of the notes group
-> received notes; the weekly corrections pass has covered the test (newest `corr_run.ran_at` after `<END MS>`), else give the cost result and
-> say corrections aren't ready. Baseline before the test: median cost per round `<$>`, log spread `<sd>`, rounds a day `<n>`, corrections a week
+> received notes; the weekly corrections pass has covered the test (newest `corr_run.ran_at` more than 24 hours after `<END MS>`). If it hasn't and today is
+> before `<START + 24 DAYS>`, report nothing and leave this routine on for tomorrow; from that date on, give the cost result and say corrections
+> aren't ready. Leave units with `unpriced=1` out of the cost number and say how many there were per group. Baseline before the test: median cost per round `<$>`, log spread `<sd>`, rounds a day `<n>`, corrections a week
 > `<n>`, notes received `<%>`, knowledge cost a day `<$>`. Report to the user in plain words: does it help, by how much with the range, what couldn't be told,
 > and whether to keep, shrink or extend its share. Confirm that new tasks now get notes. Then disable this routine.
 
