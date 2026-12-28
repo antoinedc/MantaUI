@@ -1,6 +1,6 @@
 // The user's own servers (#486) as the app reads them: `servers:list`, `servers:addCommand`, `servers:remove`,
-// `servers:setLimit` and the
-// `servers.changed` hint (docs/reviews/2026-12-26-dev-brief-own-servers-pr3.md, step 0). The box's side is `src/server/ownServers.mjs`.
+// `servers:setLimit`,
+// `servers:time`, `servers:timeSteps` and the `servers.changed` hint (docs/reviews/2026-12-26-dev-brief-own-servers-pr3.md, step 0). The box's side is `src/server/ownServers.mjs`.
 
 /** What a server is doing now; the first that applies, in this order. Only `ready` takes a new task. */
 export type ServerState = "removing" | "unused" | "reconnecting" | "unreachable" | "updating" | "preparing" | "full" | "ready";
@@ -124,4 +124,59 @@ export interface ServersError {
   ok: false;
   code: "no_address" | "not_found" | "reconnecting" | "invalid" | "failed";
   message: string;
+}
+
+/** What sandbox time was spent on. The page adds a kind it doesn't know (a newer box) to "Other". */
+export type TimeKind = "tests" | "model" | "git" | "builds" | "checks" | "installs" | "waiting" | "commands" | "files" | "between";
+
+/** Milliseconds per kind, counted time only. */
+export type TimeSplit = Partial<Record<TimeKind, number>>;
+
+/** One task, all its attempts together. */
+export interface TimeTask {
+  id: string;
+  title: string;
+  /** A sandbox provider's id; its name is in `ServersList.sandboxes`. */
+  provider: string;
+  from: number;
+  ms: TimeSplit;
+  /** Changes when the task's records do. */
+  rev: string;
+  running?: true;
+  /** What runs now; missing with `running` when the box can't say. */
+  now?: { kind: TimeKind; since: number };
+}
+
+/** `servers:time`: where sandbox time went. Days are in the viewer's time zone. */
+export interface SandboxTime {
+  /** The box's clock. */
+  at: number;
+  /** Start of the first task while none is older than 30 days; `null`: the last 30 days. */
+  since: number | null;
+  /** Some tasks aren't read yet: ask again. */
+  reading?: true;
+  tasks: number;
+  providers: string[];
+  ms: TimeSplit;
+  /** Most time first; each with its 10 latest tasks, running ones first. */
+  projects: { id: string; name: string; running: number; ms: TimeSplit; tasks: TimeTask[] }[];
+}
+
+/** One row of a task's steps. */
+export interface TimeStep {
+  from: number;
+  to: number;
+  kind: TimeKind | "pause";
+  /** Runs of the same kind put together. */
+  runs: number;
+  /** A "Model working" row: the larger short commands inside it. */
+  inside?: TimeSplit;
+  now?: true;
+}
+
+/** `servers:timeSteps`: one task, in order. */
+export interface TimeSteps {
+  from: number;
+  to: number;
+  steps: TimeStep[];
 }
