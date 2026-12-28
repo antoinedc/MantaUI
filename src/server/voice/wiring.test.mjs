@@ -7,7 +7,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { MAX_PAYLOAD_BYTES, parseToWindow } from "../../shared/voiceWire.mjs";
 import { authorizationForRequest, queryTokenAllowedForPath } from "../auth.mjs";
 import { buildHandlers, dispatch } from "../rpc.mjs";
-import { answerWriter, createVoice, readVoiceKey } from "./wiring.mjs";
+import { answerWriter, createVoice, patientIds, readVoiceKey } from "./wiring.mjs";
 
 const HELLO = { t: "hello", v: 1, screen: { view: "home", project: null, page: null } };
 const quiet = { write: async () => {} };
@@ -132,4 +132,19 @@ test("else by the Summary model as it is, also when the list can't be read", asy
   const warnings = [];
   assert.deepEqual(await picked(async () => { throw new Error("down"); }, { warnings }), SUMMARY);
   assert.equal(warnings.length, 1);
+});
+
+test("the box's own sessions are asked for again while one is being registered, and a broken list still fails", async () => {
+  let asked = 0;
+  const busy = async () => {
+    if (++asked < 4) throw new Error("provenance-timeout");
+    return new Set(["ses_x"]);
+  };
+  assert.deepEqual([...(await patientIds(busy)())], ["ses_x"]);
+  let t = 0;
+  await assert.rejects(patientIds(async () => { t += 750; throw new Error("provenance-timeout"); }, { now: () => t })(), /provenance-timeout/);
+  assert.ok(t >= 4000 && t < 6000, String(t));
+  let broken = 0;
+  await assert.rejects(patientIds(async () => { broken++; throw new Error("invalid-internal-provenance"); })(), /invalid/);
+  assert.equal(broken, 1);
 });

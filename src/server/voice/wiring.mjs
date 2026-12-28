@@ -48,6 +48,21 @@ export const answerWriter = ({ writer, listModels, warn = console.warn }) => asy
 };
 
 /**
+ * The ids of the box's own sessions, asked again for up to `ms` while one is being registered: on a busy box that takes longer than the
+ * read itself waits, and a question can wait a little more. It still fails when they can't be read: nothing is then taken from conversations.
+ */
+export const patientIds = (read, { ms = 4000, now = Date.now } = {}) => async () => {
+  const until = now() + ms;
+  for (;;) {
+    try {
+      return await read();
+    } catch (e) {
+      if (!String(e?.message).startsWith("provenance-") || now() >= until) throw e;
+    }
+  }
+};
+
+/**
  * @param {object} deps
  * @param {() => Promise<object>} deps.configGet
  * @param {(channel: string, arg?: unknown) => Promise<any>} deps.rpc  the same handlers the buttons use

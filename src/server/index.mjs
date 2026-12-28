@@ -318,7 +318,8 @@ import { createRefusals } from "./work/recovery/refusals.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts, needsCountsOf } from "./work/needsCounts.mjs";
 import { createSpokenNotes } from "./spokenNotes.mjs";
-import { answerWriter, createVoice } from "./voice/wiring.mjs";
+import { runInteractive } from "./ocLane.mjs";
+import { answerWriter, createVoice, patientIds } from "./voice/wiring.mjs";
 import { projectWindowOf, senderRule } from "./voice/window.mjs";
 import { MAX_PAYLOAD_BYTES as VOICE_MAX_PAYLOAD } from "../shared/voiceWire.mjs";
 import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
@@ -4109,6 +4110,8 @@ const voiceHisWords = senderRule({
   commandOf: (id) => commandCorrelator.originOf(id),
   deliveredPreamble: (sid) => handoffEngine.summariesFor(sid).asSuccessor,
 });
+const voiceOwnSessions = patientIds(() => internalSessionIds());
+const voiceWriter = answerWriter({ writer: (sid) => summaryModel.resolveCheapWriter(sid), listModels: () => oc.listModels({}, { strict: true }) });
 // Voice mode: a call runs the same handlers as the buttons, so it is given them late (they are built just below).
 const voice = createVoice({
   configGet: () => local.configGet(),
@@ -4126,17 +4129,18 @@ const voice = createVoice({
     searchConversations: (slug, query) => knowledgeTranscripts.searchTranscripts({ query, directories: knowledgeEngine.sessionMap.directoriesFor([slug]), anyTerms: true, limit: 50, withText: true }),
     projectWindow: projectWindowOf({
       sessionsFor: (slug) => knowledgeEngine.sessionMap.sessionsFor(slug),
-      internalSessions: () => internalSessionIds(),
+      internalSessions: voiceOwnSessions,
       runDbTask: knowledgeRunDbTask,
       hisWords: voiceHisWords,
     }),
     hisWords: voiceHisWords,
     trackerEvents: (slug, range) => trackerEngine.eventsBetween({ kind: "you", id: "user", project: slug }, { project: slug, ...range }),
     sessionProject: (sid) => knowledgeEngine.sessionMap.get(sid)?.slug ?? null,
-    internalSessions: () => internalSessionIds(),
+    internalSessions: voiceOwnSessions,
     redactor: () => trialScanner.snapshot(),
-    writer: answerWriter({ writer: (sid) => summaryModel.resolveCheapWriter(sid), listModels: () => oc.listModels({}, { strict: true }) }),
-    generate: (a) => oc.generateTextStrict(a),
+    // he is waiting for the answer: these never queue behind the box's background requests to OpenCode
+    writer: (sid) => runInteractive(() => voiceWriter(sid)),
+    generate: (a) => runInteractive(() => oc.generateTextStrict(a)),
   },
 });
 voice.keepLog();

@@ -17,7 +17,7 @@ Spec `docs/superpowers/specs/2026-12-27-voice-mode-v1.md`; code `src/server/voic
   isn't a record of those days goes by passages (matching paragraphs, 12,000 characters). One sender rule (`senderRule`) says which `user`
   rows are his, in the window and among search hits. Secrets are removed from each whole record before any cut. The call's last question
   and answer on the same project go along; that answer is not a source, and an objection never gets the same one again. The writer returns
-  `happened` and `open`; a draft the check refuses is "I couldn't look that up". Spoken: 400 characters, what is open keeping its room.
+  `happened` and `open`; a draft the check refuses is "I couldn't look that up". Spoken: 400 characters, what is open keeping its room (`SAY_MAX`, the desk uses the same). Its OpenCode calls take the interactive lane.
   The writer is Claude Sonnet 5.5 at `low` effort when the box lists it under the Summary model's provider, else the Summary model
   (`answerWriter`); a call with an effort that fails, other than by abort or timeout, is asked once without it.
 - Meta's small model: only the default `tool_choice` works. It sometimes writes its call as plain text; rules that say "call a tool; write no
