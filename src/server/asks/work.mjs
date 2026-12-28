@@ -38,6 +38,28 @@ export function askOfSession(store, thread, sessionID) {
   return null;
 }
 
+const clearedKey = (sid) => `ask:cleared:${sid}`;
+
+/**
+ * The line whose side chat this conversation is, or null: its working conversation, or a chat made by clearing that one (again, or
+ * handed off since). A cleared chat doesn't run the line (`askOfSession`); it is only never a project's chat.
+ */
+export function sideChatOf(store, thread, sessionID) {
+  const line = askOfSession(store, thread, sessionID);
+  if (line) return line;
+  for (const { sessionId } of thread(sessionID).parts.toReversed()) {
+    const id = store.saved(clearedKey(sessionId))?.value;
+    if (id) return store.survivor(id);
+  }
+  return null;
+}
+
+/** `/clear` replaced `from` with `to`, which nothing else links: a side chat's replacement is remembered as one. */
+export function noteCleared(store, thread, from, to) {
+  const line = sideChatOf(store, thread, from);
+  if (line) store.save(clearedKey(to), "", line.id);
+}
+
 /** Where a message's reading stands, shaped like the reader's `settled`: `state` `none` when there is no reading. */
 export function readingOf(store, messageId) {
   const row = store.reading(messageId);
@@ -693,5 +715,6 @@ export function createAskWork({
   // notes.mjs keeps its notes in this outbox. No transaction of its own here: the caller's, or the one statement.
   const outboxOf = { list: outbox, add: enqueue, patch: write, newId: mintPromptId };
 
-  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, pickUp, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid) };
+  return { outbox: outboxOf, start, tell, finish, merge, split, plans, pump, sent, named, mainOf, pickUp, sweep, finishes, workSessions, family, askOfSession: (sid) => askOfSession(store, thread, sid),
+    sideChatOf: (sid) => sideChatOf(store, thread, sid), noteCleared: (from, to) => noteCleared(store, thread, from, to) };
 }
