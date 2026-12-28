@@ -77,8 +77,10 @@ select.sel { min-height: 32px; padding: 4px 8px; border-radius: var(--r-sm); bor
 /* ---- the working example */
 .stage { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: start; }
 .viewer, .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); min-width: 0; }
-.vhead { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
-.vhead .t { font-weight: 600; font-size: 14px; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vhead { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--border-subtle); }
+.vhead .t { font-weight: 600; font-size: 14px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vhead .btn { white-space: nowrap; }
+.standin { font-size: 12px; color: var(--tx3); margin: 0 0 6px 2px; }
 .ver { font: 12px var(--mono); color: var(--tx2); padding: 3px 6px; border: 1px solid var(--border-subtle); border-radius: 4px; }
 .band { padding: 6px 14px; font-size: 13px; background: var(--ok-bg); color: var(--tx1); border-bottom: 1px solid var(--border-subtle); }
 .band b { color: var(--ok); }
@@ -250,8 +252,10 @@ footer { padding: 28px 0 48px; color: var(--tx3); font-size: 12px; }
 <main class="wrap">
 <section aria-labelledby="h-try">
   <h2 id="h-try">Try it</h2>
-  <p class="sub">On the left, a small mockup inside the page viewer. Press its controls, or say the same thing on the right. Then turn on Comment, click something, and drag a handle.</p>
+  <p class="sub">A small mockup inside the page viewer. Press its controls, or say the same thing under “Say it”. Then turn on Comment, click something, and drag a handle.</p>
   <div class="stage">
+    <div>
+    <p class="standin">A stand-in for the page viewer. Its Comment and Notes buttons belong to this example, not to the app.</p>
     <div class="viewer" id="viewer">
       <div class="vhead">
         <span class="t">Needs-you card</span>
@@ -261,7 +265,7 @@ footer { padding: 28px 0 48px; color: var(--tx3); font-size: 12px; }
       </div>
       <div class="band" id="band" hidden></div>
       <div class="noteslist" id="noteslist" hidden></div>
-      <div class="hint" id="hint" hidden>Comment mode: the page is stopped. Click an element to select it. Drag a handle to resize, double-click text to change it. <span class="tag">Proposal</span></div>
+      <div class="hint" id="hint" hidden>Comment mode: the page is stopped. Click or tap an element to select it. Drag a handle to resize it. Double-click a text, or use Edit text, to change it. <span class="tag">Proposal</span></div>
       <div class="vwrap" id="vwrap">
         <div class="vpage" id="vpage" data-w="desktop">
           <!-- The mockup. Its three choices and three actions are declared by one attribute each: data-manta-control. -->
@@ -309,17 +313,18 @@ footer { padding: 28px 0 48px; color: var(--tx3); font-size: 12px; }
       </div>
       <pre class="msg" id="msg" hidden tabindex="0" aria-label="What the agent would receive"></pre>
     </div>
+    </div>
 
     <div>
       <div class="panel">
         <h3>Say it <span class="tag">Proposal · step 4</span></h3>
         <p class="small"><b>Simulated voice.</b> No microphone: tap a sentence or type one. A few lines of code in this page stand in for the box's chooser. What runs next is the real thing: the page's own control is pressed, then checked.</p>
         <div class="chips" id="chips"></div>
-        <form class="sayrow" id="sayform">
+        <div class="sayrow">
           <label class="vh" for="sayin">Type what you would say</label>
-          <input id="sayin" autocomplete="off" placeholder="Type what you would say">
-          <button class="btn" type="submit">Say</button>
-        </form>
+          <input id="sayin" autocomplete="off" enterkeyhint="send" placeholder="Type what you would say">
+          <button class="btn" type="button" id="saybtn">Say</button>
+        </div>
         <ol class="log" id="log" aria-live="polite" aria-label="What was heard and what happened"></ol>
         <details>
           <summary>What the page declares, read live</summary>
@@ -332,7 +337,7 @@ footer { padding: 28px 0 48px; color: var(--tx3); font-size: 12px; }
 
 <section aria-labelledby="h-dg">
   <h2 id="h-dg">One control, two ways in <span class="tag">Proposal · step 2</span></h2>
-  <p class="sub">This diagram was drawn from the seven lines under it by the library the spec recommends, the way the box would at delivery. It lights up when you press or say something above. Its boxes are elements of the page: in Comment mode a note pins to one like to anything else.</p>
+  <p class="sub">This diagram was drawn from the seven lines under it by the library the spec recommends, the way the box would at delivery. It lights up when you press or say something above. In the product its boxes are elements of the page like any other: a note pins to one.</p>
   <div class="dgcard">
     <figure class="dg" id="dg" aria-label="How a press and a spoken command reach the same control">
       <div class="lr"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280.001 182.5" style="--bg:var(--card);--fg:var(--tx1)">
@@ -891,8 +896,9 @@ function mantaDo(document, window, ask) {
     el.focus();
     var r = document.createRange(); r.selectNodeContents(el); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
     $("note-say").textContent = "Type, then Enter. Esc puts it back.";
+    el.addEventListener("input", place);
     el.addEventListener("blur", function done() {
-      el.removeEventListener("blur", done);
+      el.removeEventListener("blur", done); el.removeEventListener("input", place);
       var was = el.getAttribute("data-was"), now = el.textContent.replace(/\s+/g, " ").trim();
       el.removeAttribute("contenteditable"); el.removeAttribute("data-was");
       if (!now) { el.textContent = was; now = was; }
@@ -947,6 +953,7 @@ function mantaDo(document, window, ask) {
       keep(n);
     }
     drawNote(); place();
+    if (n.resize) $("note-say").textContent = "Now " + now[0] + " × " + now[1] + " px. Kept as a draft.";
   }
   sel.querySelectorAll(".h").forEach(function (h) {
     var kind = h.getAttribute("data-h");
@@ -1165,12 +1172,14 @@ function mantaDo(document, window, ask) {
     b.addEventListener("click", function () { say(s); });
     $("chips").appendChild(b);
   });
-  $("sayform").addEventListener("submit", function (e) {
-    e.preventDefault();
+  // not a <form>: the locked frame does not allow forms, so a submit event would never fire in it
+  function sayTyped() {
     var v = $("sayin").value.trim();
-    if (!v) { $("sayin").focus(); return; }
+    if (!v) { $("sayin").focus(); $("dgsay").textContent = "Type a sentence first, or tap one above."; return; }
     say(v); $("sayin").value = "";
-  });
+  }
+  $("saybtn").addEventListener("click", sayTyped);
+  $("sayin").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sayTyped(); } });
 
   function refreshMap() { var m = mantaMap(document); $("map").textContent = JSON.stringify({ declared: m.declared, controls: m.controls }, null, 1); }
 

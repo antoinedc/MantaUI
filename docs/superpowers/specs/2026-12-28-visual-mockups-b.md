@@ -47,6 +47,7 @@ Every new control or step in this document is a **proposal** until the user appr
 - **iPhone.** Full-screen page viewer with the version menu and the whole-page note. No pins. Its web view hears one message from the page (a link was pressed).
 - **Voice** (v1, desktop). The box decides everything. A small model (the chooser) picks one command from a list; what is on screen reaches it as data in a `<data>` block; code checks follow the model. A command that acts in the window travels as `do` and is answered by `did` within 5 s: never a success without a `did`. The page part of what is on screen is `{ id, title, current, notes }`: a page has no actions as far as voice knows. iPhone is out of voice v1.
 - **Mockups.** Hand-written HTML, one per feature, each with its own switcher.
+- **Found while testing the example** (Chrome 148): in the locked frame a `<form>` never fires `submit`, because the frame does not allow forms. A page's own controls must be buttons with click handlers. This is today's behaviour, worth one sentence in the `deliver` description.
 
 ## 2. What nine real mockups do today
 
@@ -421,6 +422,8 @@ Own measurements: §2 (prototype reader and runner, Chrome 148, nine files of th
 Web guidance consulted (`modern-web-guidance`): `drag`, `custom-button-actions`, `dark-mode`, `accessibility`.
 
 ## 15. Assumptions
+
+- The example simplifies two things: its note is docked under the page (the product keeps its popover at the spot, with Add note), and its voice is typed words matched by a few lines of code. The reader and the runner in it are the proposed ones, unchanged from the measurement in §2.
 
 - The web client is retired; the targets are the desktop app (Chromium 126) and the iPhone app.
 - Voice delivery 2 (notes by voice) lands independently; `press_on_page` does not depend on it.
