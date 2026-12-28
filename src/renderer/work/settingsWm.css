@@ -508,6 +508,17 @@
 :root .wm-set .wm-card.wm-sandbox {
   container: wm-sandbox / inline-size;
 }
+:root .wm-limits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 16px;
+  margin-top: 8px;
+}
+:root .wm-limit {
+  flex: 0 1 180px;
+  min-width: 0;
+}
 :root .wm-sandbox-head {
   display: flex;
   align-items: flex-start;

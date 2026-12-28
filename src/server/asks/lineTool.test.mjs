@@ -594,3 +594,17 @@ test("Manta's own chat sees, is told of and updates the lines of the projects wi
   assert.deepEqual((await w.one({ op: "lines" }, "ses_own")).asks.map((a) => a.ask), [id]);
   assert.equal((await w.one({ op: "finish", ask: id, result: "The home page is live." }, "ses_own")).state, "done");
 });
+
+test("the note names only messages its own conversation can file, those from before a handoff included", async (t) => {
+  const w = box(t);
+  w.facts.ses_own = { led: true, project: null, own: true };
+  w.reads(w.says("Maybe receipts too."), { unfiled: [{ sentences: ["Maybe receipts too."] }] });
+  const failed = w.says("Add refunds");
+  w.reads(failed, { state: "failed" });
+  assert.equal(await w.tool.noteFor("ses_own"), "");
+  w.links.ses_main = { replacedBy: "ses_main2" };
+  w.links.ses_main2 = { replaces: "ses_main" };
+  const note = await w.tool.noteFor("ses_main2");
+  assert.match(note, /Maybe receipts too/);
+  assert.ok(note.includes(failed));
+});
