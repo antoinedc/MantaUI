@@ -685,3 +685,21 @@ test("the block tells the agent that saved the entry apart from the agents that 
     assert.deepEqual([got.state, got.usedBy, got.usedByError, got.topic], ["ok", [], true, ENTRY.topic], "the entry still shows");
   } finally { broken.close(); }
 });
+
+test("a page that declares its controls: they are stored with the version and the agent is told what was read; a broken declaration still delivers a plain page and says why", async () => {
+  const r = rig();
+  const payloadOf = (id) => JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", id).payload);
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML(`<select data-manta-control="theme"><option>light</option><option>dark</option></select>`));
+    const ok = await r.call(page());
+    assert.equal(ok.status, 200);
+    assert.match(ok.body.controls, /- theme: 2 options, no result named/);
+    assert.deepEqual(payloadOf(ok.body.id).views.choices.map((c) => c.name), ["theme"]);
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML(`<button data-manta-control="go">Go</button><script type="application/json" id="manta-views">{ nope</script>`));
+    const broken = await r.call(page({ title: "Broken" }), { ids: { ...IDS, callID: "call_broken" } });
+    assert.equal(broken.status, 200);
+    assert.match(broken.body.controls, /not JSON/);
+    assert.equal(payloadOf(broken.body.id).views, undefined);
+    assert.equal(payloadOf(broken.body.id).feedback.length, 1);
+  } finally { r.close(); }
+});

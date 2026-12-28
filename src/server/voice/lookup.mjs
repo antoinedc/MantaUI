@@ -59,6 +59,12 @@ async function checked(redactor, text) {
   return clean.unavailable ? null : maskIdentifiers(clean.text);
 }
 
+/** `checked`, without phone and account numbers too: what may be said aloud. Null when secrets can't be checked. */
+export async function withoutPrivate(redactor, text) {
+  const clean = await checked(redactor, text);
+  return clean === null ? null : withoutNumbers(clean);
+}
+
 /** A heading standing alone, as a paragraph of its own. */
 const isHeading = (p) => /^#{1,6}\s[^\n]*$/.test(p);
 const introduces = (p) => isHeading(p) || p.endsWith(":");
@@ -653,9 +659,8 @@ export function createLookup(readers, { clock = realClock, gatherMs = GATHER_MS,
 
     const safe = {};
     for (const [key, value] of Object.entries({ happened, open, detail })) {
-      const clean = await redactor.redact(value);
-      if (clean.unavailable) return cant("secret_check");
-      safe[key] = withoutNumbers(maskIdentifiers(clean.text));
+      safe[key] = await withoutPrivate(redactor, value);
+      if (safe[key] === null) return cant("secret_check");
     }
     safe.detail = atWords(safe.detail, DETAIL_MAX); // last: a number or a secret cut in two would not be recognised
     // an answer from something older than a day says as of when; what is running or waiting now needs no date
