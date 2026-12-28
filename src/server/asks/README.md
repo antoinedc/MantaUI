@@ -52,7 +52,7 @@ On for the projects in `asks.lineProjects` (spec `docs/superpowers/specs/2026-12
 
 - `reader/` reads each message of the main conversation and opens or joins lines. A slash command is read as typed. A message written inside
   a line is not read: it is recorded as `inside` for that line.
-- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation only: unfiled messages and lines
+- `lineTool.mjs`: the `ask_line` tool (`POST /api/asks/line`), the per-reply note (the main conversation only: its own unfiled messages and lines
   nothing started on; served with today's note by `GET /api/asks/note`), and the launch rule: a handoff, delegate or further round from the
   main conversation that names an ask is refused (use `ask_line` `start`). A launch from a line's conversation is tied to that line.
   Besides the operations above it has `{op:"wait", ask, what, until?}` (what the line waits for; `until` a date or date and time at least an

@@ -264,6 +264,7 @@ export const DEMO_UNIMPLEMENTED = [
   "serversAddCommand",
   "serversList",
   "serversRemove",
+  "serversSetLimit",
   "sessionsClose",
   "sessionsClosePreview",
   "sessionsMaterialize",

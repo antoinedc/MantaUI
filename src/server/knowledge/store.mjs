@@ -163,7 +163,10 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
   // ---- paths kept out of the store by the secret scan --------------------------------------
   // A dirty path with a secret stays in the working tree, so a plain file read would serve it (briefings, search,
   // page reads). Reads of such a path return the COMMITTED version (null if it never was committed). The set is
-  // refreshed lazily and exactly: whenever a file was modified after the last refresh, or a second has passed.
+  // refreshed lazily: whenever a file changed since the last refresh, or a second has passed.
+  // "Changed" is the ctime (a write that keeps the old mtime still moves it). The kernel stamps files with a coarse
+  // clock that trails Date.now() by a tick or more, so a change that close before a refresh counts as after it.
+  const FILE_TIME_SLACK_MS = 100;
   const skipped = new Set();
   const verdicts = new Map(); // path → {sig, verdict}
   let lastRefresh = 0;
@@ -179,7 +182,8 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
     } catch {
       return { clean: true }; // deleted (or unreadable as text): nothing to leak
     }
-    const sig = `${st.mtimeMs}:${st.size}`;
+    const startedAt = Date.now();
+    const sig = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
     const hit = verdicts.get(p);
     if (hit && hit.sig === sig) return hit.verdict;
     let verdict;
@@ -188,8 +192,9 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
     } catch {
       verdict = { clean: false, unavailable: true };
     }
-    if (!verdict.unavailable) verdicts.set(p, { sig, verdict });
-    else verdicts.delete(p); // an unavailable scanner is retried, never remembered
+    // Never remembered: an unavailable scanner (retried), and a just-changed file (a second write in the same tick has the same sig).
+    if (!verdict.unavailable && startedAt - st.ctimeMs > FILE_TIME_SLACK_MS) verdicts.set(p, { sig, verdict });
+    else verdicts.delete(p);
     return verdict;
   }
 
@@ -253,7 +258,10 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
         if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return null;
         throw e;
       }
-      if (scan && (st.mtimeMs >= lastRefresh - 5 || Date.now() - lastRefresh > 1000)) await refreshSkips();
+      if (scan && (st.ctimeMs >= lastRefresh - FILE_TIME_SLACK_MS || Date.now() - lastRefresh > 1000)) {
+        if (refreshing) await refreshing; // it may have looked before this change: don't settle for it
+        await refreshSkips();
+      }
       if (skipped.has(rel)) return committedVersion(rel);
       try {
         return await readFile(abs, "utf8");
