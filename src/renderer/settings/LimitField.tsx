@@ -14,36 +14,51 @@ export function LimitField({ id, name, label, value, onSaved }: { id: string; na
   /** What the user typed and the box hasn't confirmed; null: the box's value is shown. */
   const [draft, setDraft] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
-  const sending = useRef<string | null>(null);
+  /** The last value left or entered: what has to end up saved. */
+  const committed = useRef("");
+  const busy = useRef(false);
   const latest = useRef<string | null>(null);
   latest.current = draft;
 
-  const commit = async () => {
-    const text = latest.current;
-    if (text === null || text === sending.current) return;
-    if (text === String(value)) {
-      setDraft(null);
-      return setSaid(null);
-    }
-    const next = text.trim() === "" ? Number.NaN : Number(text);
-    const invalid = limitError(name, next);
-    if (invalid) return setSaid({ phase: "failed", why: invalid });
-    sending.current = text;
-    setSaid({ phase: "saving" });
-    let outcome: Said;
+  const send = async (next: number): Promise<Said> => {
     try {
       const res = await window.api.serversSetLimit(name, next);
-      outcome = res.ok ? { phase: "saved" } : { phase: "failed", why: res.message };
+      if (!res.ok) return { phase: "failed", why: res.message };
+      return { phase: "saved" };
     } catch (e) {
       console.warn("[servers] a limit was not saved:", e);
       const older = isUnknownChannelError(e instanceof Error ? e.message : String(e));
-      outcome = { phase: "failed", why: older ? "Update your box to change this here." : "The box didn’t answer, so this may not be saved. Try again." };
+      return { phase: "failed", why: older ? "Update your box to change this here." : "The box didn’t answer, so this may not be saved. Try again." };
     }
-    if (outcome.phase === "saved") await onSaved();
-    sending.current = null;
-    // (typed on meanwhile: that is the next save, and nothing is said about this one)
-    if (latest.current !== text) return;
-    if (outcome.phase === "saved") setDraft(null);
+  };
+
+  const commit = async () => {
+    const text = latest.current;
+    if (text === null) return;
+    // (with a save on its way, the old value is a correction of it)
+    if (!busy.current && text === String(value)) {
+      setDraft(null);
+      return setSaid(null);
+    }
+    const number = (t: string) => (t.trim() === "" ? Number.NaN : Number(t));
+    const invalid = limitError(name, number(text));
+    if (invalid) return setSaid({ phase: "failed", why: invalid });
+    committed.current = text;
+    setSaid({ phase: "saving" });
+    if (busy.current) return; // the save on its way sends this one next
+    busy.current = true;
+    let sent: string;
+    let outcome: Said;
+    do {
+      sent = committed.current;
+      setSaid({ phase: "saving" });
+      outcome = await send(number(sent));
+      if (outcome?.phase === "saved") await onSaved();
+    } while (committed.current !== sent);
+    busy.current = false;
+    // (typed on meanwhile and not yet left: nothing is said about the value before it)
+    if (latest.current !== sent) return;
+    if (outcome?.phase === "saved") setDraft(null);
     setSaid(outcome);
   };
 

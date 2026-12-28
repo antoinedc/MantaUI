@@ -146,3 +146,50 @@ describe("the box's task limit", () => {
     expect(h!.container.querySelector("[data-box-row]")!.textContent).not.toContain("settings file");
   });
 });
+
+describe("a correction made while the first save is still on its way", () => {
+  /** A box whose answers are given by hand, in order. */
+  async function slow() {
+    const answers: ((res: unknown) => void)[] = [];
+    const set = await open({}, () => new Promise((resolve) => answers.push(resolve)));
+    const answer = async (res: unknown) => {
+      await act(async () => answers.shift()!(res));
+      await h!.flush();
+    };
+    return { set, answer };
+  }
+  const commit = async (value: string) => {
+    await type(input("usd"), value);
+    await leave(input("usd"));
+  };
+
+  it("is saved too, also back to the old value, and only it is called Saved", async () => {
+    const { set, answer } = await slow();
+    await commit("80");
+    await commit("5");
+    await answer({ ok: true });
+    expect(status("usd")).toBe("Saving…");
+    expect(set.mock.calls).toEqual([["dailyUsd", 80], ["dailyUsd", 5]]);
+    await answer({ ok: true });
+    expect(status("usd")).toBe("Saved");
+  });
+
+  it("is sent once, and not at all when the value ends where the save on its way puts it", async () => {
+    const { set, answer } = await slow();
+    await commit("80");
+    await commit("60");
+    await commit("80");
+    await leave(input("usd"));
+    await answer({ ok: true });
+    expect(set.mock.calls).toEqual([["dailyUsd", 80]]);
+    expect(status("usd")).toBe("Saved");
+  });
+
+  it("is still sent when the first save fails", async () => {
+    const { set, answer } = await slow();
+    await commit("80");
+    await commit("5");
+    await answer({ ok: false, code: "failed", message: "no" });
+    expect(set.mock.calls).toEqual([["dailyUsd", 80], ["dailyUsd", 5]]);
+  });
+});
