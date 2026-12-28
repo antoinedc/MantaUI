@@ -2,7 +2,7 @@
 
 Status: ready to build. The user approved the mockup as shown on 28 Dec 2026, with the 10 **latest** tasks per project.
 Looks, wording and states: `docs/screens/servers/time-report-mockup.html` and `time-report.md` (they win). This spec settles the rest.
-Measured rules: `2026-12-28-sandbox-time-report.prototype.mjs` (label rules, step folding, label cases).
+Code: `src/server/sandboxTime/` (`labels.mjs` rules and cases, `slices.mjs` time rules and steps).
 
 **Choice:** nothing new is recorded. When the page asks, a background thread reads the task records that changed since last time, and keeps
 a small summary per task in a file. No timer, no work at start-up, nothing on the machines.
@@ -30,7 +30,7 @@ kind from a newer box to Other. `files` is every tool that isn't a shell command
 - Programs that only read, print or move files are ignored. Git programs count only as git, so a commit message can't make a test.
 - One label per command, the first that matches: tests, builds, checks, installs, waiting, git; otherwise `commands`.
 - Waiting = `sleep` of 10 s or more, any `sleep` in a loop, `tail --pid`.
-- Rules and 109 cases (JS, Python, Go, Rust, Java, Ruby, Swift, .NET, PHP, Docker, make): the prototype. Take them over; don't add tools beyond them.
+- Rules and 109 cases (JS, Python, Go, Rust, Java, Ruby, Swift, .NET, PHP, Docker, make): `labels.mjs` and its test. Don't add tools beyond them.
 - A parse that throws or a missing command text → `commands`. Known and accepted: a script called by name, or `pnpm $step` in a loop, is `commands`.
 
 ## 3. Time
@@ -48,7 +48,7 @@ Intervals, from `payload.time`:
 - **Never closed, task over:** left out. (17 of 1,027 background commands; nearly every unfinished foreground command belongs to a running task.)
 - **Running** = a run of the task that isn't `terminal`. `now` is the open interval that wins the order above, with its own start.
 
-**Steps** (`steps` in the prototype; 48 of the mockup's 53 finished tasks come out the same within seconds, the rest differ by a row's edge):
+**Steps** (`stepsOf` in `slices.mjs`; 48 of the mockup's 53 finished tasks come out the same within seconds, the rest differ by a row's edge):
 - A slice of one command gets its own row from the longer of 60 s and 2% of the task's counted time. Everything between folds into "Model working",
   which names the kinds inside that add up to 20 s or more. A folded row under 30 s is left out.
 - The same kind again after less than 60 s of folded time is the same row, with its number of runs. A pause is its own row.
@@ -129,7 +129,7 @@ Acceptance criteria:
 
 **Real-data check:** `scripts/sandbox-time-check.mjs [--until <ms>]` runs the product's own code on this box's store, read-only, without the 30-day limit and
 without writing the file, and prints totals only. With `--until 1798475580000` (28 Dec, 17:33 CET), limits against the first calculation:
-| | First calculation | Prototype | Allowed |
+| | First calculation | Prototype (before the build) | Allowed |
 |---|---|---|---|
 | Tasks | 992 | 992 | ± 1% |
 | Active hours | 410.3 | 411.7 | ± 1% |
@@ -167,7 +167,7 @@ One task: box and page share one contract, and the page can't be checked without
 
 **Goal:** build "Where sandbox time goes" in Settings → Servers exactly as the approved mockup shows, by this spec.
 
-**Read first:** `AGENTS.md`; this spec and its prototype; `docs/screens/servers/time-report.md` and `time-report-mockup.html`;
+**Read first:** `AGENTS.md`; this spec; `docs/screens/servers/time-report.md` and `time-report-mockup.html`;
 `src/coordinator/store/readers.mjs`; `src/server/dbOffload.mjs`, `dbWorker.mjs`, `dbTasks.mjs` (`TASKS`); `src/server/serversApi.mjs`;
 `src/renderer/settings/ServersCard.tsx`, `SandboxParts.tsx`, `serversView.ts`; `src/renderer/work/StepsLine.tsx`; `docs/repo-notes/opencode-v2-upgrade.md` (heavy reads).
 Load the `modern-web-guidance` skill before any page code (guides `accessibility`, `size-aware-styling`, `responsive-table`).
@@ -180,7 +180,7 @@ Load the `modern-web-guidance` skill before any page code (guides `accessibility
   `settingsWm.css`; `package.json` and lockfile (`unbash` 6.0.6 exact, in `dependencies`).
 
 **Order**
-1. Types and channels. 2. Labels, slices, steps from the prototype, then delete the prototype and point this spec at the product files.
+1. Types and channels. 2. Labels, slices, steps.
 3. `runDbTask(…, { store: "only" })`: opens only the coordinator's store (`abandoned: true`), never OpenCode's database; resolves `null` without a store file; same limits.
 4. Summary and answers. 5. The real-data check: stop and report if a figure is outside its limit; don't tune rules to one project.
 6. The page.
