@@ -21,8 +21,8 @@ at about the window minus 15%, between the steps of a turn.
 | A restart stored the attempt as failed, blocking 30 minutes | An automatic attempt cut by a restart is dropped (no card, no cooldown; the card it replaced comes back). Old records with that reason block nothing. |
 | A real failure blocks 30 minutes | Still so, unless the context grew by a sixth of the budget since (auto mode). |
 | A turn running at a restart was never seen as busy | A finished step marks it busy. The model windows are read before the first decision. |
-| An agent's handoff whose turn ended unheard became a card | OpenCode's stored outcome decides: a success no older than the request starts it. A planned start whose turn still runs waits for it. |
-| A long turn reaches the compaction point without ending | From 100% of the budget, and every further 10%, the plugin's note says: finish the step, call `handoff`, end the turn (auto mode only; not to a subagent, routine or trial run). |
+| An agent's handoff whose turn ended unheard became a card | OpenCode's stored outcome of the requesting turn (the first end since the request) decides: only a success starts it, whatever later turns did. While that turn still runs, a planned start waits. Unknown outcome: not a success. |
+| A long turn reaches the compaction point without ending | From 100% of the budget, and every further 10%, the plugin's note says: finish the step, call `handoff`, end the turn (auto mode only; not to a subagent, routine or trial run). The size is that of the latest finished step, read by the plugin; the budget and mode are cached. A new session still held by its 30 minutes gets no note over budget, so obeying can't loop. |
 
 An over-budget turn end in auto mode that doesn't hand off logs one line with the reason.
 
