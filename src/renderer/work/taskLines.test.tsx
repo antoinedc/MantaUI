@@ -160,6 +160,7 @@ describe("status lines replace the run cards ", () => {
     await settle();
     expect(qa('[data-testid="background-card"], [data-testid="chat-task-card"]')).toHaveLength(0);
     const pill = q(".wm-st")!;
+    expect(pill.classList.contains("wm-tone-chip")).toBe(true);
     expect(pill.textContent).toContain("Fix the table · running");
     expect(pill.getAttribute("aria-haspopup")).toBe("dialog");
     expect(pill.hasAttribute("aria-expanded")).toBe(false);
