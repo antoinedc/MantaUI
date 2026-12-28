@@ -1,10 +1,15 @@
 // What a question about a project is answered from since the second owner review (docs/reviews/2026-12-28-owner-review-voice-answers-2.md):
 // the last 48 hours whole, older things by passages. Fakes and a synthetic database only, made-up names.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { runDbTask, _setOffloadMode } from "../dbOffload.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
 import { createSecretScanner } from "../knowledge/secretScan.mjs";
+import { createRequestStore } from "../requests/store.mjs";
+import { createTrackerEngine } from "../tracker/engine.mjs";
 import { unsupportedFacts } from "../work/contextFacts.mjs";
 import { createLookup } from "./lookup.mjs";
 import { fakeCall, fakeClock } from "./testKit.mjs";
@@ -299,6 +304,29 @@ test("it is asked without it only once, and not at all after an abort or a timeo
   const stopped = rig({ records: NORA_ONE, over: withLow, reply: () => { controller.abort(); throw new Error("stopped"); } });
   assert.equal((await stopped.ask("Has Nora replied?", "Nora replied", { signal: controller.signal })).aborted, true);
   assert.equal(stopped.models.length, 1);
+});
+
+test("the tracker gives a period's events of one project, a closing reason whole", { skip: !hasSqlite }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-tracker-"));
+  let now = at(12, 8, 12);
+  const store = createRequestStore({ path: join(dir, "state.sqlite"), now: () => now });
+  try {
+    const tracker = createTrackerEngine({ requestStore: store, autoKick: false, now: () => now });
+    const you = (project) => ({ kind: "you", id: "user", project });
+    const reason = `${"Checked on the box. ".repeat(12)}`.slice(0, 189) + " Live 08:12";
+    const { item } = await tracker.file(you("harbor"), { title: "Faster answers", why: "because" });
+    await tracker.set(you("harbor"), { item: item.id, state: "done", reason });
+    await tracker.file(you("lantern"), { title: "Another project's", why: "because" });
+    const read = (from) => tracker.eventsBetween(you("harbor"), { project: "harbor", from, to: now });
+    const events = read(now - HOUR);
+    assert.ok(events.every((e) => e.title === "Faster answers"));
+    assert.equal(events.find((e) => e.kind === "state-set").data.reason, reason);
+    now += 2 * HOUR;
+    assert.deepEqual(read(now - HOUR), []);
+  } finally {
+    store.close?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- the window reader, over a database like OpenCode's
