@@ -40,7 +40,7 @@ export const GATEWAY_LIMITS = Object.freeze({
 const PREFIX = HTTP.link;
 /** An OpenCode session id. It names folders on the box, so a machine's own word is held to it. */
 const SESSION_ID = /^ses_[A-Za-z0-9]+$/;
-const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|engine\.log\.gz|(pack|attachments|files)\/([0-9a-f]{64}))$/;
+const RUN_PATH = /^\/worker\/v1\/runs\/([A-Za-z0-9_.-]{1,128})\/([1-9][0-9]{0,8})\/(base\.bundle|latest\.bundle|work\.bundle|engine\.log\.gz|secrets|(pack|attachments|files)\/([0-9a-f]{64}))$/;
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
 const reply = (res, status, body, headers = {}) => {
@@ -66,9 +66,21 @@ export function addressOf(req) {
   return loopback && typeof forwarded === "string" ? forwarded.split(",").at(-1).trim() : socket;
 }
 
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+/** Loopback, or a tailnet's own range (which encrypts). */
+const PRIVATE_HOP = /^(::1|(::ffff:)?127\.\d+\.\d+\.\d+|(::ffff:)?100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|fd7a:115c:a1e0:[0-9a-f:]+)$/i;
+
+/** Did the request travel encrypted? Over HTTPS to the box's proxy, or without leaving this computer and the tailnet. */
+export function encrypted(req) {
+  if (req.headers["x-forwarded-proto"] === "https" || req.socket?.encrypted) return true;
+  const hops = String(req.headers["x-forwarded-for"] ?? "").split(",").map((h) => h.trim()).filter(Boolean);
+  return [...hops, req.socket?.remoteAddress ?? ""].every((h) => PRIVATE_HOP.test(h));
+}
+
 /**
  * `host.repoDir(run)` → the run's repository on the box; `host.fetchForge(dir)` → { repo, branch }: the server's own fetch of the forge
- * into its copy of the project; `host.boxSession(sessionId)` → is it a session of the box's own engine (rejects when it can't say); `host.enrolled(workerId)` (optional): that worker has just enrolled; `host.fatal(error)`: the core could not write, the process must end.
+ * into its copy of the project; `host.secrets({ runKey, sessionId, projectId, name })` → the run's secret files, asked of the server
+ * each time and kept nowhere; `host.boxSession(sessionId)` → is it a session of the box's own engine (rejects when it can't say); `host.enrolled(workerId)` (optional): that worker has just enrolled; `host.fatal(error)`: the core could not write, the process must end.
  */
 export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS, now = Date.now, log = (level, msg) => console[level === "info" ? "log" : level](`[workers] ${msg}`), bundles = createBundles({ store, repoDir: (run) => host.repoDir(run), fetchForge: (dir) => host.fetchForge(dir), log }), logs = createEngineLogs({ store, log, now }), files = createRunFiles() }) {
   const fatal = host.fatal ?? ((e) => queueMicrotask(() => { throw e; }));
@@ -405,12 +417,32 @@ export function createWorkerGateway({ core, store, host, limits = GATEWAY_LIMITS
     res.end(data);
   }
 
+  /** The run's secret files. The values pass through: no log line holds a name or a value. */
+  async function sendSecrets(req, res, workerId, key, run) {
+    if (!encrypted(req)) return reply(res, 403, { error: "Secrets are only sent over an encrypted link." });
+    const name = new URL(req.url, "http://x").searchParams.get("key") ?? undefined;
+    if (name !== undefined && !SECRET_NAME.test(name)) return reply(res, 400, { error: "That isn't a valid secret name." });
+    let files;
+    try {
+      files = await host.secrets({ runKey: key, sessionId: run.params.session?.id, projectId: run.params.projectId, name });
+    } catch (e) {
+      log("warn", `run ${key}: its secrets were not given: ${e?.message ?? e}`);
+      return reply(res, 502, { error: "The server did not give this task its secrets." });
+    }
+    // the server took a moment to answer: still this machine's?
+    const after = standing(workerId, key);
+    if (!after.run) return reply(res, 403, { error: after.sentence });
+    log("info", `run ${key}: ${files.length} secret file(s) sent`);
+    reply(res, 200, { secrets: files });
+  }
+
   async function runRoute(req, res, workerId, [, jobId, attempt, what, kind, sha256]) {
     const key = runKey({ jobId, attempt: Number(attempt) });
     const { run, sentence } = standing(workerId, key);
     if (!run) return reply(res, 403, { error: sentence });
     const upload = what === "work.bundle" || what === "engine.log.gz" || kind === "files";
     if (req.method !== (upload ? "PUT" : "GET")) return reply(res, 405, { error: "method not allowed" });
+    if (what === "secrets") return sendSecrets(req, res, workerId, key, run);
     if (kind === "pack") return sendBlob(res, run.params.pack?.some((f) => f.sha256 === sha256), sha256);
     if (kind === "attachments") return sendBlob(res, core.attachments(key).some((f) => f.sha256 === sha256), sha256);
     if (!upload) {

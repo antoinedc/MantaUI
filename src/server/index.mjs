@@ -927,6 +927,7 @@ const workers = await createWorkers({
   askHolder: (kind, id) => pendingAsks.holderOf(kind, id),
   onAccountRefused: (why) => void ownFreestyleKey.refused(why),
   ownServers,
+  taskSecrets: (asked) => secretAccess.machineFiles(asked),
 });
 // The app's calls about them. Its address is the one the box really has, Tailscale included: a server, unlike a machine, can use that.
 const serversApi = createServersApi({ ownServers, views: () => workers.servers(), sandboxes: () => workers.sandboxes(), setFreestyleLimit: (key, value) => workers.setFreestyleLimit(key, value), setTaskLimit: (value) => local.setTaskLimit(value), box: () => readBox({ runningTasks: () => delegateEngine.runningJobCount(), places: maxRunningJobs(), limits: local.taskLimitState }), address: () => publicBaseUrl(), publish: () => bus.publish({ kind: "servers.changed" }) });

@@ -84,6 +84,7 @@ export function createRunner({
   fetchAttachment = notGiven("fetchAttachment"), // ({ jobId, attempt, sha256 }) → a local path
   sendLog = notGiven("sendLog"), // ({ jobId, attempt, file })
   startEngine = () => engine.start(), // the daemon's: it also saves how to find the engine and subscribes its events again
+  secrets = null, // the task's secret files (secrets.mjs); none for a folder of the box itself, whose files are there
   now = Date.now,
   log = (message) => console.log(`[runner] ${message}`),
   tickMs = 5000,
@@ -180,7 +181,20 @@ export function createRunner({
     });
   const emit = (type, body) => skipBad(core.emit(type, body), type);
   /** false only when the core refused the outcome because a message came in. */
-  const report = (key, name, args) => skipBad(core.job(key, name, args), `task ${key}: ${name}`);
+  /** A round that ends or stops leaves no secret file on the machine, and they are gone before its result is sent. */
+  const report = async (key, name, args) => {
+    let restore;
+    if (secrets && ["outcome", "aborted", "paused"].includes(name)) {
+      try {
+        restore = await secrets.clear();
+      } catch (e) {
+        log(`task ${key}: its secret files could not be removed: ${clean(e)}`);
+      }
+    }
+    const taken = await skipBad(core.job(key, name, args), `task ${key}: ${name}`);
+    if (taken === false) await restore?.(); // a message came in: the task goes on
+    return taken;
+  };
 
   /** The promise, or a rejection after `ms`. */
   const within = (promise, ms) => {
@@ -665,6 +679,7 @@ export function createRunner({
     async prepare(t, signal) {
       try {
         const { jobId, attempt } = t;
+        await secrets?.clear(); // none of an earlier round's while the project is prepared
         const { path, baseSha } = await orAbort(git.checkout({ jobId, attempt, workdir: t.params.workdir }), signal);
         Object.assign(t, { path, baseSha });
         save(t);
@@ -681,6 +696,7 @@ export function createRunner({
     async launch(t, signal) {
       const s = t.params.session;
       try {
+        await secrets?.bring({ jobId: t.jobId, attempt: t.attempt }, { signal });
         await engine.createSession({ id: s.id, directory: t.path, model: s.model, agent: s.agent, ruleset: s.ruleset, title: s.title }, { signal });
         keepConv(t.convId, { sessionId: s.id, key: t.key });
         // the first message has no parts of its own: every file it brings is one

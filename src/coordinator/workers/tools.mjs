@@ -48,6 +48,8 @@ export const ALLOWED = Object.freeze({
   "/api/agent/merge-command": post(["command"]),
   "/api/agent/command-check": post(["tool", "command"]),
   "/api/agent/question-withdraw": post([...CALL, "id", "reason", "note", "replacedBy", "restore"]),
+  "/api/secrets": { ...get([]), tool: "secrets_list" },
+  "/api/secrets/provide": { ...post(["key"]), tool: "secrets_provide" },
   "/api/agents/tool-set": get([]),
   "/api/optimizer/policy": get([], { identity: ["sessionID", "directory"] }),
   "/api/optimizer/constraints": get([]),
@@ -67,11 +69,14 @@ const FIXED = Object.freeze({
 });
 
 const REFUSALS = [
-  [/^\/api\/secrets(\/|$)/, "Secrets stay on the box: a task on its own machine can't read them. A task that needs one runs on the box."],
   [/^\/api\/delegate(\/|$)/, "A task on its own machine can't start other tasks."],
   [/^\/api\/routines(\/|$)/, "A task on its own machine can't manage routines."],
 ];
 const BOX = "That controls the box, which a task on its own machine can't do.";
+const NOT_ITS_TOOL = "This task has no tool for that.";
+/** Do the run's rules (the machine's form, last match wins) let it call `tool`? */
+const allows = (run, tool) => (run.params.session?.ruleset ?? []).findLast((r) => [tool, "*"].includes(r.action) && ["*", "**"].includes(r.resource))?.effect === "allow";
+
 
 const answer = (status, body) => ({ status, body });
 const refusal = (sentence, status = 403) => answer(status, { ok: false, error: sentence, message: sentence });
@@ -106,12 +111,14 @@ export function createToolHost({ store, forward, directoryOf = (run) => run.para
     const holds = run && conv?.runKey === runKey && ["assigned", "running"].includes(run.run.status) && (workerId === undefined || run.workerId === workerId);
     if (!holds) return refusal("This machine no longer holds a running task, so it can't use Manta's tools.");
 
-    if (store.quota(runKey).calls > limits.perAttempt) return refusal(`This task has used all ${limits.perAttempt} of its tool calls; finish with what you have.`, 429);
-
     const [pathname, query = ""] = String(path).split(/\?(.*)/s);
+    // the check before a shell command is neither counted (sqliteStore.mjs) nor refused for the task's number of calls
+    if (pathname !== "/api/agent/command-check" && store.quota(runKey).calls > limits.perAttempt) return refusal(`This task has used all ${limits.perAttempt} of its tool calls; finish with what you have.`, 429);
+
     if (method === "GET" && Object.hasOwn(FIXED, pathname)) return answer(200, FIXED[pathname]);
     const route = routeOf(pathname, method);
     if (!route) return refuseRoute(pathname);
+    if (route.tool && !allows(run, route.tool)) return refusal(NOT_ITS_TOOL);
 
     const sent = method !== "POST" ? Object.fromEntries(new URLSearchParams(query)) : payload;
     if (!sent || typeof sent !== "object" || Array.isArray(sent)) return refusal("That call has no usable arguments.", 400);
